@@ -15,6 +15,8 @@
       </template>
     </ConsolePageHeading>
 
+    <OrdinaryNativePreset :entry="pageEntry" :admin="isAdmin" />
+
     <!-- 诉求 ②：这行绑定提示只属于用户侧「我的脚本」。
          管理员视图（script-admin）是运维入口，提示他去绑手机/微信没有意义 ——
          服务端也按同一判据放行（CreateScript 的 SkipOwnerBindingCheck）。 -->
@@ -395,6 +397,7 @@ import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationW
 import { describeScriptAdminAction, describeScriptUploadGate } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
+import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 defineOptions({ name: 'ScriptManagement' })
