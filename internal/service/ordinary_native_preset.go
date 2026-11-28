@@ -226,6 +226,11 @@ func validOrdinaryNativeDataDir(value string) bool {
 			return true
 		}
 		path = parts[2]
+
+		// T22's standard-UNC tail uses a JavaScript dot without dotAll.
+		if strings.ContainsAny(path, "\u2028\u2029") {
+			return false
+		}
 	case strings.HasPrefix(path, "\\"):
 		return false
 	}

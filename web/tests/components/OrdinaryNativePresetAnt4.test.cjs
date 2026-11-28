@@ -72,6 +72,7 @@ test('authenticated ordinary view previews the saved config, renders inert note 
   assert.deepEqual(JSON.parse(preview().element.value), saved.config)
   assert.equal(note().element.textContent, saved.note)
   assert.equal(note().find('em').exists(), false)
+  assert.match(panel().text(), /支持预置导入的原生参数生成器/)
 
   const links = [], blobs = []
   const originalBlobURL = URL.createObjectURL

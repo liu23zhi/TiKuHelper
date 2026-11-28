@@ -15,7 +15,7 @@
           <p v-if="saved.note">附加说明（仅文本，不写入原生配置）：</p>
           <pre v-if="saved.note" v-text="saved.note" data-preset-note />
           <a-button data-preset-download @click="download">下载预置 JSON</a-button>
-          <p>在 ChaoXing-Plus 的原生参数生成器中手动导入。这个预置包不能直接作为 EXE 配置使用。</p>
+          <p>下载后可用支持预置导入的原生参数生成器手动导入。这个预置包不能直接作为 EXE 配置使用。</p>
         </template>
         <form v-if="admin && draft" @submit.prevent="save">
           <fieldset :disabled="pending">

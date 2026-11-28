@@ -145,6 +145,8 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 		{`"common.settings.windows-panel-width":800`, `"common.settings.windows-panel-width":440.5`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"C:relative"`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"\\\\localhost\\pipe\\name"`},
+		{`"C:\\资料\\设备 O'Connor\\"`, `"\\\\team\\share\\a\u2028b"`},
+		{`"C:\\资料\\设备 O'Connor\\"`, `"\\\\team\\share\\a\u2029b"`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"资料\\NUL.txt"`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"资料\uD800"`},
 		{`"  <em>说明是纯文本</em>\r\n📎  "`, `"\uD800"`},
