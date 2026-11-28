@@ -1,0 +1,170 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/registry/manager"
+	"github.com/itihey/tikuAdapter/pkg/logger"
+	"github.com/itihey/tikuAdapter/pkg/util"
+)
+
+func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
+	const worker = "TEST_ORDINARY_NATIVE_PRESET_WORKER"
+	if os.Getenv(worker) == "" {
+		dir := t.TempDir()
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestOrdinaryNativePresetProductionRoutes$", "-test.v")
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TMPDIR=" + dir, worker + "=" + dir}
+		output, err := cmd.CombinedOutput()
+		t.Logf("%s", output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	root, err := os.Getwd()
+	if err != nil || root != os.Getenv(worker) {
+		t.Fatal("not in owned fixture directory")
+	}
+	if err := os.WriteFile("config.yaml", []byte(fmt.Sprintf("database:\n  path: %q\nmysql: \"\"\napi: []\nelasticsearch:\n  addresses: []\noss: {}\nlimit:\n  enable: false\njwtSecret: \"T24_OWNED_FIXTURE_ONLY\"\n", filepath.Join(root, "preset.db"))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	*logger.LogDir = filepath.Join(root, "logs")
+	mgr, err := manager.CreateManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mgr.CloseManager(); err != nil {
+			t.Error(err)
+		}
+		if err := logger.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	db := mgr.GetDB()
+	if db.Dialector.Name() != "sqlite" {
+		t.Fatal("expected owned SQLite fixture")
+	}
+	admin := entity.User{ID: 101, Role: "admin", Status: "enabled", Username: "fixture-admin", Password: "fixture-version", RegisterSource: "system"}
+	member := entity.User{ID: 102, Role: "user", Status: "enabled", Username: "fixture-member", Password: "fixture-version", RegisterSource: "system"}
+	if err := db.Create([]entity.User{admin, member}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const getPath = "/api/ordinary-native-preset"
+	const putPath = "/api/admin/ordinary-native-preset"
+	const valid = `{"schema":"ordinary-native-options/v1","config":{"dataDir":"C:\\资料\\设备 O'Connor\\","settings":{"common.settings.windows-panel-enabled":false,"common.settings.windows-panel-collapsed":true,"common.settings.windows-panel-top":0,"common.settings.windows-panel-right":10000,"common.settings.windows-panel-width":800,"common.settings.windows-panel-theme":"green"}},"note":"  <em>说明是纯文本</em>\r\n📎  "}`
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	SetAPIRouter(router)
+	request := func(method, path, body, site string, user *entity.User, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", site)
+		if user != nil {
+			req.AddCookie(&http.Cookie{Name: "tiku_token", Value: util.GenerateJwtForUser(user.ID, user.Password)})
+		}
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != want {
+			t.Fatalf("%s %s: got HTTP %d, want %d: %s", method, path, out.Code, want, out.Body)
+		}
+		if out.Code == 200 && out.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected caching: %v", out.Header())
+		}
+		return out.Body.Bytes()
+	}
+	const own = "same-origin"
+	request("GET", getPath, "", own, nil, 401)
+	request("PUT", putPath, valid, own, nil, 401)
+	request("PUT", putPath, valid, own, &member, 403)
+	request("PUT", putPath, valid, "cross-site", &admin, 403)
+	request("PUT", getPath, valid, own, &member, 404)
+
+	assertRows := func(expected int64) {
+		t.Helper()
+		var count int64
+		if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": "ordinary_native_preset_v1"}).Count(&count).Error; err != nil || count != expected {
+			t.Fatalf("found %d preset rows, want %d (%v)", count, expected, err)
+		}
+	}
+	defaultResult := request("GET", getPath, "", own, &member, 200)
+	if !strings.Contains(string(defaultResult), `"dataDir":".data"`) {
+		t.Fatal("missing ordinary default preset")
+	}
+	assertRows(0)
+	result := request("PUT", putPath, valid, own, &admin, 200)
+	assertPreset := func(want string, result []byte) {
+		t.Helper()
+		var got, expected any
+		if json.Unmarshal([]byte(want), &expected) != nil || json.Unmarshal(result, &got) != nil {
+			t.Fatalf("invalid JSON: %s", result)
+		}
+		a, _ := json.Marshal(got)
+		b, _ := json.Marshal(expected)
+		if string(a) != string(b) {
+			t.Fatalf("preset round trip differs: %s != %s", a, b)
+		}
+	}
+	assertPreset(valid, result)
+	for _, pair := range [][2]string{
+		{`"note":`, `"note":"duplicate","note":`},
+		{`"note":`, `"Note":`},
+		{`"note":`, `"argv":[],"note":`},
+		{`"note":`, `"note":null,"unused":`},
+		{`"schema":"ordinary-native-options/v1"`, `"schema":"ordinary-native-options/v2"`},
+		{`"settings":{`, `"settings":{"extra":true,`},
+		{`panel-theme`, `panel-unknown`},
+		{`"common.settings.windows-panel-theme":"green"`, `"common.settings.windows-panel-theme":"red"`},
+		{`"common.settings.windows-panel-enabled":false`, `"common.settings.windows-panel-enabled":null`},
+		{`"common.settings.windows-panel-enabled":false`, `"common.settings.windows-panel-enabled":"false"`},
+		{`"common.settings.windows-panel-top":0`, `"common.settings.windows-panel-top":-1`},
+		{`"common.settings.windows-panel-right":10000`, `"common.settings.windows-panel-right":10001`},
+		{`"common.settings.windows-panel-width":800`, `"common.settings.windows-panel-width":319`},
+		{`"common.settings.windows-panel-width":800`, `"common.settings.windows-panel-width":801`},
+		{`"common.settings.windows-panel-width":800`, `"common.settings.windows-panel-width":440.5`},
+		{`"C:\\资料\\设备 O'Connor\\"`, `"C:relative"`},
+		{`"C:\\资料\\设备 O'Connor\\"`, `"\\\\localhost\\pipe\\name"`},
+		{`"C:\\资料\\设备 O'Connor\\"`, `"资料\\NUL.txt"`},
+		{`"C:\\资料\\设备 O'Connor\\"`, `"资料\uD800"`},
+		{`"  <em>说明是纯文本</em>\r\n📎  "`, `"\uD800"`},
+		{`"  <em>说明是纯文本</em>\r\n📎  "`, `"\u0000"`},
+		{`"  <em>说明是纯文本</em>\r\n📎  "`, "\"" + strings.Repeat("📎", 1025) + "\""},
+	} {
+		invalid := strings.Replace(valid, pair[0], pair[1], 1)
+		if invalid == valid {
+			t.Fatalf("test didn't substitute %q", pair[0])
+		}
+		request("PUT", putPath, invalid, own, &admin, 400)
+	}
+	request("PUT", putPath, valid+"{}", own, &admin, 400)
+	request("PUT", putPath, strings.Repeat(" ", 32<<10)+valid, own, &admin, 413)
+	assertPreset(valid, request("GET", getPath, "", own, &member, 200))
+	assertRows(1)
+	updated := strings.Replace(valid, `"green"`, `"blue"`, 1)
+	assertPreset(updated, request("PUT", putPath, updated, own, &admin, 200))
+	body := request("GET", getPath, "", own, &member, 200)
+	assertPreset(updated, body)
+	assertRows(1)
+	t.Logf("T24_PROVIDER_FIXTURE_JSON=%s", body)
+}

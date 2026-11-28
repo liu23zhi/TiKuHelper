@@ -106,6 +106,10 @@ func SetAPIRouter(router *gin.Engine) {
 	// 不暴露任何管理员开关，也不允许写入。
 	apiRouter.GET("/script-domain-formats", controller.Auth, controller.ScriptDomainFormats)
 
+	// 普通原生配置预置独立于脚本实例与运行授权；普通账号可读，只有管理员可写。
+	apiRouter.GET("/ordinary-native-preset", controller.Auth, controller.PreviewOrdinaryNativePreset)
+	apiRouter.PUT("/admin/ordinary-native-preset", controller.Auth, middleware.RequireAdmin, middleware.BodyLimit(service.OrdinaryNativePresetMaxBody), controller.UpdateOrdinaryNativePreset)
+
 	// 脚本一次性激活码：管理侧四条（客服预生成、查使用记录）。
 	//
 	// 用 /admin/ 前缀而不是靠 handler 内判权 —— 路由层就该拦住；handler 里的二次判权是纵深防御，不是替代。
