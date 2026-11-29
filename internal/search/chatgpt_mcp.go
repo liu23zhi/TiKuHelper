@@ -229,15 +229,16 @@ func parseAIMCPAction(content string) (aiMCPAction, error) {
 		var action aiMCPAction
 		if err := json.Unmarshal([]byte(candidate), &action); err == nil {
 			action.Action = strings.TrimSpace(action.Action)
-			if action.Action != "" {
+			if action.Action != "" && action.Action != "final" {
 				return action, nil
 			}
-			// Models often follow the ordinary answer prompt and return
-			// {"answers":[...]} instead of wrapping it in an MCP action.
-			if answers, structured := extractAISearchAnswersFromJSON(candidate); structured {
+			// Final answers, with or without action, are authoritative only
+			// in the complete original after paired-wrapper removal. An
+			// unmarshal into aiMCPAction can lose duplicate member evidence.
+			if answers, structured := extractAISearchAnswersFromJSON(trimmed); structured {
 				return aiMCPAction{Action: "final", Answers: answers}, nil
 			}
-			return aiMCPAction{}, fmt.Errorf("MCP动作缺少action")
+			return aiMCPAction{}, fmt.Errorf("MCP最终答案不是完整JSON")
 		} else if parseErr == nil {
 			parseErr = err
 		}

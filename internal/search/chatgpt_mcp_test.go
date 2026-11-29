@@ -245,11 +245,6 @@ func TestParseAIMCPActionAcceptsDirectAnswerPayloads(t *testing.T) {
 			answers: []string{"B. 看情况"},
 		},
 		{
-			name:    "answers object missing opening object delimiter",
-			content: `answers":["B. 看情况"]}`,
-			answers: []string{"B. 看情况"},
-		},
-		{
 			name:    "loose answer object without action",
 			content: `{"answer":"A","explanation":"符合题意"}`,
 			answers: []string{"A"},
@@ -465,6 +460,18 @@ func TestSearchAnswerWithMCPDoesNotReplayParseFailure(t *testing.T) {
 	for i, trace := range debug.Usage.Trace {
 		if trace.Attempt != i+1 || trace.Error == "" {
 			t.Fatalf("trace must record the endpoint's parse failure and shared attempt number: %+v", trace)
+		}
+	}
+}
+
+func TestT26MCPFinalDoesNotRepairOrFlattenConflictingAnswerKeys(t *testing.T) {
+	action, err := parseAIMCPAction(`{"action":"final","answers":[],"answers":["不得发布"]}`)
+	if err != nil || action.Action != "final" || len(action.Answers) != 0 {
+		t.Fatalf("duplicate keys must abstain, action=%+v err=%v", action, err)
+	}
+	for _, source := range []string{`action":"final","answers":["不得发布"]}`, `answers":["不得发布"]}`} {
+		if action, err := parseAIMCPAction(source); err == nil && len(action.Answers) > 0 {
+			t.Fatalf("malformed final must not be repaired into an answer: %+v", action)
 		}
 	}
 }

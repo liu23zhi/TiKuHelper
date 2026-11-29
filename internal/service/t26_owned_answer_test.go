@@ -67,15 +67,22 @@ func TestT26OwnedAnswerWireCorpus(t *testing.T) {
 		{"review-no-options-judgement-conflict", 3, `{"answers":["正确","错误"]}`},
 		{"review-mismatched-label", 0, `{"answers":["A. 乙"]}`},
 		{"review-zero-with-noisy-options", 2, `{"answers":["0"]}`},
+		{"review-unsafe-single-slot", 0, `{"answers":["甲","无法回答"]}`},
+		{"review-uncertain-punctuation", 0, `{"answers":["甲","不确定。"]}`},
+		{"review-subjective-english", 4, `{"answers":["I am an owned synthetic example."]}`},
 	} {
 		row := ownedAnswerCase{ID: test.id, Request: model.SearchRequest{Question: "合成练习：证据不足或冲突。", Type: test.kind}, Raw: test.raw}
 		row.Expect.ErrorCode = "NO_ANSWER"
-		if test.id == "review-mismatched-label" {
+		if test.kind == 0 {
 			row.Request.Options = []string{"甲", "乙"}
 		}
 		if test.id == "review-zero-with-noisy-options" {
 			row.Request.Options = []string{"编辑器字体设置", "边距"}
 			row.Expect.ErrorCode, row.Expect.Answers, row.Expect.Legacy = "", []string{"0"}, "0"
+		}
+		if test.id == "review-subjective-english" {
+			row.Request.Options = []string{"不相关的编辑器标签"}
+			row.Expect.ErrorCode, row.Expect.Answers, row.Expect.Legacy = "", []string{"I am an owned synthetic example."}, "I am an owned synthetic example."
 		}
 		rows = append(rows, row)
 	}

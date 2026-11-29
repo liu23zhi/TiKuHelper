@@ -2033,11 +2033,8 @@ func decodeAISearchStringArray(raw []byte) ([]string, bool) {
 		if json.Unmarshal(value, &item) != nil || strings.TrimSpace(item) == "" {
 			return nil, true
 		}
-		if len(values) > 1 {
-			switch strings.ToLower(strings.TrimSpace(item)) {
-			case "不确定", "无法确定", "不清楚", "不太确定", "不知道", "no_answer":
-				return nil, true
-			}
+		if len(values) > 1 && (IsUncertainAnswerPlaceholder(item) || IsUnsafeAnswerPlaceholder(item)) {
+			return nil, true
 		}
 		result = append(result, item)
 	}
@@ -2097,10 +2094,6 @@ func matchAISearchOptionByLabel(answer string, options []string, questionType in
 	if index < 0 || len(options) == 0 {
 		return "", false
 	}
-	if index >= len(options) {
-		return "", true
-	}
-	option := strings.TrimSpace(options[index])
 	source := []rune(strings.TrimSpace(answer))
 	tailIndex := 1
 	if strings.ContainsRune("(（[【", source[0]) {
@@ -2109,6 +2102,14 @@ func matchAISearchOptionByLabel(answer string, options []string, questionType in
 	tail := strings.TrimLeftFunc(string(source[tailIndex:]), func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(".、:：)）]】", r)
 	})
+	// A lead word like "I am ..." may resemble a letter prefix but is
+	// ordinary prose for non-objective exercises. Only objective choices
+	// lose the entire group on a label/text contradiction.
+	strictLabel := tail == "" || questionType == 0 || questionType == 1 || questionType == 3
+	if index >= len(options) {
+		return "", strictLabel
+	}
+	option := strings.TrimSpace(options[index])
 	if tail == "" || util.FormatString(tail) == util.FormatString(option) {
 		return option, true
 	}
@@ -2119,7 +2120,7 @@ func matchAISearchOptionByLabel(answer string, options []string, questionType in
 			return option, true
 		}
 	}
-	return "", true // A label plus conflicting text cannot choose either.
+	return "", strictLabel // Objective label plus conflicting text cannot choose either.
 }
 
 func matchAISearchOptionByText(answer string, options []string) string {

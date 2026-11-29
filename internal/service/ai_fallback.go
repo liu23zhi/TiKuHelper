@@ -232,11 +232,11 @@ func collectUsableAIFallbackAnswers(answerGroups [][]string) ([]string, AIFallba
 			if trimmed == "" {
 				continue
 			}
-			if isUnsafeToAnswerAIFallbackAnswer(trimmed) {
+			if internalsearch.IsUnsafeAnswerPlaceholder(trimmed) {
 				sawUnsafe = true
 				continue
 			}
-			if isUncertainAIFallbackAnswer(trimmed) {
+			if internalsearch.IsUncertainAnswerPlaceholder(trimmed) {
 				continue
 			}
 			flattened = append(flattened, trimmed)
@@ -504,21 +504,4 @@ func matchAIFallbackOption(answer string, options []string) string {
 		}
 	}
 	return ""
-}
-
-func isUncertainAIFallbackAnswer(answer string) bool {
-	normalized := normalizeAIFallbackAnswerText(answer)
-	return normalized == "不确定" || normalized == "无法确定" || normalized == "不清楚" || normalized == "不太确定" ||
-		normalized == "不知道" || strings.EqualFold(normalized, "NO_ANSWER")
-}
-
-func isUnsafeToAnswerAIFallbackAnswer(answer string) bool {
-	normalized := normalizeAIFallbackAnswerText(answer)
-	return normalized == "无法回答" || normalized == "不能回答" || normalized == "不便回答" || normalized == "拒绝回答" || normalized == "无法提供答案" || strings.Contains(normalized, "不能提供") || strings.Contains(normalized, "无法提供")
-}
-
-func normalizeAIFallbackAnswerText(answer string) string {
-	normalized := strings.TrimSpace(answer)
-	normalized = strings.Trim(normalized, "\"'`.,;:!?，。；：！？、（）()[]{}")
-	return normalized
 }
