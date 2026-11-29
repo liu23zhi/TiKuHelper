@@ -9,6 +9,7 @@ const Antd = require('ant-design-vue')
 const { setStoredCurrentUser, clearStoredCurrentUser } = require('../../src/utils/currentUser.js')
 
 const previewRoute = '/api/ordinary-native-preset'
+const scriptsRoute = '/api/scripts'
 const saveRoute = '/api/admin/ordinary-native-preset'
 const fixture = () => ({
   schema: 'ordinary-native-options/v1',
@@ -20,7 +21,7 @@ const fixture = () => ({
   note: '  <em>只是说明</em> 📎  ',
 })
 const original = axios.defaults.adapter
-let wrapper, history, router, calls, saved, saveReply, readReply
+let wrapper, history, router, calls, saved, saveReply, readReply, scriptReply, scriptScopes
 axios.defaults.adapter = async config => {
   if (config.url === previewRoute || config.url === saveRoute) {
     calls.push([config.method, config.url])
@@ -33,13 +34,18 @@ axios.defaults.adapter = async config => {
     return { ...response, config }
   }
   assert.equal(config.method, 'get', 'opening a preset must not touch script mutations')
+  if (config.url === scriptsRoute) {
+    scriptScopes.push(config.params.scope)
+    return { ...await (scriptReply || { status: 200, data: [] }), config }
+  }
   return { status: 200, data: config.url.includes('script-domain-formats') ? { formats: [] } : [], config }
 }
 const Page = require('../../src/pages/ScriptManagement/index.vue')
 const settle = async () => { await nextTick(); await flushPromises(); await nextTick(); await flushPromises() }
 
-async function open(role, route = role === 'admin' ? '/script-admin' : '/scripts') {
-  calls = []; saved = fixture(); saveReply = readReply = undefined
+async function open(role, route = role === 'admin' ? '/script-admin' : '/scripts', initialScripts) {
+  calls = []; scriptScopes = []; saved = fixture(); saveReply = readReply = undefined
+  scriptReply = initialScripts
   setStoredCurrentUser({ role, id: role === 'admin' ? 101 : 102, status: 'enabled' })
   history = createMemoryHistory()
   router = createRouter({ history, routes: [
@@ -56,6 +62,11 @@ const panel = () => wrapper.get('[data-native-preset]')
 const form = () => panel().find('form')
 const preview = () => panel().get('[data-preset-preview]')
 const note = () => panel().get('[data-preset-note]')
+const deferred = () => {
+  let finish
+  const promise = new Promise(resolve => { finish = resolve })
+  return { promise, finish }
+}
 const show = async () => { await toggle().trigger('click'); await settle() }
 
 afterEach(async () => {
@@ -104,9 +115,9 @@ test('only explicit admin save updates the published preview; rejection retains 
   assert.equal(JSON.parse(preview().element.value).dataDir, saved.config.dataDir)
   assert.deepEqual(calls, [['get', previewRoute]])
 
-  saveReply = { status: 400, data: { message: '配置不符合原生契约' } }
+  saveReply = { status: 400, data: { message: '普通原生预置不符合配置格式：请输入有效的普通 Windows 数据目录' } }
   await form().trigger('submit'); await settle()
-  assert.match(panel().text(), /配置不符合原生契约/)
+  assert.match(panel().text(), /普通原生预置不符合配置格式：请输入有效的普通 Windows 数据目录/)
   assert.equal(dataDir().element.value, '.\\工作资料')
   saveReply = undefined
   await form().trigger('submit'); await settle()
@@ -134,4 +145,70 @@ test('an older administrator preview response does not populate a replacement ac
   await show()
   assert.equal(note().element.textContent, saved.note)
   assert.equal(form().exists(), false)
+})
+
+test('script list announces loading and failure without presenting a false empty result, then retries the same scope', async () => {
+  const firstRead = deferred()
+  await open('user', '/scripts', firstRead.promise)
+  assert.deepEqual(scriptScopes, ['self'])
+  assert.ok(wrapper.findAll('[role="status"]').some(node => node.text() === '正在加载…'))
+  assert.doesNotMatch(wrapper.text(), /暂无脚本指令|脚本列表尚未读取成功|脚本数/)
+  firstRead.finish({ status: 400, data: { message: 'fixture internal list detail' } })
+  await settle()
+  assert.ok(wrapper.findAll('[role="alert"]').some(node => /加载脚本列表失败/.test(node.text())))
+  assert.doesNotMatch(wrapper.text(), /正在加载…|暂无脚本指令|fixture internal list detail/)
+  const retry = wrapper.findAll('button').find(node => node.text() === '重试加载')
+  assert.ok(retry)
+  scriptReply = { status: 200, data: [] }
+  await retry.trigger('click'); await settle()
+  assert.deepEqual(scriptScopes, ['self', 'self'])
+  assert.match(wrapper.text(), /暂无脚本指令/)
+  assert.doesNotMatch(wrapper.text(), /加载脚本列表失败/)
+})
+
+test('preset preview distinguishes pending, access denied and successful retry without raw failure detail', async () => {
+  await open('user')
+  const firstRead = deferred()
+  readReply = firstRead.promise
+  await show()
+  assert.equal(panel().get('[role="status"]').text(), '正在加载…')
+  assert.equal(panel().find('[data-preset-preview]').exists(), false)
+  firstRead.finish({ status: 403, data: { message: 'fixture internal access detail' } })
+  await settle()
+  assert.match(panel().get('[role="alert"]').text(), /无权限/)
+  assert.doesNotMatch(panel().text(), /fixture internal access detail/)
+  const secondRead = deferred()
+  readReply = secondRead.promise
+  await panel().findAll('button').find(node => node.text() === '重试加载').trigger('click')
+  await settle()
+  secondRead.finish({ status: 200, data: saved })
+  await settle()
+  assert.equal(panel().find('[role="status"]').exists(), false)
+  assert.equal(panel().find('[role="alert"]').exists(), false)
+  assert.equal(preview().element.readOnly, true)
+})
+
+test('admin save reports a confirmed result only after the valid response and keeps the draft on failure', async () => {
+  await open('admin')
+  await show()
+  const dataDir = () => form().get('input[name="dataDir"]')
+  await dataDir().setValue('.\\待提交')
+  const firstSave = deferred()
+  saveReply = firstSave.promise
+  await form().trigger('submit'); await settle()
+  assert.equal(panel().get('[role="status"]').text(), '正在保存…')
+  assert.doesNotMatch(panel().text(), /已保存共享预置/)
+  assert.equal(JSON.parse(preview().element.value).dataDir, saved.config.dataDir)
+  firstSave.finish({ status: 500, data: { message: 'fixture internal save detail' } })
+  await settle()
+  assert.match(panel().get('[role="alert"]').text(), /保存结果未确认.*核对/)
+  assert.doesNotMatch(panel().text(), /fixture internal save detail|已保存共享预置/)
+  assert.equal(dataDir().element.value, '.\\待提交')
+  saveReply = undefined
+  await form().trigger('submit'); await settle()
+  assert.equal(panel().get('[role="status"]').text(), '已保存共享预置。')
+  assert.equal(panel().find('[role="alert"]').exists(), false)
+  assert.equal(JSON.parse(preview().element.value).dataDir, '.\\待提交')
+  await toggle().trigger('click'); await show()
+  assert.equal(panel().find('[role="status"]').exists(), false)
 })

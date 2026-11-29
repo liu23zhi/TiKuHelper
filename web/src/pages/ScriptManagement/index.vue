@@ -5,13 +5,13 @@
     <!-- 标题按角色切换：普通用户菜单里这个入口叫「我的脚本」（123 号侧边栏分区），
          页面却写「脚本管理」会让用户以为进错了地方。与 Tickets（工单管理/工单反馈）、
          BillingRecordList（账单明细/我的账单）保持同一口径。 -->
-    <ConsolePageHeading :title="isAdmin ? '脚本管理' : '我的脚本'" description="默认生成随机长命令，可自行设置短命令；每条脚本同时只允许一个客户端在线。">
+    <ConsolePageHeading class="script-page-heading" :title="isAdmin ? '脚本管理' : '我的脚本'" description="默认生成随机长命令，可自行设置短命令；每条脚本同时只允许一个客户端在线。">
       <template #actions>
-        <a-space wrap class="section-actions">
+        <div class="section-actions">
           <a-button data-script-activation-purchases :onClick="pageEntry.bind(openPurchases)">购买激活码 / 购买记录</a-button>
           <a-button :loading="loading" :onClick="pageEntry.bind(refreshScripts)">刷新</a-button>
           <a-button type="primary" :onClick="pageEntry.bind(openCreate)">新建脚本指令</a-button>
-        </a-space>
+        </div>
       </template>
     </ConsolePageHeading>
 
@@ -111,14 +111,17 @@
       </a-form>
     </ConsolePanel>
 
-    <ConsoleSummaryGrid>
+    <ConsoleSummaryGrid v-if="listReady">
       <a-card :bordered="false" class="summary-card"><a-statistic title="脚本数" :value="summary.total" /></a-card>
       <a-card :bordered="false" class="summary-card"><a-statistic title="启用脚本" :value="summary.enabled" /></a-card>
       <a-card :bordered="false" class="summary-card"><a-statistic title="旧版预扣额" prefix="¥" :value="summary.reserved" :precision="6" /></a-card>
     </ConsoleSummaryGrid>
 
     <ConsolePanel title="脚本指令" :description="scopeDescription">
-      <a-alert v-if="readError" type="error" show-icon :message="readError" class="page-alert" />
+      <p v-if="loading" role="status">正在加载…</p>
+      <a-alert v-else-if="readError" type="error" show-icon :message="readError" class="page-alert" role="alert">
+        <template #description><a-button :onClick="pageEntry.bind(loadScripts)">重试加载</a-button></template>
+      </a-alert>
       <!-- 通知区（2026-11-17 用户需求）。
            「显示因为没有心跳被撤销令牌等信息」——只展示需要用户知道的撤销，
            正常到寿与用户自己关闭都不出现（那时候说什么都是噪音）。
@@ -177,7 +180,7 @@
             </a-space>
             <template v-else>{{ record[column.dataIndex] ?? '-' }}</template>
           </template>
-          <template #emptyText><a-empty :description="listReady ? '暂无脚本指令' : '脚本列表尚未读取成功'" /></template>
+          <template #emptyText><a-empty v-if="listReady && !loading && !readError" description="暂无脚本指令" /></template>
         </a-table>
       </ConsoleTableShell>
     </ConsolePanel>
@@ -686,13 +689,16 @@ async function loadScripts() {
   try {
     const response = await getScripts(scope)
     if (!current()) return
-    if (response?.status !== 200) { readError.value = '读取脚本列表失败，请重试。'; return }
+    if (response?.status !== 200) {
+      readError.value = response?.status === 403 ? '无权限查看脚本列表。请核对当前账号。' : '加载脚本列表失败，请重试。'
+      return
+    }
     const normalized = normalizeScriptRows(response)
     rows.value = normalized
     extractSummary(response, normalized)
     listReady.value = true
   } catch {
-    if (current()) readError.value = '读取脚本列表失败，请重试。'
+    if (current()) readError.value = '加载脚本列表失败，请重试。'
   } finally {
     if (current()) loading.value = false
   }
@@ -1362,6 +1368,7 @@ onBeforeUnmount(() => { alive = false; mounted = false; retireScope() })
 </script>
 
 <style scoped>
+.script-page-heading { margin-block-end: 8px; }
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .upload-result { max-width: 100%; overflow-wrap: anywhere; }
