@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -565,6 +566,12 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 			stars, contentScore, confidence)
 	}
 
+	// 自动处置所需的规则动作必须在事务内取（规则可能在此刻被改），
+	// 但**执行**放到事务提交之后：decision 自己会开事务并锁 users 行。
+	autoAction := ""
+	autoRejectReason := ""
+	autoRuleID := int32(0)
+
 	// 阶段二（事务内，很快）：重新加锁 → 复核状态 → 写分数与候选金额。
 	var scored entity.ReviewRebateClaim
 	txErr := db.Transaction(func(tx *gorm.DB) error {
@@ -610,6 +617,12 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 			if rule := MatchReviewRebateRule(rules, stars, contentScore); rule != nil {
 				amount = util.RoundMoney(rule.Amount)
 				matchedRuleID = rule.ID
+				// 只有显式声明了非 manual 动作的规则才进入自动处置。
+				if action := normalizeReviewRebateRuleActionOrManual(rule.Action); action != entity.ReviewRebateRuleActionManual {
+					autoAction = action
+					autoRejectReason = strings.TrimSpace(rule.RejectReason)
+					autoRuleID = rule.ID
+				}
 			} else {
 				status = entity.ReviewRebateStatusBelowThreshold
 			}
@@ -646,7 +659,59 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 			finalizeReviewRebateScoringTrace(ctx, scored, score)
 		}
 	}
+	reviewRebateApplyAutoDecision(db, scored, score, autoAction, autoRejectReason, autoRuleID)
 	return scored, nil
+}
+
+// ReviewRebateSystemReviewNotePrefix 是系统自动处置写成备注时的固定前缀。
+//
+// 管理端据此区分「系统按规则处理」与「某个管理员点的」——
+// 两者在 blame 上的含义完全不同，混在一起会让追责与复盘都失去依据。
+const ReviewRebateSystemReviewNotePrefix = "系统按规则处理："
+
+// reviewRebateApplyAutoDecision 在评分落库之后按规则动作自动批准或驳回。
+//
+// 三重闸（缺一条都不执行）：
+//  1. 规则显式声明了非 manual 动作（autoAction != ""）；
+//  2. 分数来自真实模型（scorer == agent）—— 占位实现按截图摘要派生分数，
+//     放行它等于「按文件哈希发钱」；
+//  3. 当前仍停在 scored（低置信度已经在事务里改成 pending_review，动作是空的）。
+//
+// 执行复用 decideReviewRebateClaimWithDB：领取限制、赠金入账、award 唯一索引
+// 全部照旧，不新增任何资金路径。
+func reviewRebateApplyAutoDecision(db *gorm.DB, claim entity.ReviewRebateClaim, score ReviewRebateScore, action, rejectReason string, ruleID int32) {
+	if action == "" || db == nil {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(score.Scorer), "agent") {
+		return
+	}
+	if claim.Status != entity.ReviewRebateStatusScored {
+		return
+	}
+	approve := action == entity.ReviewRebateRuleActionApprove
+	note := ReviewRebateSystemReviewNotePrefix + fmt.Sprintf("命中规则 %d", ruleID)
+	if approve {
+		note += fmt.Sprintf("，置信度 %.2f", score.Confidence)
+	} else if rejectReason != "" {
+		note += "：" + rejectReason
+	}
+	if _, err := decideReviewRebateClaimBySystemWithDB(db, claim.ID, approve, note); err != nil {
+		// 自动处置失败**不改变评分结论**：claim 留在 scored，人工仍能看到分数与金额。
+		// 把钱留给人判，比在失败路径上重试一个可能失败的发放更安全。
+		logger.SysWarn("评价返现自动处置失败（保持待人工）: " + logger.RedactSecrets(err.Error()))
+		_ = reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).Where("id = ?", claim.ID).
+			UpdateColumn("review_note",
+				ReviewRebateSystemReviewNotePrefix+"自动处置未完成，请人工复核（"+logger.RedactSecrets(err.Error())+"）").Error
+	}
+}
+
+// decideReviewRebateClaimBySystemWithDB 以「系统」身份批准或驳回。
+//
+// reviewer 传零值 User：ID=0 是系统的显式标记（真实管理员 ID 恒为正），
+// 落库后 review_rebate_claims.reviewed_by_user_id = 0。
+func decideReviewRebateClaimBySystemWithDB(db *gorm.DB, id int32, approve bool, note string) (entity.ReviewRebateClaim, error) {
+	return decideReviewRebateClaimWithDB(db, entity.User{}, id, approve, note, nil)
 }
 
 // normalizeReviewRebateScoredStars 校验 Agent 给出的星数：必须 1–5。
@@ -701,7 +766,9 @@ func decideReviewRebateClaimWithDB(db *gorm.DB, reviewer entity.User, id int32, 
 	if !GetReviewRebateEnabledWithDB(db) {
 		return entity.ReviewRebateClaim{}, ErrReviewRebateDisabled
 	}
-	if reviewer.ID <= 0 {
+	// ID=0 表示「系统按规则处置」（见 decideReviewRebateClaimBySystemWithDB）；
+	// 负数仍视为非法调用，避免零值忘记赋值时静默变成系统身份。
+	if reviewer.ID < 0 {
 		return entity.ReviewRebateClaim{}, ErrReviewRebateReviewerInvalid
 	}
 	original, err := GetReviewRebateClaimWithDB(db, id)
