@@ -720,7 +720,7 @@ func TestDefaultAISearchPromptCoversObjectiveAndTextQuestionTypes(t *testing.T) 
 		"简答题、问答题、阅读理解、大作业：必须回答全部小问",
 		"保留必要的推导、公式、依据和结论",
 		"图X为",
-		"只有在题目、选项和图片全部缺失、完全无法判断题意时",
+		aiSearchEvidenceContract,
 	} {
 		if !strings.Contains(prompt, expected) {
 			t.Fatalf("expected default prompt %q to contain %q", prompt, expected)
@@ -728,12 +728,12 @@ func TestDefaultAISearchPromptCoversObjectiveAndTextQuestionTypes(t *testing.T) 
 	}
 }
 
-func TestDefaultAISearchPromptKeepsStudentPersonaAndForbidsUncertainAnswers(t *testing.T) {
+func TestDefaultAISearchPromptKeepsStudentPersonaAndAbstainsWhenNecessary(t *testing.T) {
 	prompt := DefaultAISearchPrompt()
 	for _, expected := range []string{
 		"【作答身份】",
 		"第一人称作答",
-		"绝对不要用“不知道”“不确定”“无法确定”",
+		"无法确认时使用空 answers 数组",
 		"遇到“你能不能……”“你是否愿意……”这类表态题或自我要求题",
 		"直接给出正面、具体、可执行的承诺",
 	} {
@@ -751,7 +751,7 @@ func TestDefaultAISearchPromptIsSingleSourceSharedWithServiceLayer(t *testing.T)
 }
 
 // 回归：离散 LSI 系统差分方程题（图片以透明底 PNG 给出）曾经稳定返回「不确定」。
-// 用户提示必须带上图号对应关系、小问编号要求和禁止推脱的约束。
+// 用户提示必须带上图号对应关系、小问编号要求和证据不足时的 JSON 无解约束。
 func TestBuildAISearchPromptKeepsFormulaImageQuestionAnswerable(t *testing.T) {
 	const (
 		equationURL = "https://p.ananas.chaoxing.com/star3/origin/3969438ce57a85e4d3fa8d3faaa0bc87.png"
@@ -803,7 +803,7 @@ func TestBuildAISearchPromptKeepsFormulaImageQuestionAnswerable(t *testing.T) {
 		"1)求系统函数",
 		"3)求该因果稳定系统的单位冲激响应",
 		"按原编号完整回答每一问",
-		"不要返回“不确定”“不知道”或“无法确定”",
+		aiSearchEvidenceContract,
 	} {
 		if !strings.Contains(userText, check) {
 			t.Fatalf("expected user prompt %q to contain %q", userText, check)
@@ -902,6 +902,20 @@ func TestBuildAISearchPromptNormalizesChaoxingStyleOptionPrefixes(t *testing.T) 
 	for _, check := range unexpected {
 		if strings.Contains(prompt, check) {
 			t.Fatalf("expected prompt %q not to contain duplicated option prefix %q", prompt, check)
+		}
+	}
+}
+
+func TestT26EvidenceInsufficientInCommonFinalPrompts(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"built-in":       DefaultAISearchPrompt(),
+		"single request": buildAISearchPrompt(model.SearchRequest{Question: "合成练习：图缺失。"}),
+		"native rules":   aiSearchEvidenceAndDeliveryPrompt,
+		"native final":   buildAISearchBudgetPrompt(0, 0, 0, true),
+		"mcp final":      buildAIMCPBudgetPrompt(0, 0, 0, true),
+	} {
+		if !strings.Contains(prompt, `"answers":[]`) {
+			t.Errorf("%s does not permit a structured no-answer response", name)
 		}
 	}
 }

@@ -78,8 +78,8 @@ const aiSearchEvidenceAndDeliveryPrompt = `
 - 先规划搜索、浏览和最终作答的调用链，至少预留一次模型调用用于最终作答。搜索后再选择网页浏览需要两次后续模型调用；次数不足时选最能提升准确率的一步，不安排无法完成的后续链路。
 - 复杂项目只核验影响实现正确性的关键版本、接口和约束，资料足够就停止检索；优先交付覆盖核心要求的核心代码、配置及验证步骤，再补充细节，不因逐项搜集资料而遗漏实现或最终答案。
 - 本接口只提供文本作答和联网读取，不执行文件写入、构建、测试或打包，不声称已完成文件创建、构建、测试或打包；可以在答案文本中提供必要文件内容、实现代码及待实际执行的验证步骤。篇幅不足时明确已覆盖范围与待补充项，不假装完整交付。
-- 工具失败、资料不足或预算用尽时，利用已有信息完成全部小问，说明必要假设与未核验部分；不得编造资料、引用或工具结果，不再反复尝试已失败的同一操作。
-`
+- 工具失败或预算用尽时不再重试同一操作；现有证据充分才完成小问。不得编造资料、引用或工具结果。
+` + aiSearchEvidenceContract
 
 type openAITool struct {
 	Type     string               `json:"type"`
@@ -752,7 +752,7 @@ func buildAISearchBudgetPrompt(remainingModelCalls int, remainingSearches int, r
 		remainingWebReads = 0
 	}
 	if finalRound {
-		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，必须直接输出覆盖全部小问的最终答案 JSON，格式严格为 {\"answers\":[\"答案\"]}，不得调用工具，不得输出任何额外文字；基于已有资料作答，说明必要假设和未核验部分，不得编造依据或执行结果。", remainingModelCalls, remainingSearches, remainingWebReads)
+		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，必须直接输出最终答案 JSON，证据充分时覆盖全部小问，格式为 {\"answers\":[\"答案\"]}；缺失关键证据时返回 {\"answers\":[]}。不得调用工具或输出额外文字，不得编造依据。", remainingModelCalls, remainingSearches, remainingWebReads)
 	}
 	return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。%s", remainingModelCalls, remainingSearches, remainingWebReads, buildAIResearchBudgetGuidance(remainingModelCalls, remainingSearches, remainingWebReads))
 }

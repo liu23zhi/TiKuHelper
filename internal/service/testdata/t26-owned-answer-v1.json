@@ -1,0 +1,422 @@
+{
+  "version": "tiku-owned-answer/v1",
+  "scope": "Only first-party authored local samples; no course, exam, production data, hosted model or external tools.",
+  "cases": [
+    {
+      "id": "single",
+      "request": {
+        "question": "合成练习：哪项为颜色？",
+        "type": 0,
+        "options": [
+          "石块",
+          "蓝色",
+          "树枝"
+        ],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\":[\"B\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "蓝色"
+        ],
+        "legacyAnswer": "蓝色"
+      }
+    },
+    {
+      "id": "multiple",
+      "request": {
+        "question": "合成练习：以下哪些是颜色？",
+        "type": 1,
+        "options": [
+          "蓝",
+          "木块",
+          "绿",
+          "石块"
+        ],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\":[\"A. 蓝\",\"C. 绿\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "蓝",
+          "绿"
+        ],
+        "legacyAnswer": "蓝#绿"
+      }
+    },
+    {
+      "id": "judge-negative",
+      "request": {
+        "question": "合成练习：1 大于 2。",
+        "type": 3,
+        "options": [
+          "A. 正确",
+          "B. 错误"
+        ],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\":[\"错\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "错误"
+        ],
+        "legacyAnswer": "错误"
+      }
+    },
+    {
+      "id": "fill-repeat",
+      "request": {
+        "question": "合成练习：七的数字写法；再写一次。",
+        "type": 2,
+        "options": [],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\":[\"7\",\"7\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "7",
+          "7"
+        ],
+        "legacyAnswer": "7#7"
+      }
+    },
+    {
+      "id": "numbered-prose",
+      "request": {
+        "question": "合成练习：(1) 写二；(2) 写三。",
+        "type": 4,
+        "options": [],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\": [\"(1) 二\\n(2) 三\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "(1) 二\n(2) 三"
+        ],
+        "legacyAnswer": "(1) 二\n(2) 三"
+      }
+    },
+    {
+      "id": "numbered-array",
+      "request": {
+        "question": "合成短句：木与石。(1) 第一个字；(2) 第二个字。",
+        "type": 15,
+        "options": [],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\": [\"木\", \"石\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "木",
+          "石"
+        ],
+        "legacyAnswer": "木#石"
+      }
+    },
+    {
+      "id": "formula-code",
+      "request": {
+        "question": "合成练习：逐字抄写两个演示字符串，包括符号。",
+        "type": 4,
+        "options": [],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\": [\"x < y; C:\\\\tmp\\\\a\\nprintf(\\\"<tag>\\\");\", \"\\\\frac{a}{b}\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "x < y; C:\\tmp\\a\nprintf(\"<tag>\");",
+          "\\frac{a}{b}"
+        ],
+        "legacyAnswer": "x < y; C:\\tmp\\a\nprintf(\"<tag>\");#\\frac{a}{b}"
+      }
+    },
+    {
+      "id": "negative-single",
+      "request": {
+        "question": "合成练习：以下哪项不是绿？",
+        "type": 0,
+        "options": [
+          "绿",
+          "青",
+          "草绿"
+        ],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\":[\"B\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "青"
+        ],
+        "legacyAnswer": "青"
+      }
+    },
+    {
+      "id": "explicit-empty",
+      "request": {
+        "question": "合成练习：根据不可用的前置表填写编号。",
+        "type": 0,
+        "options": [
+          "甲",
+          "乙"
+        ],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\":[],\"answer\":\"A\"}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "missing-image",
+      "request": {
+        "question": "合成练习：必须依靠缺失的图片才能确定选择。",
+        "type": 1,
+        "options": [
+          "甲",
+          "乙"
+        ],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。",
+        "questionEvidence": {
+          "stemImages": [
+            {
+              "index": 0,
+              "alt": "故意缺失的合成色块",
+              "url": "http://127.0.0.1:1/owned-none.png"
+            }
+          ]
+        }
+      },
+      "rawModelFixture": "{\"answers\":[]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "unmatched-choice",
+      "request": {
+        "question": "合成练习：标出未知字母。",
+        "type": 0,
+        "options": [
+          "甲",
+          "乙"
+        ],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "{\"answers\":[\"Q\"]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "malformed-prose",
+      "request": {
+        "question": "合成练习：前置材料缺失。",
+        "type": 4,
+        "options": [],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。"
+      },
+      "rawModelFixture": "<escape>{\"answers\":[\"synthetic\"]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "tool-failure",
+      "request": {
+        "question": "合成练习：只有缺失的计算工具结果，不能确定。",
+        "type": 4,
+        "options": [],
+        "courseName": "合成离线练习",
+        "extra": "仅用于固定输入回放，无外部服务。",
+        "deepThinking": true
+      },
+      "rawModelFixture": "",
+      "transportFailure": true,
+      "expect": {
+        "errorCode": "UPSTREAM_ERROR"
+      }
+    },
+    {
+      "id": "fill-zero",
+      "request": {
+        "question": "合成练习：两个空分别是零和正十，按空位输出。",
+        "type": 2,
+        "options": [],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answers\":[\"0\",\"+10\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "0",
+          "+10"
+        ],
+        "legacyAnswer": "0#+10"
+      }
+    },
+    {
+      "id": "fill-hash-literal",
+      "request": {
+        "question": "合成练习：两个空输入相同的包含井号的标签。",
+        "type": 2,
+        "options": [],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answers\":[\"块#纸\",\"块#纸\"]}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "块#纸",
+          "块#纸"
+        ],
+        "legacyAnswer": "块#纸#块#纸"
+      }
+    },
+    {
+      "id": "multiple-partial",
+      "request": {
+        "question": "合成练习：选择两个颜色；夹具回复中第二项不在候选内。",
+        "type": 1,
+        "options": [
+          "蓝",
+          "绿",
+          "石块"
+        ],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answers\":[\"蓝\",\"Q\"]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "single-conflicting",
+      "request": {
+        "question": "合成练习：合成占位方块；夹具返回两个互斥选择。",
+        "type": 0,
+        "options": [
+          "甲",
+          "乙",
+          "丙"
+        ],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answers\":[\"甲\",\"乙\"]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "duplicate-option-text",
+      "request": {
+        "question": "合成练习：两个不同格子显示相同文字，无法仅凭文字区分。",
+        "type": 0,
+        "options": [
+          "色块",
+          "色块",
+          "其它"
+        ],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answers\":[\"色块\"]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "fill-null-member",
+      "request": {
+        "question": "合成练习：两个空，但第一空缺失。",
+        "type": 2,
+        "options": [],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answers\":[null,\"纸\"]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "fill-blank-member",
+      "request": {
+        "question": "合成练习：两个空，夹具给出一个空字符串和两个文本。",
+        "type": 2,
+        "options": [],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answers\":[\"清\",\"\",\"纸\"]}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "unrecognized-json",
+      "request": {
+        "question": "合成练习：请抄写给出的字，夹具却仅包含诊断字段。",
+        "type": 4,
+        "options": [],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"comment\":\"不应当被视为答案\"}",
+      "transportFailure": false,
+      "expect": {
+        "errorCode": "NO_ANSWER"
+      }
+    },
+    {
+      "id": "legacy-json-alias",
+      "request": {
+        "question": "合成练习：旧格式合成回复仍应兼容，保留换行。",
+        "type": 4,
+        "options": [],
+        "courseName": "自有离线练习",
+        "extra": "固定测试数据，只用于本机回放。"
+      },
+      "rawModelFixture": "{\"answer\":\"甲\\n乙\"}",
+      "transportFailure": false,
+      "expect": {
+        "answers": [
+          "甲\n乙"
+        ],
+        "legacyAnswer": "甲\n乙"
+      }
+    }
+  ]
+}

@@ -14,7 +14,7 @@ import (
 )
 
 // The documented answers key is authoritative even when it decodes to no answer.
-// Missing-key aliases and malformed-JSON free-text fallback remain compatible.
+// T26 keeps valid compatible aliases; conflicting, empty or malformed structures do not become text answers.
 func TestA01EmptyAnswersAuthority(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -26,9 +26,11 @@ func TestA01EmptyAnswersAuthority(t *testing.T) {
 		{"invalid_value_type_blocks_alias", `{"answers":false,"answer":"6"}`, []string{}},
 		{"nonempty_array_keeps_priority_and_repetition", `{"answers":["春天","春天"],"answer":"6"}`, []string{"春天", "春天"}},
 		{"nonempty_string_keeps_priority", `{"answers":"春天","answer":"6"}`, []string{"春天"}},
-		{"missing_answers_keeps_legacy_alias", `{"answer":"6","result":"7"}`, []string{"6"}},
-		{"missing_answers_keeps_alias_fallthrough", `{"answer":"","result":"7"}`, []string{"7"}},
-		{"malformed_JSON_keeps_free_text_fallback", `{"answers":["6"`, []string{`{"answers":["6"`}},
+		{"missing_answers_keeps_single_legacy_alias", `{"answer":"6"}`, []string{"6"}},
+		{"missing_answers_keeps_agreeing_legacy_aliases", `{"answer":"6","result":"6"}`, []string{"6"}},
+		{"missing_answers_rejects_conflicting_legacy_aliases", `{"answer":"6","result":"7"}`, []string{}},
+		{"missing_answers_rejects_empty_legacy_alias", `{"answer":"","result":"7"}`, []string{}},
+		{"malformed_JSON_is_not_legacy_plain_text", `{"answers":["6"`, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
