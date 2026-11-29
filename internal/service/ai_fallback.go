@@ -164,6 +164,16 @@ func SearchAIFallbackWithContext(ctx context.Context, db *gorm.DB, req model.Sea
 		return buildAIFallbackErrorResultWithUsage(AIFallbackErrorCodeNoAnswer, "未找到可用答案", usage, resolved.Config.Model)
 	}
 
+	totalReturned := 0
+	for _, group := range answers {
+		totalReturned += len(group)
+	}
+	// Positional or multi-item output cannot skip an item. The old single
+	// choice/judgement projector still tolerates one valid choice alongside
+	// legacy placeholders; the model JSON parser rejects mixed v1 arrays.
+	if req.Type != 0 && req.Type != 3 && len(normalizedAnswers) != totalReturned {
+		return buildAIFallbackErrorResultWithUsage(AIFallbackErrorCodeNoAnswer, "未找到可用答案", usage, resolved.Config.Model)
+	}
 	normalizedAnswers = normalizeAIFallbackAnswersForRequest(normalizedAnswers, req)
 	if len(normalizedAnswers) == 0 {
 		return buildAIFallbackErrorResultWithUsage(AIFallbackErrorCodeNoAnswer, "未找到可用答案", usage, resolved.Config.Model)
@@ -291,7 +301,11 @@ func normalizeAIFallbackAnswersForRequest(answers []string, req model.SearchRequ
 	}
 
 	if len(normalizedOptions) == 0 {
-		return dedupeAIFallbackAnswers(answers, util.AllowsRepeatedAnswers(req.Type))
+		distinct := dedupeAIFallbackAnswers(answers, util.AllowsRepeatedAnswers(req.Type))
+		if (req.Type == 0 || req.Type == 3) && len(distinct) != 1 {
+			return nil
+		}
+		return distinct
 	}
 
 	answerGroups := make([][]string, 0, len(answers))
@@ -355,7 +369,8 @@ func normalizeFreeTextAIFallbackAnswers(answers []string, options []string, ques
 			continue
 		}
 
-		if len(options) > 0 {
+		if len(options) > 0 && trimmed != "0" {
+			// Zero is a literal value, never a valid one-based option reference.
 			// 能映射到选项就映射，保证与选项格式一致（例如返回 "B" 转成选项文本）。
 			if mapped := mapAIFallbackAnswerToOptions(trimmed, options); len(mapped) > 0 {
 				for _, item := range mapped {
@@ -371,7 +386,7 @@ func normalizeFreeTextAIFallbackAnswers(answers []string, options []string, ques
 			}
 		}
 
-		if len(options) > 0 && !isUsableFreeTextAIFallbackAnswer(trimmed) {
+		if len(options) > 0 && trimmed != "0" && !isUsableFreeTextAIFallbackAnswer(trimmed) {
 			return nil // A missing option reference must not shift later slots.
 		}
 		if !preserveRepeatedAnswers {
@@ -493,7 +508,8 @@ func matchAIFallbackOption(answer string, options []string) string {
 
 func isUncertainAIFallbackAnswer(answer string) bool {
 	normalized := normalizeAIFallbackAnswerText(answer)
-	return normalized == "不确定" || normalized == "无法确定" || normalized == "不清楚" || normalized == "不太确定"
+	return normalized == "不确定" || normalized == "无法确定" || normalized == "不清楚" || normalized == "不太确定" ||
+		normalized == "不知道" || strings.EqualFold(normalized, "NO_ANSWER")
 }
 
 func isUnsafeToAnswerAIFallbackAnswer(answer string) bool {

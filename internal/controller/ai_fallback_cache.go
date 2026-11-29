@@ -82,6 +82,7 @@ func cloneAIFallbackResult(source service.AIFallbackResult) service.AIFallbackRe
 
 	if source.Result != nil {
 		answer := *source.Result
+		answer.Answers = append([]string(nil), answer.Answers...)
 		cloned.Result = &answer
 	}
 	if source.Error != nil {

@@ -24,19 +24,20 @@ func TestT26OwnedAnswerWireCorpus(t *testing.T) {
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != t26OwnedCorpusSHA {
 		t.Fatalf("frozen cross-repo corpus changed: %v", err)
 	}
+	type ownedAnswerCase struct {
+		ID               string              `json:"id"`
+		Request          model.SearchRequest `json:"request"`
+		Raw              string              `json:"rawModelFixture"`
+		TransportFailure bool                `json:"transportFailure"`
+		Expect           struct {
+			Answers   []string `json:"answers"`
+			Legacy    string   `json:"legacyAnswer"`
+			ErrorCode string   `json:"errorCode"`
+		} `json:"expect"`
+	}
 	var corpus struct {
-		Version string `json:"version"`
-		Cases   []struct {
-			ID               string              `json:"id"`
-			Request          model.SearchRequest `json:"request"`
-			Raw              string              `json:"rawModelFixture"`
-			TransportFailure bool                `json:"transportFailure"`
-			Expect           struct {
-				Answers   []string `json:"answers"`
-				Legacy    string   `json:"legacyAnswer"`
-				ErrorCode string   `json:"errorCode"`
-			} `json:"expect"`
-		} `json:"cases"`
+		Version string            `json:"version"`
+		Cases   []ownedAnswerCase `json:"cases"`
 	}
 	if err := json.Unmarshal(raw, &corpus); err != nil || corpus.Version != "tiku-owned-answer/v1" || len(corpus.Cases) != 22 {
 		t.Fatalf("unexpected corpus shape: %v", err)
@@ -51,7 +52,34 @@ func TestT26OwnedAnswerWireCorpus(t *testing.T) {
 		CorpusSHA string     `json:"corpusSHA256"`
 		Cases     []captured `json:"cases"`
 	}{Version: corpus.Version, CorpusSHA: t26OwnedCorpusSHA}
-	for _, row := range corpus.Cases {
+	// Additional provider-only review regressions. They do not change the
+	// frozen shared corpus or its output bytes.
+	rows := append([]ownedAnswerCase(nil), corpus.Cases...)
+	for _, test := range []struct {
+		id   string
+		kind int
+		raw  string
+	}{
+		{"review-partial-uncertainty", 2, `{"answers":["清","不确定","纸"]}`},
+		{"review-conflicting-legacy-alias", 4, `{"answer":"甲","答案":"乙"}`},
+		{"review-invalid-legacy-alias", 4, `{"answer":"甲","result":{"text":"乙"}}`},
+		{"review-paired-json-wrapper-plain", 4, `<json>缺失关键数据</json>`},
+		{"review-no-options-judgement-conflict", 3, `{"answers":["正确","错误"]}`},
+		{"review-mismatched-label", 0, `{"answers":["A. 乙"]}`},
+		{"review-zero-with-noisy-options", 2, `{"answers":["0"]}`},
+	} {
+		row := ownedAnswerCase{ID: test.id, Request: model.SearchRequest{Question: "合成练习：证据不足或冲突。", Type: test.kind}, Raw: test.raw}
+		row.Expect.ErrorCode = "NO_ANSWER"
+		if test.id == "review-mismatched-label" {
+			row.Request.Options = []string{"甲", "乙"}
+		}
+		if test.id == "review-zero-with-noisy-options" {
+			row.Request.Options = []string{"编辑器字体设置", "边距"}
+			row.Expect.ErrorCode, row.Expect.Answers, row.Expect.Legacy = "", []string{"0"}, "0"
+		}
+		rows = append(rows, row)
+	}
+	for i, row := range rows {
 		t.Run(row.ID, func(t *testing.T) {
 			// This test's only model endpoint is owned. The input images are
 			// deliberately absent fixtures, not downloaded real exercise media.
@@ -99,7 +127,9 @@ func TestT26OwnedAnswerWireCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wired.Cases = append(wired.Cases, captured{ID: row.ID, BodyUTF8: string(payload), BodySHA: fmt.Sprintf("%x", sha256.Sum256(payload))})
+			if i < len(corpus.Cases) {
+				wired.Cases = append(wired.Cases, captured{ID: row.ID, BodyUTF8: string(payload), BodySHA: fmt.Sprintf("%x", sha256.Sum256(payload))})
+			}
 			var got struct {
 				Success bool `json:"success"`
 				Result  *struct {

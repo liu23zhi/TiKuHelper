@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1580,7 +1581,7 @@ func (in *ChatGptClient) requestStreamAnswerDetailed(parentCtx context.Context, 
 				Stream: true,
 				Store:  false,
 				Input: []any{
-					buildAIResponsesMessage("system", systemPrompt+"\n本轮不提供任何联网/读取工具，请直接输出最终答案 JSON。"),
+					buildAIResponsesMessage("system", systemPrompt+"\n本轮不提供任何联网/读取工具，请直接输出最终答案 JSON。\n"+aiSearchEvidenceContract),
 					buildAIResponsesMessage("user", buildAIResponsesContentParts(userPromptParts)),
 				},
 				MaxOutputTokens: aiToolMaxOutputTokens,
@@ -1881,13 +1882,17 @@ func parseAISearchAnswers(content string, options []string, questionType int) []
 	// A malformed or unrecognized structured reply is not a free-text answer.
 	// Preserve the legacy plain-text path only for replies that never claim
 	// to be a JSON document or one of the recognized wrappers.
-	lower := strings.ToLower(trimmed)
-	if lower == "null" || strings.ContainsAny(trimmed[:1], "{[") ||
-		strings.HasPrefix(lower, "```") || strings.HasPrefix(lower, "<escape>") ||
-		strings.HasPrefix(lower, "<json>") || strings.HasPrefix(lower, "<answer>") {
+	if looksLikeStructuredAnswer(trimmed) || looksLikeStructuredAnswer(strings.TrimSpace(strings.TrimPrefix(content, "\ufeff"))) {
 		return nil
 	}
 	return normalizeAISearchAnswers([]string{trimmed}, options, questionType)
+}
+
+func looksLikeStructuredAnswer(value string) bool {
+	lower := strings.ToLower(value)
+	return lower == "null" || strings.HasPrefix(lower, "{") || strings.HasPrefix(lower, "[") ||
+		strings.HasPrefix(lower, "```") || strings.HasPrefix(lower, "<escape>") ||
+		strings.HasPrefix(lower, "<json>") || strings.HasPrefix(lower, "<answer>")
 }
 
 // parseAISearchAnswersJSON accepts only a complete, recognized answer JSON
@@ -1993,11 +1998,13 @@ func extractAISearchAnswersFromJSON(content string) (answers []string, structure
 		if !ok {
 			continue
 		}
-		if decoded := decodeAISearchAnswerValue(value); len(decoded) > 0 {
-			return decoded, true
+		decoded := decodeAISearchAnswerValue(value)
+		if len(decoded) == 0 || (structured && !slices.Equal(answers, decoded)) {
+			return nil, true // Ambiguous or incomplete legacy candidates are not answers.
 		}
+		answers, structured = decoded, true
 	}
-	return nil, structured
+	return answers, structured
 }
 
 // decodeAISearchAnswerValue 把答案值解析成字符串列表（兼容字符串与字符串数组）。
@@ -2026,6 +2033,12 @@ func decodeAISearchStringArray(raw []byte) ([]string, bool) {
 		if json.Unmarshal(value, &item) != nil || strings.TrimSpace(item) == "" {
 			return nil, true
 		}
+		if len(values) > 1 {
+			switch strings.ToLower(strings.TrimSpace(item)) {
+			case "不确定", "无法确定", "不清楚", "不太确定", "不知道", "no_answer":
+				return nil, true
+			}
+		}
 		result = append(result, item)
 	}
 	return result, true
@@ -2040,7 +2053,7 @@ func normalizeAISearchAnswers(rawAnswers []string, options []string, questionTyp
 	for _, rawAnswer := range rawAnswers {
 		resolved := resolveAISearchAnswer(rawAnswer, options, questionType)
 		if resolved == "" {
-			continue
+			return nil // Never shift a structured group past an invalid item.
 		}
 		if !preserveRepeatedAnswers {
 			if _, ok := seen[resolved]; ok {
@@ -2066,25 +2079,47 @@ func resolveAISearchAnswer(answer string, options []string, questionType int) st
 	normalizedOptions := util.FormatOptions(options, questionType)
 	normalizedAnswer := util.FormatString(trimmed)
 
-	if mapped := matchAISearchOptionByLabel(normalizedAnswer, normalizedOptions); mapped != "" {
+	if mapped := matchAISearchOptionByText(normalizedAnswer, normalizedOptions); mapped != "" {
+		return mapped
+	}
+	if mapped, labeled := matchAISearchOptionByLabel(normalizedAnswer, normalizedOptions, questionType); labeled {
 		return mapped
 	}
 	if mapped := matchAISearchJudgementOption(normalizedAnswer, normalizedOptions); mapped != "" {
-		return mapped
-	}
-	if mapped := matchAISearchOptionByText(normalizedAnswer, normalizedOptions); mapped != "" {
 		return mapped
 	}
 
 	return trimmed
 }
 
-func matchAISearchOptionByLabel(answer string, options []string) string {
+func matchAISearchOptionByLabel(answer string, options []string, questionType int) (string, bool) {
 	index := extractAISearchOptionIndex(answer)
-	if index < 0 || index >= len(options) {
-		return ""
+	if index < 0 || len(options) == 0 {
+		return "", false
 	}
-	return strings.TrimSpace(options[index])
+	if index >= len(options) {
+		return "", true
+	}
+	option := strings.TrimSpace(options[index])
+	source := []rune(strings.TrimSpace(answer))
+	tailIndex := 1
+	if strings.ContainsRune("(（[【", source[0]) {
+		tailIndex = 3
+	}
+	tail := strings.TrimLeftFunc(string(source[tailIndex:]), func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(".、:：)）]】", r)
+	})
+	if tail == "" || util.FormatString(tail) == util.FormatString(option) {
+		return option, true
+	}
+	if questionType == 3 {
+		given, validGiven := aiSearchJudgementPolarity(tail)
+		actual, validActual := aiSearchJudgementPolarity(option)
+		if validGiven && validActual && given == actual {
+			return option, true
+		}
+	}
+	return "", true // A label plus conflicting text cannot choose either.
 }
 
 func matchAISearchOptionByText(answer string, options []string) string {
@@ -2093,7 +2128,7 @@ func matchAISearchOptionByText(answer string, options []string) string {
 		if trimmedOption == "" {
 			continue
 		}
-		if strings.EqualFold(answer, trimmedOption) {
+		if answer == util.FormatString(trimmedOption) {
 			return trimmedOption
 		}
 	}

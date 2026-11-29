@@ -905,3 +905,17 @@ func TestBuildAISearchPromptNormalizesChaoxingStyleOptionPrefixes(t *testing.T) 
 		}
 	}
 }
+
+func TestT26EvidenceInsufficientInCommonFinalPrompts(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"built-in":       DefaultAISearchPrompt(),
+		"single request": buildAISearchPrompt(model.SearchRequest{Question: "合成练习：图缺失。"}),
+		"native rules":   aiSearchEvidenceAndDeliveryPrompt,
+		"native final":   buildAISearchBudgetPrompt(0, 0, 0, true),
+		"mcp final":      buildAIMCPBudgetPrompt(0, 0, 0, true),
+	} {
+		if !strings.Contains(prompt, `"answers":[]`) {
+			t.Errorf("%s does not permit a structured no-answer response", name)
+		}
+	}
+}
