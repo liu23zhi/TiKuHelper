@@ -93,6 +93,16 @@ export function createReviewRebateProgram(data) {
   return request({ errorFeedback: 'local', url: `${adminBase}/programs`, method: 'post', data })
 }
 
+// 待人工通知的独立配置（TODO.md §16.5）。响应里的 webhookUrl 恒为空，
+// 只有 preview（掩码）与 configured（配没配）。
+export function getReviewRebateNotifySettings() {
+  return request({ errorFeedback: 'local', url: `${adminBase}/notifications`, method: 'get' })
+}
+
+export function updateReviewRebateNotifySettings(data) {
+  return request({ errorFeedback: 'local', url: `${adminBase}/notifications`, method: 'put', data })
+}
+
 export function getReviewRebateRules() {
   return request({ errorFeedback: 'local', url: `${adminBase}/rules`, method: 'get' })
 }

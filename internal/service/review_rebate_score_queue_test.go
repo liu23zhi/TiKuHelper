@@ -17,6 +17,16 @@ import (
 //  2. 队列满时入队返回 false，调用方据此知道「这次没排上」；
 //  3. 活动关闭后 worker 不打分 —— 关闭态下打分等于绕过运营开关。
 
+// newIsolatedReviewRebateScorerTestDB 把工作目录切到临时目录再建库。
+//
+// 为什么必须：CreateReviewRebateClaimWithDB 会把截图路径按相对路径落盘，
+// 不切目录就会在仓库里长出 internal/service/data/review-rebate/… 的测试残渣。
+func newIsolatedReviewRebateScorerTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	return newReviewRebateScorerTestDB(t)
+}
+
 func seedDispatchedReviewRebateClaim(t *testing.T, db *gorm.DB, userID int32, seed string) (entity.ReviewRebateClaim, entity.ReviewRebateProgram) {
 	t.Helper()
 	user := seedReviewRebateUser(t, db, userID, "rr-dispatch-"+seed, "user")
@@ -66,7 +76,7 @@ func fixedScoreScorer(stars, contentScore int, confidence float64) ReviewRebateS
 }
 
 func TestReviewRebateScoreDispatcherScoresSubmittedClaim(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	claim, program := seedDispatchedReviewRebateClaim(t, db, 91, "dispatch-ok")
 	// 必须有一条命中规则，否则打分会落到 below_threshold —— 那是「打分做完了但没有金额」，
@@ -97,7 +107,7 @@ func TestReviewRebateScoreDispatcherScoresSubmittedClaim(t *testing.T) {
 }
 
 func TestReviewRebateScoreDispatcherScoresOncePerClaim(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	claim, program := seedDispatchedReviewRebateClaim(t, db, 94, "dispatch-once")
 	seedReviewRebateRule(t, db, entity.ReviewRebateRule{
@@ -132,7 +142,7 @@ func TestReviewRebateScoreDispatcherScoresOncePerClaim(t *testing.T) {
 }
 
 func TestReviewRebateScoreDispatcherRejectsWhenQueueIsFull(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	claim, _ := seedDispatchedReviewRebateClaim(t, db, 92, "dispatch-full")
 
@@ -147,7 +157,7 @@ func TestReviewRebateScoreDispatcherRejectsWhenQueueIsFull(t *testing.T) {
 }
 
 func TestReviewRebateScoreDispatcherSkipsWhenProgramIsDisabled(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	claim, program := seedDispatchedReviewRebateClaim(t, db, 93, "dispatch-off")
 	// 关掉活动行（GetReviewRebateEnabledWithDB 判的是活动 enabled，不是遗留总开关键）。

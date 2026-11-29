@@ -51,6 +51,7 @@ const (
 	ReviewRebateNotifyStatusFailed         = "failed"
 	ReviewRebateNotifyReasonLowConfidence  = "low_confidence"
 	ReviewRebateNotifyReasonNoRule         = "no_rule"
+	ReviewRebateNotifyReasonManualRule     = "manual_rule"
 	ReviewRebateNotifyReasonScoreFailed    = "score_failed"
 	ReviewRebateNotifyReasonAutoUnfinished = "auto_unfinished"
 )

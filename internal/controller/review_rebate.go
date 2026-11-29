@@ -465,6 +465,58 @@ func AdminUpdateReviewRebateProgram(c *gin.Context) {
 	c.JSON(http.StatusOK, program)
 }
 
+// AdminReviewRebateNotifySettings 返回待人工通知的独立配置（管理员）。
+//
+// 响应里的 webhookUrl 恒为空串：它是带凭据的地址，前端只需知道「配没配」和掩码。
+func AdminReviewRebateNotifySettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireAdmin(c) {
+		return
+	}
+	db, err := requireReviewRebateDB()
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	settings, err := service.GetReviewRebateNotifySettingsWithDB(db)
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, settings)
+}
+
+// AdminUpdateReviewRebateNotifySettings 保存待人工通知配置（管理员）。
+func AdminUpdateReviewRebateNotifySettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireAdmin(c) {
+		return
+	}
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	var input service.UpdateReviewRebateNotifySettingsInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请求体格式无效"})
+		return
+	}
+	db, err := requireReviewRebateDB()
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	settings, err := service.UpdateReviewRebateNotifySettingsWithDB(db, input)
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	recordAccountAudit(c, &operator, "review_rebate", 5, "更新评价返现待人工通知配置", map[string]any{
+		"enabled": settings.Enabled,
+	})
+	c.JSON(http.StatusOK, settings)
+}
+
 // AdminReviewRebateRules 返回规则表（管理员，programId 可选筛选）。
 func AdminReviewRebateRules(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")

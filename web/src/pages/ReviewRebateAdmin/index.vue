@@ -127,6 +127,9 @@
         <a-empty v-else-if="rulesLoaded && !loading" description="还没有配置任何规则；没有规则时所有提交都会判为未达门槛。" />
       </ConsolePanel>
 
+      <!-- ── 待人工通知（TODO.md §16.5）────────────────────────────── -->
+      <ReviewRebateNotificationSettingsPanel />
+
       <!-- ── 待审列表 ────────────────────────────────────────────── -->
       <ConsolePanel title="提交列表" description="置信度低于门槛的行会有标记；批准会按命中规则发放赠金，拒绝必须填写理由。">
         <template #actions>
@@ -463,6 +466,7 @@ import {
 } from '@/api/ReviewRebateApi'
 import { notifyReviewRebateAvailabilityChanged } from '@/utils/reviewRebateAvailability'
 import ReviewRebateVerificationDialog from './VerificationDialog.vue'
+import ReviewRebateNotificationSettingsPanel from '@/components/ReviewRebateNotificationSettingsPanel.vue'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
@@ -525,7 +529,7 @@ const emptyClaimFilters = () => ({ status: undefined, userId: '', createdFrom: '
 
 export default {
   name: 'ReviewRebateAdminPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
   setup() {
     const route = useRoute()
     const prefix = 'review-rebate-admin-' + useId()

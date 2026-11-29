@@ -18,7 +18,7 @@ import (
 //   - 自动驳回不产生 award，理由带规则里填的用户可见文案。
 
 func TestReviewRebateAutoApproveWhenEvidenceIsSufficient(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	user := seedReviewRebateUser(t, db, 201, "rr-auto-approve", "user")
 	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)
@@ -62,7 +62,7 @@ func TestReviewRebateAutoApproveWhenEvidenceIsSufficient(t *testing.T) {
 }
 
 func TestReviewRebateAutoDecisionSkipsStubScorer(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	user := seedReviewRebateUser(t, db, 202, "rr-auto-stub", "user")
 	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)
@@ -102,7 +102,7 @@ func TestReviewRebateAutoDecisionSkipsStubScorer(t *testing.T) {
 }
 
 func TestReviewRebateAutoDecisionSkipsLowConfidence(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	user := seedReviewRebateUser(t, db, 203, "rr-auto-lowconf", "user")
 	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)
@@ -131,7 +131,7 @@ func TestReviewRebateAutoDecisionSkipsLowConfidence(t *testing.T) {
 }
 
 func TestReviewRebateAutoDecisionSkipsManualRule(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	user := seedReviewRebateUser(t, db, 204, "rr-auto-manual", "user")
 	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)
@@ -170,7 +170,7 @@ func TestReviewRebateAutoDecisionSkipsManualRule(t *testing.T) {
 // 只能留下一条 award —— 这条由 award 的 claim_id 唯一索引兜底，
 // 用例要证明的是「第二次不会变成 500，也不会多一条钱」。
 func TestReviewRebateAutoDecisionIsIdempotentUnderConcurrency(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	user := seedReviewRebateUser(t, db, 206, "rr-auto-idem", "user")
 	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)
@@ -215,7 +215,7 @@ func TestReviewRebateAutoDecisionIsIdempotentUnderConcurrency(t *testing.T) {
 }
 
 func TestReviewRebateAutoRejectUsesRuleReason(t *testing.T) {
-	db := newReviewRebateScorerTestDB(t)
+	db := newIsolatedReviewRebateScorerTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	user := seedReviewRebateUser(t, db, 205, "rr-auto-reject", "user")
 	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)

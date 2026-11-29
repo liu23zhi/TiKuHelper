@@ -508,6 +508,8 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/admin/review-rebate/programs", controller.Auth, middleware.RequireAdmin, controller.AdminReviewRebatePrograms)
 	apiRouter.POST("/admin/review-rebate/programs", controller.Auth, middleware.RequireAdmin, controller.AdminCreateReviewRebateProgram)
 	apiRouter.PUT("/admin/review-rebate/programs/:id", controller.Auth, middleware.RequireAdmin, controller.AdminUpdateReviewRebateProgram)
+	apiRouter.GET("/admin/review-rebate/notifications", controller.Auth, middleware.RequireAdmin, controller.AdminReviewRebateNotifySettings)
+	apiRouter.PUT("/admin/review-rebate/notifications", controller.Auth, middleware.RequireAdmin, controller.AdminUpdateReviewRebateNotifySettings)
 	apiRouter.GET("/admin/review-rebate/rules", controller.Auth, middleware.RequireAdmin, controller.AdminReviewRebateRules)
 	apiRouter.POST("/admin/review-rebate/rules", controller.Auth, middleware.RequireAdmin, controller.AdminCreateReviewRebateRule)
 	apiRouter.PUT("/admin/review-rebate/rules/:id", controller.Auth, middleware.RequireAdmin, controller.AdminUpdateReviewRebateRule)

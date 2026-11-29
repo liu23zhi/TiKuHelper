@@ -539,6 +539,8 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 			_ = reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).
 				Where("id = ? AND agent_score_run = ?", id, run).
 				UpdateColumn("agent_score_run", reviewRebateScoreFailed).Error
+			// 评分失败同样是一条待办（用户提交了、系统没判出来），必须通知。
+			enqueueReviewRebateManualNotificationBestEffort(db, id, entity.ReviewRebateNotifyReasonScoreFailed)
 		}
 	}()
 	score, err := scorer.Score(snapshot)
@@ -640,6 +642,23 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 		if res.RowsAffected != 1 {
 			return ErrReviewRebateClaimState
 		}
+		// 待人工事件与状态在**同一事务**里登记（TODO.md §16.5 要求先落状态再发送）。
+		// 登记失败只记日志：通知是运营便利，不能让一条待办反而把评分回滚。
+		notifyReason := ""
+		switch {
+		case status == entity.ReviewRebateStatusPendingReview:
+			notifyReason = entity.ReviewRebateNotifyReasonLowConfidence
+		case status == entity.ReviewRebateStatusBelowThreshold:
+			notifyReason = entity.ReviewRebateNotifyReasonNoRule
+		case status == entity.ReviewRebateStatusScored && matchedRuleID > 0 && autoAction == "":
+			// 命中规则但规则要求人工：这也是一条待办，只是金额已经算好。
+			notifyReason = entity.ReviewRebateNotifyReasonManualRule
+		}
+		if notifyReason != "" {
+			if err := EnqueueReviewRebateManualNotificationInTx(tx, claim.ID, notifyReason); err != nil {
+				logger.SysWarn("评价返现待人工通知登记失败: " + logger.RedactSecrets(err.Error()))
+			}
+		}
 		return reviewRebateSession(tx).Model(&entity.ReviewRebateClaim{}).Where("id = ?", claim.ID).Take(&scored).Error
 	})
 	if txErr != nil {
@@ -703,6 +722,7 @@ func reviewRebateApplyAutoDecision(db *gorm.DB, claim entity.ReviewRebateClaim, 
 		_ = reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).Where("id = ?", claim.ID).
 			UpdateColumn("review_note",
 				ReviewRebateSystemReviewNotePrefix+"自动处置未完成，请人工复核（"+logger.RedactSecrets(err.Error())+"）").Error
+		enqueueReviewRebateManualNotificationBestEffort(db, claim.ID, entity.ReviewRebateNotifyReasonAutoUnfinished)
 	}
 }
 
