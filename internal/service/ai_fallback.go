@@ -46,8 +46,9 @@ type AIFallbackResult struct {
 }
 
 type AIFallbackAnswer struct {
-	Question string `json:"question,omitempty"`
-	Answer   string `json:"answer,omitempty"`
+	Question string   `json:"question,omitempty"`
+	Answer   string   `json:"answer,omitempty"`  // Legacy display only; it has no delimiter escaping.
+	Answers  []string `json:"answers,omitempty"` // Ordered canonical values, including repeated slots.
 }
 
 type AIFallbackError struct {
@@ -173,6 +174,7 @@ func SearchAIFallbackWithContext(ctx context.Context, db *gorm.DB, req model.Sea
 		Result: &AIFallbackAnswer{
 			Question: question,
 			Answer:   strings.Join(normalizedAnswers, "#"),
+			Answers:  normalizedAnswers,
 		},
 		Usage: usage,
 		Model: resolved.Config.Model,
@@ -293,15 +295,19 @@ func normalizeAIFallbackAnswersForRequest(answers []string, req model.SearchRequ
 	}
 
 	answerGroups := make([][]string, 0, len(answers))
+	distinct := make(map[string]struct{})
 	for _, answer := range answers {
 		mapped := mapAIFallbackAnswerToOptions(strings.TrimSpace(answer), normalizedOptions)
 		if len(mapped) == 0 {
-			continue
+			return nil // A partial candidate is not a verified choice set.
+		}
+		for _, item := range mapped {
+			distinct[item] = struct{}{}
 		}
 		answerGroups = append(answerGroups, mapped)
 	}
-	if len(answerGroups) == 0 {
-		return nil
+	if (req.Type == 0 || req.Type == 3) && len(distinct) != 1 {
+		return nil // Never project the first element of conflicting choices.
 	}
 
 	// 多选题：模型常把选中的多个选项拆成 answers 数组的多个元素
@@ -365,8 +371,8 @@ func normalizeFreeTextAIFallbackAnswers(answers []string, options []string, ques
 			}
 		}
 
-		if !isUsableFreeTextAIFallbackAnswer(trimmed) {
-			continue
+		if len(options) > 0 && !isUsableFreeTextAIFallbackAnswer(trimmed) {
+			return nil // A missing option reference must not shift later slots.
 		}
 		if !preserveRepeatedAnswers {
 			if _, exists := seen[trimmed]; exists {
@@ -459,6 +465,9 @@ func mapAIFallbackAnswerToOptions(answer string, options []string) []string {
 		seen := make(map[string]struct{})
 		for _, part := range parts {
 			mapped := mapAIFallbackAnswerToOptions(part, options)
+			if len(mapped) == 0 {
+				return nil
+			}
 			for _, item := range mapped {
 				if _, exists := seen[item]; exists {
 					continue
