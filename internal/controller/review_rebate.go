@@ -305,6 +305,15 @@ func CreateReviewRebateClaim(c *gin.Context) {
 		"status":    claim.Status,
 	})
 
+	// 提交即评分（TODO.md §16.3）：入队失败不影响本次提交 —— claim 已经落库，
+	// 管理端会看到一条「待评分」并可以手动触发。反过来把入队失败当提交失败，
+	// 会让用户为一次已经成功的上传重传截图。
+	if db, dbErr := requireReviewRebateDB(); dbErr == nil {
+		if !service.EnqueueReviewRebateScore(db, claim.ID) {
+			logger.SysWarn("评价返现评分队列已满，提交 " + strconv.Itoa(int(claim.ID)) + " 保持待评分")
+		}
+	}
+
 	c.JSON(http.StatusCreated, gin.H{
 		"id":        claim.ID,
 		"programId": claim.ProgramID,
