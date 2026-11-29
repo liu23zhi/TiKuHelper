@@ -74,6 +74,14 @@ func ensureReviewRebateSchema(db *gorm.DB) error {
 			}
 		}
 	}
+	// 新表同样不受一次性标记约束：标记写过之后不会再 AutoMigrate，
+	// 后来新增的通知表必须在老库上单独建出来。
+	if db.Migrator().HasTable(entity.TableNameReviewRebateClaim) &&
+		!db.Migrator().HasTable(entity.TableNameReviewRebateNotification) {
+		if err := db.AutoMigrate(&entity.ReviewRebateNotification{}); err != nil {
+			return fmt.Errorf("create review_rebate_notifications fail: %w", err)
+		}
+	}
 	if systemSettingFlagIsSet(db, reviewRebateSchemaReadyKey) {
 		return ensureReviewRebateStoreSchema(db)
 	}
@@ -169,6 +177,9 @@ func applyReviewRebateSchema(db *gorm.DB) (bool, error) {
 	}
 	if err := db.AutoMigrate(&entity.ReviewRebateAward{}); err != nil {
 		return false, fmt.Errorf("create review_rebate_awards fail: %w", err)
+	}
+	if err := db.AutoMigrate(&entity.ReviewRebateNotification{}); err != nil {
+		return false, fmt.Errorf("create review_rebate_notifications fail: %w", err)
 	}
 	return true, nil
 }

@@ -67,3 +67,31 @@ func TestEnsureReviewRebateSchemaAddsRuleActionColumnToMarkedDatabase(t *testing
 		t.Fatalf("action after idempotent re-run = %q, want manual", again.Action)
 	}
 }
+
+// TODO.md §16.5：通知表是后加的表，一次性标记写过之后 AutoMigrate 不会再跑，
+// 必须在老库上单独建出来 —— 否则升级后 Enqueue 直接报表不存在。
+func TestEnsureReviewRebateSchemaCreatesNotificationTableOnMarkedDatabase(t *testing.T) {
+	db := newReviewRebateMigrationTestDB(t)
+	if err := db.AutoMigrate(&entity.User{}, &entity.SystemSetting{}); err != nil {
+		t.Fatalf("migrate base: %v", err)
+	}
+	if err := ensureReviewRebateSchema(db); err != nil {
+		t.Fatalf("initial migrate: %v", err)
+	}
+	if err := db.Migrator().DropTable(entity.TableNameReviewRebateNotification); err != nil {
+		t.Skipf("this sqlite build cannot drop tables: %v", err)
+	}
+	if !systemSettingFlagIsSet(db, reviewRebateSchemaReadyKey) {
+		t.Fatal("precondition: the one-shot migration flag must already be written")
+	}
+	if err := ensureReviewRebateSchema(db); err != nil {
+		t.Fatalf("re-run must create the notification table even when the flag is set: %v", err)
+	}
+	if !db.Migrator().HasTable(entity.TableNameReviewRebateNotification) {
+		t.Fatal("expected review_rebate_notifications to be created")
+	}
+	// 幂等：再跑一次不报错。
+	if err := ensureReviewRebateSchema(db); err != nil {
+		t.Fatalf("idempotent re-run: %v", err)
+	}
+}

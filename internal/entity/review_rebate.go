@@ -9,6 +9,7 @@ const (
 	TableNameReviewRebateAward        = "review_rebate_awards"
 	TableNameReviewRebateVerification = "review_rebate_verifications"
 	TableNameReviewRebateClawback     = "review_rebate_clawbacks"
+	TableNameReviewRebateNotification = "review_rebate_notifications"
 
 	ReviewRebateSourceEdge   = "edge"
 	ReviewRebateSourceChrome = "chrome"
@@ -39,6 +40,19 @@ const (
 	ReviewRebateRuleActionManual  = "manual"  // 交人工复核（默认）
 	ReviewRebateRuleActionApprove = "approve" // 证据充分时系统按规则批准
 	ReviewRebateRuleActionReject  = "reject"  // 证据充分时系统按规则驳回
+
+	// 待人工通知（TODO.md §16.5）。
+	//
+	// 事件 ID 由 claimID + reason 生成，**不含时间戳**：重试、重跑、进程重启
+	// 都必须落到同一个事件上，否则「同一条提交转人工」会被推送多次。
+	ReviewRebateNotifyKindManualReview     = "manual_review"
+	ReviewRebateNotifyStatusPending        = "pending"
+	ReviewRebateNotifyStatusSent           = "sent"
+	ReviewRebateNotifyStatusFailed         = "failed"
+	ReviewRebateNotifyReasonLowConfidence  = "low_confidence"
+	ReviewRebateNotifyReasonNoRule         = "no_rule"
+	ReviewRebateNotifyReasonScoreFailed    = "score_failed"
+	ReviewRebateNotifyReasonAutoUnfinished = "auto_unfinished"
 )
 
 // ReviewRebateProgram 是一个评价返现活动的配置。
@@ -220,3 +234,26 @@ type ReviewRebateClawback struct {
 }
 
 func (*ReviewRebateClawback) TableName() string { return TableNameReviewRebateClawback }
+
+// ReviewRebateNotification 是一条「转入人工复核」的通知事件。
+//
+// 为什么落库而不是直接发：TODO.md §16.5 要求「先保存待人工状态，再异步发送」。
+// 落库让发送失败可以重试、可以统计，而不会因为 webhook 抖动丢掉一条待办；
+// 也不会因为发送失败回滚提交本身（提交是用户行为，通知是运营便利）。
+//
+// EventID 唯一索引是幂等的机械保证：重复入队撞键即忽略，不依赖调用方先查。
+type ReviewRebateNotification struct {
+	ID      int32  `gorm:"primaryKey;autoIncrement" json:"id"`
+	EventID string `gorm:"column:event_id;type:varchar(64);not null;uniqueIndex" json:"eventId"`
+	ClaimID int32  `gorm:"column:claim_id;type:int(11);not null;index" json:"claimId"`
+	Kind    string `gorm:"column:kind;type:varchar(32);not null;default:'manual_review'" json:"kind"`
+	Reason  string `gorm:"column:reason;type:varchar(64);not null;default:''" json:"reason"`
+	Status  string `gorm:"column:status;type:varchar(16);not null;default:'pending';index" json:"status"`
+	// Attempts 是已尝试发送次数；达到上限后置 failed，不再自动重试。
+	Attempts  int        `gorm:"column:attempts;type:int(11);not null;default:0" json:"attempts"`
+	LastError string     `gorm:"column:last_error;type:varchar(255);not null;default:''" json:"lastError"`
+	CreatedAt time.Time  `gorm:"column:created_at;autoCreateTime;index" json:"createdAt"`
+	SentAt    *time.Time `gorm:"column:sent_at" json:"sentAt,omitempty"`
+}
+
+func (*ReviewRebateNotification) TableName() string { return TableNameReviewRebateNotification }
