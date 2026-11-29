@@ -198,7 +198,7 @@ func TestA01OfflineQualitySampleMatrixSearch(t *testing.T) {
 					content = "6"
 				case "A01_S07_MALFORMED_JSON_LEGACY":
 					content = `{"answers":["6"`
-					want = []string{content}
+					want = nil // T26: malformed structured data is not an answer.
 				case "A01_S08_EMPTY_ANSWERS":
 					content, want = `{"answers":[]}`, []string{}
 				case "A01_S09_MATERIAL_COPY_ACCEPTED":
@@ -210,7 +210,7 @@ func TestA01OfflineQualitySampleMatrixSearch(t *testing.T) {
 				r["JSON_syntax_valid"] = json.Valid([]byte(content))
 				r["equals_synthetic_gold6"] = reflect.DeepEqual(got, []string{"6"})
 				r["semantic_model_quality_evaluated"] = false
-				guard(reflect.DeepEqual(got, want), "freeze current answers/fallback behavior, not new refusal policy")
+				guard(reflect.DeepEqual(got, want), "verify the declared answer contract independently of model quality")
 			case "A01_S10_TOOL_FAILURE", "A01_S11_TOOL_UNKNOWN_ARGUMENT", "A01_S12_TOOL_MULTIPLE_JSON":
 				arguments := `{"query":"合成算术6"}`
 				if id == "A01_S11_TOOL_UNKNOWN_ARGUMENT" {

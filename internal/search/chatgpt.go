@@ -1906,7 +1906,9 @@ func parseAISearchAnswersJSON(content string, options []string, questionType int
 	if jsonArray, ok := decodeAISearchStringArray([]byte(trimmed)); ok {
 		return normalizeAISearchAnswers(jsonArray, options, questionType), nil
 	}
-	answers, structured := extractAISearchAnswersFromJSON(trimmed)
+	answers, structured := extractAISearchAnswersFromJSON(trimmed, func(values []string) []string {
+		return normalizeAISearchAnswers(values, options, questionType)
+	})
 	if !structured {
 		return nil, fmt.Errorf("答案JSON缺少 answers 字段")
 	}
@@ -1962,7 +1964,7 @@ var aiSearchLooseAnswerKeys = []string{"answers", "answer", "答案", "正确答
 //
 // structured=true 表示「这是结构化答案 JSON」——即使 answers 是空数组，
 // 也必须按空答案处理（NO_ANSWER），不能回退成把整段 JSON 当答案。
-func extractAISearchAnswersFromJSON(content string) (answers []string, structured bool) {
+func extractAISearchAnswersFromJSON(content string, canonicalize func([]string) []string) (answers []string, structured bool) {
 	decoder := json.NewDecoder(strings.NewReader(content))
 	if first, err := decoder.Token(); err != nil || first != json.Delim('{') {
 		return nil, false
@@ -1993,16 +1995,24 @@ func extractAISearchAnswersFromJSON(content string) (answers []string, structure
 		// never fall through to a conflicting singular answer field.
 		return decodeAISearchAnswerValue(value), true
 	}
+	var interpreted []string
 	for _, key := range aiSearchLooseAnswerKeys {
 		value, ok := raw[key]
 		if !ok {
 			continue
 		}
 		decoded := decodeAISearchAnswerValue(value)
-		if len(decoded) == 0 || (structured && !slices.Equal(answers, decoded)) {
-			return nil, true // Ambiguous or incomplete legacy candidates are not answers.
+		candidate := decoded
+		if canonicalize != nil {
+			candidate = canonicalize(decoded)
 		}
-		answers, structured = decoded, true
+		// Aliases can use different forms for the same option (A / 正确).
+		// Compare their meanings against the same supplied options, never
+		// ignore a disagreeing or malformed alias.
+		if len(candidate) == 0 || (structured && !slices.Equal(interpreted, candidate)) {
+			return nil, true
+		}
+		answers, interpreted, structured = decoded, candidate, true
 	}
 	return answers, structured
 }

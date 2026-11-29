@@ -218,7 +218,14 @@ type aiMCPAction struct {
 	Answers   []string       `json:"answers,omitempty"`
 }
 
-func parseAIMCPAction(content string) (aiMCPAction, error) {
+func parseAIMCPAction(content string, requests ...model.SearchRequest) (aiMCPAction, error) {
+	var canonicalize func([]string) []string
+	if len(requests) > 0 {
+		req := requests[0]
+		canonicalize = func(values []string) []string {
+			return normalizeAISearchAnswers(values, req.Options, req.Type)
+		}
+	}
 	trimmed := stripAISearchCodeFence(strings.TrimSpace(content))
 	if trimmed == "" {
 		return aiMCPAction{}, fmt.Errorf("MCP动作内容为空")
@@ -235,7 +242,7 @@ func parseAIMCPAction(content string) (aiMCPAction, error) {
 			// Final answers, with or without action, are authoritative only
 			// in the complete original after paired-wrapper removal. An
 			// unmarshal into aiMCPAction can lose duplicate member evidence.
-			if answers, structured := extractAISearchAnswersFromJSON(trimmed); structured {
+			if answers, structured := extractAISearchAnswersFromJSON(trimmed, canonicalize); structured {
 				return aiMCPAction{Action: "final", Answers: answers}, nil
 			}
 			return aiMCPAction{}, fmt.Errorf("MCP最终答案不是完整JSON")
@@ -397,7 +404,7 @@ func (in *ChatGptClient) searchAnswerWithMCP(parent context.Context, req model.S
 					}
 					addAISearchUsage(&debug.Usage, result.Usage)
 					if callErr == nil {
-						action, callErr = parseAIMCPAction(result.Content)
+						action, callErr = parseAIMCPAction(result.Content, req)
 						if callErr == nil && requireInitialSearch && action.Action != "web_search" {
 							callErr = fmt.Errorf("MCP首次工具调用必须为 web_search，尚未执行搜索")
 						}

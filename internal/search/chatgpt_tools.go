@@ -752,7 +752,7 @@ func buildAISearchBudgetPrompt(remainingModelCalls int, remainingSearches int, r
 		remainingWebReads = 0
 	}
 	if finalRound {
-		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，必须直接输出最终答案 JSON，证据充分时覆盖全部小问，格式为 {\"answers\":[\"答案\"]}；缺失关键证据时返回 {\"answers\":[]}。不得调用工具、输出额外文字或编造依据。", remainingModelCalls, remainingSearches, remainingWebReads)
+		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，必须直接输出最终答案 JSON，证据充分时覆盖全部小问，格式为 {\"answers\":[\"答案\"]}；缺失关键证据时返回 {\"answers\":[]}。不得调用工具或输出额外文字，不得编造依据。", remainingModelCalls, remainingSearches, remainingWebReads)
 	}
 	return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。%s", remainingModelCalls, remainingSearches, remainingWebReads, buildAIResearchBudgetGuidance(remainingModelCalls, remainingSearches, remainingWebReads))
 }

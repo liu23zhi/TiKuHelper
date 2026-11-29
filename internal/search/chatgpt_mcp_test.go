@@ -475,3 +475,20 @@ func TestT26MCPFinalDoesNotRepairOrFlattenConflictingAnswerKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestT26MCPLegacyAliasesMustResolveToTheSameOption(t *testing.T) {
+	req := model.SearchRequest{Options: []string{"正确", "错误"}, Type: 3}
+	for _, test := range []struct {
+		input string
+		want  string
+	}{
+		{`{"action":"final","答案":"A","判断":"正确"}`, "正确"},
+		{`{"action":"final","答案":"A","判断":"错误"}`, ""},
+	} {
+		action, err := parseAIMCPAction(test.input, req)
+		got := normalizeAISearchAnswers(action.Answers, req.Options, req.Type)
+		if err != nil || strings.Join(got, "#") != test.want {
+			t.Fatalf("%s: got=%v err=%v", test.input, got, err)
+		}
+	}
+}
