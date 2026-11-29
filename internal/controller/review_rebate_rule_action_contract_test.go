@@ -109,3 +109,59 @@ func TestReviewRebateRuleActionRoundTripOverHTTP(t *testing.T) {
 		t.Fatal("created reject rule must appear in the admin list")
 	}
 }
+
+// TODO.md §16.5：通知配置的 HTTP 契约。
+//
+// 两个必须钉住的点：
+//  1. 非法地址是**用户输入错误**，必须是 400（不是 500）——否则界面只能显示
+//     「保存失败」，运营不知道是自己填错了还是服务坏了；
+//  2. 保存成功后响应里的 webhookUrl 必须为空（凭据不回传），只给掩码。
+func TestReviewRebateNotifySettingsContract(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newReviewRebateControllerTestDB(t)
+	admin := seedReviewRebateControllerUser(t, db, 643, "rr-notify-admin", "admin")
+	installReviewRebateTestDB(t, db)
+
+	actor := admin
+	router := reviewRebateControllerRouter(&actor)
+	send := func(method, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, "/admin/review-rebate/notifications", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	out := send(http.MethodPut, `{"enabled":true,"webhookUrl":"https://example.com/not-a-wecom-robot"}`)
+	if out.Code != http.StatusBadRequest {
+		t.Fatalf("invalid webhook status=%d, want 400: %s", out.Code, out.Body.String())
+	}
+
+	out = send(http.MethodPut, `{"enabled":true,"webhookUrl":"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=11111111-2222-3333-4444-555555555555"}`)
+	if out.Code != http.StatusOK {
+		t.Fatalf("valid webhook status=%d: %s", out.Code, out.Body.String())
+	}
+	var saved struct {
+		Enabled    bool   `json:"enabled"`
+		Configured bool   `json:"configured"`
+		WebhookURL string `json:"webhookUrl"`
+		Preview    string `json:"preview"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode settings: %v", err)
+	}
+	if !saved.Enabled || !saved.Configured {
+		t.Fatalf("settings = %+v, want enabled + configured", saved)
+	}
+	if saved.WebhookURL != "" {
+		t.Fatalf("webhookUrl = %q, want empty (credential must not round-trip)", saved.WebhookURL)
+	}
+	if saved.Preview == "" {
+		t.Fatal("preview must carry the masked form")
+	}
+
+	out = send(http.MethodGet, "")
+	if out.Code != http.StatusOK {
+		t.Fatalf("read settings status=%d", out.Code)
+	}
+}

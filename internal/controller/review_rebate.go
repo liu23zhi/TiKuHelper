@@ -1086,6 +1086,11 @@ func writeReviewRebateError(c *gin.Context, err error) {
 		errors.Is(err, service.ErrInvalidReviewRebateMaxClaims):
 		status = http.StatusBadRequest
 		message = err.Error()
+	case errors.Is(err, service.ErrInvalidTicketWecomWebhook):
+		// 这是**用户输入**问题（地址填错/不是群机器人），必须 400：
+		// 500 会让界面只能显示「保存失败」，运营分不清该改配置还是等服务恢复。
+		status = http.StatusBadRequest
+		message = "企业微信 Webhook 必须是 HTTPS 群机器人地址（含 key 参数）"
 	case errors.Is(err, errReviewRebateDBUnavailable):
 		status = http.StatusServiceUnavailable
 		message = "服务暂不可用"
