@@ -504,6 +504,10 @@ func AdminCreateReviewRebateRule(c *gin.Context) {
 		Priority        int     `json:"priority"`
 		Enabled         *bool   `json:"enabled"`
 		Remark          string  `json:"remark"`
+		// Action / RejectReason 必须显式绑定：漏了它们，请求里的动作会被静默丢弃，
+		// 服务层把空动作规范成 manual —— 界面显示「自动批准」而实际仍在等人工。
+		Action       string `json:"action"`
+		RejectReason string `json:"rejectReason"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请求体格式无效"})
@@ -525,6 +529,8 @@ func AdminCreateReviewRebateRule(c *gin.Context) {
 		Priority:        input.Priority,
 		Enabled:         enabled,
 		Remark:          input.Remark,
+		Action:          input.Action,
+		RejectReason:    input.RejectReason,
 	})
 	if err != nil {
 		writeReviewRebateError(c, err)
@@ -557,6 +563,8 @@ func AdminUpdateReviewRebateRule(c *gin.Context) {
 		Priority        *int     `json:"priority"`
 		Enabled         *bool    `json:"enabled"`
 		Remark          *string  `json:"remark"`
+		Action          *string  `json:"action"`
+		RejectReason    *string  `json:"rejectReason"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请求体格式无效"})
@@ -572,6 +580,8 @@ func AdminUpdateReviewRebateRule(c *gin.Context) {
 		Priority:        input.Priority,
 		Enabled:         input.Enabled,
 		Remark:          input.Remark,
+		Action:          input.Action,
+		RejectReason:    input.RejectReason,
 	})
 	if err != nil {
 		writeReviewRebateError(c, err)

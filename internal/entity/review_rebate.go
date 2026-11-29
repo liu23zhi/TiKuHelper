@@ -32,6 +32,13 @@ const (
 	//
 	// 它与邀请返佣、注册赠送共用一个 gift_balance 桶，靠这个字段分来源。
 	ReviewRebateGiftSource = "review_rebate"
+
+	// 规则命中后的处置动作（TODO.md §16.4）。
+	//
+	// 三者互斥，由服务层校验；空串在服务层被规范化为 manual。
+	ReviewRebateRuleActionManual  = "manual"  // 交人工复核（默认）
+	ReviewRebateRuleActionApprove = "approve" // 证据充分时系统按规则批准
+	ReviewRebateRuleActionReject  = "reject"  // 证据充分时系统按规则驳回
 )
 
 // ReviewRebateProgram 是一个评价返现活动的配置。
@@ -82,6 +89,17 @@ type ReviewRebateRule struct {
 	Amount float64 `gorm:"column:amount;type:decimal(18,6);not null;default:0" json:"amount"`
 	// Priority 是命中优先级：数值越大越先生效。
 	Priority int `gorm:"column:priority;type:int(11);not null;default:0" json:"priority"`
+	// Action 决定命中后**谁来判**：manual=交人工，approve=系统按规则批准，
+	// reject=系统按规则驳回。
+	//
+	// 默认**必须是 manual**：漏填动作的规则落到 approve 等于「一次表单漏填就开始自动发钱」。
+	// 取值域由服务层校验（validateReviewRebateRule），不合法直接拒绝写入。
+	Action string `gorm:"column:action;type:varchar(16);not null;default:'manual'" json:"action"`
+	// RejectReason 是自动驳回时**面向用户**的理由，action=reject 时必填。
+	//
+	// 为什么必填：驳回不产生任何金额，用户唯一的解释来源就是这句话；
+	// 空理由等于「系统无故拒绝」，而申诉时管理员也无从复核。
+	RejectReason string `gorm:"column:reject_reason;type:varchar(255);not null;default:''" json:"rejectReason"`
 	// Enabled 默认 **false**（fail-closed）：新建规则必须显式启用才参与匹配。
 	//
 	// 这里不能写 default:true —— GORM 对带 default 标签的列会**忽略零值**，
