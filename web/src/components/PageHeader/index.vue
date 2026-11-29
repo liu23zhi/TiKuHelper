@@ -116,5 +116,9 @@ export default defineComponent({
   background: var(--console-selected);
 }
 @media (max-width: 768px) { .page-header { padding: 0 16px; } .brand { font-size: 18px; } }
+@media (max-width: 480px) {
+  .page-header { flex-wrap: wrap; gap: var(--header-actions-gap); padding-block: 8px; }
+  .actions { flex-wrap: wrap; gap: var(--header-actions-gap); max-width: 100%; }
+}
 .source-version { font-size: 11px; font-family: monospace; font-weight: 400; color: var(--console-muted); overflow-wrap: anywhere; }
 </style>

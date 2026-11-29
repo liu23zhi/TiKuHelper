@@ -6,8 +6,8 @@
       </a-button>
       <div v-if="open" class="preset-body">
         <p v-if="error" role="alert">{{ error }}</p>
-        <p v-if="pending" role="status">{{ saved ? '正在保存…' : '正在读取…' }}</p>
-        <a-button v-if="!saved && !pending" @click="read">重试读取</a-button>
+        <p v-if="status" role="status">{{ status }}</p>
+        <a-button v-if="error && !saved && !pending" @click="read">重试加载</a-button>
         <template v-if="saved">
           <label>已保存的原生配置（只读）
             <textarea :value="json" data-preset-preview rows="8" readonly spellcheck="false" />
@@ -50,8 +50,22 @@ import request from '@/utils/request'
 const props = defineProps({ admin: Boolean, entry: { type: Object, required: true } })
 const prefix = 'common.settings.windows-panel-'
 const schema = 'ordinary-native-options/v1'
+// Validation messages are fixed by the preset endpoint; other response details are not UI copy.
+const validationMessages = new Set([
+  '普通原生预置不符合配置格式',
+  '普通原生预置不符合配置格式：说明最多 2048 个 UTF-16 单元，不能含 NUL',
+  '普通原生预置不符合配置格式：请输入有效的普通 Windows 数据目录',
+  '普通原生预置不符合配置格式：面板开关、位置、宽度或主题无效',
+  '无法读取预置内容',
+  '预置内容过大',
+])
 const open = ref(false)
-const pending = ref(false)
+const operation = ref('')
+const pending = computed(() => Boolean(operation.value))
+const savedConfirmed = ref(false)
+const status = computed(() => operation.value === 'save' ? '正在保存…'
+  : operation.value === 'load' ? '正在加载…'
+    : savedConfirmed.value ? '已保存共享预置。' : '')
 const saved = ref(null)
 const draft = ref(null)
 const error = ref('')
@@ -77,36 +91,43 @@ async function read() {
   const entry = props.entry
   if (!ownRequest(entry) || pending.value) return
   error.value = ''
-  pending.value = true
+  operation.value = 'load'
   try {
     const result = await request({ url: '/api/ordinary-native-preset', method: 'get', errorFeedback: 'local' })
     if (!ownRequest(entry)) return
-    if (result.status !== 200 || !install(result.data)) error.value = result.message || '未能读取有效预置，请重试。'
+    if (result.status !== 200 || !install(result.data)) {
+      error.value = result.status === 403 ? '无权限查看普通原生预置。请核对当前账号。' : '加载普通原生预置失败，请重试。'
+    }
   } catch {
-    if (ownRequest(entry)) error.value = '暂时无法读取预置，请重试。'
+    if (ownRequest(entry)) error.value = '加载普通原生预置失败，请重试。'
   } finally {
-    if (ownRequest(entry)) pending.value = false
+    if (ownRequest(entry)) operation.value = ''
   }
 }
 function toggle() {
   if (!ownRequest(props.entry)) return
   open.value = !open.value
-  if (open.value && !saved.value) void read()
+  if (!open.value) savedConfirmed.value = false
+  else if (!saved.value) void read()
 }
 async function save() {
   const entry = props.entry
   if (!ownRequest(entry) || !props.admin || pending.value || !draft.value) return
   error.value = ''
-  pending.value = true
+  savedConfirmed.value = false
+  operation.value = 'save'
   try {
     const result = await request({ url: '/api/admin/ordinary-native-preset', method: 'put',
       data: JSON.parse(JSON.stringify(draft.value)), errorFeedback: 'local' })
     if (!ownRequest(entry)) return
-    if (result.status !== 200 || !install(result.data)) error.value = result.message || '未确认保存，请核对后重试。'
+    if (result.status === 200 && install(result.data)) savedConfirmed.value = open.value
+    else if (result.status === 403) error.value = '无权限保存共享预置。请核对当前账号。'
+    else if ([400, 413].includes(result.status) && validationMessages.has(result.message)) error.value = result.message + '，请修改后重试。'
+    else error.value = '保存结果未确认，请先刷新核对。'
   } catch {
-    if (ownRequest(entry)) error.value = '未确认保存，请核对后重试。'
+    if (ownRequest(entry)) error.value = '保存结果未确认，请先刷新核对。'
   } finally {
-    if (ownRequest(entry)) pending.value = false
+    if (ownRequest(entry)) operation.value = ''
   }
 }
 function download() {
