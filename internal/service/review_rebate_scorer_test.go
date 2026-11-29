@@ -841,10 +841,10 @@ func resetReviewRebateAttemptCounters() {
 	reviewRebateAttemptMu.Unlock()
 }
 
-// readReviewRebateTraceRecords 读出 Tiku-review-rebate.txt 的所有 JSON Lines。
+// readReviewRebateTraceRecords 读出 Tiku-review-rebate-thinking.txt 的所有 JSON Lines。
 func readReviewRebateTraceRecords(t *testing.T, dir string) []map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(dir, "Tiku-review-rebate.txt"))
+	raw, err := os.ReadFile(filepath.Join(dir, "Tiku-review-rebate-thinking.txt"))
 	if err != nil {
 		t.Fatalf("read review-rebate trace: %v", err)
 	}
@@ -945,7 +945,7 @@ func TestReviewRebateTraceRecordsSystemPromptAndAttempt(t *testing.T) {
 	}
 
 	// ③ 脱敏仍然生效：完整提示词/模型输出不得带出密钥。
-	raw, err := os.ReadFile(filepath.Join(logDir, "Tiku-review-rebate.txt"))
+	raw, err := os.ReadFile(filepath.Join(logDir, "Tiku-review-rebate-thinking.txt"))
 	if err != nil {
 		t.Fatalf("read trace file: %v", err)
 	}
@@ -1028,6 +1028,12 @@ func TestReviewRebateTraceRecordsTsSanitizedRuleAndAmount(t *testing.T) {
 		t.Fatal("no trace records written")
 	}
 	last := records[len(records)-1]
+
+	// store：提交来自哪个商店。缺了它，「同一用户两个商店各提一次」在日志里
+	// 无法区分，只能靠 claimId 回表。
+	if got, _ := last["store"].(string); got != "edge" {
+		t.Fatalf("trace store = %q, want the claim source (edge)", got)
+	}
 
 	// ① ts：格式与日志行首一致，且落在本次测试的时间窗内。
 	tsValue, ok := last["ts"].(string)

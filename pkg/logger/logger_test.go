@@ -546,7 +546,7 @@ func TestReviewRebateTraceUsesDedicatedFileAndRedactsSecrets(t *testing.T) {
 		t.Fatalf("close logger: %v", err)
 	}
 
-	trace := readLoggerFile(t, dir, "Tiku-review-rebate.txt")
+	trace := readLoggerFile(t, dir, "Tiku-review-rebate-thinking.txt")
 	if !strings.Contains(trace, `"claimId":7`) || !strings.Contains(trace, "[REVIEW-REBATE]") {
 		t.Fatalf("dedicated review-rebate log is missing the trace: %s", trace)
 	}
@@ -566,10 +566,10 @@ func TestReviewRebateTraceUsesDedicatedFileAndRedactsSecrets(t *testing.T) {
 // 否则它的轮转归档永远不会被清理，磁盘会无限增长。
 func TestReviewRebateTraceFileIsManaged(t *testing.T) {
 	for _, name := range []string{
-		"Tiku-review-rebate.txt",
-		"Tiku-review-rebate.txt.gz",
-		"Tiku-review-rebate01.txt",
-		"Tiku-review-rebate01.txt.gz",
+		"Tiku-review-rebate-thinking.txt",
+		"Tiku-review-rebate-thinking.txt.gz",
+		"Tiku-review-rebate-thinking01.txt",
+		"Tiku-review-rebate-thinking01.txt.gz",
 	} {
 		if !isManagedLogFile(name) {
 			t.Fatalf("%s must be recognized as a managed log file", name)
@@ -625,8 +625,8 @@ func TestManagedLogArchiveWhitelistAfterConsolidation(t *testing.T) {
 	for _, name := range []string{
 		"Tiku-thinking01.txt",
 		"Tiku-thinking01.txt.gz",
-		"Tiku-review-rebate01.txt",
-		"Tiku-review-rebate01.txt.gz",
+		"Tiku-review-rebate-thinking01.txt",
+		"Tiku-review-rebate-thinking01.txt.gz",
 		"Tiku01.txt",
 	} {
 		if !isManagedLogArchive(name) {

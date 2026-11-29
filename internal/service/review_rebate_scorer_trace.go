@@ -153,9 +153,12 @@ func traceReviewRebateScoring(record reviewRebateTraceRecord) {
 		"claimId":   record.Claim.ID,
 		"userId":    record.Claim.UserID,
 		"programId": record.Claim.ProgramID,
-		"scorer":    record.Scorer,
-		"model":     record.Model,
-		"outcome":   record.Outcome,
+		// store：这笔评价来自哪个商店。同一用户两个商店各提一次时，
+		// 只靠 claimId 回表才能分清，日志自身必须能答。
+		"store":   record.Claim.Source,
+		"scorer":  record.Scorer,
+		"model":   record.Model,
+		"outcome": record.Outcome,
 		// ts：本条 trace 的**发生时刻**（打分开始时），不是日志写入时刻。
 		// 与日志行首时间戳是两个不同精度的事实，排查超时/排队必须用这个。
 		// 格式与日志行首一致，便于同一份日志里按文本也能对齐。

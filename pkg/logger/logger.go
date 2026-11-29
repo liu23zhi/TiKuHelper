@@ -184,7 +184,7 @@ func setupLoggerWithRetention(dir string, maxBytes int64, maxTotalBytes int64, m
 		return fmt.Errorf("open Tiku-thinking log: %w", err)
 	}
 	s.thinking = thinkingFile
-	reviewRebateFile, err := openRotatingFile(dir, "Tiku-review-rebate", maxBytes)
+	reviewRebateFile, err := openRotatingFile(dir, "Tiku-review-rebate-thinking", maxBytes)
 	if err != nil {
 		for _, opened := range s.files {
 			if opened != nil {
@@ -194,7 +194,7 @@ func setupLoggerWithRetention(dir string, maxBytes int64, maxTotalBytes int64, m
 		if s.thinking != nil {
 			_ = s.thinking.close()
 		}
-		return fmt.Errorf("open Tiku-review-rebate log: %w", err)
+		return fmt.Errorf("open Tiku-review-rebate-thinking log: %w", err)
 	}
 	s.reviewRebate = reviewRebateFile
 	s.sensitiveImage, err = openRotatingFile(dir, "Tiku-sensitive-image", maxBytes)
@@ -537,7 +537,7 @@ func dedicatedFileOf(s *loggerState, field string) *rotatingFile {
 }
 
 // ReviewRebateTrace writes the review-rebate Agent scoring trace to its own
-// dedicated file (Tiku-review-rebate.txt), task_doc/73.
+// dedicated file (Tiku-review-rebate-thinking.txt), task_doc/73 + TODO.md §16.3.
 //
 // 为什么不复用 AIThinking：
 // AIThinking 写的是 Tiku-thinking.txt，那是 AI **搜题**的通道。评价返现的
@@ -552,7 +552,7 @@ func dedicatedFileOf(s *loggerState, field string) *rotatingFile {
 // ⚠️ 新增本文件时必须同时改 isManagedLogFile 与 isManagedLogArchive 两处白名单，
 // 否则轮转出的 .txt.N / .txt.gz 归档不再被 pruneLogFiles 识别，磁盘会无限增长。
 func ReviewRebateTrace(text string, secrets ...string) {
-	writeDedicatedFile("reviewRebate", "Tiku-review-rebate", "[REVIEW-REBATE]", text, secrets...)
+	writeDedicatedFile("reviewRebate", "Tiku-review-rebate-thinking", "[REVIEW-REBATE]", text, secrets...)
 }
 
 // SensitiveImageTrace writes structured, redacted image-detection diagnostics.
@@ -849,7 +849,7 @@ func pruneLogFilesByAge(dir string, maxLogAgeDays int) error {
 // Tiku-ai-payload 已删除（2026-11-11 用户定案三档并两档，
 // 完整报文并入 Tiku-thinking，见 task_doc/45 §0.26.1）。历史上轮转出的
 // Tiku-ai-payload*.txt 因此不再被清理，需要人工删一次。
-var managedLogPrefixes = []string{"Tiku", "Tiku-warning", "Tiku-error", "Tiku-thinking", "Tiku-review-rebate", "Tiku-sensitive-image"}
+var managedLogPrefixes = []string{"Tiku", "Tiku-warning", "Tiku-error", "Tiku-thinking", "Tiku-review-rebate", "Tiku-review-rebate-thinking", "Tiku-sensitive-image"}
 
 func isManagedLogFile(name string) bool {
 	for _, prefix := range managedLogPrefixes {
