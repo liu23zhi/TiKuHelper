@@ -184,7 +184,17 @@ func setupLoggerWithRetention(dir string, maxBytes int64, maxTotalBytes int64, m
 		return fmt.Errorf("open Tiku-thinking log: %w", err)
 	}
 	s.thinking = thinkingFile
-	reviewRebateFile, err := openRotatingFile(dir, "Tiku-review-rebate", maxBytes)
+	// 2026-11-30 用户定：留存策略与 Tiku-thinking.txt 一致 ——
+	// 单文件上限同样放大 ThinkingLogSizeFactor 倍。
+	//
+	// 为什么必须跟着放大，而不是「反正都归 pruneLogFiles 管」：
+	// 总量上限（DefaultMaxTotalLogBytes）与年龄策略确实是所有文件共用的
+	// 同一套（pruneLogFiles / pruneLogFilesByAge），但**轮转点**是按单文件
+	// 大小算的。review-rebate 的每条记录都带完整提示词与原始输出，单条几十 KB，
+	// 用常规上限会让它比 Tiku-thinking.txt 早 6 倍触发轮转 ——
+	// 同一段时间的复盘记录因此被切成 6 倍数量的碎片文件，
+	// 「按时间连续看一次打分过程」就断在轮转边界上。
+	reviewRebateFile, err := openRotatingFile(dir, "Tiku-review-rebate", thinkingFileLimit(maxBytes))
 	if err != nil {
 		for _, opened := range s.files {
 			if opened != nil {

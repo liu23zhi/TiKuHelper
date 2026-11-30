@@ -719,6 +719,53 @@ func TestThinkingLogUsesLargerFileLimit(t *testing.T) {
 	}
 }
 
+// 2026-11-30 用户定：Tiku-review-rebate.txt 的留存策略与 Tiku-thinking.txt 一致。
+//
+// 「一致」在这份代码里只有一个可验证的含义：**单文件轮转上限同样放大
+// ThinkingLogSizeFactor 倍**。总量上限与年龄策略本来就由 pruneLogFiles /
+// pruneLogFilesByAge 对所有文件统一处理，不需要也不允许为单个文件另设阈值。
+//
+// 为什么这条用例必须存在（写它之前实测过）：把 review-rebate 从 maxBytes
+// 改成 thinkingFileLimit(maxBytes) 之后，logger 全量用例**仍然是绿的** ——
+// 没有任何一条断言盯住这个文件的轮转上限。也就是说这个改动完全无覆盖，
+// 将来有人「顺手统一成 maxBytes」不会有任何测试发现。
+//
+// 变异方向：把 openRotatingFile 的第三个参数改回 maxBytes，本用例必红。
+func TestReviewRebateLogUsesSameFileLimitAsThinking(t *testing.T) {
+	dir := t.TempDir()
+	base := int64(1024)
+	if err := setupLogger(dir, base); err != nil {
+		t.Fatalf("setup logger: %v", err)
+	}
+	t.Cleanup(func() { _ = closeLogger() })
+
+	stateMu.Lock()
+	reviewLimit := active.reviewRebate.maxBytes
+	thinkingLimit := active.thinking.maxBytes
+	generalLimit := active.files[0].maxBytes
+	stateMu.Unlock()
+
+	// ① 与 thinking 完全相同（不是「接近」，是相等）。
+	if reviewLimit != thinkingLimit {
+		t.Fatalf("review-rebate limit = %d, want the same as thinking %d", reviewLimit, thinkingLimit)
+	}
+	// ② 确实比常规日志大一档，否则「一致」退化成「都一样小」也绿。
+	if reviewLimit <= generalLimit {
+		t.Fatalf("review-rebate limit = %d must exceed the general log limit %d", reviewLimit, generalLimit)
+	}
+
+	// ③ 行为验证：写超过**常规档**上限、但仍在 review 上限内的量 → 不许轮转。
+	ReviewRebateTrace(`{"claimId":1,"pad":"` + strings.Repeat("a", int(base)+1024) + `"}`)
+	if _, err := os.Stat(filepath.Join(dir, "Tiku-review-rebate01.txt")); !os.IsNotExist(err) {
+		t.Fatalf("review-rebate log rotated below its own limit: %v", err)
+	}
+	// ④ 再写一批超过 review 上限 → 必须轮转（证明上限生效，不是被无限放大）。
+	ReviewRebateTrace(`{"claimId":2,"pad":"` + strings.Repeat("b", int(reviewLimit)) + `"}`)
+	if _, err := os.Stat(filepath.Join(dir, "Tiku-review-rebate01.txt")); err != nil {
+		t.Fatalf("review-rebate log did not rotate at its limit: %v", err)
+	}
+}
+
 // 按年龄清理：两个 mtime 不同、内容大小相同的归档，一个超龄一个不超龄，
 // 断言只删超龄的那一个。
 //
