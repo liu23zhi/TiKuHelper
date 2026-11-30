@@ -261,6 +261,9 @@ func TestReviewRebateHTTPDecisionAcceptsBothFieldNames(t *testing.T) {
 			member := seedReviewRebateControllerUser(t, db, 651, "rr-alias-member", "user")
 			admin := seedReviewRebateControllerUser(t, db, 652, "rr-alias-admin", "admin")
 			installReviewRebateTestDB(t, db)
+			// 让本用例显式调用 /score，避免后台 worker 抢先占用同一提交的评分租约。
+			service.SetReviewRebateScoreDispatcher(service.NewReviewRebateScoreDispatcher(db, nil, 1))
+			t.Cleanup(func() { service.SetReviewRebateScoreDispatcher(nil) })
 			t.Chdir(t.TempDir())
 
 			actor := member

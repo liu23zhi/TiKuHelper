@@ -5,7 +5,7 @@ const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
 const source=fs.readFileSync(path.join(root,'Dockerfile'),'utf8')
 const expected={
   "node:26-alpine": "sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5",
-  "golang:1.27.4": "sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf",
+  "golang:1.27.4": "sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666",
   "alpine:3.24": "sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 }
 const froms=source.split(/\r?\n/).filter(line=>/^FROM /i.test(line))
