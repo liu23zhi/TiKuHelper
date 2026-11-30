@@ -133,6 +133,9 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/extension-logs/batches", middleware.BodyLimit(64<<10), controller.UploadDiagnosticReceiptBatch)
 	apiRouter.GET("/admin/extension-logs/receipts", controller.Auth, middleware.RequireAdmin, controller.AdminDiagnosticReceiptLogs)
 	apiRouter.GET("/admin/extension-logs/receipts/export", controller.Auth, middleware.RequireAdmin, controller.AdminExportDiagnosticReceiptLogs)
+	// D04 阶段 (a)：按设备汇总诊断状态（只读）。放在 receipts 之后，
+	// 避免 /receipts/device-status 被 /receipts 的路径匹配抢先吃掉。
+	apiRouter.GET("/admin/extension-logs/receipts/device-status", controller.Auth, middleware.RequireAdmin, controller.AdminDiagnosticDeviceStatus)
 	apiRouter.GET("/admin/extension-logs", controller.Auth, middleware.RequireAdmin, controller.AdminExtensionLogs)
 	apiRouter.GET("/admin/extension-logs/settings", controller.Auth, middleware.RequireAdmin, controller.GetExtensionLogPolicy)
 	apiRouter.PUT("/admin/extension-logs/settings", controller.Auth, middleware.RequireAdmin, controller.SetExtensionLogPolicy)
