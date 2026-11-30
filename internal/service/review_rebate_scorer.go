@@ -192,6 +192,12 @@ func (s *agentReviewRebateScorer) Score(claim entity.ReviewRebateClaim) (ReviewR
 	// 于是「同一次打分的四条互斥结果」在日志里ts 完全相同，按 ts 分组
 	// 就能还原一次打分。
 	startedAt := time.Now()
+	// 用户名只查一次，四个 trace 分支共用：traceReviewRebateScoring 是纯函数、
+	// 不持有 db，让每条分支各查一次纯属浪费。
+	//
+	// 查不到时留空串，由 reviewRebateTraceDisplayName 统一兜底成「用户 #<id>」——
+	// 每条 trace 都必须能定位到人（用户 2026-11-30 要求）。
+	traceUserName := reviewRebateTraceUserName(s.db, claim.UserID)
 	image, err := loadReviewRebateScreenshot(claim.ScreenshotPath)
 	if err != nil {
 		// 截图读不出来就**不打分**：没有依据的分数会诱使运营直接批准。
@@ -203,7 +209,7 @@ func (s *agentReviewRebateScorer) Score(claim entity.ReviewRebateClaim) (ReviewR
 		// 这条分支没有走到算规则那一步，所以它们如实反映「上一次打分留下的值」
 		// （首次打分时就是 0）。配着 outcome=no_screenshot 读语义才不歧义。
 		traceReviewRebateScoring(reviewRebateTraceRecord{
-			Claim: claim, Scorer: ReviewRebateScorerKindAgent, Model: s.model,
+			Claim: claim, UserName: traceUserName, Scorer: ReviewRebateScorerKindAgent, Model: s.model,
 			Attempt: attempt, SystemPrompt: ReviewRebateAgentSystemPrompt,
 			StartedAt:     startedAt,
 			MatchedRuleID: claim.MatchedRuleID, AwardAmount: claim.AwardAmount,
@@ -221,7 +227,7 @@ func (s *agentReviewRebateScorer) Score(claim entity.ReviewRebateClaim) (ReviewR
 	durationMs := time.Since(started).Milliseconds()
 	if err != nil {
 		traceReviewRebateScoring(reviewRebateTraceRecord{
-			Claim: claim, Scorer: ReviewRebateScorerKindAgent, Model: s.model,
+			Claim: claim, UserName: traceUserName, Scorer: ReviewRebateScorerKindAgent, Model: s.model,
 			Attempt: attempt, SystemPrompt: ReviewRebateAgentSystemPrompt,
 			StartedAt:  startedAt,
 			DurationMs: durationMs, UserPrompt: userPrompt,
@@ -242,7 +248,7 @@ func (s *agentReviewRebateScorer) Score(claim entity.ReviewRebateClaim) (ReviewR
 		// 解析失败是最需要复盘的场景：把模型原始输出完整记下来，
 		// 否则「模型返回了什么导致解析不出 JSON」永远查不到。
 		traceReviewRebateScoring(reviewRebateTraceRecord{
-			Claim: claim, Scorer: ReviewRebateScorerKindAgent, Model: s.model,
+			Claim: claim, UserName: traceUserName, Scorer: ReviewRebateScorerKindAgent, Model: s.model,
 			Attempt: attempt, SystemPrompt: ReviewRebateAgentSystemPrompt,
 			StartedAt:  startedAt,
 			DurationMs: durationMs, UserPrompt: userPrompt,
@@ -259,6 +265,7 @@ func (s *agentReviewRebateScorer) Score(claim entity.ReviewRebateClaim) (ReviewR
 	// 为什么不在这一层直接写 trace：见下面 finalizeReviewRebateScoringTrace 的注释。
 	s.traceMu.Lock()
 	s.lastTrace = reviewRebateTraceContext{
+		UserName:     traceUserName,
 		Model:        s.model,
 		Attempt:      attempt,
 		SystemPrompt: ReviewRebateAgentSystemPrompt,
@@ -299,7 +306,7 @@ func (s *agentReviewRebateScorer) reviewRebateTraceFor() (reviewRebateTraceConte
 // 旧快照里的这两个字段是上一次打分留下的，写进日志就是假数据。
 func finalizeReviewRebateScoringTrace(ctx reviewRebateTraceContext, scored entity.ReviewRebateClaim, score ReviewRebateScore) {
 	traceReviewRebateScoring(reviewRebateTraceRecord{
-		Claim: scored, Scorer: score.Scorer, Model: ctx.Model,
+		Claim: scored, UserName: ctx.UserName, Scorer: score.Scorer, Model: ctx.Model,
 		Attempt: ctx.Attempt, SystemPrompt: ctx.SystemPrompt,
 		StartedAt:  ctx.StartedAt,
 		DurationMs: ctx.DurationMs, UserPrompt: ctx.UserPrompt, RawResponse: ctx.RawResponse,

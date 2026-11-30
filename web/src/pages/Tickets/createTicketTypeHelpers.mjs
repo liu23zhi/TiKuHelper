@@ -36,6 +36,11 @@ export const TICKET_CREATE_FORBIDDEN_TYPES = Object.freeze([
   "registration_bonus",
   "blacklist_appeal",
   "account_rebind",
+  // 评价返现待人工复核：**只能由系统代用户发起**。
+  // 用户若能手建这一类，等于可以自己往管理员审核队列里塞噪声，
+  // 稀释真实待审记录。后端 normalizeUserTicketType 已显式拒绝，
+  // 这里列进红线清单是为了让页面与测试共用同一份真相。
+  "review_rebate",
 ]);
 
 export const TICKET_CREATE_TYPE_OPTIONS = Object.freeze([

@@ -1029,6 +1029,12 @@ func TestReviewRebateTraceRecordsTsSanitizedRuleAndAmount(t *testing.T) {
 	}
 	last := records[len(records)-1]
 
+	// store：提交来自哪个商店。缺了它，「同一用户两个商店各提一次」在日志里
+	// 无法区分，只能靠 claimId 回表。
+	if got, _ := last["store"].(string); got != "edge" {
+		t.Fatalf("trace store = %q, want the claim source (edge)", got)
+	}
+
 	// ① ts：格式与日志行首一致，且落在本次测试的时间窗内。
 	tsValue, ok := last["ts"].(string)
 	if !ok || tsValue == "" {
@@ -1042,13 +1048,22 @@ func TestReviewRebateTraceRecordsTsSanitizedRuleAndAmount(t *testing.T) {
 		t.Fatalf("ts %q outside this test's window [%v, %v]", tsValue, before, after)
 	}
 
-	// ② sanitized：这条记录不含密钥 → 必须是 false（真实判定，不是恒 true）。
-	sanitized, ok := last["sanitized"].(bool)
-	if !ok {
-		t.Fatalf("record has no sanitized field: %v", last)
+	// ② 用户可定位：userId 与 userName 都必须落到真实值。
+	//
+	// 2026-11-30 用户定「不要脱敏追踪，否则没法追踪是哪个用户」。原来的
+	// sanitized 断言已删除（本通道不再脱敏），替换成这条 —— 它才是那条要求
+	// 的直接落点：日志自身必须答得出「这条是谁提交的」。
+	//
+	// 两条都断言，缺一不可：只断言 userId，实现里 userName 写空串也绿；
+	// 只断言 userName，userId 写成 0 也绿。
+	if uid, ok := last["userId"].(float64); !ok || int32(uid) != user.ID {
+		t.Fatalf("trace userId = %v, want %d: %v", last["userId"], user.ID, last)
 	}
-	if sanitized {
-		t.Fatalf("sanitized must be false for a record without secrets: %v", last)
+	// 断言**等于种子用户名**，而不是「非空」：
+	// 非空会被 reviewRebateTraceDisplayName 的兜底「用户 #42」蒙过去，
+	// 那样查库那一步即使整个坏掉（永远返回空串）用例也是绿的（实测变异通过）。
+	if name, _ := last["userName"].(string); name != user.Username {
+		t.Fatalf("trace userName = %q, want the seeded username %q: %v", name, user.Username, last)
 	}
 
 	// ③ matchedRuleId / ④ awardAmount：命中规则后的真实快照，非 0 且等于种子值。
@@ -1068,18 +1083,47 @@ func TestReviewRebateTraceRecordsTsSanitizedRuleAndAmount(t *testing.T) {
 	}
 }
 
-// sanitized 必须是**真判定**：含密钥的记录为 true，不含的为 false。
+// 2026-11-30 用户定：本通道**不脱敏**，sanitized 位与它的判定函数一并删除。
 //
-// 这条与上一条分开写，是为了让「恒 true」和「恒 false」两种假实现分别变红：
-// 上一条只断言 false 侧，这一条断言 true 侧。两条都过才说明它是算出来的。
-func TestReviewRebateTraceSanitizedFlagReflectsRealRedaction(t *testing.T) {
-	// 直接测判定函数：它是 sanitized 位的唯一来源。
-	// 用 logger.RedactSecrets 认得的密钥形态，保证「含密钥」侧真的会被改写。
-	const secretLike = "Authorization: Bearer sk-live-abcdefghijklmnop"
-	if !reviewRebateTraceWasSanitized(`{"rawResponse":"` + secretLike + `"}`) {
-		t.Fatal("text carrying a live-looking API key must be reported as sanitized")
+// 原来这里断言「含密钥的记录 sanitized=true、不含的为 false」。现在反过来：
+// 无论内容里出现什么，日志都必须原样保留 —— 因为脱敏正则会误伤中文提示词
+// （`评分标准 key: 五星` 会被整段换成 [REDACTED]，实测见 pkg/logger/redact_test.go），
+// 而那正是排查时最需要的上下文。
+//
+// 这条用例替代原来的 sanitized 断言：**日志里不得出现任何 [REDACTED]**。
+// 一旦有人在 writeDedicatedFileUnredacted 里重新接上 RedactSecrets，它必红。
+func TestReviewRebateTraceIsNotRedacted(t *testing.T) {
+	dir := t.TempDir()
+	oldLogDir := *logger.LogDir
+	*logger.LogDir = dir
+	if err := logger.SetupGinLog(); err != nil {
+		t.Fatalf("setup logger: %v", err)
 	}
-	if reviewRebateTraceWasSanitized(`{"rawResponse":"plain model output, no credentials here"}`) {
-		t.Fatal("plain text must not be reported as sanitized")
+	t.Cleanup(func() {
+		_ = logger.Close()
+		*logger.LogDir = oldLogDir
+	})
+
+	// 三类内容：真凭据形态 / 中文里的 key 字样 / 普通文本。
+	logger.ReviewRebateTrace(`{"claimId":1,"userId":42,"userName":"张三",` +
+		`"systemPrompt":"评分标准 key: 五星且内容>=20字",` +
+		`"rawResponse":"Authorization: Bearer sk-live-abcdefghijklmnop"}`)
+	if err := logger.Close(); err != nil {
+		t.Fatalf("close logger: %v", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "Tiku-review-rebate.txt"))
+	if err != nil {
+		t.Fatalf("read trace: %v", err)
+	}
+	trace := string(raw)
+	if strings.Contains(trace, "[REDACTED]") {
+		t.Fatalf("review-rebate trace must not be redacted: %s", trace)
+	}
+	// 三个可定位字段必须原样在（这是「不脱敏」的用途，不是副产品）。
+	for _, must := range []string{`"userId":42`, `"userName":"张三"`, "评分标准 key: 五星"} {
+		if !strings.Contains(trace, must) {
+			t.Fatalf("trace must keep %q so operators can locate the user: %s", must, trace)
+		}
 	}
 }

@@ -56,6 +56,11 @@ func ensureReviewRebateSchema(db *gorm.DB) error {
 			return err
 		}
 	}
+	if db.Migrator().HasTable(entity.TableNameReviewRebateRule) {
+		if err := ensureReviewRebateRuleActionColumn(db); err != nil {
+			return err
+		}
+	}
 	if db.Migrator().HasTable(entity.TableNameReviewRebateClaim) {
 		if err := ensureReviewRebateClaimScorerColumn(db); err != nil {
 			return err
@@ -67,6 +72,14 @@ func ensureReviewRebateSchema(db *gorm.DB) error {
 					return fmt.Errorf("add review rebate claim %s: %w", field, err)
 				}
 			}
+		}
+	}
+	// 新表同样不受一次性标记约束：标记写过之后不会再 AutoMigrate，
+	// 后来新增的通知表必须在老库上单独建出来。
+	if db.Migrator().HasTable(entity.TableNameReviewRebateClaim) &&
+		!db.Migrator().HasTable(entity.TableNameReviewRebateNotification) {
+		if err := db.AutoMigrate(&entity.ReviewRebateNotification{}); err != nil {
+			return fmt.Errorf("create review_rebate_notifications fail: %w", err)
 		}
 	}
 	if systemSettingFlagIsSet(db, reviewRebateSchemaReadyKey) {
@@ -165,6 +178,9 @@ func applyReviewRebateSchema(db *gorm.DB) (bool, error) {
 	if err := db.AutoMigrate(&entity.ReviewRebateAward{}); err != nil {
 		return false, fmt.Errorf("create review_rebate_awards fail: %w", err)
 	}
+	if err := db.AutoMigrate(&entity.ReviewRebateNotification{}); err != nil {
+		return false, fmt.Errorf("create review_rebate_notifications fail: %w", err)
+	}
 	return true, nil
 }
 
@@ -216,6 +232,36 @@ func clampNegativeGiftBalance(db *gorm.DB) error {
 	}
 	if result.RowsAffected > 0 {
 		logger.SysLog(fmt.Sprintf("已把 %d 个账户的负值 gift_balance 纠正为 0 —— 赠金下限应为 0，出现负值说明某条扣减路径漏了 clamp，请按此告警反查", result.RowsAffected))
+	}
+	return nil
+}
+
+// ensureReviewRebateRuleActionColumn 为 review_rebate_rules 补上 action / reject_reason 列。
+//
+// 背景与 ensureReviewRebateClaimScorerColumn 相同：两张表在早期就建好了，
+// 一次性迁移标记也已写过，AutoMigrate 不会再跑 —— 后来新增的列必须在这里单独补，
+// 否则老库启动后规则表没有 action 列，读规则会直接报错。
+//
+// 历史行按 'manual' 保留：老规则**从未**声明过自动处置，把它们解释成
+// approve 等于让升级瞬间开始自动发钱；解释成 manual 只会「和以前一样等人工」。
+func ensureReviewRebateRuleActionColumn(db *gorm.DB) error {
+	rule := &entity.ReviewRebateRule{}
+	for _, field := range []string{"Action", "RejectReason"} {
+		if db.Migrator().HasColumn(rule, field) {
+			continue
+		}
+		if err := db.Migrator().AddColumn(rule, field); err != nil {
+			return fmt.Errorf("add review rebate rule %s: %w", field, err)
+		}
+	}
+	if !db.Migrator().HasColumn(rule, "Action") || !db.Migrator().HasColumn(rule, "RejectReason") {
+		return fmt.Errorf("review_rebate_rules action 列补齐后仍不可见")
+	}
+	// 老库补列时 DB 默认值可能不生效（SQLite 的 ADD COLUMN 不带 default 也能成功），
+	// 这里显式把空值刷成 manual，避免「空串动作」进入判定。
+	if err := db.Exec("UPDATE " + entity.TableNameReviewRebateRule +
+		" SET action = 'manual' WHERE action IS NULL OR TRIM(action) = ''").Error; err != nil {
+		return err
 	}
 	return nil
 }

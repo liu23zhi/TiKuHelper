@@ -242,7 +242,44 @@ func validateReviewRebateRule(rule entity.ReviewRebateRule) error {
 	if _, err := normalizeReviewRebateAmount(rule.Amount); err != nil {
 		return err
 	}
+	if _, err := normalizeReviewRebateRuleAction(rule.Action); err != nil {
+		return err
+	}
+	if normalizeReviewRebateRuleActionOrManual(rule.Action) == entity.ReviewRebateRuleActionReject &&
+		strings.TrimSpace(rule.RejectReason) == "" {
+		// 自动驳回必须给用户一句可读理由：驳回不产生金额，
+		// 用户唯一能看到的解释就是这句话，留空等于「系统无故拒绝」。
+		return fmt.Errorf("%w: 自动驳回必须填写面向用户的理由", ErrReviewRebateInvalidInput)
+	}
 	return nil
+}
+
+// normalizeReviewRebateRuleAction 校验动作取值域。
+//
+// 空串是合法的（历史行 / 表单未传），语义等于 manual —— 由
+// normalizeReviewRebateRuleActionOrManual 落成具体值。
+func normalizeReviewRebateRuleAction(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return entity.ReviewRebateRuleActionManual, nil
+	case entity.ReviewRebateRuleActionManual:
+		return entity.ReviewRebateRuleActionManual, nil
+	case entity.ReviewRebateRuleActionApprove:
+		return entity.ReviewRebateRuleActionApprove, nil
+	case entity.ReviewRebateRuleActionReject:
+		return entity.ReviewRebateRuleActionReject, nil
+	default:
+		return "", fmt.Errorf("%w: 规则动作只能是 manual / approve / reject", ErrReviewRebateInvalidInput)
+	}
+}
+
+// normalizeReviewRebateRuleActionOrManual 是「不会失败」的版本，供只读判定使用。
+func normalizeReviewRebateRuleActionOrManual(raw string) string {
+	action, err := normalizeReviewRebateRuleAction(raw)
+	if err != nil {
+		return entity.ReviewRebateRuleActionManual
+	}
+	return action
 }
 
 // validateReviewRebateProgram 校验活动配置的取值域。
@@ -590,6 +627,10 @@ func CreateReviewRebateRuleWithDB(db *gorm.DB, rule entity.ReviewRebateRule) (en
 	}
 	rule.Remark = strings.TrimSpace(rule.Remark)
 	rule.Amount = util.RoundMoney(rule.Amount)
+	// 空动作落成 manual 再落库：不能依赖 DB default —— 老库的列是迁移补上的，
+	// 读回空串会让「空串」与「未知动作」在判定时分不开。
+	rule.Action = normalizeReviewRebateRuleActionOrManual(rule.Action)
+	rule.RejectReason = strings.TrimSpace(rule.RejectReason)
 	if err := reviewRebateSession(db).Create(&rule).Error; err != nil {
 		return entity.ReviewRebateRule{}, err
 	}
@@ -607,6 +648,8 @@ type ReviewRebateRuleUpdate struct {
 	Priority        *int
 	Enabled         *bool
 	Remark          *string
+	Action          *string
+	RejectReason    *string
 }
 
 // UpdateReviewRebateRuleWithDB 部分更新一条规则。
@@ -657,6 +700,14 @@ func UpdateReviewRebateRuleWithDB(db *gorm.DB, id int32, update ReviewRebateRule
 		if update.Remark != nil {
 			merged.Remark = *update.Remark
 		}
+		if update.Action != nil {
+			merged.Action = *update.Action
+		}
+		if update.RejectReason != nil {
+			merged.RejectReason = *update.RejectReason
+		}
+		merged.Action = normalizeReviewRebateRuleActionOrManual(merged.Action)
+		merged.RejectReason = strings.TrimSpace(merged.RejectReason)
 		if err := validateReviewRebateRule(merged); err != nil {
 			return err
 		}
@@ -670,6 +721,8 @@ func UpdateReviewRebateRuleWithDB(db *gorm.DB, id int32, update ReviewRebateRule
 			"priority":          merged.Priority,
 			"enabled":           merged.Enabled,
 			"remark":            strings.TrimSpace(merged.Remark),
+			"action":            merged.Action,
+			"reject_reason":     merged.RejectReason,
 		}).Error; err != nil {
 			return err
 		}

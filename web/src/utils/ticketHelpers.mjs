@@ -30,6 +30,9 @@ export const TICKET_CATEGORY_OPTIONS = Object.freeze([
   { value: "account_rebind", label: "换绑手机", color: "geekblue" },
   { value: "account_closure", label: "账号注销", color: "purple" },
   { value: "refund", label: "退款申请", color: "gold" },
+  // 系统代用户发起，用户无法主动创建（见 entity.TicketCategoryReviewRebate）。
+  // 放进这张表只是为了管理员列表能显示中文标签，不参与任何可选类型。
+  { value: "review_rebate", label: "评价返现复核", color: "orange" },
 ]);
 
 export const TICKET_CATEGORY_MAP = Object.freeze(

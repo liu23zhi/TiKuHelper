@@ -52,17 +52,20 @@ test("只提供四个可自选类型，且都不带管理员侧一键动作（T1
     "registration_bonus",
     "blacklist_appeal",
     "account_rebind",
+    // 评价返现复核：系统专用，用户主动建单会往审核队列塞噪声。
+    "review_rebate",
   ]) {
     assert.ok(
       !TICKET_CREATE_TYPE_OPTIONS.some((item) => item.value === forbidden),
       `${forbidden} 不得出现在用户可选类型里（该类别带一键动作）`,
     );
   }
-  // 红线清单本身也要覆盖这三项（供页面/测试共用，防止有人只改一处）。
+  // 红线清单本身也要覆盖这四项（供页面/测试共用，防止有人只改一处）。
   assert.deepEqual([...TICKET_CREATE_FORBIDDEN_TYPES].sort(), [
     "account_rebind",
     "blacklist_appeal",
     "registration_bonus",
+    "review_rebate",
   ]);
   // 每个选项都要有用户能看懂的说明，否则选项列表是三个字母列表。
   for (const item of TICKET_CREATE_TYPE_OPTIONS) {

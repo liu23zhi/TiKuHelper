@@ -534,14 +534,23 @@ func TestFatalLogFlushesBeforeExit(t *testing.T) {
 
 // task_doc/73 §3.2：评价返现 trace 必须写进**独立的**文件，
 // 不混进 Tiku-thinking.txt（那是 AI 搜题通道），也不进常规日志。
-func TestReviewRebateTraceUsesDedicatedFileAndRedactsSecrets(t *testing.T) {
+//
+// 2026-11-30 用户定：本通道**不脱敏**（原话「不要脱敏追踪，如果脱敏了，
+// 就没办法追踪是哪个用户，不利于排查问题」）。因此这条用例从「断言密钥被抹掉」
+// 反转成「断言可定位用户的内容原样保留」——方向反了但同样是硬断言：
+// 一旦有人在 writeDedicatedFileUnredacted 里重新接上 RedactSecrets，它必红。
+func TestReviewRebateTraceUsesDedicatedFileAndKeepsUserFields(t *testing.T) {
 	dir := t.TempDir()
 	if err := setupLogger(dir, 1024*1024); err != nil {
 		t.Fatalf("setup logger: %v", err)
 	}
 	t.Cleanup(func() { _ = closeLogger() })
 
-	ReviewRebateTrace(`{"claimId":7,"outcome":"ok"} Authorization: Bearer review-secret`)
+	// 这条 payload 里有三类内容，各自承担一个判据：
+	//   claimId/userId —— 排查时必须能定位到具体用户与提交；
+	//   中文提示词里的 `key:` —— 脱敏正则会把它整段误伤（实测），必须保留；
+	//   Authorization 头 —— 这是真凭据，但现在由调用方保证不塞，不靠日志抹。
+	ReviewRebateTrace(`{"claimId":7,"userId":42,"systemPrompt":"评分标准 key: 五星且内容>=20字","store":"edge"}`)
 	if err := closeLogger(); err != nil {
 		t.Fatalf("close logger: %v", err)
 	}
@@ -550,8 +559,18 @@ func TestReviewRebateTraceUsesDedicatedFileAndRedactsSecrets(t *testing.T) {
 	if !strings.Contains(trace, `"claimId":7`) || !strings.Contains(trace, "[REVIEW-REBATE]") {
 		t.Fatalf("dedicated review-rebate log is missing the trace: %s", trace)
 	}
-	if strings.Contains(trace, "review-secret") {
-		t.Fatalf("review-rebate trace leaked a secret: %s", trace)
+	// ① 用户可定位字段必须原样在。
+	for _, must := range []string{`"userId":42`, `"store":"edge"`} {
+		if !strings.Contains(trace, must) {
+			t.Fatalf("trace must keep %s so operators can locate the user: %s", must, trace)
+		}
+	}
+	// ② 中文提示词不能被 namedSecretPattern 误伤（这是原实现真实存在的缺陷）。
+	if !strings.Contains(trace, "评分标准 key: 五星") {
+		t.Fatalf("prompt containing 'key:' must not be redacted: %s", trace)
+	}
+	if strings.Contains(trace, "[REDACTED]") {
+		t.Fatalf("review-rebate trace must not be redacted: %s", trace)
 	}
 	// 三条隔离断言：不能写进搜题通道、不能写进常规日志。
 	if strings.Contains(readLoggerFile(t, dir, "Tiku-thinking.txt"), "claimId") {
@@ -564,12 +583,21 @@ func TestReviewRebateTraceUsesDedicatedFileAndRedactsSecrets(t *testing.T) {
 
 // 新日志文件必须被 pruneLogFiles 识别（两处白名单都要加），
 // 否则它的轮转归档永远不会被清理，磁盘会无限增长。
+//
+// 2026-11-30：基名改成 Tiku-review-rebate，旧名 Tiku-review-rebate-thinking
+// 仍要能被识别（历史归档还要被清），所以两组一起断言。
 func TestReviewRebateTraceFileIsManaged(t *testing.T) {
 	for _, name := range []string{
+		// 当前基名。
 		"Tiku-review-rebate.txt",
 		"Tiku-review-rebate.txt.gz",
 		"Tiku-review-rebate01.txt",
 		"Tiku-review-rebate01.txt.gz",
+		// 历史基名：不再写入，但旧归档必须继续被清理。
+		"Tiku-review-rebate-thinking.txt",
+		"Tiku-review-rebate-thinking.txt.gz",
+		"Tiku-review-rebate-thinking01.txt",
+		"Tiku-review-rebate-thinking01.txt.gz",
 	} {
 		if !isManagedLogFile(name) {
 			t.Fatalf("%s must be recognized as a managed log file", name)
@@ -625,8 +653,12 @@ func TestManagedLogArchiveWhitelistAfterConsolidation(t *testing.T) {
 	for _, name := range []string{
 		"Tiku-thinking01.txt",
 		"Tiku-thinking01.txt.gz",
+		// 当前基名的归档。
 		"Tiku-review-rebate01.txt",
 		"Tiku-review-rebate01.txt.gz",
+		// 历史基名的归档（仍须被清理）。
+		"Tiku-review-rebate-thinking01.txt",
+		"Tiku-review-rebate-thinking01.txt.gz",
 		"Tiku01.txt",
 	} {
 		if !isManagedLogArchive(name) {
@@ -684,6 +716,53 @@ func TestThinkingLogUsesLargerFileLimit(t *testing.T) {
 	AIThinking(strings.Repeat("b", int(thinkingLimit)))
 	if _, err := os.Stat(filepath.Join(dir, "Tiku-thinking01.txt")); err != nil {
 		t.Fatalf("thinking log did not rotate at its limit: %v", err)
+	}
+}
+
+// 2026-11-30 用户定：Tiku-review-rebate.txt 的留存策略与 Tiku-thinking.txt 一致。
+//
+// 「一致」在这份代码里只有一个可验证的含义：**单文件轮转上限同样放大
+// ThinkingLogSizeFactor 倍**。总量上限与年龄策略本来就由 pruneLogFiles /
+// pruneLogFilesByAge 对所有文件统一处理，不需要也不允许为单个文件另设阈值。
+//
+// 为什么这条用例必须存在（写它之前实测过）：把 review-rebate 从 maxBytes
+// 改成 thinkingFileLimit(maxBytes) 之后，logger 全量用例**仍然是绿的** ——
+// 没有任何一条断言盯住这个文件的轮转上限。也就是说这个改动完全无覆盖，
+// 将来有人「顺手统一成 maxBytes」不会有任何测试发现。
+//
+// 变异方向：把 openRotatingFile 的第三个参数改回 maxBytes，本用例必红。
+func TestReviewRebateLogUsesSameFileLimitAsThinking(t *testing.T) {
+	dir := t.TempDir()
+	base := int64(1024)
+	if err := setupLogger(dir, base); err != nil {
+		t.Fatalf("setup logger: %v", err)
+	}
+	t.Cleanup(func() { _ = closeLogger() })
+
+	stateMu.Lock()
+	reviewLimit := active.reviewRebate.maxBytes
+	thinkingLimit := active.thinking.maxBytes
+	generalLimit := active.files[0].maxBytes
+	stateMu.Unlock()
+
+	// ① 与 thinking 完全相同（不是「接近」，是相等）。
+	if reviewLimit != thinkingLimit {
+		t.Fatalf("review-rebate limit = %d, want the same as thinking %d", reviewLimit, thinkingLimit)
+	}
+	// ② 确实比常规日志大一档，否则「一致」退化成「都一样小」也绿。
+	if reviewLimit <= generalLimit {
+		t.Fatalf("review-rebate limit = %d must exceed the general log limit %d", reviewLimit, generalLimit)
+	}
+
+	// ③ 行为验证：写超过**常规档**上限、但仍在 review 上限内的量 → 不许轮转。
+	ReviewRebateTrace(`{"claimId":1,"pad":"` + strings.Repeat("a", int(base)+1024) + `"}`)
+	if _, err := os.Stat(filepath.Join(dir, "Tiku-review-rebate01.txt")); !os.IsNotExist(err) {
+		t.Fatalf("review-rebate log rotated below its own limit: %v", err)
+	}
+	// ④ 再写一批超过 review 上限 → 必须轮转（证明上限生效，不是被无限放大）。
+	ReviewRebateTrace(`{"claimId":2,"pad":"` + strings.Repeat("b", int(reviewLimit)) + `"}`)
+	if _, err := os.Stat(filepath.Join(dir, "Tiku-review-rebate01.txt")); err != nil {
+		t.Fatalf("review-rebate log did not rotate at its limit: %v", err)
 	}
 }
 

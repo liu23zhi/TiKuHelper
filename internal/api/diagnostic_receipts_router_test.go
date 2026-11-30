@@ -91,7 +91,7 @@ func TestDiagnosticReceiptAdminRoutesProtectBothListAndDownload(t *testing.T) {
 		return
 	}
 	r, _ := newHostAdmissionRouter(t)
-	for _, path := range []string{"/api/admin/extension-logs/receipts", "/api/admin/extension-logs/receipts/export"} {
+	for _, path := range []string{"/api/admin/extension-logs/receipts", "/api/admin/extension-logs/receipts/export", "/api/admin/extension-logs/receipts/device-status?user_id=1"} {
 		if w := diagnosticFixtureRequest(r, "GET", path, "", "", ""); w.Code != 401 {
 			t.Errorf("anonymous %s got %d", path, w.Code)
 		}
