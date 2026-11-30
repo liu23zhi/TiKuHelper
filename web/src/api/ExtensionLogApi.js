@@ -14,6 +14,13 @@ export const exportDiagnosticReceipts = (filters, snapshot = '') => request({
   url: endpoint + '/receipts/export', method: 'get', params: { ...filters, ...(snapshot ? { snapshot } : {}) }, responseType: 'blob',
   retryPolicy: 'single', errorFeedback: 'local',
 })
+export async function getDiagnosticDeviceStatus(userId, signal) {
+  if (!Number.isInteger(userId) || userId < 1 || userId > 2147483647) throw new TypeError('Invalid diagnostics owner')
+  return request({
+    url: endpoint + '/receipts/device-status', method: 'get', params: { user_id: userId }, signal,
+    retryPolicy: 'single', errorFeedback: 'local',
+  })
+}
 export const getExtensionLogPolicy = () => request({
   url: endpoint + '/settings', method: 'get', retryPolicy: 'single', errorFeedback: 'local',
 })

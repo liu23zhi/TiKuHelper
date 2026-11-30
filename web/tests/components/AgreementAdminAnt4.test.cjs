@@ -457,3 +457,75 @@ test('T06 public support opens before login and only renders public text from an
     { path: '/api/agreements/current', credentials: 'omit', cache: 'no-store' },
   ])
 })
+
+test('T06 compares two published versions across history pages using only exact audited reads', async () => {
+  const left = { ...release, body: '共同开头\n<img data-fixture="compare-markup" src="x">旧条款\n共同结尾' }
+  const right = { ...release, id: 256, version: 'demo-earlier', summary: '第二版概要', body: '共同开头\n新条款\n共同结尾' }
+  const page = [left, ...Array.from({ length: 25 }, (_, i) => ({ ...release, id: 280 - i, version: 'fixture-' + i }))]
+  respond = c => {
+    if (c.path === base + '/releases') return ok((c.params.offset ? [right] : page).map(listing))
+    if (c.path === base + '/releases/281') return ok(left)
+    if (c.path === base + '/releases/256') return ok(right)
+    return null
+  }
+  const w = await open()
+  await w.findAll('[data-action="set-compare-base"]')[0].trigger('click')
+  await settle()
+  assert.match(w.get('[aria-label="已选比较基准"]').text(), /demo-1/)
+  assert.equal(w.find('[data-action="compare-release"][data-release-id="281"]').exists(), false)
+  await click(w, 'next-releases')
+  assert.match(w.get('[aria-label="已选比较基准"]').text(), /demo-1/)
+  await click(w, 'compare-release')
+  const m = modal()
+  assert.match(m.text(), /demo-1/)
+  assert.match(m.text(), /demo-earlier/)
+  assert.match(m.text(), /合成历史摘要/)
+  assert.match(m.text(), /第二版概要/)
+  assert.match(m.text(), /旧条款/)
+  assert.match(m.text(), /新条款/)
+  assert.doesNotMatch(m.text(), /共同开头|共同结尾/)
+  assert.equal(m.find('img[data-fixture="compare-markup"]').exists(), false)
+  assert.equal(m.find('input,textarea,[data-action="confirm-publish"],[data-action="save"]').exists(), false)
+  assert.deepEqual(calls.filter(c => /^\/api\/admin\/agreements\/releases\/\d+$/.test(c.path)).map(c => [c.method,c.path]), [
+    ['get',base+'/releases/281'], ['get',base+'/releases/256'],
+  ])
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('T06 identifies identical published bodies without reporting fabricated changes', async () => {
+  const peer = { ...release, id: 280, version: 'demo-0' }
+  respond = c => {
+    if (c.path === base + '/releases') return ok([listing(release), listing(peer)])
+    if (c.path === base + '/releases/280') return ok(peer)
+    return null
+  }
+  const w = await open()
+  await w.findAll('[data-action="set-compare-base"]')[0].trigger('click')
+  await settle()
+  await click(w, 'compare-release')
+  assert.match(modal().text(), /正文无差异/)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('T06 never shows a partial comparison or retains old content on account change', async () => {
+  const pending = deferred()
+  const peer = { ...release, id: 280, version: 'demo-0', body: '另一个账号不可见的正文' }
+  respond = c => {
+    if (c.path === base + '/releases') return ok([listing(release), listing(peer)])
+    if (c.path === base + '/releases/280') return pending.promise
+    return null
+  }
+  const w = await open()
+  await w.findAll('[data-action="set-compare-base"]')[0].trigger('click')
+  await settle()
+  await click(w, 'compare-release')
+  assert.doesNotMatch(modal().text(), /合成历史正文/)
+  user.setStoredCurrentUser({ ...admin, id: 999 })
+  await settle()
+  pending.resolve(ok(peer))
+  await settle()
+  assert.equal(document.querySelector('[role="dialog"]'), null)
+  assert.equal(w.find('[aria-label="已选比较基准"]').exists(), false)
+  assert.doesNotMatch(document.body.textContent, /另一个账号不可见的正文/)
+  assert.deepEqual(mutateCalls(), [])
+})
