@@ -203,7 +203,7 @@ test('admin looks up only one selected user and sees durable device receipts or 
   await w.get('#extension-log-user').setValue('9')
   await by(w, 'device-status').trigger('click'); await settle()
   const area = () => w.get('[data-device-status]')
-  assert.match(area().text(), /已接收/)
+  assert.match(area().text(), /已接收 2 条诊断记录/)
   assert.ok(area().text().includes(known))
   assert.doesNotMatch(area().text(), /SYNTHETIC_NOT_PUBLIC|SYNTHETIC_NONRECEIVED|未产生/)
   assert.deepEqual(calls.filter(c => c.path === endpoint).map(c => c.params), [{ user_id: 9 }])

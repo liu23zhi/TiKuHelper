@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 )
 
 // 设备级诊断状态（D04 阶段 (a)）。
@@ -39,7 +40,7 @@ type DeviceDiagnosticStatus struct {
 	Mode string `json:"mode,omitempty"`
 	// State 取值见上。它只表达**服务端能证明的**事实。
 	State string `json:"state"`
-	// ReceiptCount 是该设备已持久化的回执条数（跨模式合计）。
+	// ReceiptCount 是该设备已接收的诊断记录条数（跨模式合计）。
 	ReceiptCount int `json:"receipt_count"`
 	// LastReceivedAt 是最近一次服务端接收时间；State != received 时为空。
 	LastReceivedAt string `json:"last_received_at,omitempty"`
@@ -85,11 +86,20 @@ func (s *Store) DeviceStatus(ctx context.Context, owner int32) ([]DeviceDiagnost
 //   - **单一职责**：DeviceStatus 只负责「取数据」，聚合规则只在这里。
 func SummarizeDeviceStatus(entries []DiagnosticReceiptRow) []DeviceDiagnosticStatus {
 	var rows []DeviceDiagnosticStatus
+	var latest []time.Time
 	index := map[string]int{}
 	for _, entry := range entries {
 		device := strings.TrimSpace(entry.DeviceID)
 		if device == "" {
 			continue
+		}
+		received, err := time.Parse(time.RFC3339Nano, entry.ReceivedAt)
+		if err != nil {
+			// 兼容无时区的旧聚合输入；time.Parse 按 UTC 解释。
+			received, err = time.Parse("2006-01-02 15:04:05", entry.ReceivedAt)
+			if err != nil {
+				continue
+			}
 		}
 		at, ok := index[device]
 		if !ok {
@@ -98,6 +108,7 @@ func SummarizeDeviceStatus(entries []DiagnosticReceiptRow) []DeviceDiagnosticSta
 				Mode:     entry.Mode,
 				State:    DiagnosticStateReceived,
 			})
+			latest = append(latest, time.Time{})
 			at = len(rows) - 1
 			index[device] = at
 		}
@@ -106,9 +117,9 @@ func SummarizeDeviceStatus(entries []DiagnosticReceiptRow) []DeviceDiagnosticSta
 		if rows[at].Mode != entry.Mode {
 			rows[at].Mode = ""
 		}
-		// 收到时间按字符串比较取最大：该字段是格式化后的时间戳，
-		// 同格式下字典序与时间序一致（与 unified 视图的既有做法相同）。
-		if entry.ReceivedAt > rows[at].LastReceivedAt {
+		// 旧日志的小数位可变；按时间点而非原文本比较。
+		if !ok || received.After(latest[at]) {
+			latest[at] = received
 			rows[at].LastReceivedAt = entry.ReceivedAt
 		}
 	}

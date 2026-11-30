@@ -31,13 +31,13 @@
         <section data-device-status aria-label="设备回执状态" class="device-status">
           <a-button data-action="device-status" :disabled="deviceStatusUser === null || deviceStatusLoading"
             :loading="deviceStatusLoading" :onClick="owned(loadDeviceStatus)">查询设备回执状态</a-button>
-          <p class="hint">按上方用户 ID 查询；这里只显示服务端可证明的已接收回执。</p>
+          <p class="hint">按上方用户 ID 查询；这里只显示服务端可证明已接收的诊断记录。</p>
           <p v-if="deviceStatusLoading" role="status">正在核对回执…</p>
           <p v-else-if="deviceStatusError" role="alert">状态未知：回执状态读取失败，请重试。</p>
-          <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">状态未知：没有可证明已接收的回执。</p>
+          <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">状态未知：没有可证明已接收的诊断记录。</p>
           <ul v-if="deviceStatusRows.length">
             <li v-for="entry in deviceStatusRows" :key="entry.device_id">
-              <code>{{ entry.device_id }}</code> · 已接收 {{ entry.receipt_count }} 条 · 最近接收
+              <code>{{ entry.device_id }}</code> · 已接收 {{ entry.receipt_count }} 条诊断记录 · 最近接收
               <time :datetime="entry.last_received_at">{{ displayTime(entry.last_received_at) }}</time>
             </li>
           </ul>
