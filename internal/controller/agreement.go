@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -314,6 +315,10 @@ var PublishAgreementDraft = agreementAdmin("publish", logActionUpdate, func(c *g
 	}
 	return s.Publish(id, in.Revision)
 })
+
+// AgreementReleaseDiff 在 AgreementReleaseDiff 的 init 里赋值（见下方 diff 段）。
+var AgreementReleaseDiff gin.HandlerFunc
+
 var AgreementHistory = agreementAdmin("history", logActionSearch, func(c *gin.Context, s service.AgreementStore) (any, error) {
 	l, o, e := agreementPage(c)
 	if e != nil {
@@ -323,6 +328,68 @@ var AgreementHistory = agreementAdmin("history", logActionSearch, func(c *gin.Co
 	e = s.DB.Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
 	return rows, e
 })
+
+// AgreementReleaseDiff 对比两个已保存协议版本，只读（D04 / B1）。
+//
+// 为什么放在 agreementAdmin 包装器里而不是手写 handler：它已经处理了
+// 管理员鉴权、事务、审计日志与错误码映射（gorm.ErrRecordNotFound → 404、
+// service.ErrAgreementInput → 400）。手写一套只会漏掉其中一两项。
+//
+// # 参数
+//
+// from / to 都要给，**刻意不提供「默认比最新两个」**：默认行为会让管理员
+// 以为自己在看 A/B，实际看的是别的两版。宁可 400。
+//
+// # 响应
+//
+// 只回变更行，不回正文全文。把两份 body 都塞进响应会让一份 100 KB 的协议
+// 在接口里传输两遍，并把「哪些行变了」推给前端算。
+func init() {
+	AgreementReleaseDiff = agreementAdmin("diff", logActionSearch, func(c *gin.Context, s service.AgreementStore) (any, error) {
+		from, e := agreementReleaseIDQuery(c, "from")
+		if e != nil {
+			return nil, e
+		}
+		to, e := agreementReleaseIDQuery(c, "to")
+		if e != nil {
+			return nil, e
+		}
+		var oldRelease, newRelease entity.AgreementRelease
+		// 分两次查是为了把「哪一侧缺失」体现在错误上：只报一个 not_found
+		// 会让管理员在两版之间反复猜。
+		if e := s.DB.First(&oldRelease, from).Error; e != nil {
+			return nil, fmt.Errorf("from 版本不存在：%w", e)
+		}
+		if e := s.DB.First(&newRelease, to).Error; e != nil {
+			return nil, fmt.Errorf("to 版本不存在：%w", e)
+		}
+		diff := service.DiffAgreementBody(oldRelease.Body, newRelease.Body)
+		return gin.H{
+			"from":    gin.H{"id": oldRelease.ID, "version": oldRelease.Version, "published_at": oldRelease.PublishedAt},
+			"to":      gin.H{"id": newRelease.ID, "version": newRelease.Version, "published_at": newRelease.PublishedAt},
+			"changes": diff.Changes,
+			"added":   diff.Added,
+			"removed": diff.Removed,
+		}, nil
+	})
+}
+
+// agreementReleaseIDQuery 读取并校验一个正整数版本 id。
+//
+// 0、负数、非数字一律 ErrAgreementInput（→400）：不能落到
+// gorm.ErrRecordNotFound（→404），那会把「参数写错」说成「版本不存在」。
+func agreementReleaseIDQuery(c *gin.Context, name string) (int64, error) {
+	raw := strings.TrimSpace(c.Query(name))
+	if raw == "" {
+		return 0, fmt.Errorf("%w：缺少 %s", service.ErrAgreementInput, name)
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 1 {
+		return 0, fmt.Errorf("%w：%s 必须是正整数", service.ErrAgreementInput, name)
+	}
+	return id, nil
+}
+
 var AgreementReleaseDetail = agreementAdmin("release", logActionSearch, func(c *gin.Context, s service.AgreementStore) (any, error) {
 	id, e := agreementID(c)
 	if e != nil {

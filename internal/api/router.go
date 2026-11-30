@@ -89,6 +89,14 @@ func SetAPIRouter(router *gin.Engine) {
 	adminAgreements.POST("/drafts/:id/publish", controller.PublishAgreementDraft)
 	adminAgreements.GET("/releases", controller.AgreementHistory)
 	adminAgreements.GET("/releases/:id", controller.AgreementReleaseDetail)
+	// D04 / B1：只读对比两个已保存版本。
+	//
+	// 与 /releases/:id 共存是安全的。两条都实测过：
+	//   - 两种注册顺序都不 panic；
+	//   - 用带标记的桩 handler 验证过匹配：/releases/diff 命中静态段
+	//     （返回 "STATIC diff"），/releases/7 命中参数段（id=7）。
+	// 所以不需要依赖注册先后。
+	adminAgreements.GET("/releases/diff", controller.AgreementReleaseDiff)
 	adminAgreements.GET("/records", controller.AgreementAuditRecords)
 
 	apiRouter.POST("/upload", controller.Auth, middleware.RequireAdmin, controller.UploadFile)
