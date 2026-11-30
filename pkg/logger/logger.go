@@ -184,7 +184,7 @@ func setupLoggerWithRetention(dir string, maxBytes int64, maxTotalBytes int64, m
 		return fmt.Errorf("open Tiku-thinking log: %w", err)
 	}
 	s.thinking = thinkingFile
-	reviewRebateFile, err := openRotatingFile(dir, "Tiku-review-rebate-thinking", maxBytes)
+	reviewRebateFile, err := openRotatingFile(dir, "Tiku-review-rebate", maxBytes)
 	if err != nil {
 		for _, opened := range s.files {
 			if opened != nil {
@@ -194,7 +194,7 @@ func setupLoggerWithRetention(dir string, maxBytes int64, maxTotalBytes int64, m
 		if s.thinking != nil {
 			_ = s.thinking.close()
 		}
-		return fmt.Errorf("open Tiku-review-rebate-thinking log: %w", err)
+		return fmt.Errorf("open Tiku-review-rebate log: %w", err)
 	}
 	s.reviewRebate = reviewRebateFile
 	s.sensitiveImage, err = openRotatingFile(dir, "Tiku-sensitive-image", maxBytes)
@@ -491,6 +491,20 @@ func AIThinkingWithSecrets(text string, secrets ...string) {
 //
 // 拿不到 state 时静默返回：日志初始化失败不该让业务路径 panic。
 func writeDedicatedFile(field, file, tag, text string, secrets ...string) {
+	writeDedicatedFileLine(field, file, tag, text, true, secrets...)
+}
+
+// writeDedicatedFileUnredacted 与 writeDedicatedFile 的唯一区别是**不走**
+// RedactSecrets。仅用于明确决定「不做脱敏」的第一方运维通道
+// （目前只有 review-rebate trace，理由见 ReviewRebateTrace 的注释）。
+//
+// 保留轮转、总量清理、关闭态检查等全部既有语义 —— 只是跳过改写那一步，
+// 所以调用方不会因为它而少掉任何磁盘保护。
+func writeDedicatedFileUnredacted(field, file, tag, text string) {
+	writeDedicatedFileLine(field, file, tag, text, false)
+}
+
+func writeDedicatedFileLine(field, file, tag, text string, redact bool, secrets ...string) {
 	stateMu.Lock()
 	s := active
 	stateMu.Unlock()
@@ -498,9 +512,13 @@ func writeDedicatedFile(field, file, tag, text string, secrets ...string) {
 		return
 	}
 
+	body := strings.TrimRight(text, "\r\n")
+	if redact {
+		body = strings.TrimRight(RedactSecrets(body, secrets...), "\r\n")
+	}
 	line := fmt.Sprintf("%s %s | %s\n", tag,
 		time.Now().In(ShanghaiLocation()).Format("2006/01/02 - 15:04:05"),
-		strings.TrimRight(RedactSecrets(text, secrets...), "\r\n"))
+		body)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -537,22 +555,32 @@ func dedicatedFileOf(s *loggerState, field string) *rotatingFile {
 }
 
 // ReviewRebateTrace writes the review-rebate Agent scoring trace to its own
-// dedicated file (Tiku-review-rebate-thinking.txt), task_doc/73 + TODO.md §16.3.
+// dedicated file (Tiku-review-rebate.txt), task_doc/73 + TODO.md §16.3.
 //
 // 为什么不复用 AIThinking：
 // AIThinking 写的是 Tiku-thinking.txt，那是 AI **搜题**的通道。评价返现的
 // 判断过程混进去之后，两类日志都无法按主题检索 —— 排查「某条评价为什么被判
 // 0.8 元」时要在整份搜题 trace 里翻。
 //
-// 与 AIThinking 一致的三条性质：
-//   - 只写文件，不镜像到控制台或常规日志（trace 体量大，且含提示词全文）；
-//   - 必过 RedactSecrets —— 模型错误里可能带供应商地址与密钥；
-//   - 写完立即 pruneLogFiles，避免这个文件绕过总量上限。
+// # 2026-11-30 用户定：本通道**不做脱敏**
 //
-// ⚠️ 新增本文件时必须同时改 isManagedLogFile 与 isManagedLogArchive 两处白名单，
-// 否则轮转出的 .txt.N / .txt.gz 归档不再被 pruneLogFiles 识别，磁盘会无限增长。
+// 原话：「不要脱敏追踪，如果脱敏了，就没办法追踪是哪个用户，不利于排查问题」。
+//
+// 这是有意的取舍，不是遗漏：
+//   - 本文件是**第一方运维通道**，只有能读服务器文件系统的人看得到，
+//     不对外、不进 web 接口、不随诊断日志上传。定位到具体用户正是它的用途；
+//   - RedactSecrets 的 namedSecretPattern 会把 `token` / `key` / `password`
+//     这类**词**当密钥，中文提示词里「评分标准 key: 五星」会被整段换成
+//     [REDACTED]，反而毁掉复盘用的上下文（已实测，见 redact_test.go）；
+//   - 真正的凭据泄露防线不在这一层：调用方拼 payload 时就不塞 API Key，
+//     且模型返回体本身不含我方密钥。
+//
+// 保留的三个性质：只写文件不镜像；写完立即 pruneLogFiles；文件名与归档
+// 进 managedLogPrefixes 白名单（否则轮转会绕过总量上限）。
+//
+// ⚠️ 新增本文件时必须同时改 isManagedLogFile 与 isManagedLogArchive 两处白名单。
 func ReviewRebateTrace(text string, secrets ...string) {
-	writeDedicatedFile("reviewRebate", "Tiku-review-rebate-thinking", "[REVIEW-REBATE]", text, secrets...)
+	writeDedicatedFileUnredacted("reviewRebate", "Tiku-review-rebate", "[REVIEW-REBATE]", text)
 }
 
 // SensitiveImageTrace writes structured, redacted image-detection diagnostics.
@@ -849,6 +877,16 @@ func pruneLogFilesByAge(dir string, maxLogAgeDays int) error {
 // Tiku-ai-payload 已删除（2026-11-11 用户定案三档并两档，
 // 完整报文并入 Tiku-thinking，见 task_doc/45 §0.26.1）。历史上轮转出的
 // Tiku-ai-payload*.txt 因此不再被清理，需要人工删一次。
+// managedLogPrefixes 是 pruneLogFiles 认得的全部日志名前缀。
+//
+// ⚠️ 两种前缀必须区分：
+//   - 轮转的**基名**（如 Tiku-review-rebate）覆盖 .txt / .txt.N / .txt.gz；
+//   - 历史名（如 Tiku-review-rebate-thinking）**只留在这里**，用于让旧归档
+//     仍被清理 —— 删掉它历史文件就再也不会被 prune，磁盘会无限涨。
+//
+// 2026-11-30：review-rebate 的基名从 Tiku-review-rebate-thinking 改成
+// Tiku-review-rebate（用户定：写独立文件 Tiku-review-rebate.txt），
+// 旧前缀保留只为清理历史归档，不再有新写入。
 var managedLogPrefixes = []string{"Tiku", "Tiku-warning", "Tiku-error", "Tiku-thinking", "Tiku-review-rebate", "Tiku-review-rebate-thinking", "Tiku-sensitive-image"}
 
 func isManagedLogFile(name string) bool {
