@@ -297,6 +297,70 @@ func TestUserSelectableTicketTypeRejectsArbitrageCategories(t *testing.T) {
 	}
 }
 
+// TestReviewRebateTicketCannotBeCreatedByUser 钉住 review_rebate 是**系统专用**类别。
+//
+// 为什么这条必须单独存在：normalizeTicketCategory（系统建单用）会放行它，
+// 而 normalizeUserTicketType（用户建单用）必须拒。两个函数同名不同域，
+// 一旦有人为了让前端下拉能选、顺手把它加进用户白名单，
+// 用户就能自己往管理员审核队列里塞噪声 —— 稀释真实待审记录，
+// 且「评价返现复核」这张单本身带管理员专属动作，等于第二个套利面。
+//
+// 变异方向：把 normalizeUserTicketType 的 review_rebate 分支删掉（落进 default），
+// 本用例仍会绿（default 也报错）。所以真正的判据是下面第二条断言 ——
+// **系统建单必须能成功**，两条一起才能钉住「只有系统能建」。
+func TestReviewRebateTicketCannotBeCreatedByUser(t *testing.T) {
+	db := newTicketRefundMergeTestDB(t)
+	user := seedRefundActor(t, db, 1, "alice")
+
+	// ① 用户主动建单必须被拒。
+	for _, ticketType := range []string{
+		entity.TicketCategoryReviewRebate,
+		"REVIEW_REBATE",   // 大小写无关
+		" review_rebate ", // 前后空格不绕过
+	} {
+		list := `{"subject":"标题","body":"正文","ticketType":"` + ticketType + `"}`
+		var input CreateTicketInput
+		if err := json.Unmarshal([]byte(list), &input); err != nil {
+			t.Fatalf("unmarshal %q: %v", ticketType, err)
+		}
+		if _, err := CreateTicketForUserWithDB(db, &user, input, nil); err == nil {
+			t.Fatalf("用户自选 %q 必须被拒：该系统类别只能由系统代用户发起", ticketType)
+		}
+	}
+	if count := countTickets(t, db, "category = 'review_rebate'"); count != 0 {
+		t.Fatalf("用户建单被拒后不得留下任何 review_rebate 工单，实际 %d 张", count)
+	}
+
+	// ② 系统代用户建单必须成功（否则「用户不能建」这个判据是对着空气成立的）。
+	result, err := CreateSystemTicketWithDB(db, CreateSystemTicketInput{
+		UserID:   int32(user.ID),
+		Subject:  "评价返现待人工复核",
+		Body:     "提交号 12345 置信度低于门槛，请人工复核。",
+		Category: entity.TicketCategoryReviewRebate,
+		Context: map[string]interface{}{
+			"claimId":   float64(12345),
+			"store":     "edge",
+			"reason":    "low_confidence",
+			"scoreFail": false,
+		},
+	})
+	if err != nil {
+		t.Fatalf("系统建 review_rebate 单必须成功：%v", err)
+	}
+	if !result.Created {
+		t.Fatal("首次系统建单必须 Created=true")
+	}
+	if result.Ticket.Ticket.Category != entity.TicketCategoryReviewRebate {
+		t.Fatalf("category 必须是 %s，实际 %q", entity.TicketCategoryReviewRebate, result.Ticket.Ticket.Category)
+	}
+	if result.Ticket.Ticket.Origin != entity.TicketOriginSystem {
+		t.Fatalf("origin 必须是 system，实际 %q", result.Ticket.Ticket.Origin)
+	}
+	if result.Ticket.Ticket.Priority != entity.TicketPriorityHigh {
+		t.Fatalf("review_rebate 默认 priority 必须是 high，实际 %q", result.Ticket.Ticket.Priority)
+	}
+}
+
 // 判据 4（退款侧）：6 个动作全部仍可达 —— 状态机没有被合并破坏。
 //
 // 逐个动作真实执行：提交 / 审核通过冻结 / 开始打款 / 对账成功 /

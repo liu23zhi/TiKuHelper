@@ -15,7 +15,7 @@
       </template>
     </ConsolePageHeading>
 
-    <OrdinaryNativePreset :entry="pageEntry" :admin="isAdmin" />
+    <OrdinaryNativePreset v-if="isAdmin" :entry="pageEntry" admin />
 
     <!-- 诉求 ②：这行绑定提示只属于用户侧「我的脚本」。
          管理员视图（script-admin）是运维入口，提示他去绑手机/微信没有意义 ——

@@ -31,6 +31,7 @@ func newReviewRebateTestDB(t *testing.T) *gorm.DB {
 		&entity.ReviewRebateAward{},
 		&entity.ReviewRebateVerification{},
 		&entity.ReviewRebateClawback{},
+		&entity.ReviewRebateNotification{},
 	); err != nil {
 		t.Fatalf("migrate test db: %v", err)
 	}

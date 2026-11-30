@@ -55,8 +55,22 @@
             </a-radio-group>
           </a-descriptions-item>
           <a-descriptions-item label="活动名称">{{ program.name || '—' }}</a-descriptions-item>
+          <!--
+            TODO.md §16.1：商店入口必须给出**全名**与「前往 …」按钮。
+            裸 URL 在移动端只是一行不可点的灰字，用户不知道点哪儿；
+            单一开放商店时同样保留全名，避免「只有一个所以省掉名字」的退化。
+          -->
           <a-descriptions-item label="商店条目">
-            <a v-if="program.storeUrl" :href="program.storeUrl" target="_blank" rel="noopener noreferrer" class="store-link">{{ program.storeUrl }}</a>
+            <div v-if="openStores.length" class="store-entry-actions" data-store-entry>
+              <a
+                v-for="store in openStores"
+                :key="store.source"
+                :href="store.storeUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="store-link"
+              >前往 {{ storeLabel(store.source) }}</a>
+            </div>
             <span v-else>—</span>
           </a-descriptions-item>
           <a-descriptions-item label="每账号可领次数">{{ maxClaimsText }}</a-descriptions-item>
@@ -235,11 +249,14 @@ import { getCurrentUserLogoutEpoch, useCurrentUserDisplay } from '@/utils/curren
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
+import { reviewRebateStoreLabel } from '@/utils/reviewRebateStoreLabel.js'
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 const ACCEPTED_TYPES = ['image/png', 'image/jpeg']
 const ACCEPTED_EXTENSIONS = /\.(png|jpe?g)$/i
-const storeLabel = source => ({ edge: 'Edge', chrome: 'Chrome' })[source] || '—'
+// 商店全名只有一份事实来源（utils/reviewRebateStoreLabel.js）：
+// 列表、切换器、「前往 …」按钮三处都从这里取，避免同一商店出现两个名字。
+const storeLabel = reviewRebateStoreLabel
 
 const CLAIM_STATUS = {
   submitted: { label: '已提交', color: 'blue' },
@@ -280,6 +297,15 @@ export default {
     const loaded = ref(false)
     const program = ref({})
     const stores = ref([])
+    // openStores 是「当前可评价的商店」：未开放或没有条目地址的商店不提供入口。
+    // 后端只回开放商店，前端仍要守一道 —— 列表里出现 enabled=false 时不能渲染入口。
+    // 兼容老响应：没有 stores 数组时退回单条 program.storeUrl。
+    const openStores = computed(() => {
+      const list = stores.value.filter(store => store && store.enabled !== false && String(store.storeUrl || '').trim())
+      if (list.length) return list
+      const storeUrl = String(program.value?.storeUrl || '').trim()
+      return storeUrl ? [{ source: program.value?.source || 'edge', storeUrl }] : []
+    })
     const canClaim = ref(null)
     const selectedSource = ref('')
     const usage = ref({})
@@ -632,7 +658,7 @@ export default {
 
     return {
       fieldId, loading: computed(() => loadingAll.value),
-      loaded, enabled, program, stores, selectSource, storeLabel, loadingClaims, claimsLoaded, claims,
+      loaded, enabled, program, stores, openStores, selectSource, storeLabel, loadingClaims, claimsLoaded, claims,
       form, submitting, formError, submitWarning,
       programFailure, programFailureContextKey, isCurrentProgramFailure,
       claimsFailure, claimsFailureContextKey, isCurrentClaimsFailure,

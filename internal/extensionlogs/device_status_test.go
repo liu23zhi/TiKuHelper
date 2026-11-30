@@ -1,0 +1,175 @@
+package extensionlogs
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// 设备级诊断状态（D04 阶段 (a)）的判据。
+//
+// 用户要求管理端区分「未产生 / 待上传 / 上传失败 / 已接收」四态，本轮只交付
+// (a)：**纯服务端能证明的状态**。「待上传」只有客户端知道（数据还在本地队列里，
+// 服务端零信息源），必须等 (b) 那个「只报状态不报内容」的上报通道。
+//
+// 所以这一层只输出三个值：received / none / unknown。最后那个是本轮最容易做错的
+// 地方：把「没记录」直接显示成「未产生」，会让升级过渡期里的老用户被误判。
+const (
+	devA = "aaaaaaaa-1111-4222-8333-444444444444"
+	devB = "bbbbbbbb-1111-4222-8333-555555555555"
+)
+
+// 一台有回执的设备 → received，并带上最近一次接收时间。
+func TestSummarizeDeviceStatusReportsReceived(t *testing.T) {
+	rows := SummarizeDeviceStatus([]DiagnosticReceiptRow{
+		{Session: Session{DeviceID: devA, Mode: ModeExtension}, ReceivedAt: "2026-11-30 09:00:00"},
+	})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1: %+v", len(rows), rows)
+	}
+	if rows[0].DeviceID != devA {
+		t.Fatalf("deviceID = %q, want %q", rows[0].DeviceID, devA)
+	}
+	if rows[0].State != DiagnosticStateReceived {
+		t.Fatalf("state = %q, want %q", rows[0].State, DiagnosticStateReceived)
+	}
+	if rows[0].LastReceivedAt != "2026-11-30 09:00:00" {
+		t.Fatalf("lastReceivedAt = %q, want the persisted receive time", rows[0].LastReceivedAt)
+	}
+	if rows[0].ReceiptCount != 1 {
+		t.Fatalf("receiptCount = %d, want 1", rows[0].ReceiptCount)
+	}
+}
+
+// 空输入 → 空切片。不能凭空造设备行：管理端不该列出根本不存在的硬件。
+func TestSummarizeDeviceStatusReturnsNothingForNoEntries(t *testing.T) {
+	rows := SummarizeDeviceStatus(nil)
+	if len(rows) != 0 {
+		t.Fatalf("rows = %d, want 0: %+v", len(rows), rows)
+	}
+}
+
+// 同一设备两个模式 → 合成一行，receiptCount 相加，mode 清空。
+//
+// 为什么 mode 要清空：合并行同时代表 extension 与 native_exam，自称属于其中
+// 一个就是错的 —— 保留原值会让管理端显示「这台机器是 extension 模式」，
+// 而它其实两种模式都跑过。
+func TestSummarizeDeviceStatusAggregatesModesPerDevice(t *testing.T) {
+	rows := SummarizeDeviceStatus([]DiagnosticReceiptRow{
+		{Session: Session{DeviceID: devA, Mode: ModeExtension}, ReceivedAt: "2026-11-30 09:00:00"},
+		{Session: Session{DeviceID: devA, Mode: ModeExam}, ReceivedAt: "2026-11-30 09:30:00"},
+	})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1 merged device row: %+v", len(rows), rows)
+	}
+	if rows[0].ReceiptCount != 2 {
+		t.Fatalf("receiptCount = %d, want 2 across modes", rows[0].ReceiptCount)
+	}
+	if rows[0].Mode != "" {
+		t.Fatalf("mode = %q, want empty for a cross-mode merged row", rows[0].Mode)
+	}
+	// 最近接收时间必须取两个中的后者 —— 只断言非空会让「取第一个」也绿。
+	if rows[0].LastReceivedAt != "2026-11-30 09:30:00" {
+		t.Fatalf("lastReceivedAt = %q, want the later of the two", rows[0].LastReceivedAt)
+	}
+}
+
+// 单模式设备保留 mode；两台设备按 DeviceID 稳定排序。
+//
+// 排序断言用「给乱序输入、断言确定输出」的写法：只断言「有几行」的话，
+// 把 sort 整段删掉也能过。
+func TestSummarizeDeviceStatusKeepsSingleModeAndSortsStably(t *testing.T) {
+	rows := SummarizeDeviceStatus([]DiagnosticReceiptRow{
+		{Session: Session{DeviceID: devB, Mode: ModeExam}, ReceivedAt: "2026-11-30 09:00:00"},
+		{Session: Session{DeviceID: devA, Mode: ModeExtension}, ReceivedAt: "2026-11-30 08:00:00"},
+	})
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2: %+v", len(rows), rows)
+	}
+	if rows[0].DeviceID != devA || rows[1].DeviceID != devB {
+		t.Fatalf("order = [%q, %q], want [%q, %q]", rows[0].DeviceID, rows[1].DeviceID, devA, devB)
+	}
+	if rows[0].Mode != ModeExtension {
+		t.Fatalf("mode = %q, want %q for a single-mode device", rows[0].Mode, ModeExtension)
+	}
+}
+
+// 空 DeviceID 的行必须被丢弃，不能聚成一个 "" 设备。
+func TestSummarizeDeviceStatusSkipsEmptyDeviceID(t *testing.T) {
+	rows := SummarizeDeviceStatus([]DiagnosticReceiptRow{
+		{Session: Session{DeviceID: "", Mode: ModeExtension}, ReceivedAt: "2026-11-30 09:00:00"},
+		{Session: Session{DeviceID: devA, Mode: ModeExtension}, ReceivedAt: "2026-11-30 09:00:00"},
+	})
+	if len(rows) != 1 || rows[0].DeviceID != devA {
+		t.Fatalf("rows = %+v, want only %q", rows, devA)
+	}
+}
+
+// newPrivateStoreDir 建一个权限位满足 journal 要求的目录。
+//
+// 为什么不能直接 New(t.TempDir())：journal 的 path() 会拒绝权限位带组/其他
+// 用户写权限的目录（防备共享目录里被替换日志）。Windows 上 t.TempDir() 返回
+// 0777，于是新建的 Store 一读就报 `receipt journal requires its own private
+// storage path`。
+//
+// 这不是本任务的缺陷 —— 同一台机器上既有的 TestProductReceiptsExpireByServerTime
+// 与整套 TestReceiptJournal* 也红，属于平台差异。这里显式建 0700 子目录，
+// 平台不实现 POSIX 权限位时**明确 SKIP 并说明原因**，而不是静默 pass。
+func newPrivateStoreDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatalf("mkdir private store dir: %v", err)
+	}
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode().Perm()&0077 != 0 {
+		t.Skipf("platform does not enforce POSIX permission bits (dir perm=%o); "+
+			"receipt journal path validation cannot be satisfied here", fi.Mode().Perm())
+	}
+	return dir
+}
+
+// 其他用户的回执不得泄漏到本用户的设备视图里。
+//
+// ⚠️ 这条走真实 Store，因此在 Windows 上会被 newPrivateStoreDir 跳过。
+// 保留它的理由：owner 过滤发生在 ReadUnified 里，是聚合层之外的一环，
+// 必须在真实存储上才测得到，不能靠纯函数用例代替。
+func TestDeviceDiagnosticStatusIsolatesOwners(t *testing.T) {
+	ctx := context.Background()
+	s := New(newPrivateStoreDir(t))
+	s.now = func() time.Time { return time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC) }
+
+	mine := receiptFixtureMeta()
+	mine.DeviceID = devA
+	theirs := receiptFixtureMeta()
+	theirs.DeviceID = devB
+
+	if _, err := s.AppendReceipt(ctx, 41, mine, receiptFixtureBatch(701, receiptFixtureEvent(1, "2026-11-30T09:00:00.000Z"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendReceipt(ctx, 42, theirs, receiptFixtureBatch(702, receiptFixtureEvent(2, "2026-11-30T09:00:00.000Z"))); err != nil {
+		t.Fatal(err)
+	}
+
+	// The receipt journal exposes pseudonyms, not raw device IDs. Keep exact,
+	// independently computed expectations for both owners to detect leaks.
+	for _, tc := range []struct {
+		owner  int32
+		device string
+	}{
+		{41, "h:46ac73f6294006998319d6fcb520bb0570fdc3f93f5d82e2d27498d049fc6a92"},
+		{42, "h:125cf4ff4bab36ca6869740524f3fbc3d8c91d8fe74b6608e1fbc6f8bdac2df1"},
+	} {
+		got, err := s.DeviceStatus(ctx, tc.owner)
+		if err != nil {
+			t.Fatalf("DeviceStatus(owner %d): %v", tc.owner, err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("owner %d: rows = %d, want 1: %+v", tc.owner, len(got), got)
+		}
+		if got[0].DeviceID != tc.device {
+			t.Fatalf("owner %d: deviceID = %q, want exact owner pseudonym %q", tc.owner, got[0].DeviceID, tc.device)
+		}
+	}
+}

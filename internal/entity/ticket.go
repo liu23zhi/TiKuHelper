@@ -60,6 +60,17 @@ const (
 	TicketCategoryAccount        = "account"
 	TicketCategoryAccountClosure = "account_closure"
 	TicketCategoryRefund         = "refund"
+	// TicketCategoryReviewRebate 是评价返现转人工时由**系统代用户**发起的工单。
+	//
+	// ⚠️ 只能由 CreateSystemTicketWithDB 创建，用户**无法**主动发起：
+	// 它不在 normalizeUserTicketType 的白名单里（见 service/ticket.go），
+	// 用户传这个值会被 ErrTicketInvalidCategory 直接拒掉。
+	//
+	// 为什么要落成工单而不是自建通知通道：通知的配置（wecom_ticket_webhook_url）、
+	// 投递台账（ticket_notifications 的 status/attempt_count/next_attempt_at）、
+	// 后台重试 worker（StartTicketNotificationWorker，已在 main.go 启动）
+	// 和"管理员手动重试"接口都是现成的。自建第二套只会多一份没人轮询的死代码。
+	TicketCategoryReviewRebate = "review_rebate"
 )
 
 // 维度之三：priority（优先级）—— 四档，urgent 仅管理员可设。

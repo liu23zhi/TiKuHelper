@@ -305,6 +305,15 @@ func CreateReviewRebateClaim(c *gin.Context) {
 		"status":    claim.Status,
 	})
 
+	// 提交即评分（TODO.md §16.3）：入队失败不影响本次提交 —— claim 已经落库，
+	// 管理端会看到一条「待评分」并可以手动触发。反过来把入队失败当提交失败，
+	// 会让用户为一次已经成功的上传重传截图。
+	if db, dbErr := requireReviewRebateDB(); dbErr == nil {
+		if !service.EnqueueReviewRebateScore(db, claim.ID) {
+			logger.SysWarn("评价返现评分队列已满，提交 " + strconv.Itoa(int(claim.ID)) + " 保持待评分")
+		}
+	}
+
 	c.JSON(http.StatusCreated, gin.H{
 		"id":        claim.ID,
 		"programId": claim.ProgramID,
@@ -456,6 +465,58 @@ func AdminUpdateReviewRebateProgram(c *gin.Context) {
 	c.JSON(http.StatusOK, program)
 }
 
+// AdminReviewRebateNotifySettings 返回待人工通知的独立配置（管理员）。
+//
+// 响应里的 webhookUrl 恒为空串：它是带凭据的地址，前端只需知道「配没配」和掩码。
+func AdminReviewRebateNotifySettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireAdmin(c) {
+		return
+	}
+	db, err := requireReviewRebateDB()
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	settings, err := service.GetReviewRebateNotifySettingsWithDB(db)
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, settings)
+}
+
+// AdminUpdateReviewRebateNotifySettings 保存待人工通知配置（管理员）。
+func AdminUpdateReviewRebateNotifySettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireAdmin(c) {
+		return
+	}
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	var input service.UpdateReviewRebateNotifySettingsInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请求体格式无效"})
+		return
+	}
+	db, err := requireReviewRebateDB()
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	settings, err := service.UpdateReviewRebateNotifySettingsWithDB(db, input)
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	recordAccountAudit(c, &operator, "review_rebate", 5, "更新评价返现待人工通知配置", map[string]any{
+		"enabled": settings.Enabled,
+	})
+	c.JSON(http.StatusOK, settings)
+}
+
 // AdminReviewRebateRules 返回规则表（管理员，programId 可选筛选）。
 func AdminReviewRebateRules(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -495,6 +556,10 @@ func AdminCreateReviewRebateRule(c *gin.Context) {
 		Priority        int     `json:"priority"`
 		Enabled         *bool   `json:"enabled"`
 		Remark          string  `json:"remark"`
+		// Action / RejectReason 必须显式绑定：漏了它们，请求里的动作会被静默丢弃，
+		// 服务层把空动作规范成 manual —— 界面显示「自动批准」而实际仍在等人工。
+		Action       string `json:"action"`
+		RejectReason string `json:"rejectReason"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请求体格式无效"})
@@ -516,6 +581,8 @@ func AdminCreateReviewRebateRule(c *gin.Context) {
 		Priority:        input.Priority,
 		Enabled:         enabled,
 		Remark:          input.Remark,
+		Action:          input.Action,
+		RejectReason:    input.RejectReason,
 	})
 	if err != nil {
 		writeReviewRebateError(c, err)
@@ -548,6 +615,8 @@ func AdminUpdateReviewRebateRule(c *gin.Context) {
 		Priority        *int     `json:"priority"`
 		Enabled         *bool    `json:"enabled"`
 		Remark          *string  `json:"remark"`
+		Action          *string  `json:"action"`
+		RejectReason    *string  `json:"rejectReason"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请求体格式无效"})
@@ -563,6 +632,8 @@ func AdminUpdateReviewRebateRule(c *gin.Context) {
 		Priority:        input.Priority,
 		Enabled:         input.Enabled,
 		Remark:          input.Remark,
+		Action:          input.Action,
+		RejectReason:    input.RejectReason,
 	})
 	if err != nil {
 		writeReviewRebateError(c, err)
@@ -1015,6 +1086,11 @@ func writeReviewRebateError(c *gin.Context, err error) {
 		errors.Is(err, service.ErrInvalidReviewRebateMaxClaims):
 		status = http.StatusBadRequest
 		message = err.Error()
+	case errors.Is(err, service.ErrInvalidTicketWecomWebhook):
+		// 这是**用户输入**问题（地址填错/不是群机器人），必须 400：
+		// 500 会让界面只能显示「保存失败」，运营分不清该改配置还是等服务恢复。
+		status = http.StatusBadRequest
+		message = "企业微信 Webhook 必须是 HTTPS 群机器人地址（含 key 参数）"
 	case errors.Is(err, errReviewRebateDBUnavailable):
 		status = http.StatusServiceUnavailable
 		message = "服务暂不可用"

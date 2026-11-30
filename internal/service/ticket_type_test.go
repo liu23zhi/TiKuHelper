@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// TestTicketDefaultPriorityByCategory 钉住 7 类工单各自的默认 priority（69-*.md §2.3）。
+// TestTicketDefaultPriorityByCategory 钉住各类工单各自的默认 priority（69-*.md §2.3）。
 //
 // 这条是「按类别给默认档」的唯一判据：改坏映射（例如把 blacklist_appeal 从 high
 // 降成 normal）必须变红，否则线上「被封用户排到最后」不会有任何测试发现。
@@ -23,9 +23,11 @@ func TestTicketDefaultPriorityByCategory(t *testing.T) {
 		entity.TicketCategoryAccount:           entity.TicketPriorityNormal,
 		entity.TicketCategoryAccountClosure:    entity.TicketPriorityNormal,
 		entity.TicketCategoryRefund:            entity.TicketPriorityNormal,
+		// 评价返现转人工：涉及待发钱，按 high。
+		entity.TicketCategoryReviewRebate: entity.TicketPriorityHigh,
 	}
-	if len(want) != 7 {
-		t.Fatalf("7 类工单必须都有默认 priority，实际 %d 类", len(want))
+	if len(want) != 8 {
+		t.Fatalf("8 类工单必须都有默认 priority，实际 %d 类", len(want))
 	}
 	for category, expected := range want {
 		if got := defaultTicketPriorityForCategory(category); got != expected {

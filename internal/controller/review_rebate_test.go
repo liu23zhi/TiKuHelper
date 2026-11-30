@@ -110,6 +110,8 @@ func reviewRebateControllerRouter(actor *entity.User) *gin.Engine {
 	router.GET("/admin/review-rebate/programs", auth, middleware.RequireAdmin, AdminReviewRebatePrograms)
 	router.POST("/admin/review-rebate/programs", auth, middleware.RequireAdmin, AdminCreateReviewRebateProgram)
 	router.PUT("/admin/review-rebate/programs/:id", auth, middleware.RequireAdmin, AdminUpdateReviewRebateProgram)
+	router.GET("/admin/review-rebate/notifications", auth, middleware.RequireAdmin, AdminReviewRebateNotifySettings)
+	router.PUT("/admin/review-rebate/notifications", auth, middleware.RequireAdmin, AdminUpdateReviewRebateNotifySettings)
 	router.GET("/admin/review-rebate/rules", auth, middleware.RequireAdmin, AdminReviewRebateRules)
 	router.POST("/admin/review-rebate/rules", auth, middleware.RequireAdmin, AdminCreateReviewRebateRule)
 	router.PUT("/admin/review-rebate/rules/:id", auth, middleware.RequireAdmin, AdminUpdateReviewRebateRule)

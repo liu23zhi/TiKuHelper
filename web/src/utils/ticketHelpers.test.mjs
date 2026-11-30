@@ -503,9 +503,11 @@ test("ticket category helpers cover the six server-side categories", () => {
     account_rebind: "换绑手机",
     account_closure: "账号注销",
     refund: "退款申请",
+    // 系统代用户发起（用户无法主动建单），但管理台列表仍要显示中文标签。
+    review_rebate: "评价返现复核",
   };
-  // 6 类必须都有可读标签，否则管理台列表会出现空白的「分类」列。
-  assert.equal(ticketHelpers.TICKET_CATEGORY_OPTIONS.length, 6);
+  // 7 类必须都有可读标签，否则管理台列表会出现空白的「分类」列。
+  assert.equal(ticketHelpers.TICKET_CATEGORY_OPTIONS.length, 7);
   for (const [value, label] of Object.entries(expected)) {
     assert.equal(ticketHelpers.ticketCategoryLabel(value), label);
     // 大小写/空格无关（后端返回的是小写，但别假设得太死）。
