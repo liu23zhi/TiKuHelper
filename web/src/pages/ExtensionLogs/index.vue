@@ -28,6 +28,20 @@
           <a-button data-action="clear-filter" :disabled="reading || !hasFilter" :onClick="owned(clearFilters)">清除筛选</a-button>
           <p v-if="filterError" class="hint" role="alert">{{ filterError }}</p>
         </form>
+        <section data-device-status aria-label="设备回执状态" class="device-status">
+          <a-button data-action="device-status" :disabled="deviceStatusUser === null || deviceStatusLoading"
+            :loading="deviceStatusLoading" :onClick="owned(loadDeviceStatus)">查询设备回执状态</a-button>
+          <p class="hint">按上方用户 ID 查询；这里只显示服务端可证明的已接收回执。</p>
+          <p v-if="deviceStatusLoading" role="status">正在核对回执…</p>
+          <p v-else-if="deviceStatusError" role="alert">状态未知：回执状态读取失败，请重试。</p>
+          <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">状态未知：没有可证明已接收的回执。</p>
+          <ul v-if="deviceStatusRows.length">
+            <li v-for="entry in deviceStatusRows" :key="entry.device_id">
+              <code>{{ entry.device_id }}</code> · 已接收 {{ entry.receipt_count }} 条 · 最近接收
+              <time :datetime="entry.last_received_at">{{ displayTime(entry.last_received_at) }}</time>
+            </li>
+          </ul>
+        </section>
         <p v-if="listError" role="alert">{{ listError }}</p>
         <p v-if="reading && !rows.length" role="status">正在读取日志…</p>
         <p v-else-if="hasList && !rows.length && !listError" role="status">暂无扩展诊断日志。</p>
@@ -73,10 +87,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
-import { exportDiagnosticReceipts, getExtensionLogPolicy, listDiagnosticReceipts, listExtensionLogs, saveExtensionLogPolicy } from '@/api/ExtensionLogApi'
+import { exportDiagnosticReceipts, getDiagnosticDeviceStatus, getExtensionLogPolicy, listDiagnosticReceipts, listExtensionLogs, saveExtensionLogPolicy } from '@/api/ExtensionLogApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
 
@@ -105,9 +119,12 @@ const rows = shallowRef([]), cursor = ref(''), snapshot = ref(''), reading = ref
 const saved = shallowRef(null), enabled = ref(false), days = ref(null), maxGB = ref(null), saving = ref(false), policyReading = ref(false)
 const blankFilter = () => ({ user: '', device: '', launch: '', mode: '', browser: '' })
 const draft = reactive(blankFilter()), applied = shallowRef({})
+const deviceStatusUser = computed(() => /^[1-9][0-9]{0,9}$/.test(draft.user) && Number(draft.user) <= 2147483647 ? Number(draft.user) : null)
+const deviceStatusRows = shallowRef([]), deviceStatusLoading = ref(false), deviceStatusLoaded = ref(false), deviceStatusError = ref(false)
+let deviceStatusRequest
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const filterError = computed(() => {
-  if (draft.user && (!/^[1-9][0-9]*$/.test(draft.user) || Number(draft.user) > 2147483647)) return '用户 ID 必须是有效正整数。'
+  if (draft.user && deviceStatusUser.value === null) return '用户 ID 必须是有效正整数。'
   if (draft.launch && !uuid.test(draft.launch)) return '启动 ID 必须是完整的 UUID。'
   return ''
 })
@@ -116,8 +133,17 @@ const policyError = ref(''), policyNotice = ref(''), generation = ref(0)
 const valid = (n, max) => Number.isInteger(n) && n >= 1 && n <= max
 const canSave = computed(() => authorized.value && saved.value && !saving.value && valid(days.value, 7) && valid(maxGB.value, 10) &&
   (enabled.value !== saved.value.enabled || days.value !== saved.value.retention_days || maxGB.value !== saved.value.max_gb))
+function clearDeviceStatus() {
+  deviceStatusRequest?.abort()
+  deviceStatusRequest = undefined
+  deviceStatusRows.value = []
+  deviceStatusLoading.value = deviceStatusLoaded.value = deviceStatusError.value = false
+}
+watch(() => draft.user, clearDeviceStatus, { flush: 'sync' })
+onBeforeUnmount(clearDeviceStatus)
 function clear() {
   generation.value++
+  clearDeviceStatus()
   historical.value = exporting.value = false; exportError.value = ""
   rows.value = []; cursor.value = ''; snapshot.value = ''; hasList.value = reading.value = false; listError.value = ''
   Object.assign(draft, blankFilter()); applied.value = {}; enabled.value = false
@@ -141,6 +167,34 @@ watch(currentUser, (next, previous) => {
       (next?.status || 'enabled') === (previous?.status || 'enabled')) return
   clear(); open()
 }, { flush: 'sync' })
+async function loadDeviceStatus() {
+  const owner = deviceStatusUser.value
+  if (!authorized.value || !scope.canLoadForCurrentUser() || owner === null || deviceStatusLoading.value) return
+  clearDeviceStatus()
+  const controller = new AbortController()
+  deviceStatusRequest = controller
+  const current = capture()
+  const live = () => current() && deviceStatusRequest === controller
+  deviceStatusLoading.value = true
+  try {
+    const result = await getDiagnosticDeviceStatus(owner, controller.signal)
+    if (!live()) return
+    if (result?.status !== 200 || !Array.isArray(result.data?.devices)) throw new Error()
+    // Do not infer state from an absent receipt or render other unexpected fields.
+    deviceStatusRows.value = result.data.devices.filter(row => row?.state === 'received' &&
+      typeof row.device_id === 'string' && row.device_id.trim() &&
+      Number.isSafeInteger(row.receipt_count) && row.receipt_count > 0 &&
+      typeof row.last_received_at === 'string' && Number.isFinite(Date.parse(row.last_received_at)))
+    deviceStatusLoaded.value = true
+  } catch {
+    if (live()) deviceStatusError.value = true
+  } finally {
+    if (live()) {
+      deviceStatusRequest = undefined
+      deviceStatusLoading.value = false
+    }
+  }
+}
 async function loadPage(append) {
   if (!authorized.value || !scope.canLoadForCurrentUser() || reading.value || (append && !cursor.value)) return
   const live = capture()
@@ -235,6 +289,7 @@ const submitPolicy = computed(() => owned(async () => {
 .extension-log-form .upload-toggle { display: flex; align-items: center; gap: .5rem; }
 .filter-form, .log-source { margin-bottom: 1rem; }
 .hint { flex-basis: 100%; margin: 0; }
+.device-status { margin-bottom: 1rem; }
 .older-button { margin-top: .75rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 </style>

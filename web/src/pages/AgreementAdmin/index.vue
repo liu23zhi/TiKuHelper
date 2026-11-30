@@ -66,7 +66,7 @@
         </div>
       </ConsolePanel>
 
-      <ConsolePanel title="发布版本" description="发布后版本和正文不可修改；历史只读。时间均为北京时间。">
+      <ConsolePanel title="发布版本" description="发布后版本和正文不可修改；历史只读。选择一个比较基准后，可在历史列表中查看它与另一版本的差异。时间均为北京时间。">
         <template #actions>
           <a-button data-action="refresh-releases" :disabled="releases.status === 'loading'" :onClick="owned(loadPage, 'releases', 0)">刷新发布版本</a-button>
         </template>
@@ -76,6 +76,10 @@
           <p v-else-if="headLoaded">尚未发布用户协议。</p>
           <p v-else-if="releases.status === 'loading'" role="status">正在读取当前发布版本…</p>
         </section>
+        <p v-if="compareBase" aria-label="已选比较基准">
+          比较基准：<strong>{{ compareBase.version }}</strong>
+          <a-button type="link" :onClick="owned(clearCompareBase)">清除基准</a-button>
+        </p>
         <p v-if="releases.status === 'error'" role="alert">{{ releases.message }}</p>
         <p v-else-if="releases.status === 'loading'" role="status">正在读取发布历史…</p>
         <div v-if="releases.rows.length" class="table-scroll" tabindex="0" aria-label="发布版本历史">
@@ -86,7 +90,13 @@
                 <td>{{ row.version }} <a-tag v-if="row.id === currentRelease?.id" color="blue">当前</a-tag></td>
                 <td class="summary">{{ row.summary }}</td>
                 <td><time :datetime="row.publishedAt">{{ displayTime(row.publishedAt) }}</time></td>
-                <td><a-button type="link" data-action="view-release" :onClick="owned(openDialog, 'release', row.id)">查看已发布协议</a-button></td>
+                <td><div class="row-actions">
+                  <a-button type="link" data-action="view-release" :onClick="owned(openDialog, 'release', row.id)">查看已发布协议</a-button>
+                  <a-button v-if="compareBase?.id !== row.id" type="link" data-action="set-compare-base" :data-release-id="row.id"
+                    :aria-label="'将 ' + row.version + ' 设为比较基准'" :onClick="owned(setCompareBase, row)">设为比较基准</a-button>
+                  <a-button v-if="compareBase && compareBase.id !== row.id" type="link" data-action="compare-release" :data-release-id="row.id"
+                    :aria-label="'比较基准与 ' + row.version" :onClick="owned(openComparison, row)">与基准比较</a-button>
+                </div></td>
               </tr>
             </tbody>
           </table>
@@ -158,7 +168,7 @@
       </ConsolePanel>
 
       <a-modal v-if="dialog" :key="dialog.key" :open="true" :title="titles[dialog.mode]"
-        :width="720" :keyboard="!dialog.busy" :closable="!dialog.busy" :mask-closable="false" @cancel="closeDialog">
+        :width="dialog.mode === 'compare' ? 960 : 720" :keyboard="!dialog.busy" :closable="!dialog.busy" :mask-closable="false" @cancel="closeDialog">
         <p v-if="dialog.error" role="alert" class="dialog-error">{{ dialog.error }}</p>
         <p v-if="dialog.loading" role="status">正在读取正文…</p>
         <a-button v-if="dialog.canReload" data-action="reload-detail" :onClick="owned(loadDetail, dialog)">
@@ -198,10 +208,30 @@
             </label>
           </template>
         </div>
+        <div v-if="dialog.comparison" class="agreement-detail">
+          <p v-if="dialog.comparison.equal" role="status">正文无差异。</p>
+          <p v-else>正文差异范围（纯文本；省略两端相同的行）。</p>
+          <div class="comparison-columns">
+            <article v-for="(side, index) in dialog.comparison.sides" :key="side.id">
+              <h3>{{ index === 0 ? '基准版本' : '对比版本' }}：{{ side.version }}</h3>
+              <dl>
+                <dt>正文摘要</dt><dd class="summary">{{ side.summary }}</dd>
+                <dt>发布时间</dt><dd><time :datetime="side.publishedAt">{{ displayTime(side.publishedAt) }}</time></dd>
+              </dl>
+              <template v-if="side.change">
+                <p v-if="side.change.to < side.change.from">该版本在差异范围内没有正文行。</p>
+                <template v-else>
+                  <p>第 {{ side.change.from }} 至 {{ side.change.to }} 行</p>
+                  <pre class="agreement-body">{{ side.change.text || '（空行）' }}</pre>
+                </template>
+              </template>
+            </article>
+          </div>
+        </div>
         <p v-if="dialog.mode === 'delete'">确认删除 {{ dialog.ids.length }} 个草稿{{ dialog.version ? '（' + dialog.version + '）' : '' }}？此操作不会删除已发布版本或同意记录。</p>
         <template #footer>
           <a-button data-action="cancel" :disabled="dialog.busy" :onClick="owned(closeDialog)">
-            {{ ['preview', 'release'].includes(dialog.mode) ? '关闭' : '取消' }}
+            {{ ['preview', 'release', 'compare'].includes(dialog.mode) ? '关闭' : '取消' }}
           </a-button>
           <a-button v-if="dialog.form" data-action="save" type="primary" html-type="submit" form="agreement-draft-form"
             :loading="dialog.busy" :disabled="!!draftError || dialog.locked || dialog.busy">保存草稿</a-button>
@@ -235,7 +265,7 @@ defineOptions({ name: 'AgreementAdmin' })
 const PAGE_SIZE = 25
 const VERSION = /^[a-z0-9][a-z0-9._-]{0,47}$/
 const clientKinds = new Map([['exam_client', 'EXE 考试模式'], ['extension', '浏览器扩展'], ['unknown', '未知']])
-const titles = { create: '新建协议草稿', edit: '编辑协议草稿', preview: '预览协议草稿', publish: '审阅并发布用户协议', delete: '删除协议草稿', release: '查看已发布协议（只读）' }
+const titles = { create: '新建协议草稿', edit: '编辑协议草稿', preview: '预览协议草稿', publish: '审阅并发布用户协议', delete: '删除协议草稿', release: '查看已发布协议（只读）', compare: '比较已发布协议（只读）' }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai' })
 const utf8 = new TextEncoder()
 function displayTime(value) {
@@ -248,6 +278,7 @@ const lists = { drafts, releases, records }
 const reads = { drafts: listAgreementDrafts, releases: listAgreementReleases, records: listAgreementRecords }
 const readNames = { drafts: '草稿', releases: '发布版本', records: '同意记录' }
 const currentRelease = shallowRef(null), headLoaded = ref(false), publishedDrafts = reactive(new Set())
+const compareBase = shallowRef(null)
 const selected = ref([]), notice = ref(''), dialog = shallowRef(null), generation = ref(0)
 let dialogKey = 0
 const blankContacts = () => ({
@@ -280,7 +311,7 @@ function clear() {
   checkingAccess.value = false
   generation.value++
   for (const list of Object.values(lists)) Object.assign(list, newList())
-  notice.value = ''; dialog.value = null; selected.value = []
+  notice.value = ''; dialog.value = null; selected.value = []; compareBase.value = null
   Object.assign(contacts, blankContacts())
   currentRelease.value = null; headLoaded.value = false; publishedDrafts.clear()
   Object.assign(filter, emptyFilter()); applied.value = {}
@@ -478,6 +509,64 @@ function clearFilters() {
 
 const validId = value => Number.isSafeInteger(value) && value > 0
 const validContent = row => VERSION.test(row?.version || '') && typeof row.summary === 'string' && typeof row.body === 'string'
+const validReleaseSelection = row => validId(row?.id) && typeof row.version === 'string' && VERSION.test(row.version)
+function setCompareBase(row) {
+  if (!dialog.value && validReleaseSelection(row)) compareBase.value = { id: row.id, version: row.version }
+}
+function clearCompareBase() {
+  if (!dialog.value) compareBase.value = null
+}
+function openComparison(row) {
+  const base = compareBase.value
+  if (dialog.value || !base || !validReleaseSelection(row) || row.id === base.id) return
+  const target = dialog.value = reactive({
+    key: ++dialogKey, mode: 'compare', busy: false, loading: false, error: '', canReload: false, comparison: null,
+    versions: [base, { id: row.id, version: row.version }],
+  })
+  notice.value = ''
+  void loadDetail(target)
+}
+function compareBodies(details) {
+  const [left, right] = details
+  const sides = details.map(({ id, version, summary, publishedAt }) => ({ id, version, summary, publishedAt }))
+  if (left.body === right.body) return { sides, equal: true }
+  const before = left.body.split('\n'), after = right.body.split('\n')
+  const limit = Math.min(before.length, after.length)
+  let start = 0, suffix = 0
+  // A linear scan of the bounded bodies, not an unbounded edit-distance matrix.
+  while (start < limit && before[start] === after[start]) start++
+  while (suffix < limit - start && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++
+  for (const [index, lines] of [before, after].entries()) {
+    const end = lines.length - suffix
+    sides[index].change = { from: start + 1, to: end, text: lines.slice(start, end).join('\n') }
+  }
+  return { sides, equal: false }
+}
+async function loadComparison(target, owner, live) {
+  target.loading = true; target.error = ''; target.canReload = false; target.comparison = null
+  try {
+    const details = []
+    for (const { id, version } of target.versions) {
+      const result = await adminRequest(() => getAgreementRelease(id), owner)
+      if (!live()) return
+      const detail = result?.data
+      if (result?.status !== 200 || detail?.id !== id || detail.version !== version || !validContent(detail) ||
+          typeof detail.publishedAt !== 'string' || !Number.isFinite(Date.parse(detail.publishedAt)) ||
+          !detail.summary.trim() || utf8.encode(detail.summary).length > 8192 ||
+          !detail.body.trim() || utf8.encode(detail.body).length > 256 * 1024) {
+        target.error = result?.status === 404 ? '其中一个发布版本已不存在；请刷新列表。' : '比较所需的发布版本读取失败，请重试。'
+        target.canReload = result?.status !== 404
+        return
+      }
+      details.push(detail)
+    }
+    target.comparison = compareBodies(details)
+  } catch {
+    if (live()) { target.error = '比较所需的发布版本读取失败，请重试。'; target.canReload = true }
+  } finally {
+    if (live()) target.loading = false
+  }
+}
 function openDialog(mode, id) {
   if (dialog.value || (mode !== 'create' && !validId(id))) return
   if (['edit', 'publish'].includes(mode) && publishedDrafts.has(id)) return
@@ -522,6 +611,7 @@ function closeDialog() {
 async function loadDetail(target) {
   if (!authorized.value || dialog.value !== target || target.busy || target.loading) return
   const owner = capture(), live = () => owner() && dialog.value === target
+  if (target.mode === 'compare') return loadComparison(target, owner, live)
   const isRelease = target.mode === 'release'
   target.loading = true; target.error = ''; target.canReload = false; target.locked = false
   target.detail = null; target.form = null; target.reviewed = false
@@ -621,6 +711,8 @@ th { white-space: nowrap; }
 .summary { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 12ch; }
 .agreement-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 12px 0; }
 .agreement-detail dd { margin: 0; overflow-wrap: anywhere; }
+.comparison-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; }
+.comparison-columns > article { min-width: 0; overflow-wrap: anywhere; }
 .agreement-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; padding: 12px; border: 1px solid var(--console-border); border-radius: 6px; }
 .review-check { display: inline-flex; align-items: start; gap: 8px; min-height: 32px; }
 .review-check input { margin-top: 4px; }

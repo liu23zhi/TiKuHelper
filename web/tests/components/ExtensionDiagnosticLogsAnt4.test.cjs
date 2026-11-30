@@ -180,3 +180,57 @@ test('unified diagnostic export names the same signed snapshot as the current li
   assert.match(w.text(), /日志导出失败/)
   assert.equal(calls.filter(c => c.path === receipts + '/export').length, 1)
 })
+
+test('admin looks up only one selected user and sees durable device receipts or unknown, without tracking more data', async () => {
+  const endpoint = receipts + '/device-status'
+  const known = 'h:' + 'a'.repeat(64)
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  respond = c => {
+    if (c.path !== endpoint) return status({ entries: [], next_cursor: '' })
+    assert.equal(c.method, 'get')
+    assert.equal(c.data, null)
+    if (c.params.user_id === 9) return status({ devices: [
+      { device_id: known, state: 'received', receipt_count: 2, last_received_at: '2026-11-18T21:20:01Z', debug: 'SYNTHETIC_NOT_PUBLIC' },
+      { device_id: 'SYNTHETIC_NONRECEIVED', state: 'none', receipt_count: 0 }
+    ] })
+    return status({ devices: [] })
+  }
+  const w = await open()
+  assert.equal(calls.filter(c => c.path === endpoint).length, 0)
+  assert.equal(by(w, 'device-status').element.disabled, true)
+  await w.get('#extension-log-user').setValue('2147483648')
+  assert.equal(by(w, 'device-status').element.disabled, true)
+  await w.get('#extension-log-user').setValue('9')
+  await by(w, 'device-status').trigger('click'); await settle()
+  const area = () => w.get('[data-device-status]')
+  assert.match(area().text(), /已接收/)
+  assert.ok(area().text().includes(known))
+  assert.doesNotMatch(area().text(), /SYNTHETIC_NOT_PUBLIC|SYNTHETIC_NONRECEIVED|未产生/)
+  assert.deepEqual(calls.filter(c => c.path === endpoint).map(c => c.params), [{ user_id: 9 }])
+  await w.get('#extension-log-user').setValue('10'); await settle()
+  assert.ok(!area().text().includes(known))
+  await by(w, 'device-status').trigger('click'); await settle()
+  assert.match(area().text(), /状态未知/)
+  assert.doesNotMatch(area().text(), /未产生|上传失败|待上传/)
+})
+
+test('stale diagnostic device responses disappear on a filter or privilege change', async () => {
+  const endpoint = receipts + '/device-status'
+  const known = 'h:' + 'b'.repeat(64)
+  const old = deferred(), next = deferred()
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  respond = c => c.path !== endpoint ? status({ entries: [], next_cursor: '' }) : (c.params.user_id === 9 ? old.promise : next.promise)
+  const w = await open()
+  const input = w.get('#extension-log-user')
+  await input.setValue('9')
+  await by(w, 'device-status').trigger('click'); await settle()
+  await input.setValue('10')
+  await by(w, 'device-status').trigger('click'); await settle()
+  const reply = status({ devices: [{ device_id: known, state: 'received', receipt_count: 1, last_received_at: '2026-11-18T21:20:01Z' }] })
+  old.resolve(reply); await settle()
+  assert.ok(!w.text().includes(known))
+  user.setStoredCurrentUser(member); await settle()
+  next.resolve(reply); await settle()
+  assert.equal(w.find('[data-device-status]').exists(), false)
+  assert.ok(!w.text().includes(known))
+})
