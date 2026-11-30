@@ -152,14 +152,24 @@ func TestDeviceDiagnosticStatusIsolatesOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := s.DeviceStatus(ctx, 41)
-	if err != nil {
-		t.Fatalf("DeviceStatus: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("rows = %d, want 1 (only owner 41's device): %+v", len(got), got)
-	}
-	if got[0].DeviceID != mine.DeviceID {
-		t.Fatalf("deviceID = %q, want %q — other owner's device leaked", got[0].DeviceID, mine.DeviceID)
+	// The receipt journal exposes pseudonyms, not raw device IDs. Keep exact,
+	// independently computed expectations for both owners to detect leaks.
+	for _, tc := range []struct {
+		owner  int32
+		device string
+	}{
+		{41, "h:46ac73f6294006998319d6fcb520bb0570fdc3f93f5d82e2d27498d049fc6a92"},
+		{42, "h:125cf4ff4bab36ca6869740524f3fbc3d8c91d8fe74b6608e1fbc6f8bdac2df1"},
+	} {
+		got, err := s.DeviceStatus(ctx, tc.owner)
+		if err != nil {
+			t.Fatalf("DeviceStatus(owner %d): %v", tc.owner, err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("owner %d: rows = %d, want 1: %+v", tc.owner, len(got), got)
+		}
+		if got[0].DeviceID != tc.device {
+			t.Fatalf("owner %d: deviceID = %q, want exact owner pseudonym %q", tc.owner, got[0].DeviceID, tc.device)
+		}
 	}
 }
