@@ -112,6 +112,9 @@
               <span v-else-if="column.key === 'priority'">{{ record.priority ?? '—' }}</span>
               <a-tag v-else-if="column.key === 'enabled'" :color="record.enabled === false ? 'default' : 'green'">{{ record.enabled === false ? '已停用' : '已启用' }}</a-tag>
               <span v-else-if="column.key === 'remark'" class="note-cell">{{ record.remark || '—' }}</span>
+              <a-tag v-else-if="column.key === 'ruleAction'" :color="RULE_ACTION[normalizeRuleAction(record.action)].color">
+                {{ RULE_ACTION[normalizeRuleAction(record.action)].label }}
+              </a-tag>
               <a-space v-else-if="column.key === 'action'" wrap>
                 <a-button type="link" :disabled="loading || busy" @click="openRuleDialog(record)">编辑</a-button>
                 <a-popconfirm title="删除这条规则？" ok-text="删除" cancel-text="取消" @confirm="removeRule(record)">
@@ -123,6 +126,9 @@
         </ConsoleTableShell>
         <a-empty v-else-if="rulesLoaded && !loading" description="还没有配置任何规则；没有规则时所有提交都会判为未达门槛。" />
       </ConsolePanel>
+
+      <!-- ── 待人工通知（TODO.md §16.5）────────────────────────────── -->
+      <ReviewRebateNotificationSettingsPanel />
 
       <!-- ── 待审列表 ────────────────────────────────────────────── -->
       <ConsolePanel title="提交列表" description="置信度低于门槛的行会有标记；批准会按命中规则发放赠金，拒绝必须填写理由。">
@@ -242,8 +248,23 @@
               <span v-else-if="column.key === 'createdAt'" class="time-cell">{{ formatDateTime(record.createdAt) }}</span>
               <a-space v-else-if="column.key === 'action'" :size="4" class="claim-actions">
                 <template v-if="isReviewable(record)">
-                  <a-button type="link" :disabled="loading || busy" @click="openDecisionDialog(record, 'approve')">批准</a-button>
-                  <a-button type="link" danger :disabled="loading || busy" @click="openDecisionDialog(record, 'reject')">拒绝</a-button>
+                  <!--
+                    窄屏收纳（TODO.md §16.4 第三项）：并排两个链接按钮会把操作列
+                    撑到横向滚动条外，运营在手机上根本点不到「拒绝」。
+                  -->
+                  <a-dropdown v-if="narrowActions" :trigger="['click']">
+                    <a-button size="small" :disabled="loading || busy" data-claim-more>更多操作</a-button>
+                    <template #overlay>
+                      <a-menu>
+                        <a-menu-item key="approve" @click="openDecisionDialog(record, 'approve')">批准</a-menu-item>
+                        <a-menu-item key="reject" @click="openDecisionDialog(record, 'reject')">拒绝</a-menu-item>
+                      </a-menu>
+                    </template>
+                  </a-dropdown>
+                  <template v-else>
+                    <a-button type="link" :disabled="loading || busy" data-claim-approve @click="openDecisionDialog(record, 'approve')">批准</a-button>
+                    <a-button type="link" danger :disabled="loading || busy" data-claim-reject @click="openDecisionDialog(record, 'reject')">拒绝</a-button>
+                  </template>
                 </template>
                 <a-button v-else-if="['approved', 'clawed_back'].includes(record.status)" type="link" :disabled="loading || busy" @click="verificationRecord = record">重核验与追缴</a-button>
                 <span v-else class="action-disabled">{{ claimStatusLabel(record.status) }}</span>
@@ -330,6 +351,29 @@
             <a-form-item label="优先级" :html-for="fieldId('rulePriority')">
               <a-input-number :id="fieldId('rulePriority')" :value="ruleForm.priority" :precision="0" style="width: 100%" @update:value="value => setRuleField('priority', value)" />
               <div class="hint">多条命中时取优先级最大的一条。</div>
+            </a-form-item>
+            <a-form-item label="命中后动作" :html-for="fieldId('ruleAction')">
+              <a-select
+                :id="fieldId('ruleAction')"
+                :value="ruleForm.action"
+                :options="ruleActionOptions"
+                @update:value="value => setRuleField('action', value)"
+              />
+              <div class="hint">人工复核 = 交给人判（默认）；自动批准/驳回只在真实模型评分且置信度达标时执行。</div>
+            </a-form-item>
+            <a-form-item
+              v-if="ruleForm.action === 'reject'"
+              label="驳回理由（面向用户）"
+              :html-for="fieldId('ruleRejectReason')"
+              required
+            >
+              <a-input
+                :id="fieldId('ruleRejectReason')"
+                data-rule-reject-reason
+                :value="ruleForm.rejectReason"
+                placeholder="例如：截图与评价内容不一致"
+                @update:value="value => setRuleField('rejectReason', value)"
+              />
             </a-form-item>
             <a-form-item label="启用规则" :html-for="fieldId('ruleEnabled')">
               <a-switch :id="fieldId('ruleEnabled')" :checked="ruleForm.enabled" @update:checked="value => setRuleField('enabled', value === true)" />
@@ -422,11 +466,13 @@ import {
 } from '@/api/ReviewRebateApi'
 import { notifyReviewRebateAvailabilityChanged } from '@/utils/reviewRebateAvailability'
 import ReviewRebateVerificationDialog from './VerificationDialog.vue'
+import ReviewRebateNotificationSettingsPanel from '@/components/ReviewRebateNotificationSettingsPanel.vue'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
+import { REVIEW_REBATE_NARROW_QUERY, reviewRebateIsNarrowViewport } from '@/utils/reviewRebateViewport.js'
 
 const CLAIM_STATUS = {
   submitted: { label: '已提交', color: 'blue' },
@@ -475,19 +521,38 @@ const emptyProgramForm = () => ({
 const emptyRuleForm = () => ({
   minStars: 5, maxStars: 5, minContentScore: 1, maxContentScore: 10,
   amount: 0, priority: 0, enabled: true, remark: '',
+  // 默认人工复核：漏填动作绝不能落到 approve，否则一次表单疏忽就开始自动发钱。
+  action: 'manual', rejectReason: '',
 })
 // 提交列表筛选的初值。status 用 undefined 让 a-select 显示 placeholder。
 const emptyClaimFilters = () => ({ status: undefined, userId: '', createdFrom: '', createdTo: '' })
 
 export default {
   name: 'ReviewRebateAdminPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
   setup() {
     const route = useRoute()
     const prefix = 'review-rebate-admin-' + useId()
     const fieldId = field => `${prefix}-${field}`
     const mountedPath = route.path
     const { currentUser } = useCurrentUserDisplay()
+
+    // 规则动作的展示口径。normalizeRuleAction 把未知/空值收敛成 manual：
+    // 后端老数据没有 action 列时读回空串，界面必须显示「人工复核」而不是空白。
+    const RULE_ACTION = {
+      manual: { label: '人工复核', color: 'default' },
+      approve: { label: '自动批准', color: 'green' },
+      reject: { label: '自动驳回', color: 'red' },
+    }
+    const normalizeRuleAction = raw => (Object.hasOwn(RULE_ACTION, String(raw ?? '').toLowerCase()) ? String(raw).toLowerCase() : 'manual')
+    const ruleActionOptions = [
+      { value: 'manual', label: '人工复核' },
+      { value: 'approve', label: '自动批准' },
+      { value: 'reject', label: '自动驳回' },
+    ]
+    const narrowActions = ref(reviewRebateIsNarrowViewport())
+    let narrowQuery = null
+    const onNarrowChange = event => { narrowActions.value = event.matches === true }
 
     const loading = ref(false)
     const loadedProgram = ref(null)
@@ -591,6 +656,8 @@ export default {
       { title: '金额', dataIndex: 'amount', key: 'amount', width: 130 },
       { title: '优先级', dataIndex: 'priority', key: 'priority', width: 95 },
       { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 100 },
+      // 动作必须成列：只存在数据里、不显示的话，运营无从判断哪条会自动发钱。
+      { title: '动作', key: 'ruleAction', width: 110 },
       { title: '备注', dataIndex: 'remark', key: 'remark', width: 200 },
       { title: '操作', key: 'action', width: 150 },
     ]
@@ -771,6 +838,9 @@ export default {
       if (minScore > maxScore) return '内容分下限不能大于上限'
       const amount = readNonnegativeNumber(ruleForm.amount)
       if (amount === null) return '发放金额必须是非负数字'
+      if (ruleForm.action === 'reject' && !String(ruleForm.rejectReason || '').trim()) {
+        return '自动驳回必须填写面向用户的理由'
+      }
       return ''
     })
     const decisionValidation = computed(() => {
@@ -1008,6 +1078,8 @@ export default {
         priority: readNonnegativeNumber(record.priority) ?? 0,
         enabled: record.enabled !== false,
         remark: String(record.remark || ''),
+        action: normalizeRuleAction(record.action),
+        rejectReason: String(record.rejectReason || ''),
       } : {})
       ruleDialogOpen.value = true
     }
@@ -1036,6 +1108,10 @@ export default {
           priority: Number(ruleForm.priority || 0),
           enabled: ruleForm.enabled === true,
           remark: String(ruleForm.remark || '').trim(),
+          // 两个字段必须显式透传：漏掉的话后端收到的是空动作，
+          // 规范化成 manual —— 界面显示「自动批准」而实际仍在等人工。
+          action: normalizeRuleAction(ruleForm.action),
+          rejectReason: ruleForm.action === 'reject' ? String(ruleForm.rejectReason || '').trim() : '',
         }
         const res = editingRuleId.value
           ? await updateReviewRebateRule(editingRuleId.value, payload)
@@ -1260,9 +1336,17 @@ export default {
     onMounted(() => {
       mounted = true
       if (canManage()) void loadAll()
+      // 窄屏切换要跟随视口变化（旋转、拖窗口），挂载时读一次不够。
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        narrowQuery = window.matchMedia(REVIEW_REBATE_NARROW_QUERY)
+        narrowActions.value = narrowQuery.matches
+        narrowQuery.addEventListener?.('change', onNarrowChange)
+      }
     })
     onBeforeUnmount(() => {
       alive = false; mounted = false
+      narrowQuery?.removeEventListener?.('change', onNarrowChange)
+      narrowQuery = null
       retire()
     })
 
@@ -1280,6 +1364,7 @@ export default {
       rulesFailure, rulesFailureContextKey, isCurrentRulesFailure,
       claimsFailure, claimsFailureContextKey, isCurrentClaimsFailure,
       ruleDialogOpen, ruleDialogKey, editingRuleId, ruleForm, ruleFormError,
+      RULE_ACTION, normalizeRuleAction, ruleActionOptions, narrowActions,
       decisionDialogOpen, decisionDialogKey, decisionRecord, decisionForm, decisionValidation,
       rangeText, moneyText, formatConfidence, formatDateTime, buildUserName, buildAgentScore,
       scorerLabel, scorerColor, scoreState, canScore, submitScore, scoreWarning, SCORE_STATE,

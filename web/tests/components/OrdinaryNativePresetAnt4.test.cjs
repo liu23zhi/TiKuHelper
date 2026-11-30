@@ -75,10 +75,16 @@ afterEach(async () => {
 })
 after(() => { axios.defaults.adapter = original })
 
-test('authenticated ordinary view previews the saved config, renders inert note and explicitly downloads the envelope', async () => {
+test('my scripts has no standalone preset for a regular user', async () => {
   await open('user')
+  assert.match(wrapper.text(), /我的脚本/)
+  assert.equal(wrapper.find('[data-native-preset]').exists(), false)
+  assert.deepEqual(calls, [])
+})
+
+test('admin view previews the saved config, renders inert note and explicitly downloads the envelope', async () => {
+  await open('admin')
   await show()
-  assert.equal(form().exists(), false)
   assert.equal(preview().element.readOnly, true)
   assert.deepEqual(JSON.parse(preview().element.value), saved.config)
   assert.equal(note().element.textContent, saved.note)
@@ -106,7 +112,7 @@ test('authenticated ordinary view previews the saved config, renders inert note 
   assert.deepEqual(calls, [['get', previewRoute]])
 })
 
-test('only explicit admin save updates the published preview; rejection retains the draft; my scripts stays read-only', async () => {
+test('only explicit admin save updates the published preview; rejection retains the draft; my scripts has no preset', async () => {
   await open('admin')
   await show()
   const dataDir = () => form().get('input[name="dataDir"]')
@@ -126,9 +132,9 @@ test('only explicit admin save updates the published preview; rejection retains 
   assert.equal(note().element.textContent, '说明\n 第二行  ')
 
   await router.push('/scripts'); await settle()
-  await show()
-  assert.equal(form().exists(), false)
-  assert.equal(JSON.parse(preview().element.value).dataDir, '.\\工作资料')
+  assert.match(wrapper.text(), /我的脚本/)
+  assert.equal(wrapper.find('[data-native-preset]').exists(), false)
+  assert.deepEqual(calls, [['get', previewRoute], ['put', saveRoute], ['put', saveRoute]])
 })
 
 test('an older administrator preview response does not populate a replacement account view', async () => {
@@ -141,10 +147,8 @@ test('an older administrator preview response does not populate a replacement ac
   release({ status: 200, data: { ...saved, note: 'previous scope marker' } })
   await settle()
   assert.doesNotMatch(wrapper.text(), /previous scope marker/)
-  readReply = undefined
-  await show()
-  assert.equal(note().element.textContent, saved.note)
-  assert.equal(form().exists(), false)
+  assert.equal(wrapper.find('[data-native-preset]').exists(), false)
+  assert.deepEqual(calls, [['get', previewRoute]])
 })
 
 test('script list announces loading and failure without presenting a false empty result, then retries the same scope', async () => {
@@ -167,7 +171,7 @@ test('script list announces loading and failure without presenting a false empty
 })
 
 test('preset preview distinguishes pending, access denied and successful retry without raw failure detail', async () => {
-  await open('user')
+  await open('admin')
   const firstRead = deferred()
   readReply = firstRead.promise
   await show()

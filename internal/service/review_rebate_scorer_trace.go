@@ -4,12 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/logger"
+	"gorm.io/gorm"
 )
 
 // 评价返现 Agent 打分的详细判断追踪（task_doc/73 §3.2）。
@@ -26,12 +28,18 @@ import (
 // 不复用 Tiku-thinking.txt —— 那是 AI **搜题**的通道，混用会让两类日志
 // 都无法按主题检索。
 //
-// # 隐私边界
+// # 隐私边界（2026-11-30 用户定：本通道不脱敏）
 //
-// 记：claimId / userId / 星级 / 内容分 / 置信度 / 理由文本 / 提示词 / 原始输出。
-// 不记：API Key（RedactSecrets 兜底，且不主动拼）、截图二进制（体积大且是私产）、
-//       手机号 / 微信 OpenID（属个人标识）。
-// userId 是内部数字 ID，不直接暴露个人信息。
+// 原话：「不要脱敏追踪，如果脱敏了，就没办法追踪是哪个用户，不利于排查问题」。
+//
+// 记：claimId / userId / userName / 星级 / 内容分 / 置信度 / 理由文本 /
+// 提示词全文 / 原始输出 / 商店 / 评价链接。
+// 不记：API Key（调用方不拼）、截图二进制（体积大且是私产）。
+//
+// 为什么连 userName 也记：userId 是内部数字 ID，排查时还要回表 join 才能
+// 知道是谁；日志自身带上昵称，运维 grep 一条就能定位，不必再查库。
+// 用户名属于**平台内部标识**，且这份文件只在服务器上、不对外、不上传。
+// 手机号 / 微信 OpenID 仍然不进（它们是外部身份标识，与排查打分无关）。
 
 // reviewRebateTraceContext 携带一次打分的**过程信息**，供成功路径在
 // 写库之后补写 trace 时使用。
@@ -41,7 +49,12 @@ import (
 // 手里没有它们。把「过程信息」与「结果快照」拆开，前者由打分器产出、
 // 后者从落库行读 —— 两者的时间点不同，混在一个结构里就会写出假数据。
 type reviewRebateTraceContext struct {
-	Model        string
+	Model string
+	// UserName 与 record.UserName 同义：由 Score() 查一次后带过来，
+	// 让**成功路径**（延后到事务提交后写的那条）不必再查一次用户表。
+	// 缺了它，成功路径的 userName 会退化成「用户 #<id>」而其它三条有昵称，
+	// 同一份日志里同一条 claim 出现两种用户标识 —— 排查时最难用的那种不一致。
+	UserName     string
 	Attempt      int
 	SystemPrompt string
 	UserPrompt   string
@@ -52,9 +65,19 @@ type reviewRebateTraceContext struct {
 
 // reviewRebateTraceRecord 是写入 trace 的一条记录。
 type reviewRebateTraceRecord struct {
-	Claim  entity.ReviewRebateClaim
-	Scorer string
-	Model  string
+	Claim entity.ReviewRebateClaim
+	// UserName 是提交这条评价的用户的平台内昵称。
+	//
+	// 为什么不让 traceReviewRebateScoring 自己查库：它是纯函数、不持有 db，
+	// 而且调用点有 4 个（no_screenshot / error / parse_error / ok），
+	// 每处都查一次用户表纯属浪费。由调用方在构造 record 时用
+	// reviewRebateTraceUserName(db, claim.UserID) 填一次即可。
+	//
+	// 空值不会被写成空串：落 payload 时退回 "用户 #<id>"，保证每条记录
+	// 都能定位到人（用户 2026-11-30 要求「要能追踪是哪个用户」）。
+	UserName string
+	Scorer   string
+	Model    string
 	// Attempt 是**同一个 claim 的第几次打分**（首次 = 1）。
 	//
 	// 为什么必须记（task_doc/45 §8.2 的缺口）：claim 表没有 attempt 列，
@@ -70,12 +93,9 @@ type reviewRebateTraceRecord struct {
 	// 排查「这条为什么慢」必须能拿到后者。零值由调用方保证不发生
 	// （见 traceReviewRebateScoring 的兜底）。
 	StartedAt time.Time
-	// Sanitized 标记本条 trace 是否**已脱敏**，序列化为 payload 的 "sanitized"。
-	//
-	// 值来自真实判定而不是常量：writeDedicatedFile 里 RedactSecrets 是否
-	// 真的改写了内容，只有比较改写前后才知道。这里由
-	// reviewRebateTraceWasSanitized 计算（见下）。
-	Sanitized bool
+	// Sanitized 在 2026-11-30 之后**不再存在**：本通道改为不脱敏，
+	// 一个恒为 false 的布尔只会误导读者（见 ReviewRebateTrace 的注释）。
+	// 保留这段说明是为了让人查 git 历史时知道它为什么被删。
 	// MatchedRuleID 是打分时命中的返现规则 id（0 = 未命中任何规则）。
 	//
 	// 来源：claim 行上的快照列。打分本身不选规则 —— 选规则发生在
@@ -150,19 +170,23 @@ func traceReviewRebateScoring(record reviewRebateTraceRecord) {
 		systemPrompt = ReviewRebateAgentSystemPrompt
 	}
 	payload := map[string]any{
-		"claimId":   record.Claim.ID,
+		"claimId": record.Claim.ID,
+		// userId 是内部数字 ID；userName 是平台内昵称。
+		// 两个都记：前者用于 join 回表，后者让运维 grep 一条就知道是谁，
+		// 不用再查库（用户 2026-11-30 要求「要能追踪是哪个用户」）。
 		"userId":    record.Claim.UserID,
+		"userName":  reviewRebateTraceDisplayName(record.UserName, record.Claim.UserID),
 		"programId": record.Claim.ProgramID,
-		"scorer":    record.Scorer,
-		"model":     record.Model,
-		"outcome":   record.Outcome,
+		// store：这笔评价来自哪个商店。同一用户两个商店各提一次时，
+		// 只靠 claimId 回表才能分清，日志自身必须能答。
+		"store":   record.Claim.Source,
+		"scorer":  record.Scorer,
+		"model":   record.Model,
+		"outcome": record.Outcome,
 		// ts：本条 trace 的**发生时刻**（打分开始时），不是日志写入时刻。
 		// 与日志行首时间戳是两个不同精度的事实，排查超时/排队必须用这个。
 		// 格式与日志行首一致，便于同一份日志里按文本也能对齐。
 		"ts": reviewRebateTraceTimestamp(record.StartedAt),
-		// sanitized：本条 trace 写入前是否真的被 RedactSecrets 改写过。
-		// 由 reviewRebateTraceWasSanitized 比较改写前后得出，不是常量。
-		"sanitized": record.Sanitized,
 		// attempt：同一 claim 的第几次打分，用于区分重跑先后（见 reviewRebateTraceRecord）。
 		"attempt": record.Attempt,
 		// 系统提示词**全文** + sha256：全文供复盘提示词是否被带偏，
@@ -196,26 +220,8 @@ func traceReviewRebateScoring(record reviewRebateTraceRecord) {
 		payload["error"] = record.Error
 	}
 
-	// sanitized 的唯一真实来源：把**将要写入日志的这份 payload** 序列化后
-	// 过一遍 RedactSecrets，看有没有被改写。
-	//
-	// 为什么要在这里算而不是让调用方传：脱敏发生在 logger 内部
-	// （writeDedicatedFile → RedactSecrets），调用方并不持有「脱敏后」的
-	// 文本。让调用方猜一个 bool 就是占位常量 —— 那正是本任务要消除的东西。
-	//
-	// 判据是「改写前后是否逐字节相同」，不是「文本里有没有出现密钥字样」：
-	// 后者会把「报文里本来就写着 Authorization: Bearer」的正常内容
-	// 误判成发生过脱敏。
-	//
-	// 两遍 Marshal：第一遍不带 sanitized 位得到待判定文本，第二遍写最终结果。
-	// 成本可忽略（一条 trace 几十 KB，这个字段只影响一个 bool）。
-	withoutSanitized, err := json.Marshal(payload)
-	if err != nil {
-		logger.SysWarn("评价返现 trace 序列化失败: " + err.Error())
-		return
-	}
-	payload["sanitized"] = reviewRebateTraceWasSanitized(string(withoutSanitized))
-
+	// 2026-11-30 用户定：本通道不脱敏，因此不再有 sanitized 位。
+	// 原来要 Marshal 两遍（一遍判定是否被改写、一遍落盘），现在一遍即可。
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		// 序列化失败不该发生（全是基础类型），真发生了也只记一条简短说明。
@@ -225,13 +231,36 @@ func traceReviewRebateScoring(record reviewRebateTraceRecord) {
 	logger.ReviewRebateTrace(string(encoded))
 }
 
-// reviewRebateTraceWasSanitized 判断一段已序列化的 trace 文本会被脱敏改写。
+// reviewRebateTraceDisplayName 保证每条 trace 都有可读的用户标识。
 //
-// 用 logger 的同一个 RedactSecrets 判定，保证「日志里到底被改没改写」
-// 与 payload 里的 sanitized 位是**同一个事实**，不会出现
-// 「sanitized=false 但日志里密钥已被抹掉」这种自相矛盾。
-func reviewRebateTraceWasSanitized(text string) bool {
-	return logger.RedactSecrets(text) != text
+// 查不到昵称（用户已删、db 未接）时退回「用户 #<id>」而不是空串：
+// 空串会让「这条是谁提交的」变成必须回表才知道，与「不脱敏便于排查」的
+// 目的正好相反。
+func reviewRebateTraceDisplayName(userName string, userID int32) string {
+	if name := strings.TrimSpace(userName); name != "" {
+		return name
+	}
+	return fmt.Sprintf("用户 #%d", userID)
+}
+
+// reviewRebateTraceUserName 按 userID 取平台内昵称，供调用方填 record.UserName。
+//
+// 与 ticket.go 的 lookupTicketUserName 同源口径（优先 nickname，退回 username），
+// 但不能直接复用那个函数：它在失败时会返回「用户 #<id>」占位串，
+// 而这里要让 record.UserName 保持空、由 reviewRebateTraceDisplayName 统一兜底，
+// 避免两处各写一套占位文本。
+func reviewRebateTraceUserName(db *gorm.DB, userID int32) string {
+	if db == nil || userID <= 0 {
+		return ""
+	}
+	var user entity.User
+	if err := db.Select("id", "username", "nickname").Where("id = ?", userID).First(&user).Error; err != nil {
+		return ""
+	}
+	if nickname := strings.TrimSpace(user.Nickname); nickname != "" {
+		return nickname
+	}
+	return strings.TrimSpace(user.Username)
 }
 
 // reviewRebateTraceTimestamp 把发生时刻格式化成与日志行首一致的形式。

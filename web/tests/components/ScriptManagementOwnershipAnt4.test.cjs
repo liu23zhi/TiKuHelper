@@ -54,6 +54,12 @@ require.cache[apiPath] = api
 const PAGE = require('../../src/pages/ScriptManagement/index.vue')
 
 async function settle() { await nextTick(); await flushPromises(); await nextTick(); await flushPromises() }
+function scriptEditor(page) {
+  const editor = page.findAllComponents(Antd.Modal).find(modal =>
+    modal.props('open') && /^(新建|编辑)脚本指令$/.test(modal.props('title')))
+  assert.ok(editor, 'the script instruction editor is open')
+  return editor
+}
 async function open(account = admin, viewMode) {
   user.setStoredCurrentUser(account)
   const history = createMemoryHistory(), router = createRouter({ history, routes: [
@@ -719,8 +725,7 @@ test('script save deduplicates clicks and retains the idempotency key only for a
   state.openCreate()
   await settle()
   state.setFormField('name', '合成脚本')
-  const editor = page.findComponent(Antd.Modal)
-  assert.ok(editor.exists())
+  const editor = scriptEditor(page)
   editor.vm.$emit('ok')
   editor.vm.$emit('ok')
   assert.equal(writes.length, 1)
@@ -837,7 +842,7 @@ test('redeeming sends code only to redemption; creation uses entitlement and edi
   assert.deepEqual(redemptions[0], { code })
   assert.equal(state.activationCode, '')
   assert.equal(state.form.entitlementId, 555)
-  page.findComponent(Antd.Modal).vm.$emit('ok')
+  scriptEditor(page).vm.$emit('ok')
   assert.equal(writes.length, 1)
   assert.equal(writes[0].payload.billingMode, 'activation_code')
   assert.equal(writes[0].payload.entitlementId, 555)
@@ -855,7 +860,7 @@ test('redeeming sends code only to redemption; creation uses entitlement and edi
   assert.equal(state.form.billingMode, 'escrow')
   state.setFormField('autoTopUp', true)
   await settle()
-  page.findComponent(Antd.Modal).vm.$emit('ok')
+  scriptEditor(page).vm.$emit('ok')
   await settle()
   assert.equal(updates[0].autoTopUp, true)
   assert.equal(Object.hasOwn(updates[0], 'billingMode'), false)
