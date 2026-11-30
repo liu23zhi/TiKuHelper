@@ -62,8 +62,10 @@ func (s *Store) DeviceStatus(ctx context.Context, owner int32) ([]DeviceDiagnost
 		page, err := s.ReadUnified(ctx, Filter{UserID: owner}, 100, cursor)
 		if err != nil {
 			if err == ErrCursor && cursor == "" {
-				// 没有回执：不是错误，返回空。
-				return nil, nil
+				// 没有回执不是错误。但**不能直接返回空** ——
+				// 阶段 (b) 之后，「零回执但客户端报了 3 批待上传」正是要
+				// 显示出来的场景。只有连上报也没有时才是真的空。
+				break
 			}
 			return nil, err
 		}
@@ -73,7 +75,13 @@ func (s *Store) DeviceStatus(ctx context.Context, owner int32) ([]DeviceDiagnost
 		}
 		cursor = page.Next
 	}
-	return SummarizeDeviceStatus(entries), nil
+	// 上报读取失败只记降级为「没有上报」，不让整个设备视图坏掉：
+	// 状态上报是辅助信息，它读不出来不该让管理员看不到回执。
+	reports, err := s.ClientStatusReports(owner)
+	if err != nil {
+		reports = nil
+	}
+	return SummarizeDeviceStatusWithReports(entries, reports), nil
 }
 
 // SummarizeDeviceStatus 把回执行聚合成按设备的诊断状态。

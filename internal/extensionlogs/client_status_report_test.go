@@ -1,6 +1,7 @@
 package extensionlogs
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -191,6 +192,67 @@ func TestAppendClientStatusReportRejectsInvalidDeviceID(t *testing.T) {
 		if err := s.AppendClientStatusReport(64, dev, ClientStatusReport{QueuedBatches: 1}); err == nil {
 			t.Fatalf("deviceID %q was accepted, want rejection", dev)
 		}
+	}
+}
+
+// DeviceStatus 必须把上报并进结果 —— 否则上报存了也白存。
+//
+// ⚠️ 这条在本机 SKIP（journal 拒绝 t.TempDir() 的 0777 权限位），所以
+// **不能只靠它**。真正钉住「DeviceStatus 调用了带 reports 的版本」的是
+// 下面的 TestDeviceStatusSourceMentionsReports：它读源码断言调用关系，
+// 在任何平台都能执行。两者互补：源码断言防「接线丢了」，
+// 真实调用断言防「接了但语义错」——后者在能跑 journal 的机器上生效。
+func TestDeviceStatusReadsClientStatusReports(t *testing.T) {
+	s := newStatusTestStore(t)
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	if _, err := s.ReadUnified(context.Background(), Filter{UserID: 91}, 1, ""); err != nil {
+		t.Skipf("receipt journal unusable on this platform: %v", err)
+	}
+	const dev = "ffffffff-1111-4222-8333-999999999999"
+	if err := s.AppendClientStatusReport(91, dev, ClientStatusReport{QueuedBatches: 3}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.DeviceStatus(context.Background(), 91)
+	if err != nil {
+		t.Fatalf("DeviceStatus: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1 reported-only device: %+v", len(rows), rows)
+	}
+	if rows[0].DeviceID != dev || rows[0].State != DiagnosticStatePending {
+		t.Fatalf("row = %+v, want device %q in pending", rows[0], dev)
+	}
+}
+
+// 跨平台源码断言：DeviceStatus 内部必须调用 SummarizeDeviceStatusWithReports
+// 并读取 ClientStatusReports。
+//
+// 为什么用源码断言：上面的真实调用断言在 Windows 上会被 SKIP，而「接线丢了」
+// 正是最可能发生的回归（实现改回 SummarizeDeviceStatus 只改一行，
+// 所有纯函数用例依然全绿）。源码断言能在这台机器上抓住它。
+//
+// 这是有意的取舍：它比真实调用弱（不验证语义），但比「跳过」强得多 ——
+// 一个会在本机变红的弱断言，优于一个永远不执行强的断言。
+func TestDeviceStatusSourceMentionsReports(t *testing.T) {
+	raw, err := os.ReadFile("device_status.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	start := strings.Index(src, "func (s *Store) DeviceStatus(")
+	if start < 0 {
+		t.Fatal("DeviceStatus not found in device_status.go")
+	}
+	// 只看 DeviceStatus 函数体，避免被文件里其他函数的同类调用误判。
+	body := src[start:]
+	if end := strings.Index(body[1:], "\nfunc "); end >= 0 {
+		body = body[:end+1]
+	}
+	if !strings.Contains(body, "ClientStatusReports(") {
+		t.Fatal("DeviceStatus does not read client status reports — 上报存了也不会进入设备视图")
+	}
+	if !strings.Contains(body, "SummarizeDeviceStatusWithReports(") {
+		t.Fatal("DeviceStatus does not merge reports — 它调用了旧版 SummarizeDeviceStatus，上报被丢弃")
 	}
 }
 
