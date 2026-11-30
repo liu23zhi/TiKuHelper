@@ -228,6 +228,10 @@ const (
 // UserSelectableTicketTypes 是新建表单允许出现、且服务端认可的取值。
 //
 // 空串等价于 general（老客户端不发这个字段，行为必须与改造前一致）。
+//
+// ⚠️ 系统专用类别（目前是 review_rebate）**永久不得**加进这里：
+// 它们由系统代替用户发起，用户主动建单会让「评价返现待人工复核」
+// 变成可自造的队列噪声，甚至被用来刷管理员的审核注意力。
 func normalizeUserTicketType(value string) (string, error) {
 	normalized := strings.ToLower(strings.TrimSpace(value))
 	switch normalized {
@@ -239,6 +243,10 @@ func normalizeUserTicketType(value string) (string, error) {
 		return TicketTypeAccount, nil
 	case TicketTypeAccountClosure:
 		return TicketTypeAccountClosure, nil
+	case entity.TicketCategoryReviewRebate:
+		// 显式分支（而不是靠 default）：这条是要被测试盯住的红线，
+		// 让它出现在 switch 里，读代码的人一眼能看到「这是刻意拒的」。
+		return "", ErrTicketInvalidCategory
 	default:
 		// 明确报错而不是静默降级：用户选了一个不存在的类型却拿到普通工单，
 		// 会让他以为「退款申请已提交」，而实际上什么都没发生。
@@ -326,7 +334,10 @@ func normalizeTicketCategory(value string) (string, error) {
 	case entity.TicketCategoryGeneral, entity.TicketCategoryRegistrationBonus,
 		entity.TicketCategoryBlacklistAppeal, entity.TicketCategoryAccountRebind,
 		entity.TicketCategoryAccount, entity.TicketCategoryAccountClosure,
-		entity.TicketCategoryRefund:
+		entity.TicketCategoryRefund,
+		// 系统专用类别：只有 CreateSystemTicketWithDB 会传它，
+		// 用户路径走的是 normalizeUserTicketType（白名单里没有它）。
+		entity.TicketCategoryReviewRebate:
 		return value, nil
 	default:
 		return "", ErrTicketInvalidCategory
@@ -345,6 +356,9 @@ var ticketDefaultPriorityByCategory = map[string]string{
 	entity.TicketCategoryAccount:           entity.TicketPriorityNormal,
 	entity.TicketCategoryAccountClosure:    entity.TicketPriorityNormal,
 	entity.TicketCategoryRefund:            entity.TicketPriorityNormal,
+	// 评价返现转人工涉及待发钱，按 high 处理（与 registration_bonus 同理：
+	// 涉及钱且有审核窗口，压到 normal 会排在普通提问后面）。
+	entity.TicketCategoryReviewRebate: entity.TicketPriorityHigh,
 }
 
 func defaultTicketPriorityForCategory(category string) string {
