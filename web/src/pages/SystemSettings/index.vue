@@ -489,7 +489,7 @@ function inferSiteBaseURL(detail = {}) {
     try {
       const parsed = new URL(normalized)
       return parsed.origin
-    } catch (_) {
+    } catch {
       continue
     }
   }

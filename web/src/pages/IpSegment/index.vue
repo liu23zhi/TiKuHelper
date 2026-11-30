@@ -476,7 +476,7 @@ const syncing = ref(false)
         }
         lookup.result = { ...res.data }
         return true
-      } catch (error) {
+      } catch {
         if (owns()) { lookup.result = null; lookup.error = '查询失败，请稍后重试' }
         return false
       } finally {

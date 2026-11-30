@@ -86,7 +86,7 @@ async function page(type, overrides = {}) {
 }
 async function waitForEditor(w) {
   const deadline = Date.now() + 1000
-  let ready = false
+  let ready
   const isReady = () => {
     const option = w.findComponent(OptionBox), answer = w.findComponent(AnswerBox)
     const child = option.exists() ? option : answer.exists() ? answer : null

@@ -237,7 +237,7 @@ export default defineComponent({
             counts.clean = Number(states.clean || 0)
             counts.failed = Number(states.failed || 0)
           }
-        } catch (statusError) {
+        } catch {
           // 静默：统计失败不影响列表可用性。
         }
       } catch (error) {

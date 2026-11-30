@@ -972,7 +972,7 @@ export default defineComponent({
       if (!owner) return
       try {
         await loadPublicAuthSettings(owner)
-      } catch (_) {
+      } catch {
         // Existing public settings defaults remain after a failed read.
       } finally {
         closeAttempt(owner)

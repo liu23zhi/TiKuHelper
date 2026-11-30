@@ -712,7 +712,7 @@ const formState = ref({
         try {
           await navigator.clipboard.writeText(value)
           return owns()
-        } catch (error) {
+        } catch {
           // Fall through to the legacy copy path for non-secure or restricted contexts.
         }
       }
@@ -730,7 +730,7 @@ const formState = ref({
 
       try {
         return document.execCommand('copy')
-      } catch (error) {
+      } catch {
         return false
       } finally {
         document.body.removeChild(textarea)

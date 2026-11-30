@@ -42,7 +42,7 @@ export function parsePresetParams(value) {
   try {
     const parsed = JSON.parse(raw)
     if (parsed && typeof parsed === 'object') return parsePresetParams(parsed)
-  } catch (_) {
+  } catch {
     // Fall through to the friendly KEY=VALUE editor format.
   }
   return Object.fromEntries(raw.split(/\r?\n|,/).map((line) => {

@@ -4,7 +4,24 @@ require('../helpers/vue-dom.cjs')
 const { createApp, h } = require('vue')
 const { createRouter, createMemoryHistory } = require('vue-router')
 const { registerPublicUI, installConsoleUIGuard } = require('../../src/publicUI.js')
-const { registerConsoleExtras } = require('../../src/registerUI.js')
+
+test('the production console loader lazily imports and registers the real widgets', async t => {
+  const page = { render: () => h('div') }
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/login', name: 'loginlayout', component: page },
+    { path: '/console', name: 'console', component: page },
+  ] })
+  t.after(() => router.options.history.destroy())
+  const app = registerPublicUI(createApp(page))
+  const consoleEntry = require.resolve('../../src/registerUI.js')
+  installConsoleUIGuard(app, router)
+  await router.push('/login')
+  assert.equal(require.cache[consoleEntry], undefined)
+  assert.equal(app.component('ATable'), undefined)
+  await router.push('/console')
+  assert.ok(require.cache[consoleEntry])
+  assert.ok(app.component('ATable')); assert.ok(app.component('ConsoleTableShell'))
+})
 
 test('public routes have auth controls without loading tables, and a direct console visit waits for the real widgets', async () => {
   const page = { render: () => h('div') }
@@ -15,7 +32,11 @@ test('public routes have auth controls without loading tables, and a direct cons
   ] })
   const app = registerPublicUI(createApp(page))
   let loads = 0
-  installConsoleUIGuard(app, router, async () => { loads++; return { registerConsoleExtras } })
+  installConsoleUIGuard(app, router, async () => {
+    loads++
+    const { registerConsoleExtras } = require('../../src/registerUI.js')
+    return { registerConsoleExtras }
+  })
   await router.push('/login')
   assert.ok(app.component('AForm')); assert.ok(app.component('ARadioGroup'))
   assert.equal(loads, 0); assert.equal(app.component('ATable'), undefined)

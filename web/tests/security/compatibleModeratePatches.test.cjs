@@ -39,10 +39,12 @@ record('MC01 qs ordinary serialization, preserved constructor case and bounded c
 })
 
 record('MC02 actual reParseFile source uses selected qs form encoding and its original transport contract',async()=>{
- const axios=req('axios'),babel=req('@babel/core'),previous=axios.defaults.adapter,calls=[],result={paper:{title:'LOCAL_COMPATIBILITY'}}
+ const axios=req('axios'),previous=axios.defaults.adapter,calls=[],result={paper:{title:'LOCAL_COMPATIBILITY'}}
+ // Use the test's own compiler; the selected dependency tree supplies the runtime packages under test.
+ const {transformSync}=require('@babel/core'), transformModulesCommonJS=require('@babel/plugin-transform-modules-commonjs').default
  axios.defaults.adapter=async config=>{calls.push(config);return{status:200,data:result,headers:{},config}}
  try{
-  const code=babel.transformSync(fs.readFileSync(sourceFile,'utf8'),{filename:sourceFile,babelrc:false,configFile:false,plugins:[req.resolve('@babel/plugin-transform-modules-commonjs',{paths:[req.resolve('@vue/babel-preset-app')]})]}).code
+  const code=transformSync(fs.readFileSync(sourceFile,'utf8'),{filename:sourceFile,babelrc:false,configFile:false,plugins:[transformModulesCommonJS]}).code
   const m=new Module(sourceFile,module);m.filename=sourceFile;m.paths=module.paths
   m.require=id=>{if(id==='axios')return axios;if(id==='qs')return req('qs');if(id==='../utils/requestRetry.mjs')return{executeWithRetry:(fn,config)=>fn(config),toUserRequestError:(_config,error)=>error};throw new Error('Unexpected local source import '+id)}
   m._compile(code,sourceFile)

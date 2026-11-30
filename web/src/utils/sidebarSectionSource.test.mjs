@@ -58,7 +58,6 @@ function arrayLiteral(name) {
 /** 把数组字面量原文求值成真实对象数组。图标是组件引用，这里统一置 null。 */
 function evaluateItems(name) {
   const body = arrayLiteral(name).replace(/icon:\s*[A-Za-z_$][\w$]*/g, 'icon: null');
-  // eslint-disable-next-line no-new-func
   return new Function(`return [${body}]`)();
 }
 
@@ -73,7 +72,6 @@ function evaluateDerivation(adminItems, userItems) {
   assert.ok(region.trim().length > 0, '派生区段截出来是空串（标记都在但没有内容）');
   assert.ok(region.includes('ADMIN_MENU_SECTIONS'), '派生区段里没有 ADMIN_MENU_SECTIONS');
   assert.ok(region.includes('USER_MENU_SECTIONS'), '派生区段里没有 USER_MENU_SECTIONS');
-  // eslint-disable-next-line no-new-func
   const run = new Function(
     'ADMIN_MENU_ITEMS',
     'USER_MENU_ITEMS',

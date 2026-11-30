@@ -11,13 +11,13 @@ const web = process.env.TIKU_WEB_SOURCE || path.resolve(path.dirname(fileURLToPa
 const utils = process.env.FRONTEND_UTILS_ROOT || path.join(web, 'src/utils')
 const require = createRequire(path.join(web, 'package.json'))
 const { transformSync } = require('@babel/core')
-const modulesPlugin = require.resolve('@babel/plugin-transform-modules-commonjs', { paths: [require.resolve('@vue/babel-preset-app')] })
+const transformModulesCommonJS = require('@babel/plugin-transform-modules-commonjs').default
 const originalJS = Module._extensions['.js']
 Module._extensions['.js'] = (module, filename) => {
   if (!filename.startsWith(utils + path.sep)) return originalJS(module, filename)
   module.paths = require.resolve.paths('vue')
   module._compile(transformSync(readFileSync(filename, 'utf8'), {
-    filename, babelrc: false, configFile: false, plugins: [modulesPlugin],
+    filename, babelrc: false, configFile: false, plugins: [transformModulesCommonJS],
   }).code, filename)
 }
 let user, request, helpers

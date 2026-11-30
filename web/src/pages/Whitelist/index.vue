@@ -437,7 +437,7 @@ export default {
         hasLoadedEntries.value = true
         entryError.value = ''
         return true
-      } catch (error) {
+      } catch {
         if (owns()) entryError.value = '白名单规则刷新失败，页面显示的仍是上次读取的结果。'
         return false
       } finally {
@@ -474,7 +474,7 @@ export default {
         hasLoadedExempt.value = true
         exemptError.value = ''
         return true
-      } catch (error) {
+      } catch {
         if (owns()) exemptError.value = '按 IP 白名单读取失败，页面显示的仍是上次读取的结果。'
         return false
       } finally {

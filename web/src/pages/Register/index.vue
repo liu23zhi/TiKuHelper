@@ -835,7 +835,7 @@ export default defineComponent({
       try {
         await loadPublicAuthSettings(owner)
         if (isCurrent(owner)) await resumeWechatRegisterFlow()
-      } catch (_) { /* Existing public defaults remain after a failed read. */ }
+      } catch { /* Existing public defaults remain after a failed read. */ }
       finally { closeAttempt(owner) }
     })
     onBeforeUnmount(() => {
