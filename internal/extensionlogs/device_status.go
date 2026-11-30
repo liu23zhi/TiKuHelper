@@ -7,18 +7,17 @@ import (
 	"time"
 )
 
-// 设备级诊断状态（D04 阶段 (a)）。
+// 设备级诊断状态（D04）。
 //
-// 2026-11-30 用户选 (c)：先交付「服务端能证明的状态」，客户端状态上报另开一单。
-// 因此这里**只有三个值**，不是最终的四态：
+// 四个取值分散在两个文件里，因为它们的**证据来源不同**：
 //
-//	DiagnosticStateReceived —— 服务端有已持久化的回执（received_at 存在）
-//	DiagnosticStateNone     —— 该设备被观察到，但没有任何回执
-//	DiagnosticStateUnknown  —— 服务端没有足够信息（旧客户端不会上报、或从未见过）
+//	DiagnosticStateReceived —— 服务端有已持久化的回执（本文件的聚合能给）
+//	DiagnosticStateNone     —— 客户端上报过状态且队列为空（需要阶段 (b) 证据）
+//	DiagnosticStateUnknown  —— 旧客户端不上报，或从未见过（本文件的兜底）
+//	DiagnosticStatePending  —— 客户端自报还有未上传批次（见 diagnostic_state.go）
 //
-// ⚠️ 缺的那一态是「待上传」：数据还在客户端本地队列里，服务端**零信息源**。
-// 任何人试图在这一层把它推断出来，得到的都只会是把 pending 显示成 none ——
-// 那正是 T06 要避免的误判。等 (b) 通道落地后，这里再加 DiagnosticStatePending。
+// 判定规则集中在 MergeDiagnosticState（diagnostic_state.go）：那一层是纯函数，
+// 可以在 receipt journal 跑不起来的平台上仍被真实执行与变异验证。
 const (
 	DiagnosticStateReceived = "received"
 	DiagnosticStateNone     = "none"
@@ -85,6 +84,17 @@ func (s *Store) DeviceStatus(ctx context.Context, owner int32) ([]DeviceDiagnost
 //     与存储无关，抽出来就能被真实执行、被变异验证覆盖，不必靠 SKIP 蒙混；
 //   - **单一职责**：DeviceStatus 只负责「取数据」，聚合规则只在这里。
 func SummarizeDeviceStatus(entries []DiagnosticReceiptRow) []DeviceDiagnosticStatus {
+	return SummarizeDeviceStatusWithReports(entries, nil)
+}
+
+// SummarizeDeviceStatusWithReports 在聚合时并入客户端状态上报（D04 阶段 (b)）。
+//
+// reports 按 deviceID 索引；缺项等价于「该客户端从未上报」→ 状态落 unknown。
+//
+// 为什么分成两个函数而不是给旧签名加参数：既有的 5 条用例与 DeviceStatus
+// 都按「只有回执」调用，改签名会让它们全部需要改一遍，而那些用例测的是
+// 聚合本身、不是状态判定。保持旧签名 = 那 5 条继续守住聚合，新函数只加状态。
+func SummarizeDeviceStatusWithReports(entries []DiagnosticReceiptRow, reports map[string]ClientStatusReport) []DeviceDiagnosticStatus {
 	var rows []DeviceDiagnosticStatus
 	var latest []time.Time
 	index := map[string]int{}
@@ -103,10 +113,18 @@ func SummarizeDeviceStatus(entries []DiagnosticReceiptRow) []DeviceDiagnosticSta
 		}
 		at, ok := index[device]
 		if !ok {
+			report, reported := reports[device]
 			rows = append(rows, DeviceDiagnosticStatus{
 				DeviceID: device,
 				Mode:     entry.Mode,
-				State:    DiagnosticStateReceived,
+				// 状态由合并规则算，不在这里写死 received：
+				// 判定规则只有一处（MergeDiagnosticState），否则两条路径迟早不一致。
+				State: MergeDiagnosticState(DiagnosticStateEvidence{
+					ClientReported:      reported,
+					ClientQueuedBatches: report.QueuedBatches,
+					ClientLastError:     report.LastError,
+					ReceiptCount:        1,
+				}),
 			})
 			latest = append(latest, time.Time{})
 			at = len(rows) - 1
@@ -122,6 +140,27 @@ func SummarizeDeviceStatus(entries []DiagnosticReceiptRow) []DeviceDiagnosticSta
 			latest[at] = received
 			rows[at].LastReceivedAt = entry.ReceivedAt
 		}
+	}
+	// 只有客户端上报、但零回执的设备也必须出现在结果里 ——
+	// 否则「这台机器有 3 批待上传」会因为它没有回执而完全看不见，
+	// 那正是阶段 (b) 要解决的场景。
+	for device, report := range reports {
+		device = strings.TrimSpace(device)
+		if device == "" {
+			continue
+		}
+		if _, seen := index[device]; seen {
+			continue
+		}
+		rows = append(rows, DeviceDiagnosticStatus{
+			DeviceID: device,
+			State: MergeDiagnosticState(DiagnosticStateEvidence{
+				ClientReported:      true,
+				ClientQueuedBatches: report.QueuedBatches,
+				ClientLastError:     report.LastError,
+				ReceiptCount:        0,
+			}),
+		})
 	}
 	// 稳定排序：先按设备 ID，保证同一份数据两次调用输出一致
 	// （可复现的结果才可能被断言，也才不会让管理端翻页时抖动）。

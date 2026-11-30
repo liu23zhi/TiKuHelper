@@ -107,6 +107,61 @@ func TestSummarizeDeviceStatusSkipsEmptyDeviceID(t *testing.T) {
 	}
 }
 
+// 只有客户端上报、零回执的设备也必须出现在结果里。
+//
+// 这是阶段 (b) 的核心场景：「这台机器有 3 批待上传」如果因为它没有回执
+// 就不出现在列表里，那阶段 (b) 等于白做 —— 管理员看到的仍是「什么都没有」。
+func TestSummarizeDeviceStatusWithReportsIncludesReportedOnlyDevice(t *testing.T) {
+	rows := SummarizeDeviceStatusWithReports(nil, map[string]ClientStatusReport{
+		devA: {QueuedBatches: 3, LastError: "network.timeout"},
+	})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1 reported-only device: %+v", len(rows), rows)
+	}
+	if rows[0].DeviceID != devA {
+		t.Fatalf("deviceID = %q, want %q", rows[0].DeviceID, devA)
+	}
+	if rows[0].State != DiagnosticStatePending {
+		t.Fatalf("state = %q, want %q", rows[0].State, DiagnosticStatePending)
+	}
+	if rows[0].ReceiptCount != 0 {
+		t.Fatalf("receiptCount = %d, want 0", rows[0].ReceiptCount)
+	}
+}
+
+// 有回执 + 有上报 → 该设备只出现一行，且状态以服务端回执为准。
+//
+// 这条防的是「两条来源各插一行」的实现：那会让同一台机器在列表里出现两次，
+// 管理员会以为有两台设备。
+func TestSummarizeDeviceStatusWithReportsDoesNotDuplicateReportedDevice(t *testing.T) {
+	rows := SummarizeDeviceStatusWithReports(
+		[]DiagnosticReceiptRow{
+			{Session: Session{DeviceID: devA, Mode: ModeExtension}, ReceivedAt: "2026-11-30 09:00:00"},
+		},
+		map[string]ClientStatusReport{devA: {QueuedBatches: 2}},
+	)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want exactly 1 merged row: %+v", len(rows), rows)
+	}
+	if rows[0].State != DiagnosticStateReceived {
+		t.Fatalf("state = %q, want %q — 服务端已有回执时以服务端为准", rows[0].State, DiagnosticStateReceived)
+	}
+	if rows[0].ReceiptCount != 1 {
+		t.Fatalf("receiptCount = %d, want 1", rows[0].ReceiptCount)
+	}
+}
+
+// 上报里出现空 deviceID 时丢弃，不能聚成一台 "" 设备。
+func TestSummarizeDeviceStatusWithReportsSkipsEmptyReportedDevice(t *testing.T) {
+	rows := SummarizeDeviceStatusWithReports(nil, map[string]ClientStatusReport{
+		"   ": {QueuedBatches: 5},
+		devB:  {QueuedBatches: 1},
+	})
+	if len(rows) != 1 || rows[0].DeviceID != devB {
+		t.Fatalf("rows = %+v, want only %q", rows, devB)
+	}
+}
+
 // newPrivateStoreDir 建一个权限位满足 journal 要求的目录。
 //
 // 为什么不能直接 New(t.TempDir())：journal 的 path() 会拒绝权限位带组/其他
