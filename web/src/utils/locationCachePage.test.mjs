@@ -186,15 +186,15 @@ test('failed single refresh preserves the open detail and its original source', 
 
 test('query source defaults to ordinary and persists a valid browser preference', async () => {
   const values = new Map()
-  const globalThis = { localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) } }
-  const page = await createPage({ globalThis })
+  const browserFixture = { localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) } }
+  const page = await createPage({ globalThis: browserFixture })
   assert.equal(page.querySource.value, '')
   page.setQuerySource('commercial')
-  const reloaded = await createPage({ globalThis })
+  const reloaded = await createPage({ globalThis: browserFixture })
   assert.equal(reloaded.querySource.value, 'commercial')
   reloaded.setQuerySource('legacy')
   assert.equal(reloaded.querySource.value, '')
-  assert.equal((await createPage({ globalThis })).querySource.value, '')
+  assert.equal((await createPage({ globalThis: browserFixture })).querySource.value, '')
 })
 
 test('missing key keeps cache read-only and disables all IP query actions', async () => {

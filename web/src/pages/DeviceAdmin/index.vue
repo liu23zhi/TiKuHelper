@@ -519,7 +519,7 @@ export default {
         hasLoaded.value = true
         listError.value = ''
         return true
-      } catch (error) {
+      } catch {
         if (owns()) listError.value = '设备列表刷新失败，页面显示的仍是上次读取的结果。'
         return false
       } finally {

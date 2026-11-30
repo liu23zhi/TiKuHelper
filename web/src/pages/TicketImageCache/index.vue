@@ -600,7 +600,7 @@ export default {
         cleanResult.value = res?.data && typeof res.data === 'object' ? { ...res.data } : null
         message.success(describeCleanResult(cleanResult.value))
         return load()
-      } catch (error) {
+      } catch {
         if (owns()) actionWarning.value = '清理失败，请稍后重试。'
         return false
       } finally {

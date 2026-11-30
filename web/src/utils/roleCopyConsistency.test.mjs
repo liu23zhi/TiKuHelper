@@ -45,7 +45,6 @@ function arrayLiteral(source, name) {
 /** 把菜单数组原文求值成对象数组（图标是组件引用，统一置 null）。 */
 function evaluateItems(source, name) {
   const body = arrayLiteral(source, name).replace(/icon:\s*[A-Za-z_$][\w$]*/g, 'icon: null');
-  // eslint-disable-next-line no-new-func
   return new Function(`return [${body}]`)();
 }
 
@@ -65,7 +64,6 @@ function evaluateAdminSections(source, adminItems, userItems) {
   const regionStart = source.indexOf('\n', start);
   const region = source.slice(regionStart + 1, end);
   assert.ok(region.trim().length > 0, '派生区段截出来是空串');
-  // eslint-disable-next-line no-new-func
   const run = new Function(
     'ADMIN_MENU_ITEMS',
     'USER_MENU_ITEMS',

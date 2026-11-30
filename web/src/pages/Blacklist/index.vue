@@ -554,7 +554,7 @@ export default {
         hasLoadedEntries.value = true
         entryError.value = ''
         return true
-      } catch (error) {
+      } catch {
         if (owns()) entryError.value = '黑名单规则刷新失败，页面显示的仍是上次读取的结果。'
         return false
       } finally {
@@ -583,7 +583,7 @@ export default {
         hasLoadedHits.value = true
         hitError.value = ''
         return true
-      } catch (error) {
+      } catch {
         if (owns()) hitError.value = '命中记录刷新失败，页面显示的仍是上次读取的结果。'
         return false
       } finally {

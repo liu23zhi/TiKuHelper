@@ -183,7 +183,7 @@ export function createWechatQrStatusController({
     let nextSocket
     try {
       nextSocket = createWebSocket(buildWebSocketURL(session.loginToken))
-    } catch (_) {
+    } catch {
       handleSocketClosed(null)
       return
     }
@@ -225,7 +225,7 @@ export function createWechatQrStatusController({
       let message
       try {
         message = JSON.parse(event?.data || '{}')
-      } catch (_) {
+      } catch {
         return
       }
       if (message.type !== 'status' || !['pending', 'scanned', 'success', 'need_bind', 'expired'].includes(message.status)) {

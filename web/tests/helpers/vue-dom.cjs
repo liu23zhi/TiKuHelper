@@ -4,6 +4,8 @@ const Module = require('node:module')
 const { JSDOM } = require('jsdom')
 const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc')
 const { transformSync } = require('@babel/core')
+const transformDynamicImport = require('@babel/plugin-transform-dynamic-import').default
+const transformModulesCommonJS = require('@babel/plugin-transform-modules-commonjs').default
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost', pretendToBeVisual: true })
 // `Document` / `Text` / `Comment` / `DocumentFragment` 是 Vue runtime-dom 的 v-model
@@ -78,8 +80,21 @@ function listenerCount(query) {
 const webRoot = process.env.TIKU_WEB_SOURCE || path.resolve(__dirname, '../..')
 const src = path.resolve(webRoot, 'src') + path.sep
 const originalJS = require.extensions['.js']
+function resolveSourceAlias() {
+  return {
+    visitor: {
+      ImportDeclaration(importPath) {
+        const value = importPath.node.source.value
+        if (value.startsWith('@/')) importPath.node.source.value = path.join(webRoot, 'src', value.slice(2))
+      },
+    },
+  }
+}
 function commonJS(source, filename) {
-  return transformSync(source, { filename, babelrc: false, configFile: false, plugins: [() => ({ visitor: { ImportDeclaration(importPath) { const value = importPath.node.source.value; if (value.startsWith('@/')) importPath.node.source.value = path.join(webRoot, 'src', value.slice(2)) } } }), require.resolve('@babel/plugin-transform-dynamic-import', { paths: [require.resolve('@vue/babel-preset-app')] }), require.resolve('@babel/plugin-transform-modules-commonjs', { paths: [require.resolve('@vue/babel-preset-app')] })] }).code
+  return transformSync(source, {
+    filename, babelrc: false, configFile: false,
+    plugins: [resolveSourceAlias, transformDynamicImport, transformModulesCommonJS],
+  }).code
 }
 require.extensions['.js'] = (module, filename) => {
   if (filename.startsWith(src)) module._compile(commonJS(fs.readFileSync(filename, 'utf8'), filename), filename)

@@ -73,7 +73,6 @@ function arrayLiteral(source, name) {
 /** 把数组字面量求值成真实对象数组（icon 是组件引用，统一置 null）。 */
 function evaluateItems(source, name) {
   const body = arrayLiteral(source, name).replace(/icon:\s*[A-Za-z_$][\w$]*/g, 'icon: null')
-  // eslint-disable-next-line no-new-func
   return new Function(`return [${body}]`)()
 }
 

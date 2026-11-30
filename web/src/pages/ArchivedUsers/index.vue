@@ -410,7 +410,7 @@ export default {
         hasLoaded.value = true
         lastLoadedAt.value = formatDateTime(new Date().toISOString())
         return true
-      } catch (error) {
+      } catch {
         if (owns()) listError.value = '加载已归档账号失败，请稍后重试。'
         return false
       } finally {
@@ -478,7 +478,7 @@ export default {
         const body = res?.data || {}
         detailUser.value = body.data || null
         detailBindings.value = Array.isArray(body.bindings) ? body.bindings : []
-      } catch (error) {
+      } catch {
         if (owns()) detailError.value = '读取账号详情失败，请稍后重试。'
       } finally {
         if (owns()) detailLoading.value = false
@@ -547,7 +547,7 @@ export default {
         restoreError.value = body.message || res?.message || '恢复账号失败，请稍后重试。'
         conflictOpen.value = false
         message.error(restoreError.value)
-      } catch (error) {
+      } catch {
         restoreError.value = '恢复账号失败，请稍后重试。'
         message.error(restoreError.value)
       } finally {
@@ -570,7 +570,7 @@ export default {
           return
         }
         restoreError.value = res?.message || '恢复账号失败，请稍后重试。'
-      } catch (error) {
+      } catch {
         restoreError.value = '恢复账号失败，请稍后重试。'
       } finally {
         restoring.value = false

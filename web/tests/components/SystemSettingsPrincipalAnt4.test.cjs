@@ -285,11 +285,27 @@ test('SS_PRINCIPAL balance-only profile change preserves dirty draft/dialog and 
 })
 
 test('SS_PRINCIPAL actual dirty refresh confirmation retains on cancel, discards only on owned accept, and does not destroy unrelated dialogs', async () => {
+  async function waitForDOM(read, label) {
+    const deadline = performance.now() + 5000
+    do {
+      const result = read()
+      if (result) return result
+      await new Promise(resolve => setTimeout(resolve, 5)); await settle()
+    } while (performance.now() < deadline)
+    assert.fail(label)
+  }
+  function openedConfirm(title) {
+    const modal = document.activeElement?.closest('.ant-modal')
+    return modal?.querySelector('.ant-modal-confirm-title')?.textContent === title
+      && ![...modal.classList].some(name => name.startsWith('ant-zoom-')) && modal
+  }
   const w = await mountPage(A)
   assert.equal(w.vm.hasUnsavedChanges, false, 'REAL_CLEAN_SNAPSHOT_AFTER_LOAD')
   await siteInput(w, 'SYNTHETIC_CONFIRMED_DRAFT')
   assert.equal(w.vm.hasUnsavedChanges, true, 'REAL_NATIVE_INPUT_MARKS_DIRTY')
   const unrelated = Antd.Modal.confirm({ title: 'SYNTHETIC_UNRELATED_DIALOG', content: 'SYNTHETIC_EXTERNAL_OWNER' })
+  // Do not let the unrelated dialog's own pending enter autofocus race retirement.
+  const unrelatedDialog = await waitForDOM(() => openedConfirm('SYNTHETIC_UNRELATED_DIALOG'), 'unrelated confirmation fully opens')
   click(w, '刷新'); await settle()
   const first = confirms.at(-1)
   assert.match(first.title, /未保存/); assert.deepEqual(readCounts(), [1, 1])
@@ -300,16 +316,25 @@ test('SS_PRINCIPAL actual dirty refresh confirmation retains on cancel, discards
   click(w, '刷新'); await settle(); confirms.at(-1).onOk(); await settle()
   assert.deepEqual(readCounts(), [2, 2]); finishLatest('REFRESH_ACCEPTED'); await settle()
   assert.equal(w.vm.formState.siteName, 'SYNTHETIC_SITE_REFRESH_ACCEPTED'); assert.equal(w.vm.hasUnsavedChanges, false)
-  await siteInput(w, 'SYNTHETIC_OLD_OWNER_DRAFT'); click(w, '刷新'); await settle()
+  await siteInput(w, 'SYNTHETIC_OLD_OWNER_DRAFT')
+  const previouslyOpen = new Set(document.querySelectorAll('.ant-modal'))
+  click(w, '刷新'); await settle()
   const retiredPrompt = confirms.at(-1)
+  const ownedDialog = await waitForDOM(() => {
+    const dialog = openedConfirm(retiredPrompt.title)
+    return dialog && !previouslyOpen.has(dialog) && dialog
+  }, 'owned refresh confirmation fully opens')
   user.setStoredCurrentUser(B)
   const bFocus = document.createElement('button'); bFocus.textContent = 'SYNTHETIC_B_FOCUS'; document.body.append(bFocus); bFocus.focus()
+  assert.equal(document.activeElement, bFocus, 'CURRENT_B_BUTTON_ACQUIRES_FOCUS')
   await settle(); finishLatest('B'); await settle()
+  await waitForDOM(() => !ownedDialog.isConnected, 'retired refresh confirmation naturally detaches')
   assert.equal(document.activeElement, bFocus, 'OWNED_REFRESH_RETIREMENT_PRESERVES_CURRENT_B_FOCUS')
   const before = nonsecretBState(w), reads = readCounts()
   retiredPrompt.onOk(); first.onOk(); await settle()
   assert.equal(nonsecretBState(w), before); assert.deepEqual(readCounts(), reads)
   assert.equal(document.activeElement, bFocus)
+  assert.ok(unrelatedDialog.isConnected, 'SAME_UNRELATED_MODAL_SURVIVES')
   assert.equal(document.body.textContent.includes('SYNTHETIC_UNRELATED_DIALOG'), true, 'ONLY_PAGE_OWNED_CONFIRMS_DESTROYED')
   unrelated.destroy()
 })

@@ -1554,7 +1554,7 @@ export default defineComponent({
       if (proxy && typeof proxy.handleUserList === 'function') {
         requestListRefresh = () => proxy.handleUserList()
       }
-    } catch (error) {
+    } catch {
       // 绑定失败保持空实现：封禁本身已成功，刷新失败只影响列表即时性。
     }
 
@@ -1631,7 +1631,7 @@ export default defineComponent({
         if (res?.status !== 200) return
         const rows = res?.data?.data
         currentBanActive.value = Array.isArray(rows) && rows.length > 0
-      } catch (error) {
+      } catch {
         // 读取失败不阻塞编辑：这只影响「是否显示解除封禁入口」，
         // 而封禁本身仍可提交（服务端会自己校验）。
         currentBanActive.value = false
@@ -2190,7 +2190,7 @@ export default defineComponent({
           this.userListContext.wechatScanStatusText.value = '二维码已过期，请重新获取'
           this.stopWechatScan()
         }
-      } catch (error) {
+      } catch {
         if (!owner.isWechatLeaseCurrent(wechatLease)) return
 
         this.userListContext.wechatScanStatusText.value = '扫码状态查询未完成，请稍后核对。'

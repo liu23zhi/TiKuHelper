@@ -107,7 +107,7 @@ export async function openCaptchaDialog({
           if (!ownsPopup()) return
           if (captchaImage) captchaImage.src = nextImageData
           setCaptchaHint('点击验证码图片也可刷新验证码', false, popup)
-        } catch (error) {
+        } catch {
           if (ownsPopup()) setCaptchaHint('验证码刷新失败，请重试', true, popup)
         }
       }

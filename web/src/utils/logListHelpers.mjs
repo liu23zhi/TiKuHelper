@@ -610,7 +610,7 @@ export function buildLogLocalQuestionId(record = {}) {
     if (parsedValue !== '-') {
       return parsedValue;
     }
-  } catch (_) {
+  } catch {
     // 非 JSON 请求快照继续走文本兜底。
   }
   const requestMatch = request.match(/(?:["']?qid["']?\s*[:=]\s*["']?)(\d+)/i);

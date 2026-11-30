@@ -86,7 +86,7 @@ export function parseQuestionImportText(content) {
     if (error?.message === 'JSON 文件内容必须是题目数组') {
       throw error;
     }
-    throw new Error('JSON 文件解析失败');
+    throw new Error('JSON 文件解析失败', { cause: error });
   }
 }
 
