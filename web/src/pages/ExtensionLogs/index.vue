@@ -287,7 +287,7 @@ const submitPolicy = computed(() => owned(async () => {
     if (!live()) return
     if (result?.status !== 200) throw new Error()
     setPolicy(result.data); policyNotice.value = '设置已保存。'
-  } catch { if (live()) policyError.value = '保留设置保存失败，修改内容尚未保存。' }
+  } catch { if (live()) policyError.value = '无法确认保留设置已完全应用，请刷新页面后核实。' }
   finally { if (live()) saving.value = false }
 }))
 </script>
