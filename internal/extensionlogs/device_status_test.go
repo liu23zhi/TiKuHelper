@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -226,5 +227,88 @@ func TestDeviceDiagnosticStatusIsolatesOwners(t *testing.T) {
 		if got[0].DeviceID != tc.device {
 			t.Fatalf("owner %d: deviceID = %q, want exact owner pseudonym %q", tc.owner, got[0].DeviceID, tc.device)
 		}
+	}
+}
+
+func TestDeviceStatusUsesOnlyUnexpiredD04SnapshotsAndReceipts(t *testing.T) {
+	ctx := context.Background()
+	s := New(newPrivateStoreDir(t))
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	now := start
+	s.now = func() time.Time { return now }
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	const owner = 91
+	const maskedA = "h:46ac73f6294006998319d6fcb520bb0570fdc3f93f5d82e2d27498d049fc6a92"
+	const maskedB = "h:125cf4ff4bab36ca6869740524f3fbc3d8c91d8fe74b6608e1fbc6f8bdac2df1"
+
+	// Even a recent, explicitly recorded legacy zero cannot prove none.
+	if err := s.AppendClientStatusReport(owner, devB, ClientStatusReport{QueuedBatches: 0}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.DeviceStatus(ctx, owner)
+	if err != nil || len(rows) != 0 {
+		t.Errorf("legacy only: rows = %+v, error = %v, want no evidence", rows, err)
+	}
+
+	save := func(device string, report ClientStatusReport) {
+		t.Helper()
+		if accepted, err := s.SaveD04StatusSnapshot(owner, device, report); !accepted || err != nil {
+			t.Fatalf("save snapshot: accepted = %v, error = %v", accepted, err)
+		}
+	}
+	for _, tc := range []struct {
+		state  string
+		report ClientStatusReport
+	}{
+		{DiagnosticStateNone, ClientStatusReport{QueuedBatches: 0}},
+		{DiagnosticStateFailed, ClientStatusReport{QueuedBatches: 3, LastError: "network.timeout"}},
+		{DiagnosticStatePending, ClientStatusReport{QueuedBatches: 3}},
+	} {
+		save(devB, tc.report)
+		rows, err = s.DeviceStatus(ctx, owner)
+		want := DeviceDiagnosticStatus{DeviceID: maskedB, State: tc.state}
+		if err != nil || len(rows) != 1 || rows[0] != want {
+			t.Errorf("status only: rows = %+v, error = %v, want %+v", rows, err, want)
+		}
+	}
+
+	meta := receiptFixtureMeta()
+	meta.DeviceID = devA
+	if _, err := s.AppendReceipt(ctx, owner, meta, receiptFixtureBatch(801, receiptFixtureEvent(1, "2026-11-30T09:00:00.000Z"))); err != nil {
+		t.Fatal(err)
+	}
+	save(devA, ClientStatusReport{QueuedBatches: 2, LastError: "network.timeout"})
+	rows, err = s.DeviceStatus(ctx, owner)
+	if err != nil || len(rows) != 2 || rows[0].DeviceID != maskedB || rows[0].State != DiagnosticStatePending ||
+		rows[1].DeviceID != maskedA || rows[1].State != DiagnosticStateReceived || rows[1].ReceiptCount != 1 || rows[1].LastReceivedAt == "" {
+		t.Errorf("merged devices = %+v, error = %v, want unique pseudonyms with receipt taking precedence", rows, err)
+	}
+
+	// Without any write or sweep, the read must stop using the expired
+	// snapshot. A still-fresh legacy row cannot stand in for it.
+	now = start.Add(24 * time.Hour)
+	rows, err = s.DeviceStatus(ctx, owner)
+	if err != nil || len(rows) != 1 || rows[0].DeviceID != maskedA || rows[0].State != DiagnosticStateReceived {
+		t.Errorf("after expiry: rows = %+v, error = %v, want only the receipt-backed device", rows, err)
+	}
+}
+
+// The real-store test requires POSIX permissions. Keep the data-source guard
+// runnable even on platforms where that test is skipped.
+func TestDeviceStatusSourceUsesApprovedSnapshots(t *testing.T) {
+	raw, err := os.ReadFile("device_status.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, found := strings.Cut(string(raw), "func (s *Store) DeviceStatus(")
+	if !found {
+		t.Fatal("DeviceStatus not found in device_status.go")
+	}
+	body, _, _ = strings.Cut(body, "\nfunc ")
+	if !strings.Contains(body, "D04StatusSnapshots(") || strings.Contains(body, "ClientStatusReports(") {
+		t.Error("DeviceStatus must use D04 snapshots and never legacy client status")
+	}
+	if !strings.Contains(body, "SummarizeDeviceStatusWithReports(") {
+		t.Error("DeviceStatus must merge approved reports with receipt evidence")
 	}
 }

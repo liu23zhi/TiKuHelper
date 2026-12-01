@@ -22,7 +22,7 @@ import (
 
 // SetAPIRouter 设置API路由
 func SetAPIRouter(router *gin.Engine) {
-	router.Use(middleware.RequestCorrelation, middleware.CORS, middleware.SecurityHeaders)
+	router.Use(middleware.RequestCorrelation, controller.D04StatusTransportBoundary, middleware.CORS, middleware.SecurityHeaders)
 
 	registerDeploymentQRCode(router, "/usr/share/nginx/html/Wechat_qc_code.jpg")
 
@@ -141,10 +141,10 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/extension-logs", middleware.BodyLimit(64<<10), controller.LegacyDiagnosticWrite)
 	apiRouter.GET("/extension-logs/receipt-policy", controller.DiagnosticReceiptPolicy)
 	apiRouter.POST("/extension-logs/batches", middleware.BodyLimit(64<<10), controller.UploadDiagnosticReceiptBatch)
-	// D04 阶段 (b)：客户端「只报状态、不报内容」的上报。
-	// BodyLimit 取 1024 而不是 64KB —— handler 内还有 MaxBytesReader 兜底，
-	// 这里先挡一层，避免大 body 进入 JSON 解码。
+	// D04 uses the existing status URL and a separate explicit admission.
+	// Neither entry changes ordinary admission or the receipt transport.
 	apiRouter.POST("/extension-logs/status", middleware.BodyLimit(1024), controller.UploadClientStatusReport)
+	apiRouter.POST("/extension-logs/status/admission", middleware.BodyLimit(1024), controller.AdmitClientStatusDevice)
 	apiRouter.GET("/admin/extension-logs/receipts", controller.Auth, middleware.RequireAdmin, controller.AdminDiagnosticReceiptLogs)
 	apiRouter.GET("/admin/extension-logs/receipts/export", controller.Auth, middleware.RequireAdmin, controller.AdminExportDiagnosticReceiptLogs)
 	// D04 阶段 (a)：按设备汇总诊断状态（只读）。放在 receipts 之后，

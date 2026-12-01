@@ -8,20 +8,8 @@ import (
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 )
 
-// AdminDiagnosticDeviceStatus 返回某用户名下设备的诊断回执汇总（D04 阶段 (a)）。
-//
-// 为什么需要这个接口：已有的 receipts 列表是**按事件**逐条的，管理员要看
-// 「这台机器到底有没有在传」得自己翻几页去数。本接口把它压成每个设备一行。
-//
-// 这是只读视图：不写任何东西、不改策略、不触发上传。
-//
-// ⚠️ 状态语义（必须与 extensionlogs 那张表一致）：
-//   - received —— 服务端有已持久化的回执；
-//   - none / unknown —— 本层**不产出**，留给调用方：服务端没有回执时这里
-//     返回空数组，而不是给每台设备编一个状态。原因见 extensionlogs.DeviceStatus
-//     的注释：凭空造行会让管理端列出根本不存在的硬件。
-//
-// 缺的那一态是「待上传」——它只有客户端知道，等 (b) 通道落地后再加。
+// AdminDiagnosticDeviceStatus 只读汇总服务端回执和已授权、未过期的 D04
+// 客户端状态。服务端回执优先；没有可用证据时不凭空生成设备行。
 func AdminDiagnosticDeviceStatus(c *gin.Context) {
 	raw := c.Query("user_id")
 	owner, err := strconv.ParseInt(raw, 10, 32)

@@ -198,7 +198,7 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	policy(`{"enabled":false,"transport":"receipt-v1"}`)
 	check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 403)
 	check("PUT", admin+"/settings", jwt, "", `{"enabled":true,"retention_days":7,"max_gb":10}`, 200)
-	nextDraft, err := s.SaveDraft(0, 0, entity.AgreementContent{Version: "v1.1", Summary: "rotation", Body: "rotation is not approved T06 content"})
+	nextDraft, err := s.SaveDraft(0, 0, entity.AgreementContent{Version: "fixture-rotation-2", Summary: "rotation", Body: "rotation is not approved T06 content"})
 	if err != nil {
 		t.Fatal(err)
 	}

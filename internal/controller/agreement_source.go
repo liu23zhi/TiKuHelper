@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/middleware"
 )
 
 const agreementSourceKey = "agreement_verified_source"
@@ -14,7 +15,8 @@ const agreementGatewayMark = "by=_tiku_agreement_gateway"
 
 func agreementRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/agreements/") || strings.HasPrefix(path, "/api/admin/agreements/") ||
-		path == "/api/extension-logs/receipt-policy" || path == "/api/extension-logs/batches"
+		path == "/api/extension-logs/receipt-policy" || path == "/api/extension-logs/batches" ||
+		middleware.DiagnosticStatusTransportPath(path)
 }
 func agreementPeer(remote string) netip.Addr {
 	host, _, err := net.SplitHostPort(remote)
@@ -57,7 +59,9 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 		// Classify this one existing audit write, not its read route or the
 		// agreement credential and site-admission boundary (agreementRoute).
 		policyAuditWrite := c.Request.Method == http.MethodPut && path == "/api/admin/extension-logs/settings"
-		if !agreementRoute(path) && !policyAuditWrite {
+		statusRoute := middleware.DiagnosticStatusTransportPath(path)
+		if (!agreementRoute(path) && !policyAuditWrite) ||
+			(statusRoute && c.Request.Method != http.MethodPost && c.Request.Method != http.MethodOptions) {
 			c.Next()
 			return
 		}
@@ -81,6 +85,10 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 			permitted = permitted && peer.IsLoopback() && len(marks) == 1 && marks[0] == agreementGatewayMark
 		}
 		if permitted {
+			if statusRoute {
+				// On these routes a proxy peer cannot substitute for its unverified client.
+				source = ""
+			}
 			values := c.Request.Header.Values("X-Forwarded-For")
 			if len(values) == 1 {
 				if ip, e := netip.ParseAddr(strings.TrimSpace(values[0])); e == nil && ip.Zone() == "" {

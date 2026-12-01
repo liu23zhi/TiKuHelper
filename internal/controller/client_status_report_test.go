@@ -245,7 +245,7 @@ func TestUploadClientStatusReportCurrentAgreementDoesNotAuthorizeStatus(t *testi
 		t.Fatal(e)
 	}
 	call(true, auth, proof, http.StatusOK, `{"accepted":false}`)
-	next, e := store.SaveDraft(0, 0, entity.AgreementContent{Version: "v1.1", Summary: "Fixture only", Body: "Fixture only"})
+	next, e := store.SaveDraft(0, 0, entity.AgreementContent{Version: "fixture-rotation-2", Summary: "Fixture only", Body: "Fixture only"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -255,5 +255,28 @@ func TestUploadClientStatusReportCurrentAgreementDoesNotAuthorizeStatus(t *testi
 	call(true, auth, proof, http.StatusUnprocessableEntity, `{"code":"consent_required"}`)
 	if _, e = os.Stat(filepath.Join(logRoot, "client", "status")); !os.IsNotExist(e) {
 		t.Fatalf("status request wrote an unauthorized directory: %v", e)
+	}
+}
+
+func TestD04StatusBodyRejectsUnapprovedAndContradictoryValues(t *testing.T) {
+	r := newStatusReportRouter()
+	const query = "?mode=extension&device_id=status-fixture"
+	for _, tc := range []struct{ name, payload string }{
+		{"negative", `{"queued_batches":-1}`},
+		{"above maximum", `{"queued_batches":65}`},
+		{"zero with failure", `{"queued_batches":0,"last_error":"network.timeout"}`},
+		{"empty optional code", `{"queued_batches":1,"last_error":""}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := postStatus(r, query, tc.payload, "")
+			if w.Code != http.StatusBadRequest || w.Body.String() != `{"code":"invalid_status_report"}` {
+				t.Fatalf("HTTP %d %s, expected invalid_status_report", w.Code, w.Body)
+			}
+		})
+	}
+	for _, body := range []string{`{"queued_batches":0}`, `{"queued_batches":64,"last_error":"sync.failed"}`} {
+		if w := postStatus(r, query, body, ""); w.Code != http.StatusUnauthorized {
+			t.Fatalf("valid body %s must still reach authentication, got %d %s", body, w.Code, w.Body)
+		}
 	}
 }

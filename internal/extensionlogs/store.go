@@ -184,6 +184,9 @@ type Store struct {
 	legacyBudgetBytes int64
 	recoveredStaging  bool
 	wakeCleanup       chan struct{}
+	// v1.1 snapshot expiry is independent of receipt scans and quotas.
+	d04Mu   sync.Mutex
+	wakeD04 chan struct{}
 	// A start signal does not count as a diagnostic event or survive restart.
 	pending map[sessionKey]time.Time
 }
@@ -191,7 +194,7 @@ type Store struct {
 // New accepts the logs root, containing both the legacy extension directory
 // (including its policy) and the three client destinations.
 func New(dir string) *Store {
-	return &Store{dir: dir, now: time.Now, segmentBytes: 4 << 20, unitBytes: 1_000_000_000, pending: make(map[sessionKey]time.Time), wakeCleanup: make(chan struct{}, 1)}
+	return &Store{dir: dir, now: time.Now, segmentBytes: 4 << 20, unitBytes: 1_000_000_000, pending: make(map[sessionKey]time.Time), wakeCleanup: make(chan struct{}, 1), wakeD04: make(chan struct{}, 1)}
 }
 
 var Default = New("logs")
@@ -466,6 +469,15 @@ func (s *Store) prune(p Policy, now time.Time, incoming int64, force bool) error
 	return nil
 }
 func (s *Store) Sweep() error {
+	_, statusErr := s.sweepD04StatusSnapshots()
+	receiptErr := s.sweepReceipts()
+	if statusErr == nil {
+		return receiptErr
+	}
+	return errors.Join(statusErr, receiptErr)
+}
+
+func (s *Store) sweepReceipts() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, err := s.policy()
@@ -481,11 +493,20 @@ func (s *Store) Sweep() error {
 	return s.sweepReceiptBudget(p, now, true)
 }
 func (s *Store) RunCleanup(ctx context.Context, onError func(error)) {
+	var errorMu sync.Mutex
+	report := func(err error) {
+		if onError != nil {
+			errorMu.Lock()
+			defer errorMu.Unlock()
+			onError(err)
+		}
+	}
+	go s.runD04Cleanup(ctx, report)
 	go func() {
 		for ctx.Err() == nil {
-			err := s.Sweep()
-			if err != nil && onError != nil {
-				onError(err)
+			err := s.sweepReceipts()
+			if err != nil {
+				report(err)
 			}
 			s.mu.Lock()
 			delay := s.nextSweep.Sub(s.now())
