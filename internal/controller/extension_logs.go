@@ -3,10 +3,12 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
@@ -16,6 +18,11 @@ import (
 )
 
 var extensionLogFiles = extensionlogs.Default
+
+// Every production policy edit goes through SetExtensionLogPolicy. Serialize
+// its pre-audit and file change without holding the Store's lock while using
+// MariaDB: diagnostic ingest acquires DB access before writing to the store.
+var diagnosticPolicyUpdateMu sync.Mutex
 var diagnosticDB = func() *gorm.DB {
 	m := manager.GetManager()
 	if m == nil {
@@ -203,7 +210,19 @@ func GetExtensionLogPolicy(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, policy)
 }
+func diagnosticPolicyAuditValue(policy extensionlogs.Policy) string {
+	state := "关闭"
+	if policy.Enabled {
+		state = "开启"
+	}
+	return fmt.Sprintf("%s / %d 天 / %d GB", state, policy.RetentionDays, policy.MaxGB)
+}
+
 func SetExtensionLogPolicy(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+	operator, _ := currentOperator(c)
 	var input struct {
 		Enabled       *bool `json:"enabled"`
 		RetentionDays int   `json:"retention_days"`
@@ -221,7 +240,32 @@ func SetExtensionLogPolicy(c *gin.Context) {
 		return
 	}
 	policy := extensionlogs.Policy{Enabled: *input.Enabled, RetentionDays: input.RetentionDays, MaxGB: input.MaxGB}
-	err := extensionLogFiles.SetPolicy(policy)
+
+	diagnosticPolicyUpdateMu.Lock()
+	defer diagnosticPolicyUpdateMu.Unlock()
+	before, err := extensionLogFiles.EffectivePolicy()
+	beforeValue := "旧策略格式无效"
+	switch {
+	case err == nil:
+		beforeValue = diagnosticPolicyAuditValue(before)
+	case !errors.Is(err, extensionlogs.ErrPolicy):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "暂时无法读取诊断日志策略"})
+		return
+	}
+	db := diagnosticDB()
+	if db == nil || service.WriteAccountAuditWithDB(db.WithContext(c.Request.Context()), service.AccountAuditEvent{
+		Module: "agreement", Action: logActionUpdate, UserID: operator.ID, Username: operator.Username,
+		Description: "请求更新诊断回传策略", ClientIP: agreementSource(c), CorrelationID: c.GetString("transport_request_id"),
+		Request: map[string]any{"before": beforeValue, "after": diagnosticPolicyAuditValue(policy)},
+		Result:  map[string]any{"status": "requested"},
+	}) != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "无法记录策略变更审计，未修改诊断回传策略"})
+		return
+	}
+	// The audit is a request, not an assertion that pruning succeeded. An
+	// I/O error can follow persistence; pruned payloads cannot be restored by
+	// reapplying the earlier policy.
+	err = extensionLogFiles.SetPolicy(policy)
 	if errors.Is(err, extensionlogs.ErrPolicy) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请填写 1–7 天、1–10 GB 的完整整数"})
 		return

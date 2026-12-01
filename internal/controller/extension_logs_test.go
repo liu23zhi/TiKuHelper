@@ -14,6 +14,7 @@ import (
 )
 
 func TestExtensionLogsUploadReadAndConfigure(t *testing.T) {
+	diagnosticPolicyAuditFixture(t)
 	keepFiles, keepOwner := extensionLogFiles, extensionLogOwner
 	t.Cleanup(func() { extensionLogFiles, extensionLogOwner = keepFiles, keepOwner })
 	extensionLogFiles = extensionlogs.New(t.TempDir())
