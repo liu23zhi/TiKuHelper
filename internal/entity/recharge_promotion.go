@@ -16,8 +16,14 @@ const TableNameRechargePromotionGrant = "recharge_promotion_grants"
 //
 // 口径（与 users.gift_balance 的列注释、注册赠送、评价返现完全一致）：
 //
-//	赠金**计入 users.balance**（可消费），同时**累加 users.gift_balance**
-//	（赠金来源标记桶，只增不减，消费不扣这里）。
+//	赠金**只进 users.gift_balance**，**不再加进 users.balance**（双桶独立；
+//	实现见 service/recharge_promotion.go 的 CreditGiftBuckets 调用与
+//	wallet_bucket.go:8-10 的桶定义）。
+//
+//	2026-12-01 更正：本段原写「赠金**计入** users.balance，同时累加
+//	users.gift_balance（赠金来源标记桶，只增不减，消费不扣这里）」，那是
+//	2026-11-09 双桶改造之前的旧口径，与 service/recharge_promotion.go 里
+//	「赠金只进 gift_balance，不再加进 balance」直接矛盾。以双桶独立为准。
 //	赠金**不计入可退本金 / 净实付 / 返佣基数** —— 退款与邀请返佣只认充值实付
 //	本金（BaseAmount = recharge_orders.amount），否则「充值 1688 赠 3376 再退款」
 //	就能把赠金套成现金。
