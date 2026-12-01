@@ -12,6 +12,20 @@ var ErrDiagnosticConsent = errors.New("current diagnostic agreement not accepted
 // installation receipt. The published head cannot advance before use completes.
 // No registration, accounting, lease renewal or consent write is performed.
 func (s AgreementStore) WithDiagnosticConsent(c AgreementCredentials, use func(owner int32) error) error {
+	return s.withDiagnosticConsent(c, false, func(owner int32, _ string) error {
+		return use(owner)
+	})
+}
+
+// WithDiagnosticStatusConsent checks the distinct D04 capability while the
+// publication and installation locks are held. The installation ID is
+// server-derived; this does not validate a client-supplied running-device ID.
+// Callers must enforce run-device binding before using this for writes.
+func (s AgreementStore) WithDiagnosticStatusConsent(c AgreementCredentials, use func(owner int32, agreementDeviceID string) error) error {
+	return s.withDiagnosticConsent(c, true, use)
+}
+
+func (s AgreementStore) withDiagnosticConsent(c AgreementCredentials, status bool, use func(int32, string) error) error {
 	if c.Secret == "" || c.Authorization == "" {
 		return ErrAgreementProof
 	}
@@ -40,7 +54,17 @@ func (s AgreementStore) WithDiagnosticConsent(c AgreementCredentials, use func(o
 		if err != nil {
 			return err
 		}
-		if !current.state.Accepted || !IsApprovedDiagnosticAgreement(release.Version, current.state.ContentHash) {
+		if !current.state.Accepted || (release.Version == approvedDiagnosticStatusAgreementVersion && release.Summary != approvedDiagnosticAgreementSummary) {
+			return ErrDiagnosticConsent
+		}
+		if status {
+			// Only an explicit decision for the reviewed digest may authorize
+			// new status fields, not a legacy version-only or anonymous receipt.
+			if !isDiagnosticStatusAgreement(release.Version, current.state.ContentHash) ||
+				current.latest.ID == 0 || d.UserID == nil || current.latest.UserID == nil {
+				return ErrDiagnosticConsent
+			}
+		} else if !isDiagnosticReceiptAgreement(release.Version, current.state.ContentHash) {
 			return ErrDiagnosticConsent
 		}
 		consentUser, consentKind := current.initial.UserID, current.initial.ClientKind
@@ -54,6 +78,6 @@ func (s AgreementStore) WithDiagnosticConsent(c AgreementCredentials, use func(o
 			(kind != ClientKindExamClient && consentKind == ClientKindExamClient) {
 			return ErrDiagnosticConsent
 		}
-		return use(*owner)
+		return use(*owner, d.ID)
 	})
 }

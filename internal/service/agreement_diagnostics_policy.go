@@ -40,8 +40,29 @@ func ApprovedDiagnosticAgreementTemplate() entity.AgreementContent {
 	}
 }
 
-// IsApprovedDiagnosticAgreement is in addition to current-release/device
-// consent and diagnostics policy; a draft or a version label alone is no proof.
+// IsApprovedDiagnosticAgreement identifies the original v1.0 notice. The
+// checks for a future exact v1.1 release use a separate capability.
 func IsApprovedDiagnosticAgreement(version, contentHash string) bool {
 	return version == ApprovedDiagnosticAgreementVersion && contentHash == approvedDiagnosticAgreementHash
+}
+
+// approvedDiagnosticStatusAgreementVersion and hash identify the exact reviewed
+// text; they don't create a release or enable a status route.
+const (
+	approvedDiagnosticStatusAgreementVersion = "v1.1"
+	approvedDiagnosticStatusAgreementHash    = "e9c967cd8432aa719b6f3055548dbd7ec16055b54180ce7198813ba98dfd35d9"
+)
+
+func isDiagnosticStatusAgreement(version, contentHash string) bool {
+	return version == approvedDiagnosticStatusAgreementVersion && contentHash == approvedDiagnosticStatusAgreementHash
+}
+
+// A future release of the exact v1.1 notice retains the existing event receipt
+// permission, but requiring current consent is still the caller's job.
+func isDiagnosticReceiptAgreement(version, contentHash string) bool {
+	return IsApprovedDiagnosticAgreement(version, contentHash) || isDiagnosticStatusAgreement(version, contentHash)
+}
+
+func isReservedDiagnosticAgreementVersion(version string) bool {
+	return version == ApprovedDiagnosticAgreementVersion || version == approvedDiagnosticStatusAgreementVersion
 }

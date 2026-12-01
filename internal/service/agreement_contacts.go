@@ -103,7 +103,7 @@ func (s AgreementStore) SetPublicContacts(in AgreementContacts) (AgreementContac
 			if err := tx.Select("version", "body").First(&active, head.ReleaseID).Error; err != nil {
 				return err
 			}
-			if IsApprovedDiagnosticAgreement(active.Version, AgreementContentHash(active.Body)) {
+			if isDiagnosticReceiptAgreement(active.Version, AgreementContentHash(active.Body)) {
 				return ErrAgreementContactRequired
 			}
 		}

@@ -59,8 +59,11 @@ func UploadClientStatusReport(c *gin.Context) {
 	}
 }
 
-// Only accept one object, with both field names matched literally and at most
-// once. The queue count must be explicit so no decoder default can imply zero.
+const maxD04PendingBatches = 64
+
+// Require the reviewed D04 shape before attempting authentication. An explicit
+// zero denotes demonstrated absence of eligible events, not a failed upload.
+// Validation is not consent: this endpoint still never persists a report.
 func validClientStatusJSON(dec *json.Decoder) bool {
 	open, err := dec.Token()
 	if err != nil || open != json.Delim('{') {
@@ -75,12 +78,12 @@ func validClientStatusJSON(dec *json.Decoder) bool {
 		}
 		switch key {
 		case "queued_batches":
-			if queue != nil || dec.Decode(&queue) != nil || queue == nil {
+			if queue != nil || dec.Decode(&queue) != nil || queue == nil || *queue < 0 || *queue > maxD04PendingBatches {
 				return false
 			}
 		case "last_error":
 			if lastError != nil || dec.Decode(&lastError) != nil || lastError == nil ||
-				!extensionlogs.ValidClientStatusError(*lastError) {
+				*lastError == "" || !extensionlogs.ValidClientStatusError(*lastError) {
 				return false
 			}
 		default:
@@ -88,7 +91,7 @@ func validClientStatusJSON(dec *json.Decoder) bool {
 		}
 	}
 	close, err := dec.Token()
-	if err != nil || close != json.Delim('}') || queue == nil {
+	if err != nil || close != json.Delim('}') || queue == nil || (*queue == 0 && lastError != nil) {
 		return false
 	}
 	_, err = dec.Token()
