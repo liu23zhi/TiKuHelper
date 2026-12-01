@@ -8,7 +8,7 @@
     <p v-else-if="!authorized" role="status">仅当前有效的管理员账号可管理用户协议。</p>
     <div v-else :key="generation" class="agreement-panels">
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
-      <ConsolePanel title="公开联系方式" description="填写公开邮箱、企业微信或公众号名称／账号。拒绝协议或无法登录的访客也能查看；请勿填写密钥、Webhook 或私密联系资料。">
+      <ConsolePanel title="公开联系方式" description="可选，不影响协议发布。可填写公开邮箱、企业微信或公众号名称／账号。拒绝协议或无法登录的访客也能查看；请勿填写密钥、Webhook 或私密联系资料。">
         <template #actions>
           <a-button v-if="!contacts.open" data-action="edit-contacts" :onClick="owned(openContacts)">配置公开联系方式</a-button>
           <a href="/agreement-support" target="_blank" rel="noopener noreferrer">查看公开页面</a>
@@ -29,7 +29,7 @@
         </template>
       </ConsolePanel>
 
-      <ConsolePanel title="协议草稿" description="保存草稿不会影响已发布版本或设备。">
+      <ConsolePanel title="协议草稿" description="首次初始化且无既有协议时提供 v1.0 草稿，可编辑或删除。保存草稿不会影响已发布版本或设备。">
         <template #actions>
           <a-button data-action="refresh-drafts" :disabled="drafts.status === 'loading'" :onClick="owned(loadPage, 'drafts', 0)">刷新草稿</a-button>
           <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入已审定 v1.0 模板</a-button>
@@ -462,10 +462,6 @@ async function saveContacts() {
   try {
     const result = await adminRequest(() => putAgreementContacts(channels), owner)
     if (!owner()) return
-    if (result.status === 409 && result.data?.code === 'contact_required') {
-      contacts.error = '当前协议需要至少保留一种公开联系方式。'
-      return
-    }
     if (result.status === 400) {
       contacts.error = '仅填写有效公开邮箱、企业微信或公众号的名称／账号；不要填写 URL、二维码或私密资料。'
       return
@@ -689,9 +685,7 @@ async function commitDialog(target) {
     if (!live()) return
     const { status, data } = result
     if (status !== 200) {
-      if (status === 409 && data?.code === 'contact_required') {
-        target.error = '请先配置至少一项公开联系方式，再审阅并发布。'
-      } else if (status === 409) {
+      if (status === 409) {
         target.error = '版本冲突：草稿修订已改变、协议已发布或版本号已使用。请核对后再操作。'
         target.locked = true; target.canReload = mode === 'edit' || mode === 'publish'
       } else if (status === 404) { target.error = '目标草稿已不存在；请刷新列表。'; target.locked = true }

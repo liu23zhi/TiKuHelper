@@ -53,6 +53,14 @@ api.exports = {
 require.cache[apiPath] = api
 const PAGE = require('../../src/pages/ScriptManagement/index.vue')
 
+function useAuthorizationWindowFixtureClock(t) {
+  // Keep the fixture windows in the future without freezing Vue's event timestamps.
+  // Node restores this mock with the owning test context.
+  const fixtureEpoch = Date.UTC(2026, 10, 30, 12)
+  const realStart = process.hrtime.bigint()
+  t.mock.method(Date, 'now', () => fixtureEpoch + Number((process.hrtime.bigint() - realStart) / 1000000n))
+}
+
 async function settle() { await nextTick(); await flushPromises(); await nextTick(); await flushPromises() }
 function scriptEditor(page) {
   const editor = page.findAllComponents(Antd.Modal).find(modal =>
@@ -404,7 +412,8 @@ test('changing the account resets dynamic reserved prefixes to the safe baseline
   for (const prefix of ['api', 'healthz', 'readyz', 'css', 'js', 'img', 'fonts', 'adapter', 'index.html', 'theme-init.js']) assert.ok(state.reservedShortPrefixes.includes(prefix), prefix)
 })
 
-test('both command dialogs submit only explicit windows and one shared usage limit, then restore them', async () => {
+test('both command dialogs submit only explicit windows and one shared usage limit, then restore them', async t => {
+  useAuthorizationWindowFixtureClock(t)
   const { state } = await open(admin, 'self')
   for (const mode of ['full', 'short']) {
     state.openShortAuthorization(state.rows[0], mode); await settle()
@@ -436,7 +445,8 @@ test('both command dialogs submit only explicit windows and one shared usage lim
   }
 })
 
-test('overlapping windows show an inline error without issuing a request and adjacent windows are accepted', async () => {
+test('overlapping windows show an inline error without issuing a request and adjacent windows are accepted', async t => {
+  useAuthorizationWindowFixtureClock(t)
   const { state } = await open(admin, 'self')
   state.openShortAuthorization(state.rows[0], 'short'); await settle()
   state.setShortAuthorizationField('slot', 'a')
@@ -502,7 +512,8 @@ test('an authorization already open cannot submit after its one-time qualificati
   assert.equal([...document.querySelectorAll('.ant-modal button')].find(button => /启用授权|更新授权/.test(button.textContent)).disabled, true)
 })
 
-test('reopening a dated authorization and editing only its use count preserves exact RFC3339 boundaries', async () => {
+test('reopening a dated authorization and editing only its use count preserves exact RFC3339 boundaries', async t => {
+  useAuthorizationWindowFixtureClock(t)
   const windows = [{ startsAt: '2026-12-01T12:00:31.123456789Z', expiresAt: '2026-12-01T12:00:59.987654321Z' }]
   const grant = { status: 'scheduled', address: 'https://a.example.test', command: ownerCommand, windows, maxUses: 1, usedCount: 0, startsAt: windows[0].startsAt, expiresAt: windows[0].expiresAt }
   listFixture = [{ ...row('带秒的时段', 111), launcherAuthorization: grant, shortAuthorization: grant }]
