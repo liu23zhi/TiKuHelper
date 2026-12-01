@@ -44,3 +44,18 @@ type AgreementConsent struct {
 	AcceptedAt time.Time `gorm:"not null" json:"acceptedAt"`
 	IP         string    `gorm:"size:45;not null" json:"ip"`
 }
+
+// AgreementDecision is the append-only, explicit action ledger for a published
+// release and its proven logical installation. Legacy consent rows remain
+// immutable receipts; these rows only change which decision is effective.
+type AgreementDecision struct {
+	ID         int64  `gorm:"primaryKey"`
+	ReleaseID  int64  `gorm:"not null;uniqueIndex:uk_agreement_decision_epoch;uniqueIndex:uk_agreement_decision_request"`
+	DeviceID   string `gorm:"type:varchar(36);not null;uniqueIndex:uk_agreement_decision_epoch;uniqueIndex:uk_agreement_decision_request"`
+	Epoch      int64  `gorm:"not null;uniqueIndex:uk_agreement_decision_epoch"`
+	RequestID  string `gorm:"type:varchar(36);not null;uniqueIndex:uk_agreement_decision_request"`
+	Action     string `gorm:"type:varchar(8);not null"`
+	UserID     *int32
+	ClientKind string    `gorm:"size:24;not null"`
+	DecidedAt  time.Time `gorm:"not null"`
+}

@@ -17,7 +17,7 @@ func TestAgreementLifecycle(t *testing.T) {
 	sql, _ := db.DB()
 	sql.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sql.Close() })
-	if e := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.Log{}); e != nil {
+	if e := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.AgreementDecision{}, &entity.Log{}); e != nil {
 		t.Fatal(e)
 	}
 	if e := db.Create(&entity.AgreementHead{ID: 1}).Error; e != nil {

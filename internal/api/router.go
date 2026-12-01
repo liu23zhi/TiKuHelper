@@ -76,6 +76,8 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/agreements/contacts", controller.AgreementPublicContacts)
 	apiRouter.GET("/agreements/status", controller.AgreementDeviceStatus)
 	apiRouter.POST("/agreements/consents", controller.SubmitAgreement)
+	apiRouter.GET("/agreements/decisions", controller.AgreementDecisionStatus)
+	apiRouter.POST("/agreements/decisions", controller.SubmitAgreementDecision)
 	adminAgreements := apiRouter.Group("/admin/agreements", controller.Auth, middleware.RequireAdmin)
 	adminAgreements.GET("/contacts", controller.AgreementAdminContacts)
 	adminAgreements.PUT("/contacts", controller.UpdateAgreementAdminContacts)

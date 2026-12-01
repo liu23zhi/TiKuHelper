@@ -165,13 +165,13 @@ func agreementDigest(secret string) string {
 // Allow an anonymous installation, or require an actual account/lease proof. A
 // bound installation always needs BOTH proofs; an invalid supplied proof never
 // falls back to anonymous. Device registration, heartbeat and billing are not run.
-func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, write bool) (d entity.AgreementDevice, owner *int32, kind string, err error) {
+func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, lock string) (d entity.AgreementDevice, owner *int32, kind string, err error) {
 	if !strings.HasPrefix(c.Secret, "agd_") || len(c.Secret) != 47 {
 		return d, nil, "", ErrAgreementProof
 	}
 	q := tx
-	if write {
-		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	if lock != "" {
+		q = q.Clauses(clause.Locking{Strength: lock})
 	}
 	if e := q.Where("secret_hash = ?", agreementDigest(c.Secret)).First(&d).Error; e != nil {
 		if errors.Is(e, gorm.ErrRecordNotFound) {
@@ -212,25 +212,12 @@ func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, write bool) (d enti
 	}
 	return
 }
-func (s AgreementStore) Status(c AgreementCredentials) (out AgreementStatus, err error) {
-	err = s.DB.Transaction(func(tx *gorm.DB) error {
-		d, _, _, e := agreementPrincipal(tx, c, false)
-		if e != nil {
-			return e
-		}
-		r, e := (AgreementStore{tx}).Current()
-		if e != nil {
-			return e
-		}
-		var n int64
-		if e = tx.Model(&entity.AgreementConsent{}).Where("release_id = ? AND device_id = ?", r.ID, d.ID).Count(&n).Error; e != nil {
-			return e
-		}
-		out = AgreementStatus{Version: r.Version, DeviceID: d.ID, NeedsAcceptance: n == 0, ContentHash: AgreementContentHash(r.Body)}
-		return nil
-	})
-	return
+func (s AgreementStore) Status(c AgreementCredentials) (AgreementStatus, error) {
+	state, err := s.DecisionStatus(c)
+	return AgreementStatus{Version: state.Version, DeviceID: state.DeviceID,
+		NeedsAcceptance: !state.Accepted, ContentHash: state.ContentHash}, err
 }
+
 func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt entity.AgreementConsent, err error) {
 	if !agreementVersion.MatchString(version) {
 		return receipt, ErrAgreementInput
@@ -246,7 +233,7 @@ func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt 
 		if e := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&h, 1).Error; e != nil {
 			return e
 		}
-		d, owner, kind, e := agreementPrincipal(tx, c, true)
+		d, owner, kind, e := agreementPrincipal(tx, c, "UPDATE")
 		if e != nil {
 			return e
 		}
@@ -260,18 +247,15 @@ func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt 
 		if r.Version != version {
 			return ErrAgreementConflict
 		}
-		if d.UserID == nil && owner != nil {
-			if e = tx.Model(&d).Updates(map[string]any{"user_id": *owner, "client_kind": kind}).Error; e != nil {
-				return e
-			}
-			if e = tx.Model(&entity.AgreementConsent{}).Where("device_id = ? AND user_id IS NULL", d.ID).Update("user_id", *owner).Error; e != nil {
-				return e
-			}
+		// A version-only client cannot express a fresh decision or distinguish a
+		// replay after withdrawal. It can still read the effective GET status.
+		if _, decided, e := latestAgreementDecision(tx, r.ID, d.ID); e != nil {
+			return e
+		} else if decided {
+			return ErrAgreementConflict
 		}
-		if kind == ClientKindExamClient && d.ClientKind != kind {
-			if e = tx.Model(&d).Update("client_kind", kind).Error; e != nil {
-				return e
-			}
+		if e = bindAgreementConsent(tx, d, owner, kind); e != nil {
+			return e
 		}
 		var found []entity.AgreementConsent
 		if e = tx.Where("release_id = ? AND device_id = ?", r.ID, d.ID).Limit(1).Find(&found).Error; e != nil {
@@ -289,4 +273,21 @@ func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt 
 		return tx.First(&receipt, receipt.ID).Error
 	})
 	return
+}
+
+// Preserve the existing anonymous-to-proven-account backfill. Withdrawals
+// never use this helper and do not enroll or bind an installation.
+func bindAgreementConsent(tx *gorm.DB, d entity.AgreementDevice, owner *int32, kind string) error {
+	if d.UserID == nil && owner != nil {
+		if err := tx.Model(&d).Updates(map[string]any{"user_id": *owner, "client_kind": kind}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&entity.AgreementConsent{}).Where("device_id = ? AND user_id IS NULL", d.ID).Update("user_id", *owner).Error; err != nil {
+			return err
+		}
+	}
+	if kind == ClientKindExamClient && d.ClientKind != kind {
+		return tx.Model(&d).Update("client_kind", kind).Error
+	}
+	return nil
 }

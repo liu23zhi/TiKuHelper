@@ -17,13 +17,15 @@ type AgreementFilter struct {
 	Limit, Offset                 int
 }
 type AgreementRecord struct {
-	DeviceID   string     `json:"deviceId"`
-	UserID     *int32     `json:"userId"`
-	Version    string     `json:"version"`
-	ClientKind string     `json:"clientKind"`
-	Accepted   bool       `json:"accepted"`
-	AcceptedAt *time.Time `json:"acceptedAt"`
-	IP         *string    `json:"ip"`
+	DeviceID      string     `json:"deviceId"`
+	UserID        *int32     `json:"userId"`
+	Version       string     `json:"version"`
+	ClientKind    string     `json:"clientKind"`
+	Accepted      bool       `json:"accepted"`
+	DecisionState string     `json:"decisionState"`
+	WithdrawnAt   *time.Time `json:"withdrawnAt,omitempty"`
+	AcceptedAt    *time.Time `json:"acceptedAt"`
+	IP            *string    `json:"ip"`
 }
 
 // One row per enrolled device for the selected version. Absence is not a
@@ -50,9 +52,17 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 	if err != nil {
 		return nil, err
 	}
+	// Preserve the acceptance-time/IP filters on the original receipt.
+	// A missing decision is compatible with old accepted or pending rows.
+	const isAccepted = "(c.id IS NOT NULL AND (a.id IS NULL OR a.action = 'accept'))"
 	q := s.DB.Table("agreement_devices AS d").
-		Select("d.id AS device_id, d.user_id, ? AS version, COALESCE(c.client_kind,d.client_kind) AS client_kind, (c.id IS NOT NULL) AS accepted, c.accepted_at, c.ip", r.Version).
-		Joins("LEFT JOIN agreement_consents c ON c.device_id = d.id AND c.release_id = ?", r.ID)
+		Select("d.id AS device_id, d.user_id, ? AS version, COALESCE(c.client_kind,d.client_kind) AS client_kind, "+
+			isAccepted+" AS accepted, c.accepted_at, c.ip, "+
+			"CASE WHEN a.action = 'withdraw' THEN 'withdrawn' WHEN "+isAccepted+" THEN 'accepted' ELSE 'pending' END AS decision_state, "+
+			"a.decided_at AS withdrawn_at", r.Version).
+		Joins("LEFT JOIN agreement_consents c ON c.device_id = d.id AND c.release_id = ?", r.ID).
+		Joins("LEFT JOIN agreement_decisions a ON a.device_id = d.id AND a.release_id = ? AND "+
+			"a.epoch = (SELECT MAX(x.epoch) FROM agreement_decisions x WHERE x.device_id = a.device_id AND x.release_id = a.release_id)", r.ID)
 	if f.DeviceID != "" {
 		q = q.Where("d.id = ?", f.DeviceID)
 	}
@@ -66,9 +76,9 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 	}
 	if f.Accepted != nil {
 		if *f.Accepted {
-			q = q.Where("c.id IS NOT NULL")
+			q = q.Where(isAccepted)
 		} else {
-			q = q.Where("c.id IS NULL")
+			q = q.Where("NOT " + isAccepted)
 		}
 	}
 	if f.AcceptedFrom != nil {
@@ -82,5 +92,12 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 	}
 	rows = []AgreementRecord{}
 	err = q.Order("d.id").Limit(f.Limit).Offset(f.Offset).Scan(&rows).Error
+	// Select the datetime column directly so SQLite and MariaDB both scan it
+	// as time.Time. Only expose it as a withdrawal when that is still active.
+	for i := range rows {
+		if rows[i].DecisionState != "withdrawn" {
+			rows[i].WithdrawnAt = nil
+		}
+	}
 	return
 }

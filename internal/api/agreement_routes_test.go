@@ -15,7 +15,7 @@ func TestAgreementRoutes(t *testing.T) {
 	for _, v := range r.Routes() {
 		got[v.Method+" "+v.Path] = true
 	}
-	for _, path := range []string{"POST /api/agreements/devices", "GET /api/agreements/current", "GET /api/agreements/status", "POST /api/agreements/consents", "POST /api/admin/agreements/drafts", "GET /api/admin/agreements/drafts", "GET /api/admin/agreements/drafts/:id", "PUT /api/admin/agreements/drafts/:id", "DELETE /api/admin/agreements/drafts/:id", "POST /api/admin/agreements/drafts/:id/publish", "GET /api/admin/agreements/releases", "GET /api/admin/agreements/records", "POST /api/admin/agreements/drafts/batch-delete"} {
+	for _, path := range []string{"POST /api/agreements/devices", "GET /api/agreements/current", "GET /api/agreements/status", "POST /api/agreements/consents", "GET /api/agreements/decisions", "POST /api/agreements/decisions", "POST /api/admin/agreements/drafts", "GET /api/admin/agreements/drafts", "GET /api/admin/agreements/drafts/:id", "PUT /api/admin/agreements/drafts/:id", "DELETE /api/admin/agreements/drafts/:id", "POST /api/admin/agreements/drafts/:id/publish", "GET /api/admin/agreements/releases", "GET /api/admin/agreements/records", "POST /api/admin/agreements/drafts/batch-delete"} {
 		if !got[path] {
 			t.Errorf("missing %s", path)
 		}
@@ -49,7 +49,7 @@ func TestAgreementContactRoutes(t *testing.T) {
 func TestAgreementHeaderScopedToClientRoutes(t *testing.T) {
 	r := gin.New()
 	SetAPIRouter(r)
-	for _, path := range []string{"/api/agreements/status", "/api/agreements/current", "/api/agreements/consents", "/api/search"} {
+	for _, path := range []string{"/api/agreements/status", "/api/agreements/current", "/api/agreements/consents", "/api/agreements/decisions", "/api/search"} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest("OPTIONS", path, nil)
 		req.Header.Set("Origin", "https://fixture.invalid")
