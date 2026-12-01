@@ -24,9 +24,9 @@ import "testing"
 // 客户端只报了「有 3 批待上传」，服务端没有回执 → pending。
 func TestMergeDiagnosticStateReportsPendingWhenClientQueuedButNothingReceived(t *testing.T) {
 	got := MergeDiagnosticState(DiagnosticStateEvidence{
-		ClientReported:     true,
+		ClientReported:      true,
 		ClientQueuedBatches: 3,
-		ReceiptCount:       0,
+		ReceiptCount:        0,
 	})
 	if got != DiagnosticStatePending {
 		t.Fatalf("state = %q, want %q for a client with queued batches", got, DiagnosticStatePending)
@@ -67,6 +67,7 @@ func TestMergeDiagnosticStatePrefersReceivedOverClientQueue(t *testing.T) {
 	got := MergeDiagnosticState(DiagnosticStateEvidence{
 		ClientReported:      true,
 		ClientQueuedBatches: 3,
+		ClientLastError:     "network.timeout",
 		ReceiptCount:        1,
 	})
 	if got != DiagnosticStateReceived {
@@ -74,20 +75,23 @@ func TestMergeDiagnosticStatePrefersReceivedOverClientQueue(t *testing.T) {
 	}
 }
 
-// 客户端报过「上次上传失败」且队列非空 → 仍是 pending，但失败原因要保留。
-//
-// 为什么要区分：pending 是「还没传出去」，failed 是「试过但失败了」。
-// 库里只有 pending 这一个状态值（避免把失败原因塞进状态机），
-// 失败与否由 evidence 的 LastError 表达，调用方自己决定怎么展示。
-func TestMergeDiagnosticStateKeepsPendingWhenLastUploadFailed(t *testing.T) {
-	got := MergeDiagnosticState(DiagnosticStateEvidence{
-		ClientReported:      true,
-		ClientQueuedBatches: 2,
-		ClientLastError:     "network.timeout",
-		ReceiptCount:        0,
-	})
-	if got != DiagnosticStatePending {
-		t.Fatalf("state = %q, want %q", got, DiagnosticStatePending)
+func TestMergeDiagnosticStateRequiresValidFailureAndNonemptyQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, want string
+		queue            int
+	}{
+		{"approved-error", "network.timeout", "failed", 2},
+		{"unknown-error", "unclassified", "pending", 2},
+		{"empty-queue", "network.timeout", "none", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MergeDiagnosticState(DiagnosticStateEvidence{
+				ClientReported: true, ClientQueuedBatches: tc.queue, ClientLastError: tc.code,
+			})
+			if got != tc.want {
+				t.Fatalf("state = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

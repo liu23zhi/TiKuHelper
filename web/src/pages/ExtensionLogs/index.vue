@@ -28,17 +28,21 @@
           <a-button data-action="clear-filter" :disabled="reading || !hasFilter" :onClick="owned(clearFilters)">清除筛选</a-button>
           <p v-if="filterError" class="hint" role="alert">{{ filterError }}</p>
         </form>
-        <section data-device-status aria-label="设备回执状态" class="device-status">
+        <section data-device-status aria-label="设备诊断状态" class="device-status">
           <a-button data-action="device-status" :disabled="deviceStatusUser === null || deviceStatusLoading"
-            :loading="deviceStatusLoading" :onClick="owned(loadDeviceStatus)">查询设备回执状态</a-button>
-          <p class="hint">按上方用户 ID 查询；这里只显示服务端可证明已接收的诊断记录。</p>
-          <p v-if="deviceStatusLoading" role="status">正在核对回执…</p>
-          <p v-else-if="deviceStatusError" role="alert">状态未知：回执状态读取失败，请重试。</p>
-          <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">状态未知：没有可证明已接收的诊断记录。</p>
+            :loading="deviceStatusLoading" :onClick="owned(loadDeviceStatus)">查询设备诊断状态</a-button>
+          <p class="hint">按上方用户 ID 查询。没有接收回执时，以有效的客户端最近一次上报为准，并非实时状态；没有证据时显示状态未知。</p>
+          <p v-if="deviceStatusLoading" role="status">正在核对诊断状态…</p>
+          <p v-else-if="deviceStatusError" role="alert">状态未知：诊断状态读取失败，请重试。</p>
+          <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">状态未知：没有有效的接收回执或客户端状态上报。</p>
           <ul v-if="deviceStatusRows.length">
             <li v-for="entry in deviceStatusRows" :key="entry.device_id">
-              <code>{{ entry.device_id }}</code> · 已接收 {{ entry.receipt_count }} 条诊断记录 · 最近接收
-              <time :datetime="entry.last_received_at">{{ displayTime(entry.last_received_at) }}</time>
+              <code>{{ entry.device_id }}</code> ·
+              <template v-if="entry.state === 'received'">
+                已接收 {{ entry.receipt_count }} 条诊断记录 · 最近接收
+                <time :datetime="entry.last_received_at">{{ displayTime(entry.last_received_at) }}</time>
+              </template>
+              <template v-else>{{ deviceStatusLabels.get(entry.state) }}</template>
             </li>
           </ul>
         </section>
@@ -105,6 +109,17 @@ const modeLabel = mode => modes.get(mode) || '未标注'
 const levels = new Map(Object.entries({ debug: '调试', info: '信息', warn: '警告', error: '错误' }))
 const eventLabel = code => labels.get(code) || '未识别事件'
 const levelLabel = code => levels.get(code) || '未知'
+const deviceStatusLabels = new Map([
+  ['none', '未产生（客户端上报无待传，且无有效接收回执）'], ['pending', '待上传'], ['failed', '上传失败'], ['unknown', '状态未知'],
+])
+function validDeviceStatus(row) {
+  if (typeof row?.device_id !== 'string' || !row.device_id.trim()) return false
+  if (row.state === 'received') {
+    return Number.isSafeInteger(row.receipt_count) && row.receipt_count > 0 &&
+      typeof row.last_received_at === 'string' && Number.isFinite(Date.parse(row.last_received_at))
+  }
+  return deviceStatusLabels.has(row.state) && row.receipt_count === 0 && !row.last_received_at
+}
 const clock = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Shanghai', hour12: false })
 function displayTime(value) {
   const date = new Date(value)
@@ -180,11 +195,10 @@ async function loadDeviceStatus() {
     const result = await getDiagnosticDeviceStatus(owner, controller.signal)
     if (!live()) return
     if (result?.status !== 200 || !Array.isArray(result.data?.devices)) throw new Error()
-    // Do not infer state from an absent receipt or render other unexpected fields.
-    deviceStatusRows.value = result.data.devices.filter(row => row?.state === 'received' &&
-      typeof row.device_id === 'string' && row.device_id.trim() &&
-      Number.isSafeInteger(row.receipt_count) && row.receipt_count > 0 &&
-      typeof row.last_received_at === 'string' && Number.isFinite(Date.parse(row.last_received_at)))
+    // Use only the server's finite states and receipt metadata. Never infer an
+    // outcome from missing rows or retain client error details for rendering.
+    deviceStatusRows.value = result.data.devices.filter(validDeviceStatus)
+      .map(({ device_id, state, receipt_count, last_received_at }) => ({ device_id, state, receipt_count, last_received_at }))
     deviceStatusLoaded.value = true
   } catch {
     if (live()) deviceStatusError.value = true

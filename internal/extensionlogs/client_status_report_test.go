@@ -1,6 +1,7 @@
 package extensionlogs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -195,32 +196,91 @@ func TestAppendClientStatusReportRejectsInvalidDeviceID(t *testing.T) {
 	}
 }
 
-// DeviceStatus 必须把上报并进结果 —— 否则上报存了也白存。
-//
-// ⚠️ 这条在本机 SKIP（journal 拒绝 t.TempDir() 的 0777 权限位），所以
-// **不能只靠它**。真正钉住「DeviceStatus 调用了带 reports 的版本」的是
-// 下面的 TestDeviceStatusSourceMentionsReports：它读源码断言调用关系，
-// 在任何平台都能执行。两者互补：源码断言防「接线丢了」，
-// 真实调用断言防「接了但语义错」——后者在能跑 journal 的机器上生效。
+// Exercise both real stores using the same device identifier; admin results
+// must use receipt pseudonyms and must not split one device into two.
 func TestDeviceStatusReadsClientStatusReports(t *testing.T) {
-	s := newStatusTestStore(t)
+	ctx := context.Background()
+	s := New(newPrivateStoreDir(t))
+	s.now = func() time.Time { return time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC) }
 	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
-	if _, err := s.ReadUnified(context.Background(), Filter{UserID: 91}, 1, ""); err != nil {
-		t.Skipf("receipt journal unusable on this platform: %v", err)
-	}
-	const dev = "ffffffff-1111-4222-8333-999999999999"
-	if err := s.AppendClientStatusReport(91, dev, ClientStatusReport{QueuedBatches: 3}); err != nil {
+	const owner = 91
+	meta := receiptFixtureMeta()
+	meta.DeviceID = devA
+	// A report-only device remains visible even when no receipt journal exists.
+	if err := s.AppendClientStatusReport(owner, devB, ClientStatusReport{QueuedBatches: 3}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.DeviceStatus(context.Background(), 91)
+	rows, err := s.DeviceStatus(ctx, owner)
+	const maskedB = "h:125cf4ff4bab36ca6869740524f3fbc3d8c91d8fe74b6608e1fbc6f8bdac2df1"
+	if err != nil || len(rows) != 1 || rows[0].DeviceID != maskedB || rows[0].State != DiagnosticStatePending {
+		t.Errorf("report-only device = %+v, error = %v, want a pseudonymous pending device", rows, err)
+	}
+
+	if _, err := s.AppendReceipt(ctx, owner, meta, receiptFixtureBatch(801, receiptFixtureEvent(1, "2026-11-30T09:00:00.000Z"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendClientStatusReport(owner, meta.DeviceID, ClientStatusReport{QueuedBatches: 2, LastError: "network.timeout"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = s.DeviceStatus(ctx, owner)
+	const maskedA = "h:46ac73f6294006998319d6fcb520bb0570fdc3f93f5d82e2d27498d049fc6a92"
+	if err != nil || len(rows) != 2 || rows[0].DeviceID != maskedB || rows[0].State != DiagnosticStatePending ||
+		rows[1].DeviceID != maskedA || rows[1].State != DiagnosticStateReceived || rows[1].ReceiptCount != 1 {
+		t.Fatalf("merged devices = %+v, error = %v, want two unique pseudonyms with receipt taking precedence", rows, err)
+	}
+}
+
+func TestClientStatusReportsReadOnlyExpiryAndSanitization(t *testing.T) {
+	s := newStatusTestStore(t)
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	const owner = 73
+	now := s.now()
+	path, err := s.clientStatusPath(owner, true)
 	if err != nil {
-		t.Fatalf("DeviceStatus: %v", err)
+		t.Fatal(err)
 	}
-	if len(rows) != 1 {
-		t.Fatalf("rows = %d, want 1 reported-only device: %+v", len(rows), rows)
+	// This is the disk format, not client JSON. Unmarked snapshots can
+	// originate from old requests that never included a queue field.
+	raw, err := json.Marshal(map[string]map[string]any{
+		"fixture-expired":           {"evidence_version": 1, "queued_batches": 10, "received_at": now.Add(-7 * 24 * time.Hour)},
+		"fixture-legacy":            {"evidence_version": 1, "queued_batches": 2, "received_at": now, "last_error": "unclassified"},
+		"fixture-current":           {"evidence_version": 1, "queued_batches": 3, "received_at": now, "last_error": "network.timeout"},
+		"fixture-old-implicit-zero": {"queued_batches": 0, "received_at": now},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if rows[0].DeviceID != dev || rows[0].State != DiagnosticStatePending {
-		t.Fatalf("row = %+v, want device %q in pending", rows[0], dev)
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := s.ClientStatusReports(owner)
+	if err != nil || len(reports) != 2 || reports["fixture-legacy"] != (ClientStatusReport{QueuedBatches: 2}) ||
+		reports["fixture-current"] != (ClientStatusReport{QueuedBatches: 3, LastError: "network.timeout"}) {
+		t.Errorf("visible status = %+v, err %v, want unexpired reports with only recognized error codes", reports, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(raw, after) {
+		t.Fatal("reading status must not modify existing files")
+	}
+}
+
+func TestUnmarkedClientStatusDoesNotImplyNone(t *testing.T) {
+	s := New(newPrivateStoreDir(t))
+	s.now = func() time.Time { return time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC) }
+	path, err := s.clientStatusPath(74, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"fixture-old-device":{"queued_batches":0,"received_at":"2026-11-30T10:00:00Z"}}`)
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.DeviceStatus(context.Background(), 74)
+	if err != nil || len(rows) != 0 {
+		t.Errorf("old implicit zero must leave status unknown, rows = %+v, err = %v", rows, err)
+	}
+	if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, raw) {
+		t.Fatal("suppression must not modify legacy files")
 	}
 }
 
@@ -256,7 +316,7 @@ func TestDeviceStatusSourceMentionsReports(t *testing.T) {
 	}
 }
 
-// last_error 必须是固定枚举码形状，任意文本一律拒绝。
+// last_error 只接受有限错误码；格式正确的任意内容也拒绝。
 //
 // 这个字段会回显到管理端。允许任意文本等于开了一条从客户端往管理界面
 // 注入内容的通道，且会绕过协议同意的字段白名单。
@@ -265,6 +325,7 @@ func TestAppendClientStatusReportRejectsArbitraryErrorText(t *testing.T) {
 	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
 	const dev = "aaaaaaaa-1111-4222-8333-444444444444"
 	bad := []string{
+		"unclassified", "http.503", "upload_failed", "sync.success",
 		"网络超时",                      // 非 ASCII
 		"network timeout",           // 空格
 		"<script>alert(1)</script>", // 注入尝试
@@ -276,8 +337,8 @@ func TestAppendClientStatusReportRejectsArbitraryErrorText(t *testing.T) {
 			t.Fatalf("last_error %q was accepted, want rejection", code)
 		}
 	}
-	// 合法形状必须接受，否则客户端根本没法上报。
-	for _, code := range []string{"", "network.timeout", "upload_failed", "http.503"} {
+	// 空错误或已确认的错误码。
+	for _, code := range []string{"", "network.timeout", "network.offline", "runtime.error", "sync.failed"} {
 		if err := s.AppendClientStatusReport(71, dev, ClientStatusReport{LastError: code}); err != nil {
 			t.Fatalf("last_error %q was rejected, want acceptance: %v", code, err)
 		}

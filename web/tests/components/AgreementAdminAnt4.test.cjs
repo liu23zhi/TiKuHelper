@@ -329,6 +329,51 @@ test('consent records use exact synchronous filters, keep false, preserve histor
   assert.deepEqual(calls.filter(c => c.path === base + '/records').at(-1).params, { limit: 26, offset: 0 })
 })
 
+test('T06 consent records send Beijing time bounds as RFC3339 and exact literal IP through paging and reset', async () => {
+  const recordsPath = base + '/records'
+  const lastRecords = () => calls.filter(c => c.path === recordsPath).at(-1).params
+  respond = c => c.path === recordsPath && ok(c.params.ip && c.params.offset === 0
+    ? Array.from({ length: 26 }, (_, i) => ({ ...consent, deviceId: 'filter-fixture-' + i })) : [])
+  const w = await open()
+  await fill(w, 'filter-accepted-from', '2026-11-27T10:03:04')
+  await fill(w, 'filter-accepted-to', '2026-11-27T10:04:05')
+  await fill(w, 'filter-ip', ' 2001:db8::2 ')
+  await submit(w, '同意记录筛选')
+  const range = { accepted_from: '2026-11-27T02:03:04.000Z', accepted_to: '2026-11-27T02:04:05.000Z', ip: '2001:db8::2' }
+  assert.deepEqual(lastRecords(), { limit: 26, offset: 0, ...range })
+  await click(w, 'next-records')
+  assert.deepEqual(lastRecords(), { limit: 26, offset: 25, ...range })
+  await click(w, 'clear-record-filters')
+  assert.deepEqual(lastRecords(), { limit: 26, offset: 0 })
+  for (const key of ['accepted-from', 'accepted-to', 'ip']) assert.equal(w.get('#agreement-filter-' + key).element.value, '')
+  await fill(w, 'filter-accepted-to', '2026-11-27T00:00')
+  await fill(w, 'filter-ip', '192.0.2.42')
+  await submit(w, '同意记录筛选')
+  assert.deepEqual(lastRecords(), { limit: 26, offset: 0, accepted_to: '2026-11-26T16:00:00.000Z', ip: '192.0.2.42' })
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('T06 inverted or equal time bounds and non-literal IPs never issue consent queries', async () => {
+  const w = await open()
+  const count = () => calls.filter(c => c.path === base + '/records').length
+  await fill(w, 'filter-accepted-from', '2026-11-27T10:04')
+  await fill(w, 'filter-accepted-to', '2026-11-27T10:03')
+  await submit(w, '同意记录筛选')
+  assert.equal(count(), 1)
+  assert.equal(action(w, 'apply-record-filters').element.disabled, true)
+  assert.match(w.text(), /起始时间必须早于结束时间/)
+  await fill(w, 'filter-accepted-to', '2026-11-27T10:04')
+  await submit(w, '同意记录筛选')
+  assert.equal(count(), 1)
+  await fill(w, 'filter-accepted-to', '')
+  for (const nonLiteral of ['192.0.2.0/24', '192.0.2.01', '999.0.0.1', 'example.test', 'fe80::1%eth0', '2001:db8:::2']) {
+    await fill(w, 'filter-ip', nonLiteral)
+    await submit(w, '同意记录筛选')
+    assert.equal(count(), 1, nonLiteral)
+    assert.match(w.text(), /请输入单个有效的 IPv4 或 IPv6 地址/)
+  }
+})
+
 test('records distinguish empty/current-not-published/version-not-found from failure and do not leak late rows after demotion', async () => {
   let mode = 'not_published'
   const late = deferred()

@@ -121,8 +121,8 @@ func TestSummarizeDeviceStatusWithReportsIncludesReportedOnlyDevice(t *testing.T
 	if rows[0].DeviceID != devA {
 		t.Fatalf("deviceID = %q, want %q", rows[0].DeviceID, devA)
 	}
-	if rows[0].State != DiagnosticStatePending {
-		t.Fatalf("state = %q, want %q", rows[0].State, DiagnosticStatePending)
+	if rows[0].State != "failed" {
+		t.Fatalf("state = %q, want %q", rows[0].State, "failed")
 	}
 	if rows[0].ReceiptCount != 0 {
 		t.Fatalf("receiptCount = %d, want 0", rows[0].ReceiptCount)

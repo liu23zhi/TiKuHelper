@@ -33,13 +33,18 @@ var ErrClientStatusReport = errors.New("client status report is invalid")
 // 天然一致；坏处是名字必须与回执的命名空间不冲突，故用独立前缀。
 const clientStatusFileName = "status-reports.json"
 
+// A server-owned marker, never part of the request or consent contract. Old
+// status snapshots could represent missing queue evidence as an explicit zero.
+const clientStatusEvidenceVersion = 1
+
 // clientStatusRecord 是落盘结构：设备 ID → 上报内容 + 接收时间。
 //
 // 带 ReceivedAt 是为了让留存清理能按服务端时间删，而不是信客户端时钟。
 type clientStatusRecord struct {
-	QueuedBatches int       `json:"queued_batches"`
-	LastError     string    `json:"last_error,omitempty"`
-	ReceivedAt    time.Time `json:"received_at"`
+	QueuedBatches   int       `json:"queued_batches"`
+	LastError       string    `json:"last_error,omitempty"`
+	ReceivedAt      time.Time `json:"received_at"`
+	EvidenceVersion int       `json:"evidence_version"`
 }
 
 // AppendClientStatusReport 记录一台设备的最新状态上报。
@@ -61,8 +66,8 @@ func (s *Store) AppendClientStatusReport(owner int32, deviceID string, report Cl
 	if report.QueuedBatches < 0 {
 		report.QueuedBatches = 0
 	}
-	// last_error 只允许固定枚举码形状，防止它变成任意文本的走私通道。
-	if !validClientStatusError(report.LastError) {
+	// last_error 只允许固定枚举码，而非仅限制字符形状。
+	if !ValidClientStatusError(report.LastError) {
 		return ErrClientStatusReport
 	}
 
@@ -80,15 +85,16 @@ func (s *Store) AppendClientStatusReport(owner int32, deviceID string, report Cl
 		return err
 	}
 	records[deviceID] = clientStatusRecord{
-		QueuedBatches: report.QueuedBatches,
-		LastError:     report.LastError,
-		ReceivedAt:    s.now().UTC(),
+		QueuedBatches:   report.QueuedBatches,
+		LastError:       report.LastError,
+		ReceivedAt:      s.now().UTC(),
+		EvidenceVersion: clientStatusEvidenceVersion,
 	}
 	// 顺带清掉超过留存期的记录：状态文件是「当前值」，
 	// 一台几个月没出现的设备不该永久占着一行。
 	cut := s.now().UTC().Add(-time.Duration(min(p.RetentionDays, 7)) * 24 * time.Hour)
 	for id, rec := range records {
-		if rec.ReceivedAt.Before(cut) {
+		if !rec.ReceivedAt.After(cut) {
 			delete(records, id)
 		}
 	}
@@ -116,8 +122,18 @@ func (s *Store) ClientStatusReports(owner int32) (map[string]ClientStatusReport,
 	if err != nil {
 		return out, err
 	}
+	// Apply the TTL to reads even if this owner never writes again. Do not
+	// rewrite historical files, treat unmarked reports as evidence, or
+	// surface unrecognized error strings.
+	cut := s.now().UTC().Add(-time.Duration(min(p.RetentionDays, 7)) * 24 * time.Hour)
 	for id, rec := range records {
-		out[id] = ClientStatusReport{QueuedBatches: rec.QueuedBatches, LastError: rec.LastError}
+		if rec.EvidenceVersion != clientStatusEvidenceVersion || !validDevice(id) || !rec.ReceivedAt.After(cut) {
+			continue
+		}
+		if !ValidClientStatusError(rec.LastError) {
+			rec.LastError = ""
+		}
+		out[id] = ClientStatusReport{QueuedBatches: max(rec.QueuedBatches, 0), LastError: rec.LastError}
 	}
 	return out, nil
 }
@@ -182,7 +198,7 @@ func (s *Store) readClientStatusFile(owner int32) (map[string]clientStatusRecord
 	}
 	// 损坏的文件按空处理而不是报错：状态上报是辅助信息，
 	// 它坏掉不该让整个设备视图不可用。
-	if err := json.Unmarshal(raw, &records); err != nil {
+	if err := json.Unmarshal(raw, &records); err != nil || records == nil {
 		return map[string]clientStatusRecord{}, nil
 	}
 	return records, nil
@@ -208,23 +224,13 @@ func (s *Store) writeClientStatusFile(owner int32, records map[string]clientStat
 	return os.Rename(tmp, path)
 }
 
-// validClientStatusError 校验错误码只含小写字母、点、下划线与数字。
-//
-// 为什么要限制：这个字段会直接回显到管理端。允许任意文本就等于开了一条
-// 可以从客户端往管理界面注入内容的通道，且它会绕过协议同意的字段白名单。
-func validClientStatusError(code string) bool {
-	if code == "" {
+// ValidClientStatusError allows only the finite status error vocabulary.
+// The empty code explicitly represents no failed upload.
+func ValidClientStatusError(code string) bool {
+	switch code {
+	case "", "network.timeout", "network.offline", "runtime.error", "sync.failed":
 		return true
-	}
-	if len(code) > 64 {
+	default:
 		return false
 	}
-	for i := 0; i < len(code); i++ {
-		c := code[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' {
-			continue
-		}
-		return false
-	}
-	return true
 }

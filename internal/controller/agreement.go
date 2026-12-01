@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -424,8 +425,43 @@ var AgreementAuditRecords = agreementAdmin("records", logActionSearch, func(c *g
 			f.UserID = &id
 		}
 	}
+	query, e := url.ParseQuery(c.Request.URL.RawQuery)
+	if e != nil {
+		return nil, service.ErrAgreementInput
+	}
+	if f.AcceptedFrom, e = agreementRecordBound(query, "accepted_from"); e != nil {
+		return nil, e
+	}
+	if f.AcceptedTo, e = agreementRecordBound(query, "accepted_to"); e != nil {
+		return nil, e
+	}
+	if values, ok := query["ip"]; ok {
+		if len(values) != 1 || values[0] == "" {
+			return nil, service.ErrAgreementInput
+		}
+		f.IP = values[0]
+	}
 	return s.Records(f)
 })
+
+// time.Parse alone accepts non-RFC3339 forms such as a one-digit hour,
+// a comma fraction, or out-of-range numeric zone components.
+var agreementRecordTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
+
+func agreementRecordBound(query url.Values, name string) (*time.Time, error) {
+	values, present := query[name]
+	if !present {
+		return nil, nil
+	}
+	if len(values) != 1 || !agreementRecordTime.MatchString(values[0]) {
+		return nil, service.ErrAgreementInput
+	}
+	value, err := time.Parse(time.RFC3339Nano, strings.ToUpper(values[0]))
+	if err != nil {
+		return nil, service.ErrAgreementInput
+	}
+	return &value, nil
+}
 
 var BatchDeleteAgreementDrafts = agreementAdmin("batch_delete", logActionDelete, func(c *gin.Context, s service.AgreementStore) (any, error) {
 	var in struct {

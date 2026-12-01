@@ -181,7 +181,7 @@ test('unified diagnostic export names the same signed snapshot as the current li
   assert.equal(calls.filter(c => c.path === receipts + '/export').length, 1)
 })
 
-test('admin looks up only one selected user and sees durable device receipts or unknown, without tracking more data', async () => {
+test('admin sees finite diagnostic states only for the selected user, without exposing report payloads', async () => {
   const endpoint = receipts + '/device-status'
   const known = 'h:' + 'a'.repeat(64)
   defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
@@ -191,8 +191,16 @@ test('admin looks up only one selected user and sees durable device receipts or 
     assert.equal(c.data, null)
     if (c.params.user_id === 9) return status({ devices: [
       { device_id: known, state: 'received', receipt_count: 2, last_received_at: '2026-11-18T21:20:01Z', debug: 'SYNTHETIC_NOT_PUBLIC' },
-      { device_id: 'SYNTHETIC_NONRECEIVED', state: 'none', receipt_count: 0 }
+      { device_id: 'fixture-empty', state: 'none', receipt_count: 0 },
+      { device_id: 'fixture-queued', state: 'pending', receipt_count: 0, queued_batches: 3 },
+      { device_id: 'fixture-error', state: 'failed', receipt_count: 0, last_error: 'SYNTHETIC_ERROR_SECRET' },
+      { device_id: 'fixture-unknown', state: 'unknown', receipt_count: 0 },
+      { device_id: 'not-a-known-state', state: '<unknown-protocol-state>', receipt_count: 0 },
+      { device_id: 'not-a-valid-receipt', state: 'received', receipt_count: 2, last_received_at: 'bad' },
+      { device_id: 'contradictory-count', state: 'none', receipt_count: 3 },
     ] })
+    if (c.params.user_id === 11) return status({ devices: [{ device_id: 'not-a-known-state', state: 'unsupported', receipt_count: 0 }] })
+    if (c.params.user_id === 12) return status({}, 503)
     return status({ devices: [] })
   }
   const w = await open()
@@ -205,13 +213,28 @@ test('admin looks up only one selected user and sees durable device receipts or 
   const area = () => w.get('[data-device-status]')
   assert.match(area().text(), /已接收 2 条诊断记录/)
   assert.ok(area().text().includes(known))
-  assert.doesNotMatch(area().text(), /SYNTHETIC_NOT_PUBLIC|SYNTHETIC_NONRECEIVED|未产生/)
+  const items = area().findAll('li').map(row => row.text())
+  assert.equal(items.length, 5)
+  for (const [id, label] of [['fixture-empty', '未产生'], ['fixture-queued', '待上传'], ['fixture-error', '上传失败'], ['fixture-unknown', '状态未知']]) {
+    assert.ok(items.find(line => line.startsWith(id) && line.includes(label)), id + ': ' + label)
+  }
+  assert.match(area().text(), /客户端最近一次上报.*非实时/)
+  assert.equal(area().findAll('time').length, 1)
+  assert.equal(area().get('time').attributes('datetime'), '2026-11-18T21:20:01Z')
+  assert.doesNotMatch(area().text(), /SYNTHETIC|queued_batches|not-a-known-state|not-a-valid-receipt|contradictory-count/)
   assert.deepEqual(calls.filter(c => c.path === endpoint).map(c => c.params), [{ user_id: 9 }])
   await w.get('#extension-log-user').setValue('10'); await settle()
   assert.ok(!area().text().includes(known))
   await by(w, 'device-status').trigger('click'); await settle()
   assert.match(area().text(), /状态未知/)
   assert.doesNotMatch(area().text(), /未产生|上传失败|待上传/)
+  await w.get('#extension-log-user').setValue('11')
+  await by(w, 'device-status').trigger('click'); await settle()
+  assert.match(area().text(), /状态未知/)
+  assert.doesNotMatch(area().text(), /not-a-known-state/)
+  await w.get('#extension-log-user').setValue('12')
+  await by(w, 'device-status').trigger('click'); await settle()
+  assert.match(area().get('[role="alert"]').text(), /状态未知.*读取失败/)
 })
 
 test('stale diagnostic device responses disappear on a filter or privilege change', async () => {

@@ -5,10 +5,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/registry"
+	"github.com/itihey/tikuAdapter/internal/service"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // 客户端状态上报接口的接线判据（D04 阶段 (b) 上报层）。
@@ -124,5 +133,127 @@ func TestUploadClientStatusReportRejectsMalformedJSON(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("body %q got %d, want 400", body, w.Code)
 		}
+	}
+}
+
+func TestUploadClientStatusReportRequiresOneObjectWithExplicitQueue(t *testing.T) {
+	r := newStatusReportRouter()
+	const query = "?mode=extension&device_id=status-fixture"
+	for _, item := range []struct{ name, body string }{
+		{"missing", `{}`}, {"null-object", `null`}, {"null-queue", `{"queued_batches":null}`},
+		{"null-error", `{"queued_batches":1,"last_error":null}`},
+		{"extra-object", `{"queued_batches":1}{}`}, {"trailing-junk", `{"queued_batches":1}x`},
+		{"duplicate-queue", `{"queued_batches":1,"queued_batches":2}`},
+		{"duplicate-error", `{"queued_batches":1,"last_error":"","last_error":""}`},
+		{"noncanonical-key", `{"QUEUED_BATCHES":1}`},
+		{"unapproved-error", `{"queued_batches":1,"last_error":"unclassified"}`},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			w := postStatus(r, query, item.body, "")
+			if w.Code != http.StatusBadRequest || w.Body.String() != `{"code":"invalid_status_report"}` {
+				t.Fatalf("response HTTP %d %s, want invalid_status_report", w.Code, w.Body)
+			}
+			if got := w.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", got)
+			}
+		})
+	}
+	if w := postStatus(r, query, `{"queued_batches":0}`+" \n", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("explicit zero with trailing whitespace must reach auth, got HTTP %d", w.Code)
+	}
+}
+
+func TestUploadClientStatusReportCurrentAgreementDoesNotAuthorizeStatus(t *testing.T) {
+	db, e := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	rawDB, e := db.DB()
+	if e != nil {
+		t.Fatal(e)
+	}
+	rawDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = rawDB.Close() })
+	if e = db.AutoMigrate(&entity.User{}, &entity.AccessToken{}, &entity.UserBan{}, &entity.SystemSetting{}); e != nil {
+		t.Fatal(e)
+	}
+	if e = registry.EnsureAgreementSchema(db); e != nil {
+		t.Fatal(e)
+	}
+	const token = "owned-synthetic-status-key"
+	const auth = "Bearer " + token
+	seedControllerAccessToken(t, db, token)
+	const otherToken = "owned-synthetic-status-other-key"
+	seedControllerTokenForUser(t, db, seedControllerUser(t, db, 19, "status-fixture-other", "user"), otherToken, 0)
+	store := service.AgreementStore{DB: db}
+	if _, e := store.SetPublicContacts(service.AgreementContacts{Channels: []service.AgreementContact{{Kind: "email", Value: "fixture@example.invalid"}}}); e != nil {
+		t.Fatal(e)
+	}
+	draft, e := store.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = store.Publish(draft.ID, draft.Revision); e != nil {
+		t.Fatal(e)
+	}
+	_, proof, e := store.Enroll()
+	if e != nil {
+		t.Fatal(e)
+	}
+	logRoot := filepath.Join(t.TempDir(), "diagnostics")
+	if e = os.Mkdir(logRoot, 0700); e != nil {
+		t.Fatal(e)
+	}
+	oldDB, oldStore := diagnosticDB, extensionLogFiles
+	diagnosticDB, extensionLogFiles = func() *gorm.DB { return db }, extensionlogs.New(logRoot)
+	t.Cleanup(func() { diagnosticDB, extensionLogFiles = oldDB, oldStore })
+	r := newStatusReportRouter()
+
+	call := func(tlsEnabled bool, bearer, installation string, code int, body string) {
+		t.Helper()
+		q := httptest.NewRequest(http.MethodPost, "/api/extension-logs/status?mode=extension&device_id=status-fixture", strings.NewReader(`{"queued_batches":2,"last_error":"network.timeout"}`))
+		q.RemoteAddr = "127.0.0.1:4491"
+		q.Header.Set("Authorization", bearer)
+		q.Header.Set(agreementDeviceHeader, installation)
+		if tlsEnabled {
+			q.TLS = &tls.ConnectionState{}
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, q)
+		if w.Code != code || (body != "" && w.Body.String() != body) {
+			t.Errorf("response HTTP %d %s, want %d %s", w.Code, w.Body, code, body)
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("Cache-Control on HTTP %d = %q, want no-store", w.Code, got)
+		}
+	}
+	call(false, auth, proof, http.StatusForbidden, `{"code":"https_required","operation":"diagnostic_receipt"}`)
+	call(true, auth, "", http.StatusUnauthorized, `{"code":"proof_required"}`)
+	call(true, auth, proof, http.StatusUnprocessableEntity, `{"code":"consent_required"}`)
+	if _, e = store.Accept(service.AgreementCredentials{Secret: proof, Authorization: auth, IP: "127.0.0.1"}, "v1.0"); e != nil {
+		t.Fatal(e)
+	}
+	call(true, "Bearer "+otherToken, proof, http.StatusUnauthorized, `{"code":"proof_required"}`)
+	call(true, auth, proof, http.StatusForbidden, `{"code":"status_notice_required"}`)
+	// Write the policy into the private fixture without running receipt-journal
+	// cleanup, which has a separate platform-specific filesystem contract.
+	policyDir := filepath.Join(logRoot, "extension")
+	if e = os.Mkdir(policyDir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(policyDir, "settings.json"), []byte(`{"enabled":false,"retention_days":7,"max_gb":10}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	call(true, auth, proof, http.StatusOK, `{"accepted":false}`)
+	next, e := store.SaveDraft(0, 0, entity.AgreementContent{Version: "v1.1", Summary: "Fixture only", Body: "Fixture only"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = store.Publish(next.ID, next.Revision); e != nil {
+		t.Fatal(e)
+	}
+	call(true, auth, proof, http.StatusUnprocessableEntity, `{"code":"consent_required"}`)
+	if _, e = os.Stat(filepath.Join(logRoot, "client", "status")); !os.IsNotExist(e) {
+		t.Fatalf("status request wrote an unauthorized directory: %v", e)
 	}
 }
