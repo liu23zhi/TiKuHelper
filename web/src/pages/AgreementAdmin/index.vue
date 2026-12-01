@@ -133,6 +133,15 @@
               <option value="">全部</option><option value="true">已同意</option><option value="false">尚未同意</option>
             </select>
           </label>
+          <label for="agreement-filter-accepted-from">同意起始时间（北京时间，含）
+            <input id="agreement-filter-accepted-from" v-model="filter.accepted_from" type="datetime-local" step="1" />
+          </label>
+          <label for="agreement-filter-accepted-to">同意结束时间（北京时间，不含）
+            <input id="agreement-filter-accepted-to" v-model="filter.accepted_to" type="datetime-local" step="1" />
+          </label>
+          <label for="agreement-filter-ip">同意 IP
+            <input id="agreement-filter-ip" v-model.trim="filter.ip" maxlength="45" placeholder="完整 IPv4 或 IPv6 地址" autocomplete="off" spellcheck="false" />
+          </label>
           <label for="agreement-filter-unbound" class="unbound-check">
             <input id="agreement-filter-unbound" v-model="filter.unbound" type="checkbox" />仅未绑定设备
           </label>
@@ -286,11 +295,27 @@ const blankContacts = () => ({
   fields: Object.fromEntries(publicContactKinds.map(({ kind }) => [kind, ''])),
 })
 const contacts = reactive(blankContacts())
-const emptyFilter = () => ({ deviceId: '', userId: '', version: '', clientKind: '', accepted: '', unbound: false })
+const emptyFilter = () => ({
+  deviceId: '', userId: '', version: '', clientKind: '', accepted: '', accepted_from: '', accepted_to: '', ip: '', unbound: false,
+})
 const filter = reactive(emptyFilter()), applied = shallowRef({})
+// The console uses Beijing time regardless of the current browser time zone.
+const consentTime = value => Date.parse(value + '+08:00')
+function validConsentIP(value) {
+  if (value.includes(':')) {
+    if (!/^[0-9a-f:.]+$/i.test(value)) return false
+    try { return Boolean(new URL('http://[' + value + ']').hostname) } catch { return false }
+  }
+  const parts = value.split('.')
+  return parts.length === 4 && parts.every(part => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255)
+}
 const filterError = computed(() => {
   if (!filter.unbound && filter.userId && (!/^[1-9][0-9]*$/.test(filter.userId) || Number(filter.userId) > 2147483647)) return '用户 ID 必须为有效正整数。'
   if (filter.version && !VERSION.test(filter.version)) return '请输入有效的协议版本（小写字母、数字、点、下划线或连字符）。'
+  const from = consentTime(filter.accepted_from), to = consentTime(filter.accepted_to)
+  if ((filter.accepted_from && !Number.isFinite(from)) || (filter.accepted_to && !Number.isFinite(to))) return '请输入有效的北京时间。'
+  if (filter.accepted_from && filter.accepted_to && from >= to) return '同意起始时间必须早于结束时间。'
+  if (filter.ip && !validConsentIP(filter.ip)) return '请输入单个有效的 IPv4 或 IPv6 地址。'
   return ''
 })
 const draftError = computed(() => {
@@ -497,8 +522,10 @@ function turnPage(type, direction) {
 }
 function submitFilters() {
   if (filterError.value || records.status === 'loading') return
-  const { unbound, ...query } = filter
+  const { unbound, accepted_from, accepted_to, ...query } = filter
   if (unbound) query.userId = 'unbound'
+  if (accepted_from) query.accepted_from = new Date(consentTime(accepted_from)).toISOString()
+  if (accepted_to) query.accepted_to = new Date(consentTime(accepted_to)).toISOString()
   applied.value = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== ''))
   loadPage('records', 0)
 }

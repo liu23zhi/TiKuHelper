@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/netip"
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -11,6 +12,8 @@ type AgreementFilter struct {
 	UserID                        *int32
 	Unbound                       bool
 	Accepted                      *bool
+	AcceptedFrom, AcceptedTo      *time.Time // Inclusive lower, exclusive upper.
+	IP                            string
 	Limit, Offset                 int
 }
 type AgreementRecord struct {
@@ -26,8 +29,17 @@ type AgreementRecord struct {
 // One row per enrolled device for the selected version. Absence is not a
 // rejection event: it has no invented timestamp/IP. Default version is current.
 func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err error) {
-	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 {
+	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 ||
+		(f.AcceptedFrom != nil && f.AcceptedTo != nil && !f.AcceptedFrom.Before(*f.AcceptedTo)) {
 		return nil, ErrAgreementInput
+	}
+	var ip string
+	if f.IP != "" {
+		addr, parseErr := netip.ParseAddr(f.IP)
+		if parseErr != nil || addr.Zone() != "" {
+			return nil, ErrAgreementInput
+		}
+		ip = addr.Unmap().String() // Same canonical form used by Accept.
 	}
 	var r entity.AgreementRelease
 	if f.Version == "" {
@@ -58,6 +70,15 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 		} else {
 			q = q.Where("c.id IS NULL")
 		}
+	}
+	if f.AcceptedFrom != nil {
+		q = q.Where("c.accepted_at >= ?", f.AcceptedFrom.UTC())
+	}
+	if f.AcceptedTo != nil {
+		q = q.Where("c.accepted_at < ?", f.AcceptedTo.UTC())
+	}
+	if ip != "" {
+		q = q.Where("c.ip = ?", ip)
 	}
 	rows = []AgreementRecord{}
 	err = q.Order("d.id").Limit(f.Limit).Offset(f.Offset).Scan(&rows).Error

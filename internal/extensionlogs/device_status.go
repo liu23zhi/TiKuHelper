@@ -15,6 +15,7 @@ import (
 //	DiagnosticStateNone     —— 客户端上报过状态且队列为空（需要阶段 (b) 证据）
 //	DiagnosticStateUnknown  —— 旧客户端不上报，或从未见过（本文件的兜底）
 //	DiagnosticStatePending  —— 客户端自报还有未上传批次（见 diagnostic_state.go）
+//	DiagnosticStateFailed   —— 待上传批次且有受认可的上传失败码
 //
 // 判定规则集中在 MergeDiagnosticState（diagnostic_state.go）：那一层是纯函数，
 // 可以在 receipt journal 跑不起来的平台上仍被真实执行与变异验证。
@@ -37,7 +38,7 @@ type DeviceDiagnosticStatus struct {
 	// native_exam 跑，管理员关心的是「这台机器」而不是「这台机器的哪个模式」。
 	// 拆行会让「设备数」这个最直观的指标失真。
 	Mode string `json:"mode,omitempty"`
-	// State 取值见上。它只表达**服务端能证明的**事实。
+	// State 取值见上。它区分服务端回执和客户端自报。
 	State string `json:"state"`
 	// ReceiptCount 是该设备已接收的诊断记录条数（跨模式合计）。
 	ReceiptCount int `json:"receipt_count"`
@@ -77,9 +78,15 @@ func (s *Store) DeviceStatus(ctx context.Context, owner int32) ([]DeviceDiagnost
 	}
 	// 上报读取失败只记降级为「没有上报」，不让整个设备视图坏掉：
 	// 状态上报是辅助信息，它读不出来不该让管理员看不到回执。
-	reports, err := s.ClientStatusReports(owner)
-	if err != nil {
-		reports = nil
+	rawReports, err := s.ClientStatusReports(owner)
+	var reports map[string]ClientStatusReport
+	if err == nil {
+		reports = make(map[string]ClientStatusReport, len(rawReports))
+		for id, report := range rawReports {
+			// Both journal and historical receipt views use this pseudonym.
+			// Never place an original status-only device ID in the admin view.
+			reports[maskedDiagnosticID(receiptKey("device", id))] = report
+		}
 	}
 	return SummarizeDeviceStatusWithReports(entries, reports), nil
 }
@@ -97,7 +104,7 @@ func SummarizeDeviceStatus(entries []DiagnosticReceiptRow) []DeviceDiagnosticSta
 
 // SummarizeDeviceStatusWithReports 在聚合时并入客户端状态上报（D04 阶段 (b)）。
 //
-// reports 按 deviceID 索引；缺项等价于「该客户端从未上报」→ 状态落 unknown。
+// reports 与 entries 采用同一 deviceID 命名空间；缺项不构成「未产生」的证据。
 //
 // 为什么分成两个函数而不是给旧签名加参数：既有的 5 条用例与 DeviceStatus
 // 都按「只有回执」调用，改签名会让它们全部需要改一遍，而那些用例测的是

@@ -20,6 +20,9 @@ const (
 	// 它只有客户端能证明。服务端**永远不能**自行推断出这个状态 ——
 	// 数据还在用户机器的本地队列里，服务端零信息源。
 	DiagnosticStatePending = "pending"
+
+	// DiagnosticStateFailed requires a nonempty queue and a known upload error.
+	DiagnosticStateFailed = "failed"
 )
 
 // ClientStatusReport 是客户端「只报状态、不报内容」的一次上报。
@@ -54,14 +57,13 @@ type DiagnosticStateEvidence struct {
 	ClientReported bool
 	// ClientQueuedBatches 是客户端自报的待上传批次数（<0 视为 0）。
 	ClientQueuedBatches int
-	// ClientLastError 是客户端自报的最后一次上传错误码（仅用于展示，
-	// 不参与状态判定 —— 有失败的 pending 仍然是 pending）。
+	// ClientLastError 是客户端自报的最后一次上传错误码，仅接受固定枚举。
 	ClientLastError string
 	// ReceiptCount 是服务端已持久化的回执条数。
 	ReceiptCount int
 }
 
-// MergeDiagnosticState 按优先级合并证据，返回四态之一。
+// MergeDiagnosticState 按优先级合并四种已知状态；没有证据时返回 unknown。
 //
 // 优先级（顺序即语义，改顺序前先读注释）：
 //
@@ -70,8 +72,8 @@ type DiagnosticStateEvidence struct {
 //     但服务端已经收到了时以服务端为准；反过来（让客户端自报盖掉服务端的
 //     确定性证据）会让「已接收」凭空消失。
 //
-//  2. ClientQueuedBatches > 0 → pending
-//     只有客户端知道的那一态。这是阶段 (b) 全部价值所在。
+//  2. ClientQueuedBatches > 0 → pending，或有明确的固定失败码时为 failed
+//     这两种状态只来自客户端上报，不能根据服务端缺少回执来推断。
 //
 //  3. ClientReported → none
 //     客户端活着、上报过、队列为空、服务端也没回执 —— 这才是真正的「未产生」。
@@ -83,6 +85,9 @@ func MergeDiagnosticState(e DiagnosticStateEvidence) string {
 		return DiagnosticStateReceived
 	}
 	if e.ClientQueuedBatches > 0 {
+		if e.ClientReported && e.ClientLastError != "" && ValidClientStatusError(e.ClientLastError) {
+			return DiagnosticStateFailed
+		}
 		return DiagnosticStatePending
 	}
 	if e.ClientReported {
