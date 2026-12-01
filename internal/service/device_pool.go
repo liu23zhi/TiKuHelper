@@ -995,6 +995,7 @@ func persistDeviceBinding(db *gorm.DB, userID int32, normalized string, options 
 			// Revocation ended the previous process's claim on this binding.
 			// Do not resurrect its browser count when a new host claims one slot.
 			rebindUpdates = maps.Clone(updates)
+			advanceD04BindingGeneration(db, rebindUpdates)
 			if devicePoolSessionCountColumnAvailable(db) {
 				rebindUpdates["session_count"] = 0
 			}

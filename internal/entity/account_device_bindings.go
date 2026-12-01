@@ -168,6 +168,8 @@ type AccountDeviceBinding struct {
 	RevokedAt *time.Time `gorm:"column:revoked_at" json:"revokedAt,omitempty"`
 	// RevokedReason 取值见 DeviceBindingRevokeReason*；未撤销时为空串。
 	RevokedReason string `gorm:"column:revoked_reason;type:varchar(32);not null;default:''" json:"revokedReason"`
+	// D04Generation separates the active lifetime of a binding from its previous, revoked lifetime.
+	D04Generation int64 `gorm:"column:d04_generation;type:bigint;not null;default:0" json:"-"`
 	// HistoryHiddenAt is a display-only tombstone. The revoked binding and its
 	// security facts remain intact; a later permitted registration shows it again.
 	HistoryHiddenAt *time.Time `gorm:"column:history_hidden_at" json:"-"`

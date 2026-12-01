@@ -92,6 +92,15 @@ func hostAdmissionSchemaReady(db *gorm.DB) bool {
 // AdmitDeviceHost never confuses a compatibility allow/fail-open with a
 // registered device. The caller's identity is from the ordinary access-key resolver.
 func AdmitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawInstance, clientIP string) (string, DevicePoolDecision, error) {
+	return admitDeviceHost(db, auth, rawDevice, rawInstance, clientIP, nil)
+}
+
+// An optional prepare hook locks additional authority before the admission
+// snapshot. Its returned commit hook persists the association atomically.
+type deviceHostAdmissionCommit func(persist func() error) error
+type deviceHostAdmissionPrepare func(*gorm.DB, AccessTokenAuthContext, string) (deviceHostAdmissionCommit, error)
+
+func admitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawInstance, clientIP string, prepare deviceHostAdmissionPrepare) (string, DevicePoolDecision, error) {
 	deviceID, instance := NormalizeDevicePoolDeviceID(rawDevice), NormalizeDeviceClientInstance(rawInstance)
 	if deviceID == "" || instance == "" || !validDeviceHostIdentifier(rawDevice) || !validDeviceHostIdentifier(rawInstance) {
 		return "", DevicePoolDecision{}, ErrDeviceHostInvalidIdentity
@@ -125,6 +134,16 @@ func AdmitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawIns
 			!AccessTokenQuotaLimitValid(token.TotalQuotaLimit) || token.TokenHash != auth.AccessToken.TokenHash {
 			return ErrInvalidAccessTokenAuthorization
 		}
+		var commit deviceHostAdmissionCommit
+		if prepare != nil {
+			var err error
+			// MariaDB repeatable read must not establish the business
+			// snapshot until the agreement device has been locked.
+			commit, err = prepare(tx, auth, deviceID)
+			if err != nil {
+				return err
+			}
+		}
 		var user entity.User
 		if err := fresh.Where("id = ?", userID).Take(&user).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -145,7 +164,11 @@ func AdmitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawIns
 			// A rejected device must not leave even a new lock row behind.
 			return errDeviceRegistrationDenied
 		}
-		return persistAdmittedHost(tx, userID, deviceID, instance, clientIP, tokenID)
+		persist := func() error { return persistAdmittedHost(tx, userID, deviceID, instance, clientIP, tokenID) }
+		if commit != nil {
+			return commit(persist)
+		}
+		return persist()
 	})
 	if errors.Is(err, errDeviceRegistrationDenied) {
 		err = nil

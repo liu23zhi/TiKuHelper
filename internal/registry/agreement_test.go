@@ -88,3 +88,47 @@ func TestAgreementMigrationKeepsIndexStringBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestD04DiagnosticBindingSchemaUpgradesWithoutBackfill(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = raw.Close() })
+	if err := db.Exec("CREATE TABLE account_device_bindings (id integer PRIMARY KEY, user_id integer NOT NULL, device_id varchar(191) NOT NULL)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO account_device_bindings (id, user_id, device_id) VALUES (17, 4, 'legacy')").Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := EnsureAgreementSchema(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var generation int64
+	if err := db.Raw("SELECT d04_generation FROM account_device_bindings WHERE id = 17 AND user_id = 4 AND device_id = 'legacy'").Row().Scan(&generation); err != nil || generation != 0 {
+		t.Fatalf("legacy binding must survive migration with generation 0, got %d (%v)", generation, err)
+	}
+	var records int64
+	if err := db.Table("d04_diagnostic_device_bindings").Count(&records).Error; err != nil || records != 0 {
+		t.Fatalf("expected empty association table, got %d records (%v)", records, err)
+	}
+	insert := func(bindingID int64, subject string) error {
+		return db.Exec("INSERT INTO d04_diagnostic_device_bindings (binding_id,agreement_device_id,release_id,consent_epoch,binding_generation,token_id) VALUES (?,?,1,1,0,2)", bindingID, subject).Error
+	}
+	if err := insert(17, "synthetic-subject"); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert(18, "synthetic-subject"); err == nil {
+		t.Fatal("two binding rows accepted for one agreement subject")
+	}
+	if err := insert(17, "another-subject"); err == nil {
+		t.Fatal("same binding row accepted for a second subject")
+	}
+}
