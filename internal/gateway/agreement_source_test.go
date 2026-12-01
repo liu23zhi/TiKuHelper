@@ -49,3 +49,21 @@ func TestRetentionPolicyWriteHasScopedAuditForwarding(t *testing.T) {
 		}
 	}
 }
+
+func TestDiagnosticStatusGatewaySourceNeverFallsBackToEdgeAddress(t *testing.T) {
+	config, err := embeddedTemplate("tiku-adapter.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized := strings.Join(strings.Fields(string(config)), " ")
+	for _, want := range []string{
+		`map $http_x_forwarded_for $tiku_status_edge_ip { default ""; ~^[0-9A-Fa-f:.]+$ $http_x_forwarded_for; }`,
+		`~^0:(POST|OPTIONS):/api/extension-logs/status(/admission)?$ $realip_remote_addr;`,
+		`~^1:(POST|OPTIONS):/api/extension-logs/status(/admission)?$ $tiku_status_edge_ip;`,
+		`~^(POST|OPTIONS):/api/extension-logs/status(/admission)?$ "by=_tiku_agreement_gateway";`,
+	} {
+		if !strings.Contains(normalized, want) {
+			t.Errorf("gateway status source contract missing %s", want)
+		}
+	}
+}

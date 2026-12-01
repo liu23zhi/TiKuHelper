@@ -11,6 +11,10 @@ import (
 func CORS(c *gin.Context) {
 	// Cross-origin callers use explicit tokens, never credentialed CORS response sharing.
 	c.Writer.Header().Del("Access-Control-Allow-Credentials")
+	if DiagnosticStatusTransportPath(c.Request.URL.Path) {
+		diagnosticStatusCORS(c)
+		return
+	}
 	origin := strings.TrimSpace(c.GetHeader("Origin"))
 	if origin != "" {
 		c.Header("Access-Control-Allow-Origin", "*")
