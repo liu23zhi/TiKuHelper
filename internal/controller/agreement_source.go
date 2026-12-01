@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 
@@ -52,7 +53,11 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 		}
 	}
 	return func(c *gin.Context) {
-		if !agreementRoute(c.Request.URL.Path) {
+		path := c.Request.URL.Path
+		// Classify this one existing audit write, not its read route or the
+		// agreement credential and site-admission boundary (agreementRoute).
+		policyAuditWrite := c.Request.Method == http.MethodPut && path == "/api/admin/extension-logs/settings"
+		if !agreementRoute(path) && !policyAuditWrite {
 			c.Next()
 			return
 		}

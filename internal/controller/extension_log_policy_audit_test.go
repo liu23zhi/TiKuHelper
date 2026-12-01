@@ -143,3 +143,76 @@ func TestExtensionLogPolicyAudit(t *testing.T) {
 		call(t, "admin", change, 503, defaultPolicy)
 	})
 }
+
+// Audit attribution uses the same verified transport as agreement operations,
+// but only for the policy write; the read, neighboring routes and CORS are not
+// agreement credential endpoints.
+func TestExtensionLogPolicyAuditVerifiedGatewaySource(t *testing.T) {
+	db := diagnosticPolicyAuditFixture(t)
+	old := extensionLogFiles
+	work := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	extensionLogFiles = extensionlogs.New(work)
+	t.Cleanup(func() { extensionLogFiles = old })
+	const route = "/api/admin/extension-logs/settings"
+	const source = "192.0.2.7"
+
+	type scopeCase struct {
+		name, peer, mark, xff, want string
+		gateway                     bool
+		trusted                     []string
+	}
+	for _, tc := range []scopeCase{
+		{"verified embedded gateway", "127.0.0.1:8031", agreementGatewayMark, source, source, true, []string{"127.0.0.1/32"}},
+		{"old gateway no marker", "127.0.0.1:8032", "", source, "", true, []string{"127.0.0.1/32"}},
+		{"ambiguous gateway source", "127.0.0.1:8033", agreementGatewayMark, "192.0.2.7, 192.0.2.8", "", true, []string{"127.0.0.1/32"}},
+		{"marker not from embedded gateway", "192.0.2.86:8034", agreementGatewayMark, source, "", true, []string{"127.0.0.1/32", "192.0.2.86/32"}},
+		{"configured standalone proxy", "198.51.100.20:8035", "", source, source, false, []string{"198.51.100.20/32"}},
+		{"direct browser peer", "192.0.2.50:8036", agreementGatewayMark, source, "192.0.2.50", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gin.New()
+			if err := r.SetTrustedProxies(nil); err != nil {
+				t.Fatal(err)
+			}
+			r.Use(AgreementSourcePolicy(tc.trusted, tc.gateway))
+			r.PUT(route, func(c *gin.Context) {
+				c.Set("user", &entity.User{ID: 9, Username: "audit admin", Role: "admin"})
+			}, middleware.RequireAdmin, SetExtensionLogPolicy)
+			r.GET(route, func(c *gin.Context) {
+				if _, ok := c.Get(agreementSourceKey); ok {
+					t.Error("read route must not enter agreement source policy")
+				}
+				c.Status(http.StatusNoContent)
+			})
+			for _, call := range []struct {
+				method, payload string
+				wantStatus      int
+			}{
+				{http.MethodGet, "", http.StatusNoContent},
+				{http.MethodPut, `{"enabled":false,"retention_days":3,"max_gb":4}`, http.StatusOK},
+			} {
+				req := httptest.NewRequest(call.method, route, strings.NewReader(call.payload))
+				req.RemoteAddr = tc.peer
+				if tc.mark != "" {
+					req.Header.Set("Forwarded", tc.mark)
+				}
+				req.Header.Set("X-Forwarded-For", tc.xff)
+				res := httptest.NewRecorder()
+				r.ServeHTTP(res, req)
+				if res.Code != call.wantStatus {
+					t.Fatalf("%s = %d, want %d (%s)", call.method, res.Code, call.wantStatus, res.Body)
+				}
+			}
+			var row entity.Log
+			if err := db.Where("module = ? AND action = ?", "agreement", logActionUpdate).Last(&row).Error; err != nil {
+				t.Fatal("audit does not exist")
+			}
+			if row.ClientIP != tc.want || row.UserID != 9 {
+				t.Fatalf("audit address %q actor %d, want %q actor 9", row.ClientIP, row.UserID, tc.want)
+			}
+		})
+	}
+}
