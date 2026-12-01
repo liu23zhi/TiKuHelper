@@ -534,7 +534,7 @@ func detectSensitiveImageWithTrace(ctx context.Context, db *gorm.DB, trace *imag
 		}
 		return verdict, true, ""
 	}
-	scan, reason, code := fetchTicketAttachmentScan(ctx, GetUAPIAPIKeyWithDB(db), trace, data, mimeType, ticketAttachmentScanTimeout)
+	scan, reason, code := fetchTicketAttachmentScan(ctx, db, GetUAPIAPIKeyWithDB(db), trace, data, mimeType, ticketAttachmentScanTimeout)
 	called := code != imageDetectorUnconfigured && code != imageRequestInvalid
 	if code != "" {
 		return SensitiveImageVerdict{}, called, code

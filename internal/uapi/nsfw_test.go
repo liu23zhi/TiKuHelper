@@ -56,6 +56,57 @@ func TestImageNSFWUploadsFileAndParsesVerdict(t *testing.T) {
 	}
 }
 
+// TestImageNSFWURLModeSendsOnlyAddress url 模式只发地址字段，不发任何字节。
+//
+// 这是「url 模式能绕过网关 10 MiB 请求体限制」的实现前提：
+// 一旦这里退化成「url + file 都发」，请求体又带上图片本体，上限立刻回到 10 MiB，
+// 而表面现象仍是 200 —— 所以必须断言 body 里**没有** file 字段。
+func TestImageNSFWURLModeSendsOnlyAddress(t *testing.T) {
+	var gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		_, _ = io.WriteString(w, `{"is_nsfw":false,"label":"normal","suggestion":"pass","risk_level":"low"}`)
+	}))
+	defer server.Close()
+
+	client := NewClient("uapi-test-only-key").SetImageNSFWURL(server.URL).SetMaxRetries(0)
+	address := "http://guangzhou.zelly.cn:10086/api/public/sensitive-image-relay/deadbeef"
+	result, err := client.ImageNSFW(context.Background(), ImageNSFWRequest{URL: address})
+	if err != nil {
+		t.Fatalf("ImageNSFW: %v", err)
+	}
+	if !strings.Contains(gotBody, `name="url"`) {
+		t.Fatalf("url 模式必须发 url 字段，body=%s", gotBody)
+	}
+	if !strings.Contains(gotBody, address) {
+		t.Fatalf("body 里必须带完整地址，body=%s", gotBody)
+	}
+	if strings.Contains(gotBody, `name="file"`) {
+		t.Fatalf("url 模式不得附带 file 字段（否则请求体又受网关上限约束），body=%s", gotBody)
+	}
+	if result.HTTPStatus != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", result.HTTPStatus)
+	}
+}
+
+// TestImageNSFWDirectMaxBytesBelowGateway 直传上限必须严格小于实测网关边界。
+//
+// 实测：总 body 10,485,760 → 200；10,485,761 → 413（nginx）。
+// 文件上限必须留出 multipart 信封余量，否则「恰好等于上限的图」会在网关被 413，
+// 而本地校验却放行 —— 表现为「诊断码说没超限，上游却报 413」。
+func TestImageNSFWDirectMaxBytesBelowGateway(t *testing.T) {
+	const gatewayLimit = 10 * 1024 * 1024
+	if MaxImageNSFWDirectBytes >= gatewayLimit {
+		t.Fatalf("直传上限 %d 必须小于网关边界 %d", MaxImageNSFWDirectBytes, gatewayLimit)
+	}
+	// 余量不能大得离谱，也不能小于最坏 boundary+part 头部（实测约 253 字节）。
+	slack := gatewayLimit - MaxImageNSFWDirectBytes
+	if slack < 512 || slack > 64*1024 {
+		t.Fatalf("信封余量 %d 不合理（应在 512B ~ 64KiB）", slack)
+	}
+}
+
 // TestImageNSFWRejectsBadInputLocally 断言本地校验在发请求之前完成（不白花钱）。
 func TestImageNSFWRejectsBadInputLocally(t *testing.T) {
 	var calls int
@@ -72,7 +123,11 @@ func TestImageNSFWRejectsBadInputLocally(t *testing.T) {
 	}{
 		{name: "empty", req: ImageNSFWRequest{Image: nil, ImageName: "a.png"}},
 		{name: "bad_ext", req: ImageNSFWRequest{Image: []byte("x"), ImageName: "a.txt"}},
-		{name: "too_large", req: ImageNSFWRequest{Image: make([]byte, MaxImageNSFWBytes+1), ImageName: "a.png"}},
+		{name: "too_large", req: ImageNSFWRequest{Image: make([]byte, MaxImageNSFWDirectBytes+1), ImageName: "a.png"}},
+		// 带上 URL 同时又给字节：必须本地拒绝，不能静默二选一。
+		{name: "url_with_bytes", req: ImageNSFWRequest{Image: []byte("x"), ImageName: "a.png", URL: "https://example.com/a.png"}},
+		// 非 http(s) 地址不能交给上游去取。
+		{name: "bad_url_scheme", req: ImageNSFWRequest{URL: "file:///etc/passwd"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

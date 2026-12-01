@@ -170,7 +170,7 @@ func moderateTicketAttachmentImage(ctx context.Context, db *gorm.DB, ticketID in
 		trace.write("detect_result", "flagged", "-")
 		return TicketImageModerationDecision{State: TicketImageModerationFlagged, Reason: "上游判定为敏感图片"}
 	}
-	scan, reason, code := fetchTicketAttachmentScan(ctx, GetUAPIAPIKeyWithDB(imageDetectionDB(db)), trace, data, mimeType, ticketImageModerationTimeout)
+	scan, reason, code := fetchTicketAttachmentScan(ctx, imageDetectionDB(db), GetUAPIAPIKeyWithDB(imageDetectionDB(db)), trace, data, mimeType, ticketImageModerationTimeout)
 	if code != "" {
 		return unavailable(code)
 	}

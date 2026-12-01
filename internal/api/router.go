@@ -768,6 +768,19 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/sensitive-image/quota", controller.Auth, middleware.RequireAdmin, controller.SensitiveImageQuotaUpdateHandler)
 	apiRouter.POST("/sensitive-image/detect", controller.Auth, middleware.RequireAdmin, controller.SensitiveImageManualDetect)
 
+	// 图片检测请求域名（url 模式）管理员配置。留空 = file 直传 + 10 MiB 上限。
+	apiRouter.GET("/sensitive-image/request-base-url", controller.Auth, middleware.RequireAdmin, controller.SensitiveImageRequestBaseURLStatus)
+	apiRouter.POST("/sensitive-image/request-base-url", controller.Auth, middleware.RequireAdmin, controller.SensitiveImageRequestBaseURLUpdate)
+
+	// 敏感图片临时中转：**公开无鉴权**，仅 url 模式下由上游来取图。
+	//
+	// 无鉴权是有意设计（上游没有我们的会话凭据），但必须同时满足：
+	//   ① token 是 32 字节 crypto/rand，不可枚举；
+	//   ② TTL 3 分钟 + 最多 5 次读取，抓完即失效；
+	//   ③ 未配置公网域名时整条路由返回 404，等于未开启暴露面；
+	//   ④ 只回字节与 Content-Type，不回任何附件/工单元数据。
+	apiRouter.GET("/public/sensitive-image-relay/:token", controller.PublicSensitiveImageRelay)
+
 	// 敏感词检测记录（T-27）。只读三态筛选，不写、不清空、不重试缓存行。
 	apiRouter.GET("/admin/sensitive-word-cache", controller.Auth, middleware.RequireAdmin, controller.SensitiveWordCacheList)
 	apiRouter.GET("/admin/sensitive-word-cache/status", controller.Auth, middleware.RequireAdmin, controller.SensitiveWordCacheStatus)

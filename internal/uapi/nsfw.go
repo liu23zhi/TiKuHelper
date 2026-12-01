@@ -13,8 +13,23 @@ import (
 const (
 	// DefaultImageNSFWURL 是文档给出的敏感图片检测完整地址。
 	DefaultImageNSFWURL = "https://uapis.cn/api/v1/image/nsfw"
-	// MaxImageNSFWBytes 是本项目的本地上限（20 MiB）；公开规格写 20 MB，未说明精确字节。
+	// MaxImageNSFWBytes 是**本地绝对上限**（20 MiB），与工单图片的上传上限一致。
+	// 它在 file 直传模式下不是生效闸门（见 MaxImageNSFWDirectBytes）；
+	// 在 url 模式下则作为「我们托管的字节」的边界，防止内存被无上限占满。
 	MaxImageNSFWBytes = 20 * 1024 * 1024
+
+	// MaxImageNSFWDirectBytes 是 **file 直传**模式下允许的最大文件字节数。
+	//
+	// 取值依据是**实测**而不是公开文档：上游网关（Server: ESA / nginx）按
+	// 「总请求体 ≤ 10,485,760 字节」拦截，超出返回 nginx 的 HTML 413，
+	// **不会**返回文档里写的 JSON FILE_TOO_LARGE。实测对照：
+	//   file=10,485,553 → 总 body 10,485,760 → 200
+	//   file=10,485,554 → 总 body 10,485,761 → 413
+	// 文档标称的 20 MB 在 file 路径上不可达。
+	//
+	// 再减 1 KiB 余量：multipart 的 boundary 与 part 头部实测约 253 字节，
+	// 且 boundary 长度由客户端随机生成，留 1 KiB 比「恰好」稳。
+	MaxImageNSFWDirectBytes = 10*1024*1024 - 1024
 
 	// NSFWResponseJSONInvalid 与 NSFWResponseVerdictMissing 是本地生成的 2xx 内容错误码。
 	NSFWResponseJSONInvalid    = "NSFW_RESPONSE_JSON_INVALID"
@@ -22,11 +37,21 @@ const (
 )
 
 // ImageNSFWRequest 是服务端上传一张图片做敏感内容检测的请求。
-// 只支持本地字节（file 字段）：url 字段会让上游替我们去抓地址，
-// 等于把内网可达性判断交给第三方，因此本实现不暴露 url 模式。
+//
+// 两种寻址方式，**二选一**：
+//   - Image：本地字节（file 字段）。受 MaxImageNSFWDirectBytes 限制。
+//   - URL：公网可达的图片地址（url 字段）。由上游自己去抓，
+//     因此不受上传带宽与网关请求体上限约束（实测 200 MB 仍可用）。
+//
+// 为什么保留 url 模式却又默认不用：url 模式让上游按地址去取图，
+// 等于把「这个地址能不能访问」交给第三方判断。只在管理员显式配置了
+// 公网图片域名后才启用（见 service 侧 SensitiveImageUsesURLModeWithDB）。
 type ImageNSFWRequest struct {
 	Image     []byte
 	ImageName string
+	// URL 非空时走 url 字段，Image 必须为空。两者都给会被本地拒绝，
+	// 而不是静默选一个 —— 静默二选一会让人以为另一份字节被检测了。
+	URL string
 }
 
 // ImageNSFWResponse 保留文档列出的全部字段与未知字段原文（RawJSON）。
@@ -83,15 +108,23 @@ func (c *Client) imageNSFW(ctx context.Context, request ImageNSFWRequest) (Image
 		return ImageNSFWResponse{}, err
 	}
 
-	filename := sanitizeImageNSFWName(request.ImageName)
+	// 两种模式共用一个 multipart 写入口：url 模式只是把 file 字段换成 url 字段，
+	// 传输层、鉴权、错误分类完全复用，避免出现「两条路径行为不一致」。
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormFile("file", filename)
-	if err != nil {
-		return ImageNSFWResponse{}, fmt.Errorf("%w: 创建检测文件字段失败: %w", ErrNetwork, err)
-	}
-	if _, err := part.Write(request.Image); err != nil {
-		return ImageNSFWResponse{}, fmt.Errorf("%w: 写入检测图片失败: %w", ErrNetwork, err)
+	if request.URL != "" {
+		if err := writer.WriteField("url", request.URL); err != nil {
+			return ImageNSFWResponse{}, fmt.Errorf("%w: 创建检测地址字段失败: %w", ErrNetwork, err)
+		}
+	} else {
+		filename := sanitizeImageNSFWName(request.ImageName)
+		part, err := writer.CreateFormFile("file", filename)
+		if err != nil {
+			return ImageNSFWResponse{}, fmt.Errorf("%w: 创建检测文件字段失败: %w", ErrNetwork, err)
+		}
+		if _, err := part.Write(request.Image); err != nil {
+			return ImageNSFWResponse{}, fmt.Errorf("%w: 写入检测图片失败: %w", ErrNetwork, err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		return ImageNSFWResponse{}, fmt.Errorf("%w: 完成检测 multipart 请求失败: %w", ErrNetwork, err)
@@ -151,11 +184,24 @@ func hasImageNSFWVerdict(result ImageNSFWResponse) bool {
 }
 
 func validateImageNSFWRequest(request ImageNSFWRequest) error {
+	address := strings.TrimSpace(request.URL)
+	if address != "" {
+		if len(request.Image) != 0 {
+			return fmt.Errorf("%w: url 与 file 只能二选一", ErrInvalidArgument)
+		}
+		// url 模式不下发本地字节，大小与后缀校验交给上游；
+		// 这里只保证「地址确实是 http(s)」，避免把 file:// 之类交给上游去取。
+		lower := strings.ToLower(address)
+		if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+			return fmt.Errorf("%w: 图片地址必须是 http 或 https", ErrInvalidArgument)
+		}
+		return nil
+	}
 	if len(request.Image) == 0 {
 		return fmt.Errorf("%w: 检测图片不能为空", ErrInvalidArgument)
 	}
-	if len(request.Image) > MaxImageNSFWBytes {
-		return fmt.Errorf("%w: 检测图片不能超过 %d 字节", ErrInvalidArgument, MaxImageNSFWBytes)
+	if len(request.Image) > MaxImageNSFWDirectBytes {
+		return fmt.Errorf("%w: 检测图片不能超过 %d 字节", ErrInvalidArgument, MaxImageNSFWDirectBytes)
 	}
 	name := sanitizeImageNSFWName(request.ImageName)
 	ext := strings.ToLower(extOf(name))

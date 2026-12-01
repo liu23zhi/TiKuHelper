@@ -31,11 +31,18 @@ const (
 	imageUpstreamQuotaExhausted = "SENSITIVE_IMAGE_UPSTREAM_QUOTA_EXHAUSTED"
 	imageUpstream4XX            = "SENSITIVE_IMAGE_UPSTREAM_4XX"
 	imageUpstream5XX            = "SENSITIVE_IMAGE_UPSTREAM_5XX"
-	imageUpstreamTimeout        = "SENSITIVE_IMAGE_UPSTREAM_TIMEOUT"
-	imageUpstreamNetwork        = "SENSITIVE_IMAGE_UPSTREAM_NETWORK"
-	imageUpstreamUnexpected     = "SENSITIVE_IMAGE_UPSTREAM_UNEXPECTED"
-	imageStateSyncFailed        = "SENSITIVE_IMAGE_STATE_SYNC_FAILED"
-	imageLocalQuotaReached      = "SENSITIVE_IMAGE_LOCAL_QUOTA_REACHED"
+	// imageSizeExceeded 是**本地**判定的超限：file 直传模式下送检字节超过实测网关上限。
+	//
+	// 与 imageUpstream4XX 分开是必要的：前者说明「这张图在这条通道上不可能通过」，
+	// 重试/换 worker 都不会改变结果；后者可能是参数、鉴权等问题，处置完全不同。
+	imageSizeExceeded = "SENSITIVE_IMAGE_SIZE_EXCEEDED"
+	// imageRelayUnavailable 是 url 模式下中转暂存失败（未发布成功、地址为空等）。
+	imageRelayUnavailable   = "SENSITIVE_IMAGE_RELAY_UNAVAILABLE"
+	imageUpstreamTimeout    = "SENSITIVE_IMAGE_UPSTREAM_TIMEOUT"
+	imageUpstreamNetwork    = "SENSITIVE_IMAGE_UPSTREAM_NETWORK"
+	imageUpstreamUnexpected = "SENSITIVE_IMAGE_UPSTREAM_UNEXPECTED"
+	imageStateSyncFailed    = "SENSITIVE_IMAGE_STATE_SYNC_FAILED"
+	imageLocalQuotaReached  = "SENSITIVE_IMAGE_LOCAL_QUOTA_REACHED"
 )
 
 // SensitiveImageDiagnostic 是管理端可见的本地故障回执；不携带上游错误或原始请求头。
@@ -126,6 +133,13 @@ func (t *imageDetectionTrace) upstreamFailureCode(err error) string {
 			return imageUpstreamQuotaExhausted
 		case status == http.StatusTooManyRequests:
 			return imageUpstreamRateLimited
+		case status == http.StatusRequestEntityTooLarge:
+			// 413 在上游有两层含义，这里都归到「太大」：
+			//  ① 网关按总请求体卡 10 MiB 返回的 nginx HTML（实测就是这条）；
+			//  ② 应用层真返回的 JSON FILE_TOO_LARGE。
+			// 之前它落到 imageUpstream4XX，运维看到的是「上游 4XX」，
+			// 与「参数错误」混在一起，看不出是尺寸问题。
+			return imageSizeExceeded
 		case status >= 400 && status < 500:
 			return imageUpstream4XX
 		case status >= 500 && status < 600:
@@ -146,17 +160,42 @@ func (t *imageDetectionTrace) upstreamFailureCode(err error) string {
 
 var localImageDiagnosticID = regexp.MustCompile("^IMG-[0-9a-f]{32}$")
 
+// safeSensitiveImageDiagnosticCodes 是「可以原样回显给管理端」的诊断码白名单。
+//
+// 为什么要有白名单而不是「有码就回显」：reason 字段历史上可能被写入上游原文
+// （旧版本的缺陷），白名单让未知内容一律回落到固定文案，
+// 避免历史脏数据被当成本地诊断码原样展示。
+//
+// ⚠️ 新增诊断码必须同步加进来，否则该失败原因在历史列表里会被统一显示成
+// 「检测失败，请重新检测」—— 现象是「日志里有码，页面上看不到」。
+// 有 TestImageSizeExceededIsItsOwnDiagnosticCode 之类用例守住这一点。
+func safeSensitiveImageDiagnosticCodes() []string {
+	return []string{
+		imageDetectorUnconfigured, imageBytesUnavailable, imageReadFailed, imageRequestInvalid,
+		imageResponseJSONInvalid, imageResponseVerdictMissing, imageUpstreamUnauthorized, imageUpstreamForbidden,
+		imageUpstreamRateLimited, imageUpstreamQuotaExhausted, imageUpstream4XX, imageUpstream5XX,
+		imageUpstreamTimeout, imageUpstreamNetwork, imageUpstreamUnexpected, imageStateSyncFailed,
+		imageSizeExceeded, imageRelayUnavailable,
+	}
+}
+
+// isSafeSensitiveImageDiagnosticCode 判定某个码是否在白名单内。
+func isSafeSensitiveImageDiagnosticCode(code string) bool {
+	for _, known := range safeSensitiveImageDiagnosticCodes() {
+		if code == known {
+			return true
+		}
+	}
+	return false
+}
+
 // SafeSensitiveImageHistoryReason 不回放旧版本曾存入缓存的上游原文。
 func SafeSensitiveImageHistoryReason(status, reason string) string {
 	switch status {
 	case "error":
 		if code, suffix, ok := strings.Cut(reason, " ("); ok && strings.HasSuffix(suffix, ")") &&
 			localImageDiagnosticID.MatchString(strings.TrimSuffix(suffix, ")")) {
-			switch code {
-			case imageDetectorUnconfigured, imageBytesUnavailable, imageReadFailed, imageRequestInvalid,
-				imageResponseJSONInvalid, imageResponseVerdictMissing, imageUpstreamUnauthorized, imageUpstreamForbidden,
-				imageUpstreamRateLimited, imageUpstreamQuotaExhausted, imageUpstream4XX, imageUpstream5XX,
-				imageUpstreamTimeout, imageUpstreamNetwork, imageUpstreamUnexpected, imageStateSyncFailed:
+			if isSafeSensitiveImageDiagnosticCode(code) {
 				return reason
 			}
 		}

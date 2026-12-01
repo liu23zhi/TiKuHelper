@@ -156,7 +156,11 @@ func TestT12ImageManualAndUploadFailureClasses(t *testing.T) {
 		{"quota", 429, `{"code":"VISITOR_MONTHLY_QUOTA_EXHAUSTED"}`, "UPSTREAM_QUOTA_EXHAUSTED"},
 		{"quota_typed_alias", 429, `{"code":"fixture:visitor_monthly_quota_exhausted"}`, "UPSTREAM_QUOTA_EXHAUSTED"},
 		{"balance", 402, `{}`, "UPSTREAM_QUOTA_EXHAUSTED"},
-		{"bad_parameters", 413, `{}`, "UPSTREAM_4XX"},
+		// 413 单独成码（2026-12-01 实测驱动）：上游网关按总请求体卡 10 MiB，
+		// 超限返回的是 nginx 的 HTML 413，不是文档写的 JSON FILE_TOO_LARGE。
+		// 原先它落到 UPSTREAM_4XX，运维看到「上游 4XX」分不清是尺寸还是参数问题。
+		{"too_large", 413, `{}`, "SIZE_EXCEEDED"},
+		{"bad_parameters", 400, `{}`, "UPSTREAM_4XX"},
 		{"upstream_timeout_status", 408, `{}`, "UPSTREAM_4XX"},
 		{"server_error", 503, `{}`, "UPSTREAM_5XX"},
 		{"json", 200, `{invalid`, "RESPONSE_JSON_INVALID"},

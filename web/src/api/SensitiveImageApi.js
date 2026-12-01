@@ -22,6 +22,8 @@ import request from '../utils/request'
 const ENTRIES_URL = '/api/sensitive-image/entries'
 const QUOTA_URL = '/api/sensitive-image/quota'
 const DETECT_URL = '/api/sensitive-image/detect'
+// 图片检测请求域名（url 模式）。留空 = file 直传（受上游网关 10 MiB 上限）。
+const REQUEST_BASE_URL = '/api/sensitive-image/request-base-url'
 
 // readPositiveId 校验工单编号：非正整数在发出请求前就拒绝，
 // 避免把 /undefined、/NaN 之类打到后端。
@@ -118,5 +120,40 @@ export function manualDetectSensitiveImage(payload) {
     method: 'post',
     timeout: 60 * 1000,
     data: { imageSha256: '', ticketId: readPositiveId(ticketId) },
+  })
+}
+
+// ── 图片检测请求域名（url 模式） ──────────────────────────────────────────
+//
+// 背景：上游网关按**总请求体**卡 10,485,760 字节，而它文档标称 20 MB。
+// 也就是说 file 直传路径上「超过 10 MiB 的图永远送不出去」，且返回的是 nginx
+// 的 HTML 413（不是文档写的 JSON FILE_TOO_LARGE）。
+//
+// 它的 url 模式由上游自己去抓图，请求体只有一个地址串，不受该闸门限制
+// （实测 20 MiB / 100 MB / 200 MB 均可正常判定）。
+//
+// 管理员在这里配置的是**中转地址前缀**，例如 http://guangzhou.zelly.cn:10086。
+// 留空 = 不启用（保持 file 直传 + 10 MiB 上限，默认不动任何东西）。
+
+// getSensitiveImageRequestBaseURL 读当前配置。
+// 响应含 urlMode（是否已切到 url 模式）与 directMaxBytes（file 模式下的实际上限）。
+export function getSensitiveImageRequestBaseURL() {
+  return request({
+    errorFeedback: 'local',
+    url: REQUEST_BASE_URL,
+    method: 'get',
+  })
+}
+
+// updateSensitiveImageRequestBaseURL 保存配置。空串合法 = 关闭 url 模式。
+//
+// 不在前端「自动补 http://」或截掉末尾斜杠：后端会做规范化并在非法时返回
+// 可读的 400，本地再猜一次只会让「填的值」和「实际生效的值」对不上。
+export function updateSensitiveImageRequestBaseURL(requestBaseUrl) {
+  return request({
+    errorFeedback: 'local',
+    url: REQUEST_BASE_URL,
+    method: 'post',
+    data: { requestBaseUrl: String(requestBaseUrl ?? '') },
   })
 }
