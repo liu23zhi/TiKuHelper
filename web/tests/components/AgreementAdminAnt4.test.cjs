@@ -307,6 +307,25 @@ test('batch and individual deletion target drafts only and the history dialog is
   assert.equal(mutateCalls().length, 2)
 })
 
+test('explicitly withdrawn consent is distinct from pending and retains original sign audit time', async () => {
+  const acceptedAt = '2026-11-27T02:03:04Z'
+  const withdrawnAt = '2026-12-01T03:04:05Z'
+  respond = c => c.path === base + '/records' && ok([
+    { ...consent, accepted: false, decisionState: 'withdrawn', acceptedAt, withdrawnAt },
+    { deviceId: 'pending-device-fixture', userId: null, version: consent.version, clientKind: 'unknown',
+      accepted: false, decisionState: 'pending', acceptedAt: null, ip: null },
+  ])
+  const w = await open()
+  const table = w.get('[aria-label="协议同意记录列表"]')
+  const rows = table.findAll('tbody tr')
+  assert.match(rows[0].text(), /已撤回/)
+  assert.match(rows[0].text(), /192\.0\.2\.42/)
+  assert.equal(rows[0].get('time[datetime="' + acceptedAt + '"]').attributes('datetime'), acceptedAt)
+  assert.equal(rows[0].get('time[datetime="' + withdrawnAt + '"]').attributes('datetime'), withdrawnAt)
+  assert.match(rows[1].text(), /尚未同意/)
+  assert.equal(rows[1].find('time').exists(), false)
+})
+
 test('consent records use exact synchronous filters, keep false, preserve historical timestamps and represent unbound and no-event separately', async () => {
   const acceptedAt = '2026-11-27T02:03:04Z'
   respond = c => c.path === base + '/records' && ok(c.params.accepted === 'false'

@@ -162,7 +162,13 @@
               <tr v-for="row in records.rows" :key="row.deviceId">
                 <td><code>{{ row.deviceId }}</code></td><td>{{ row.userId ?? '未绑定' }}</td>
                 <td>{{ clientKinds.get(row.clientKind) || row.clientKind || '未知' }}</td><td>{{ row.version }}</td>
-                <td>{{ row.accepted ? '已同意' : '尚未同意' }}</td>
+                <td>
+                  {{ row.decisionState === 'withdrawn' ? '已撤回' : row.accepted ? '已同意' : '尚未同意' }}
+                  <template v-if="row.decisionState === 'withdrawn' && row.withdrawnAt">
+                    <br />
+                    <time :datetime="row.withdrawnAt">{{ displayTime(row.withdrawnAt) }}</time>
+                  </template>
+                </td>
                 <td><time v-if="row.acceptedAt" :datetime="row.acceptedAt">{{ displayTime(row.acceptedAt) }}</time><span v-else>—</span></td>
                 <td><code>{{ row.ip || '—' }}</code></td>
               </tr>

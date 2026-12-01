@@ -3,9 +3,7 @@ package service
 import (
 	"errors"
 
-	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var ErrDiagnosticConsent = errors.New("current diagnostic agreement not accepted")
@@ -18,11 +16,13 @@ func (s AgreementStore) WithDiagnosticConsent(c AgreementCredentials, use func(o
 		return ErrAgreementProof
 	}
 	return s.DB.Transaction(func(tx *gorm.DB) error {
-		var head entity.AgreementHead
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&head, 1).Error; err != nil {
+		head, err := agreementDecisionHead(tx)
+		if err != nil {
 			return err
 		}
-		d, owner, kind, err := agreementPrincipal(tx, c, false)
+		// An explicit withdrawal takes the exclusive lock for this same
+		// installation; no upload can commit after that withdrawal succeeds.
+		d, owner, kind, err := agreementPrincipal(tx, c, "SHARE")
 		if err != nil {
 			return err
 		}
@@ -32,26 +32,26 @@ func (s AgreementStore) WithDiagnosticConsent(c AgreementCredentials, use func(o
 		if head.ReleaseID == 0 {
 			return ErrDiagnosticConsent
 		}
-		var release entity.AgreementRelease
-		if err := tx.Select("id", "version", "body").Take(&release, head.ReleaseID).Error; err != nil {
-			return err
-		}
-		if !IsApprovedDiagnosticAgreement(release.Version, AgreementContentHash(release.Body)) {
-			return ErrDiagnosticConsent
-		}
-		var consent entity.AgreementConsent
-		err = tx.Select("user_id", "client_kind").Where("release_id = ? AND device_id = ?", head.ReleaseID, d.ID).Take(&consent).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrDiagnosticConsent
-		}
+		release, err := agreementDecisionRelease(tx, head)
 		if err != nil {
 			return err
 		}
+		current, err := readEffectiveAgreementDecision(tx, release, d.ID)
+		if err != nil {
+			return err
+		}
+		if !current.state.Accepted || !IsApprovedDiagnosticAgreement(release.Version, current.state.ContentHash) {
+			return ErrDiagnosticConsent
+		}
+		consentUser, consentKind := current.initial.UserID, current.initial.ClientKind
+		if current.latest.ID != 0 {
+			consentUser, consentKind = current.latest.UserID, current.latest.ClientKind
+		}
 		// Anonymous plain-extension consent remains scoped to the same private
 		// installation proof. A lease must have expressly accepted as that owner.
-		if (consent.UserID != nil && *consent.UserID != *owner) ||
-			(kind == ClientKindExamClient && (consent.UserID == nil || consent.ClientKind != kind)) ||
-			(kind != ClientKindExamClient && consent.ClientKind == ClientKindExamClient) {
+		if (consentUser != nil && *consentUser != *owner) ||
+			(kind == ClientKindExamClient && (consentUser == nil || consentKind != kind)) ||
+			(kind != ClientKindExamClient && consentKind == ClientKindExamClient) {
 			return ErrDiagnosticConsent
 		}
 		return use(*owner)

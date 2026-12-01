@@ -65,9 +65,10 @@ func TestAgreementMigrationKeepsIndexStringBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for tab, want := range map[string]map[string]string{
-		"agreement_releases": {"version": "varchar(48)"},
-		"agreement_devices":  {"id": "varchar(36)", "secret_hash": "varchar(64)"},
-		"agreement_consents": {"device_id": "varchar(36)"},
+		"agreement_releases":  {"version": "varchar(48)"},
+		"agreement_devices":   {"id": "varchar(36)", "secret_hash": "varchar(64)"},
+		"agreement_consents":  {"device_id": "varchar(36)"},
+		"agreement_decisions": {"device_id": "varchar(36)", "request_id": "varchar(36)"},
 	} {
 		var cols []struct {
 			Name string
