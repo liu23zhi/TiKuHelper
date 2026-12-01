@@ -14,12 +14,38 @@ func TestAgreementForwardedWireUsesOriginalPeer(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, s := range []string{"$realip_remote_addr", "$tiku_trusted_proto:$uri", "by=_tiku_agreement_gateway"} {
-		if !strings.Contains(string(config), s) {
-			t.Errorf("agreement-specific gateway configuration missing %s", s)
+	normalized := strings.Join(strings.Fields(string(config)), " ")
+	for _, want := range []string{
+		`map "$tiku_trusted_proto:$request_method:$uri" $tiku_route_xff`,
+		`~^0:[^:]+:/api/(admin/)?agreements/ $realip_remote_addr;`,
+		`~^1:[^:]+:/api/(admin/)?agreements/ $tiku_agreement_edge_ip;`,
+		`~^[^:]+:/api/(admin/)?agreements/ "by=_tiku_agreement_gateway";`,
+		`~^[^:]+:/api/extension-logs/(receipt-policy|batches)$ "by=_tiku_agreement_gateway";`,
+	} {
+		if !strings.Contains(normalized, want) {
+			t.Errorf("agreement-specific gateway configuration missing %s", want)
 		}
 	}
 	if !strings.Contains(string(inc), "$tiku_agreement_forwarded;") || !strings.Contains(string(inc), "$tiku_route_xff;") {
 		t.Error("route-specific source and provenance do not reach backend")
+	}
+}
+
+func TestRetentionPolicyWriteHasScopedAuditForwarding(t *testing.T) {
+	config, err := embeddedTemplate("tiku-adapter.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized := strings.Join(strings.Fields(string(config)), " ")
+	for _, want := range []string{
+		`map "$tiku_trusted_proto:$request_method:$uri" $tiku_route_xff`,
+		`~^0:PUT:/api/admin/extension-logs/settings$ $realip_remote_addr;`,
+		`~^1:PUT:/api/admin/extension-logs/settings$ $tiku_agreement_edge_ip;`,
+		`map "$request_method:$uri" $tiku_agreement_forwarded`,
+		`~^PUT:/api/admin/extension-logs/settings$ "by=_tiku_agreement_gateway";`,
+	} {
+		if !strings.Contains(normalized, want) {
+			t.Errorf("gateway policy-write audit contract missing %s", want)
+		}
 	}
 }
