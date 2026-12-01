@@ -2,7 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"errors"
 	"net/mail"
 	"strings"
 	"unicode"
@@ -14,8 +13,6 @@ import (
 )
 
 const agreementContactsKey = "agreement_public_support_contacts"
-
-var ErrAgreementContactRequired = errors.New("at least one public support contact required")
 
 type AgreementContact struct {
 	Kind  string `json:"kind"`
@@ -92,20 +89,11 @@ func (s AgreementStore) SetPublicContacts(in AgreementContacts) (AgreementContac
 		return AgreementContacts{}, err
 	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
-		// Serialize contact changes against Publish. Never leave the active
-		// approved agreement pointing users to an empty support catalog.
+		// Serialize concurrent writers (including creation of the setting).
+		// The optional support catalog does not gate publication.
 		var head entity.AgreementHead
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&head, 1).Error; err != nil {
 			return err
-		}
-		if len(data.Channels) == 0 && head.ReleaseID != 0 {
-			var active entity.AgreementRelease
-			if err := tx.Select("version", "body").First(&active, head.ReleaseID).Error; err != nil {
-				return err
-			}
-			if IsApprovedDiagnosticAgreement(active.Version, AgreementContentHash(active.Body)) {
-				return ErrAgreementContactRequired
-			}
 		}
 		return saveSystemSettingValue(tx, agreementContactsKey, string(raw), "协议公开支持联系方式")
 	})

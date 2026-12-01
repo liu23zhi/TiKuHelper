@@ -112,10 +112,11 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 	const pub = `{"revision":1}`
 	call("POST", save(mutated), pub, 400)
 	publish := save(tpl)
-	if msg := call("POST", publish, pub, 409); !strings.Contains(msg, "contact_required") {
-		t.Fatal("missing precise publication blocker", msg)
+	call("POST", publish, pub, 200)
+	if got := call("GET", "/contacts", "", 200); got != empty {
+		t.Fatal("publishing must not create a contact", got)
 	}
-	call("GET", "/current", "", 404)
+	call("GET", "/current", "", 200)
 	for _, invalid := range []string{
 		`{"channels":null}`,
 		`{"channels":[],"token":"no"}`,
@@ -147,7 +148,11 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 		t.Fatal("published body is shared, not an automatic consent")
 	}
 	role = "admin"
-	call("PUT", "/admin/contacts", empty, 409)
+	call("PUT", "/admin/contacts", empty, 200)
+	if got := call("GET", "/contacts", "", 200); got != empty {
+		t.Fatal("removing the last contact must be supported", got)
+	}
+	call("PUT", "/admin/contacts", contacts, 200)
 	if err := db.Migrator().DropTable(&entity.Log{}); err != nil {
 		t.Fatal(err)
 	}
