@@ -10,9 +10,13 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/controller"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 )
 
@@ -22,7 +26,26 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	if !hostAdmissionChild(t) {
 		return
 	}
-	router, db := newHostAdmissionRouter(t)
+	mgr, err := manager.CreateManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mgr.CloseManager(); err != nil {
+			t.Error(err)
+		}
+	})
+	db := mgr.GetDB()
+	if err := service.ConfigureSiteHosts([]string{"fixture.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.ConfigureSiteHosts(nil) })
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	// Mirror the host and source gates installed outside SetAPIRouter by
+	// adapter-service; registering only the API handlers misses wrong-host checks.
+	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
+	SetAPIRouter(router)
 	const ownerID int32 = 931
 	const ordinary = "synthetic-t07-ordinary-key"
 	const origin = "https://fixture.invalid"
@@ -56,39 +79,54 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := service.AgreementStore{DB: db}
-	draft, err := store.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
+	template := service.ApprovedDiagnosticAgreementTemplate()
+	draft, err := store.SaveDraft(0, 0, template)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = store.Publish(draft.ID, draft.Revision); err != nil {
 		t.Fatal(err)
 	}
-	call := func(method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
+	callAt := func(host, method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		q := httptest.NewRequest(method, origin+path, strings.NewReader(body))
+		q := httptest.NewRequest(method, host+path, strings.NewReader(body))
 		q.RemoteAddr = address + ":4491"
 		q.Header.Set("Content-Type", "application/json")
-		q.Header.Set("Authorization", "Bearer "+token)
-		q.Header.Set("X-Agreement-Device", secret)
-		q.Header.Set("X-Script-Identity", identity)
+		if token != "" {
+			q.Header.Set("Authorization", "Bearer "+token)
+		}
+		if secret != "" {
+			q.Header.Set("X-Agreement-Device", secret)
+		}
+		if identity != "" {
+			q.Header.Set("X-Script-Identity", identity)
+		}
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, q)
-		if w.Code != want {
-			t.Fatalf("%s %s got %d, want %d", method, path, w.Code, want)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s %s got %d, want %d, cache=%q", host, method, path, w.Code, want, w.Header().Get("Cache-Control"))
 		}
 		return w
 	}
-	enroll := func(token, identity string) string {
+	call := func(method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		_, proof, err := store.Enroll()
-		if err != nil {
-			t.Fatal(err)
-		}
-		call(http.MethodPost, "/api/agreements/consents", token, proof, identity, `{"version":"v1.0"}`, http.StatusOK)
-		return proof
+		return callAt(origin, method, path, token, secret, identity, body, want)
 	}
-	ordinaryProof := enroll(ordinary, "")
-	examProof := enroll(lease.Token, identity)
+	enroll := func() string {
+		t.Helper()
+		reply := call(http.MethodPost, "/api/agreements/devices", "", "", "", "", http.StatusCreated)
+		var enrolled struct {
+			Credential string `json:"deviceCredential"`
+		}
+		if err := json.Unmarshal(reply.Body.Bytes(), &enrolled); err != nil || len(enrolled.Credential) != 47 ||
+			!strings.HasPrefix(enrolled.Credential, "agd_") {
+			t.Fatalf("enrollment did not return an installation proof: %v", err)
+		}
+		return enrolled.Credential
+	}
+	ordinaryProof := enroll()
+	call(http.MethodPost, "/api/agreements/consents", ordinary, ordinaryProof, "", `{"version":"v1.0"}`, http.StatusOK)
+	examProof := enroll()
 	const receiptBase = "/api/extension-logs"
 	const launch = "11111111-1111-4111-8111-111111111111"
 	const otherLaunch = "22222222-2222-4222-8222-222222222222"
@@ -104,6 +142,59 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		{extensionlogs.ModeBrowser, browserB, otherLaunch, ordinary, ordinaryProof, ""},
 		{extensionlogs.ModeExam, "", launch, lease.Token, examProof, identity},
 	}
+	exam := fixtures[4]
+	batch := func(fx fixture, seq int) (scope extensionlogs.Session, batchID, eventID, body string) {
+		t.Helper()
+		scope = extensionlogs.Session{Mode: fx.mode, BrowserID: fx.browser, Version: "1.2.3", DeviceID: device, LaunchID: fx.launch}
+		batchID = fmt.Sprintf("33333333-3333-4333-8333-%012d", seq)
+		eventID = fmt.Sprintf("44444444-4444-4444-8444-%012d", seq)
+		raw, err := json.Marshal(struct {
+			extensionlogs.Session
+			extensionlogs.ReceiptBatch
+		}{scope, extensionlogs.ReceiptBatch{BatchID: batchID, Entries: []extensionlogs.ReceiptEvent{
+			{EventID: eventID, EventSeq: int64(seq), Time: fmt.Sprintf("2026-01-01T%02d:00:00.000Z", 12-seq), Event: "runtime.error", Level: "error"},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return scope, batchID, eventID, string(raw)
+	}
+	const disabled = `{"enabled":false,"transport":"receipt-v1"}`
+	const denied = `{"enabled":false,"code":"diagnostic_disabled"}`
+	const unauthorized = `{"code":"proof_required"}`
+	examPolicy := receiptBase + "/receipt-policy?mode=" + exam.mode
+	_, _, _, firstExam := batch(exam, 1)
+	_, _, _, nextExam := batch(exam, 3)
+	assertBody := func(reply *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		var gotFields, wantFields map[string]json.RawMessage
+		if json.Unmarshal(reply.Body.Bytes(), &gotFields) != nil || json.Unmarshal([]byte(want), &wantFields) != nil ||
+			!reflect.DeepEqual(gotFields, wantFields) {
+			t.Fatalf("unexpected diagnostic response fields (status %d)", reply.Code)
+		}
+	}
+	for _, proof := range []string{examProof, ordinaryProof} {
+		assertBody(call(http.MethodGet, examPolicy, exam.token, proof, exam.identity, "", http.StatusOK), disabled)
+		assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, proof, exam.identity, firstExam, http.StatusForbidden), denied)
+	}
+	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, "", exam.identity, firstExam, http.StatusUnauthorized), unauthorized)
+	callAt("https://unconfigured.fixture.invalid", http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, firstExam, http.StatusNotFound)
+	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+		t.Fatalf("unconsented or wrong-scope requests created diagnostic storage: %v", err)
+	}
+	decisionPath := "/api/agreements/decisions"
+	decision := func(action, requestID string, epoch int64) {
+		t.Helper()
+		digest := service.AgreementContentHash(template.Body)
+		body := fmt.Sprintf(`{"version":"v1.0","content_hash":%q,"epoch":%d,"request_id":%q,"action":%q}`, digest, epoch, requestID, action)
+		w := call(http.MethodPost, decisionPath, exam.token, exam.proof, exam.identity, body, http.StatusOK)
+		var got service.AgreementDecisionState
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Version != "v1.0" || got.ContentHash != digest ||
+			got.DeviceID == "" || got.Epoch != epoch+1 || got.RequestID != requestID || got.Accepted != (action == "accept") {
+			t.Fatalf("unexpected explicit decision receipt: %v", err)
+		}
+	}
+	decision("accept", "64ef81d0-bda3-4208-bd95-295886c0f819", 0)
 	for _, fx := range []fixture{fixtures[0], fixtures[1], fixtures[4]} {
 		out := call(http.MethodGet, receiptBase+"/receipt-policy?mode="+fx.mode, fx.token, fx.proof, fx.identity, "", http.StatusOK)
 		if out.Body.String() != `{"enabled":true,"transport":"receipt-v1"}` {
@@ -117,7 +208,7 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	if err := db.Where("script_id = ?", script.ID).First(&beforeLease).Error; err != nil {
 		t.Fatal(err)
 	}
-	businessSnapshot := func() (bindingCount, billingCount int64, balance float64) {
+	businessSnapshot := func() (bindingCount, billingCount, ticketCount int64, balance float64) {
 		t.Helper()
 		if err := db.Model(&entity.AccountDeviceBinding{}).Count(&bindingCount).Error; err != nil {
 			t.Fatal(err)
@@ -125,13 +216,16 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		if err := db.Model(&entity.BillingRecord{}).Count(&billingCount).Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ?", script.ID).Count(&ticketCount).Error; err != nil {
+			t.Fatal(err)
+		}
 		var row entity.User
 		if err := db.First(&row, ownerID).Error; err != nil {
 			t.Fatal(err)
 		}
-		return bindingCount, billingCount, row.Balance
+		return bindingCount, billingCount, ticketCount, row.Balance
 	}
-	bindingsBefore, billsBefore, balanceBefore := businessSnapshot()
+	bindingsBefore, billsBefore, ticketsBefore, balanceBefore := businessSnapshot()
 	if bindingsBefore != 0 {
 		t.Fatal("synthetic lease created a normal device binding")
 	}
@@ -139,23 +233,52 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		for seq := 1; seq <= 2; seq++ {
 			// Identical identifiers in every scope must neither deduplicate across
 			// modes/launches nor prevent append to this scope. Arrival is out of order.
-			batchID := fmt.Sprintf("33333333-3333-4333-8333-%012d", seq)
-			eventID := fmt.Sprintf("44444444-4444-4444-8444-%012d", seq)
-			body, err := json.Marshal(struct {
-				extensionlogs.Session
-				extensionlogs.ReceiptBatch
-			}{extensionlogs.Session{Mode: fx.mode, BrowserID: fx.browser, Version: "1.2.3", DeviceID: device, LaunchID: fx.launch},
-				extensionlogs.ReceiptBatch{BatchID: batchID, Entries: []extensionlogs.ReceiptEvent{{EventID: eventID, EventSeq: int64(seq), Time: fmt.Sprintf("2026-01-01T%02d:00:00.000Z", 12-seq), Event: "runtime.error", Level: "error"}}}})
+			scope, batchID, eventID, body := batch(fx, seq)
+			first := call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, body, http.StatusOK)
+			replay := call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, body, http.StatusOK)
+			var receipt struct {
+				Scope  extensionlogs.Session `json:"scope"`
+				Batch  string                `json:"batch_id"`
+				Events []string              `json:"accepted_event_ids"`
+			}
+			if first.Body.String() != replay.Body.String() || json.Unmarshal(first.Body.Bytes(), &receipt) != nil ||
+				receipt.Scope != scope || receipt.Batch != batchID || !reflect.DeepEqual(receipt.Events, []string{eventID}) {
+				t.Fatalf("unstable or unmatched receipt for %s", fx.mode)
+			}
+			wantReceipt, err := json.Marshal(receipt)
 			if err != nil {
 				t.Fatal(err)
 			}
-			first := call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, string(body), http.StatusOK)
-			replay := call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, string(body), http.StatusOK)
-			if first.Body.String() != replay.Body.String() || !strings.Contains(first.Body.String(), eventID) {
-				t.Fatalf("unstable receipt for %s", fx.mode)
-			}
+			assertBody(first, string(wantReceipt))
 		}
 	}
+	wrongIdentity := strings.Repeat("72", 32)
+	assertBody(call(http.MethodGet, examPolicy, exam.token, exam.proof, wrongIdentity, "", http.StatusUnauthorized), unauthorized)
+	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, wrongIdentity, nextExam, http.StatusUnauthorized), unauthorized)
+	decision("withdraw", "afbb52f2-448d-4da5-b754-71b9d287c17a", 1)
+	assertBody(call(http.MethodGet, examPolicy, exam.token, exam.proof, exam.identity, "", http.StatusOK), disabled)
+	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, firstExam, http.StatusForbidden), denied)
+	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, nextExam, http.StatusForbidden), denied)
+	if err := db.Where("script_id = ?", script.ID).First(&afterLease).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(beforeLease, afterLease) {
+		t.Fatal("diagnostic upload, denial or withdrawal changed the active lease")
+	}
+	// A still-consented installation alone is insufficient after lease expiry.
+	decision("accept", "5916333d-9e83-4a1b-825c-54e950179b85", 2)
+	if err := db.Model(&afterLease).Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	var expiredLease entity.ScriptRunSession
+	if err := db.Where("script_id = ?", script.ID).First(&expiredLease).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertBody(call(http.MethodGet, examPolicy, exam.token, exam.proof, exam.identity, "", http.StatusUnauthorized), unauthorized)
+	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, firstExam, http.StatusUnauthorized), unauthorized)
+	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, nextExam, http.StatusUnauthorized), unauthorized)
+	assertBody(call(http.MethodGet, receiptBase+"/receipt-policy?mode="+fixtures[0].mode, ordinary, ordinaryProof, "", "", http.StatusOK),
+		`{"enabled":true,"transport":"receipt-v1"}`)
 	// Cold reopen the same on-disk store, not the router's in-memory instance.
 	cold := extensionlogs.New("logs")
 	for _, fx := range fixtures {
@@ -171,11 +294,11 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	if err := db.Where("script_id = ?", script.ID).First(&afterLease).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(beforeLease, afterLease) {
-		t.Fatal("diagnostic upload changed the active lease")
+	if !reflect.DeepEqual(expiredLease, afterLease) {
+		t.Fatal("diagnostic requests renewed or otherwise changed the expired lease")
 	}
-	bindingsAfter, billsAfter, balanceAfter := businessSnapshot()
-	if bindingsBefore != bindingsAfter || billsBefore != billsAfter || balanceBefore != balanceAfter {
-		t.Fatal("diagnostic upload changed bindings, billing or balance")
+	bindingsAfter, billsAfter, ticketsAfter, balanceAfter := businessSnapshot()
+	if bindingsBefore != bindingsAfter || billsBefore != billsAfter || ticketsBefore != ticketsAfter || balanceBefore != balanceAfter {
+		t.Fatal("diagnostic upload changed bindings, billing, tickets or balance")
 	}
 }
