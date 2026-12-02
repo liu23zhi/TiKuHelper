@@ -2,6 +2,9 @@ package service
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -20,31 +23,9 @@ func ScriptAddressAvailableWithDB(db *gorm.DB, authority, requestPath string) bo
 	if host == "" || err != nil || (path != requestPath && requestPath != "/") {
 		return false
 	}
-	if scriptReservedPrefix(scriptFirstPathSegment(path)) {
-		return false
-	}
 	fresh := db.Session(&gorm.Session{NewDB: true})
-	key := shortEntryAddressKey(host, path)
-	var script entity.UserScript
-	err = fresh.Where("short_entry_address_key = ? AND enabled = ? AND deleted_at IS NULL", key, true).Take(&script).Error
-	short, address := err == nil, "https://"+host+path
-	switch {
-	case short:
-		normalized, _, err := validateScriptShortAddressForUseWithDB(fresh, script.ShortEntryAddress, host, true)
-		if err != nil || normalized != address {
-			return false
-		}
-		var blocked int64
-		if err := fresh.Model(&entity.ScriptAddressReservation{}).Where("address_key = ? AND script_id = ?", key, blockedScriptAddressOwnerID).Count(&blocked).Error; err != nil || blocked > 0 {
-			return false
-		}
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		script, err = ResolvePublicScriptWithDB(fresh, host, path)
-		// Legacy addresses requiring a separate header cannot be tested by URL alone.
-		if err != nil || script.LauncherLocator == nil || !script.LauncherBearerEnabled || BuildScriptCommandURL(script) != address {
-			return false
-		}
-	default:
+	script, short, address, err := findScriptAddressProbe(fresh, host, path)
+	if err != nil {
 		return false
 	}
 	now := time.Now()
@@ -52,11 +33,140 @@ func ScriptAddressAvailableWithDB(db *gorm.DB, authority, requestPath string) bo
 	if status != "active" || validateScriptLaunchActorWithDB(fresh, script, address) != nil {
 		return false
 	}
+	occupancy, err := scriptAddressOccupancy(fresh, script, now)
+	return err == nil && occupancy == "free"
+}
+
+var ErrScriptInspectAddress = errors.New("invalid script inspection address")
+
+// ScriptAddressInspection is advisory and contains no launcher capability, URL,
+// runtime identity or token. Launch handlers must still perform their checks.
+type ScriptAddressInspection struct {
+	MaskedIdentity string  `json:"maskedIdentity"`
+	Status         string  `json:"status"`
+	ExpiresAt      *string `json:"expiresAt"`
+	Occupancy      string  `json:"occupancy"`
+}
+
+// InspectOwnedScriptAddressWithDB checks only DB-backed addresses, never the
+// network. Authentication must precede the call; not found, foreign addresses
+// and domain-policy rejection are deliberately indistinguishable.
+func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (ScriptAddressInspection, error) {
+	var result ScriptAddressInspection
+	if db == nil || userID <= 0 {
+		return result, ErrScriptNotFound
+	}
+	if len(raw) > 4096 || strings.ContainsAny(raw, "%?#\\") ||
+		strings.IndexFunc(raw, func(r rune) bool { return r <= ' ' || r >= 0x7f }) >= 0 {
+		return result, ErrScriptInspectAddress
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Opaque != "" {
+		return result, ErrScriptInspectAddress
+	}
+	host := normalizeScriptLauncherHost(u.Host)
+	path, err := cleanScriptRequestPath(u.Path)
+	if host == "" || !strings.EqualFold(u.Host, host) || err != nil ||
+		(path != u.Path && u.Path != "/") {
+		return result, ErrScriptInspectAddress
+	}
+	if IsReservedScriptHostRoot(host, path) {
+		return result, ErrScriptNotFound
+	}
+	fresh := db.Session(&gorm.Session{NewDB: true})
+	script, short, address, err := findScriptAddressProbe(fresh, host, path)
+	if err != nil {
+		return result, err
+	}
+	if script.UserID != userID {
+		return result, ErrScriptNotFound
+	}
+	now := time.Now()
+	status, windows := storedScriptAuthorizationStatus(script, short, now)
+	if status == "active" && validateScriptLaunchActorWithDB(fresh, script, address) != nil {
+		status = "unavailable"
+	}
+	occupancy, err := scriptAddressOccupancy(fresh, script, now)
+	if err != nil {
+		return result, err
+	}
+	expires := script.LauncherExpiresAt
+	if short {
+		expires = script.ShortEntryExpiresAt
+	}
+	if len(windows) != 0 {
+		// Display the current or next window's expiry, never claim that the
+		// interval between independently configured windows is still active.
+		expires = &windows[len(windows)-1].ExpiresAt
+		for i := range windows {
+			if now.Before(windows[i].ExpiresAt) {
+				expires = &windows[i].ExpiresAt
+				break
+			}
+		}
+	}
+	result = ScriptAddressInspection{
+		MaskedIdentity: fmt.Sprintf("****%03d", script.ID%1000), Status: status, Occupancy: occupancy,
+	}
+	if expires != nil {
+		formatted := expires.UTC().Format(time.RFC3339)
+		result.ExpiresAt = &formatted
+	}
+	return result, nil
+}
+
+// findScriptAddressProbe is shared by anonymous availability and the owned
+// status view. Neither probe has any path into ticket issuance.
+func findScriptAddressProbe(fresh *gorm.DB, host, path string) (script entity.UserScript, short bool, address string, err error) {
+	if scriptReservedPrefix(scriptFirstPathSegment(path)) {
+		return script, false, "", ErrScriptNotFound
+	}
+	key := shortEntryAddressKey(host, path)
+	err = fresh.Where("short_entry_address_key = ? AND enabled = ? AND deleted_at IS NULL", key, true).Take(&script).Error
+	short, address = err == nil, "https://"+host+path
+	switch {
+	case short:
+		normalized, _, err := validateScriptShortAddressForUseWithDB(fresh, script.ShortEntryAddress, host, true)
+		if err != nil || normalized != address {
+			return script, false, "", ErrScriptNotFound
+		}
+		var blocked int64
+		if err := fresh.Model(&entity.ScriptAddressReservation{}).Where("address_key = ? AND script_id = ?", key, blockedScriptAddressOwnerID).Count(&blocked).Error; err != nil {
+			return script, false, "", err
+		}
+		if blocked > 0 {
+			return script, false, "", ErrScriptNotFound
+		}
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		script, err = ResolvePublicScriptWithDB(fresh, host, path)
+		if err != nil {
+			return script, false, "", err
+		}
+		// Legacy addresses requiring a separate header cannot be tested by URL alone.
+		if script.LauncherLocator == nil || !script.LauncherBearerEnabled || BuildScriptCommandURL(script) != address {
+			return script, false, "", ErrScriptNotFound
+		}
+	default:
+		return script, false, "", err
+	}
+	return script, short, address, nil
+}
+
+func scriptAddressOccupancy(fresh *gorm.DB, script entity.UserScript, now time.Time) (string, error) {
 	var session entity.ScriptRunSession
-	err = fresh.Where("lease_slot = ?", script.ID).Take(&session).Error
-	if !errors.Is(err, gorm.ErrRecordNotFound) && (err != nil || ScriptRunSessionUsableAt(session, now)) {
-		return false
+	err := fresh.Where("lease_slot = ?", script.ID).Take(&session).Error
+	if err == nil && ScriptRunSessionUsableAt(session, now) {
+		return "occupied", nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
 	}
 	var pending int64
-	return fresh.Model(&entity.ScriptExchangeToken{}).Where("script_id = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?", script.ID, "exchange", now).Count(&pending).Error == nil && pending == 0
+	if err = fresh.Model(&entity.ScriptExchangeToken{}).Where("script_id = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?", script.ID, "exchange", now).Count(&pending).Error; err != nil {
+		return "", err
+	}
+	if pending != 0 {
+		return "pending", nil
+	}
+	return "free", nil
 }

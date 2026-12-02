@@ -30,6 +30,10 @@ func scriptHostBoundary(db *gorm.DB, entry func(*gin.Context) bool) gin.HandlerF
 			}
 		}
 		reject := func() { c.Header("Cache-Control", "no-store"); c.AbortWithStatus(http.StatusNotFound) }
+		if c.Request.URL.Path == scriptLaunchInspectPath && !scriptLaunchInspectTransportAllowed(c) {
+			reject()
+			return
+		}
 		// Apply before address probes and CORS: the legacy platform role also
 		// includes implicit local aliases that cannot receive agreement credentials.
 		if agreementRoute(c.Request.URL.Path) && !service.IsConfiguredSiteAuthority(c.Request.Host) {
