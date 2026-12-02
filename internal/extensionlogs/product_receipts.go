@@ -57,6 +57,9 @@ func (s *Store) AppendReceipt(ctx context.Context, owner int32, meta Session, ba
 	// particular an evicted payload can still prove an exact lost response.
 	proof, err := j.LookupReceiptProof(ctx, owner, meta, batch)
 	if err == nil {
+		if s.projectionIndex == nil && !s.projectionDirty {
+			s.queueProjectionRepair()
+		}
 		return proof, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -71,7 +74,34 @@ func (s *Store) AppendReceipt(ctx context.Context, owner int32, meta Session, ba
 	if err = s.sweepReceiptBudget(p, s.now().UTC(), false); err != nil {
 		return ReceiptProof{}, err
 	}
-	return j.LookupReceiptProof(ctx, owner, meta, batch)
+	proof, err = j.LookupReceiptProof(ctx, owner, meta, batch)
+	if err == nil {
+		s.refreshReceiptScope(ctx, p, receiptScope(owner, meta))
+	}
+	return proof, err
+}
+
+func (s *Store) refreshReceiptScope(ctx context.Context, p Policy, scope sessionKey) {
+	// SQLite proof remains valid even when the filesystem view cannot be
+	// written. Normal maintenance retries and reports projection errors.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if s.syncReceiptProjection(ctx, p, s.now().UTC(), &scope) != nil || s.projectionDirty {
+		s.queueProjectionRepair()
+	}
+}
+
+func (s *Store) queueProjectionRepair() {
+	s.projectionDirty = true
+	now := s.now()
+	if now.Before(s.projectionRetryAt) {
+		return
+	}
+	s.projectionRetryAt = now.Add(time.Minute)
+	select {
+	case s.wakeCleanup <- struct{}{}:
+	default:
+	}
 }
 
 func (j *ReceiptJournal) sweepExpired(ctx context.Context) error {

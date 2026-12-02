@@ -184,6 +184,9 @@ type Store struct {
 	legacyBudgetBytes int64
 	recoveredStaging  bool
 	wakeCleanup       chan struct{}
+	projectionDirty   bool
+	projectionIndex   *projectionIndex
+	projectionRetryAt time.Time
 	// v1.1 snapshot expiry is independent of receipt scans and quotas.
 	d04Mu   sync.Mutex
 	wakeD04 chan struct{}
@@ -490,7 +493,15 @@ func (s *Store) sweepReceipts() error {
 	} else {
 		clear(s.pending)
 	}
-	return s.sweepReceiptBudget(p, now, true)
+	retained := s.sweepReceiptBudget(p, now, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	projected := s.syncReceiptProjection(ctx, p, now, nil)
+	s.projectionDirty = projected != nil
+	if projected == nil {
+		s.projectionRetryAt = time.Time{}
+	}
+	return errors.Join(retained, projected)
 }
 func (s *Store) RunCleanup(ctx context.Context, onError func(error)) {
 	var errorMu sync.Mutex
@@ -656,6 +667,12 @@ func (s *Store) Append(owner int32, b Batch) error {
 	s.files[x.name] = x
 	s.latest[key] = x
 	delete(s.pending, key)
+	if s.projectionIndex != nil {
+		// This compatibility writer is separate from the current wire route.
+		// Its newly written bytes still share the disk budget with the view.
+		s.projectionIndex = nil
+		s.queueProjectionRepair()
+	}
 	return nil
 }
 

@@ -247,6 +247,9 @@ func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
 	if !force && now.Before(s.nextSweep) && s.legacyBudgetBytes+journal < budget {
 		return nil
 	}
+	// Expiry and capacity reclamation may remove rows from any launch; the
+	// derived JSONL views must reconcile against the post-retention journal.
+	s.projectionDirty = true
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	if err = j.sweepExpired(ctx); err != nil {
