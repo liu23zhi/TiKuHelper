@@ -320,6 +320,7 @@ func devicePoolActiveScope(db *gorm.DB) (string, []any) {
 // 两库都能过，但那只是把口径分散到 SQL 字符串里，将来改口径要改两地方言分支。
 // 逐行取回 + Go 侧累加让「一个式子」只有一处实现（devicePoolSlotWeight）。
 //
+// 会话按读时心跳判断（141 §5.4）：只回收超时的临时浏览器槽，不撤销宿主绑定。
 // 代价是一次返回 N 行而不是一个标量。设备行数量级是「个位数~几十」，可接受。
 //
 // ## 撤销的行不占槽位
@@ -351,28 +352,53 @@ func countDeviceSlots(db *gorm.DB, userID int32, lockRows bool) (int, error) {
 	if lockRows && db.Dialector.Name() == "mysql" {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	selectClause := "id AS id"
+	columns := []string{"id"}
 	if devicePoolSessionCountColumnAvailable(db) {
-		selectClause = "id AS id, session_count AS session_count"
+		columns = append(columns, "session_count", "last_seen_at")
+		if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "session_reported_at") {
+			columns = append(columns, "session_reported_at")
+		}
 	}
 	var rows []devicePoolSessionCountRow
-	if err := query.Select(selectClause).Find(&rows).Error; err != nil {
+	if err := query.Select(columns).Find(&rows).Error; err != nil {
 		return 0, err
 	}
+	now := time.Now()
 	total := 0
 	for _, row := range rows {
-		total += devicePoolSlotWeight(row.SessionCount)
+		var count int32
+		if row.SessionCount != nil {
+			count = DeviceSessionCountForQuota(*row.SessionCount, row.SessionReportedAt, row.LastSeenAt, now)
+		}
+		total += devicePoolSlotWeight(count)
 	}
 	return total, nil
 }
 
-// devicePoolSessionCountRow 是计数口径的一次取行（只需要 id 与 session_count）。
+// DeviceSessionCountForQuota is the read-time count shared by the quota total
+// and the per-device quota view. It does not update or revoke the binding.
+func DeviceSessionCountForQuota(stored int32, reportedAt, lastSeenAt *time.Time, now time.Time) int32 {
+	heartbeat := reportedAt
+	if heartbeat == nil {
+		heartbeat = lastSeenAt // historical schemas use the activity timestamp
+	}
+	if heartbeat == nil || heartbeat.IsZero() {
+		// A legacy count with no timestamp cannot be proven stale; preserve it
+		// until a new heartbeat supplies one.
+		return stored
+	}
+	return int32(effectiveDeviceSessionCount(int(stored), heartbeat, now))
+}
+
+// devicePoolSessionCountRow 是计数口径的一次取行。
 type devicePoolSessionCountRow struct {
 	ID int64 `gorm:"column:id"`
 	// SessionCount 用指针：老库/手建表可能允许 NULL，而 NULL 在此处的语义
 	// 与 0 相同（都是「没有活跃会话」）。直接扫进 int32 会在 NULL 上报错 ——
 	// 那样计数失败会让 CanUseDevice fail-open，等于设备上限整体静默失效。
-	SessionCount *int32 `gorm:"column:session_count"`
+	SessionCount      *int32     `gorm:"column:session_count"`
+	LastSeenAt        *time.Time `gorm:"column:last_seen_at"`
+	SessionReportedAt *time.Time `gorm:"column:session_reported_at"`
 }
 
 // DevicePoolMinSlotWeight 是每台已绑定设备贡献的最小槽位数（141 §2 的 `1`）。
@@ -387,14 +413,11 @@ const DevicePoolMinSlotWeight = 1
 // 全仓「一台设备占几个槽位」只有这一处判断（CountDevices 调它）。
 // 负数按 1 处理：脏数据（手工改库/未来字段语义变化）不该让某台设备贡献 0 或
 // 负槽位 —— 那会让 used 变小，表现为「槽位凭空多出来」。
-func devicePoolSlotWeight(sessionCount *int32) int {
-	if sessionCount == nil {
+func devicePoolSlotWeight(sessionCount int32) int {
+	if sessionCount < DevicePoolMinSlotWeight {
 		return DevicePoolMinSlotWeight
 	}
-	if *sessionCount < DevicePoolMinSlotWeight {
-		return DevicePoolMinSlotWeight
-	}
-	return int(*sessionCount)
+	return int(sessionCount)
 }
 
 // devicePoolSessionCountColumnAvailable 判断 session_count 列是否已就绪（141 §3.1 新增列）。

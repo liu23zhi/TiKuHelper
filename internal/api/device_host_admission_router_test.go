@@ -152,7 +152,7 @@ func TestHostAdmissionRealRouteCreatesOneZeroSessionSlotThenOwnHeartbeatWorks(t 
 	}
 	r, db := newHostAdmissionRouter(t)
 	const base = "/api/user/device-admission"
-	tokenID := seedHostAccount(t, db, 913, "local-fixture-913", 4)
+	tokenID := seedHostAccount(t, db, 913, "local-fixture-913", 3)
 	seedHostAccount(t, db, 914, "local-fixture-914", 2)
 	const auth = "Bearer local-fixture-913"
 	const heartbeat = "/api/user/device-sessions"
@@ -204,6 +204,39 @@ func TestHostAdmissionRealRouteCreatesOneZeroSessionSlotThenOwnHeartbeatWorks(t 
 		if err := db.Model(model).Count(&count).Error; err != nil || count != want {
 			t.Fatalf("unrelated state changed: %T count=%d err=%v", model, count, err)
 		}
+	}
+	const second = `{"deviceId":"exe:another","clientInstance":"fixture-another"}`
+	checkQuota := func(wantUsed, wantSessions int) {
+		t.Helper()
+		out := hostFixtureRequest(r, http.MethodGet, "/api/user/device-quota", auth, "", "")
+		var data struct {
+			Used    int
+			Devices []struct{ SessionCount int }
+		}
+		if out.Code != http.StatusOK || json.Unmarshal(out.Body.Bytes(), &data) != nil || data.Used != wantUsed ||
+			len(data.Devices) != 1 || data.Devices[0].SessionCount != wantSessions {
+			t.Fatalf("quota did not report %d used and %d live sessions: %d %s", wantUsed, wantSessions, out.Code, out.Body)
+		}
+	}
+	checkQuota(3, 3)
+	if out := hostFixtureRequest(r, http.MethodPost, base, auth, "", second); out.Code != http.StatusForbidden {
+		t.Fatalf("fresh browser sessions did not count toward atomic admission: %d", out.Code)
+	}
+	if err := db.Model(&entity.AccountDeviceBinding{}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("denied admission added a binding: %d %v", count, err)
+	}
+	if err := db.Model(&latest).UpdateColumn("session_reported_at", time.Now().Add(-4*time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkQuota(1, 0)
+	if out := hostFixtureRequest(r, http.MethodPost, base, auth, "", second); out.Code != http.StatusOK {
+		t.Fatalf("stale browser sessions kept preventing atomic admission: %d", out.Code)
+	}
+	if used, err := service.CountDevices(db, 913); err != nil || used != 2 {
+		t.Fatalf("both hosts should still contribute one slot each: %d %v", used, err)
+	}
+	if err := db.First(&latest, row.ID).Error; err != nil || latest.SessionCount != 3 || latest.RevokedAt != nil {
+		t.Fatalf("aging temporary slots should not change the original binding: %v", err)
 	}
 }
 

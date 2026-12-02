@@ -79,6 +79,14 @@ func adminRestoreSeedBinding(t *testing.T, db *gorm.DB, userID int32, device str
 	return binding
 }
 
+func adminRestoreSeedActiveBinding(t *testing.T, db *gorm.DB, userID int32, device string, sessions int32) {
+	t.Helper()
+	adminRestoreSeedBinding(t, db, userID, device, sessions)
+	if err := service.ReportDeviceSessionCount(db, userID, device, int(sessions), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func adminRestoreReadBinding(t *testing.T, db *gorm.DB, id int64) entity.AccountDeviceBinding {
 	t.Helper()
 	var row entity.AccountDeviceBinding
@@ -180,7 +188,7 @@ func TestAdminDeviceRestoreOnlyChosenAccountAndPreservesRevocation(t *testing.T)
 	other := seedDeviceUserUser(t, db, "fixture-t18-b", 0, 0)
 	a := adminRestoreSeedBinding(t, db, owner.ID, adminRestoreDevice, 5)
 	b := adminRestoreSeedBinding(t, db, other.ID, adminRestoreDevice, 4)
-	adminRestoreSeedBinding(t, db, owner.ID, "exe:t18-other-usage-fixture", 2)
+	adminRestoreSeedActiveBinding(t, db, owner.ID, "exe:t18-other-usage-fixture", 2)
 
 	rule := adminRestoreBan(t, db, router, adminRestoreDevice, "fixture global restriction")
 	beforeA := adminRestoreReadBinding(t, db, a.ID)
@@ -257,7 +265,7 @@ func TestAdminDeviceRestoreUsesEffectiveQuotaAndBans(t *testing.T) {
 			level := seedDeviceUserLevel(t, db, 1, 1)
 			owner := seedDeviceUserUser(t, db, "fixture-t18-quota", level, tc.limit)
 			original := adminRestoreSeedBinding(t, db, owner.ID, adminRestoreDevice, 5)
-			adminRestoreSeedBinding(t, db, owner.ID, "exe:t18-other-quota-fixture", 2)
+			adminRestoreSeedActiveBinding(t, db, owner.ID, "exe:t18-other-quota-fixture", 2)
 			rule := adminRestoreBan(t, db, router, adminRestoreDevice, "fixture quota rule")
 			before := adminRestoreReadBinding(t, db, original.ID)
 

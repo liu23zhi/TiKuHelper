@@ -26,6 +26,7 @@ package service
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -211,6 +212,54 @@ func TestDeviceSlotsSessionCountIsCurrentNotPeak(t *testing.T) {
 	}
 	if stored.SessionCount != 0 {
 		t.Fatalf("上报归 0 后库里必须真的是 0，实际 %d", stored.SessionCount)
+	}
+}
+
+func TestDeviceSlotsStaleHeartbeatReleasesOnlyTemporarySlots(t *testing.T) {
+	for _, migrated := range []bool{true, false} {
+		t.Run("dedicated-heartbeat-column="+strconv.FormatBool(migrated), func(t *testing.T) {
+			db := newDeviceConflictTestDB(t, migrated)
+			const owner int32 = 4008
+			const device = "exe-stale-heartbeat"
+			level := seedDevicePoolLevel(t, db, owner, 3)
+			seedDevicePoolUser(t, db, owner, level)
+			mustRegisterDeviceWithInstance(t, db, owner, device, "host-instance")
+			now := time.Now()
+			writeReport := func(count int, received time.Time) {
+				t.Helper()
+				if err := ReportDeviceSessionCount(db, owner, device, count, received); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeReport(3, now)
+			if used := mustCountDevices(t, db, owner); used != 3 {
+				t.Fatalf("fresh sessions: got %d slots, want 3", used)
+			}
+			if got := InspectDeviceAccessWithDB(db, owner, "second-device"); got.Allowed || got.Reason != DevicePoolReasonLimitExceeded {
+				t.Fatalf("fresh temporary slots did not count towards quota: %+v", got)
+			}
+			writeReport(3, now.Add(-4*time.Minute))
+			if migrated {
+				// Requests other than heartbeat may refresh last_seen_at; that must
+				// not resurrect browser sessions after an explicit heartbeat expired.
+				if err := db.Model(&entity.AccountDeviceBinding{}).Where("user_id = ? AND device_id = ?", owner, device).UpdateColumn("last_seen_at", now).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if used := mustCountDevices(t, db, owner); used != 1 {
+				t.Fatalf("stale sessions: got %d slots, want only the host slot", used)
+			}
+			if got := InspectDeviceAccessWithDB(db, owner, "second-device"); !got.Allowed {
+				t.Fatalf("expired temporary slots continued blocking admission: %+v", got)
+			}
+			if count, _, _ := readBindingSessionState(t, db, owner, device, migrated); count != 3 {
+				t.Fatalf("quota reads irreversibly changed the stored count to %d", count)
+			}
+			writeReport(2, now)
+			if used := mustCountDevices(t, db, owner); used != 2 {
+				t.Fatalf("successful heartbeat did not restore fresh sessions: got %d slots, want 2", used)
+			}
+		})
 	}
 }
 
