@@ -75,6 +75,16 @@ func TestScriptRevokeNotice(t *testing.T) {
 			want: ScriptRevokeNotice{Level: ScriptNoticeNone},
 		},
 		{
+			name: "客户端正常归还：不误报心跳中断",
+			in: ScriptRevokeNoticeInput{
+				RevokedAt:     &revokedAt,
+				RevokedReason: "client_ended",
+				ExpiresAt:     now.Add(time.Hour),
+				Now:           now,
+			},
+			want: ScriptRevokeNotice{Level: ScriptNoticeNone},
+		},
+		{
 			name: "管理员撤销：提示但不报警",
 			in: ScriptRevokeNoticeInput{
 				RevokedAt:     &revokedAt,

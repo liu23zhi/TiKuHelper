@@ -51,7 +51,7 @@ type ScriptRevokeNotice struct {
 //
 //  1. 没有 revoked_at      → none（在跑或到寿，都正常）
 //  2. reason == heartbeat  → warning + 指向客户端的文案
-//  3. reason == user_closed→ none（用户自己关的，不该再提醒他）
+//  3. reason == user_closed / client_ended → none（正常关闭或归还，不报警）
 //  4. reason == admin      → info（不是你自己关的，需要知道）
 //  5. 其它（空/未知）      → info，且**原样保留 reason**
 //
@@ -79,7 +79,7 @@ func BuildScriptRevokeNotice(in ScriptRevokeNoticeInput) ScriptRevokeNotice {
 			Reason:  in.RevokedReason,
 			Message: "答题令牌已撤销：客户端心跳中断。请检查考试客户端是否仍在运行（可能已崩溃或断网），然后重新获取命令启动。",
 		}
-	case entity.ScriptRevokeReasonUserClosed:
+	case entity.ScriptRevokeReasonUserClosed, entity.ScriptRevokeReasonClientEnded:
 		// 用户主动关闭，无需再次提醒。
 		return ScriptRevokeNotice{Level: ScriptNoticeNone}
 	case entity.ScriptRevokeReasonAdminRevoked:

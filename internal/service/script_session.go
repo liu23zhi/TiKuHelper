@@ -171,6 +171,7 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 			ExpiresAt:     expiresAt,
 		}
 		if lease != nil {
+			session.EndOriginHash = activation.EndOriginHash
 			session.LeaseSlot = &session.ScriptID
 			session.SourceZoneHash = zoneHash
 			session.LastHeartbeatAt = &now
@@ -197,6 +198,12 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 // ResolveScriptRunSessionWithDB validates the bearer session and identity and
 // returns the bound user and dedicated access-token context for search billing.
 func ResolveScriptRunSessionWithDB(db *gorm.DB, authorization, identity string, clientIP ...string) (AccessTokenAuthContext, entity.ScriptRunSession, error) {
+	return resolveScriptSession(db, authorization, identity, false, clientIP...)
+}
+
+// allowEnded is used exclusively to acknowledge a lost /end response. All
+// identity, origin-zone, account, script and key checks remain in force.
+func resolveScriptSession(db *gorm.DB, authorization, identity string, allowEnded bool, clientIP ...string) (AccessTokenAuthContext, entity.ScriptRunSession, error) {
 	tokenValue, err := parseBasicToken(authorization)
 	if err != nil {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本运行会话令牌不能为空")
@@ -218,7 +225,9 @@ func ResolveScriptRunSessionWithDB(db *gorm.DB, authorization, identity string, 
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, err
 	}
 	now := time.Now()
-	if !ScriptRunSessionUsableAt(session, now) {
+	ended := allowEnded && session.RevokedAt != nil && session.LeaseSlot == nil && session.SourceZoneHash != "" &&
+		session.RevokedReason == entity.ScriptRevokeReasonClientEnded && now.Before(session.ExpiresAt)
+	if !ended && !ScriptRunSessionUsableAt(session, now) {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本运行会话已过期或撤销")
 	}
 	identityHash := hashScriptSecret(identity)

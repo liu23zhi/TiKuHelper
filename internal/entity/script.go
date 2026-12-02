@@ -20,6 +20,8 @@ const (
 	// ScriptRevokeReasonUserClosed 表示用户自己关闭了脚本。
 	// 这是用户主动行为，通知区**不应**报警，只作为历史记录保留。
 	ScriptRevokeReasonUserClosed = "user_closed"
+	// ClientEnded retires only the authenticated run, not the script or its funding.
+	ScriptRevokeReasonClientEnded = "client_ended"
 	// ScriptRevokeReasonAdminRevoked 表示管理员强制撤销。
 	// 与 user_closed 分开是因为用户需要知道「不是我自己关的」。
 	ScriptRevokeReasonAdminRevoked = "admin_revoked"
@@ -109,6 +111,7 @@ type ScriptExchangeToken struct {
 	VersionID               int32      `gorm:"column:version_id;not null;default:0;index" json:"-"`
 	Purpose                 string     `gorm:"column:purpose;type:varchar(16);not null;default:exchange;index" json:"-"`
 	LaunchAddress           string     `gorm:"column:launch_address;type:varchar(512);not null;default:''" json:"-"`
+	EndOriginHash           string     `gorm:"column:end_origin_hash;type:char(64);not null;default:''" json:"-"` // Captured with the exact HTTPS origin in the activation-ticket response.
 	AuthorizationKind       string     `gorm:"column:authorization_kind;type:varchar(8);not null;default:''" json:"-"`
 	AuthorizationGeneration int64      `gorm:"column:authorization_generation;not null;default:0" json:"-"`
 	TokenHash               string     `gorm:"column:token_hash;type:char(64);not null;uniqueIndex" json:"-"`
@@ -135,6 +138,7 @@ type ScriptRunSession struct {
 	// LeaseSlot is unique while a managed run owns the script. NULL preserves
 	// retired and historical sessions without making the old rows exclusive.
 	LeaseSlot       *int32     `gorm:"column:lease_slot;uniqueIndex" json:"-"`
+	EndOriginHash   string     `gorm:"column:end_origin_hash;type:char(64);not null;default:''" json:"-"` // Only new leases may self-revoke on their exact issued HTTPS origin.
 	SourceZoneHash  string     `gorm:"column:source_zone_hash;type:char(64);not null;default:''" json:"-"`
 	LastHeartbeatAt *time.Time `gorm:"column:last_heartbeat_at" json:"-"`
 	ActivatedAt     time.Time  `gorm:"column:activated_at;not null;index" json:"activatedAt"`
@@ -150,6 +154,7 @@ type ScriptRunSession struct {
 	//   heartbeat_timeout → 托管会话心跳中断，被后来者抢占。**要报警**：
 	//                       用户没主动做任何事，是客户端出了问题。
 	//   user_closed       → 用户自己关闭脚本。**不报警**。
+	//   client_ended      → 持有效回执的客户端正常归还这一条租约。**不报警**。
 	//   admin_revoked     → 管理员强制撤销。**要提示**，但措辞与前者不同。
 	//
 	// ⚠️ 「到期」不是撤销，不得写本列。到寿是正常结束，每次都报警会让
