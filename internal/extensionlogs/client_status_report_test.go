@@ -196,40 +196,6 @@ func TestAppendClientStatusReportRejectsInvalidDeviceID(t *testing.T) {
 	}
 }
 
-// Exercise both real stores using the same device identifier; admin results
-// must use receipt pseudonyms and must not split one device into two.
-func TestDeviceStatusReadsClientStatusReports(t *testing.T) {
-	ctx := context.Background()
-	s := New(newPrivateStoreDir(t))
-	s.now = func() time.Time { return time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC) }
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
-	const owner = 91
-	meta := receiptFixtureMeta()
-	meta.DeviceID = devA
-	// A report-only device remains visible even when no receipt journal exists.
-	if err := s.AppendClientStatusReport(owner, devB, ClientStatusReport{QueuedBatches: 3}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := s.DeviceStatus(ctx, owner)
-	const maskedB = "h:125cf4ff4bab36ca6869740524f3fbc3d8c91d8fe74b6608e1fbc6f8bdac2df1"
-	if err != nil || len(rows) != 1 || rows[0].DeviceID != maskedB || rows[0].State != DiagnosticStatePending {
-		t.Errorf("report-only device = %+v, error = %v, want a pseudonymous pending device", rows, err)
-	}
-
-	if _, err := s.AppendReceipt(ctx, owner, meta, receiptFixtureBatch(801, receiptFixtureEvent(1, "2026-11-30T09:00:00.000Z"))); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AppendClientStatusReport(owner, meta.DeviceID, ClientStatusReport{QueuedBatches: 2, LastError: "network.timeout"}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err = s.DeviceStatus(ctx, owner)
-	const maskedA = "h:46ac73f6294006998319d6fcb520bb0570fdc3f93f5d82e2d27498d049fc6a92"
-	if err != nil || len(rows) != 2 || rows[0].DeviceID != maskedB || rows[0].State != DiagnosticStatePending ||
-		rows[1].DeviceID != maskedA || rows[1].State != DiagnosticStateReceived || rows[1].ReceiptCount != 1 {
-		t.Fatalf("merged devices = %+v, error = %v, want two unique pseudonyms with receipt taking precedence", rows, err)
-	}
-}
-
 func TestClientStatusReportsReadOnlyExpiryAndSanitization(t *testing.T) {
 	s := newStatusTestStore(t)
 	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
@@ -281,38 +247,6 @@ func TestUnmarkedClientStatusDoesNotImplyNone(t *testing.T) {
 	}
 	if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, raw) {
 		t.Fatal("suppression must not modify legacy files")
-	}
-}
-
-// 跨平台源码断言：DeviceStatus 内部必须调用 SummarizeDeviceStatusWithReports
-// 并读取 ClientStatusReports。
-//
-// 为什么用源码断言：上面的真实调用断言在 Windows 上会被 SKIP，而「接线丢了」
-// 正是最可能发生的回归（实现改回 SummarizeDeviceStatus 只改一行，
-// 所有纯函数用例依然全绿）。源码断言能在这台机器上抓住它。
-//
-// 这是有意的取舍：它比真实调用弱（不验证语义），但比「跳过」强得多 ——
-// 一个会在本机变红的弱断言，优于一个永远不执行强的断言。
-func TestDeviceStatusSourceMentionsReports(t *testing.T) {
-	raw, err := os.ReadFile("device_status.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(raw)
-	start := strings.Index(src, "func (s *Store) DeviceStatus(")
-	if start < 0 {
-		t.Fatal("DeviceStatus not found in device_status.go")
-	}
-	// 只看 DeviceStatus 函数体，避免被文件里其他函数的同类调用误判。
-	body := src[start:]
-	if end := strings.Index(body[1:], "\nfunc "); end >= 0 {
-		body = body[:end+1]
-	}
-	if !strings.Contains(body, "ClientStatusReports(") {
-		t.Fatal("DeviceStatus does not read client status reports — 上报存了也不会进入设备视图")
-	}
-	if !strings.Contains(body, "SummarizeDeviceStatusWithReports(") {
-		t.Fatal("DeviceStatus does not merge reports — 它调用了旧版 SummarizeDeviceStatus，上报被丢弃")
 	}
 }
 

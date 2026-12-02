@@ -8,7 +8,12 @@ import (
 )
 
 func EnsureAgreementSchema(db *gorm.DB) error {
-	if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.AgreementDecision{}); err != nil {
+	if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.AgreementDecision{}, &entity.D04DiagnosticDeviceBinding{}); err != nil {
+		return err
+	}
+	// On fresh installs the device-pool migration creates the account bindings
+	// table later. Only add the generation column here for existing tables.
+	if err := ensureAccountDeviceBindingD04Generation(db); err != nil {
 		return err
 	}
 	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.AgreementHead{ID: 1}).Error

@@ -290,3 +290,45 @@ func TestAccountDeviceBindingsMigrationHasNoUserBackfill(t *testing.T) {
 		t.Fatal("设备池迁移不该 AutoMigrate entity.User{}（那会连带建 users 表并暗示回填）")
 	}
 }
+
+// Legacy databases already carrying the original migration marker still need
+// the newly modeled D04 column before the ordinary device lifecycle can write.
+func TestEnsureAccountDeviceBindingsSchemaAddsD04GenerationBeforeLegacyMarker(t *testing.T) {
+	db := newAccountDeviceBindingTestDB(t)
+	if err := db.Exec(`CREATE TABLE account_device_bindings (
+		id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, device_id TEXT NOT NULL,
+		first_seen_at DATETIME, last_seen_at DATETIME, created_at DATETIME, updated_at DATETIME,
+		last_ip VARCHAR(45) NOT NULL DEFAULT ''
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO account_device_bindings (id,user_id,device_id,last_ip) VALUES (17,4,'owned-device','192.0.2.9')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := setSystemSettingFlag(db, accountDeviceBindingsSchemaV1Key); err != nil {
+		t.Fatal(err)
+	}
+	assertRow := func(want int64) {
+		t.Helper()
+		var generation int64
+		var device, lastIP string
+		if err := db.Raw("SELECT d04_generation, device_id, last_ip FROM account_device_bindings WHERE id = 17 AND user_id = 4").Row().
+			Scan(&generation, &device, &lastIP); err != nil || generation != want || device != "owned-device" || lastIP != "192.0.2.9" {
+			t.Fatalf("legacy binding changed or D04 column missing: generation=%d device=%q ip=%q err=%v", generation, device, lastIP, err)
+		}
+	}
+	if err := ensureAccountDeviceBindingsSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	assertRow(0)
+	if err := db.Exec("UPDATE account_device_bindings SET d04_generation = 7 WHERE id = 17").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureAccountDeviceBindingsSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureAgreementSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	assertRow(7)
+}

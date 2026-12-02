@@ -113,9 +113,9 @@ func (s AgreementStore) Publish(id, rev int64) (r entity.AgreementRelease, err e
 		if used != 0 {
 			return ErrAgreementConflict
 		}
-		if d.Version == ApprovedDiagnosticAgreementVersion {
+		if isReservedDiagnosticAgreementVersion(d.Version) {
 			if d.Summary != approvedDiagnosticAgreementSummary ||
-				!IsApprovedDiagnosticAgreement(d.Version, AgreementContentHash(d.Body)) {
+				!isDiagnosticReceiptAgreement(d.Version, AgreementContentHash(d.Body)) {
 				return ErrAgreementInput
 			}
 		}

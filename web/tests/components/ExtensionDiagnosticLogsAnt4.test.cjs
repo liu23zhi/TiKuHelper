@@ -218,7 +218,7 @@ test('admin sees finite diagnostic states only for the selected user, without ex
   assert.ok(area().text().includes(known))
   const items = area().findAll('li').map(row => row.text())
   assert.equal(items.length, 5)
-  for (const [id, label] of [['fixture-empty', '未产生'], ['fixture-queued', '待上传'], ['fixture-error', '上传失败'], ['fixture-unknown', '状态未知']]) {
+  for (const [id, label] of [['fixture-empty', '未产生（本次观察确认未产生可回传事件）'], ['fixture-queued', '待上传'], ['fixture-error', '上传失败'], ['fixture-unknown', '状态未知']]) {
     assert.ok(items.find(line => line.startsWith(id) && line.includes(label)), id + ': ' + label)
   }
   assert.match(area().text(), /客户端最近一次上报.*非实时/)

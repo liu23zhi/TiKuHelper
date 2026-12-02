@@ -12,48 +12,94 @@ var ErrDiagnosticConsent = errors.New("current diagnostic agreement not accepted
 // installation receipt. The published head cannot advance before use completes.
 // No registration, accounting, lease renewal or consent write is performed.
 func (s AgreementStore) WithDiagnosticConsent(c AgreementCredentials, use func(owner int32) error) error {
+	return s.withDiagnosticConsent(c, false, func(owner int32, _ string) error {
+		return use(owner)
+	})
+}
+
+// WithDiagnosticStatusConsent checks the distinct D04 capability while the
+// publication and installation locks are held. The installation ID is
+// server-derived; this does not validate a client-supplied running-device ID.
+// Callers must enforce run-device binding before using this for writes.
+func (s AgreementStore) WithDiagnosticStatusConsent(c AgreementCredentials, use func(owner int32, agreementDeviceID string) error) error {
+	return s.withDiagnosticConsent(c, true, use)
+}
+
+func (s AgreementStore) withDiagnosticConsent(c AgreementCredentials, status bool, use func(int32, string) error) error {
 	if c.Secret == "" || c.Authorization == "" {
 		return ErrAgreementProof
 	}
 	return s.DB.Transaction(func(tx *gorm.DB) error {
-		head, err := agreementDecisionHead(tx)
+		grant, err := diagnosticConsentLocked(tx, c, status)
 		if err != nil {
 			return err
 		}
-		// An explicit withdrawal takes the exclusive lock for this same
-		// installation; no upload can commit after that withdrawal succeeds.
-		d, owner, kind, err := agreementPrincipal(tx, c, "SHARE")
-		if err != nil {
-			return err
-		}
-		if owner == nil {
-			return ErrAgreementProof
-		}
-		if head.ReleaseID == 0 {
-			return ErrDiagnosticConsent
-		}
-		release, err := agreementDecisionRelease(tx, head)
-		if err != nil {
-			return err
-		}
-		current, err := readEffectiveAgreementDecision(tx, release, d.ID)
-		if err != nil {
-			return err
-		}
-		if !current.state.Accepted || !IsApprovedDiagnosticAgreement(release.Version, current.state.ContentHash) {
-			return ErrDiagnosticConsent
-		}
-		consentUser, consentKind := current.initial.UserID, current.initial.ClientKind
-		if current.latest.ID != 0 {
-			consentUser, consentKind = current.latest.UserID, current.latest.ClientKind
-		}
-		// Anonymous plain-extension consent remains scoped to the same private
-		// installation proof. A lease must have expressly accepted as that owner.
-		if (consentUser != nil && *consentUser != *owner) ||
-			(kind == ClientKindExamClient && (consentUser == nil || consentKind != kind)) ||
-			(kind != ClientKindExamClient && consentKind == ClientKindExamClient) {
-			return ErrDiagnosticConsent
-		}
-		return use(*owner)
+		return use(grant.owner, grant.installation)
 	})
+}
+
+type diagnosticConsentGrant struct {
+	owner        int32
+	installation string
+	releaseID    int64
+	epoch        int64
+}
+
+// This helper acquires the release/consent locks inside the caller's
+// transaction. The binding path needs to hold these during ordinary admission
+// and the eventual use of an associated device. On repeatable-read databases,
+// callers must not have established a consistent-read snapshot already.
+func diagnosticConsentLocked(tx *gorm.DB, c AgreementCredentials, status bool) (diagnosticConsentGrant, error) {
+	if c.Secret == "" || c.Authorization == "" {
+		return diagnosticConsentGrant{}, ErrAgreementProof
+	}
+	head, err := agreementDecisionHead(tx)
+	if err != nil {
+		return diagnosticConsentGrant{}, err
+	}
+	// An explicit withdrawal takes the exclusive lock for this same
+	// installation; no upload can commit after that withdrawal succeeds.
+	d, owner, kind, err := agreementPrincipal(tx, c, "SHARE")
+	if err != nil {
+		return diagnosticConsentGrant{}, err
+	}
+	if owner == nil {
+		return diagnosticConsentGrant{}, ErrAgreementProof
+	}
+	if head.ReleaseID == 0 {
+		return diagnosticConsentGrant{}, ErrDiagnosticConsent
+	}
+	release, err := agreementDecisionRelease(tx, head)
+	if err != nil {
+		return diagnosticConsentGrant{}, err
+	}
+	current, err := readEffectiveAgreementDecision(tx, release, d.ID)
+	if err != nil {
+		return diagnosticConsentGrant{}, err
+	}
+	if !current.state.Accepted || (release.Version == approvedDiagnosticStatusAgreementVersion && release.Summary != approvedDiagnosticAgreementSummary) {
+		return diagnosticConsentGrant{}, ErrDiagnosticConsent
+	}
+	if status {
+		// Only an explicit decision for the reviewed digest may authorize
+		// new status fields, not a legacy version-only or anonymous receipt.
+		if !isDiagnosticStatusAgreement(release.Version, current.state.ContentHash) ||
+			current.latest.ID == 0 || d.UserID == nil || current.latest.UserID == nil {
+			return diagnosticConsentGrant{}, ErrDiagnosticConsent
+		}
+	} else if !isDiagnosticReceiptAgreement(release.Version, current.state.ContentHash) {
+		return diagnosticConsentGrant{}, ErrDiagnosticConsent
+	}
+	consentUser, consentKind := current.initial.UserID, current.initial.ClientKind
+	if current.latest.ID != 0 {
+		consentUser, consentKind = current.latest.UserID, current.latest.ClientKind
+	}
+	// Anonymous plain-extension consent remains scoped to the same private
+	// installation proof. A lease must have expressly accepted as that owner.
+	if (consentUser != nil && *consentUser != *owner) ||
+		(kind == ClientKindExamClient && (consentUser == nil || consentKind != kind)) ||
+		(kind != ClientKindExamClient && consentKind == ClientKindExamClient) {
+		return diagnosticConsentGrant{}, ErrDiagnosticConsent
+	}
+	return diagnosticConsentGrant{owner: *owner, installation: d.ID, releaseID: head.ReleaseID, epoch: current.state.Epoch}, nil
 }

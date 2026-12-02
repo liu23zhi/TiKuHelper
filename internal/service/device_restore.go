@@ -236,9 +236,11 @@ func restoreSelectedDeviceBinding(tx *gorm.DB, binding entity.AccountDeviceBindi
 	}
 	// Restore the binding only. Do not restore old process claims or invent a
 	// login/last-seen time. A restored binding consumes the ordinary one slot.
+	updates := map[string]any{"revoked_at": nil, "revoked_reason": "", "session_count": 0, "session_reported_at": nil}
+	advanceD04BindingGeneration(tx, updates)
 	res := deviceAdminSession(tx).Model(&entity.AccountDeviceBinding{}).
 		Where("id = ? AND user_id = ? AND revoked_at IS NOT NULL AND revoked_reason = ?", binding.ID, binding.UserID, entity.DeviceBindingRevokeReasonDeviceBanned).
-		Updates(map[string]any{"revoked_at": nil, "revoked_reason": "", "session_count": 0, "session_reported_at": nil})
+		Updates(updates)
 	if res.Error != nil {
 		return "", "", res.Error
 	}
@@ -246,4 +248,13 @@ func restoreSelectedDeviceBinding(tx *gorm.DB, binding entity.AccountDeviceBindi
 		return "", "", ErrDeviceHistoryUnavailable
 	}
 	return "restored", "", nil
+}
+
+// advanceD04BindingGeneration invalidates authorization from the previous
+// lifetime when a revoked binding is restored. Older device schemas do not
+// yet issue D04 authorization and can still restore a binding.
+func advanceD04BindingGeneration(db *gorm.DB, updates map[string]any) {
+	if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "d04_generation") {
+		updates["d04_generation"] = gorm.Expr("d04_generation + 1")
+	}
 }

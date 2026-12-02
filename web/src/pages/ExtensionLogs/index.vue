@@ -110,7 +110,7 @@ const levels = new Map(Object.entries({ debug: '调试', info: '信息', warn: '
 const eventLabel = code => labels.get(code) || '未识别事件'
 const levelLabel = code => levels.get(code) || '未知'
 const deviceStatusLabels = new Map([
-  ['none', '未产生（客户端上报无待传，且无有效接收回执）'], ['pending', '待上传'], ['failed', '上传失败'], ['unknown', '状态未知'],
+  ['none', '未产生（本次观察确认未产生可回传事件）'], ['pending', '待上传'], ['failed', '上传失败'], ['unknown', '状态未知'],
 ])
 function validDeviceStatus(row) {
   if (typeof row?.device_id !== 'string' || !row.device_id.trim()) return false

@@ -86,9 +86,9 @@ test('single-container Compose preserves mounts, ports, and graceful shutdown', 
   assert.ok(!Object.keys(backend.environment).some((key) => key.startsWith('EXTENSION_')));
 });
 
-async function request(port, encrypted = false, headers = {}, path = '/probe') {
+async function request(port, encrypted = false, headers = {}, path = '/probe', method = 'GET') {
   return new Promise((resolveRequest, reject) => {
-    const req = (encrypted ? https : http).get({ hostname: '127.0.0.1', port, path, headers, rejectUnauthorized: false, timeout: 1500, agent: false }, (res) => {
+    const req = (encrypted ? https : http).request({ hostname: '127.0.0.1', port, path, method, headers, rejectUnauthorized: false, timeout: 1500, agent: false }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (chunk) => { body += chunk; });
@@ -98,6 +98,7 @@ async function request(port, encrypted = false, headers = {}, path = '/probe') {
     });
     req.on('timeout', () => req.destroy(new Error('proxy probe timed out')));
     req.on('error', reject);
+    req.end();
   });
 }
 async function eventually(check, message, attempts = 120) {
@@ -200,6 +201,15 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
       assert.equal(agreement.headers.Forwarded[0], 'by=_tiku_agreement_gateway');
       assert.equal(agreement.headers['X-Forwarded-For'][0], originalPeer.headers['X-Forwarded-For'][0]);
       assert.notEqual(agreement.headers['X-Forwarded-For'][0], '198.51.100.99');
+      for (const path of ['/api/extension-logs/status', '/api/extension-logs/status/admission']) {
+        for (const method of ['POST', 'OPTIONS']) {
+          const status = await request(port, false, { 'X-Forwarded-For': '198.51.100.99' }, path + '?mode=extension', method);
+          assert.deepEqual(status.headers.Forwarded, ['by=_tiku_agreement_gateway']);
+          assert.deepEqual(status.headers['X-Forwarded-For'], originalPeer.headers['X-Forwarded-For']);
+        }
+        assert.equal((await request(port, false, {}, path)).headers.Forwarded, undefined);
+      }
+      assert.equal((await request(port, false, {}, '/api/extension-logs/status/sibling', 'POST')).headers.Forwarded, undefined);
       assert.equal(data.listen, '127.0.0.1:8061'); assert.equal(data.gateway, '1');
     }
     assert.equal(await websocket(ports[1]), 101);
@@ -215,6 +225,11 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
     successful(execute('docker', ['exec', name, 'sh', '-c', 'for key in /run/tiku-gateway/generation-*/*.key; do [ "$(stat -c %a "$key")" = 600 ] || exit 1; done']));
     const tlsData = await request(ports[2], true, { 'X-Forwarded-Proto': 'http' });
     assert.equal(tlsData.headers['X-Forwarded-Proto'][0], 'https');
+    for (const path of ['/api/extension-logs/status', '/api/extension-logs/status/admission']) {
+      const status = await request(ports[2], true, {}, path + '?mode=native_browser', 'POST');
+      assert.deepEqual(status.headers['X-Forwarded-Proto'], ['https']);
+      assert.deepEqual(status.headers.Forwarded, ['by=_tiku_agreement_gateway']);
+    }
     await writeFile(join(certs, 'new.private'), 'broken key');
     const original = 'server { listen 127.0.0.1:18081; server_name extra.example; return 204; }\n';
     await writeFile(join(extra, 'custom.conf'), `${original}\n# trigger safe reload with an external extension\n`);
@@ -248,6 +263,22 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
     const agreement = await request(ports[1], false, { 'X-Forwarded-For': '203.0.113.9' }, '/api/admin/agreements/records');
     assert.equal(agreement.headers.Forwarded[0], 'by=_tiku_agreement_gateway');
     assert.equal(agreement.headers['X-Forwarded-For'][0], '203.0.113.9');
+    for (const path of ['/api/extension-logs/status', '/api/extension-logs/status/admission']) {
+      for (const method of ['POST', 'OPTIONS']) {
+        for (const [xff, want] of [
+          ['203.0.113.9', ['203.0.113.9']],
+          ['2001:db8::7', ['2001:db8::7']],
+          [undefined, undefined],
+          ['203.0.113.9, 203.0.113.7', undefined],
+          [['203.0.113.9', '203.0.113.9'], undefined],
+        ]) {
+          const headers = xff === undefined ? {} : { 'X-Forwarded-For': xff };
+          const status = await request(ports[1], false, headers, path + '?mode=extension', method);
+          assert.deepEqual(status.headers.Forwarded, ['by=_tiku_agreement_gateway']);
+          assert.deepEqual(status.headers['X-Forwarded-For'], want);
+        }
+      }
+    }
     await eventually(async () => assert.equal(await peerSerial(ports[2], 'expiry.example'), '2C'), 'short-lived TLS snapshot accepted');
     await eventually(() => assert.match(successful(execute('docker', ['exec', name, '/app/container-gateway', '--healthcheck'])), /HTTP ready; HTTPS 未启用/), 'natural expiry disables TLS', 180);
 	    await eventually(() => assert.rejects(request(ports[2], true)), 'expired TLS listener removed');

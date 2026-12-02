@@ -76,17 +76,12 @@ func (s *Store) DeviceStatus(ctx context.Context, owner int32) ([]DeviceDiagnost
 		}
 		cursor = page.Next
 	}
-	// 上报读取失败只记降级为「没有上报」，不让整个设备视图坏掉：
-	// 状态上报是辅助信息，它读不出来不该让管理员看不到回执。
-	rawReports, err := s.ClientStatusReports(owner)
-	var reports map[string]ClientStatusReport
-	if err == nil {
-		reports = make(map[string]ClientStatusReport, len(rawReports))
-		for id, report := range rawReports {
-			// Both journal and historical receipt views use this pseudonym.
-			// Never place an original status-only device ID in the admin view.
-			reports[maskedDiagnosticID(receiptKey("device", id))] = report
-		}
+	// Only approved D04 snapshots are status evidence. The reader already
+	// keys them by receipt pseudonym; legacy status is never a fallback.
+	reports, err := s.D04StatusSnapshots(owner)
+	if err != nil {
+		// Status is auxiliary: a read error must not hide durable receipts.
+		reports = nil
 	}
 	return SummarizeDeviceStatusWithReports(entries, reports), nil
 }

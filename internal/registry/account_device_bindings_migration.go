@@ -83,6 +83,11 @@ func ensureAccountDeviceBindingsSchema(db *gorm.DB) error {
 	if err := ensureDevicePoolBindingSchema(db); err != nil {
 		return err
 	}
+	// The old flag covers only the original columns. Standalone legacy
+	// device migrations must materialize the modeled D04 column as well.
+	if err := ensureAccountDeviceBindingD04Generation(db); err != nil {
+		return err
+	}
 	if systemSettingFlagIsSet(db, accountDeviceBindingsSchemaV1Key) {
 		return nil
 	}
@@ -106,6 +111,21 @@ func ensureAccountDeviceBindingsSchema(db *gorm.DB) error {
 	if err := setSystemSettingFlag(db, accountDeviceBindingsSchemaV1Key); err != nil {
 		// 标记写失败不算迁移失败：结构已经建好，下次启动重跑是幂等的。
 		logger.SysLog(fmt.Sprintf("写入设备池迁移标记失败（下次启动会重跑，幂等）：%v", err))
+	}
+	return nil
+}
+
+// Only extend an existing legacy table; the modeled field is part of a fresh
+// account-device table. Agreement startup also uses this helper so an error
+// there keeps its existing fatal handling. Never reset a stored generation.
+func ensureAccountDeviceBindingD04Generation(db *gorm.DB) error {
+	binding := &entity.AccountDeviceBinding{}
+	m := db.Migrator()
+	if !m.HasTable(binding) || m.HasColumn(binding, "D04Generation") {
+		return nil
+	}
+	if err := m.AddColumn(binding, "D04Generation"); err != nil && !m.HasColumn(binding, "D04Generation") {
+		return fmt.Errorf("add account_device_bindings.d04_generation: %w", err)
 	}
 	return nil
 }
