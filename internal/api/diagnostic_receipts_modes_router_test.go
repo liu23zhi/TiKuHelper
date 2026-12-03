@@ -112,40 +112,42 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		t.Helper()
 		return callAt(origin, method, path, token, secret, identity, body, want)
 	}
-	enroll := func() string {
+	enroll := func() (string, string) {
 		t.Helper()
 		reply := call(http.MethodPost, "/api/agreements/devices", "", "", "", "", http.StatusCreated)
 		var enrolled struct {
+			DeviceID   string `json:"deviceId"`
 			Credential string `json:"deviceCredential"`
 		}
-		if err := json.Unmarshal(reply.Body.Bytes(), &enrolled); err != nil || len(enrolled.Credential) != 47 ||
+		if err := json.Unmarshal(reply.Body.Bytes(), &enrolled); err != nil || enrolled.DeviceID == "" || len(enrolled.Credential) != 47 ||
 			!strings.HasPrefix(enrolled.Credential, "agd_") {
 			t.Fatalf("enrollment did not return an installation proof: %v", err)
 		}
-		return enrolled.Credential
+		return enrolled.DeviceID, enrolled.Credential
 	}
-	ordinaryProof := enroll()
+	_, ordinaryProof := enroll()
 	call(http.MethodPost, "/api/agreements/consents", ordinary, ordinaryProof, "", `{"version":"v1.0"}`, http.StatusOK)
-	examProof := enroll()
+	examDevice, examProof := enroll()
+	otherExamDevice, otherExamProof := enroll()
 	const receiptBase = "/api/extension-logs"
 	const launch = "11111111-1111-4111-8111-111111111111"
 	const otherLaunch = "22222222-2222-4222-8222-222222222222"
 	const device = "fixture-t07-diagnostic-device"
 	const browserA, browserB = "fixture-t07-browser-a", "fixture-t07-browser-b"
 	type fixture struct {
-		mode, browser, launch, token, proof, identity string
+		mode, device, browser, launch, token, proof, identity string
 	}
 	fixtures := []fixture{
-		{extensionlogs.ModeExtension, "", launch, ordinary, ordinaryProof, ""},
-		{extensionlogs.ModeBrowser, browserA, launch, ordinary, ordinaryProof, ""},
-		{extensionlogs.ModeBrowser, browserB, launch, ordinary, ordinaryProof, ""},
-		{extensionlogs.ModeBrowser, browserB, otherLaunch, ordinary, ordinaryProof, ""},
-		{extensionlogs.ModeExam, "", launch, lease.Token, examProof, identity},
+		{extensionlogs.ModeExtension, device, "", launch, ordinary, ordinaryProof, ""},
+		{extensionlogs.ModeBrowser, device, browserA, launch, ordinary, ordinaryProof, ""},
+		{extensionlogs.ModeBrowser, device, browserB, launch, ordinary, ordinaryProof, ""},
+		{extensionlogs.ModeBrowser, device, browserB, otherLaunch, ordinary, ordinaryProof, ""},
+		{extensionlogs.ModeExam, examDevice, "", launch, lease.Token, examProof, identity},
 	}
 	exam := fixtures[4]
 	batch := func(fx fixture, seq int) (scope extensionlogs.Session, batchID, eventID, body string) {
 		t.Helper()
-		scope = extensionlogs.Session{Mode: fx.mode, BrowserID: fx.browser, Version: "1.2.3", DeviceID: device, LaunchID: fx.launch}
+		scope = extensionlogs.Session{Mode: fx.mode, BrowserID: fx.browser, Version: "1.2.3", DeviceID: fx.device, LaunchID: fx.launch}
 		batchID = fmt.Sprintf("33333333-3333-4333-8333-%012d", seq)
 		eventID = fmt.Sprintf("44444444-4444-4444-8444-%012d", seq)
 		raw, err := json.Marshal(struct {
@@ -183,19 +185,22 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		t.Fatalf("unconsented or wrong-scope requests created diagnostic storage: %v", err)
 	}
 	decisionPath := "/api/agreements/decisions"
-	decision := func(action, requestID string, epoch int64) {
+	decision := func(fx fixture, action, requestID string, epoch int64) {
 		t.Helper()
 		digest := service.AgreementContentHash(template.Body)
 		body := fmt.Sprintf(`{"version":"v1.0","content_hash":%q,"epoch":%d,"request_id":%q,"action":%q}`, digest, epoch, requestID, action)
-		w := call(http.MethodPost, decisionPath, exam.token, exam.proof, exam.identity, body, http.StatusOK)
+		w := call(http.MethodPost, decisionPath, fx.token, fx.proof, fx.identity, body, http.StatusOK)
 		var got service.AgreementDecisionState
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Version != "v1.0" || got.ContentHash != digest ||
-			got.DeviceID == "" || got.Epoch != epoch+1 || got.RequestID != requestID || got.Accepted != (action == "accept") {
+			got.DeviceID != fx.device || got.Epoch != epoch+1 || got.RequestID != requestID || got.Accepted != (action == "accept") {
 			t.Fatalf("unexpected explicit decision receipt: %v", err)
 		}
 	}
-	decision("accept", "64ef81d0-bda3-4208-bd95-295886c0f819", 0)
-	for _, fx := range []fixture{fixtures[0], fixtures[1], fixtures[4]} {
+	decision(exam, "accept", "64ef81d0-bda3-4208-bd95-295886c0f819", 0)
+	otherExam := exam
+	otherExam.device, otherExam.proof = otherExamDevice, otherExamProof
+	decision(otherExam, "accept", "e052ec65-bcfc-43fb-9726-549af9d5d1f6", 0)
+	for _, fx := range []fixture{fixtures[0], fixtures[1], exam, otherExam} {
 		out := call(http.MethodGet, receiptBase+"/receipt-policy?mode="+fx.mode, fx.token, fx.proof, fx.identity, "", http.StatusOK)
 		if out.Body.String() != `{"enabled":true,"transport":"receipt-v1"}` {
 			t.Fatalf("mode %s did not receive the receipt policy", fx.mode)
@@ -229,6 +234,12 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	if bindingsBefore != 0 {
 		t.Fatal("synthetic lease created a normal device binding")
 	}
+	// The same account and live lease do not let another accepted installation
+	// write inside this installation's scope, even before the first append.
+	assertBody(call(http.MethodPost, receiptBase+"/batches", otherExam.token, otherExam.proof, otherExam.identity, firstExam, http.StatusForbidden), denied)
+	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+		t.Fatalf("mismatched installation created diagnostic storage: %v", err)
+	}
 	for _, fx := range fixtures {
 		for seq := 1; seq <= 2; seq++ {
 			// Identical identifiers in every scope must neither deduplicate across
@@ -255,7 +266,7 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	wrongIdentity := strings.Repeat("72", 32)
 	assertBody(call(http.MethodGet, examPolicy, exam.token, exam.proof, wrongIdentity, "", http.StatusUnauthorized), unauthorized)
 	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, wrongIdentity, nextExam, http.StatusUnauthorized), unauthorized)
-	decision("withdraw", "afbb52f2-448d-4da5-b754-71b9d287c17a", 1)
+	decision(exam, "withdraw", "afbb52f2-448d-4da5-b754-71b9d287c17a", 1)
 	assertBody(call(http.MethodGet, examPolicy, exam.token, exam.proof, exam.identity, "", http.StatusOK), disabled)
 	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, firstExam, http.StatusForbidden), denied)
 	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, nextExam, http.StatusForbidden), denied)
@@ -266,7 +277,7 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		t.Fatal("diagnostic upload, denial or withdrawal changed the active lease")
 	}
 	// A still-consented installation alone is insufficient after lease expiry.
-	decision("accept", "5916333d-9e83-4a1b-825c-54e950179b85", 2)
+	decision(exam, "accept", "5916333d-9e83-4a1b-825c-54e950179b85", 2)
 	if err := db.Model(&afterLease).Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +293,7 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	// Cold reopen the same on-disk store, not the router's in-memory instance.
 	cold := extensionlogs.New("logs")
 	for _, fx := range fixtures {
-		rows, _, err := cold.ReadReceipts(context.Background(), extensionlogs.Filter{UserID: ownerID, Mode: fx.mode, DeviceID: device, BrowserID: fx.browser, LaunchID: fx.launch}, 10, "")
+		rows, _, err := cold.ReadReceipts(context.Background(), extensionlogs.Filter{UserID: ownerID, Mode: fx.mode, DeviceID: fx.device, BrowserID: fx.browser, LaunchID: fx.launch}, 10, "")
 		if err != nil || len(rows) != 2 {
 			t.Fatalf("cold scope %s/%s/%s: %d rows, %v", fx.mode, fx.browser, fx.launch, len(rows), err)
 		}

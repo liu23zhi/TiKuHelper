@@ -36,7 +36,7 @@ func LegacyDiagnosticWrite(c *gin.Context) {
 	c.JSON(http.StatusForbidden, gin.H{"enabled": false, "code": "receipt_transport_required"})
 }
 
-func diagnosticGrant(c *gin.Context, mode string, use func(int32) error) (error, bool) {
+func diagnosticGrant(c *gin.Context, mode string, use func(owner int32, installation string) error) (error, bool) {
 	if !agreementTLS(c, "diagnostic_receipt") {
 		return nil, false
 	}
@@ -57,12 +57,12 @@ func diagnosticGrant(c *gin.Context, mode string, use func(int32) error) (error,
 	}
 	c.Header("Cache-Control", "no-store")
 	s := service.AgreementStore{DB: db.WithContext(c.Request.Context())}
-	return s.WithDiagnosticConsent(cred, use), true
+	return s.WithDiagnosticReceiptConsent(cred, use), true
 }
 
 func DiagnosticReceiptPolicy(c *gin.Context) {
 	var enabled bool
-	err, ok := diagnosticGrant(c, c.Query("mode"), func(_ int32) error {
+	err, ok := diagnosticGrant(c, c.Query("mode"), func(_ int32, _ string) error {
 		p, e := extensionLogFiles.Policy()
 		enabled = e == nil && p.Enabled
 		return e
@@ -99,7 +99,11 @@ func UploadDiagnosticReceiptBatch(c *gin.Context) {
 		return
 	}
 	var proof extensionlogs.ReceiptProof
-	err, ok := diagnosticGrant(c, b.Mode, func(owner int32) error {
+	err, ok := diagnosticGrant(c, b.Mode, func(owner int32, installation string) error {
+		// An exam receipt must use the installation whose consent was proven.
+		if b.Mode == extensionlogs.ModeExam && b.DeviceID != installation {
+			return service.ErrDiagnosticConsent
+		}
 		var e error
 		proof, e = extensionLogFiles.AppendReceipt(c.Request.Context(), owner, b.Session, b.ReceiptBatch)
 		return e

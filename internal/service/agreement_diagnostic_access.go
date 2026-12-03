@@ -12,9 +12,15 @@ var ErrDiagnosticConsent = errors.New("current diagnostic agreement not accepted
 // installation receipt. The published head cannot advance before use completes.
 // No registration, accounting, lease renewal or consent write is performed.
 func (s AgreementStore) WithDiagnosticConsent(c AgreementCredentials, use func(owner int32) error) error {
-	return s.withDiagnosticConsent(c, false, func(owner int32, _ string) error {
+	return s.WithDiagnosticReceiptConsent(c, func(owner int32, _ string) error {
 		return use(owner)
 	})
+}
+
+// WithDiagnosticReceiptConsent exposes the proven installation ID to the
+// receipt writer under the existing consent locks. It does not grant D04.
+func (s AgreementStore) WithDiagnosticReceiptConsent(c AgreementCredentials, use func(owner int32, installation string) error) error {
+	return s.withDiagnosticConsent(c, false, use)
 }
 
 // WithDiagnosticStatusConsent checks the distinct D04 capability while the
