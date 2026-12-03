@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -99,7 +101,10 @@ func TestSharedOrdinaryHostBanStopsBothBrowserInstancesAndKeepsHistory(t *testin
 	// Persist controlled fixture rows directly; this only verifies storage
 	// retention, not diagnostic-upload permission or any new payload join.
 	ctx := context.Background()
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "private-diagnostic-store")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	store := extensionlogs.New(root)
 	now := time.Now().UTC()
 	for i, candidate := range []struct{ host, browser string }{

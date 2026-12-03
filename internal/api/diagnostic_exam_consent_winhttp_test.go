@@ -1,0 +1,389 @@
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/controller"
+	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/registry/manager"
+	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/util"
+	"gorm.io/gorm"
+)
+
+const (
+	winHTTPFixtureExe       = "T07_WINHTTP_FIXTURE_EXE"
+	winHTTPFixtureTLS       = "T07_WINHTTP_FIXTURE_TLS_DIR"
+	winHTTPFixtureWorkspace = "T07_WINHTTP_FIXTURE_WORKSPACE"
+	winHTTPFixtureConfig    = `{"database":{"path":"t07-winhttp-fixture.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+)
+
+func winHTTPFixtureChild(t *testing.T) bool {
+	t.Helper()
+	if dir := os.Getenv(winHTTPFixtureWorkspace); dir != "" {
+		cwd, err := os.Getwd()
+		entries, listErr := os.ReadDir(".")
+		if err != nil || !strings.EqualFold(cwd, dir) || !filepath.IsAbs(dir) || listErr != nil ||
+			len(entries) != 1 || entries[0].Name() != "config.yaml" || !entries[0].Type().IsRegular() || os.Getenv("SQL_DSN") != "" ||
+			os.Getenv("TIKU_TICKET_ATTACHMENT_KEY") != "" || os.Getenv("TIKU_REFUND_PROOF_KEY") != "" {
+			t.Fatal("WinHTTP fixture requires a fresh, private SQLite workspace")
+		}
+		if config, err := os.ReadFile("config.yaml"); err != nil || string(config) != winHTTPFixtureConfig {
+			t.Fatal("WinHTTP fixture requires its fixed SQLite configuration")
+		}
+		return true
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(winHTTPFixtureConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout=90s", "-test.v")
+	child.Dir = dir
+	for _, env := range os.Environ() {
+		key, _, _ := strings.Cut(env, "=")
+		key = strings.ToUpper(key)
+		if strings.HasPrefix(key, "TIKU_") || strings.HasPrefix(key, "EXTENSION_") || key == "JWT_SECRET" || key == "SQL_DSN" {
+			continue
+		}
+		child.Env = append(child.Env, env)
+	}
+	child.Env = append(child.Env, winHTTPFixtureWorkspace+"="+dir, "SQL_DSN=", "TIKU_APP_MODE=production",
+		"TIKU_ADMIN_PASSWORD=T07WinHTTPOwnedFixture246!", "JWT_SECRET=T07WinHTTPOwnedSession246!ABC",
+		"EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("private WinHTTP fixture: %v\n%s", err, out)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "T07_WINHTTP_STAGE ") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+	return false
+}
+
+// TestExamDiagnosticConsentWinHTTPFixture is opt-in. It does not install a CA,
+// change host/network settings, start a launcher, or touch a deployed server.
+// The client must be built from ChaoXing-Plus/scripts/ci/t07-winhttp. Use Windows
+// or WSL interoperability for the rejection control. Trusted mode needs WSL
+// (the journal enforces POSIX file permissions), loopback forwarding, and a
+// Windows test runner that already trusts the supplied test CA.
+func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
+	exe := os.Getenv(winHTTPFixtureExe)
+	if exe == "" {
+		t.Skip("native WinHTTP fixture not selected")
+	}
+	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || !filepath.IsAbs(exe) ||
+		!strings.EqualFold(filepath.Ext(exe), ".exe") || runtime.GOOS == "windows" && len(filepath.VolumeName(exe)) != 2 {
+		t.Fatal("set the fixture to an absolute, local Windows client path accessible from Windows or WSL")
+	}
+	if !winHTTPFixtureChild(t) {
+		return
+	}
+	const loopback, fixtureDomain, ownerID = "127.0.0.1", "t07-owned-winhttp.example.com", int32(941)
+	const decisionPath, enrollPath, noticePath = "/api/agreements/decisions", "/api/agreements/devices", "/api/agreements/current"
+	const policyPath, batchPath, ownerPath = "/api/extension-logs/receipt-policy", "/api/extension-logs/batches", "/api/user/diagnostic-agreements"
+	const launchID = "81111111-1111-4111-8111-111111111111"
+	mode := "--expect-untrusted"
+	var clientHellos atomic.Int64
+	serverTLS := &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		clientHellos.Add(1)
+		return nil, nil
+	}}
+	roots := x509.NewCertPool()
+	if dir := os.Getenv(winHTTPFixtureTLS); dir != "" {
+		if runtime.GOOS != "linux" {
+			t.Fatal("trusted fixture needs the provider on WSL with a private POSIX journal directory")
+		}
+		if !filepath.IsAbs(dir) {
+			t.Fatal("trusted TLS fixture directory must be absolute")
+		}
+		pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"))
+		if err != nil || pair.Leaf == nil || pair.Leaf.VerifyHostname(loopback) != nil {
+			t.Fatal("trusted fixture requires a loopback IP SAN certificate and key")
+		}
+		ca, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
+		if err != nil || !roots.AppendCertsFromPEM(ca) {
+			t.Fatal("trusted fixture requires its isolated test CA")
+		}
+		serverTLS.Certificates = []tls.Certificate{pair}
+		mode = "--trusted"
+	}
+	mgr, err := manager.CreateManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mgr.CloseManager(); err != nil {
+			t.Error(err)
+		}
+	})
+	db := mgr.GetDB()
+	if err := service.ConfigureSiteHosts([]string{loopback}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = service.ConfigureSiteHosts(nil) })
+	seedHostAccount(t, db, ownerID, "synthetic-t07-winhttp-only", 4)
+	owner := entity.User{ID: ownerID}
+	if err := db.Model(&owner).Update("balance", 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	version, err := service.UploadScriptVersionWithDB(db, entity.User{ID: 1, Role: "admin"},
+		"synthetic-t07-winhttp", "fixture.exe", []byte("MZfixture"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+		Name: "synthetic WinHTTP consent", BaseDomain: fixtureDomain, VersionID: version.ID, SkipOwnerBindingCheck: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange, err := service.IssueScriptExchangeTokenWithDB(db, owner, script.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := service.ExchangeScriptTokenWithDB(db, exchange.ShortCode, exchange.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := strings.Repeat("81", 32)
+	lease, err := service.ActivateLeasedScriptRunSessionWithDB(db, script.ShortCode, ticket.ActivationToken, identity, loopback, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agreement := service.AgreementStore{DB: db}
+	draft, err := agreement.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agreement.Publish(draft.ID, draft.Revision); err != nil {
+		t.Fatal(err)
+	}
+	var before entity.ScriptRunSession
+	if err := db.Where("script_id = ?", script.ID).Take(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
+	SetAPIRouter(router)
+	listener, err := net.Listen("tcp4", loopback+":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	var requests, unexpected, batches, enabledPolicy, disabledPolicy atomic.Int64
+	authority := listener.Addr().String()
+	endpoint := func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Host != authority {
+			unexpected.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		key := r.Method + " " + r.URL.Path
+		switch key {
+		case "POST " + enrollPath, "GET " + noticePath, "GET " + decisionPath, "POST " + decisionPath,
+			"GET " + ownerPath, "POST " + ownerPath + "/withdraw":
+		case "GET " + policyPath:
+			// Confirm denial is from the real policy route, not from a broken
+			// response or a native transport/parse error after withdrawal.
+			result := httptest.NewRecorder()
+			router.ServeHTTP(result, r)
+			var response struct {
+				Enabled   *bool  `json:"enabled"`
+				Transport string `json:"transport"`
+			}
+			if result.Code != http.StatusOK || result.Header().Get("Cache-Control") != "no-store" ||
+				json.Unmarshal(result.Body.Bytes(), &response) != nil || response.Enabled == nil || response.Transport != "receipt-v1" {
+				unexpected.Add(1)
+			} else if *response.Enabled {
+				enabledPolicy.Add(1)
+			} else {
+				disabledPolicy.Add(1)
+			}
+			for name, values := range result.Header() {
+				w.Header()[name] = slices.Clone(values)
+			}
+			w.WriteHeader(result.Code)
+			_, _ = result.Body.WriteTo(w)
+			return
+		case "POST " + batchPath:
+			batches.Add(1)
+		default:
+			unexpected.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		router.ServeHTTP(w, r)
+	}
+	server := &httptest.Server{Listener: listener, TLS: serverTLS,
+		Config: &http.Server{Handler: http.HandlerFunc(endpoint), ReadHeaderTimeout: 5 * time.Second}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+		t.Fatalf("fresh fixture already has diagnostic files: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	defer cancel()
+	client := exec.CommandContext(ctx, exe, mode)
+	var nativeStderr bytes.Buffer
+	client.Stderr = &nativeStderr
+	input, err := client.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := client.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	defer func() {
+		_ = input.Close()
+		if !waited {
+			cancel()
+			_ = client.Wait()
+		}
+		for _, line := range strings.Fields(nativeStderr.String()) {
+			if strings.HasPrefix(line, "T07_FIXTURE_") && len(line) <= 80 &&
+				strings.IndexFunc(line, func(c rune) bool { return !(c == '_' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') }) < 0 {
+				t.Log(line)
+			}
+		}
+	}()
+	if _, err := fmt.Fprintf(input, "%d %s %s %s\n", listener.Addr().(*net.TCPAddr).Port,
+		lease.Token, identity, lease.ExpiresAt.UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal("could not pass the fixture lease over its private pipe")
+	}
+	lines := bufio.NewScanner(stdout)
+	expect := func(marker string) {
+		t.Helper()
+		if !lines.Scan() || lines.Text() != marker {
+			t.Fatalf("native fixture did not reach stage %s (no client payloads logged)", marker)
+		}
+	}
+	if mode == "--expect-untrusted" {
+		expect("T07_UNTRUSTED_OK")
+	} else {
+		expect("T07_READY_FOR_OWNER_WITHDRAWAL")
+		if batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != 0 {
+			t.Fatal("review or explicit accept did not yield exactly one diagnostic upload")
+		}
+		withdrawWinHTTPFixtureAsOwner(t, server.URL, roots, db, ownerID, ownerPath)
+		if _, err := io.WriteString(input, "OWNER_WITHDRAWN\n"); err != nil {
+			t.Fatal("native fixture did not receive owner withdrawal notification")
+		}
+		expect("T07_OWNER_WITHDRAWAL_OK")
+	}
+	_ = input.Close()
+	if lines.Scan() || lines.Err() != nil {
+		t.Fatal("native fixture emitted unexpected output")
+	}
+	err = client.Wait()
+	waited = true
+	if err != nil || unexpected.Load() != 0 {
+		t.Fatalf("native fixture failed or contacted a non-fixture route: %v", err)
+	}
+	if mode == "--expect-untrusted" {
+		if clientHellos.Load() != 1 || requests.Load() != 0 {
+			t.Fatalf("untrusted fixture requires one observed handshake and zero Gin requests (got %d / %d)", clientHellos.Load(), requests.Load())
+		}
+		if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+			t.Fatalf("the failed TLS handshake created diagnostic files: %v", err)
+		}
+		t.Log("T07_WINHTTP_STAGE INVALID_CA; TLS ClientHello=1; Gin requests=0; diagnostic files=0")
+	} else {
+		if batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != 2 {
+			t.Fatal("owner withdrawal did not block both subsequent upload attempts")
+		}
+		cold := extensionlogs.New("logs")
+		rows, _, err := cold.ReadReceipts(ctx, extensionlogs.Filter{UserID: ownerID, Mode: extensionlogs.ModeExam, LaunchID: launchID}, 5, "")
+		if err != nil || len(rows) != 1 || rows[0].Event != "sync.success" {
+			t.Fatalf("cold diagnostic store did not contain exactly the fixed pre-withdrawal event: %d, %v", len(rows), err)
+		}
+		t.Log("T07_WINHTTP_STAGE trusted; one durable fixed event; account withdrawal stopped later native attempts")
+	}
+	var after entity.ScriptRunSession
+	if err := db.Where("script_id = ?", script.ID).Take(&after).Error; err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatal("the diagnostic test changed the underlying runtime lease")
+	}
+}
+
+func withdrawWinHTTPFixtureAsOwner(t *testing.T, origin string, roots *x509.CertPool, db *gorm.DB, ownerID int32, path string) {
+	t.Helper()
+	var owner entity.User
+	if err := db.First(&owner, ownerID).Error; err != nil {
+		t.Fatal(err)
+	}
+	session := util.GenerateJwtForUserSession(owner.ID, owner.Password, owner.LoginSessionID)
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	call := func(method, relative string, payload []byte, want int) []byte {
+		t.Helper()
+		req, err := http.NewRequest(method, origin+relative, bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "tiku_token", Value: session})
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		if err != nil || res.StatusCode != want || res.TLS == nil || len(res.TLS.VerifiedChains) == 0 {
+			t.Fatalf("independently authenticated owner route returned %d, want %d", res.StatusCode, want)
+		}
+		return body
+	}
+	var list service.OwnerExamConsentList
+	if err := json.Unmarshal(call(http.MethodGet, path, nil, http.StatusOK), &list); err != nil ||
+		list.More || len(list.Items) != 1 || list.Items[0].Epoch != 1 || list.Items[0].ConsentRef == "" {
+		t.Fatal("account did not see the single accepted native installation")
+	}
+	payload, err := json.Marshal(map[string]any{"consentRef": list.Items[0].ConsentRef, "epoch": list.Items[0].Epoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := call(http.MethodPost, path+"/withdraw", payload, http.StatusNoContent); len(body) != 0 {
+		t.Fatal("account withdrawal must return the empty acknowledgement")
+	}
+	list = service.OwnerExamConsentList{}
+	if err := json.Unmarshal(call(http.MethodGet, path, nil, http.StatusOK), &list); err != nil || list.More || len(list.Items) != 0 {
+		t.Fatal("withdrawn native installation must no longer appear in the account list")
+	}
+}
