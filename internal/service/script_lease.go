@@ -117,11 +117,11 @@ func claimScriptLeaseSlot(tx *gorm.DB, scriptID int32, now time.Time) error {
 	// 覆盖原因（它原本的 user_closed / admin_revoked 更重要），已过期的会话
 	// 则是正常到寿，不是心跳问题。
 	//
-	// 所以拆成两条 UPDATE：先处理「心跳有问题」的那部分，再兜住剩下的。
-	// 顺序不能反 —— 反了先把全部写成 heartbeat_timeout，第一条就无对象可写了。
+	// 只给仍在硬期限内的会话记心跳原因。即使回收延迟到心跳也变旧，
+	// 已经到寿的历史会话也不能被反写成异常撤销。
 	if err := tx.Model(&entity.ScriptRunSession{}).Where(
-		"lease_slot = ? AND revoked_at IS NULL AND (last_heartbeat_at IS NULL OR last_heartbeat_at <= ?)",
-		scriptID, now.Add(-ScriptHeartbeatTimeout)).
+		"lease_slot = ? AND revoked_at IS NULL AND expires_at > ? AND (last_heartbeat_at IS NULL OR last_heartbeat_at <= ?)",
+		scriptID, now, now.Add(-ScriptHeartbeatTimeout)).
 		Updates(map[string]any{
 			"lease_slot":     nil,
 			"revoked_at":     now,

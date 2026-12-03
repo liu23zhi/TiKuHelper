@@ -47,49 +47,61 @@ import (
 // 上一条依然通过，因为到寿会话的 lease_slot 要等下一次抢占才会被清。
 // 也就是说：**不驱动抢占，就测不到抢占分支的赋值**。
 //
-// 场景：会话已到寿（心跳新鲜），随后有人激活同一脚本触发抢占。
+// 场景：会话先到寿，随后有人激活同一脚本触发抢占。回收可能延迟到
+// 原本的心跳截止时间之后，但不能把已经正常结束的会话误记为心跳中断。
 // 期望：该会话的 lease_slot 被清空，但**不得**被标记为撤销、不得有原因 ——
 // 它是正常到期结束，不是心跳中断。
 func TestScriptRunSessionTakeoverDoesNotMintReasonForExpiredLease(t *testing.T) {
-	db, item := newScriptLeaseFixture(t)
-	insertLeaseTicket(t, db, item, "synthetic-old-ticket")
-	if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode,
-		"synthetic-old-ticket", "5555555555555555555555555555555555555555555555555555555555555555",
-		"127.0.0.1", 0); err != nil {
-		t.Fatalf("首次激活应成功: %v", err)
-	}
-	oldID := scriptRunSessionIDs(t, db, item.ID)[0]
+	for _, scenario := range []struct {
+		name              string
+		expiry, heartbeat time.Duration
+	}{
+		{"heartbeat still recent", -time.Minute, -2 * time.Minute},
+		{"slot reclaimed after both deadlines", -4 * time.Minute, -8 * time.Minute},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			db, item := newScriptLeaseFixture(t)
+			insertLeaseTicket(t, db, item, "synthetic-old-ticket")
+			if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode,
+				"synthetic-old-ticket", "5555555555555555555555555555555555555555555555555555555555555555",
+				"127.0.0.1", 0); err != nil {
+				t.Fatalf("首次激活应成功: %v", err)
+			}
+			oldID := scriptRunSessionIDs(t, db, item.ID)[0]
+			now := time.Now()
+			if err := db.Model(&entity.ScriptRunSession{}).Where("id = ?", oldID).Updates(map[string]any{
+				"expires_at": now.Add(scenario.expiry), "last_heartbeat_at": now.Add(scenario.heartbeat),
+			}).Error; err != nil {
+				t.Fatalf("拨过期失败: %v", err)
+			}
 
-	// 到寿但心跳新鲜 ⇒ 不可用的唯一原因是过期。
-	past := time.Now().Add(-time.Minute)
-	if err := db.Model(&entity.ScriptRunSession{}).Where("id = ?", oldID).
-		Updates(map[string]any{"expires_at": past, "last_heartbeat_at": time.Now()}).Error; err != nil {
-		t.Fatalf("拨过期失败: %v", err)
-	}
-
-	// 触发抢占：这是让 claimScriptLeaseSlot 真正执行的那一步。
-	insertLeaseTicket(t, db, item, "synthetic-new-ticket")
-	if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode,
-		"synthetic-new-ticket", "6666666666666666666666666666666666666666666666666666666666666666",
-		"127.0.0.1", 0); err != nil {
-		t.Fatalf("抢占激活应成功: %v", err)
-	}
-
-	var old entity.ScriptRunSession
-	if err := db.Where("id = ?", oldID).Take(&old).Error; err != nil {
-		t.Fatalf("读回旧会话失败: %v", err)
-	}
-	// 前置：抢占确实发生了（槽位被清），否则下面两句是空断言。
-	if old.LeaseSlot != nil {
-		t.Fatal("前置不成立：到寿会话的槽位应已被抢占清空")
-	}
-	if old.RevokedAt != nil {
-		t.Fatalf("到寿会话被抢占时不得标记为撤销（它是正常结束）：%v", old.RevokedAt)
-	}
-	if old.RevokedReason != "" {
-		t.Fatalf("到寿会话被抢占时不得写入原因，实际 %q。"+
-			"通知区会因此把每个正常结束的会话都报成「心跳中断」——"+
-			"这种误报比不通知更糟，用户会学会忽略整个通知区", old.RevokedReason)
+			insertLeaseTicket(t, db, item, "synthetic-new-ticket")
+			if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode,
+				"synthetic-new-ticket", "6666666666666666666666666666666666666666666666666666666666666666",
+				"127.0.0.1", 0); err != nil {
+				t.Fatalf("抢占激活应成功: %v", err)
+			}
+			var old entity.ScriptRunSession
+			if err := db.Where("id = ?", oldID).Take(&old).Error; err != nil {
+				t.Fatalf("读回旧会话失败: %v", err)
+			}
+			if old.LeaseSlot != nil || old.RevokedAt != nil || old.RevokedReason != "" {
+				t.Fatalf("到寿会话应只释放槽位；got slot=%v revoked=%v reason=%q", old.LeaseSlot, old.RevokedAt != nil, old.RevokedReason)
+			}
+			var active []entity.ScriptRunSession
+			if err := db.Where("lease_slot = ?", item.ID).Find(&active).Error; err != nil || len(active) != 1 ||
+				active[0].ID == oldID || !ScriptRunSessionUsableAt(active[0], time.Now()) {
+				t.Fatalf("回收后应仅有一条新的有效租约: %d / %v", len(active), err)
+			}
+			var owner entity.User
+			if err := db.First(&owner, item.UserID).Error; err != nil {
+				t.Fatal(err)
+			}
+			items, err := ListUserScriptsWithDB(db, owner, false)
+			if err != nil || len(items) != 1 || items[0].RevokeNotice != nil {
+				t.Fatalf("正常到期不应产生撤销通知: %d / %v", len(items), err)
+			}
+		})
 	}
 }
 
