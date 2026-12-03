@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -142,6 +144,170 @@ func TestExtensionLogPolicyAudit(t *testing.T) {
 		}
 		call(t, "admin", change, 503, defaultPolicy)
 	})
+}
+
+func TestExtensionLogPolicyAuditAfterCleanupFailure(t *testing.T) {
+	db := diagnosticPolicyAuditFixture(t)
+	old := extensionLogFiles
+	root := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store := extensionlogs.New(root)
+	extensionLogFiles = store
+	t.Cleanup(func() { extensionLogFiles = old })
+
+	const ownerID = 42
+	meta := extensionlogs.Session{Mode: extensionlogs.ModeExtension, DeviceID: "owned-retention-fixture", Version: "dev",
+		LaunchID: "00000000-0000-4000-8000-000000000000"}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const oldBatchID = "00000000-0000-4000-8000-000000000001"
+	for _, batch := range []extensionlogs.ReceiptBatch{
+		{BatchID: oldBatchID, Entries: []extensionlogs.ReceiptEvent{{EventID: "00000000-0000-4000-8000-000000000003",
+			EventSeq: 1, Time: now.Format("2006-01-02T15:04:05.000Z"), Level: "info", Event: "sync.failed"}}},
+		{BatchID: "00000000-0000-4000-8000-000000000002", Entries: []extensionlogs.ReceiptEvent{{EventID: "00000000-0000-4000-8000-000000000004",
+			EventSeq: 2, Time: now.Add(-48 * time.Hour).Format("2006-01-02T15:04:05.000Z"), Level: "info", Event: "sync.success"}}},
+	} {
+		if proof, err := store.AppendReceipt(ctx, ownerID, meta, batch); err != nil || proof.Stored != 1 {
+			t.Fatalf("could not seed private receipt: stored=%d err=%v", proof.Stored, err)
+		}
+	}
+
+	journalPath := filepath.Join(root, "client", ".diagnostic-receipts", "journal.sqlite")
+	withJournal := func(use func(*gorm.DB)) {
+		t.Helper()
+		journal, err := gorm.Open(sqlite.Open(journalPath), &gorm.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := journal.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		use(journal)
+	}
+	withJournal(func(journal *gorm.DB) {
+		// Age only the private fixture's receiving clock. The expired event
+		// has the newer event clock, which retention must not use.
+		res := journal.Exec("UPDATE receipt_segments SET received_ms = ? WHERE batch_id = ?",
+			now.Add(-4*24*time.Hour).UnixMilli(), oldBatchID)
+		if res.Error != nil || res.RowsAffected != 1 {
+			t.Fatalf("could not age one synthetic receipt: rows=%d err=%v", res.RowsAffected, res.Error)
+		}
+	})
+	if err := store.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	physicalRows := func(want int64) {
+		t.Helper()
+		withJournal(func(journal *gorm.DB) {
+			var count int64
+			if err := journal.Table("receipt_events").Count(&count).Error; err != nil || count != want {
+				t.Fatalf("physical journal payloads=%d want=%d err=%v", count, want, err)
+			}
+		})
+	}
+	projection := func(wantOld bool) {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(root, "client", "Browser_extensions", "receipt_*.jsonl"))
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("expected one private derived file, got %d: %v", len(paths), err)
+		}
+		raw, err := os.ReadFile(paths[0])
+		if err != nil || !strings.Contains(string(raw), `"event":"sync.success"`) ||
+			strings.Contains(string(raw), `"event":"sync.failed"`) != wantOld {
+			t.Fatalf("derived file did not match the expected live/aged events: %v", err)
+		}
+	}
+
+	r := gin.New()
+	const settingPath = "/api/admin/extension-logs/settings"
+	const readPath = "/api/admin/extension-logs/receipts"
+	actor := func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: 9, Username: "fixture admin", Role: "admin"})
+		c.Set("transport_request_id", "policy-cleanup-failure-fixture")
+	}
+	r.PUT(settingPath, actor, middleware.RequireAdmin, SetExtensionLogPolicy)
+	r.GET(settingPath, actor, middleware.RequireAdmin, GetExtensionLogPolicy)
+	r.GET(readPath, actor, middleware.RequireAdmin, AdminDiagnosticReceiptLogs)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w
+	}
+	canonicalRows := func(want int) {
+		t.Helper()
+		w := call(http.MethodGet, readPath+"?user_id=42", "")
+		var page extensionlogs.UnifiedDiagnosticPage
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Entries) != want ||
+			page.Entries[0].Event != "sync.success" {
+			t.Fatalf("canonical listing did not return %d rows with the live event first: %d %s", want, w.Code, w.Body)
+		}
+	}
+
+	canonicalRows(2)
+	physicalRows(2)
+	projection(true)
+	// The 0700 private root still confines this test file. A local mode
+	// misconfiguration makes journal maintenance fail after settings save.
+	t.Cleanup(func() {
+		if err := os.Chmod(journalPath, 0600); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(journalPath, 0640); err != nil {
+		t.Fatal(err)
+	}
+	put := call(http.MethodPut, settingPath, `{"enabled":true,"retention_days":3,"max_gb":10}`)
+	if put.Code != http.StatusServiceUnavailable || !strings.Contains(put.Body.String(), "日志策略未完全应用，请刷新后核实") {
+		t.Fatalf("partial policy application must not report success: %d %s", put.Code, put.Body)
+	}
+	got := call(http.MethodGet, settingPath, "")
+	wantPolicy := extensionlogs.Policy{Enabled: true, RetentionDays: 3, MaxGB: 10}
+	var policy extensionlogs.Policy
+	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &policy) != nil || policy != wantPolicy {
+		t.Fatalf("refresh did not show the already-persisted settings: %d %s", got.Code, got.Body)
+	}
+
+	assertRequestedOnly := func() {
+		t.Helper()
+		var rows []entity.Log
+		if err := db.Find(&rows).Error; err != nil || len(rows) != 1 ||
+			rows[0].Module != "agreement" || rows[0].Action != logActionUpdate || rows[0].UserID != 9 ||
+			rows[0].CorrelationID != "policy-cleanup-failure-fixture" {
+			t.Fatalf("expected only the authenticated policy intent audit: count=%d err=%v", len(rows), err)
+		}
+		var audit struct {
+			Before string `json:"before"`
+			After  string `json:"after"`
+		}
+		var outcome struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal([]byte(rows[0].OldAnswer), &audit) != nil || json.Unmarshal([]byte(rows[0].NewAnswer), &outcome) != nil ||
+			audit.Before != "开启 / 7 天 / 10 GB" || audit.After != "开启 / 3 天 / 10 GB" || outcome.Status != "requested" {
+			t.Fatal("audit did not distinguish the saved policy intent from completed cleanup")
+		}
+	}
+	assertRequestedOnly()
+
+	if err := os.Chmod(journalPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	canonicalRows(1) // listing uses the new policy before physical repair
+	physicalRows(2)
+	projection(true)
+	if err := store.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	canonicalRows(1)
+	physicalRows(1)
+	projection(false)
+	assertRequestedOnly()
+	t.Log("admin PUT 503, persisted GET 3d, audit requested only; canonical 2→1 before repair, SQLite/JSONL 2→1 after repair")
 }
 
 // Audit attribution uses the same verified transport as agreement operations,
