@@ -18,6 +18,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
 // Run the production router in a disposable process and database. The native
@@ -26,6 +27,11 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	if !hostAdmissionChild(t) {
 		return
 	}
+	writeDiagnosticModeFixtures(t, false)
+}
+
+func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRestartProof {
+	t.Helper()
 	mgr, err := manager.CreateManager()
 	if err != nil {
 		t.Fatal(err)
@@ -87,10 +93,10 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	if _, err = store.Publish(draft.ID, draft.Revision); err != nil {
 		t.Fatal(err)
 	}
-	callAt := func(host, method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
+	callFrom := func(peer, host, method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		q := httptest.NewRequest(method, host+path, strings.NewReader(body))
-		q.RemoteAddr = address + ":4491"
+		q.RemoteAddr = peer + ":4491"
 		q.Header.Set("Content-Type", "application/json")
 		if token != "" {
 			q.Header.Set("Authorization", "Bearer "+token)
@@ -108,13 +114,17 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		}
 		return w
 	}
+	callAt := func(host, method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		return callFrom(address, host, method, path, token, secret, identity, body, want)
+	}
 	call := func(method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		return callAt(origin, method, path, token, secret, identity, body, want)
 	}
-	enroll := func() (string, string) {
+	enrollFrom := func(peer string) (string, string) {
 		t.Helper()
-		reply := call(http.MethodPost, "/api/agreements/devices", "", "", "", "", http.StatusCreated)
+		reply := callFrom(peer, origin, http.MethodPost, "/api/agreements/devices", "", "", "", "", http.StatusCreated)
 		var enrolled struct {
 			DeviceID   string `json:"deviceId"`
 			Credential string `json:"deviceCredential"`
@@ -125,12 +135,12 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		}
 		return enrolled.DeviceID, enrolled.Credential
 	}
-	_, ordinaryProof := enroll()
+	_, ordinaryProof := enrollFrom(address)
 	call(http.MethodPost, "/api/agreements/consents", ordinary, ordinaryProof, "", `{"version":"v1.0"}`, http.StatusOK)
-	examDevice, examProof := enroll()
-	otherExamDevice, otherExamProof := enroll()
+	examDevice, examProof := enrollFrom(address)
+	otherExamDevice, otherExamProof := enrollFrom(address)
 	const receiptBase = "/api/extension-logs"
-	const launch = "11111111-1111-4111-8111-111111111111"
+	const launch = "11111111-1111-4111-8111-11111111111a"
 	const otherLaunch = "22222222-2222-4222-8222-222222222222"
 	const device = "fixture-t07-diagnostic-device"
 	const browserA, browserB = "fixture-t07-browser-a", "fixture-t07-browser-b"
@@ -292,6 +302,7 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 		`{"enabled":true,"transport":"receipt-v1"}`)
 	// Cold reopen the same on-disk store, not the router's in-memory instance.
 	cold := extensionlogs.New("logs")
+	proof := diagnosticModeRestartProof{WriterPID: os.Getpid(), Primary: ownerID}
 	for _, fx := range fixtures {
 		rows, _, err := cold.ReadReceipts(context.Background(), extensionlogs.Filter{UserID: ownerID, Mode: fx.mode, DeviceID: fx.device, BrowserID: fx.browser, LaunchID: fx.launch}, 10, "")
 		if err != nil || len(rows) != 2 {
@@ -301,6 +312,8 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 			!strings.HasPrefix(rows[0].DeviceID, "h:") || (fx.browser != "" && !strings.HasPrefix(rows[0].BrowserID, "h:")) {
 			t.Fatalf("bad event ordering, timestamps or persisted identity for %s", fx.mode)
 		}
+		raw, _, _, _ := batch(fx, 1)
+		proof.Scopes = append(proof.Scopes, diagnosticModeRestartScope{Owner: ownerID, Raw: raw, Rows: rows})
 	}
 	if err := db.Where("script_id = ?", script.ID).First(&afterLease).Error; err != nil {
 		t.Fatal(err)
@@ -312,4 +325,40 @@ func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
 	if bindingsBefore != bindingsAfter || billsBefore != billsAfter || ticketsBefore != ticketsAfter || balanceBefore != balanceAfter {
 		t.Fatal("diagnostic upload changed bindings, billing, tickets or balance")
 	}
+	if !forRestart {
+		return proof
+	}
+	// Reuse the same ordinary scope and wire batch/event identifiers for a
+	// different account, with its own proof. A second synthetic peer keeps both
+	// cases inside the real per-peer enrollment limit without relaxing it.
+	const otherOwner, otherPeer, otherToken = int32(932), "127.0.0.2", "synthetic-t07-ordinary-another-owner"
+	seedHostAccount(t, db, otherOwner, otherToken, 4)
+	_, otherProof := enrollFrom(otherPeer)
+	callFrom(otherPeer, origin, http.MethodPost, "/api/agreements/consents", otherToken, otherProof, "", `{"version":"v1.0"}`, http.StatusOK)
+	raw, _, _, payload := batch(fixtures[0], 1)
+	callFrom(otherPeer, origin, http.MethodPost, receiptBase+"/batches", otherToken, otherProof, "", payload, http.StatusOK)
+	rows, _, err := cold.ReadReceipts(context.Background(), extensionlogs.Filter{UserID: otherOwner, Mode: raw.Mode, DeviceID: raw.DeviceID, LaunchID: raw.LaunchID}, 10, "")
+	if err != nil || len(rows) != 1 || rows[0].Time != "2026-01-01T11:00:00.000Z" {
+		t.Fatal("other ordinary account did not retain its own receipt in the same raw scope")
+	}
+	proof.Other = otherOwner
+	proof.Scopes = append(proof.Scopes, diagnosticModeRestartScope{Owner: otherOwner, Raw: raw, Rows: rows})
+	var admin entity.User
+	if err := db.First(&admin, 1).Error; err != nil || admin.Role != "admin" {
+		t.Fatal("writer did not have its isolated admin account")
+	}
+	adminToken := util.GenerateJwtForUserSession(admin.ID, admin.Password, admin.LoginSessionID)
+	firstPage := call(http.MethodGet, "/api/admin/extension-logs/receipts?limit=1", adminToken, "", "", "", http.StatusOK)
+	var first extensionlogs.UnifiedDiagnosticPage
+	if err := json.Unmarshal(firstPage.Body.Bytes(), &first); err != nil || len(first.Entries) != 1 || first.Next == "" || first.Snapshot == "" {
+		t.Fatal("writer did not publish an authentic cursor and snapshot")
+	}
+	fullPage := call(http.MethodGet, "/api/admin/extension-logs/receipts?limit=20", adminToken, "", "", "", http.StatusOK)
+	var ordered extensionlogs.UnifiedDiagnosticPage
+	if err := json.Unmarshal(fullPage.Body.Bytes(), &ordered); err != nil || len(ordered.Entries) != 11 || ordered.Next != "" ||
+		!reflect.DeepEqual(ordered.Entries[0], first.Entries[0]) {
+		t.Fatal("writer's administrator view did not include the eleven ordered records")
+	}
+	proof.OldCursor, proof.OldSnapshot, proof.Ordered = first.Next, first.Snapshot, ordered.Entries
+	return proof
 }

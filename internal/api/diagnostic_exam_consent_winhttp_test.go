@@ -65,7 +65,21 @@ func t07IsolatedFixtureChild(t *testing.T, workspaceKey, fixtureConfig, traceMar
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout=90s", "-test.v")
+	child := t07FixtureCommand(ctx, t.Name(), dir, workspaceKey)
+	out, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("private T07 fixture: %v\n%s", err, out)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, traceMarker) {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+	return false
+}
+
+func t07FixtureCommand(ctx context.Context, testName, dir, workspaceKey string) *exec.Cmd {
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+testName+"$", "-test.timeout=90s", "-test.v")
 	child.Dir = dir
 	for _, env := range os.Environ() {
 		key, _, _ := strings.Cut(env, "=")
@@ -78,16 +92,7 @@ func t07IsolatedFixtureChild(t *testing.T, workspaceKey, fixtureConfig, traceMar
 	child.Env = append(child.Env, workspaceKey+"="+dir, "SQL_DSN=", "TIKU_APP_MODE=production",
 		"TIKU_ADMIN_PASSWORD=T07WinHTTPOwnedFixture246!", "JWT_SECRET=T07WinHTTPOwnedSession246!ABC",
 		"EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
-	out, err := child.CombinedOutput()
-	if err != nil {
-		t.Fatalf("private T07 fixture: %v\n%s", err, out)
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, traceMarker) {
-			t.Log(strings.TrimSpace(line))
-		}
-	}
-	return false
+	return child
 }
 
 // TestExamDiagnosticConsentWinHTTPFixture is opt-in. It does not install a CA,
