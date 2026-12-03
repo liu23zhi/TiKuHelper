@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/service"
 )
 
 const ordinaryBrowserColdChild = "T07_ORDINARY_BROWSER_COLD_CHILD"
@@ -76,6 +78,94 @@ func browserLogSnapshot(ctx context.Context, owner int32, p ordinaryBrowserPacke
 func (s ordinaryLogSnapshot) unchanged(other ordinaryLogSnapshot) bool {
 	return reflect.DeepEqual(s.rows, other.rows) && bytes.Equal(s.data, other.data) &&
 		os.SameFile(s.info, other.info) && s.info.ModTime().Equal(other.info.ModTime())
+}
+
+// Observe actual Gin responses without changing what the browser receives.
+type ordinaryBrowserWithdrawalObservation struct {
+	withdrawals   int
+	badDecision   bool
+	decision      service.AgreementDecisionState
+	observeCold   bool
+	coldDisabled  int
+	badColdPolicy bool
+}
+
+func (o *ordinaryBrowserWithdrawalObservation) observeDecision(input, output []byte, status int) {
+	var request service.AgreementDecisionInput
+	if json.Unmarshal(input, &request) != nil {
+		o.badDecision = true
+		return
+	}
+	if request.Action != "withdraw" {
+		return
+	}
+	o.withdrawals++
+	var reply service.AgreementDecisionState
+	if status != http.StatusOK || json.Unmarshal(output, &reply) != nil || reply.Accepted ||
+		request.Epoch == nil || *request.Epoch < 1 || reply.Epoch != *request.Epoch+1 ||
+		!ordinaryLogUUID.MatchString(reply.DeviceID) || !ordinaryLogUUID.MatchString(reply.RequestID) ||
+		reply.RequestID != request.RequestID || reply.Version != request.Version ||
+		reply.ContentHash != request.ContentHash || reply.DecidedAt == nil {
+		o.badDecision = true
+		return
+	}
+	o.decision = reply
+}
+
+func (o *ordinaryBrowserWithdrawalObservation) observePolicy(body []byte, status int) {
+	if !o.observeCold {
+		return
+	}
+	var result struct {
+		Enabled   *bool  `json:"enabled"`
+		Transport string `json:"transport"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &result) != nil || result.Transport != "receipt-v1" ||
+		result.Enabled == nil || *result.Enabled {
+		o.badColdPolicy = true
+		return
+	}
+	o.coldDisabled++
+}
+
+type ordinaryWithdrawalSnapshot struct {
+	projection ordinaryLogSnapshot
+	journal    os.FileInfo
+	digest     [sha256.Size]byte
+}
+
+func ordinaryReceiptJournalSnapshot() (os.FileInfo, [sha256.Size]byte, error) {
+	path := filepath.Join("logs", "client", ".diagnostic-receipts", "journal.sqlite")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() < 1 || info.Size() > 4<<20 {
+		return nil, [sha256.Size]byte{}, errors.New("missing, unbounded or non-private receipt SQLite file")
+	}
+	data, err := os.ReadFile(path)
+	return info, sha256.Sum256(data), err
+}
+
+func snapshotOrdinaryWithdrawal(ctx context.Context, owner int32, packet ordinaryBrowserPacket, first ordinaryLogSnapshot) (ordinaryWithdrawalSnapshot, error) {
+	s, err := browserLogSnapshot(ctx, owner, packet, 1)
+	if err != nil || !first.unchanged(s) {
+		return ordinaryWithdrawalSnapshot{}, errors.New("original one-row receipt or the private JSONL bytes, inode or mtime changed")
+	}
+	files, err := os.ReadDir(ordinaryBrowserViewDir)
+	if err != nil || len(files) != 1 || files[0].Name() != ordinaryLogFile(owner, s.rows[0]) {
+		return ordinaryWithdrawalSnapshot{}, errors.New("withdrawal fixture must retain exactly one private JSONL projection")
+	}
+	rows, next, err := extensionlogs.New("logs").ReadReceipts(ctx, extensionlogs.Filter{
+		UserID: owner, Mode: extensionlogs.ModeExtension,
+	}, 5, "")
+	if err != nil || next != "" || len(rows) != 1 || !reflect.DeepEqual(s.rows, rows) {
+		return ordinaryWithdrawalSnapshot{}, errors.New("expected the original single durable event across all of the owner's ordinary launches")
+	}
+	info, digest, err := ordinaryReceiptJournalSnapshot()
+	return ordinaryWithdrawalSnapshot{projection: s, journal: info, digest: digest}, err
+}
+
+func (s ordinaryWithdrawalSnapshot) sameJournal(other ordinaryWithdrawalSnapshot) bool {
+	return s.digest == other.digest && os.SameFile(s.journal, other.journal) &&
+		s.journal.ModTime().Equal(other.journal.ModTime())
 }
 
 // Called after real Gin has prepared the response. Only the first accepted

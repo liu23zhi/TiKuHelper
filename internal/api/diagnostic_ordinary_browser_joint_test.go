@@ -40,6 +40,7 @@ import (
 const (
 	ordinaryBrowserDriver  = "T07_ORDINARY_BROWSER_DRIVER"
 	ordinaryDoubleConflict = "T07_ORDINARY_BROWSER_DOUBLE_CONFLICT"
+	ordinaryWithdrawal     = "T07_ORDINARY_BROWSER_WITHDRAWAL"
 	ordinaryBrowserDir     = "T07_ORDINARY_BROWSER_WORKSPACE"
 	ordinaryBrowserConfig  = `{"database":{"path":"t07-ordinary-browser.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
 )
@@ -54,12 +55,20 @@ type browserAdmission struct {
 	Conflict bool   `json:"-"`
 }
 
+type ordinaryBrowserScenario uint8
+
+const (
+	ordinaryBrowserLifecycle ordinaryBrowserScenario = iota
+	ordinaryBrowserDoubleConflict
+	ordinaryBrowserWithdrawal
+)
+
 // TestOrdinaryBrowserGinLoopbackFixture is an opt-in cross-repo test, not a
 // launcher or a remote test client. Start it from a Linux private workspace;
 // the real unsigned Chrome driver imports only the temporary public CA into
 // its own fresh NSS profile and opens only an inert, locally supplied page.
 func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
-	runOrdinaryBrowserGinFixture(t, false)
+	runOrdinaryBrowserGinFixture(t, ordinaryBrowserLifecycle)
 }
 
 // TestOrdinaryBrowserGinDoubleConflictFixture uses two preexisting competing
@@ -69,11 +78,22 @@ func TestOrdinaryBrowserGinDoubleConflictFixture(t *testing.T) {
 	if os.Getenv(ordinaryDoubleConflict) != "1" {
 		t.Skip("ordinary Chrome/Gin double conflict fixture not selected")
 	}
-	runOrdinaryBrowserGinFixture(t, true)
+	runOrdinaryBrowserGinFixture(t, ordinaryBrowserDoubleConflict)
 }
 
-func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
+// TestOrdinaryBrowserGinWithdrawalFixture proves a real consent withdrawal
+// independently of business-device admission and keeps the original receipt.
+func TestOrdinaryBrowserGinWithdrawalFixture(t *testing.T) {
+	if os.Getenv(ordinaryWithdrawal) != "1" {
+		t.Skip("ordinary Chrome/Gin withdrawal fixture not selected")
+	}
+	runOrdinaryBrowserGinFixture(t, ordinaryBrowserWithdrawal)
+}
+
+func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario) {
 	t.Helper()
+	doubleConflict := scenario == ordinaryBrowserDoubleConflict
+	withdrawal := scenario == ordinaryBrowserWithdrawal
 	driver := os.Getenv(ordinaryBrowserDriver)
 	if driver == "" {
 		t.Skip("ordinary Chrome/Gin fixture not selected")
@@ -164,23 +184,24 @@ func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	const batchPath = "/api/extension-logs/batches"
+	const batchPath, policyPath, decisionPath = "/api/extension-logs/batches", "/api/extension-logs/receipt-policy", "/api/agreements/decisions"
 	allow := map[string]string{
-		"/api/agreements/devices":            "POST",
-		"/api/agreements/current":            "GET",
-		"/api/agreements/status":             "GET",
-		"/api/agreements/contacts":           "GET",
-		"/api/agreements/decisions":          "GET POST",
-		"/api/extension-logs/receipt-policy": "GET",
-		batchPath:                            "POST", admissionPath: "POST",
+		"/api/agreements/devices":  "POST",
+		"/api/agreements/current":  "GET",
+		"/api/agreements/status":   "GET",
+		"/api/agreements/contacts": "GET",
+		decisionPath:               "GET POST",
+		policyPath:                 "GET",
+		batchPath:                  "POST", admissionPath: "POST",
 	}
 	if doubleConflict {
-		delete(allow, "/api/extension-logs/receipt-policy")
+		delete(allow, policyPath)
 		delete(allow, batchPath)
 	}
 	var mu sync.Mutex
 	var admissions []browserAdmission
 	var logs ordinaryBrowserLogObservation
+	var revoked ordinaryBrowserWithdrawalObservation
 	var unexpected int
 	authority := listener.Addr().String()
 	endpoint := func(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +216,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodPost || (r.URL.Path != admissionPath && r.URL.Path != batchPath) {
+		admissionOrBatch := r.Method == http.MethodPost && (r.URL.Path == admissionPath || r.URL.Path == batchPath)
+		withdrawalDecision := withdrawal && r.Method == http.MethodPost && r.URL.Path == decisionPath
+		withdrawalPolicy := withdrawal && r.Method == http.MethodGet && r.URL.Path == policyPath
+		if !admissionOrBatch && !withdrawalDecision && !withdrawalPolicy {
 			router.ServeHTTP(w, r)
 			return
 		}
@@ -211,7 +235,12 @@ func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
 		router.ServeHTTP(view, r)
 		mu.Lock()
 		discard := false
-		if r.URL.Path == admissionPath {
+		switch {
+		case withdrawalDecision:
+			revoked.observeDecision(requestBody, view.Body.Bytes(), view.Code)
+		case withdrawalPolicy:
+			revoked.observePolicy(view.Body.Bytes(), view.Code)
+		case r.URL.Path == admissionPath:
 			candidate.Status = view.Code
 			if candidate.Status == http.StatusConflict {
 				var receipt struct {
@@ -220,8 +249,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
 				candidate.Conflict = json.Unmarshal(view.Body.Bytes(), &receipt) == nil && receipt.Code == "DEVICE_ID_CONFLICT"
 			}
 			admissions = append(admissions, candidate)
-		} else {
-			discard = logs.observe(r.Context(), primary, requestBody, view.Body.Bytes(), view.Code)
+		default:
+			// This separate lifecycle must deliver the first exact receipt.
+			// The existing replay scenario still drops it after commit.
+			discard = logs.observe(r.Context(), primary, requestBody, view.Body.Bytes(), view.Code) && !withdrawal
 		}
 		mu.Unlock()
 		if discard {
@@ -256,6 +287,9 @@ func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
 	defer cancel()
 	var candidateReader, candidateWriter *os.File
 	args := []string{driver}
+	if withdrawal {
+		args = append(args, "--withdrawal")
+	}
 	if doubleConflict {
 		args = append(args, "--double-conflict")
 		candidateReader, candidateWriter, err = os.Pipe()
@@ -396,6 +430,75 @@ func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
 	}
 	if _, err := io.WriteString(input, "OPEN_TARGET\n"); err != nil {
 		t.Fatal("could not release the owned page fixture")
+	}
+	if withdrawal {
+		if !lines.Scan() || lines.Text() != "T07_CHROME_BEFORE_WITHDRAW" {
+			t.Fatal("browser did not establish the single acknowledged receipt before withdrawal")
+		}
+		mu.Lock()
+		alreadyCommitted := logs.failure == "" && logs.attempts == 1 && len(logs.committed) == 1 && !logs.lost && unexpected == 0
+		var packet ordinaryBrowserPacket
+		var initial ordinaryLogSnapshot
+		if alreadyCommitted {
+			packet, initial = logs.committed[0], logs.first
+		}
+		mu.Unlock()
+		if !alreadyCommitted || packet.DeviceID != replacement {
+			t.Fatal("expected only one acknowledged ordinary receipt before withdrawal")
+		}
+		before, err := snapshotOrdinaryWithdrawal(ctx, primary, packet, initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(input, "WITHDRAW_AGREEMENT\n"); err != nil {
+			t.Fatal("could not release the browser withdrawal confirmation")
+		}
+		if !lines.Scan() || lines.Text() != "T07_CHROME_COLD_WITHDRAWAL" {
+			t.Fatal("browser did not cold reopen under the real withdrawal")
+		}
+		mu.Lock()
+		withdrawn := revoked.withdrawals == 1 && !revoked.badDecision
+		decision := revoked.decision
+		revoked.observeCold = true
+		mu.Unlock()
+		if !withdrawn {
+			t.Fatal("browser did not obtain exactly one matching withdrawal receipt")
+		}
+		var persisted entity.AgreementDecision
+		if err := db.Where("device_id = ? AND request_id = ?", decision.DeviceID, decision.RequestID).
+			Take(&persisted).Error; err != nil || persisted.Action != "withdraw" || persisted.Epoch != decision.Epoch ||
+			persisted.UserID == nil || *persisted.UserID != primary {
+			t.Fatal("ordinary withdrawal did not persist for its own agreement installation")
+		}
+		if _, err := io.WriteString(input, "OPEN_WITHDRAWN_TARGET\n"); err != nil {
+			t.Fatal("could not release the cold withdrawn browser's owned target")
+		}
+		if !lines.Scan() || lines.Text() != "T07_CHROME_WITHDRAWAL_COMPLETE" {
+			t.Fatal("cold browser did not prove an owned page reached ready with policy disabled and no outbox")
+		}
+		_ = input.Close()
+		if lines.Scan() || lines.Err() != nil {
+			t.Fatal("browser fixture emitted unexpected output")
+		}
+		err = client.Wait()
+		waited = true
+		mu.Lock()
+		complete := logs.attempts == 1 && len(admissions) == 2 && unexpected == 0 &&
+			revoked.withdrawals == 1 && !revoked.badDecision && revoked.coldDisabled > 0 && !revoked.badColdPolicy
+		mu.Unlock()
+		if err != nil || !complete {
+			t.Fatal("expected explicit cold policy denial, no further batch or registration")
+		}
+		server.Close()
+		after, err := snapshotOrdinaryWithdrawal(ctx, primary, packet, before.projection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !before.sameJournal(after) {
+			t.Fatal("withdrawal changed receipt SQLite bytes, inode or mtime")
+		}
+		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; cold ready policy disabled; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged")
+		return
 	}
 	if !lines.Scan() || lines.Text() != "T07_CHROME_AFTER_WORKER_WAKE" {
 		t.Fatal("browser did not prove an owned worker stop and wake before refreshing the existing page")
