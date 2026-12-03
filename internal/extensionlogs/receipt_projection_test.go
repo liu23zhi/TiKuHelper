@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -586,4 +587,143 @@ func TestReceiptProjectionPreservesCompleteLegacyTailWithoutLF(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReceiptProjectionProductionSegmentBoundary(t *testing.T) {
+	const segmentCap = 4 << 20
+	const owner = 42
+	const shortEvent, longEvent = "sync.failed", "sync.success" // valid events one byte apart
+	s := New(t.TempDir())
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	if s.segmentBytes != segmentCap {
+		t.Fatalf("production segment limit = %d; want %d", s.segmentBytes, segmentCap)
+	}
+	meta := receiptFixtureMeta()
+	projectedMeta := meta
+	projectedMeta.DeviceID = maskedDiagnosticID(receiptKey("device", meta.DeviceID))
+	start := now.Add(-12 * time.Hour)
+	base := DiagnosticReceiptRow{Session: projectedMeta, UserID: owner, Level: "info", Event: shortEvent,
+		Time: start.Format(time.RFC3339Nano), ReceivedAt: now.Format(time.RFC3339Nano)}
+	lineSize := func(row DiagnosticReceiptRow) int {
+		t.Helper()
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(raw) + 1 // include the JSONL newline
+	}
+	// With whole-second times the timestamp fields have fixed widths. Fit
+	// short rows first, then lengthen one event for each remaining byte.
+	// Source sequence 1 sorts last by event time, after the full first part.
+	firstRows, used := 0, 0
+	for {
+		row := base
+		row.Seq = int64(firstRows + 2)
+		n := lineSize(row)
+		if used+n > segmentCap {
+			break
+		}
+		used += n
+		firstRows++
+	}
+	extra := segmentCap - used
+	if extra > firstRows {
+		t.Fatalf("residual %d bytes cannot fit in %d rows", extra, firstRows)
+	}
+	source := filepath.Join(s.dir, legacyDir, filepath.Base(meta.key(owner).segmentName(now.UnixNano())))
+	if err := os.Mkdir(filepath.Dir(source), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var original bytes.Buffer
+	enc := json.NewEncoder(&original)
+	for seq := 1; seq <= firstRows+1; seq++ {
+		pos := firstRows + 1 - seq
+		event := shortEvent
+		if pos < extra {
+			event = longEvent
+		}
+		entry := Entry{Time: start.Add(time.Duration(pos) * time.Second), Level: base.Level, Event: event}
+		if err := enc.Encode(Record{Entry: entry, Session: meta, ReceivedAt: now, UserID: owner, Seq: int64(seq)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(source, original.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	originalHash := sha256.Sum256(original.Bytes())
+	if err := s.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	files := projectionFixtureFiles(t, s.dir)
+	if len(files) != 2 {
+		t.Fatalf("projection wrote %d JSONL files, want 2", len(files))
+	}
+	var names [2]string
+	for name := range files {
+		for part, suffix := range []string{"_p00000001.jsonl", "_p00000002.jsonl"} {
+			if strings.HasPrefix(name, plainDir+"/migrated_") && strings.HasSuffix(name, suffix) {
+				names[part] = name
+			}
+		}
+	}
+	tail := base
+	tail.Seq = 1
+	var parts [2][]byte
+	for part, name := range names {
+		wantRows, wantBytes := firstRows, segmentCap
+		if part == 1 {
+			wantRows, wantBytes = 1, lineSize(tail)
+		}
+		path := filepath.Join(s.dir, filepath.FromSlash(name))
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files[name]) != wantRows || len(raw) != wantBytes || raw[len(raw)-1] != '\n' {
+			t.Fatalf("part %d: %d rows, %d bytes; want %d rows, %d bytes and final newline",
+				part+1, len(files[name]), len(raw), wantRows, wantBytes)
+		}
+		parts[part] = raw
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cold := New(s.dir)
+	cold.now = s.now
+	rows, _, err := cold.selectUnified(context.Background(), Filter{UserID: owner, Mode: ModeExtension, DeviceID: meta.DeviceID, LaunchID: meta.LaunchID},
+		firstRows+2, "", true)
+	if err != nil || len(rows) != firstRows+1 {
+		t.Fatalf("canonical rows without projected files = %d, want %d; err: %v", len(rows), firstRows+1, err)
+	}
+	for pos, projected := range append(files[names[0]], files[names[1]]...) {
+		want := base
+		want.Seq = int64(firstRows + 1 - pos)
+		want.Time = start.Add(time.Duration(pos) * time.Second).Format(time.RFC3339Nano)
+		if pos < extra {
+			want.Event = longEvent
+		}
+		if projected != want || rows[pos].row != want {
+			t.Fatalf("row %d differs: projection=%+v canonical=%+v want=%+v", pos, projected, rows[pos].row, want)
+		}
+	}
+
+	if err := cold.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(cold.dir, plainDir)); err != nil || len(entries) != len(names) {
+		t.Fatalf("cold sweep produced %d directory entries, want %d: %v", len(entries), len(names), err)
+	}
+	for i, name := range names {
+		repaired, err := os.ReadFile(filepath.Join(cold.dir, filepath.FromSlash(name)))
+		if err != nil || !bytes.Equal(repaired, parts[i]) {
+			t.Fatalf("cold sweep did not reconstruct part %d byte-for-byte: %v", i+1, err)
+		}
+	}
+	if kept, err := os.ReadFile(source); err != nil || sha256.Sum256(kept) != originalHash {
+		t.Fatalf("flat legacy source was changed: %v", err)
+	}
+	t.Logf("legacy source %x unchanged; %d+1 rows projected as %d+%d bytes and cold repaired",
+		originalHash, firstRows, len(parts[0]), len(parts[1]))
 }
