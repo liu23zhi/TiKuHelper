@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
-	"io/fs"
 	"math/big"
 	"net"
 	"net/http"
@@ -33,7 +32,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/controller"
 	"github.com/itihey/tikuAdapter/internal/entity"
-	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 )
@@ -147,7 +145,8 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var admissions []browserAdmission
-	var batches, accepted, unexpected int
+	var logs ordinaryBrowserLogObservation
+	var unexpected int
 	authority := listener.Addr().String()
 	endpoint := func(w http.ResponseWriter, r *http.Request) {
 		methods := allow[r.URL.Path]
@@ -166,27 +165,41 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 			return
 		}
 		var candidate browserAdmission
-		if r.URL.Path == admissionPath {
-			input, err := io.ReadAll(io.LimitReader(r.Body, 4097))
-			if err != nil || len(input) > 4096 || json.Unmarshal(input, &candidate) != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			r.Body = io.NopCloser(bytes.NewReader(input))
+		requestBody, err := io.ReadAll(io.LimitReader(r.Body, (64<<10)+1))
+		if err != nil || len(requestBody) > 64<<10 ||
+			(r.URL.Path == admissionPath && json.Unmarshal(requestBody, &candidate) != nil) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
+		r.Body = io.NopCloser(bytes.NewReader(requestBody))
 		view := httptest.NewRecorder()
 		router.ServeHTTP(view, r)
 		mu.Lock()
+		discard := false
 		if r.URL.Path == admissionPath {
 			candidate.Status = view.Code
 			admissions = append(admissions, candidate)
 		} else {
-			batches++
-			if view.Code == http.StatusOK {
-				accepted++
-			}
+			discard = logs.observe(r.Context(), primary, requestBody, view.Body.Bytes(), view.Code)
 		}
 		mu.Unlock()
+		if discard {
+			// Gin has already committed and prepared its real receipt. Break
+			// only this fixture connection before sending any response bytes.
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				mu.Lock()
+				logs.lost = true
+				mu.Unlock()
+				_ = conn.Close()
+				return
+			}
+			mu.Lock()
+			logs.failure = "HTTP/1.1 fixture could not discard the first committed receipt"
+			mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		for name, values := range view.Header() {
 			w.Header()[name] = values
 		}
@@ -239,7 +252,7 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	mu.Lock()
 	beforeTarget := len(admissions) == 2 && admissions[0].Device == legacyDevice && admissions[0].Status == http.StatusConflict &&
 		admissions[1].Device != "" && admissions[1].Device != legacyDevice && admissions[1].Status == http.StatusOK &&
-		admissions[0].Instance != admissions[1].Instance && batches == 0
+		admissions[0].Instance != admissions[1].Instance && logs.attempts == 0
 	var replacement string
 	if beforeTarget {
 		replacement = admissions[1].Device
@@ -264,10 +277,14 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	err = client.Wait()
 	waited = true
 	mu.Lock()
-	complete := len(admissions) == 2 && accepted >= 2 && accepted == batches && unexpected == 0
+	complete := len(admissions) == 2 && unexpected == 0
+	observed, proofErr := logs.coldInput(primary, competing, replacement)
 	mu.Unlock()
 	if err != nil || !complete {
 		t.Fatalf("browser/provider failed or cold boot attempted another registration: %v", err)
+	}
+	if proofErr != nil {
+		t.Fatal(proofErr)
 	}
 	for owner, device := range map[int32]string{primary: replacement, competing: legacyDevice} {
 		var rows []entity.AccountDeviceBinding
@@ -276,60 +293,9 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 			t.Fatalf("expected exactly the correct live device binding for synthetic owner %d: %d / %v", owner, len(rows), err)
 		}
 	}
-	checkOrdinaryBrowserLogViews(t, ctx, primary, replacement)
-	t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 200; no pre-target file; two cold ordinary launch scopes and no repeated registration")
-}
-
-func checkOrdinaryBrowserLogViews(t *testing.T, ctx context.Context, owner int32, replacement string) {
-	t.Helper()
-	cold := extensionlogs.New("logs")
-	filter := extensionlogs.Filter{UserID: owner, Mode: extensionlogs.ModeExtension}
-	all, _, err := cold.ReadReceipts(ctx, filter, 50, "")
-	if err != nil || len(all) < 2 || len(all) >= 50 {
-		t.Fatalf("unexpected cold receipt count: %d / %v", len(all), err)
-	}
-	filter.DeviceID = replacement
-	rows, _, err := cold.ReadReceipts(ctx, filter, 50, "")
-	if err != nil || len(rows) != len(all) {
-		t.Fatalf("ordinary receipts did not all belong to the confirmed replacement: %d / %v", len(rows), err)
-	}
-	launches := map[string]bool{}
-	for _, row := range rows {
-		if row.BrowserID != "" || !strings.HasPrefix(row.DeviceID, "h:") || row.Time == "" || row.ReceivedAt == "" {
-			t.Fatal("cold ordinary scope is missing clocks or exposed a raw identity")
-		}
-		launches[row.LaunchID] = launches[row.LaunchID] || row.Event == "extension.ready"
-	}
-	if len(launches) != 2 {
-		t.Fatalf("expected distinct scopes for two real browser launches, got %d", len(launches))
-	}
-	got := map[string]bool{}
-	err = filepath.WalkDir("logs/client/Browser_extensions", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() || !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), "receipt_") {
-			return nil
-		}
-		for launch := range launches {
-			if strings.Contains(entry.Name(), "_s"+launch+"_") {
-				info, err := entry.Info()
-				if err != nil {
-					return err
-				}
-				got[launch] = info.Size() > 0 && info.Mode().Perm()&0077 == 0
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for launch, ready := range launches {
-		if !ready || !got[launch] {
-			t.Fatal("cold browser launch did not yield its own nonempty private diagnostic file")
-		}
-	}
+	server.Close()
+	readOrdinaryBrowserLogsInFreshProcess(t, observed)
+	t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 200; no pre-target file; 4 POSTs / 3 events; same-launch append and separate cold launch; no repeated registration")
 }
 
 func ordinaryBrowserTestCertificate(t *testing.T) (tls.Certificate, string) {
