@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -269,7 +270,29 @@ func (s *Store) SetPolicy(p Policy) error {
 // generated or hashed host slug is a single path component, never a pathname.
 func (s *Store) segmentDirs() ([]string, error) {
 	dirs := []string{legacyDir, filepath.FromSlash(plainDir), filepath.FromSlash(examDir)}
-	hosts, err := os.ReadDir(filepath.Join(s.dir, browserDir))
+	root, err := os.OpenRoot(s.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return dirs, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	// Only enumerate real managed directories. A browser-root link or
+	// regular file cannot contain legacy segments and must not block the
+	// other modes; projection maintenance separately reports the bad path.
+	var path string
+	for _, part := range strings.Split(browserDir, "/") {
+		path = filepath.Join(path, part)
+		info, err := root.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) || err == nil && !info.IsDir() {
+			return dirs, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	hosts, err := fs.ReadDir(root.FS(), browserDir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

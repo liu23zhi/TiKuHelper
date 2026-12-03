@@ -158,6 +158,192 @@ func TestReceiptProjectionRejectsLinkedDestinationsWithoutLosingProof(t *testing
 	}
 }
 
+func TestReceiptProjectionIsolatesUnsafeSiblingDuringWriteAndExpiry(t *testing.T) {
+	ctx := context.Background()
+	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, cold := range []bool{true, false} {
+		name := "expiry with a previously materialized file"
+		if cold {
+			name = "first write with an unsafe sibling"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := New(t.TempDir())
+			now := start
+			s.now = func() time.Time { return now }
+			base := receiptFixtureMeta()
+			base.Mode = ModeExtension
+			exam := base
+			exam.Mode = ModeExam
+			browser := base
+			browser.Mode, browser.BrowserID = ModeBrowser, "isolated:surviving-browser"
+			batch := receiptFixtureBatch(655, receiptFixtureEvent(1, fixtureTime))
+			appendMode := func(meta Session) {
+				t.Helper()
+				proof, err := s.AppendReceipt(ctx, 42, meta, batch)
+				if err != nil || proof.Stored != 1 {
+					t.Fatalf("canonical %s receipt failed: %+v, %v", meta.Mode, proof, err)
+				}
+			}
+			assertModes := func(want map[string]int) {
+				t.Helper()
+				got := map[string]int{}
+				for _, rows := range projectionFixtureFiles(t, s.dir) {
+					for _, row := range rows {
+						got[row.Mode]++
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("projected rows by mode: got %v, want %v", got, want)
+				}
+			}
+			if !cold {
+				appendMode(base)
+				assertModes(map[string]int{ModeExtension: 1})
+			}
+			outside := t.TempDir()
+			if err := os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("unrelated"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			linked := filepath.Join(s.dir, examDir)
+			if err := os.MkdirAll(filepath.Dir(linked), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, linked); err != nil {
+				t.Skip("symlink fixture unavailable:", err)
+			}
+			if cold {
+				appendMode(exam)
+				appendMode(base)
+				assertModes(map[string]int{ModeExtension: 1})
+			} else {
+				now = start.Add(time.Hour)
+				appendMode(exam)
+				appendMode(browser)
+				now = start.Add(7 * 24 * time.Hour)
+			}
+			if err := s.Sweep(); !errors.Is(err, ErrReceiptPath) {
+				t.Fatalf("maintenance hid unsafe sibling: %v", err)
+			}
+			if cold {
+				assertModes(map[string]int{ModeExtension: 1})
+			} else {
+				rows, _, err := s.ReadReceipts(ctx, Filter{Mode: ModeExtension}, 10, "")
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("expiry did not remove canonical extension row: %d, %v", len(rows), err)
+				}
+				assertModes(map[string]int{ModeBrowser: 1})
+			}
+			entries, err := os.ReadDir(outside)
+			contents, readErr := os.ReadFile(filepath.Join(outside, "keep.txt"))
+			if err != nil || readErr != nil || len(entries) != 1 || string(contents) != "unrelated" {
+				t.Fatalf("unsafe target was changed: %d entries, %v, %v", len(entries), err, readErr)
+			}
+			if err := os.Remove(linked); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Sweep(); err != nil {
+				t.Fatalf("repaired directory was still blocked: %v", err)
+			}
+			if cold {
+				assertModes(map[string]int{ModeExtension: 1, ModeExam: 1})
+			} else {
+				assertModes(map[string]int{ModeBrowser: 1, ModeExam: 1})
+			}
+		})
+	}
+}
+
+func TestReceiptProjectionDoesNotFollowLinkedBrowserRoot(t *testing.T) {
+	ctx := context.Background()
+	s := New(t.TempDir())
+	out := filepath.Join(t.TempDir(), "keep.txt")
+	if err := os.WriteFile(out, []byte("unrelated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(s.dir, browserDir)
+	if err := os.MkdirAll(filepath.Dir(linked), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(out, linked); err != nil {
+		t.Skip("symlink fixture unavailable:", err)
+	}
+	plain := receiptFixtureMeta()
+	plain.Mode = ModeExtension
+	browser := plain
+	browser.Mode, browser.BrowserID = ModeBrowser, "isolated:linked-browser"
+	for _, meta := range []Session{plain, browser} {
+		proof, err := s.AppendReceipt(ctx, 42, meta, receiptFixtureBatch(668, receiptFixtureEvent(1, fixtureTime)))
+		if err != nil || proof.Stored != 1 {
+			t.Fatalf("linked browser root blocked canonical %s receipt: %v", meta.Mode, err)
+		}
+	}
+	if err := s.Sweep(); !errors.Is(err, ErrReceiptPath) {
+		t.Fatalf("maintenance hid linked browser root: %v", err)
+	}
+	files := projectionFixtureFiles(t, s.dir)
+	if len(files) != 1 {
+		t.Fatalf("only the plain destination should be written: %v", files)
+	}
+	for _, rows := range files {
+		if len(rows) != 1 || rows[0].Mode != ModeExtension {
+			t.Fatalf("wrong surviving mode: %v", rows)
+		}
+	}
+	contents, err := os.ReadFile(out)
+	if err != nil || string(contents) != "unrelated" {
+		t.Fatal("linked file was changed", err)
+	}
+	if err := os.Remove(linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(); err != nil || len(projectionFixtureFiles(t, s.dir)) != 2 {
+		t.Fatal("repaired browser directory did not recover its view", err)
+	}
+}
+
+func TestReceiptProjectionDoesNotGrowWithUncountedRealDirectory(t *testing.T) {
+	ctx := context.Background()
+	s := New(t.TempDir())
+	if err := s.SetPolicy(Policy{true, 7, 10}); err != nil {
+		t.Fatal(err)
+	}
+	exam := receiptFixtureMeta()
+	exam.Mode = ModeExam
+	plain := exam
+	plain.Mode = ModeExtension
+	batch := receiptFixtureBatch(672, receiptFixtureEvent(1, fixtureTime))
+	if _, err := s.AppendReceipt(ctx, 42, exam, batch); err != nil {
+		t.Fatal(err)
+	}
+	before := projectionFixtureFiles(t, s.dir)
+	if len(before) != 1 {
+		t.Fatalf("fixture needs existing exam projection: %v", before)
+	}
+	linked := filepath.Join(s.dir, examDir)
+	if err := os.Chmod(linked, 0770); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(linked); err != nil || st.Mode().Perm()&0020 == 0 {
+		t.Skip("fixture cannot make a real directory untrusted for this filesystem")
+	}
+	if err := s.Sweep(); !errors.Is(err, ErrReceiptPath) {
+		t.Fatalf("maintenance did not report uncounted directory: %v", err)
+	}
+	proof, err := s.AppendReceipt(ctx, 42, plain, batch)
+	if err != nil || proof.Stored != 1 {
+		t.Fatal("uncounted projection bytes must not reject a canonical write", err)
+	}
+	if got := projectionFixtureFiles(t, s.dir); !reflect.DeepEqual(got, before) {
+		t.Fatalf("view grew or changed while resident bytes were uncounted: %d -> %d files", len(before), len(got))
+	}
+	if err := os.Chmod(linked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(); err != nil || len(projectionFixtureFiles(t, s.dir)) != 2 {
+		t.Fatal("healthy views did not resume after budget was known", err)
+	}
+}
+
 func TestReceiptProjectionObeysAvailableHeadroomWithoutRetiringCanonicalPayload(t *testing.T) {
 	ctx := context.Background()
 	s := New(t.TempDir())

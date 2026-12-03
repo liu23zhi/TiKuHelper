@@ -24,10 +24,11 @@ import (
 // prefixes keep the legacy reader and retention logic from counting them as
 // canonical rows. Only this reserved namespace may be rewritten or reclaimed.
 var (
-	projectionKeyRE       = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	projectionFileRE      = regexp.MustCompile(`^(receipt|migrated)_u[1-9][0-9]{0,9}_m(extension|native_browser|native_exam)_dh[0-9a-f]{64}(_bh[0-9a-f]{64})?_s[0-9a-f-]{36}(_f[0-9a-f]{24})?_p[0-9]{8}\.jsonl$`)
-	projectionTempRE      = regexp.MustCompile(`^\.receipt-view-[0-9a-f]{24}$`)
-	errProjectionHeadroom = errors.New("diagnostic file view needs cleanup before adding projected data")
+	projectionKeyRE        = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	projectionFileRE       = regexp.MustCompile(`^(receipt|migrated)_u[1-9][0-9]{0,9}_m(extension|native_browser|native_exam)_dh[0-9a-f]{64}(_bh[0-9a-f]{64})?_s[0-9a-f-]{36}(_f[0-9a-f]{24})?_p[0-9]{8}\.jsonl$`)
+	projectionTempRE       = regexp.MustCompile(`^\.receipt-view-[0-9a-f]{24}$`)
+	errProjectionHeadroom  = errors.New("diagnostic file view needs cleanup before adding projected data")
+	errProjectionUncounted = fmt.Errorf("cannot count a non-private diagnostic directory: %w", ErrReceiptPath)
 )
 
 const (
@@ -75,8 +76,11 @@ func projectionDir(root *os.Root, dir string, create bool) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || info.Mode().Perm()&0022 != 0 {
+		if !info.IsDir() {
 			return ErrReceiptPath
+		}
+		if info.Mode().Perm()&0022 != 0 {
+			return errProjectionUncounted
 		}
 	}
 	return nil
@@ -86,8 +90,9 @@ func projectionDir(root *os.Root, dir string, create bool) error {
 // a busy ingest path never rescans or rewrites other launch directories.
 // Sweeps rebuild this index from disk, including at process start.
 type projectionIndex struct {
-	groups map[string]map[string]int64
-	bytes  int64
+	groups    map[string]map[string]int64
+	bytes     int64
+	uncounted bool // a real directory's resident bytes could not be checked
 }
 
 func (p *projectionIndex) group(name string, create bool) (string, map[string]int64) {
@@ -110,10 +115,42 @@ func (p *projectionIndex) put(name string, size int64) {
 }
 
 type projectionSet struct {
-	root  *os.Root
-	index *projectionIndex
-	kept  map[string]bool
-	cap   int64
+	root    *os.Root
+	index   *projectionIndex
+	kept    map[string]bool
+	cap     int64
+	blocked map[string]bool
+	pathErr error
+}
+
+// rememberDirIssue isolates known unusable directories found by inventory.
+// Unexpected scan or write failures still stop reconciliation before pruning;
+// otherwise missing live rows could be mistaken for expired projections.
+func (p *projectionSet) rememberDirIssue(dir string, err error) bool {
+	if !errors.Is(err, ErrReceiptPath) && !errors.Is(err, fs.ErrPermission) {
+		return false
+	}
+	if p.blocked == nil {
+		p.blocked = make(map[string]bool)
+	}
+	p.blocked[filepath.Clean(dir)] = true
+	if errors.Is(err, errProjectionUncounted) || errors.Is(err, fs.ErrPermission) {
+		p.index.uncounted = true
+	}
+	p.pathErr = errors.Join(p.pathErr, fmt.Errorf("diagnostic file view directory %q: %w", dir, err))
+	return true
+}
+
+func (p *projectionSet) blockedProjection(prefix string) bool {
+	if len(p.blocked) == 0 {
+		return false
+	}
+	for dir := filepath.Dir(prefix); dir != "."; dir = filepath.Dir(dir) {
+		if p.blocked[dir] {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *projectionSet) remove(name string) error {
@@ -145,25 +182,31 @@ func (p *projectionSet) inventory() error {
 	dirs := []string{plainDir, examDir}
 	if err := projectionDir(p.root, browserDir, false); err == nil {
 		hosts, err := fs.ReadDir(p.root.FS(), browserDir)
-		if err != nil {
+		if err != nil && !p.rememberDirIssue(browserDir, err) {
 			return err
 		}
-		for _, h := range hosts {
-			if h.IsDir() && hostHashRE.MatchString(h.Name()) {
-				dirs = append(dirs, filepath.Join(browserDir, h.Name()))
+		if err == nil {
+			for _, h := range hosts {
+				if hostHashRE.MatchString(h.Name()) {
+					dirs = append(dirs, filepath.Join(browserDir, h.Name()))
+				}
 			}
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) && !p.rememberDirIssue(browserDir, err) {
 		return err
 	}
 	for _, dir := range dirs {
-		if err := projectionDir(p.root, dir, false); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
+		if err := projectionDir(p.root, dir, false); err != nil {
+			if errors.Is(err, os.ErrNotExist) || p.rememberDirIssue(dir, err) {
+				continue
+			}
 			return err
 		}
 		items, err := fs.ReadDir(p.root.FS(), filepath.ToSlash(dir))
 		if err != nil {
+			if p.rememberDirIssue(dir, err) {
+				continue
+			}
 			return err
 		}
 		for _, item := range items {
@@ -295,6 +338,9 @@ func (w *projectionWriter) flush() error {
 	return err
 }
 func (w *projectionWriter) put(prefix string, row DiagnosticReceiptRow) error {
+	if w.set.blockedProjection(prefix) {
+		return nil
+	}
 	line, err := json.Marshal(row)
 	if err != nil {
 		return err
@@ -457,6 +503,12 @@ func (s *Store) syncReceiptProjection(ctx context.Context, p Policy, now time.Ti
 		s.legacyBudgetBytes = legacyBytes(oldFiles)
 	}
 	out.cap = min(projectionMaxBytes, max(0, int64(p.MaxGB)*s.unitBytes-journalBytes-s.legacyBudgetBytes))
+	if out.index.uncounted {
+		// An uncounted real directory can still hold files. Limit safe views
+		// to their known pre-pass bytes until a trustworthy inventory returns.
+		// Keep this guard for scoped writes that reuse the same inventory.
+		out.cap = min(out.cap, out.index.bytes)
+	}
 	if out.index.bytes > out.cap {
 		if only != nil {
 			return errProjectionHeadroom // reclaim asynchronously; primary write already committed
@@ -468,7 +520,7 @@ func (s *Store) syncReceiptProjection(ctx context.Context, p Policy, now time.Ti
 		}
 	}
 	if out.cap == 0 {
-		return nil
+		return out.pathErr
 	}
 	var activePrefix string
 	if only != nil {
@@ -493,5 +545,7 @@ func (s *Store) syncReceiptProjection(ctx context.Context, p Policy, now time.Ti
 	if err != nil {
 		return err
 	}
-	return out.prune(activePrefix)
+	// Only the safe directories were indexed. Reconcile their complete
+	// views before reporting unsafe siblings for maintenance retry.
+	return errors.Join(out.prune(activePrefix), out.pathErr)
 }
