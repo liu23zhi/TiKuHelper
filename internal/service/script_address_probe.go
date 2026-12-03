@@ -1,6 +1,7 @@
 package service
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
@@ -73,7 +74,24 @@ func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (Scr
 	if IsReservedScriptHostRoot(host, path) {
 		return result, ErrScriptNotFound
 	}
-	fresh := db.Session(&gorm.Session{NewDB: true})
+	// See the ticket and lease in one snapshot: activation consumes its
+	// ticket and creates the lease in the same transaction.
+	var opts []*sql.TxOptions
+	if db.Dialector.Name() == "mysql" {
+		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}
+	err = db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		result, err = inspectOwnedScriptAddress(tx.Session(&gorm.Session{NewDB: true}), userID, host, path)
+		return err
+	}, opts...)
+	if err != nil {
+		return ScriptAddressInspection{}, err
+	}
+	return result, nil
+}
+
+func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) (ScriptAddressInspection, error) {
+	var result ScriptAddressInspection
 	script, short, address, err := findScriptAddressProbe(fresh, host, path)
 	if err != nil {
 		return result, err
@@ -89,6 +107,22 @@ func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (Scr
 	occupancy, err := scriptAddressOccupancy(fresh, script, now)
 	if err != nil {
 		return result, err
+	}
+	if occupancy == "free" {
+		// Owner-only status includes the gap between exchange and activation,
+		// without changing the legacy anonymous HEAD availability probe.
+		var tickets []entity.ScriptExchangeToken
+		if err := fresh.Distinct("authorization_kind", "authorization_generation").
+			Where("script_id = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?", script.ID, "activation", now).
+			Find(&tickets).Error; err != nil {
+			return result, err
+		}
+		for _, ticket := range tickets {
+			if validateIssuedScriptAuthorization(script, ticket, now) == nil {
+				occupancy = "pending"
+				break
+			}
+		}
 	}
 	expires := script.LauncherExpiresAt
 	if short {

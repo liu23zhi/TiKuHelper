@@ -205,6 +205,60 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The exchange has been used, but its activation ticket is still live.
+	// Inspection must not show the script as free or change any state; the
+	// anonymous HEAD probe deliberately keeps its narrower legacy semantics.
+	readTickets := func() []entity.ScriptExchangeToken {
+		t.Helper()
+		var rows []entity.ScriptExchangeToken
+		if err := db.Where("script_id = ?", item.ID).Order("id").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	launched := readTickets()
+	if len(launched) != 2 || launched[0].Purpose != "exchange" || launched[0].UsedAt == nil ||
+		launched[1].Purpose != "activation" || launched[1].UsedAt != nil || launched[1].AuthorizationKind != "full" {
+		t.Fatal("fixture has no pending activation after exchange")
+	}
+	activation := launched[1]
+	assertPendingInspection := func(want string) {
+		t.Helper()
+		before := readTickets()
+		var beforeScript, afterScript entity.UserScript
+		if err := db.First(&beforeScript, item.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(post(short.Address, ownerKey, http.StatusOK), "active", want, short.ExpiresAt)
+		if err := db.First(&afterScript, item.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		var leases int64
+		if err := db.Model(&entity.ScriptRunSession{}).Where("script_id = ?", item.ID).Count(&leases).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, readTickets()) || !reflect.DeepEqual(beforeScript, afterScript) || leases != 0 {
+			t.Fatal("inspection changed tickets, authorization or leases")
+		}
+	}
+	assertPendingInspection("pending")
+	head := httptest.NewRecorder()
+	router.ServeHTTP(head, httptest.NewRequest(http.MethodHead, short.Address, nil))
+	if head.Code != http.StatusNoContent || head.Header().Get("X-Tiku-Script-Address") != "available" || head.Body.Len() != 0 {
+		t.Fatalf("legacy anonymous availability changed: HTTP %d", head.Code)
+	}
+	setActivation := func(values map[string]any) {
+		t.Helper()
+		if err := db.Model(&entity.ScriptExchangeToken{}).Where("id = ?", activation.ID).Updates(values).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setActivation(map[string]any{"expires_at": expired})
+	assertPendingInspection("free")
+	setActivation(map[string]any{"expires_at": activation.ExpiresAt, "authorization_generation": activation.AuthorizationGeneration + 1})
+	assertPendingInspection("free")
+	setActivation(map[string]any{"authorization_generation": activation.AuthorizationGeneration})
+	assertPendingInspection("pending")
 	scriptIdentity := strings.Repeat("ab", 32)
 	lease, err := service.ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, exchanged.ActivationToken, scriptIdentity, "127.0.0.1", 0)
 	if err != nil {
@@ -244,9 +298,15 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	if err := db.Model(&entity.ScriptRunSession{}).Where("script_id = ?", item.ID).Update("last_heartbeat_at", stale).Error; err != nil {
 		t.Fatal(err)
 	}
+	var staleLease entity.ScriptRunSession
+	if err := db.Where("script_id = ?", item.ID).Take(&staleLease).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Compare stored values before and after inspection; MariaDB's DATETIME
+	// precision need not preserve the fixture's in-memory nanoseconds.
 	check(post(short.Address, ownerKey, http.StatusOK), "active", "free", short.ExpiresAt)
 	if err := db.Where("script_id = ?", item.ID).Take(&after).Error; err != nil ||
-		!after.LastHeartbeatAt.Equal(stale) || safeSnapshot() != counts {
+		!reflect.DeepEqual(staleLease, after) || safeSnapshot() != counts {
 		t.Fatal("read-only inspection refreshed or deleted a stale lease")
 	}
 	policy.DeniedDomains = []string{"shared.inspect.test"}
