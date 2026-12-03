@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -37,17 +38,20 @@ import (
 )
 
 const (
-	ordinaryBrowserDriver = "T07_ORDINARY_BROWSER_DRIVER"
-	ordinaryBrowserDir    = "T07_ORDINARY_BROWSER_WORKSPACE"
-	ordinaryBrowserConfig = `{"database":{"path":"t07-ordinary-browser.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+	ordinaryBrowserDriver  = "T07_ORDINARY_BROWSER_DRIVER"
+	ordinaryDoubleConflict = "T07_ORDINARY_BROWSER_DOUBLE_CONFLICT"
+	ordinaryBrowserDir     = "T07_ORDINARY_BROWSER_WORKSPACE"
+	ordinaryBrowserConfig  = `{"database":{"path":"t07-ordinary-browser.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
 )
 
 var ordinaryBrowserOrigin = regexp.MustCompile(`^chrome-extension://[a-p]{32}$`)
+var ordinaryBrowserUUID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
 
 type browserAdmission struct {
 	Device   string `json:"deviceId"`
 	Instance string `json:"clientInstance"`
 	Status   int    `json:"-"`
+	Conflict bool   `json:"-"`
 }
 
 // TestOrdinaryBrowserGinLoopbackFixture is an opt-in cross-repo test, not a
@@ -55,6 +59,21 @@ type browserAdmission struct {
 // the real unsigned Chrome driver imports only the temporary public CA into
 // its own fresh NSS profile and opens only an inert, locally supplied page.
 func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
+	runOrdinaryBrowserGinFixture(t, false)
+}
+
+// TestOrdinaryBrowserGinDoubleConflictFixture uses two preexisting competing
+// admissions, not response substitution. Diagnostics and business routes are
+// unavailable in this mode.
+func TestOrdinaryBrowserGinDoubleConflictFixture(t *testing.T) {
+	if os.Getenv(ordinaryDoubleConflict) != "1" {
+		t.Skip("ordinary Chrome/Gin double conflict fixture not selected")
+	}
+	runOrdinaryBrowserGinFixture(t, true)
+}
+
+func runOrdinaryBrowserGinFixture(t *testing.T, doubleConflict bool) {
+	t.Helper()
 	driver := os.Getenv(ordinaryBrowserDriver)
 	if driver == "" {
 		t.Skip("ordinary Chrome/Gin fixture not selected")
@@ -117,16 +136,28 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	SetAPIRouter(router)
 	// Seed the collision through the ordinary admission handler itself, with a
 	// different synthetic account. Only primaryToken goes to the browser.
-	req := httptest.NewRequest(http.MethodPost, "https://127.0.0.1"+admissionPath,
-		strings.NewReader(`{"deviceId":"`+legacyDevice+`","clientInstance":"fixture-other-owner"}`))
-	req.RemoteAddr = "127.0.0.1:48872"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+competingToken)
-	seed := httptest.NewRecorder()
-	router.ServeHTTP(seed, req)
-	if seed.Code != http.StatusOK {
-		t.Fatalf("could not seed the other owner's device: %d", seed.Code)
+	seedCompetingDevice := func(device, instance string) {
+		t.Helper()
+		body, err := json.Marshal(browserAdmission{Device: device, Instance: instance})
+		if err != nil {
+			t.Fatal("could not encode the other owner's fixture device")
+		}
+		req := httptest.NewRequest(http.MethodPost, "https://127.0.0.1"+admissionPath, bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:48872"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+competingToken)
+		seed := httptest.NewRecorder()
+		router.ServeHTTP(seed, req)
+		var receipt struct {
+			Admitted bool   `json:"admitted"`
+			Device   string `json:"deviceId"`
+		}
+		if seed.Code != http.StatusOK || json.Unmarshal(seed.Body.Bytes(), &receipt) != nil ||
+			!receipt.Admitted || receipt.Device != device {
+			t.Fatalf("other owner's fixture admission did not return its matching receipt: %d", seed.Code)
+		}
 	}
+	seedCompetingDevice(legacyDevice, "fixture-other-owner")
 	certificate, caFile := ordinaryBrowserTestCertificate(t)
 	listener, err := net.Listen("tcp4", local+":0")
 	if err != nil {
@@ -142,6 +173,10 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 		"/api/agreements/decisions":          "GET POST",
 		"/api/extension-logs/receipt-policy": "GET",
 		batchPath:                            "POST", admissionPath: "POST",
+	}
+	if doubleConflict {
+		delete(allow, "/api/extension-logs/receipt-policy")
+		delete(allow, batchPath)
 	}
 	var mu sync.Mutex
 	var admissions []browserAdmission
@@ -178,6 +213,12 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 		discard := false
 		if r.URL.Path == admissionPath {
 			candidate.Status = view.Code
+			if candidate.Status == http.StatusConflict {
+				var receipt struct {
+					Code string `json:"code"`
+				}
+				candidate.Conflict = json.Unmarshal(view.Body.Bytes(), &receipt) == nil && receipt.Code == "DEVICE_ID_CONFLICT"
+			}
 			admissions = append(admissions, candidate)
 		} else {
 			discard = logs.observe(r.Context(), primary, requestBody, view.Body.Bytes(), view.Code)
@@ -213,7 +254,23 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 	defer cancel()
-	client := exec.CommandContext(ctx, "node", driver)
+	var candidateReader, candidateWriter *os.File
+	args := []string{driver}
+	if doubleConflict {
+		args = append(args, "--double-conflict")
+		candidateReader, candidateWriter, err = os.Pipe()
+		if err != nil {
+			t.Fatal("could not open a private candidate channel")
+		}
+		defer candidateReader.Close()
+		defer candidateWriter.Close()
+	}
+	client := exec.CommandContext(ctx, "node", args...)
+	if doubleConflict {
+		// Only this child holds fd 3. The UUID never appears on stdout, stderr
+		// or the command line; the child closes fd 3 before the fixed marker.
+		client.ExtraFiles = []*os.File{candidateWriter}
+	}
 	input, err := client.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -226,6 +283,9 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	client.Stderr = &diagnostics
 	if err := client.Start(); err != nil {
 		t.Fatal(err)
+	}
+	if doubleConflict {
+		_ = candidateWriter.Close()
 	}
 	waited := false
 	defer func() {
@@ -246,6 +306,76 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 		t.Fatal("could not pass fixture bootstrap over the private pipe")
 	}
 	lines := bufio.NewScanner(output)
+	if doubleConflict {
+		if !lines.Scan() || lines.Text() != "T07_CHROME_REPLACEMENT_STAGED" {
+			t.Fatal("browser double-conflict fixture did not stage a replacement")
+		}
+		candidateBytes, err := io.ReadAll(io.LimitReader(candidateReader, 37))
+		candidate := string(candidateBytes)
+		if err != nil || !ordinaryBrowserUUID.MatchString(candidate) || candidate == legacyDevice {
+			t.Fatal("browser did not send a distinct candidate over the private channel")
+		}
+		mu.Lock()
+		firstConflict := len(admissions) == 1 && admissions[0].Device == legacyDevice &&
+			admissions[0].Status == http.StatusConflict && admissions[0].Conflict
+		firstUnexpected := unexpected
+		mu.Unlock()
+		if !firstConflict {
+			t.Fatal("expected exactly one real legacy conflict before competing admission")
+		}
+		if firstUnexpected != 0 {
+			t.Fatalf("unexpected request in the admission-only fixture before competing admission: %d", firstUnexpected)
+		}
+		if primaryUsed, err := service.CountDevices(db, primary); err != nil || primaryUsed != 0 {
+			t.Fatal("first conflict changed the primary owner's slots")
+		}
+		seedCompetingDevice(candidate, "fixture-other-candidate")
+		bindingFacts := func() []entity.AccountDeviceBinding {
+			t.Helper()
+			var rows []entity.AccountDeviceBinding
+			if err := db.Where("user_id IN ?", []int32{primary, competing}).Order("id").Find(&rows).Error; err != nil {
+				t.Fatal("could not read the isolated device binding facts")
+			}
+			if len(rows) != 2 || rows[0].UserID != competing || rows[1].UserID != competing ||
+				rows[0].DeviceID != legacyDevice || rows[1].DeviceID != candidate ||
+				rows[0].RevokedAt != nil || rows[1].RevokedAt != nil {
+				t.Fatal("only the competing owner must hold exactly both live device bindings")
+			}
+			for owner, want := range map[int32]int{primary: 0, competing: 2} {
+				if used, err := service.CountDevices(db, owner); err != nil || used != want {
+					t.Fatal("fixture device slots did not match the isolated owners")
+				}
+			}
+			return rows
+		}
+		before := bindingFacts()
+		if _, err := io.WriteString(input, "COMPETING_DEVICE_ADMITTED\n"); err != nil {
+			t.Fatal("could not release the staged browser candidate")
+		}
+		if !lines.Scan() || lines.Text() != "T07_CHROME_DOUBLE_CONFLICT_COMPLETE" {
+			t.Fatal("browser did not complete the second conflict and cold denial")
+		}
+		_ = input.Close()
+		if lines.Scan() || lines.Err() != nil {
+			t.Fatal("browser fixture emitted unexpected output")
+		}
+		err = client.Wait()
+		waited = true
+		mu.Lock()
+		exact := len(admissions) == 2 && admissions[0].Device == legacyDevice &&
+			admissions[1].Device == candidate && admissions[1].Status == http.StatusConflict && admissions[1].Conflict &&
+			ordinaryBrowserUUID.MatchString(admissions[0].Instance) && ordinaryBrowserUUID.MatchString(admissions[1].Instance) &&
+			admissions[0].Instance != admissions[1].Instance && logs.attempts == 0 && unexpected == 0
+		mu.Unlock()
+		if err != nil || !exact || !reflect.DeepEqual(before, bindingFacts()) {
+			t.Fatal("expected exactly two real conflicts, no cold retry, and unchanged competing bindings")
+		}
+		if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+			t.Fatal("double-conflict fixture must not create diagnostic files")
+		}
+		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 409; cold registration attempts=0; bindings/slots unchanged (0+2); no diagnostics route or file")
+		return
+	}
 	if !lines.Scan() || lines.Text() != "T07_CHROME_BEFORE_TARGET" {
 		t.Fatal("browser did not confirm the replacement before opening the owned page")
 	}
