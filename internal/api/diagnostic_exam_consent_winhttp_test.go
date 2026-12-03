@@ -106,11 +106,25 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 	if exe == "" {
 		t.Skip("native WinHTTP fixture not selected")
 	}
+	runExamDiagnosticConsentWindowsFixture(t, exe, false)
+}
+
+func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe bool) {
+	t.Helper()
 	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || !filepath.IsAbs(exe) ||
 		!strings.EqualFold(filepath.Ext(exe), ".exe") || runtime.GOOS == "windows" && len(filepath.VolumeName(exe)) != 2 {
 		t.Fatal("set the fixture to an absolute, local Windows client path accessible from Windows or WSL")
 	}
-	if !winHTTPFixtureChild(t) {
+	if ownedPipe {
+		if !t07IsolatedFixtureChild(t, nativeExamPipeWorkspace, winHTTPFixtureConfig, "T07_EXAM_PIPE_STAGE ") {
+			return
+		}
+		// The receipt journal and cold JSONL views need an owner-only root.
+		// Create it before the ordinary logger also initializes this path.
+		if err := os.Mkdir("logs", 0700); err != nil {
+			t.Fatal(err)
+		}
+	} else if !winHTTPFixtureChild(t) {
 		return
 	}
 	const loopback, fixtureDomain, ownerID = "127.0.0.1", "t07-owned-winhttp.example.com", int32(941)
@@ -124,7 +138,9 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 		return nil, nil
 	}}
 	roots := x509.NewCertPool()
-	if dir := os.Getenv(winHTTPFixtureTLS); dir != "" {
+	if ownedPipe {
+		mode = "--consent-pipe"
+	} else if dir := os.Getenv(winHTTPFixtureTLS); dir != "" {
 		if runtime.GOOS != "linux" {
 			t.Fatal("trusted fixture needs the provider on WSL with a private POSIX journal directory")
 		}
@@ -197,6 +213,10 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 	if err := db.Where("script_id = ?", script.ID).Take(&before).Error; err != nil {
 		t.Fatal(err)
 	}
+	var beforeBusiness nativeExamPipeBusiness
+	if ownedPipe {
+		beforeBusiness = readNativeExamPipeBusiness(t, db, ownerID)
+	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
@@ -255,6 +275,11 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 		Config: &http.Server{Handler: http.HandlerFunc(endpoint), ReadHeaderTimeout: 5 * time.Second}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
+	if ownedPipe {
+		// Only the relay and its HTTP clients trust this loopback cert.
+		// The Windows child uses pipes, not Schannel or WinHTTP.
+		roots.AddCert(server.Certificate())
+	}
 	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("fresh fixture already has diagnostic files: %v", err)
 	}
@@ -299,8 +324,17 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 			t.Fatalf("native fixture did not reach stage %s (no client payloads logged)", marker)
 		}
 	}
+	var nativeBatch nativeExamPipeBatch
 	if mode == "--expect-untrusted" {
 		expect("T07_UNTRUSTED_OK")
+	} else if ownedPipe {
+		relay := newNativeExamPipeRelay(t, ctx, server.URL, roots, lines, input, lease.Token, identity)
+		nativeBatch = relay.run(func() {
+			if batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != 1 {
+				t.Fatal("actual consent and native submission did not precede the owner withdrawal")
+			}
+			withdrawWinHTTPFixtureAsOwner(t, server.URL, roots, db, ownerID, ownerPath)
+		})
 	} else {
 		expect("T07_READY_FOR_OWNER_WITHDRAWAL")
 		if batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != 0 {
@@ -330,7 +364,11 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 		}
 		t.Log("T07_WINHTTP_STAGE INVALID_CA; TLS ClientHello=1; Gin requests=0; diagnostic files=0")
 	} else {
-		if batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != 2 {
+		wantDisabled := int64(2)
+		if ownedPipe {
+			wantDisabled++ // the relay independently checked the reviewed-but-not-accepted state
+		}
+		if batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != wantDisabled {
 			t.Fatal("owner withdrawal did not block both subsequent upload attempts")
 		}
 		cold := extensionlogs.New("logs")
@@ -338,7 +376,15 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].Event != "sync.success" {
 			t.Fatalf("cold diagnostic store did not contain exactly the fixed pre-withdrawal event: %d, %v", len(rows), err)
 		}
-		t.Log("T07_WINHTTP_STAGE trusted; one durable fixed event; account withdrawal stopped later native attempts")
+		if ownedPipe {
+			assertNativeExamPipeProjection(t, nativeBatch, rows)
+			if requests.Load() != 12 || beforeBusiness != readNativeExamPipeBusiness(t, db, ownerID) || beforeBusiness.bindings != 0 {
+				t.Fatal("owned relay changed business state or made unexpected requests")
+			}
+			t.Log("T07_EXAM_PIPE_STAGE reviewed and not accepted: zero batches; explicit accept: one native batch and one private JSONL; owner withdrawal: two disabled policies, zero further batches")
+		} else {
+			t.Log("T07_WINHTTP_STAGE trusted; one durable fixed event; account withdrawal stopped later native attempts")
+		}
 	}
 	var after entity.ScriptRunSession
 	if err := db.Where("script_id = ?", script.ID).Take(&after).Error; err != nil || !reflect.DeepEqual(before, after) {
