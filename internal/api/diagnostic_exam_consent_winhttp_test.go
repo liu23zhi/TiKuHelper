@@ -41,22 +41,26 @@ const (
 )
 
 func winHTTPFixtureChild(t *testing.T) bool {
+	return t07IsolatedFixtureChild(t, winHTTPFixtureWorkspace, winHTTPFixtureConfig, "T07_WINHTTP_STAGE ")
+}
+
+func t07IsolatedFixtureChild(t *testing.T, workspaceKey, fixtureConfig, traceMarker string) bool {
 	t.Helper()
-	if dir := os.Getenv(winHTTPFixtureWorkspace); dir != "" {
+	if dir := os.Getenv(workspaceKey); dir != "" {
 		cwd, err := os.Getwd()
 		entries, listErr := os.ReadDir(".")
 		if err != nil || !strings.EqualFold(cwd, dir) || !filepath.IsAbs(dir) || listErr != nil ||
 			len(entries) != 1 || entries[0].Name() != "config.yaml" || !entries[0].Type().IsRegular() || os.Getenv("SQL_DSN") != "" ||
 			os.Getenv("TIKU_TICKET_ATTACHMENT_KEY") != "" || os.Getenv("TIKU_REFUND_PROOF_KEY") != "" {
-			t.Fatal("WinHTTP fixture requires a fresh, private SQLite workspace")
+			t.Fatal("T07 fixture requires a fresh, private SQLite workspace")
 		}
-		if config, err := os.ReadFile("config.yaml"); err != nil || string(config) != winHTTPFixtureConfig {
-			t.Fatal("WinHTTP fixture requires its fixed SQLite configuration")
+		if config, err := os.ReadFile("config.yaml"); err != nil || string(config) != fixtureConfig {
+			t.Fatal("T07 fixture requires its fixed SQLite configuration")
 		}
 		return true
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(winHTTPFixtureConfig), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(fixtureConfig), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
@@ -71,15 +75,15 @@ func winHTTPFixtureChild(t *testing.T) bool {
 		}
 		child.Env = append(child.Env, env)
 	}
-	child.Env = append(child.Env, winHTTPFixtureWorkspace+"="+dir, "SQL_DSN=", "TIKU_APP_MODE=production",
+	child.Env = append(child.Env, workspaceKey+"="+dir, "SQL_DSN=", "TIKU_APP_MODE=production",
 		"TIKU_ADMIN_PASSWORD=T07WinHTTPOwnedFixture246!", "JWT_SECRET=T07WinHTTPOwnedSession246!ABC",
 		"EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
 	out, err := child.CombinedOutput()
 	if err != nil {
-		t.Fatalf("private WinHTTP fixture: %v\n%s", err, out)
+		t.Fatalf("private T07 fixture: %v\n%s", err, out)
 	}
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "T07_WINHTTP_STAGE ") {
+		if strings.Contains(line, traceMarker) {
 			t.Log(strings.TrimSpace(line))
 		}
 	}
