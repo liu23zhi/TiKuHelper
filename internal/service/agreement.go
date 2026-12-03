@@ -230,6 +230,11 @@ func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt 
 		if e != nil {
 			return e
 		}
+		// A version-only consent does not prove that an exam installation
+		// reviewed the current document. Exam only uses explicit decisions.
+		if kind == ClientKindExamClient || d.ClientKind == ClientKindExamClient {
+			return ErrAgreementProof
+		}
 		if h.ReleaseID == 0 {
 			return gorm.ErrRecordNotFound
 		}
@@ -268,8 +273,29 @@ func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt 
 	return
 }
 
-// Preserve the existing anonymous-to-proven-account backfill. Withdrawals
-// never use this helper and do not enroll or bind an installation.
+// Called with the proven device locked. A change of release or withdrawal
+// never makes an existing ordinary proof a fresh exam installation.
+func agreementExamScopeAllowed(tx *gorm.DB, d entity.AgreementDevice) (bool, error) {
+	if d.ClientKind != ClientKindExamClient && (d.UserID != nil || d.ClientKind != ClientKindUnknown) {
+		return false, nil
+	}
+	for _, row := range []any{&entity.AgreementConsent{}, &entity.AgreementDecision{}} {
+		q := tx.Where("device_id = ?", d.ID)
+		if d.ClientKind == ClientKindExamClient {
+			// Historical conversions may already be labelled exam; retain
+			// their audit records but do not let mixed proofs mutate or upload.
+			q = q.Where("client_kind <> ?", ClientKindExamClient)
+		}
+		q = q.Select("id").Limit(1).Find(row)
+		if q.Error != nil || q.RowsAffected != 0 {
+			return false, q.Error
+		}
+	}
+	return true, nil
+}
+
+// Preserve anonymous-to-proven ordinary account backfill. The caller has
+// already verified scope. Withdrawals never bind an installation.
 func bindAgreementConsent(tx *gorm.DB, d entity.AgreementDevice, owner *int32, kind string) error {
 	if d.UserID == nil && owner != nil {
 		if err := tx.Model(&d).Updates(map[string]any{"user_id": *owner, "client_kind": kind}).Error; err != nil {
@@ -278,9 +304,6 @@ func bindAgreementConsent(tx *gorm.DB, d entity.AgreementDevice, owner *int32, k
 		if err := tx.Model(&entity.AgreementConsent{}).Where("device_id = ? AND user_id IS NULL", d.ID).Update("user_id", *owner).Error; err != nil {
 			return err
 		}
-	}
-	if kind == ClientKindExamClient && d.ClientKind != kind {
-		return tx.Model(&d).Update("client_kind", kind).Error
 	}
 	return nil
 }

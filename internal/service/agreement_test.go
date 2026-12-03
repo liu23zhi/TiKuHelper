@@ -88,17 +88,36 @@ func TestAgreementLifecycle(t *testing.T) {
 	if _, e = s.Accept(device, "v1"); !errors.Is(e, ErrAgreementConflict) {
 		t.Fatalf("stale submit: %v", e)
 	}
+	ordinaryKey := entity.AccessToken{UserID: item.UserID, TokenHash: hashAccessTokenValue("synthetic-agreement-ordinary"), Status: "enabled", TotalQuotaLimit: 20}
+	if e = db.Create(&ordinaryKey).Error; e != nil {
+		t.Fatal(e)
+	}
+	device.Authorization = "Bearer synthetic-agreement-ordinary"
+	if got, err := s.Accept(device, "v2"); err != nil || got.UserID == nil || *got.UserID != item.UserID || got.ClientKind != ClientKindUnknown {
+		t.Fatalf("ordinary account backfill: %+v %v", got, err)
+	}
+	_, examProof, e := s.Enroll()
+	if e != nil {
+		t.Fatal(e)
+	}
 	insertLeaseTicket(t, db, item, "agreement-fixture")
 	identity := strings.Repeat("37", 32)
 	run, e := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "agreement-fixture", identity, device.IP, 5)
 	if e != nil {
 		t.Fatal(e)
 	}
-	device.Authorization = "Bearer " + run.Token
-	device.Identity = identity
+	exam := AgreementCredentials{Secret: examProof, Authorization: "Bearer " + run.Token, Identity: identity, IP: device.IP}
+	if _, e = s.Accept(exam, "v2"); !errors.Is(e, ErrAgreementProof) {
+		t.Fatalf("version-only exam consent: %v", e)
+	}
+	examState, e := s.DecisionStatus(exam)
+	if e != nil || examState.Accepted || examState.Epoch != 0 {
+		t.Fatalf("expected fresh exam installation: %+v / %v", examState, e)
+	}
+	in := decisionAction(examState, "accept", decisionFirst)
 	for i := 0; i < 2; i++ {
-		got, e := s.Accept(device, "v2")
-		if e != nil || got.UserID == nil || *got.UserID != item.UserID || got.ClientKind != ClientKindExamClient {
+		got, e := s.ApplyDecision(exam, in)
+		if e != nil || !got.Accepted || got.Epoch != 1 || got.DeviceID != examState.DeviceID {
 			t.Fatalf("native window %d: %+v %v", i, got, e)
 		}
 	}
@@ -107,7 +126,7 @@ func TestAgreementLifecycle(t *testing.T) {
 		t.Fatalf("backfill rewrote first audit: %+v %v", old, e)
 	}
 	db.Model(&entity.AgreementConsent{}).Count(&n)
-	if n != 2 {
+	if n != 3 {
 		t.Fatalf("want one per version/device, got %d", n)
 	}
 	if _, e = s.Status(AgreementCredentials{Secret: secret, IP: device.IP}); !errors.Is(e, ErrAgreementProof) {
@@ -131,8 +150,8 @@ func TestAgreementLifecycle(t *testing.T) {
 	if _, e = s.Accept(otherOwner, "v2"); !errors.Is(e, ErrAgreementProof) {
 		t.Fatalf("foreign account overwrote device: %v", e)
 	}
-	device.Identity = strings.Repeat("ab", 32)
-	if _, e = s.Status(device); !errors.Is(e, ErrAgreementProof) {
+	exam.Identity = strings.Repeat("ab", 32)
+	if _, e = s.Status(exam); !errors.Is(e, ErrAgreementProof) {
 		t.Errorf("invalid lease identity: %v", e)
 	}
 	_, secret2, e := s.Enroll()
@@ -161,7 +180,7 @@ func TestAgreementLifecycle(t *testing.T) {
 		}
 	}
 	db.Model(&entity.AgreementConsent{}).Count(&n)
-	if n != 3 {
+	if n != 4 {
 		t.Fatalf("duplicate consent: %d", n)
 	}
 	// Two distinct drafts race to publish; both snapshots survive, one head wins.

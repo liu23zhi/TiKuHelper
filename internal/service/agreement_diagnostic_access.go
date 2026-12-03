@@ -97,9 +97,19 @@ func diagnosticConsentLocked(tx *gorm.DB, c AgreementCredentials, status bool) (
 	// Anonymous plain-extension consent remains scoped to the same private
 	// installation proof. A lease must have expressly accepted as that owner.
 	if (consentUser != nil && *consentUser != *owner) ||
-		(kind == ClientKindExamClient && (consentUser == nil || consentKind != kind)) ||
-		(kind != ClientKindExamClient && consentKind == ClientKindExamClient) {
+		(kind == ClientKindExamClient && (consentUser == nil || consentKind != kind ||
+			d.ClientKind != ClientKindExamClient || current.latest.ID == 0)) ||
+		(kind != ClientKindExamClient && (d.ClientKind == ClientKindExamClient || consentKind == ClientKindExamClient)) {
 		return diagnosticConsentGrant{}, ErrDiagnosticConsent
+	}
+	if kind == ClientKindExamClient {
+		allowed, err := agreementExamScopeAllowed(tx, d)
+		if err != nil {
+			return diagnosticConsentGrant{}, err
+		}
+		if !allowed {
+			return diagnosticConsentGrant{}, ErrDiagnosticConsent
+		}
 	}
 	return diagnosticConsentGrant{owner: *owner, installation: d.ID, releaseID: head.ReleaseID, epoch: current.state.Epoch}, nil
 }

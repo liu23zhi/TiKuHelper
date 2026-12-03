@@ -37,7 +37,7 @@ type AgreementDevice struct {
 type AgreementConsent struct {
 	ID         int64     `gorm:"primaryKey" json:"id"`
 	ReleaseID  int64     `gorm:"not null;uniqueIndex:uk_agreement_device_version" json:"releaseId"`
-	DeviceID   string    `gorm:"type:varchar(36);not null;uniqueIndex:uk_agreement_device_version" json:"deviceId"`
+	DeviceID   string    `gorm:"type:varchar(36);not null;uniqueIndex:uk_agreement_device_version;index:idx_agreement_consents_device" json:"deviceId"`
 	UserID     *int32    `gorm:"index" json:"userId"`
 	Version    string    `gorm:"size:48;not null" json:"version"`
 	ClientKind string    `gorm:"size:24;not null" json:"clientKind"`
@@ -51,7 +51,7 @@ type AgreementConsent struct {
 type AgreementDecision struct {
 	ID         int64  `gorm:"primaryKey"`
 	ReleaseID  int64  `gorm:"not null;uniqueIndex:uk_agreement_decision_epoch;uniqueIndex:uk_agreement_decision_request"`
-	DeviceID   string `gorm:"type:varchar(36);not null;uniqueIndex:uk_agreement_decision_epoch;uniqueIndex:uk_agreement_decision_request"`
+	DeviceID   string `gorm:"type:varchar(36);not null;uniqueIndex:uk_agreement_decision_epoch;uniqueIndex:uk_agreement_decision_request;index:idx_agreement_decisions_device"`
 	Epoch      int64  `gorm:"not null;uniqueIndex:uk_agreement_decision_epoch"`
 	RequestID  string `gorm:"type:varchar(36);not null;uniqueIndex:uk_agreement_decision_request"`
 	Action     string `gorm:"type:varchar(8);not null"`

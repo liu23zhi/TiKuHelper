@@ -139,6 +139,25 @@ func (s AgreementStore) ApplyDecision(c AgreementCredentials, in AgreementDecisi
 		if e != nil {
 			return e
 		}
+		checkHistoricalWithdrawal := false
+		if kind == ClientKindExamClient {
+			allowed, e := agreementExamScopeAllowed(tx, device)
+			if e != nil {
+				return e
+			}
+			if !allowed {
+				// Fail closed for acceptance on a historically mixed proof,
+				// but preserve an owner's ability to withdraw its own exam
+				// consent. Never use an exam credential to withdraw an
+				// ordinary decision just because the device was relabelled.
+				if in.Action != agreementDecisionWithdraw || device.ClientKind != ClientKindExamClient || device.UserID == nil {
+					return ErrAgreementProof
+				}
+				checkHistoricalWithdrawal = true
+			}
+		} else if device.ClientKind == ClientKindExamClient {
+			return ErrAgreementProof
+		}
 		release, e := agreementDecisionRelease(tx, head)
 		if e != nil {
 			return e
@@ -149,6 +168,15 @@ func (s AgreementStore) ApplyDecision(c AgreementCredentials, in AgreementDecisi
 		current, e := readEffectiveAgreementDecision(tx, release, device.ID)
 		if e != nil {
 			return e
+		}
+		if checkHistoricalWithdrawal {
+			latestKind := current.initial.ClientKind
+			if current.latest.ID != 0 {
+				latestKind = current.latest.ClientKind
+			}
+			if latestKind != ClientKindExamClient {
+				return ErrAgreementProof
+			}
 		}
 		if current.latest.RequestID == in.RequestID {
 			if current.latest.Action != in.Action || current.latest.Epoch != *in.Epoch+1 ||
