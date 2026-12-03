@@ -109,19 +109,36 @@ func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) 
 		return result, err
 	}
 	if occupancy == "free" {
-		// Owner-only status includes the gap between exchange and activation,
-		// without changing the legacy anonymous HEAD availability probe.
+		// Unlike an unused exchange ticket, an activation ticket does not
+		// itself block issuance. Count it only if activation still accepts
+		// the captured address under the current settings. Leave the legacy
+		// HEAD probe and the authoritative exchange/activation paths alone.
 		var tickets []entity.ScriptExchangeToken
-		if err := fresh.Distinct("authorization_kind", "authorization_generation").
+		if err := fresh.Distinct("authorization_kind", "authorization_generation", "launch_address").
 			Where("script_id = ? AND purpose = ? AND used_at IS NULL AND expires_at > ?", script.ID, "activation", now).
 			Find(&tickets).Error; err != nil {
 			return result, err
 		}
+		var currentPolicy *ScriptDomainSettings
 		for _, ticket := range tickets {
-			if validateIssuedScriptAuthorization(script, ticket, now) == nil {
-				occupancy = "pending"
-				break
+			if validateIssuedScriptAuthorization(script, ticket, now) != nil {
+				continue
 			}
+			if currentPolicy == nil {
+				settings, err := GetScriptDomainSettingsWithDB(fresh)
+				if err != nil {
+					return result, err
+				}
+				if settings.validateLauncherDomain(script) != nil {
+					break // No activation ticket for this launcher can be used.
+				}
+				currentPolicy = &settings
+			}
+			if ticket.LaunchAddress != "" && currentPolicy.validateAddressNotDenied(ticket.LaunchAddress) != nil {
+				continue
+			}
+			occupancy = "pending"
+			break
 		}
 	}
 	expires := script.LauncherExpiresAt

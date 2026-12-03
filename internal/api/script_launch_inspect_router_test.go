@@ -192,6 +192,92 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An activation ticket issued via an alternate short address contributes
+	// to pending only while that host is still allowed. An unused exchange
+	// ticket differs: it really blocks a new issuance until its own expiry,
+	// so keep showing that reservation even if its host is now denied.
+	alternate, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+		Name: "synthetic alternate ticket", VersionID: version.ID, DomainFormat: "*.inspect.test",
+		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "alternate.inspect.test", HTTPS: true}, SkipOwnerBindingCheck: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	altFull, err := service.ConfigureScriptLauncherAuthorizationWithDB(db, owner, alternate.ID,
+		service.ConfigureScriptShortAuthorizationInput{Enabled: true, DurationMinutes: 5, MaxUses: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	altShort, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, alternate.ID,
+		service.ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "shared.inspect.test/alternate-ticket", DurationMinutes: 5, MaxUses: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortURL, err := url.Parse(altShort.Address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, altExchange, err := service.ConsumeScriptShortAuthorizationWithDB(db, shortURL.Host, shortURL.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowedPolicy := policy
+	allowedPolicy.DeniedDomains = []string{} // nil preserves the existing deny rules.
+	blockedPolicy := policy
+	blockedPolicy.DeniedDomains = []string{shortURL.Hostname()}
+	changePolicy := func(settings service.ScriptDomainSettings) {
+		t.Helper()
+		if _, err := service.UpdateScriptDomainSettingsWithDB(db, settings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAlternate := func(purpose string, shortAllowed bool, want string) {
+		t.Helper()
+		var before, after entity.UserScript
+		var beforeTokens, afterTokens []entity.ScriptExchangeToken
+		if err := db.First(&before, alternate.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("script_id = ?", alternate.ID).Order("id").Find(&beforeTokens).Error; err != nil || len(beforeTokens) == 0 {
+			t.Fatalf("missing alternate ticket fixture: %v", err)
+		}
+		ticket := beforeTokens[len(beforeTokens)-1]
+		if ticket.Purpose != purpose || ticket.UsedAt != nil || !time.Now().Before(ticket.ExpiresAt) ||
+			ticket.LaunchAddress != altShort.Address || ticket.AuthorizationGeneration != before.ShortEntryGeneration {
+			t.Fatal("fixture is not an otherwise live alternate ticket in the current generation")
+		}
+		check(post(altFull.Address, ownerKey, http.StatusOK), "active", want, altFull.ExpiresAt)
+		if shortAllowed {
+			check(post(altShort.Address, ownerKey, http.StatusOK), "active", want, altShort.ExpiresAt)
+		} else {
+			post(altShort.Address, ownerKey, http.StatusNotFound)
+		}
+		var leases int64
+		if err := db.First(&after, alternate.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("script_id = ?", alternate.ID).Order("id").Find(&afterTokens).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&entity.ScriptRunSession{}).Where("script_id = ?", alternate.ID).Count(&leases).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(beforeTokens, afterTokens) || leases != 0 {
+			t.Fatal("inspecting an alternate ticket mutated its script, ticket or lease")
+		}
+	}
+	assertAlternate("exchange", true, "pending")
+	changePolicy(blockedPolicy)
+	assertAlternate("exchange", false, "pending")
+	changePolicy(allowedPolicy)
+	if _, err := service.ExchangeScriptTokenWithDB(db, alternate.ShortCode, altExchange.Token); err != nil {
+		t.Fatal(err)
+	}
+	assertAlternate("activation", true, "pending")
+	changePolicy(blockedPolicy)
+	assertAlternate("activation", false, "free")
+	changePolicy(allowedPolicy)
+
 	longURL, err := url.Parse(long.Address)
 	if err != nil {
 		t.Fatal(err)
