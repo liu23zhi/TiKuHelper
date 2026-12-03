@@ -106,10 +106,10 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 	if exe == "" {
 		t.Skip("native WinHTTP fixture not selected")
 	}
-	runExamDiagnosticConsentWindowsFixture(t, exe, false)
+	runExamDiagnosticConsentWindowsFixture(t, exe, false, false)
 }
 
-func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe bool) {
+func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe, coldRestart bool) {
 	t.Helper()
 	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || !filepath.IsAbs(exe) ||
 		!strings.EqualFold(filepath.Ext(exe), ".exe") || runtime.GOOS == "windows" && len(filepath.VolumeName(exe)) != 2 {
@@ -130,7 +130,7 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe 
 	const loopback, fixtureDomain, ownerID = "127.0.0.1", "t07-owned-winhttp.example.com", int32(941)
 	const decisionPath, enrollPath, noticePath = "/api/agreements/decisions", "/api/agreements/devices", "/api/agreements/current"
 	const policyPath, batchPath, ownerPath = "/api/extension-logs/receipt-policy", "/api/extension-logs/batches", "/api/user/diagnostic-agreements"
-	const launchID = "81111111-1111-4111-8111-111111111111"
+	launchID := firstOwnedExamWireIDs.launch
 	mode := "--expect-untrusted"
 	var clientHellos atomic.Int64
 	serverTLS := &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
@@ -329,7 +329,11 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe 
 		expect("T07_UNTRUSTED_OK")
 	} else if ownedPipe {
 		relay := newNativeExamPipeRelay(t, ctx, server.URL, roots, lines, input, lease.Token, identity)
-		nativeBatch = relay.run(func() {
+		nativeBatch = relay.run(firstOwnedExamWireIDs, func() {
+			if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
+				t.Fatal("reading the first notice produced diagnostic storage")
+			}
+		}, func() {
 			if batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != 1 {
 				t.Fatal("actual consent and native submission did not precede the owner withdrawal")
 			}
@@ -355,6 +359,7 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe 
 	if err != nil || unexpected.Load() != 0 {
 		t.Fatalf("native fixture failed or contacted a non-fixture route: %v", err)
 	}
+	var firstFile ordinaryLogSnapshot
 	if mode == "--expect-untrusted" {
 		if clientHellos.Load() != 1 || requests.Load() != 0 {
 			t.Fatalf("untrusted fixture requires one observed handshake and zero Gin requests (got %d / %d)", clientHellos.Load(), requests.Load())
@@ -377,7 +382,7 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe 
 			t.Fatalf("cold diagnostic store did not contain exactly the fixed pre-withdrawal event: %d, %v", len(rows), err)
 		}
 		if ownedPipe {
-			assertNativeExamPipeProjection(t, nativeBatch, rows)
+			firstFile = assertNativeExamPipeProjection(t, nativeBatch, rows, 1)
 			if requests.Load() != 12 || beforeBusiness != readNativeExamPipeBusiness(t, db, ownerID) || beforeBusiness.bindings != 0 {
 				t.Fatal("owned relay changed business state or made unexpected requests")
 			}
@@ -389,6 +394,62 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe 
 	var after entity.ScriptRunSession
 	if err := db.Where("script_id = ?", script.ID).Take(&after).Error; err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("the diagnostic test changed the underlying runtime lease")
+	}
+	if coldRestart {
+		second := openOwnedExamNextFixtureLease(t, db, owner, script, ticket.LaunchOrigin, lease.Token, identity, loopback, before.ID)
+		secondBusiness := readNativeExamPipeBusiness(t, db, ownerID)
+		checkCount := func(want int) []extensionlogs.DiagnosticReceiptRow {
+			t.Helper()
+			rows, next, err := extensionlogs.New("logs").ReadReceipts(ctx,
+				extensionlogs.Filter{UserID: ownerID, Mode: extensionlogs.ModeExam}, 5, "")
+			if err != nil || next != "" || len(rows) != want {
+				t.Fatalf("owned exam journal did not contain %d distinct accepted records: %v", want, err)
+			}
+			return rows
+		}
+		one := func(packet nativeExamPipeBatch) []extensionlogs.DiagnosticReceiptRow {
+			t.Helper()
+			rows, next, err := extensionlogs.New("logs").ReadReceipts(ctx, extensionlogs.Filter{
+				UserID: ownerID, Mode: extensionlogs.ModeExam, DeviceID: packet.DeviceID, LaunchID: packet.LaunchID,
+			}, 5, "")
+			if err != nil || next != "" || len(rows) != 1 {
+				t.Fatal("private native installation and launch did not recover their own receipt")
+			}
+			return rows
+		}
+		secondBatch, pid := runOwnedExamPipeColdChild(t, ctx, exe, listener.Addr().(*net.TCPAddr).Port,
+			server.URL, roots, second, func() {
+				checkCount(1)
+				same := assertNativeExamPipeProjection(t, nativeBatch, one(nativeBatch), 1)
+				if !firstFile.unchanged(same) || batches.Load() != 1 || enabledPolicy.Load() != 1 || disabledPolicy.Load() != 4 {
+					t.Fatal("second native review created or changed the first accepted log before explicit consent")
+				}
+			}, func() {
+				if batches.Load() != 2 || enabledPolicy.Load() != 2 || disabledPolicy.Load() != 4 {
+					t.Fatal("second native acceptance did not produce exactly one independent batch")
+				}
+				withdrawWinHTTPFixtureAsOwner(t, server.URL, roots, db, ownerID, ownerPath)
+			})
+		if pid == client.Process.Pid || nativeBatch.DeviceID == secondBatch.DeviceID ||
+			nativeBatch.LaunchID == secondBatch.LaunchID || nativeBatch.BatchID == secondBatch.BatchID {
+			t.Fatal("independent owned processes did not get distinct installation and launch identities")
+		}
+		checkCount(2)
+		reopenedFirst := assertNativeExamPipeProjection(t, nativeBatch, one(nativeBatch), 2)
+		assertNativeExamPipeProjection(t, secondBatch, one(secondBatch), 2)
+		cross, _, err := extensionlogs.New("logs").ReadReceipts(ctx, extensionlogs.Filter{
+			UserID: ownerID, Mode: extensionlogs.ModeExam, DeviceID: nativeBatch.DeviceID, LaunchID: secondBatch.LaunchID,
+		}, 5, "")
+		var stillSecond entity.ScriptRunSession
+		leaseErr := db.First(&stillSecond, second.row.ID).Error
+		if !firstFile.unchanged(reopenedFirst) || err != nil || len(cross) != 0 ||
+			leaseErr != nil || !reflect.DeepEqual(stillSecond, second.row) ||
+			requests.Load() != 24 || unexpected.Load() != 0 || batches.Load() != 2 ||
+			enabledPolicy.Load() != 2 || disabledPolicy.Load() != 6 ||
+			secondBusiness != readNativeExamPipeBusiness(t, db, ownerID) || secondBusiness.bindings != 0 {
+			t.Fatal("second native cycle rewrote the first log, changed the lease or ordinary business state, or crossed scope")
+		}
+		t.Log("T07_EXAM_PIPE_STAGE cold restart: two sequential PE32 processes, fresh lease on same script after return, two owner-private files, first unchanged, both withdrawals stopped subsequent batches")
 	}
 }
 

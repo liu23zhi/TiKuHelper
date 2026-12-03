@@ -36,7 +36,18 @@ const (
 // verified loopback HTTPS, never the Windows child. Preserve the separate
 // WinHTTP negative/positive test, and never count this as Schannel coverage.
 func TestExamDiagnosticConsentNativePipeFixture(t *testing.T) {
-	exe := os.Getenv(nativeExamPipeExe)
+	runOwnedExamPipeFixture(t, nativeExamPipeExe, false)
+}
+
+// Requires the independently opted-in native binary that supports the second
+// fixed scenario; older single-run fixture binaries remain supported above.
+func TestExamDiagnosticConsentNativePipeColdRestartFixture(t *testing.T) {
+	runOwnedExamPipeFixture(t, "T07_OWNED_EXAM_PIPE_COLD_EXE", true)
+}
+
+func runOwnedExamPipeFixture(t *testing.T, env string, coldRestart bool) {
+	t.Helper()
+	exe := os.Getenv(env)
 	if exe == "" {
 		t.Skip("owned native exam pipe fixture not selected")
 	}
@@ -56,7 +67,7 @@ func TestExamDiagnosticConsentNativePipeFixture(t *testing.T) {
 	if !pe32 || machine != pe.IMAGE_FILE_MACHINE_I386 {
 		t.Fatal("owned fixture must be Windows PE32 x86")
 	}
-	runExamDiagnosticConsentWindowsFixture(t, exe, true)
+	runExamDiagnosticConsentWindowsFixture(t, exe, true, coldRestart)
 }
 
 type nativeExamPipeRelay struct {
@@ -165,7 +176,17 @@ func (r *nativeExamPipeRelay) policy(want bool) []byte {
 	return body
 }
 
-func (r *nativeExamPipeRelay) run(ownerWithdraw func()) nativeExamPipeBatch {
+type ownedExamWireIDs struct{ launch, batch, event string }
+
+var firstOwnedExamWireIDs = ownedExamWireIDs{
+	"81111111-1111-4111-8111-111111111111", "82222222-2222-4222-8222-222222222222", "83333333-3333-4333-8333-333333333333",
+}
+
+var secondOwnedExamWireIDs = ownedExamWireIDs{
+	"91111111-1111-4111-8111-111111111111", "92222222-2222-4222-8222-222222222222", "93333333-3333-4333-8333-333333333333",
+}
+
+func (r *nativeExamPipeRelay) run(ids ownedExamWireIDs, beforeAccept, ownerWithdraw func()) nativeExamPipeBatch {
 	r.t.Helper()
 	r.request("ENROLL", false)
 	enroll := r.call(http.MethodPost, "/api/agreements/devices", nil, http.StatusCreated, false)
@@ -185,9 +206,7 @@ func (r *nativeExamPipeRelay) run(ownerWithdraw func()) nativeExamPipeBatch {
 	r.respond(http.StatusOK, r.call(http.MethodGet, "/api/agreements/current?version=v1.0", nil, http.StatusOK, true))
 	r.marker("T07_NOTICE_REVIEWED")
 	r.policy(false) // real provider independently confirms reading has not conferred consent
-	if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
-		r.t.Fatal("reading the notice produced diagnostic storage")
-	}
+	beforeAccept()
 	r.signal("ACCEPT")
 	decision := r.request("DECISION", true)
 	var accept struct {
@@ -211,9 +230,8 @@ func (r *nativeExamPipeRelay) run(ownerWithdraw func()) nativeExamPipeBatch {
 	if err := d.Decode(&packet); err != nil || d.Decode(new(any)) != io.EOF ||
 		packet.Mode != extensionlogs.ModeExam || packet.Version != "6.3.0" ||
 		packet.DeviceID != r.deviceID || packet.BrowserID != "" ||
-		packet.LaunchID != "81111111-1111-4111-8111-111111111111" ||
-		packet.BatchID != "82222222-2222-4222-8222-222222222222" ||
-		len(packet.Entries) != 1 || packet.Entries[0].EventID != "83333333-3333-4333-8333-333333333333" ||
+		packet.LaunchID != ids.launch || packet.BatchID != ids.batch ||
+		len(packet.Entries) != 1 || packet.Entries[0].EventID != ids.event ||
 		packet.Entries[0].EventSeq != 1 || packet.Entries[0].Event != "sync.success" || packet.Entries[0].Level != "info" {
 		r.t.Fatal("native component did not issue only the fixed diagnostic event for its own installation")
 	}
@@ -254,7 +272,7 @@ func readNativeExamPipeBusiness(t *testing.T, db *gorm.DB, id int32) nativeExamP
 	return before
 }
 
-func assertNativeExamPipeProjection(t *testing.T, batch nativeExamPipeBatch, rows []extensionlogs.DiagnosticReceiptRow) {
+func assertNativeExamPipeProjection(t *testing.T, batch nativeExamPipeBatch, rows []extensionlogs.DiagnosticReceiptRow, total int) ordinaryLogSnapshot {
 	t.Helper()
 	row := rows[0]
 	if row.Mode != batch.Mode || row.LaunchID != batch.LaunchID || row.BrowserID != "" ||
@@ -268,11 +286,12 @@ func assertNativeExamPipeProjection(t *testing.T, batch nativeExamPipeBatch, row
 	files, err := os.ReadDir(dir)
 	dh := strings.TrimPrefix(row.DeviceID, "h:")
 	want := fmt.Sprintf("receipt_u%d_m%s_dh%s_s%s_p00000001.jsonl", row.UserID, row.Mode, dh, row.LaunchID)
-	if err != nil || len(files) != 1 || files[0].Name() != want {
-		t.Fatal("expected one owner-private native exam projection")
+	if err != nil || len(files) != total {
+		t.Fatalf("expected %d owner-private native exam projections", total)
 	}
-	_, contents, err := readPrivateOrdinaryLogFile(filepath.Join(dir, want))
+	info, contents, err := readPrivateOrdinaryLogFile(filepath.Join(dir, want))
 	if err != nil || !bytes.HasSuffix(contents, []byte("\n")) || !reflect.DeepEqual(parseRestartDiagnosticRows(t, contents), rows) {
 		t.Fatal("exam JSONL and cold SQLite read differed after account withdrawal")
 	}
+	return ordinaryLogSnapshot{rows: rows, data: contents, info: info}
 }
