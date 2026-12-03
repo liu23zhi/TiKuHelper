@@ -407,14 +407,14 @@ func clampDeviceSessionCount(stored int) int {
 // ## 404 口径
 //
 // 归属 / 撤销 / 不存在三种情况走**同一个**错误（ErrDeviceSessionBindingNotFound）：
-// 用 `revoked_at IS NULL` 作为查询条件，RowsAffected 语义被完全绕开 —— 不区分
-// 「不存在」与「不是你的」是红线（141 §6.2「否则 404 不泄露存在性」）。
+// 查询只认该账号的有效绑定，不区分「不存在」与「不是你的」
+// （141 §6.2「否则 404 不泄露存在性」）。
 //
 // ## 为什么不用 RowsAffected 判成功
 //
 // MySQL 的 UPDATE 默认返回「**实际改变**的行数」，值相同时返回 0。若拿 RowsAffected==0
-// 当「设备不存在」，重复上报（count 不变）会被误判成 404。因此这里先按归属查一次 id，
-// 再按 id 更新，更新影响 0 行只说明并发删改，不改变响应。
+// 当「设备不存在」，重复上报会被误判成 404。为此先按归属查 id，再按 id 更新；
+// 只有影响 0 行时才复核同一条绑定是否仍有效，以区分无变化与并发撤销/替换。
 func ReportDeviceSessionCount(db *gorm.DB, userID int32, deviceID string, count int, now time.Time) error {
 	if count < 0 || count > DeviceSessionMaxCount {
 		return ErrDeviceSessionCountOutOfRange
@@ -457,8 +457,17 @@ func ReportDeviceSessionCount(db *gorm.DB, userID int32, deviceID string, count 
 	if res.Error != nil {
 		return res.Error
 	}
-	// res.RowsAffected == 0：并发场景下行刚被撤销/删除。用户的意图（上报）已经无法
-	// 落到这台设备上，但报错也没有意义 —— 下一次心跳会按 404 如实反馈。
+	if res.RowsAffected == 0 {
+		// Do not acknowledge a report that lost its binding between lookup
+		// and update. A replacement row does not belong to this report.
+		currentID, active, err := activeDeviceBindingID(db, userID, normalized)
+		if err != nil {
+			return err
+		}
+		if !active || currentID != id {
+			return ErrDeviceSessionBindingNotFound
+		}
+	}
 	return nil
 }
 

@@ -302,6 +302,71 @@ func TestHostAdmissionRealRouteDenialsDoNotPersist(t *testing.T) {
 	}
 }
 
+func TestOrdinaryHeartbeatDoesNotAcknowledgeAnInterveningRevocation(t *testing.T) {
+	if !hostAdmissionChild(t) {
+		return
+	}
+	router, db := newHostAdmissionRouter(t)
+	const owner int32 = 934
+	const device = "exe:t07-heartbeat-ack-race"
+	const auth = "Bearer t07-synthetic-heartbeat-ack-race"
+	seedHostAccount(t, db, owner, "t07-synthetic-heartbeat-ack-race", 4)
+	const heartbeat = "/api/user/device-sessions"
+	report := func(id string, n int) *httptest.ResponseRecorder {
+		t.Helper()
+		return hostFixtureRequest(router, http.MethodPost, heartbeat, auth, "", fmt.Sprintf(`{"deviceId":%q,"count":%d}`, id, n))
+	}
+	admitted := hostFixtureRequest(router, http.MethodPost, "/api/user/device-admission", auth, "",
+		`{"deviceId":"`+device+`","clientInstance":"owned-t07-instance"}`)
+	if admitted.Code != http.StatusOK {
+		t.Fatalf("could not seed the ordinary binding: %d", admitted.Code)
+	}
+	if res := report(device, 3); res.Code != http.StatusNoContent || res.Body.Len() != 0 {
+		t.Fatalf("normal active heartbeat did not return empty 204: %d", res.Code)
+	}
+	read := func() entity.AccountDeviceBinding {
+		t.Helper()
+		var row entity.AccountDeviceBinding
+		if err := db.Where("user_id = ? AND device_id = ?", owner, device).Take(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	before := read()
+	if before.SessionCount != 3 || before.RevokedAt != nil {
+		t.Fatal("initial heartbeat was not persisted to the active device")
+	}
+	// A trigger makes the test independent of scheduling: the lookup has
+	// already succeeded when SQLite reaches this UPDATE. First simulate a
+	// zero-row no-op with an unchanged active binding (e.g. MySQL semantics),
+	// then a zero-row update after revocation in that same window.
+	if err := db.Exec(`CREATE TRIGGER fixture_heartbeat_noop BEFORE UPDATE OF session_count ON account_device_bindings
+        WHEN OLD.device_id = 'exe:t07-heartbeat-ack-race' BEGIN SELECT RAISE(IGNORE); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if res := report(device, 3); res.Code != http.StatusNoContent || res.Body.Len() != 0 {
+		t.Fatalf("zero-row active no-op should still return empty 204: %d", res.Code)
+	}
+	if err := db.Exec(`DROP TRIGGER fixture_heartbeat_noop`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TRIGGER fixture_heartbeat_revoke BEFORE UPDATE OF session_count ON account_device_bindings
+        WHEN OLD.device_id = 'exe:t07-heartbeat-ack-race'
+        BEGIN UPDATE account_device_bindings SET revoked_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+        SELECT RAISE(IGNORE); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	answer := report(device, 0)
+	after := read()
+	if after.RevokedAt == nil || after.SessionCount != before.SessionCount || !after.LastSeenAt.Equal(before.LastSeenAt) {
+		t.Fatal("fixture did not revoke the binding before any heartbeat columns changed")
+	}
+	missing := report("exe:t07-heartbeat-unknown", 0)
+	if answer.Code != http.StatusNotFound || missing.Code != http.StatusNotFound || answer.Body.String() != missing.Body.String() {
+		t.Fatalf("zero-row heartbeat after intervening revocation returned %d, want the same 404 as an unknown binding", answer.Code)
+	}
+}
+
 func TestHostAdmissionRebindResetsOnlyRevokedHeartbeatOnLastSlot(t *testing.T) {
 	if !hostAdmissionChild(t) {
 		return
