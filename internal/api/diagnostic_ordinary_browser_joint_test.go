@@ -267,6 +267,18 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	if _, err := io.WriteString(input, "OPEN_TARGET\n"); err != nil {
 		t.Fatal("could not release the owned page fixture")
 	}
+	if !lines.Scan() || lines.Text() != "T07_CHROME_AFTER_WORKER_WAKE" {
+		t.Fatal("browser did not prove an owned worker stop and wake before refreshing the existing page")
+	}
+	mu.Lock()
+	wakeErr := logs.verifyWorkerWake(ctx, primary)
+	mu.Unlock()
+	if wakeErr != nil {
+		t.Fatal(wakeErr)
+	}
+	if _, err := io.WriteString(input, "REFRESH_TARGET\n"); err != nil {
+		t.Fatal("could not release the owned page refresh fixture")
+	}
 	if !lines.Scan() || lines.Text() != "T07_CHROME_COMPLETE" {
 		t.Fatal("browser did not complete both authenticated receipt lifecycles")
 	}
@@ -295,7 +307,7 @@ func TestOrdinaryBrowserGinLoopbackFixture(t *testing.T) {
 	}
 	server.Close()
 	readOrdinaryBrowserLogsInFreshProcess(t, observed)
-	t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 200; no pre-target file; 4 POSTs / 3 events; same-launch append and separate cold launch; no repeated registration")
+	t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 200; no pre-target file; worker wake left the launch file unchanged; 5 POSTs / 4 events; same-launch refresh and separate cold launch; no repeated registration")
 }
 
 func ordinaryBrowserTestCertificate(t *testing.T) (tls.Certificate, string) {

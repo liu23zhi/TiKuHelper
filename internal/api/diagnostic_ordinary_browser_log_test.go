@@ -32,17 +32,18 @@ type ordinaryBrowserPacket struct {
 }
 
 type ordinaryBrowserLogObservation struct {
-	attempts     int
-	lost, replay bool
-	failure      string
-	firstBody    []byte
-	firstReply   []byte
-	first        ordinaryLogSnapshot
-	committed    []ordinaryBrowserPacket
+	attempts           int
+	lost, replay, woke bool
+	failure            string
+	firstBody          []byte
+	firstReply         []byte
+	first              ordinaryLogSnapshot
+	beforeWorkerWake   ordinaryLogSnapshot
+	committed          []ordinaryBrowserPacket
 }
 
 type ordinaryLogSnapshot struct {
-	row  extensionlogs.DiagnosticReceiptRow
+	rows []extensionlogs.DiagnosticReceiptRow
 	data []byte
 	info os.FileInfo
 }
@@ -61,15 +62,20 @@ func readPrivateOrdinaryLogFile(name string) (os.FileInfo, []byte, error) {
 	return info, data, err
 }
 
-func firstBrowserLogSnapshot(ctx context.Context, owner int32, p ordinaryBrowserPacket) (ordinaryLogSnapshot, error) {
+func browserLogSnapshot(ctx context.Context, owner int32, p ordinaryBrowserPacket, count int) (ordinaryLogSnapshot, error) {
 	rows, _, err := extensionlogs.New("logs").ReadReceipts(ctx, extensionlogs.Filter{
 		UserID: owner, Mode: extensionlogs.ModeExtension, DeviceID: p.DeviceID, LaunchID: p.LaunchID,
 	}, 5, "")
-	if err != nil || len(rows) != 1 {
-		return ordinaryLogSnapshot{}, errors.New("first accepted batch did not leave exactly one durable event")
+	if err != nil || len(rows) != count {
+		return ordinaryLogSnapshot{}, fmt.Errorf("expected %d durable events for the current ordinary launch", count)
 	}
 	info, data, err := readPrivateOrdinaryLogFile(filepath.Join(ordinaryBrowserViewDir, ordinaryLogFile(owner, rows[0])))
-	return ordinaryLogSnapshot{row: rows[0], data: data, info: info}, err
+	return ordinaryLogSnapshot{rows: rows, data: data, info: info}, err
+}
+
+func (s ordinaryLogSnapshot) unchanged(other ordinaryLogSnapshot) bool {
+	return reflect.DeepEqual(s.rows, other.rows) && bytes.Equal(s.data, other.data) &&
+		os.SameFile(s.info, other.info) && s.info.ModTime().Equal(other.info.ModTime())
 }
 
 // Called after real Gin has prepared the response. Only the first accepted
@@ -94,7 +100,7 @@ func (o *ordinaryBrowserLogObservation) observe(ctx context.Context, owner int32
 		return false
 	}
 	if o.attempts == 1 {
-		snapshot, err := firstBrowserLogSnapshot(ctx, owner, packet)
+		snapshot, err := browserLogSnapshot(ctx, owner, packet, 1)
 		if err != nil {
 			o.failure = err.Error()
 			return false
@@ -104,18 +110,46 @@ func (o *ordinaryBrowserLogObservation) observe(ctx context.Context, owner int32
 		return true
 	}
 	if o.attempts == 2 {
-		snapshot, err := firstBrowserLogSnapshot(ctx, owner, packet)
+		snapshot, err := browserLogSnapshot(ctx, owner, packet, 1)
 		if !o.lost || !bytes.Equal(o.firstBody, input) || !bytes.Equal(o.firstReply, output) || err != nil ||
-			!reflect.DeepEqual(o.first.row, snapshot.row) || !bytes.Equal(o.first.data, snapshot.data) ||
-			!os.SameFile(o.first.info, snapshot.info) || !o.first.info.ModTime().Equal(snapshot.info.ModTime()) {
+			!o.first.unchanged(snapshot) {
 			o.failure = "lost receipt replay did not preserve exact request, reply, event and file bytes"
 			return false
 		}
 		o.replay = true
 		return false
 	}
+	if o.attempts == 3 {
+		snapshot, err := browserLogSnapshot(ctx, owner, packet, 2)
+		if err != nil {
+			o.failure = err.Error()
+			return false
+		}
+		o.beforeWorkerWake = snapshot
+	}
 	o.committed = append(o.committed, packet)
 	return false
+}
+
+// The browser parks here after proving an actual worker restart and doing
+// only a policy inspection. A same-launch page reload has not yet happened.
+func (o *ordinaryBrowserLogObservation) verifyWorkerWake(ctx context.Context, owner int32) error {
+	if o.failure != "" {
+		return errors.New(o.failure)
+	}
+	if !o.lost || !o.replay || o.woke || o.attempts != 3 || len(o.committed) != 2 {
+		return errors.New("worker wake without a page event changed the ordinary batch count")
+	}
+	snapshot, err := browserLogSnapshot(ctx, owner, o.committed[1], 2)
+	if err != nil || !o.beforeWorkerWake.unchanged(snapshot) {
+		return errors.New("worker wake without a page event changed the ordinary sequence or log file")
+	}
+	files, err := os.ReadDir(ordinaryBrowserViewDir)
+	if err != nil || len(files) != 1 || files[0].Name() != ordinaryLogFile(owner, snapshot.rows[0]) {
+		return errors.New("worker wake without a page event created an unexpected ordinary log file")
+	}
+	o.woke = true
+	return nil
 }
 
 type ordinaryBrowserColdScope struct {
@@ -136,23 +170,23 @@ func (o *ordinaryBrowserLogObservation) coldInput(owner, other int32, replacemen
 	if o.failure != "" {
 		return proof, errors.New(o.failure)
 	}
-	if !o.lost || !o.replay || o.attempts != 4 || len(o.committed) != 3 {
-		return proof, fmt.Errorf("expected one discarded response and exact replay among four POSTs, leaving three events: got %d POSTs and %d commits", o.attempts, len(o.committed))
+	if !o.lost || !o.replay || !o.woke || o.attempts != 5 || len(o.committed) != 4 {
+		return proof, fmt.Errorf("expected one verified worker wake and one lost-response replay among five POSTs, leaving four events: got %d POSTs and %d commits", o.attempts, len(o.committed))
 	}
 	var seen = make(map[string]bool)
 	for i, p := range o.committed {
 		if p.DeviceID != replacement || seen[p.Entries[0].EventID] || seen[p.BatchID] ||
-			p.Entries[0].EventSeq != []int64{1, 2, 1}[i] {
+			p.Entries[0].EventSeq != []int64{1, 2, 3, 1}[i] {
 			return proof, errors.New("new events did not retain device scope and per-launch sequence")
 		}
 		seen[p.Entries[0].EventID], seen[p.BatchID] = true, true
 	}
-	first, second, third := o.committed[0], o.committed[1], o.committed[2]
-	if first.LaunchID != second.LaunchID || third.LaunchID == first.LaunchID {
-		return proof, errors.New("expected two same-launch events and one cold-launch event")
+	first, second, refreshed, cold := o.committed[0], o.committed[1], o.committed[2], o.committed[3]
+	if first.LaunchID != second.LaunchID || first.LaunchID != refreshed.LaunchID || cold.LaunchID == first.LaunchID {
+		return proof, errors.New("expected three same-launch events, including the refresh, and one cold-launch event")
 	}
-	proof = ordinaryBrowserColdInput{Owner: owner, Other: other, Device: replacement, FirstReceivedAt: o.first.row.ReceivedAt, FirstSeq: o.first.row.Seq,
-		Scopes: []ordinaryBrowserColdScope{{first.LaunchID, []string{first.Entries[0].Time, second.Entries[0].Time}}, {third.LaunchID, []string{third.Entries[0].Time}}}}
+	proof = ordinaryBrowserColdInput{Owner: owner, Other: other, Device: replacement, FirstReceivedAt: o.first.rows[0].ReceivedAt, FirstSeq: o.first.rows[0].Seq,
+		Scopes: []ordinaryBrowserColdScope{{first.LaunchID, []string{first.Entries[0].Time, second.Entries[0].Time, refreshed.Entries[0].Time}}, {cold.LaunchID, []string{cold.Entries[0].Time}}}}
 	return proof, nil
 }
 
@@ -171,7 +205,7 @@ func readOrdinaryBrowserLogsInFreshProcess(t *testing.T, input ordinaryBrowserCo
 	if err != nil || !bytes.Contains(out, []byte("T07_ORDINARY_LOG_COLD_OK")) {
 		t.Fatalf("fresh diagnostic read process failed: %v\n%s", err, out)
 	}
-	t.Log("T07_ORDINARY_CHROME_STAGE listener closed; fresh process read SQLite and matched two private JSONL files row for row (2+1)")
+	t.Log("T07_ORDINARY_CHROME_STAGE listener closed; fresh process read SQLite and matched two private JSONL files row for row (3+1)")
 }
 
 // A fresh read-only process after the HTTP listener closes. Never initialize
@@ -191,7 +225,7 @@ func TestOrdinaryBrowserColdLogReader(t *testing.T) {
 	var expected ordinaryBrowserColdInput
 	if json.NewDecoder(io.LimitReader(os.Stdin, 4096)).Decode(&expected) != nil || expected.Owner <= 0 || expected.Other <= 0 ||
 		expected.Owner == expected.Other || !ordinaryLogUUID.MatchString(expected.Device) || len(expected.Scopes) != 2 ||
-		expected.Scopes[0].Launch == expected.Scopes[1].Launch || len(expected.Scopes[0].Times) != 2 || len(expected.Scopes[1].Times) != 1 {
+		expected.Scopes[0].Launch == expected.Scopes[1].Launch || len(expected.Scopes[0].Times) != 3 || len(expected.Scopes[1].Times) != 1 {
 		t.Fatal("cold reader received invalid test scope metadata")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -199,8 +233,8 @@ func TestOrdinaryBrowserColdLogReader(t *testing.T) {
 	store := extensionlogs.New("logs")
 	filter := extensionlogs.Filter{UserID: expected.Owner, Mode: extensionlogs.ModeExtension}
 	all, next, err := store.ReadReceipts(ctx, filter, 10, "")
-	if err != nil || len(all) != 3 || next != "" {
-		t.Fatal("cold store did not retain exactly three ordinary diagnostic events")
+	if err != nil || len(all) != 4 || next != "" {
+		t.Fatal("cold store did not retain exactly four ordinary diagnostic events")
 	}
 	other, _, err := store.ReadReceipts(ctx, extensionlogs.Filter{UserID: expected.Other, Mode: extensionlogs.ModeExtension}, 10, "")
 	if err != nil || len(other) != 0 {
