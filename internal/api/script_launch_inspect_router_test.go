@@ -192,6 +192,68 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Put an owned, unused address between three independently configured
+	// windows. The reply must display the next window's UTC expiry, not the
+	// preceding expiry or the final deadline copied to the SQL envelope.
+	paused, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+		Name: "synthetic paused inspection", VersionID: version.ID, DomainFormat: "*.inspect.test",
+		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "paused.inspect.test", HTTPS: true}, SkipOwnerBindingCheck: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now().Truncate(time.Second).In(time.FixedZone("fixture-offset", 5*3600+30*60))
+	windows := []service.ScriptAuthorizationWindow{
+		{StartsAt: clock.Add(-2 * time.Hour), ExpiresAt: clock.Add(-time.Hour)},
+		{StartsAt: clock.Add(time.Hour), ExpiresAt: clock.Add(2 * time.Hour)},
+		{StartsAt: clock.Add(3 * time.Hour), ExpiresAt: clock.Add(4 * time.Hour)},
+	}
+	pausedShort, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, paused.ID,
+		service.ConfigureScriptShortAuthorizationInput{
+			Enabled: true, Address: "shared.inspect.test/paused-inspection", MaxUses: 1, Windows: windows,
+		})
+	if err != nil || pausedShort.Status != "paused" || pausedShort.ExpiresAt == nil || !pausedShort.ExpiresAt.Equal(windows[2].ExpiresAt) {
+		t.Fatalf("private fixture did not configure a paused authorization with the final window as its outer expiry: %v", err)
+	}
+
+	type pausedInspectionState struct {
+		script  entity.UserScript
+		user    entity.User
+		token   entity.AccessToken
+		escrows []entity.ScriptEscrow
+		counts  [7]int64
+	}
+	pausedSnapshot := func() pausedInspectionState {
+		t.Helper()
+		var state pausedInspectionState
+		if err := db.First(&state.script, paused.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.First(&state.user, ownerID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.First(&state.token, paused.AccessTokenID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Where("script_id = ?", paused.ID).Find(&state.escrows).Error; err != nil {
+			t.Fatal(err)
+		}
+		for i, model := range []any{&entity.ScriptExchangeToken{}, &entity.ScriptRunSession{}, &entity.AccessToken{},
+			&entity.AccountDeviceBinding{}, &entity.BillingRecord{}, &entity.ScriptEscrow{}, &entity.ScriptEscrowEntry{}} {
+			if err := db.Model(model).Count(&state.counts[i]).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		return state
+	}
+	beforePause := pausedSnapshot()
+	pausedReply := post(pausedShort.Address, ownerKey, http.StatusOK)
+	check(pausedReply, "paused", "free", &windows[1].ExpiresAt)
+	if afterPause := pausedSnapshot(); !reflect.DeepEqual(beforePause, afterPause) {
+		t.Fatal("paused inspection changed ownership, usage, credentials, grants, leases, devices or funds")
+	}
+	t.Logf("INSPECT_PAUSED_ROUTE exact_wire=%s", pausedReply.Body.String())
+
 	// An activation ticket issued via an alternate short address contributes
 	// to pending only while that host is still allowed. An unused exchange
 	// ticket differs: it really blocks a new issuance until its own expiry,
