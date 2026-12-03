@@ -2,11 +2,18 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"debug/pe"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +26,20 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/logger"
 )
 
+const (
+	scriptInspectWireExe       = "T07_SCRIPT_INSPECT_WIRE_EXE"
+	scriptInspectWireWorkspace = "T07_SCRIPT_INSPECT_WIRE_WORKSPACE"
+	scriptInspectWireConfig    = `{"database":{"path":"t07-script-inspect-wire.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+	scriptInspectWirePass      = "T07 SCRIPT INSPECT MATRIX PASS"
+)
+
 func TestScriptLaunchInspectRealRoute(t *testing.T) {
-	if !hostAdmissionChild(t) {
+	wireExe := os.Getenv(scriptInspectWireExe)
+	if wireExe != "" {
+		if !t07IsolatedFixtureChild(t, scriptInspectWireWorkspace, scriptInspectWireConfig, scriptInspectWirePass) {
+			return
+		}
+	} else if !hostAdmissionChild(t) {
 		return
 	}
 	mgr, err := manager.CreateManager()
@@ -79,6 +98,9 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	short, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, service.ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "shared.inspect.test/can-inspect", DurationMinutes: 5, MaxUses: 1})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if wireExe != "" && short.Address != "https://shared.inspect.test/can-inspect" {
+		t.Fatal("Gin did not inspect the same synthetic address as the Windows fixture")
 	}
 
 	call := func(origin, peer, proto, token, identity, raw string, expected int) *httptest.ResponseRecorder {
@@ -140,14 +162,15 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 
 	const peer = "192.0.2.21"
 	shortBody, _ := json.Marshal(map[string]string{"address": short.Address})
-	post(short.Address, "", http.StatusUnauthorized)
+	missing := post(short.Address, "", http.StatusUnauthorized)
 	post(short.Address, scriptKey, http.StatusUnauthorized)
 	call(platform, peer, "", ownerKey, strings.Repeat("ab", 32), string(shortBody), http.StatusUnauthorized)
 	call("http://platform.inspect.test", peer, "https", ownerKey, "", string(shortBody), http.StatusNotFound)
 	call("https://localhost", peer, "", ownerKey, "", string(shortBody), http.StatusNotFound)
 	call("https://shared.inspect.test", peer, "", ownerKey, "", string(shortBody), http.StatusNotFound)
 	check(call("http://platform.inspect.test", "127.0.0.1", "https", ownerKey, "", string(shortBody), http.StatusOK), "active", "free", short.ExpiresAt)
-	check(post(short.Address, ownerKey, http.StatusOK), "active", "free", short.ExpiresAt)
+	active := post(short.Address, ownerKey, http.StatusOK)
+	check(active, "active", "free", short.ExpiresAt)
 	check(post(strings.TrimSuffix(long.Address, "/"), ownerKey, http.StatusOK), "active", "free", long.ExpiresAt)
 	check(post(strings.TrimSuffix(long.Address, "/")+"/", ownerKey, http.StatusOK), "active", "free", long.ExpiresAt)
 	foreign := post(short.Address, otherKey, http.StatusNotFound).Body.String()
@@ -176,7 +199,8 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	}
 	expired := time.Now().Add(-time.Minute)
 	set(map[string]any{"short_entry_expires_at": expired})
-	check(post(short.Address, ownerKey, http.StatusOK), "expired", "free", &expired)
+	expiredReply := post(short.Address, ownerKey, http.StatusOK)
+	check(expiredReply, "expired", "free", &expired)
 	set(map[string]any{"short_entry_expires_at": short.ExpiresAt, "short_entry_used_count": 1})
 	check(post(short.Address, ownerKey, http.StatusOK), "exhausted", "free", short.ExpiresAt)
 	set(map[string]any{"short_entry_used_count": 0})
@@ -252,7 +276,9 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	if afterPause := pausedSnapshot(); !reflect.DeepEqual(beforePause, afterPause) {
 		t.Fatal("paused inspection changed ownership, usage, credentials, grants, leases, devices or funds")
 	}
-	t.Logf("INSPECT_PAUSED_ROUTE exact_wire=%s", pausedReply.Body.String())
+	if wireExe == "" {
+		t.Logf("INSPECT_PAUSED_ROUTE exact_wire=%s", pausedReply.Body.String())
+	}
 
 	// An activation ticket issued via an alternate short address contributes
 	// to pending only while that host is still allowed. An unused exchange
@@ -370,14 +396,15 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 		t.Fatal("fixture has no pending activation after exchange")
 	}
 	activation := launched[1]
-	assertPendingInspection := func(want string) {
+	assertPendingInspection := func(want string) *httptest.ResponseRecorder {
 		t.Helper()
 		before := readTickets()
 		var beforeScript, afterScript entity.UserScript
 		if err := db.First(&beforeScript, item.ID).Error; err != nil {
 			t.Fatal(err)
 		}
-		check(post(short.Address, ownerKey, http.StatusOK), "active", want, short.ExpiresAt)
+		reply := post(short.Address, ownerKey, http.StatusOK)
+		check(reply, "active", want, short.ExpiresAt)
 		if err := db.First(&afterScript, item.ID).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -388,8 +415,9 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 		if !reflect.DeepEqual(before, readTickets()) || !reflect.DeepEqual(beforeScript, afterScript) || leases != 0 {
 			t.Fatal("inspection changed tickets, authorization or leases")
 		}
+		return reply
 	}
-	assertPendingInspection("pending")
+	pending := assertPendingInspection("pending")
 	head := httptest.NewRecorder()
 	router.ServeHTTP(head, httptest.NewRequest(http.MethodHead, short.Address, nil))
 	if head.Code != http.StatusNoContent || head.Header().Get("X-Tiku-Script-Address") != "available" || head.Body.Len() != 0 {
@@ -431,7 +459,8 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 		return counts
 	}
 	counts := safeSnapshot()
-	check(post(short.Address, ownerKey, http.StatusOK), "active", "occupied", short.ExpiresAt)
+	occupied := post(short.Address, ownerKey, http.StatusOK)
+	check(occupied, "active", "occupied", short.ExpiresAt)
 	post(short.Address, lease.Token, http.StatusUnauthorized)
 	if err := db.Where("script_id = ?", item.ID).Take(&after).Error; err != nil {
 		t.Fatal(err)
@@ -461,11 +490,69 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	if _, err := service.UpdateScriptDomainSettingsWithDB(db, policy); err != nil {
 		t.Fatal(err)
 	}
-	post(short.Address, ownerKey, http.StatusNotFound)
+	denied := post(short.Address, ownerKey, http.StatusNotFound)
 	if log := accessLog.String(); !strings.Contains(log, path) ||
 		strings.Contains(log, ownerKey) || strings.Contains(log, short.Address) ||
 		strings.Contains(log, long.Address) || strings.Contains(log, lease.Token) ||
 		strings.Contains(log, scriptIdentity) {
 		t.Fatal("inspect request leaked input or authorization to access logs")
 	}
+	if wireExe != "" {
+		runScriptInspectWire(t, wireExe, [6]*httptest.ResponseRecorder{active, expiredReply, pending, occupied, denied, missing})
+	}
+}
+
+// The independent Win32 view fixture receives only the six minimized results
+// of our synthetic account via stdin. httptest supplies them without a socket;
+// this is not a WinHTTP or actual launch test.
+func runScriptInspectWire(t *testing.T, exe string, replies [6]*httptest.ResponseRecorder) {
+	t.Helper()
+	var input bytes.Buffer
+	for i, reply := range replies {
+		body := bytes.TrimSuffix(reply.Body.Bytes(), []byte("\n"))
+		if !json.Valid(body) || bytes.ContainsAny(body, "\t\r\n") || len(body) > 1024 {
+			t.Fatalf("inspection response %d does not fit the private pipe framing", i+1)
+		}
+		if i == 4 && string(body) != `{"message":"脚本地址不可用"}` || i == 5 && string(body) != `{"message":"请提供普通账号访问令牌"}` {
+			t.Fatalf("inspection rejection %d was not a fixed message", i+1)
+		}
+		fmt.Fprintf(&input, "%d\t%s\n", reply.Code, body)
+	}
+
+	if (runtime.GOOS != "linux" && runtime.GOOS != "windows") || !filepath.IsAbs(exe) ||
+		filepath.Base(exe) != "owned-script-inspect-wire.exe" || runtime.GOOS == "windows" && len(filepath.VolumeName(exe)) != 2 {
+		t.Fatal("select the absolute, local Windows x86 owned-script-inspect-wire.exe fixture path")
+	}
+	if info, err := os.Lstat(exe); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("owned Windows inspection fixture must be a regular file")
+	}
+	image, err := pe.Open(exe)
+	if err != nil {
+		t.Fatal("could not read the owned inspection fixture PE header")
+	}
+	_, pe32 := image.OptionalHeader.(*pe.OptionalHeader32)
+	x86 := image.Machine == pe.IMAGE_FILE_MACHINE_I386
+	_ = image.Close()
+	if !pe32 || !x86 {
+		t.Fatal("owned inspection fixture must be Windows PE32 x86")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{}
+	if interop := os.Getenv("WSL_INTEROP"); runtime.GOOS == "linux" && interop != "" {
+		cmd.Env = append(cmd.Env, "WSL_INTEROP="+interop)
+	}
+	cmd.Stdin = &input
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("owned Windows inspection fixture failed (%v; child output withheld)", err)
+	}
+	last := bytes.TrimSuffix(out, []byte("\n"))
+	last = last[bytes.LastIndexByte(last, '\n')+1:]
+	if string(bytes.TrimSuffix(last, []byte("\r"))) != scriptInspectWirePass {
+		t.Fatal("owned Windows inspection fixture did not emit the expected final marker")
+	}
+	t.Log(scriptInspectWirePass)
 }
