@@ -162,8 +162,11 @@ func (f legacyFile) visitRows(ctx context.Context, root *os.Root, repair bool, u
 		if e == io.EOF && len(line) == 0 {
 			break
 		}
-		if e != nil {
-			if !repair || e != io.EOF && e != bufio.ErrBufferFull {
+		// Historical JSONL may end with a complete object and no newline.
+		// Let the normal JSON and record checks distinguish it from a torn
+		// tail before maintenance can discard its original bytes.
+		if e != nil && e != io.EOF {
+			if !repair || e != bufio.ErrBufferFull {
 				return errors.New("incomplete or oversized diagnostic segment record")
 			}
 			if err = use(Record{}, nil); err != nil {

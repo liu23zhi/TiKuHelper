@@ -2,6 +2,7 @@ package extensionlogs
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -487,5 +488,102 @@ func TestReceiptProjectionMigratesFlatLegacyWithoutSecondIngestion(t *testing.T)
 	rows, _, err := s.ReadReceipts(context.Background(), Filter{}, 20, "")
 	if err != nil || len(rows) != 1 {
 		t.Fatal("legacy copy replayed back into canonical results", len(rows), err)
+	}
+}
+
+func TestReceiptProjectionPreservesCompleteLegacyTailWithoutLF(t *testing.T) {
+	ctx := context.Background()
+	const owner = 31
+	for _, fixture := range []struct {
+		name string
+		// A nil override leaves the complete terminal record in place.
+		brokenTail []byte
+	}{
+		{name: "complete JSON at EOF"},
+		{name: "torn JSON at EOF", brokenTail: []byte(`{"event":"sync`)},
+		{name: "complete JSON missing diagnostic fields", brokenTail: []byte(`{"user_id":31}`)},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			s := New(t.TempDir())
+			now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+			s.now = func() time.Time { return now }
+			meta := receiptFixtureMeta()
+			meta.Mode, meta.BrowserID = ModeBrowser, "historical-owned-browser"
+			// Arrival order deliberately differs from event-time order.
+			legacyOwnedRecord(t, s, owner, meta, "sync.failed", now.Add(-time.Hour))
+			legacyOwnedRecord(t, s, owner, meta, "network.offline", now.Add(-2*time.Hour))
+			if len(s.files) != 1 {
+				t.Fatal("fixture should contain one segment")
+			}
+			var old string
+			for name := range s.files {
+				old = filepath.Join(s.dir, legacyDir, filepath.Base(name))
+				if err := os.MkdirAll(filepath.Dir(old), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(s.dir, name), old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, err := os.ReadFile(old)
+			if err != nil || !bytes.HasSuffix(raw, []byte("\n")) || bytes.Count(raw, []byte("\n")) != 2 {
+				t.Fatal("fixture should contain two complete legacy records", err)
+			}
+			input := raw[:len(raw)-1]
+			want := input
+			wantedEvents := []string{"network.offline", "sync.failed"}
+			if fixture.brokenTail != nil {
+				want = input[:bytes.IndexByte(input, '\n')+1]
+				input = append(bytes.Clone(want), fixture.brokenTail...)
+				wantedEvents = []string{"sync.failed"}
+			}
+			if err := os.WriteFile(old, input, 0600); err != nil {
+				t.Fatal(err)
+			}
+			filter := Filter{UserID: owner, Mode: ModeBrowser, DeviceID: meta.DeviceID, BrowserID: meta.BrowserID, LaunchID: meta.LaunchID}
+			before, err := s.ReadUnified(ctx, filter, 10, "")
+			if fixture.brokenTail == nil {
+				// Continue past a preview failure to check that retention does
+				// not also delete the valid record.
+				if err != nil || len(before.Entries) != 2 {
+					t.Errorf("complete legacy EOF row was not readable: rows=%d error=%v", len(before.Entries), err)
+				}
+			} else if err == nil {
+				t.Error("strict read accepted an invalid legacy EOF fragment")
+			}
+			if err := s.Sweep(); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := os.ReadFile(old); err != nil || !bytes.Equal(after, want) {
+				t.Errorf("maintenance rewrote valid original bytes or kept an invalid tail: got=%d want=%d error=%v", len(after), len(want), err)
+			}
+			reopened := New(s.dir)
+			reopened.now = s.now // Keep the synthetic receipt timeline after reopening.
+			cold, err := reopened.ReadUnified(ctx, filter, 10, "")
+			if err != nil || len(cold.Entries) != len(wantedEvents) {
+				t.Errorf("cold historical query lost or duplicated rows: rows=%d want=%d error=%v", len(cold.Entries), len(wantedEvents), err)
+			}
+			files := projectionFixtureFiles(t, s.dir)
+			if len(files) != 1 {
+				t.Fatalf("want one derived legacy segment, got %d", len(files))
+			}
+			for name, rows := range files {
+				if !strings.HasPrefix(name, browserDir+"/h"+receiptKey("device", meta.DeviceID)+"/migrated_") ||
+					len(rows) != len(wantedEvents) || !reflect.DeepEqual(rows, cold.Entries) {
+					t.Fatal("projected rows did not preserve the cold historical scope")
+				}
+				for i, row := range rows {
+					if row.Event != wantedEvents[i] || row.UserID != owner || row.Mode != ModeBrowser ||
+						row.DeviceID != maskedDiagnosticID(receiptKey("device", meta.DeviceID)) ||
+						row.BrowserID != maskedDiagnosticID(receiptKey("browser", meta.BrowserID)) || row.LaunchID != meta.LaunchID {
+						t.Fatal("legacy projection changed event order, mode, device, browser or launch")
+					}
+				}
+				projected, err := os.ReadFile(filepath.Join(s.dir, filepath.FromSlash(name)))
+				if err != nil || !bytes.HasSuffix(projected, []byte("\n")) {
+					t.Fatal("derived JSONL is missing a final line separator", err)
+				}
+			}
+		})
 	}
 }
