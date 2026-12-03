@@ -148,13 +148,34 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe,
 			t.Fatal("trusted TLS fixture directory must be absolute")
 		}
 		pair, err := tls.LoadX509KeyPair(filepath.Join(dir, "server.pem"), filepath.Join(dir, "server-key.pem"))
-		if err != nil || pair.Leaf == nil || pair.Leaf.VerifyHostname(loopback) != nil {
-			t.Fatal("trusted fixture requires a loopback IP SAN certificate and key")
+		if err != nil {
+			t.Fatal("trusted fixture requires a matching server certificate and key")
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			t.Fatal("trusted fixture requires a valid server leaf certificate")
 		}
 		ca, err := os.ReadFile(filepath.Join(dir, "ca.pem"))
 		if err != nil || !roots.AppendCertsFromPEM(ca) {
 			t.Fatal("trusted fixture requires its isolated test CA")
 		}
+		// Validate the same chain that the private Go owner client will see
+		// before starting the provider or sending a lease to WinHTTP.
+		intermediates := x509.NewCertPool()
+		for _, der := range pair.Certificate[1:] {
+			cert, err := x509.ParseCertificate(der)
+			if err != nil {
+				t.Fatal("trusted fixture supplied an invalid server intermediate")
+			}
+			intermediates.AddCert(cert)
+		}
+		if _, err := leaf.Verify(x509.VerifyOptions{
+			Roots: roots, Intermediates: intermediates, DNSName: loopback,
+			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}); err != nil {
+			t.Fatal("trusted fixture could not verify the loopback TLS chain under its isolated test CA")
+		}
+		pair.Leaf = leaf
 		serverTLS.Certificates = []tls.Certificate{pair}
 		mode = "--trusted"
 	}
