@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -23,13 +24,14 @@ import (
 )
 
 const (
-	nativeDeviceWireExe       = "T07_NATIVE_DEVICE_WIRE_EXE"
-	nativeDeviceWireWorkspace = "T07_NATIVE_DEVICE_WIRE_WORKSPACE"
-	nativeDeviceWireConfig    = `{"database":{"path":"t07-native-device-wire.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
-	nativeDeviceWireKey       = "tk_t07-owned-native-host-wire"
-	nativeDeviceWireAdmission = "/api/user/device-admission"
-	nativeDeviceWireHeartbeat = "/api/user/device-sessions"
-	nativeDeviceWireQuota     = "/api/user/device-quota"
+	nativeDeviceWireExe         = "T07_NATIVE_DEVICE_WIRE_EXE"
+	nativeDeviceConflictWireExe = "T07_NATIVE_DEVICE_CONFLICT_WIRE_EXE"
+	nativeDeviceWireWorkspace   = "T07_NATIVE_DEVICE_WIRE_WORKSPACE"
+	nativeDeviceWireConfig      = `{"database":{"path":"t07-native-device-wire.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+	nativeDeviceWireKey         = "tk_t07-owned-native-host-wire"
+	nativeDeviceWireAdmission   = "/api/user/device-admission"
+	nativeDeviceWireHeartbeat   = "/api/user/device-sessions"
+	nativeDeviceWireQuota       = "/api/user/device-quota"
 )
 
 // Two Windows PE32 fixture processes use the real native device admission,
@@ -37,7 +39,18 @@ const (
 // carries the exact native POST bodies to this test's verified HTTPS/Gin,
 // which returns its real replies. This is not WinHTTP or browser pairing.
 func TestWindowsNativeDeviceHostWireFixture(t *testing.T) {
-	exe := os.Getenv(nativeDeviceWireExe)
+	testWindowsNativeDeviceHostWireFixture(t, nativeDeviceWireExe, false)
+}
+
+// Same private device bridge, with one ordinary competing fixture owner.
+// The second candidate must not be published before the real matching ACK.
+func TestWindowsNativeDeviceHostConflictWireFixture(t *testing.T) {
+	testWindowsNativeDeviceHostWireFixture(t, nativeDeviceConflictWireExe, true)
+}
+
+func testWindowsNativeDeviceHostWireFixture(t *testing.T, key string, conflict bool) {
+	t.Helper()
+	exe := os.Getenv(key)
 	if exe == "" {
 		t.Skip("select the owned Windows device-host wire fixture")
 	}
@@ -86,8 +99,12 @@ func TestWindowsNativeDeviceHostWireFixture(t *testing.T) {
 	}
 
 	router, db := newHostAdmissionRouter(t)
-	const owner int32 = 950
+	const owner, competitor int32 = 950, 951
+	const competingKey = "tk_t07-owned-native-host-competitor"
 	tokenID := seedHostAccount(t, db, owner, nativeDeviceWireKey, 3)
+	if conflict {
+		seedHostAccount(t, db, competitor, competingKey, 2)
+	}
 	var admissions, heartbeats atomic.Int64
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
@@ -112,13 +129,13 @@ func TestWindowsNativeDeviceHostWireFixture(t *testing.T) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	call := func(method, path string, body []byte, status int) []byte {
+	call := func(key, method, path string, body []byte, status int) []byte {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+nativeDeviceWireKey)
+		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("Content-Type", "application/json")
 		res, err := client.Do(req)
 		if err != nil {
@@ -131,17 +148,17 @@ func TestWindowsNativeDeviceHostWireFixture(t *testing.T) {
 		}
 		return out
 	}
-	binding := func(count int) []entity.AccountDeviceBinding {
+	binding := func(account int32, count int) []entity.AccountDeviceBinding {
 		t.Helper()
 		var rows []entity.AccountDeviceBinding
-		if err := db.Find(&rows).Error; err != nil || len(rows) != count {
+		if err := db.Where("user_id = ?", account).Find(&rows).Error; err != nil || len(rows) != count {
 			t.Fatalf("expected %d ordinary host rows, got %d: %v", count, len(rows), err)
 		}
 		return rows
 	}
-	quota := func(used, sessions, devices int, id string) {
+	quota := func(key string, used, sessions, devices int, id string) {
 		t.Helper()
-		data := call(http.MethodGet, nativeDeviceWireQuota, nil, http.StatusOK)
+		data := call(key, http.MethodGet, nativeDeviceWireQuota, nil, http.StatusOK)
 		var q struct {
 			Used    int
 			Devices []struct {
@@ -163,55 +180,108 @@ func TestWindowsNativeDeviceHostWireFixture(t *testing.T) {
 		if !decodeNativeHostWireJSON(raw, &req) || req.DeviceID != host || req.Count == nil || *req.Count != count {
 			t.Fatalf("native process did not send the expected explicit session count %d for the persisted host", count)
 		}
-		ack := call(http.MethodPost, nativeDeviceWireHeartbeat, raw, http.StatusNoContent)
+		ack := call(nativeDeviceWireKey, http.MethodPost, nativeDeviceWireHeartbeat, raw, http.StatusNoContent)
 		if len(ack) != 0 {
 			t.Fatal("session acknowledgement must be empty 204")
 		}
 		return ack
 	}
 
-	quota(0, 0, 0, "")
-	binding(0)
+	quota(nativeDeviceWireKey, 0, 0, 0, "")
+	binding(owner, 0)
+	binding(competitor, 0)
 	var host, instance string
-	firstPID := runNativeDeviceWireChild(t, ctx, exe, state, "--seed", "T07_HOST_SEED_OK", func(child *nativeDeviceWireChild) {
+	mode, expectedAdmissions := "--seed", int64(1)
+	var occupied entity.AccountDeviceBinding
+	if conflict {
+		mode, expectedAdmissions = "--seed-conflict", 3 // one competing admission plus two native attempts
+	}
+	readCandidate := func(child *nativeDeviceWireChild, retried bool) (nativeDeviceWireCandidate, []byte) {
+		t.Helper()
 		raw := child.request("ADMISSION")
-		var req struct {
-			DeviceID       string `json:"deviceId"`
-			ClientInstance string `json:"clientInstance"`
-		}
+		var req nativeDeviceWireCandidate
 		if !decodeNativeHostWireJSON(raw, &req) || !ordinaryLogUUID.MatchString(req.DeviceID) ||
 			!ordinaryLogUUID.MatchString(req.ClientInstance) || req.ClientInstance == req.DeviceID {
 			t.Fatal("native host admission did not generate distinct UUIDv4 for host and instance")
 		}
-		host, instance = req.DeviceID, req.ClientInstance
-		ack := call(http.MethodPost, nativeDeviceWireAdmission, raw, http.StatusOK)
+		// The writer is parked at its transport seam. Read the exact
+		// pending state before giving it a real acknowledgement.
+		assertNativeHostWirePending(t, config, req, retried)
+		return req, raw
+	}
+	checkAdmission := func(key, device string, raw []byte) []byte {
+		t.Helper()
+		ack := call(key, http.MethodPost, nativeDeviceWireAdmission, raw, http.StatusOK)
 		var accepted struct {
 			Admitted bool
 			DeviceID string
 		}
-		if err := json.Unmarshal(ack, &accepted); err != nil || !accepted.Admitted || accepted.DeviceID != host {
-			t.Fatal("real Gin did not confirm the native candidate")
+		if err := json.Unmarshal(ack, &accepted); err != nil || !accepted.Admitted || accepted.DeviceID != device {
+			t.Fatal("real Gin did not confirm the designated fixture candidate")
 		}
-		child.reply(http.StatusOK, ack)
+		return ack
+	}
+	firstPID := runNativeDeviceWireChild(t, ctx, exe, state, mode, "T07_HOST_SEED_OK", func(child *nativeDeviceWireChild) {
+		req, raw := readCandidate(child, false)
+		if conflict {
+			// The candidate is not confirmed yet. Preoccupy its ID through
+			// the actual ordinary admission API on the second synthetic
+			// owner, then let Gin decide the original request normally.
+			seed, err := json.Marshal(nativeDeviceWireCandidate{DeviceID: req.DeviceID, ClientInstance: "synthetic-competing-instance"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkAdmission(competingKey, req.DeviceID, seed)
+			occupied = binding(competitor, 1)[0]
+			conflictBody := call(nativeDeviceWireKey, http.MethodPost, nativeDeviceWireAdmission, raw, http.StatusConflict)
+			var denied struct{ Code string }
+			if err := json.Unmarshal(conflictBody, &denied); err != nil || denied.Code != "DEVICE_ID_CONFLICT" ||
+				!reflect.DeepEqual(occupied, binding(competitor, 1)[0]) {
+				t.Fatal("real Gin did not return the exact competing-ownership refusal without changing its binding")
+			}
+			binding(owner, 0)
+			child.reply(http.StatusConflict, conflictBody)
+			second, secondRaw := readCandidate(child, true)
+			if second.DeviceID == req.DeviceID || second.ClientInstance == req.ClientInstance {
+				t.Fatal("native conflict did not rotate the device and instance exactly once")
+			}
+			req, raw = second, secondRaw
+		}
+		host, instance = req.DeviceID, req.ClientInstance
+		child.reply(http.StatusOK, checkAdmission(nativeDeviceWireKey, host, raw))
 		child.reply(http.StatusNoContent, report(child.request("HEARTBEAT"), host, 3))
 	})
-	quota(3, 3, 1, host)
-	seeded := binding(1)[0]
+	quota(nativeDeviceWireKey, 3, 3, 1, host)
+	seeded := binding(owner, 1)[0]
 	if seeded.UserID != owner || seeded.TokenID != tokenID || seeded.DeviceID != host || seeded.ClientInstance != instance ||
 		seeded.SessionCount != 3 || seeded.SessionReportedAt == nil || seeded.RevokedAt != nil {
 		t.Fatal("native admission and heartbeat did not leave one live, durable fixture binding")
 	}
 	info, saved := readNativeHostWireState(t, state, config)
+	assertNativeHostWireConfirmed(t, saved, host)
 	secondPID := runNativeDeviceWireChild(t, ctx, exe, state, "--cold-close", "T07_HOST_COLD_OK", func(child *nativeDeviceWireChild) {
 		// Read the existing confirmation in a different Windows process:
 		// another admission frame is a regression, not recoverable here.
 		child.reply(http.StatusNoContent, report(child.request("HEARTBEAT"), host, 0))
 	})
 	newInfo, kept := readNativeHostWireState(t, state, config)
-	quota(1, 0, 1, host)
-	after := binding(1)[0]
+	quota(nativeDeviceWireKey, 1, 0, 1, host)
+	after := binding(owner, 1)[0]
+	if conflict {
+		quota(competingKey, 1, 0, 1, occupied.DeviceID)
+		if occupied.DeviceID == host || !reflect.DeepEqual(occupied, binding(competitor, 1)[0]) {
+			t.Fatal("native retry or cold close changed the competing owner's separate binding")
+		}
+	} else {
+		binding(competitor, 0)
+	}
+	var total int64
+	if err := db.Model(&entity.AccountDeviceBinding{}).Count(&total).Error; err != nil ||
+		(conflict && total != 2) || (!conflict && total != 1) {
+		t.Fatal("native lifecycle created an unexpected number of host rows")
+	}
 	if firstPID == secondPID || !os.SameFile(info, newInfo) || !info.ModTime().Equal(newInfo.ModTime()) ||
-		!bytes.Equal(saved, kept) || admissions.Load() != 1 || heartbeats.Load() != 2 ||
+		!bytes.Equal(saved, kept) || admissions.Load() != expectedAdmissions || heartbeats.Load() != 2 ||
 		after.ID != seeded.ID || after.TokenID != seeded.TokenID || after.DeviceID != host ||
 		after.ClientInstance != instance || after.RevokedAt != nil || after.SessionCount != 0 ||
 		after.SessionReportedAt == nil || after.SessionReportedAt.Before(*seeded.SessionReportedAt) {
@@ -227,7 +297,49 @@ func TestWindowsNativeDeviceHostWireFixture(t *testing.T) {
 	if err := os.Remove(work); err != nil {
 		t.Fatalf("remove empty owned fixture workdir: %v", err)
 	}
-	t.Log("T07_NATIVE_DEVICE_WIRE two MSVC x86 processes → verified Go HTTPS/Gin; one matching 200 admission, two empty 204 replies (3→0); config unchanged, slots 3→1, private scratch removed")
+	if conflict {
+		t.Log("T07_NATIVE_DEVICE_WIRE MSVC x86 actual Gin 409→200; first unconfirmed, one replacement persisted, competing binding unchanged; cold close no admission, two empty 204, slots 3→1")
+	} else {
+		t.Log("T07_NATIVE_DEVICE_WIRE two MSVC x86 processes → verified Go HTTPS/Gin; one matching 200 admission, two empty 204 replies (3→0); config unchanged, slots 3→1, private scratch removed")
+	}
+}
+
+type nativeDeviceWireCandidate struct {
+	DeviceID       string `json:"deviceId"`
+	ClientInstance string `json:"clientInstance"`
+}
+
+type nativeHostWireConfig struct {
+	Settings map[string]json.RawMessage
+	Pending  *struct {
+		DeviceID       string
+		ClientInstance string
+		Retried        *bool
+	} `json:"nativeDeviceAdmissionPending"`
+	Confirmed *struct{ DeviceID string } `json:"nativeDeviceAdmissionConfirmed"`
+}
+
+func assertNativeHostWirePending(t *testing.T, config string, req nativeDeviceWireCandidate, retried bool) {
+	t.Helper()
+	_, raw := readNativeHostWireConfig(t, config)
+	var cfg nativeHostWireConfig
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Confirmed != nil || cfg.Pending == nil ||
+		cfg.Pending.DeviceID != req.DeviceID || cfg.Pending.ClientInstance != req.ClientInstance ||
+		cfg.Pending.Retried == nil || *cfg.Pending.Retried != retried ||
+		len(cfg.Settings["common.settings.device-id"]) != 0 || string(cfg.Settings["common.settings.fixture-keep"]) != "true" {
+		t.Fatal("native candidate must remain pending until the matching service receipt")
+	}
+}
+
+func assertNativeHostWireConfirmed(t *testing.T, raw []byte, host string) {
+	t.Helper()
+	var cfg nativeHostWireConfig
+	var published string
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Pending != nil || cfg.Confirmed == nil || cfg.Confirmed.DeviceID != host ||
+		json.Unmarshal(cfg.Settings["common.settings.device-id"], &published) != nil || published != host ||
+		string(cfg.Settings["common.settings.fixture-keep"]) != "true" {
+		t.Fatal("only the confirmed final native candidate may become the shared host setting")
+	}
 }
 
 func readNativeHostWireState(t *testing.T, dir, config string) (os.FileInfo, []byte) {
@@ -236,6 +348,11 @@ func readNativeHostWireState(t *testing.T, dir, config string) (os.FileInfo, []b
 	if err != nil || len(files) != 1 || files[0].Name() != filepath.Base(config) {
 		t.Fatal("expected only the one admitted host config in the private Windows fixture directory")
 	}
+	return readNativeHostWireConfig(t, config)
+}
+
+func readNativeHostWireConfig(t *testing.T, config string) (os.FileInfo, []byte) {
+	t.Helper()
 	info, err := os.Lstat(config)
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 65536 {
 		t.Fatal("owned native host config was not a regular bounded file")
