@@ -367,6 +367,8 @@ func SetAPIRouter(router *gin.Engine) {
 	//     参数段，gin 静态优先，`/user/devices/blocks/9` 不会被当成 id="devices"；
 	//   - POST `/user/devices/:id/remove` 比 `/user/:id/balance` 多一段，
 	//     段数不同不会抢节点。
+	apiRouter.GET("/user/diagnostic-agreements", controller.RequireOwnerExamConsentTLS, controller.Auth, controller.OwnerExamConsents)
+	apiRouter.POST("/user/diagnostic-agreements/withdraw", controller.RequireOwnerExamConsentTLS, controller.Auth, controller.WithdrawOwnerExamConsent)
 	apiRouter.GET("/user/devices", controller.Auth, controller.UserDevices)
 	apiRouter.POST("/user/devices/:id/remove", controller.Auth, controller.UserDeviceRemove)
 	apiRouter.DELETE("/user/devices/:id", controller.Auth, controller.UserDeviceDelete)

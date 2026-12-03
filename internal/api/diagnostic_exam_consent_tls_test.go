@@ -25,6 +25,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
 // The actual router, disposable SQLite state, and a real loopback TLS
@@ -310,6 +311,53 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		eventID, "88888888-8888-4888-8888-888888888888").Replace(string(body)))
 	call(http.MethodPost, batchPath, fresh, http.StatusForbidden)
 	decide("accept", "99999999-9999-4999-8999-999999999999", accepted, http.StatusConflict)
+
+	// A later explicit decision may opt in again, but the account owner
+	// can withdraw it from the web without using the installation secret
+	// or runtime token. The same still-live native lease must then be denied.
+	reaccepted := decide("accept", "adaf7715-6ea4-41a3-ae27-14e01330158d", status(false, 2), http.StatusOK)
+	policy(true)
+	var account entity.User
+	if err := db.First(&account, ownerID).Error; err != nil {
+		t.Fatal(err)
+	}
+	session := util.GenerateJwtForUserSession(account.ID, account.Password, account.LoginSessionID)
+	webCall := func(method, path string, payload []byte, want int) []byte {
+		t.Helper()
+		req, err := http.NewRequest(method, origin+path, bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: "tiku_token", Value: session})
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		result, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		if err != nil || res.StatusCode != want || res.TLS == nil || len(res.TLS.VerifiedChains) == 0 {
+			t.Fatalf("account action %s returned %d, want %d", method, res.StatusCode, want)
+		}
+		return result
+	}
+	ownerPath := "/api/user/diagnostic-agreements"
+	var consents service.OwnerExamConsentList
+	decode(webCall(http.MethodGet, ownerPath, nil, http.StatusOK), &consents)
+	if consents.More || len(consents.Items) != 1 || consents.Items[0].Epoch != reaccepted.Epoch {
+		t.Fatal("existing exam decision not listed for its owner")
+	}
+	if result := webCall(http.MethodPost, ownerPath+"/withdraw",
+		encode(map[string]any{"consentRef": consents.Items[0].ConsentRef, "epoch": reaccepted.Epoch}), http.StatusNoContent); len(result) != 0 {
+		t.Fatal("account withdrawal must return an empty confirmation")
+	}
+	status(false, 4)
+	policy(false)
+	call(http.MethodPost, batchPath, body, http.StatusForbidden)
+	call(http.MethodPost, batchPath, fresh, http.StatusForbidden)
 	if !reflect.DeepEqual(snapshot(), before) {
 		t.Fatal("diagnostic consent changed a device binding, lease, ticket, ledger or balance")
 	}

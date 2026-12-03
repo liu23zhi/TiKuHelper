@@ -16,7 +16,7 @@ const agreementGatewayMark = "by=_tiku_agreement_gateway"
 func agreementRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/agreements/") || strings.HasPrefix(path, "/api/admin/agreements/") ||
 		path == "/api/extension-logs/receipt-policy" || path == "/api/extension-logs/batches" ||
-		middleware.DiagnosticStatusTransportPath(path)
+		isOwnerExamConsentRoute(path) || middleware.DiagnosticStatusTransportPath(path)
 }
 func agreementPeer(remote string) netip.Addr {
 	host, _, err := net.SplitHostPort(remote)

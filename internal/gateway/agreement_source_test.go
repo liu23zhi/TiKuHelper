@@ -21,6 +21,12 @@ func TestAgreementForwardedWireUsesOriginalPeer(t *testing.T) {
 		`~^1:[^:]+:/api/(admin/)?agreements/ $tiku_agreement_edge_ip;`,
 		`~^[^:]+:/api/(admin/)?agreements/ "by=_tiku_agreement_gateway";`,
 		`~^[^:]+:/api/extension-logs/(receipt-policy|batches)$ "by=_tiku_agreement_gateway";`,
+		`~^0:GET:/api/user/diagnostic-agreements$ $realip_remote_addr;`,
+		`~^1:GET:/api/user/diagnostic-agreements$ $tiku_agreement_edge_ip;`,
+		`~^0:POST:/api/user/diagnostic-agreements/withdraw$ $realip_remote_addr;`,
+		`~^1:POST:/api/user/diagnostic-agreements/withdraw$ $tiku_agreement_edge_ip;`,
+		`~^GET:/api/user/diagnostic-agreements$ "by=_tiku_agreement_gateway";`,
+		`~^POST:/api/user/diagnostic-agreements/withdraw$ "by=_tiku_agreement_gateway";`,
 	} {
 		if !strings.Contains(normalized, want) {
 			t.Errorf("agreement-specific gateway configuration missing %s", want)

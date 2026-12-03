@@ -99,6 +99,8 @@
       </section>
     </ConsolePanel>
 
+    <ExamDiagnosticConsentPanel />
+
     <!-- ───────────── 设备列表 ───────────── -->
     <ConsolePanel
       title="设备列表"
@@ -267,6 +269,7 @@ import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
+import ExamDiagnosticConsentPanel from '@/components/ExamDiagnosticConsentPanel.vue'
 import request from '@/utils/request'
 import {
   blockMyDevice,
@@ -314,7 +317,7 @@ import { collectLocationKeys, formatValueWithLocation, lookupLocationAddresses, 
 // 本仓已实测踩到一次（新增的一条 CSS 块注释成了那个误判配对的结尾）。
 export default {
   name: 'MyDevicesPage',
-  components: { ConsolePageHeading, ConsolePanel },
+  components: { ConsolePageHeading, ConsolePanel, ExamDiagnosticConsentPanel },
   setup() {
     const route = useRoute()
     const limitInputId = 'my-devices-limit-' + useId()
