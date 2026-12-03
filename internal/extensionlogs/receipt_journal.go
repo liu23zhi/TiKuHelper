@@ -589,6 +589,22 @@ func (j *ReceiptJournal) LookupReceiptProof(ctx context.Context, owner int32, me
 	return p, nil
 }
 
+// receiptClockRegressionSQL compares only earlier sequences in the same
+// scope and snapshot. With retention, predecessor evidence must still be
+// visible at the same receive-time cutoff as the row being annotated.
+func receiptClockRegressionSQL(retained bool) string {
+	q := `EXISTS(SELECT 1 FROM receipt_events p`
+	if retained {
+		q += ` JOIN receipt_segments previous ON previous.id=p.segment_id`
+	}
+	q += ` WHERE p.owner=e.owner AND p.mode=e.mode AND p.device=e.device AND p.browser=e.browser
+		AND p.launch=e.launch AND p.segment_id<=? AND p.event_seq<e.event_seq AND p.event_ms>e.event_ms`
+	if retained {
+		q += ` AND previous.received_ms>?`
+	}
+	return q + `)`
+}
+
 // Read applies the full logical-segment merge before LIMIT/OFFSET. New
 // commits, including delayed earlier events, never perturb an existing
 // cursor: that cursor is bounded to the watermark of its original read.
@@ -653,10 +669,11 @@ func (j *ReceiptJournal) Read(ctx context.Context, f Filter, limit int, cursor *
 		}
 	}
 	where := []string{"e.segment_id<=?"}
-	args := []any{watermark, watermark}
+	clockArgs, args := []any{watermark}, []any{watermark}
 	if age > 0 {
+		cutoff := now.UnixMilli() - age
 		where = append(where, "s.received_ms>?")
-		args = append(args, now.UnixMilli()-age)
+		clockArgs, args = append(clockArgs, cutoff), append(args, cutoff)
 	}
 	if filter.owner != 0 {
 		where = append(where, "e.owner=?")
@@ -670,15 +687,11 @@ func (j *ReceiptJournal) Read(ctx context.Context, f Filter, limit int, cursor *
 			args = append(args, field.val)
 		}
 	}
-	// Regression is only relative to an earlier observed event_seq of this
-	// stream. Delay between event time and server receipt isn't clock evidence.
-	q := `SELECT e.seq,e.owner,e.mode,e.device,e.browser,e.launch,e.event_id,e.event_seq,e.event_ms,e.level,e.event,e.duration_ms,e.count,e.version,s.received_ms,
-		EXISTS(SELECT 1 FROM receipt_events p WHERE p.owner=e.owner AND p.mode=e.mode
-			AND p.device=e.device AND p.browser=e.browser AND p.launch=e.launch AND p.segment_id<=?
-			AND p.event_seq<e.event_seq AND p.event_ms>e.event_ms)
-		FROM receipt_events e JOIN receipt_segments s ON s.id=e.segment_id WHERE ` + strings.Join(where, " AND ") +
+	q := `SELECT e.seq,e.owner,e.mode,e.device,e.browser,e.launch,e.event_id,e.event_seq,e.event_ms,e.level,e.event,e.duration_ms,e.count,e.version,s.received_ms,` +
+		receiptClockRegressionSQL(age > 0) +
+		` FROM receipt_events e JOIN receipt_segments s ON s.id=e.segment_id WHERE ` + strings.Join(where, " AND ") +
 		" ORDER BY e.event_ms,e.owner,e.mode,e.device,e.browser,e.launch,e.event_seq,e.event_id LIMIT ? OFFSET ?"
-	rows, err := tx.QueryContext(ctx, q, append(args, limit+1, offset)...)
+	rows, err := tx.QueryContext(ctx, q, append(append(clockArgs, args...), limit+1, offset)...)
 	if err != nil {
 		return ReceiptPage{}, err
 	}

@@ -727,3 +727,120 @@ func TestReceiptProjectionProductionSegmentBoundary(t *testing.T) {
 	t.Logf("legacy source %x unchanged; %d+1 rows projected as %d+%d bytes and cold repaired",
 		originalHash, firstRows, len(parts[0]), len(parts[1]))
 }
+
+func TestClockRegressionUsesOnlyRetainedReceiveWindow(t *testing.T) {
+	ctx := context.Background()
+	s := New(t.TempDir())
+	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	now := start
+	s.now = func() time.Time { return now }
+	p := Policy{Enabled: true, RetentionDays: 7, MaxGB: 10}
+	meta := receiptFixtureMeta()
+	meta.Mode, meta.BrowserID = ModeBrowser, "retained-clock-fixture"
+	const owner = 42
+	fixtures := []struct {
+		eventHour time.Duration
+		regressed bool
+	}{
+		{11, false}, // expires at the cutoff; initially the greatest event time
+		{8, false},  // only the expired source could mark this row
+		{9, false},  // same, independently of event order
+		{8, true},   // regresses relative to the still-retained third event
+	}
+	for i, f := range fixtures {
+		now = start.Add(time.Duration(i) * time.Hour)
+		e := receiptFixtureEvent(int64(i+1), journalTime(start.Add(f.eventHour*time.Hour).UnixMilli()))
+		if proof, err := s.AppendReceipt(ctx, owner, meta, receiptFixtureBatch(int64(800+i), e)); err != nil || proof.Stored != 1 {
+			t.Fatalf("seeding receipt %d: stored=%d err=%v", i+1, proof.Stored, err)
+		}
+	}
+	now = start.Add(7 * 24 * time.Hour)
+	j := s.receiptJournal(p)
+	f := Filter{UserID: owner, Mode: meta.Mode, DeviceID: meta.DeviceID, BrowserID: meta.BrowserID, LaunchID: meta.LaunchID}
+	unlimited := *j
+	unlimited.opts.MaxAge = 0
+	first, err := unlimited.Read(ctx, f, 10, nil)
+	if err != nil || len(first.Entries) != len(fixtures) || first.Entries[0].Seq != 2 || !first.Entries[0].ClockRegressed {
+		t.Fatalf("unlimited typed read must include and use the older predecessor: %+v err=%v", first.Entries, err)
+	}
+
+	check := func(surface string, i int, seq int64, event, receive string, flag bool) {
+		t.Helper()
+		// Chronological order interleaves sequence; timestamps are never replaced.
+		wantSeq := []int64{2, 4, 3}[i]
+		expected := fixtures[wantSeq-1]
+		wantEvent := journalTime(start.Add(expected.eventHour * time.Hour).UnixMilli())
+		wantReceive := journalTime(start.Add(time.Duration(wantSeq-1) * time.Hour).UnixMilli())
+		if seq != wantSeq || event != wantEvent || receive != wantReceive || flag != expected.regressed {
+			t.Errorf("%s row %d got seq=%d time=%s received=%s clock_regressed=%v; want seq=%d time=%s received=%s clock_regressed=%v",
+				surface, i, seq, event, receive, flag, wantSeq, wantEvent, wantReceive, expected.regressed)
+		}
+	}
+	snapshot := func(phase string) ([]DiagnosticReceiptRow, []ReceiptRecord, string, []byte) {
+		t.Helper()
+		page, err := s.ReadUnified(ctx, f, 10, "")
+		if err != nil || len(page.Entries) != 3 || page.Next != "" {
+			t.Fatalf("%s unified page rows=%d next=%q err=%v", phase, len(page.Entries), page.Next, err)
+		}
+		for i, row := range page.Entries {
+			check(phase+" unified", i, row.Seq, row.Time, row.ReceivedAt, row.ClockRegressed)
+		}
+		export, err := s.ExportReceipts(ctx, f, page.Snapshot)
+		if err != nil || !reflect.DeepEqual(export, page.Entries) {
+			t.Fatalf("%s snapshot export differs from its page: err=%v", phase, err)
+		}
+		typed, err := j.Read(ctx, f, 10, nil)
+		if err != nil || len(typed.Entries) != 3 || typed.Next != nil {
+			t.Fatalf("%s typed rows=%d err=%v", phase, len(typed.Entries), err)
+		}
+		for i, row := range typed.Entries {
+			check(phase+" typed", i, row.Seq, row.Time, row.ReceivedAt, row.ClockRegressed)
+		}
+		files := projectionFixtureFiles(t, s.dir)
+		if len(files) != 1 {
+			t.Fatalf("%s expected one projected file, got %d", phase, len(files))
+		}
+		for path, rows := range files {
+			if len(rows) != 3 {
+				t.Fatalf("%s projection rows=%d", phase, len(rows))
+			}
+			for i, row := range rows {
+				check(phase+" projection", i, row.Seq, row.Time, row.ReceivedAt, row.ClockRegressed)
+			}
+			raw, err := os.ReadFile(filepath.Join(s.dir, filepath.FromSlash(path)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return page.Entries, typed.Entries, path, raw
+		}
+		panic("unreachable after verifying one projection")
+	}
+
+	// Materialize the eligible view without removing the expired SQLite
+	// predecessor. Scoped refresh must derive the same bytes as a full view.
+	if err := s.syncReceiptProjection(ctx, p, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, beforeTyped, name, firstFile := snapshot("before physical sweep")
+	scope := receiptScope(owner, meta)
+	if err := s.syncReceiptProjection(ctx, p, now, &scope); err != nil {
+		t.Fatal(err)
+	}
+	if scoped, err := os.ReadFile(filepath.Join(s.dir, filepath.FromSlash(name))); err != nil || !bytes.Equal(scoped, firstFile) {
+		t.Fatalf("scoped projection did not match the full pre-sweep file: %v", err)
+	}
+	if err := s.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	last, err := unlimited.Read(ctx, f, 10, nil)
+	if err != nil || len(last.Entries) != 3 {
+		t.Fatalf("private sweep did not remove the old predecessor: %+v err=%v", last.Entries, err)
+	}
+	after, afterTyped, afterName, afterFile := snapshot("after physical sweep")
+	if !reflect.DeepEqual(after, before) || !reflect.DeepEqual(afterTyped, beforeTyped) || afterName != name || !bytes.Equal(afterFile, firstFile) {
+		t.Error("physical cleanup alone changed visible rows or derived JSONL bytes")
+	}
+	if !t.Failed() {
+		t.Logf("clock flags stable before/after expiry sweep: active seqs [2 4 3] flags [false true false], %d identical JSONL bytes", len(afterFile))
+	}
+}

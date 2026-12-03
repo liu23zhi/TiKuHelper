@@ -379,23 +379,23 @@ func (j *ReceiptJournal) projectReceipts(ctx context.Context, w *projectionWrite
 	if ready, err := checkReceiptDB(ctx, tx); err != nil || !ready {
 		return err
 	}
-	// Compute the previous high water mark by sequence in one window scan
-	// instead of querying each row's predecessors for a busy launch.
+	// Compute the previous high water mark in one sequence-window scan.
+	// Filter before the window so expired rows cannot provide evidence.
 	query := `WITH event_times AS (
 		SELECT e.owner,e.mode,e.device,e.browser,e.launch,e.seq,e.event_ms,s.received_ms,e.level,e.event,e.duration_ms,e.count,e.version,e.event_seq,e.event_id,
 			MAX(e.event_ms) OVER (PARTITION BY e.owner,e.mode,e.device,e.browser,e.launch ORDER BY e.event_seq
 				ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_peak
-		FROM receipt_events e JOIN receipt_segments s ON s.id=e.segment_id`
-	var args []any
+		FROM receipt_events e JOIN receipt_segments s ON s.id=e.segment_id WHERE s.received_ms>?`
+	args := []any{cut.UnixMilli()}
 	if only != nil {
-		query += ` WHERE (e.owner,e.mode,e.device,e.browser,e.launch)=(?,?,?,?,?)`
+		query += ` AND (e.owner,e.mode,e.device,e.browser,e.launch)=(?,?,?,?,?)`
 		args = append(args, only.owner, only.mode, only.device, only.browser, only.launch)
 	}
 	rows, err := tx.QueryContext(ctx, query+`)
 		SELECT owner,mode,device,browser,launch,seq,event_ms,received_ms,level,event,duration_ms,count,version,
 			COALESCE(previous_peak>event_ms,0)
-		FROM event_times WHERE received_ms>?
-		ORDER BY owner,mode,device,browser,launch,event_ms,event_seq,event_id`, append(args, cut.UnixMilli())...)
+		FROM event_times
+		ORDER BY owner,mode,device,browser,launch,event_ms,event_seq,event_id`, args...)
 	if err != nil {
 		return err
 	}

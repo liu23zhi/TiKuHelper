@@ -311,8 +311,9 @@ func (j *ReceiptJournal) unifiedReceipts(ctx context.Context, w *unifiedWindow, 
 		w.Expires = min(w.Expires, oldest.Int64+int64(w.Days)*86400000)
 	}
 
+	cutoff := cut.UnixMilli()
 	where := []string{"e.segment_id<=?", "s.received_ms>?"}
-	args := []any{w.Watermark, w.Watermark, cut.UnixMilli()}
+	args := []any{w.Watermark, cutoff, w.Watermark, cutoff}
 	if w.Filter.UserID != 0 {
 		where = append(where, "e.owner=?")
 		args = append(args, w.Filter.UserID)
@@ -333,10 +334,9 @@ func (j *ReceiptJournal) unifiedReceipts(ctx context.Context, w *unifiedWindow, 
 			args = append(args, ms, a.Owner, a.Mode, a.Device, a.Browser, a.Launch, a.Source, a.Ordinal, a.Seq)
 		}
 	}
-	q := `SELECT e.seq,e.owner,e.mode,e.device,e.browser,e.launch,e.event_seq,e.event_ms,e.level,e.event,e.duration_ms,e.count,e.version,s.received_ms,
-	EXISTS(SELECT 1 FROM receipt_events p WHERE p.owner=e.owner AND p.mode=e.mode AND p.device=e.device AND p.browser=e.browser
-		AND p.launch=e.launch AND p.segment_id<=? AND p.event_seq<e.event_seq AND p.event_ms>e.event_ms)
-	FROM receipt_events e JOIN receipt_segments s ON s.id=e.segment_id WHERE ` + strings.Join(where, " AND ") +
+	q := `SELECT e.seq,e.owner,e.mode,e.device,e.browser,e.launch,e.event_seq,e.event_ms,e.level,e.event,e.duration_ms,e.count,e.version,s.received_ms,` +
+		receiptClockRegressionSQL(true) +
+		` FROM receipt_events e JOIN receipt_segments s ON s.id=e.segment_id WHERE ` + strings.Join(where, " AND ") +
 		" ORDER BY e.event_ms,e.owner,e.mode,e.device,e.browser,e.launch,e.event_seq,e.seq LIMIT ?"
 	rows, err := tx.QueryContext(ctx, q, append(args, limit)...)
 	if err != nil {
