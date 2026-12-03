@@ -85,6 +85,9 @@ func TestDiagnosticThreeModeColdHTTPRestart(t *testing.T) {
 			}
 			var verified bool
 			for _, line := range strings.Split(string(out), "\n") {
+				if strings.Contains(line, "T07_MODE_RESTART clock ") {
+					t.Log(strings.TrimSpace(line))
+				}
 				if strings.Contains(line, "T07_MODE_RESTART "+stage+" ") {
 					verified = true
 					t.Log(strings.TrimSpace(line))
@@ -110,13 +113,17 @@ func TestDiagnosticThreeModeColdHTTPRestart(t *testing.T) {
 		payload, err := os.ReadFile(modeRestartProof)
 		var proof diagnosticModeRestartProof
 		if err != nil || json.Unmarshal(payload, &proof) != nil || proof.WriterPID <= 0 || proof.WriterPID == os.Getpid() ||
-			proof.Primary <= 0 || proof.Other <= 0 || proof.Primary == proof.Other || len(proof.Scopes) != 6 || len(proof.Ordered) != 11 ||
+			proof.Primary <= 0 || proof.Other <= 0 || proof.Primary == proof.Other || len(proof.Scopes) != modeFixtureScopes+1 || len(proof.Ordered) != modeRestartRowCount ||
 			proof.OldCursor == "" || proof.OldSnapshot == "" {
 			t.Fatal("fresh process did not receive the preceding writer's scope observation")
 		}
 		for _, scope := range proof.Scopes {
+			wantRows := modeFixtureEvents
+			if scope.Owner == proof.Other {
+				wantRows = 1
+			}
 			if scope.Owner != proof.Primary && scope.Owner != proof.Other || !extensionlogs.KnownMode(scope.Raw.Mode) ||
-				!ordinaryLogUUID.MatchString(scope.Raw.LaunchID) || len(scope.Rows) < 1 || len(scope.Rows) > 2 ||
+				!ordinaryLogUUID.MatchString(scope.Raw.LaunchID) || len(scope.Rows) != wantRows ||
 				!diagnosticRestartMask.MatchString(scope.Rows[0].DeviceID) ||
 				(scope.Raw.Mode == extensionlogs.ModeBrowser && !diagnosticRestartMask.MatchString(scope.Rows[0].BrowserID)) {
 				t.Fatal("invalid recorded scope in isolated restart fixture")
@@ -277,8 +284,9 @@ func readDiagnosticModeAfterRestart(t *testing.T, proof diagnosticModeRestartPro
 	}
 	var pageRows []extensionlogs.DiagnosticReceiptRow
 	var cursor, snapshot string
-	for i := 0; i < 4; i++ {
-		query := url.Values{"limit": {"3"}}
+	const pageSize = 3
+	for i := 0; i < (modeRestartRowCount+pageSize-1)/pageSize; i++ {
+		query := url.Values{"limit": {strconv.Itoa(pageSize)}}
 		if cursor != "" {
 			query.Set("cursor", cursor)
 		}
@@ -293,7 +301,7 @@ func readDiagnosticModeAfterRestart(t *testing.T, proof diagnosticModeRestartPro
 		}
 	}
 	if cursor != "" || !reflect.DeepEqual(pageRows, proof.Ordered) {
-		t.Fatal("cold admin pagination did not recover the original order and eleven events")
+		t.Fatal("cold admin pagination did not recover the original order and all events")
 	}
 	for i, row := range pageRows {
 		if _, err := time.Parse(time.RFC3339Nano, row.ReceivedAt); err != nil || (i > 0 && row.Time < pageRows[i-1].Time) {
@@ -316,7 +324,7 @@ func readDiagnosticModeAfterRestart(t *testing.T, proof diagnosticModeRestartPro
 		}
 	}
 	assertDiagnosticModeRestartFiles(t, proof)
-	t.Log("T07_MODE_RESTART restart new manager and verified HTTPS; all 3 modes, 6 scopes, 11 rows; fresh paging/export identical; old tokens expired")
+	t.Logf("T07_MODE_RESTART restart new manager and verified HTTPS; all 3 modes, %d scopes, %d rows; clocks, paging, export and JSONL agree; old tokens expired", len(proof.Scopes), len(pageRows))
 }
 
 func parseRestartDiagnosticRows(t *testing.T, data []byte) []extensionlogs.DiagnosticReceiptRow {
@@ -375,13 +383,13 @@ func assertDiagnosticModeRestartFilters(t *testing.T, proof diagnosticModeRestar
 		query url.Values
 		count int
 	}{
-		{"primary", url.Values{"user_id": {primary}}, 10},
-		{"ordinary", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeExtension}}, 2},
-		{"browser", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeBrowser}}, 6},
-		{"exam", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeExam}}, 2},
-		{"shared device", url.Values{"user_id": {primary}, "device_id": {ordinary.DeviceID}}, 8},
-		{"shared launch", url.Values{"user_id": {primary}, "launch_id": {ordinary.LaunchID}}, 8},
-		{"browser across launches", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeBrowser}, "browser_id": {browserBCold.BrowserID}}, 4},
+		{"primary", url.Values{"user_id": {primary}}, modeFixtureScopes * modeFixtureEvents},
+		{"ordinary", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeExtension}}, modeFixtureEvents},
+		{"browser", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeBrowser}}, 3 * modeFixtureEvents},
+		{"exam", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeExam}}, modeFixtureEvents},
+		{"shared device", url.Values{"user_id": {primary}, "device_id": {ordinary.DeviceID}}, 4 * modeFixtureEvents},
+		{"shared launch", url.Values{"user_id": {primary}, "launch_id": {ordinary.LaunchID}}, 4 * modeFixtureEvents},
+		{"browser across launches", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeBrowser}, "browser_id": {browserBCold.BrowserID}}, 2 * modeFixtureEvents},
 		{"another account same keys", url.Values{"user_id": {other}, "mode": {extensionlogs.ModeExtension}, "device_id": {ordinary.DeviceID}, "launch_id": {ordinary.LaunchID}}, 1},
 		{"wrong browser/launch pair", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeBrowser}, "browser_id": {browserA.BrowserID}, "launch_id": {browserBCold.LaunchID}}, 0},
 		{"ordinary device not exam", url.Values{"user_id": {primary}, "mode": {extensionlogs.ModeExam}, "device_id": {ordinary.DeviceID}}, 0},

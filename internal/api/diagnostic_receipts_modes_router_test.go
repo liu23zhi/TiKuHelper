@@ -21,6 +21,16 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
+const (
+	modeFixtureEvents       = 3
+	modeFixtureScopes       = 5
+	modeRestartRowCount     = modeFixtureEvents*modeFixtureScopes + 1
+	modeFixtureTieTime      = "2026-01-01T11:00:00.125Z"
+	modeFixtureRollbackTime = "2026-01-01T10:00:00.250Z"
+)
+
+var modeFixtureEvent = [...]string{"", "sync.success", "runtime.error", "network.offline", "sync.failed"}
+
 // Run the production router in a disposable process and database. The native
 // lease is first-party synthetic test state; no EXE or external service runs.
 func TestDiagnosticReceiptRoutesKeepThreeModeLaunchScopes(t *testing.T) {
@@ -160,11 +170,15 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 		scope = extensionlogs.Session{Mode: fx.mode, BrowserID: fx.browser, Version: "1.2.3", DeviceID: fx.device, LaunchID: fx.launch}
 		batchID = fmt.Sprintf("33333333-3333-4333-8333-%012d", seq)
 		eventID = fmt.Sprintf("44444444-4444-4444-8444-%012d", seq)
+		when := modeFixtureTieTime
+		if seq == 3 {
+			when = modeFixtureRollbackTime
+		}
 		raw, err := json.Marshal(struct {
 			extensionlogs.Session
 			extensionlogs.ReceiptBatch
 		}{scope, extensionlogs.ReceiptBatch{BatchID: batchID, Entries: []extensionlogs.ReceiptEvent{
-			{EventID: eventID, EventSeq: int64(seq), Time: fmt.Sprintf("2026-01-01T%02d:00:00.000Z", 12-seq), Event: "runtime.error", Level: "error"},
+			{EventID: eventID, EventSeq: int64(seq), Time: when, Event: modeFixtureEvent[seq], Level: "error"},
 		}}})
 		if err != nil {
 			t.Fatal(err)
@@ -176,7 +190,7 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	const unauthorized = `{"code":"proof_required"}`
 	examPolicy := receiptBase + "/receipt-policy?mode=" + exam.mode
 	_, _, _, firstExam := batch(exam, 1)
-	_, _, _, nextExam := batch(exam, 3)
+	_, _, _, nextExam := batch(exam, 4)
 	assertBody := func(reply *httptest.ResponseRecorder, want string) {
 		t.Helper()
 		var gotFields, wantFields map[string]json.RawMessage
@@ -250,12 +264,52 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("mismatched installation created diagnostic storage: %v", err)
 	}
+	// Invalid/missing UTC precision and an impossible date must not create
+	// durable storage, even with valid credentials and explicit consent.
 	for _, fx := range fixtures {
-		for seq := 1; seq <= 2; seq++ {
-			// Identical identifiers in every scope must neither deduplicate across
-			// modes/launches nor prevent append to this scope. Arrival is out of order.
+		_, _, _, body := batch(fx, 1)
+		for _, bad := range []string{"", "2026-01-01T11:00:00Z", "2026-02-30T11:00:00.125Z", "2026-01-01T19:00:00.125+08:00"} {
+			invalid := strings.Replace(body, modeFixtureTieTime, bad, 1)
+			assertBody(call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, invalid, http.StatusBadRequest),
+				`{"code":"invalid_batch"}`)
+		}
+	}
+	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+		t.Fatalf("invalid timestamps created diagnostic storage: %v", err)
+	}
+	// Each scope independently receives seq 2, 3, 1. Seq 3 is a clock
+	// regression. Seq 1 arrives last, long after its event time, but is
+	// not a regression; it must sort before seq 2 at the same millisecond.
+	readScope := func(fx fixture) []extensionlogs.DiagnosticReceiptRow {
+		t.Helper()
+		rows, next, err := extensionlogs.New("logs").ReadReceipts(context.Background(), extensionlogs.Filter{
+			UserID: ownerID, Mode: fx.mode, DeviceID: fx.device, BrowserID: fx.browser, LaunchID: fx.launch,
+		}, 10, "")
+		if err != nil || next != "" {
+			t.Fatalf("could not reopen durable clock evidence for %s: %v", fx.mode, err)
+		}
+		return rows
+	}
+	acceptedAt := make([][modeFixtureEvents + 1]string, len(fixtures))
+	for i, fx := range fixtures {
+		for _, seq := range []int{2, 3, 1} {
+			// Reused identifiers across scopes must not coalesce clock state.
 			scope, batchID, eventID, body := batch(fx, seq)
+			begin := time.Now().UTC().Truncate(time.Millisecond)
 			first := call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, body, http.StatusOK)
+			end := time.Now().UTC().Truncate(time.Millisecond)
+			for _, row := range readScope(fx) {
+				if row.Event == modeFixtureEvent[seq] {
+					stamp, err := time.Parse(time.RFC3339Nano, row.ReceivedAt)
+					if err != nil || stamp.Before(begin) || stamp.After(end) {
+						t.Fatalf("receive time not recorded within the original POST for %s seq=%d", fx.mode, seq)
+					}
+					acceptedAt[i][seq] = row.ReceivedAt
+				}
+			}
+			if acceptedAt[i][seq] == "" {
+				t.Fatalf("original POST for %s seq=%d was not durable", fx.mode, seq)
+			}
 			replay := call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, body, http.StatusOK)
 			var receipt struct {
 				Scope  extensionlogs.Session `json:"scope"`
@@ -303,14 +357,25 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	// Cold reopen the same on-disk store, not the router's in-memory instance.
 	cold := extensionlogs.New("logs")
 	proof := diagnosticModeRestartProof{WriterPID: os.Getpid(), Primary: ownerID}
-	for _, fx := range fixtures {
-		rows, _, err := cold.ReadReceipts(context.Background(), extensionlogs.Filter{UserID: ownerID, Mode: fx.mode, DeviceID: fx.device, BrowserID: fx.browser, LaunchID: fx.launch}, 10, "")
-		if err != nil || len(rows) != 2 {
-			t.Fatalf("cold scope %s/%s/%s: %d rows, %v", fx.mode, fx.browser, fx.launch, len(rows), err)
+	for i, fx := range fixtures {
+		rows := readScope(fx)
+		if len(rows) != modeFixtureEvents {
+			t.Fatalf("cold scope %s/%s/%s: %d rows; replay or invalid input changed the event count", fx.mode, fx.browser, fx.launch, len(rows))
 		}
-		if rows[0].Time != "2026-01-01T10:00:00.000Z" || rows[1].Time != "2026-01-01T11:00:00.000Z" || rows[0].ReceivedAt == "" || rows[1].ReceivedAt == "" ||
-			!strings.HasPrefix(rows[0].DeviceID, "h:") || (fx.browser != "" && !strings.HasPrefix(rows[0].BrowserID, "h:")) {
-			t.Fatalf("bad event ordering, timestamps or persisted identity for %s", fx.mode)
+		for j, seq := range []int{3, 1, 2} {
+			row := rows[j]
+			wantTime := modeFixtureTieTime
+			if seq == 3 {
+				wantTime = modeFixtureRollbackTime
+			}
+			if row.Time != wantTime || row.ReceivedAt != acceptedAt[i][seq] || row.ClockRegressed != (seq == 3) ||
+				row.Event != modeFixtureEvent[seq] || !strings.HasPrefix(row.DeviceID, "h:") ||
+				(fx.browser != "" && !strings.HasPrefix(row.BrowserID, "h:")) {
+				t.Fatalf("cold scope %s/%s/%s did not preserve time, tie order, replay or clock flag for seq=%d", fx.mode, fx.browser, fx.launch, seq)
+			}
+		}
+		if rows[1].Seq <= rows[2].Seq {
+			t.Fatalf("same-millisecond tie in %s did not distinguish fixture arrival from event sequence", fx.mode)
 		}
 		raw, _, _, _ := batch(fx, 1)
 		proof.Scopes = append(proof.Scopes, diagnosticModeRestartScope{Owner: ownerID, Raw: raw, Rows: rows})
@@ -325,6 +390,7 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	if bindingsBefore != bindingsAfter || billsBefore != billsAfter || ticketsBefore != ticketsAfter || balanceBefore != balanceAfter {
 		t.Fatal("diagnostic upload changed bindings, billing, tickets or balance")
 	}
+	t.Log("T07_MODE_RESTART clock ingress=2,3,1 view=3,1,2; original receive times preserved; invalid timestamps refused; only seq 3 marked regressed per scope")
 	if !forRestart {
 		return proof
 	}
@@ -338,7 +404,7 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	raw, _, _, payload := batch(fixtures[0], 1)
 	callFrom(otherPeer, origin, http.MethodPost, receiptBase+"/batches", otherToken, otherProof, "", payload, http.StatusOK)
 	rows, _, err := cold.ReadReceipts(context.Background(), extensionlogs.Filter{UserID: otherOwner, Mode: raw.Mode, DeviceID: raw.DeviceID, LaunchID: raw.LaunchID}, 10, "")
-	if err != nil || len(rows) != 1 || rows[0].Time != "2026-01-01T11:00:00.000Z" {
+	if err != nil || len(rows) != 1 || rows[0].Time != modeFixtureTieTime || rows[0].ClockRegressed {
 		t.Fatal("other ordinary account did not retain its own receipt in the same raw scope")
 	}
 	proof.Other = otherOwner
@@ -355,9 +421,9 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	}
 	fullPage := call(http.MethodGet, "/api/admin/extension-logs/receipts?limit=20", adminToken, "", "", "", http.StatusOK)
 	var ordered extensionlogs.UnifiedDiagnosticPage
-	if err := json.Unmarshal(fullPage.Body.Bytes(), &ordered); err != nil || len(ordered.Entries) != 11 || ordered.Next != "" ||
+	if err := json.Unmarshal(fullPage.Body.Bytes(), &ordered); err != nil || len(ordered.Entries) != modeRestartRowCount || ordered.Next != "" ||
 		!reflect.DeepEqual(ordered.Entries[0], first.Entries[0]) {
-		t.Fatal("writer's administrator view did not include the eleven ordered records")
+		t.Fatal("writer's administrator view did not include all ordered records")
 	}
 	proof.OldCursor, proof.OldSnapshot, proof.Ordered = first.Next, first.Snapshot, ordered.Entries
 	return proof
