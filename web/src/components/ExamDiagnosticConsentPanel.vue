@@ -1,9 +1,10 @@
 <template>
-  <ConsolePanel
-    title="考试诊断回传"
-    description="可撤回当前协议下仍有效的考试诊断同意，即使考试会话已经结束。撤回不会解绑设备、结束租约或删除历史日志。"
-  >
-    <template #actions>
+  <section class="exam-consent" aria-label="考试诊断回传">
+    <div class="exam-consent__heading">
+      <div>
+        <h3>考试诊断回传</h3>
+        <p>仅显示当前管理员账号在当前协议下仍有效的考试诊断同意，即使考试会话已经结束也可撤回。撤回不会解绑设备、结束租约或删除历史日志。</p>
+      </div>
       <a-button
         ref="readButton"
         data-exam-consent-read
@@ -11,7 +12,7 @@
         :disabled="!canLoad() || phase === 'loading' || withdrawing"
         @click="load()"
       >{{ phase === 'idle' ? '查看同意记录' : '刷新同意记录' }}</a-button>
-    </template>
+    </div>
 
     <a-alert v-if="notice" :type="notice.type" :message="notice.message" show-icon class="consent-alert" />
     <a-alert v-if="phase === 'error'" type="error" message="未能读取当前考试诊断同意，请刷新重试。" show-icon class="consent-alert" />
@@ -37,17 +38,17 @@
           :disabled="withdrawing" @click="confirmWithdrawal">确认撤回</a-button>
       </a-space>
     </section>
-  </ConsolePanel>
+  </section>
 </template>
 
 <script setup>
 import { nextTick, ref } from 'vue'
-import ConsolePanel from '@/components/ConsolePanel.vue'
 import { listExamDiagnosticConsents, withdrawExamDiagnosticConsent } from '@/api/ExamDiagnosticConsentApi'
 import { getCurrentUserLogoutEpoch, useCurrentUserDisplay } from '@/utils/currentUser'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
 import { formatDeviceUsageTime } from '@/utils/myDevicesHelpers.mjs'
 
+const emit = defineEmits(['withdrawn'])
 const phase = ref('idle')
 const items = ref([])
 const more = ref(false)
@@ -156,6 +157,7 @@ async function confirmWithdrawal() {
     if (response.status === 204) {
       notice.value = { type: 'success', message: '已撤回这一条考试诊断同意。' }
       refresh = true
+      emit('withdrawn')
     } else if (response.status === 409 || response.status === 404) {
       notice.value = { type: 'warning', message: '记录状态已变化。请核对刷新后的列表，再决定是否撤回。' }
       refresh = true
@@ -184,6 +186,11 @@ async function confirmWithdrawal() {
 </script>
 
 <style scoped>
+.exam-consent { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--console-border); }
+.exam-consent__heading { display: flex; align-items: start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.exam-consent__heading > div { flex: 1 1 28rem; }
+.exam-consent__heading h3 { margin: 0 0 4px; color: var(--console-text); }
+.exam-consent__heading p { margin: 0; color: var(--console-muted); }
 .consent-alert { margin-bottom: 12px; }
 .consent-list { list-style: none; padding: 0; margin: 0; }
 .consent-row { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; flex-wrap: wrap; padding: 12px 0; }

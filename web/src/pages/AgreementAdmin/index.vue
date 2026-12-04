@@ -180,6 +180,7 @@
           <span>第 {{ 1 + records.offset / PAGE_SIZE }} 页</span>
           <a-button v-if="records.hasNext" data-action="next-records" :onClick="owned(turnPage, 'records', 1)">下一页</a-button>
         </div>
+        <ExamDiagnosticConsentPanel @withdrawn="loadPage('records', records.offset)" />
       </ConsolePanel>
 
       <a-modal v-if="dialog" :key="dialog.key" :open="true" :title="titles[dialog.mode]"
@@ -268,6 +269,7 @@
 import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
+import ExamDiagnosticConsentPanel from '@/components/ExamDiagnosticConsentPanel.vue'
 import {
   listAgreementDrafts, getAgreementDraft, saveAgreementDraft, deleteAgreementDraft, deleteAgreementDrafts,
   publishAgreementDraft, listAgreementReleases, getAgreementRelease, copyAgreementReleaseToDraft, listAgreementRecords,

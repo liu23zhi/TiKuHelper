@@ -1,7 +1,6 @@
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
-const fs = require('node:fs')
 const web = process.env.TIKU_WEB_SOURCE || path.resolve(__dirname, '../..')
 
 const SECRET_REF = 'private-server-ref-of-my-consent_1'
@@ -60,11 +59,6 @@ afterEach(async () => {
   replies.length = 0
   calls.length = 0
   user?.clearStoredCurrentUser()
-})
-
-test('MyDevices mounts its own independent exam diagnostic consent panel', () => {
-  const page = fs.readFileSync(path.join(web, 'src/pages/MyDevices/index.vue'), 'utf8')
-  assert.match(page, /<ExamDiagnosticConsentPanel\b/)
 })
 
 test('existing consent lists only after a local action; cancellation writes nothing; actual 204 confirms', async () => {

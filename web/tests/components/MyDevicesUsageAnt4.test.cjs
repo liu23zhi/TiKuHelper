@@ -95,6 +95,8 @@ test('real device page reads nested expiry data, saves custom days and deletes o
   assert.equal(wrapper.vm.expiryMaxDays, 7)
   assert.ok(wrapper.text().includes('管理员上限：7 天'))
   assert.ok(wrapper.text().includes('删除记录'))
+  assert.doesNotMatch(wrapper.text(), /考试诊断回传|查看同意记录/)
+  assert.equal(wrapper.find('[data-exam-consent-read]').exists(), false)
   wrapper.vm.expiryDays = 2
   await wrapper.vm.saveExpiry(); await settle()
   assert.deepEqual(expiryUpdates, [2])

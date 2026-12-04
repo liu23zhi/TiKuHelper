@@ -11,6 +11,7 @@ const user = require('../../src/utils/currentUser.js')
 
 const route = '/agreement-admin'
 const base = '/api/admin/agreements'
+const diagnostics = '/api/user/diagnostic-agreements'
 const admin = { id: 18, role: 'admin', status: 'enabled' }
 const member = { id: 27, role: 'user', status: 'enabled' }
 const doc = { id: 11, revision: 4, version: 'demo-2', summary: '合成摘要', body: '<strong data-fixture="markup">合成正文</strong>\n第二行' }
@@ -81,6 +82,7 @@ test('restricted navigation hides the page from members and direct route is guar
   const w = await open(member)
   assert.match(w.text(), /仅.*管理员/)
   assert.equal(w.find('table').exists(), false)
+  assert.equal(w.find('[data-exam-consent-read]').exists(), false)
   const menu = mount(Sider, { attachTo: document.body, global: { plugins: [router, { install: registerConsoleUI }] }, props: { currentUser: member } })
   mounted.push(menu)
   assert.equal(menu.find('a[href="' + route + '"]').exists(), false)
@@ -91,6 +93,46 @@ test('restricted navigation hides the page from members and direct route is guar
   await menu.setProps({ currentUser: admin })
   assert.equal(menu.get('a[href="' + route + '"]').text(), '用户协议管理')
   assert.equal(router.resolve(route).name, 'agreement-admin')
+})
+
+test('exam diagnostic consent is nested in admin consent records and stays scoped to the signed-in account', async () => {
+  const ref = 'private-fixture-consent'
+  const active = { consentRef: ref, epoch: 1, version: release.version, acceptedAt: '2026-11-27T02:03:04Z' }
+  const auditRow = { ...consent, userId: admin.id }
+  let withdrawn = false
+  respond = c => {
+    if (c.path === diagnostics) return ok({ items: withdrawn ? [] : [active], more: false })
+    if (c.path === base + '/records') return ok([withdrawn
+      ? { ...auditRow, accepted: false, decisionState: 'withdrawn', withdrawnAt: active.acceptedAt }
+      : auditRow])
+    if (c.path === diagnostics + '/withdraw') {
+      withdrawn = true
+      return { status: 204, data: null }
+    }
+    return null
+  }
+  const w = await open()
+  const panel = title => new DOMWrapper(w.findAll('h2').find(heading => heading.text() === title).element.closest('section'))
+  const records = panel('同意记录')
+  assert.equal(panel('发布版本').find('[data-exam-consent-read]').exists(), false)
+  assert.equal(calls.some(c => c.path.startsWith(diagnostics)), false, 'no diagnostic read on page entry')
+  assert.match(records.text(), /考试诊断回传/)
+  const auditTable = () => records.get('[aria-label="协议同意记录列表"]')
+  assert.match(auditTable().text(), /已同意/)
+  await records.get('[data-exam-consent-read]').trigger('click'); await settle()
+  assert.match(records.text(), /协议 demo-1/)
+  assert.equal(records.html().includes(ref), false, 'opaque identifier does not appear in DOM')
+  await records.get('[data-exam-consent-choose]').trigger('click'); await settle()
+  await records.get('[data-exam-consent-confirm]').trigger('click'); await settle()
+  assert.match(records.text(), /已撤回这一条考试诊断同意/)
+  assert.match(records.text(), /暂无可撤回/)
+  assert.match(auditTable().text(), /已撤回/)
+  assert.equal(calls.filter(c => c.path === base + '/records').length, 2, 'confirmed withdrawal refreshes the audit table')
+  assert.deepEqual(calls.filter(c => c.path.startsWith(diagnostics)), [
+    { path: diagnostics, method: 'get', params: undefined, data: null },
+    { path: diagnostics + '/withdraw', method: 'post', params: undefined, data: { consentRef: ref, epoch: 1 } },
+    { path: diagnostics, method: 'get', params: undefined, data: null },
+  ])
 })
 
 test('admin browses multiple draft summaries and previews the server body as inert text', async () => {
