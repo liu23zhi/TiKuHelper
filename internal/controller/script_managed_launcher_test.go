@@ -102,6 +102,7 @@ func TestManagedScriptDebugModeKeepsPowerShellConsoleOpen(t *testing.T) {
 	if !strings.Contains(payload, "Remove-Item Env:CXPLUS_SCRIPT_BOOTSTRAP_B64") {
 		t.Fatal("debug mode must clear the one-time bootstrap after the native process exits")
 	}
+	t.Log("MANAGED_DEBUG_PAYLOAD_B64", base64.StdEncoding.EncodeToString([]byte(payload)))
 }
 
 func TestManagedScriptLauncherLimitsCredentialsAndVerifiesEXE(t *testing.T) {
