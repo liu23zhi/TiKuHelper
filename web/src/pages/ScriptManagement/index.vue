@@ -279,6 +279,11 @@
               required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
             <p class="hint">旧客户端不支持按住显示，会保持隐藏。按住显示、松开及失焦隐藏仍需客户端支持。</p>
           </a-form-item>
+          <a-form-item v-if="isAdministrator" label="调试模式" :html-for="fieldId('debugMode')">
+            <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
+              :onUpdate:checked="editorEntry.bind(setDebugMode)" />
+            <p class="hint">开启后，启动输出会留在原 PowerShell 窗口，启动失败时显示错误原因。PowerShell 会等待本次启动结束。</p>
+          </a-form-item>
           <a-form-item v-if="isAdministrator" label="参数预览" :html-for="fieldId('parameterPreview')">
             <a-textarea :id="fieldId('parameterPreview')" data-script-parameter-preview :value="parameterPreview" :rows="6" readonly />
             <a-button :onClick="editorEntry.bind(copyParameterPreview)">复制参数预览</a-button>
@@ -477,7 +482,7 @@ import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
-import { buildScriptInteractionParameters, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
+import { buildScriptDebugParameters, buildScriptInteractionParameters, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 defineOptions({ name: 'ScriptManagement' })
@@ -664,7 +669,7 @@ const canBuyActivationCode = computed(() => modalOpen.value && !editing.value &&
   && !saving.value && !activationBusy.value && !purchasedCode.value && !form.entitlementId
   && (purchaseUncertain.value || activationPrice.value?.enabled === true))
 
-const emptyForm = () => ({ id: undefined, name: '', versionId: undefined, enabled: true, parameterSnapshot: {}, interactionChanged: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
+const emptyForm = () => ({ id: undefined, name: '', versionId: undefined, enabled: true, parameterSnapshot: {}, interactionChanged: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
 const form = reactive(emptyForm())
 const initialInteractionState = ref('')
 const adminInteraction = ref(scriptInteractionFromParameters())
@@ -674,9 +679,13 @@ const adminInteractionError = ref('')
 const interactionFields = Object.keys(scriptInteractionFromParameters())
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))
-const managedInteraction = computed(() => !editing.value || form.interactionChanged)
-const parameters = computed(() => managedInteraction.value && form.answerMode
-  ? buildScriptInteractionParameters(form.parameterSnapshot, form) : form.parameterSnapshot)
+const managedInteraction = computed(() => !editing.value || form.interactionChanged ||
+  (isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true)))
+const parameters = computed(() => {
+  const snapshot = managedInteraction.value && form.answerMode
+    ? buildScriptInteractionParameters(form.parameterSnapshot, form) : form.parameterSnapshot
+  return isAdministrator.value ? buildScriptDebugParameters(snapshot, form.debugMode) : snapshot
+})
 const parameterPreview = computed(() => JSON.stringify(parameters.value, null, 2))
 const draft = useUnsavedDraft(form, { focusTriggerAfterClose: false })
 const editingAddress = ref('')
@@ -699,6 +708,7 @@ function resetForm(record) {
     const normalized = normalizeScriptRecord(record)
     for (const name of Object.keys(fields)) if (Object.hasOwn(normalized, name)) fields[name] = normalized[name]
     Object.assign(fields, scriptInteractionFromParameters(fields.parameterSnapshot))
+    fields.debugMode = fields.parameterSnapshot?.['script.ui.debugMode'] === true
     fields.billingMode = ['escrow', 'activation_code'].includes(normalized.billingMode) ? normalized.billingMode : 'legacy'
     if (!fields.runDurationMinutes) fields.runDurationMinutes = 150
   }
@@ -718,6 +728,11 @@ function setInteractionField(name, value) {
   if (name === 'answerMode') initialInteractionState.value = ''
   form[name] = value
   form.interactionChanged = true
+}
+
+function setDebugMode(value) {
+  if (!isAdministrator.value || !editorEntry.value.isCurrent() || saving.value) return
+  form.debugMode = value === true
 }
 
 function copyParameterPreview() {

@@ -518,12 +518,14 @@ func ScriptExchangeScript(c *gin.Context) {
 		"selfDestructOnFullscreenExit": true,
 		"selfDestructConfirm":          false,
 	}
+	debugMode := false
 	if result.BillingMode != "" {
 		// Managed launches use only the one-time activation ticket, never a
 		// normal Key or process/disk cleanup switches inherited from legacy.
 		delete(settings, "common.settings.tiku-adapter.key")
 		settings["common.settings.tiku-adapter.script-notify-on-denied"] = result.NotifyOnDenied
-		configValues = map[string]any{"settings": settings, "noDiskWrite": true, "retainData": false}
+		debugMode = settings["script.ui.debugMode"] == true
+		configValues = buildManagedScriptConfig(settings)
 	} else {
 		settings["common.settings.tiku-adapter.key"] = result.ActivationToken
 	}
@@ -535,13 +537,42 @@ func ScriptExchangeScript(c *gin.Context) {
 	encodedConfig := base64.StdEncoding.EncodeToString(config)
 	content := buildScriptPayload(result.LaunchOrigin, shortCode, result.DownloadURL, result.ActivationToken, encodedConfig)
 	if result.BillingMode != "" {
-		content, err = buildManagedScriptPayload(result.LaunchOrigin, result.DownloadURL, result.ExecutableSHA256, result.ActivationToken, encodedConfig)
+		content, err = buildManagedScriptPayload(result.LaunchOrigin, result.DownloadURL, result.ExecutableSHA256, result.ActivationToken, encodedConfig, debugMode)
 		if err != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "脚本客户端版本校验信息不可用"})
 			return
 		}
 	}
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(content))
+}
+
+func buildManagedScriptConfig(settings map[string]any) map[string]any {
+	debugMode := settings["script.ui.debugMode"] == true
+	config := map[string]any{
+		"settings":            settings,
+		"silentScenario":      true,
+		"scanMode":            "fallback-all",
+		"clientFirst":         true,
+		"executionMode":       "memory",
+		"noDiskWrite":         true,
+		"retainData":          false,
+		"logFileEnabled":      false,
+		"quiet":               true,
+		"panel":               false,
+		"selfDestructKeys":    []string{"Ctrl+Alt+Shift+E", "F8"},
+		"selfDestructConfirm": false,
+		"answerMode":          "manual",
+		"answerKey":           "Ctrl+Alt+Shift+S",
+		"answerThreads":       1,
+		"showAnswerDialog":    false,
+		"noDiagnose":          true,
+		"noScanCache":         true,
+	}
+	if debugMode {
+		config["debugMode"] = true
+		config["quiet"] = false
+	}
+	return config
 }
 
 // ScriptBinaryDownload serves the executable only after validating the
@@ -708,7 +739,7 @@ func buildScriptPayload(baseURL, shortCode, downloadURL, activationToken, encode
 	return "$ErrorActionPreference='Stop';$wc=New-Object Net.WebClient;$wc.Headers.Add('X-Script-Activation','" + escapePowerShellSingleQuoted(activationToken) + "');$wc.Headers.Add('X-Script-Key','" + escapePowerShellSingleQuoted(activationToken) + "');$e=" + exePath + ";$wc.DownloadFile('" + escapePowerShellSingleQuoted(downloadURL) + "',$e);$env:CXPLUS_SCRIPT_BOOTSTRAP_B64='" + escapePowerShellSingleQuoted(encodedConfig) + "';$p=Start-Process $e -PassThru;$p.WaitForExit();Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue;Remove-Item Env:CXPLUS_SCRIPT_BOOTSTRAP_B64 -ErrorAction SilentlyContinue"
 }
 
-func buildManagedScriptPayload(baseURL, downloadURL, sha256Hex, ticket, encodedConfig string) (string, error) {
+func buildManagedScriptPayload(baseURL, downloadURL, sha256Hex, ticket, encodedConfig string, debugMode bool) (string, error) {
 	digest, err := hex.DecodeString(sha256Hex)
 	if err != nil || len(digest) != 32 || !strings.HasPrefix(baseURL, "https://") || !strings.HasPrefix(downloadURL, "/api/script-command/") {
 		return "", errors.New("invalid managed script executable reference")
@@ -716,15 +747,21 @@ func buildManagedScriptPayload(baseURL, downloadURL, sha256Hex, ticket, encodedC
 	address := strings.TrimRight(baseURL, "/") + downloadURL
 	// Generate and clean only this launcher's own random temporary file.
 	// Verify the published artifact before giving it the one-time bootstrap.
-	return "$ErrorActionPreference='Stop';$e=[IO.Path]::Combine([IO.Path]::GetTempPath(),('tikuhelper-'+[Guid]::NewGuid().ToString('N')+'.exe'));" +
+	payload := "$ErrorActionPreference='Stop';$p=$null;$e=[IO.Path]::Combine([IO.Path]::GetTempPath(),('tikuhelper-'+[Guid]::NewGuid().ToString('N')+'.exe'));" +
 		"try{$q=[Net.HttpWebRequest]::Create('" + escapePowerShellSingleQuoted(address) +
 		"');$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;$q.Headers.Add('X-Script-Activation','" +
 		escapePowerShellSingleQuoted(ticket) + "');$r=$q.GetResponse();" +
 		"try{if([int]$r.StatusCode -ne 200){throw 'EXE response rejected'};$s=$r.GetResponseStream();$o=[IO.File]::Open($e,[IO.FileMode]::CreateNew);try{$b=New-Object byte[] 65536;$total=0;while(($n=$s.Read($b,0,$b.Length)) -gt 0){$total+=$n;if($total -gt 67108864){throw 'EXE exceeds size limit'};$o.Write($b,0,$n)}}finally{$o.Close();$s.Close()}}finally{$r.Close()};" +
 		"$f=[IO.File]::OpenRead($e);try{$h=[Security.Cryptography.SHA256]::Create();try{$actual=[BitConverter]::ToString($h.ComputeHash($f)).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()}}finally{$f.Close()};" +
 		"if($actual -ne '" + strings.ToLower(sha256Hex) + "'){throw 'EXE SHA256 mismatch'};" +
-		"$env:CXPLUS_SCRIPT_BOOTSTRAP_B64='" + escapePowerShellSingleQuoted(encodedConfig) +
-		"';Start-Process -FilePath $e -Wait}finally{Remove-Item Env:CXPLUS_SCRIPT_BOOTSTRAP_B64 -ErrorAction SilentlyContinue;Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue}", nil
+		"$env:CXPLUS_SCRIPT_BOOTSTRAP_B64='" + escapePowerShellSingleQuoted(encodedConfig) + "';"
+	if debugMode {
+		payload += "& $e --staged-boot --console"
+	} else {
+		payload += "try{$p=Start-Process -FilePath $e -ArgumentList '--staged-boot' -PassThru}catch{}"
+	}
+	payload += "}finally{Remove-Item Env:CXPLUS_SCRIPT_BOOTSTRAP_B64 -ErrorAction SilentlyContinue;if(!$p){Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue}}"
+	return payload, nil
 }
 
 func scriptTokenFromRequest(c *gin.Context) string {

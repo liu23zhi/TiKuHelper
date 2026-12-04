@@ -123,3 +123,10 @@ export function buildScriptInteractionParameters(parameters, fields) {
   if (fields.panelMode === 'hold' && fields.panelKey) result[keys.panelKey] = normalizeInteractionShortcut(fields.panelKey)
   return result
 }
+
+export function buildScriptDebugParameters(parameters, enabled) {
+  const result = { ...parameters }
+  if (enabled === true) result['script.ui.debugMode'] = true
+  else delete result['script.ui.debugMode']
+  return result
+}

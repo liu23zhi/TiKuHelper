@@ -40,6 +40,15 @@ test('script management is routed for both scopes and exposes admin upload contr
   assert.doesNotMatch(page, /复制兼容指令/)
 })
 
+test('startup debug mode is visible only to administrators and enters the script parameter snapshot', async () => {
+  const page = await read('pages/ScriptManagement/index.vue')
+  const interaction = await read('utils/scriptInteraction.mjs')
+  assert.match(page, /v-if="isAdministrator"[^>]*label="调试模式"|v-if="isAdministrator"[\s\S]{0,260}调试模式/)
+  assert.match(page, /buildScriptDebugParameters\(snapshot, form\.debugMode\)/)
+  assert.match(page, /script\.ui\.debugMode/)
+  assert.match(interaction, /export function buildScriptDebugParameters/)
+})
+
 test('paid script creation sends exactly one stable idempotency header without changing the payload', async () => {
   const api = await read('api/TikuComponentApi.js')
   const start = api.indexOf('export function createScript(')

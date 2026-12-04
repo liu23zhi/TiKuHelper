@@ -2,33 +2,119 @@ package controller
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/itihey/tikuAdapter/internal/service"
 )
 
+func TestManagedScriptProfileKeepsSilentDefaultsAndInjectedInteraction(t *testing.T) {
+	settings := map[string]any{
+		"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket",
+		"common.settings.windows-answer-mode":                  "manual",
+		"common.settings.windows-answer-key":                   "Ctrl+Alt+A",
+		"common.settings.windows-panel-enabled":                true,
+	}
+	config, err := json.Marshal(buildManagedScriptConfig(settings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(config, &got); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]any{
+		"silentScenario":   true,
+		"scanMode":         "fallback-all",
+		"clientFirst":      true,
+		"executionMode":    "memory",
+		"noDiskWrite":      true,
+		"quiet":            true,
+		"panel":            false,
+		"answerMode":       "manual",
+		"answerKey":        "Ctrl+Alt+Shift+S",
+		"answerThreads":    float64(1),
+		"showAnswerDialog": false,
+	} {
+		if got[key] != want {
+			t.Errorf("config[%q] = %#v, want %#v", key, got[key], want)
+		}
+	}
+	if _, ok := got["debugMode"]; ok {
+		t.Fatal("the default managed profile must omit the additive debug option for older uploaded EXEs")
+	}
+	injected := got["settings"].(map[string]any)
+	if injected["common.settings.tiku-adapter.script-activation-token"] != "synthetic-activation-ticket" ||
+		injected["common.settings.windows-answer-mode"] != "manual" ||
+		injected["common.settings.windows-answer-key"] != "Ctrl+Alt+A" ||
+		injected["common.settings.windows-panel-enabled"] != true {
+		t.Fatalf("script settings were not preserved in the managed bootstrap: %#v", injected)
+	}
+	if _, ok := got["stageRequest"]; ok {
+		t.Fatal("managed bootstrap must not request a staged child that cannot inherit its one-time configuration")
+	}
+}
+
+func TestManagedScriptDebugModeKeepsPowerShellConsoleOpen(t *testing.T) {
+	settings := map[string]any{
+		"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket",
+		"script.ui.debugMode": true,
+	}
+	config := buildManagedScriptConfig(settings)
+	if config["debugMode"] != true || config["quiet"] != false {
+		t.Fatalf("debug profile must enable native output: debugMode=%#v quiet=%#v", config["debugMode"], config["quiet"])
+	}
+	encodedConfig, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := buildManagedScriptPayload("https://fixture.invalid", "/api/script-command/fixture/file",
+		strings.Repeat("a1", 32), "synthetic-ticket", base64.StdEncoding.EncodeToString(encodedConfig), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, "& $e --staged-boot --console") || strings.Contains(payload, "Start-Process -FilePath $e") {
+		t.Fatal("debug mode must run synchronously in the original PowerShell console")
+	}
+	if !strings.Contains(payload, "Remove-Item Env:CXPLUS_SCRIPT_BOOTSTRAP_B64") {
+		t.Fatal("debug mode must clear the one-time bootstrap after the native process exits")
+	}
+}
+
 func TestManagedScriptLauncherLimitsCredentialsAndVerifiesEXE(t *testing.T) {
 	const origin = "https://fixture.invalid"
 	const path = "/api/script-command/fixture/file"
 	ticket := "synthetic-ticket"
 	hash := strings.Repeat("a1", 32)
-	payload, err := buildManagedScriptPayload(origin, path, hash, ticket, "fixture-config")
+	payload, err := buildManagedScriptPayload(origin, path, hash, ticket, "fixture-config", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"AllowAutoRedirect=$false", "X-Script-Activation", hash, "67108864", "CreateNew", "finally", "Remove-Item -LiteralPath $e"} {
+	for _, want := range []string{"AllowAutoRedirect=$false", "X-Script-Activation", hash, "67108864", "CreateNew", "finally", "Start-Process -FilePath $e -ArgumentList '--staged-boot' -PassThru"} {
 		if !strings.Contains(payload, want) {
 			t.Fatalf("missing launcher guard %q", want)
 		}
 	}
+	if strings.Contains(payload, "Start-Process -FilePath $e -Wait") {
+		t.Fatal("managed launch must return the PowerShell window immediately")
+	}
+	if strings.Contains(payload, "finally{Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue}") {
+		t.Fatal("the parent must leave a successfully started staged EXE for its own exit cleanup")
+	}
+	if !strings.Contains(payload, "if(!$p){Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue}") {
+		t.Fatal("the launcher must remove its temporary EXE when starting the child fails")
+	}
+	if !strings.Contains(payload, "try{$p=Start-Process -FilePath $e -ArgumentList '--staged-boot' -PassThru}catch{}") {
+		t.Fatal("a quiet launch failure must clean up the temporary EXE without writing a PowerShell error")
+	}
 	if strings.Contains(payload, origin+path+"?") || strings.Contains(payload, "wipe") {
 		t.Fatal("managed launcher must not put a ticket in its URL or wipe unrelated data")
 	}
-	if _, err := buildManagedScriptPayload("http://fixture.invalid", path, hash, ticket, "fixture-config"); err == nil {
+	if _, err := buildManagedScriptPayload("http://fixture.invalid", path, hash, ticket, "fixture-config", false); err == nil {
 		t.Fatal("cleartext EXE transport should be rejected")
 	}
-	if _, err := buildManagedScriptPayload(origin, path, "invalid-digest", ticket, "fixture-config"); err == nil {
+	if _, err := buildManagedScriptPayload(origin, path, "invalid-digest", ticket, "fixture-config", false); err == nil {
 		t.Fatal("unknown EXE digest should be rejected")
 	}
 	bootstrap := service.BuildManagedScriptTextLoader(origin, service.ScriptLauncherHeader, "synthetic-owner-capability")
