@@ -63,6 +63,52 @@ const (
 	ordinaryBrowserWithdrawal
 )
 
+// Check the literal wire properties: a decoded empty string alone cannot
+// distinguish omitted browser_id from a field explicitly set to "" or null.
+func ordinaryDiagnosticWireOmitsBrowserID(batch, receipt []byte) bool {
+	objectWithoutBrowserID := func(data []byte) (map[string]json.RawMessage, bool) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
+			return nil, false
+		}
+		_, present := fields["browser_id"]
+		return fields, !present
+	}
+	if _, ok := objectWithoutBrowserID(batch); !ok {
+		return false
+	}
+	fields, ok := objectWithoutBrowserID(receipt)
+	if !ok {
+		return false
+	}
+	_, ok = objectWithoutBrowserID(fields["scope"])
+	return ok
+}
+
+func TestOrdinaryDiagnosticWireOmitsBrowserID(t *testing.T) {
+	const batch = `{"mode":"extension"}`
+	const receipt = `{"scope":{"mode":"extension"}}`
+	cases := []struct {
+		name, batch, receipt string
+		ok                   bool
+	}{
+		{"omitted", batch, receipt, true},
+		{"batch empty", `{"mode":"extension","browser_id":""}`, receipt, false},
+		{"batch null", `{"mode":"extension","browser_id":null}`, receipt, false},
+		{"receipt scope empty", batch, `{"scope":{"mode":"extension","browser_id":""}}`, false},
+		{"receipt scope null", batch, `{"scope":{"mode":"extension","browser_id":null}}`, false},
+		{"receipt top-level field", batch, `{"scope":{"mode":"extension"},"browser_id":""}`, false},
+		{"missing scope", batch, `{}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ordinaryDiagnosticWireOmitsBrowserID([]byte(tc.batch), []byte(tc.receipt)); got != tc.ok {
+				t.Fatalf("wire omits browser_id = %t; want %t", got, tc.ok)
+			}
+		})
+	}
+}
+
 // TestOrdinaryBrowserGinLoopbackFixture is an opt-in cross-repo test, not a
 // launcher or a remote test client. Start it from a Linux private workspace;
 // the real unsigned Chrome driver imports only the temporary public CA into
@@ -250,6 +296,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			}
 			admissions = append(admissions, candidate)
 		default:
+			if view.Code == http.StatusOK && logs.failure == "" &&
+				!ordinaryDiagnosticWireOmitsBrowserID(requestBody, view.Body.Bytes()) {
+				logs.failure = "ordinary diagnostic batch and receipt must omit browser_id"
+			}
 			// This separate lifecycle must deliver the first exact receipt.
 			// The existing replay scenario still drops it after commit.
 			discard = logs.observe(r.Context(), primary, requestBody, view.Body.Bytes(), view.Code) && !withdrawal
@@ -425,6 +475,23 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if !beforeTarget {
 		t.Fatal("real provider did not observe one conflict, one replacement, and zero pre-target batches")
 	}
+	requireOneOrdinarySlot := func(stage string) {
+		t.Helper()
+		for owner, device := range map[int32]string{primary: replacement, competing: legacyDevice} {
+			var rows []entity.AccountDeviceBinding
+			if err := db.Where("user_id = ? AND revoked_at IS NULL", owner).Find(&rows).Error; err != nil ||
+				len(rows) != 1 || rows[0].DeviceID != device {
+				t.Fatalf("%s: expected the one correct live binding for synthetic owner %d: rows=%d, err=%v", stage, owner, len(rows), err)
+			}
+			if rows[0].SessionCount != 0 || rows[0].SessionReportedAt != nil {
+				t.Fatalf("%s: ordinary launch recorded a native browser session for synthetic owner %d", stage, owner)
+			}
+			if used, err := service.CountDevices(db, owner); err != nil || used != 1 {
+				t.Fatalf("%s: expected one product quota slot for synthetic owner %d: used=%d, err=%v", stage, owner, used, err)
+			}
+		}
+	}
+	requireOneOrdinarySlot("before first target event")
 	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("diagnostic files appeared before an owned page event: %v", err)
 	}
@@ -446,6 +513,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		if !alreadyCommitted || packet.DeviceID != replacement {
 			t.Fatal("expected only one acknowledged ordinary receipt before withdrawal")
 		}
+		requireOneOrdinarySlot("first target receipt, before withdrawal")
 		before, err := snapshotOrdinaryWithdrawal(ctx, primary, packet, initial)
 		if err != nil {
 			t.Fatal(err)
@@ -497,7 +565,8 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		if !before.sameJournal(after) {
 			t.Fatal("withdrawal changed receipt SQLite bytes, inode or mtime")
 		}
-		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; cold ready policy disabled; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged")
+		requireOneOrdinarySlot("after cold withdrawal")
+		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; cold ready policy disabled; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged; wire omitted browser_id; each owner kept one slot and no native session")
 		return
 	}
 	if !lines.Scan() || lines.Text() != "T07_CHROME_AFTER_WORKER_WAKE" {
@@ -509,6 +578,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if wakeErr != nil {
 		t.Fatal(wakeErr)
 	}
+	requireOneOrdinarySlot("after same-launch tabs and worker wake")
 	if _, err := io.WriteString(input, "REFRESH_TARGET\n"); err != nil {
 		t.Fatal("could not release the owned page refresh fixture")
 	}
@@ -531,16 +601,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if proofErr != nil {
 		t.Fatal(proofErr)
 	}
-	for owner, device := range map[int32]string{primary: replacement, competing: legacyDevice} {
-		var rows []entity.AccountDeviceBinding
-		if err := db.Where("user_id = ? AND revoked_at IS NULL", owner).Find(&rows).Error; err != nil ||
-			len(rows) != 1 || rows[0].DeviceID != device {
-			t.Fatalf("expected exactly the correct live device binding for synthetic owner %d: %d / %v", owner, len(rows), err)
-		}
-	}
+	requireOneOrdinarySlot("after same-launch refresh and cold launch receipt")
 	server.Close()
 	readOrdinaryBrowserLogsInFreshProcess(t, observed)
-	t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 200; no pre-target file; worker wake left the launch file unchanged; 5 POSTs / 4 events; same-launch refresh and separate cold launch; no repeated registration")
+	t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 200; no pre-target file; worker wake left the launch file unchanged; 5 POSTs / 4 events; same-launch refresh and separate cold launch; no repeated registration; wire omitted browser_id; each owner kept one slot and no native session at all three checkpoints")
 }
 
 func ordinaryBrowserTestCertificate(t *testing.T) (tls.Certificate, string) {

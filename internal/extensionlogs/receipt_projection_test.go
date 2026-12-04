@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -100,14 +101,27 @@ func TestReceiptProjectionThreeModesReplayAndLateEvent(t *testing.T) {
 		t.Fatalf("got %d projected scopes, want 4", len(files))
 	}
 	modes := map[string]int{}
-	host := "h" + receiptKey("device", browser.DeviceID)
+	deviceKey := receiptKey("device", base.DeviceID)
+	hostDir := browserDir + "/h" + deviceKey
+	browser1Key, browser2Key := receiptKey("browser", browser.BrowserID), receiptKey("browser", browser2.BrowserID)
+	segment := "_s" + base.LaunchID + "_p00000001.jsonl"
+	wantNames := map[string]Filter{
+		plainDir + "/receipt_u42_mextension_dh" + deviceKey + segment:                           {Mode: ModeExtension},
+		examDir + "/receipt_u42_mnative_exam_dh" + deviceKey + segment:                          {Mode: ModeExam},
+		hostDir + "/receipt_u42_mnative_browser_dh" + deviceKey + "_bh" + browser1Key + segment: {Mode: ModeBrowser, BrowserID: "h:" + browser1Key},
+		hostDir + "/receipt_u42_mnative_browser_dh" + deviceKey + "_bh" + browser2Key + segment: {Mode: ModeBrowser, BrowserID: "h:" + browser2Key},
+	}
 	for path, rows := range files {
 		first := rows[0]
 		modes[first.Mode]++
-		dirs := map[string]string{ModeExtension: plainDir, ModeBrowser: browserDir + "/" + host, ModeExam: examDir}
-		if !strings.HasPrefix(path, dirs[first.Mode]+"/") || !strings.Contains(filepath.Base(path), "_u42_m"+first.Mode) ||
-			!strings.Contains(path, base.LaunchID) || strings.Contains(path, browser.BrowserID) {
-			t.Fatalf("wrong route or filename: %s", path)
+		filter, ok := wantNames[path]
+		if !ok {
+			t.Fatalf("filename did not locate its full pseudonymous scope: %s", path)
+		}
+		filter.UserID, filter.DeviceID, filter.LaunchID = 42, "h:"+deviceKey, base.LaunchID
+		byName, cursor, err := s.ReadReceipts(ctx, filter, 20, "")
+		if err != nil || cursor != "" || !reflect.DeepEqual(byName, rows) {
+			t.Fatalf("scope encoded by filename did not select the matching rows: %s, %v", path, err)
 		}
 		if first.DeviceID != maskedDiagnosticID(receiptKey("device", base.DeviceID)) || first.UserID != 42 || first.LaunchID != base.LaunchID {
 			t.Fatalf("wrong projection metadata: %+v", first)
@@ -399,6 +413,100 @@ func TestReceiptProjectionObeysAvailableHeadroomWithoutRetiringCanonicalPayload(
 	}
 }
 
+func TestReceiptProjectionRebuildsAfterPruningExpiredViewWithinOneSweep(t *testing.T) {
+	ctx := context.Background()
+	s := New(t.TempDir())
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	now := start
+	s.now = func() time.Time { return now }
+	if err := s.SetPolicy(Policy{true, 7, 1}); err != nil {
+		t.Fatal(err)
+	}
+	old, live := receiptFixtureMeta(), receiptFixtureMeta()
+	old.LaunchID, live.LaunchID = receiptFixtureID(630), receiptFixtureID(631)
+	if _, err := s.AppendReceipt(ctx, 42, old, receiptFixtureBatch(632, receiptFixtureEvent(1, fixtureTime))); err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(12 * time.Hour)
+	liveBatch := receiptFixtureBatch(633, receiptFixtureEvent(1, fixtureTime))
+	liveProof, err := s.AppendReceipt(ctx, 42, live, liveBatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var livePath, expiredPath string
+	for path, rows := range projectionFixtureFiles(t, s.dir) {
+		if len(rows) != 1 {
+			t.Fatalf("expected one row per launch, got %d", len(rows))
+		}
+		switch rows[0].LaunchID {
+		case old.LaunchID:
+			expiredPath = filepath.Join(s.dir, filepath.FromSlash(path))
+		case live.LaunchID:
+			livePath = filepath.Join(s.dir, filepath.FromSlash(path))
+		default:
+			t.Fatal("unexpected fixture launch")
+		}
+	}
+	liveRaw, err := os.ReadFile(livePath)
+	if err != nil || len(liveRaw) == 0 {
+		t.Fatalf("live projection was not seeded: %v", err)
+	}
+	expiredInfo, err := os.Stat(expiredPath)
+	if err != nil || expiredInfo.Size() != int64(len(liveRaw)) {
+		t.Fatalf("fixture must have equal-sized old and live views: %v", err)
+	}
+	if err := os.Remove(livePath); err != nil {
+		t.Fatal(err)
+	}
+	cold := New(s.dir)
+	cold.now = s.now
+	shorter := Policy{true, 1, 1}
+	journal := cold.receiptJournal(shorter)
+	journalBytes, err := journal.physicalSize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cold.unitBytes = journalBytes + int64(len(liveRaw)) // room for exactly one view
+	now = start.Add(24 * time.Hour)
+	if err := cold.SetPolicy(shorter); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := journal.physicalSize(); err != nil || got != journalBytes {
+		t.Fatalf("fixture journal size changed before the projection pass: %d, %v", got, err)
+	}
+	if _, err := os.Stat(expiredPath); err != nil {
+		t.Fatalf("expired view must still occupy headroom before the sweep: %v", err)
+	}
+	if err := cold.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(expiredPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired file remains after the sweep: %v", err)
+	}
+	if got, err := os.ReadFile(livePath); err != nil || !bytes.Equal(got, liveRaw) {
+		t.Fatalf("one sweep must rebuild the still-live view after reclaiming expired view bytes: %v", err)
+	}
+	rows, _, err := cold.ReadReceipts(ctx, Filter{}, 10, "")
+	if err != nil || len(rows) != 1 || rows[0].LaunchID != live.LaunchID {
+		t.Fatalf("unexpected canonical rows after projection repair: count=%d err=%v", len(rows), err)
+	}
+	replayed, err := cold.AppendReceipt(ctx, 42, live, liveBatch)
+	if err != nil || !reflect.DeepEqual(replayed, liveProof) {
+		t.Fatalf("rebuilding the view changed the durable confirmation: %v", err)
+	}
+	before, err := os.Stat(livePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cold.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(livePath)
+	if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatalf("next sweep rewrote an unchanged live view: %v", err)
+	}
+}
+
 func TestReceiptProjectionSegmentsColdRepairAndExpiry(t *testing.T) {
 	ctx := context.Background()
 	s := New(t.TempDir())
@@ -475,9 +583,13 @@ func TestReceiptProjectionMigratesFlatLegacyWithoutSecondIngestion(t *testing.T)
 	if len(files) != 1 {
 		t.Fatalf("want exactly one migrated projection, got %d", len(files))
 	}
+	deviceKey, browserKey := receiptKey("device", meta.DeviceID), receiptKey("browser", meta.BrowserID)
+	sourceID := sha256.Sum256([]byte(filepath.Join(legacyDir, filepath.Base(old))))
+	wantPath := fmt.Sprintf("%s/h%s/migrated_u29_mnative_browser_dh%s_bh%s_s%s_f%x_p00000001.jsonl",
+		browserDir, deviceKey, deviceKey, browserKey, meta.LaunchID, sourceID[:12])
 	for path, rows := range files {
-		if !strings.HasPrefix(path, browserDir+"/h"+receiptKey("device", meta.DeviceID)+"/migrated_") ||
-			len(rows) != 1 || rows[0].Mode != ModeBrowser || rows[0].BrowserID != maskedDiagnosticID(receiptKey("browser", meta.BrowserID)) ||
+		if path != wantPath ||
+			len(rows) != 1 || rows[0].Mode != ModeBrowser || rows[0].BrowserID != maskedDiagnosticID(browserKey) ||
 			rows[0].LaunchID != meta.LaunchID || rows[0].UserID != 29 {
 			t.Fatal("legacy scope was lost during projection", path, rows)
 		}
@@ -489,6 +601,11 @@ func TestReceiptProjectionMigratesFlatLegacyWithoutSecondIngestion(t *testing.T)
 	rows, _, err := s.ReadReceipts(context.Background(), Filter{}, 20, "")
 	if err != nil || len(rows) != 1 {
 		t.Fatal("legacy copy replayed back into canonical results", len(rows), err)
+	}
+	byName, _, err := s.ReadReceipts(context.Background(), Filter{UserID: 29, Mode: ModeBrowser,
+		DeviceID: "h:" + deviceKey, BrowserID: "h:" + browserKey, LaunchID: meta.LaunchID}, 20, "")
+	if err != nil || !reflect.DeepEqual(byName, rows) {
+		t.Fatalf("migrated filename did not select the original legacy scope: %v", err)
 	}
 }
 

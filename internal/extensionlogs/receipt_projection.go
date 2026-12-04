@@ -115,12 +115,13 @@ func (p *projectionIndex) put(name string, size int64) {
 }
 
 type projectionSet struct {
-	root    *os.Root
-	index   *projectionIndex
-	kept    map[string]bool
-	cap     int64
-	blocked map[string]bool
-	pathErr error
+	root            *os.Root
+	index           *projectionIndex
+	kept            map[string]bool
+	cap             int64
+	blocked         map[string]bool
+	pathErr         error
+	headroomSkipped bool
 }
 
 // rememberDirIssue isolates known unusable directories found by inventory.
@@ -261,6 +262,7 @@ func (p *projectionSet) publish(name string, data []byte) error {
 	if p.index.bytes+int64(len(data)) > p.cap {
 		// The old and temporary copy also count against disk headroom.
 		if p.index.bytes-old+int64(len(data)) > p.cap {
+			p.headroomSkipped = true
 			return nil // optional view never evicts canonical events
 		}
 		if old != 0 {
@@ -530,22 +532,32 @@ func (s *Store) syncReceiptProjection(ctx context.Context, p Policy, now time.Ti
 		}
 	}
 	cut := now.Add(-time.Duration(p.RetentionDays) * 24 * time.Hour)
-	w := &projectionWriter{set: out, max: s.segmentBytes}
-	err = j.projectReceipts(ctx, w, cut, only)
-	if only == nil && err == nil {
-		for _, f := range oldFiles {
-			if err = projectLegacy(ctx, w, root, f, cut); err != nil {
-				break
+	rebuild := func() error {
+		w := &projectionWriter{set: out, max: s.segmentBytes}
+		if err := j.projectReceipts(ctx, w, cut, only); err != nil {
+			return err
+		}
+		if only == nil {
+			for _, f := range oldFiles {
+				if err := projectLegacy(ctx, w, root, f, cut); err != nil {
+					return err
+				}
 			}
 		}
+		return w.flush()
 	}
-	if err == nil {
-		err = w.flush()
-	}
-	if err != nil {
+	if err := rebuild(); err != nil {
 		return err
 	}
 	// Only the safe directories were indexed. Reconcile their complete
 	// views before reporting unsafe siblings for maintenance retry.
-	return errors.Join(out.prune(activePrefix), out.pathErr)
+	beforePrune := out.index.bytes
+	err = out.prune(activePrefix)
+	if err == nil && only == nil && !out.index.uncounted && out.headroomSkipped && out.index.bytes < beforePrune {
+		// Expired views may have used the last bytes during the first pass.
+		// Retry once with the same budget and deadline; don't prune again if
+		// the second pass is partial, and never evict canonical data for a view.
+		err = rebuild()
+	}
+	return errors.Join(err, out.pathErr)
 }
