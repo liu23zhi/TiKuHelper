@@ -719,7 +719,7 @@
             :show-status="false"
             :on-changed="detailEntry.bind(onRefundChanged)"
           />
-          <TicketAccountActions v-if="isAdmin" :ticket="detailTicket" :appeal-target="detailAppealTarget" :active="detailVisible" @updated="reloadDetail" />
+          <TicketAccountActions v-if="isAdmin" :ticket="detailTicket" :appeal-target="detailAppealTarget" :active="detailVisible" @updated="onAccountActionUpdated" />
           <a-alert
             v-if="isAdmin && notificationText"
             :type="notification?.status === 'failed' ? 'warning' : 'info'"
@@ -2013,6 +2013,14 @@ function onRefundChanged(refund) {
   mergeTicketIntoList(ticket);
   // Invalidate pending list reads and reconcile current filters/counts with the server.
   void loadTickets();
+  reloadDetail();
+}
+function onAccountActionUpdated(receipt) {
+  // Resolution can remove the last item on the current filtered page.
+  if (receipt?.status === 'resolved') {
+    pagination.current = 1;
+    void loadTickets();
+  }
   reloadDetail();
 }
 function reloadDetail() {

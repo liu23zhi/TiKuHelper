@@ -5,11 +5,15 @@ for(const name of ['ConsolePageHeading','ConsolePanel','ConsoleSummaryGrid','Con
 const {registerConsoleUI}=require('../../src/registerUI.js')
 const user=require('../../src/utils/currentUser.js'),calls=[],mounts=[]
 const admin={id:771,username:'admin-fixture',role:'admin',status:'enabled'}
+let resolveReply
 axios.defaults.adapter=config=>{
  const method=String(config.method||'get'),url=String(config.url),data=typeof config.data==='string'?JSON.parse(config.data):config.data;calls.push({method,url,data})
  let body,status=200
  if(url==='/api/user/review-rebate/availability'&&method==='get')body={enabled:true}
- else if(url==='/api/tickets/31/account-action'&&method==='post')body={message:'账号处理完成'}
+ else if(url==='/api/tickets/31/account-action'&&method==='post'){
+  if(data.action==='resolve_appeal'&&resolveReply)({body,status}=resolveReply)
+  else body={message:'账号处理完成'}
+ }
  else if(url==='/api/admin/review-rebate/programs'&&method==='post'){body={message:'活动名称不能为空'};status=400}
  else if(['/api/admin/review-rebate/programs','/api/admin/review-rebate/rules','/api/admin/review-rebate/claims'].includes(url))body={data:[]}
  else throw new Error('unexpected fixture operation '+method+' '+url)
@@ -18,7 +22,7 @@ axios.defaults.adapter=config=>{
 const Sider=require('../../src/components/SiderMenu/index.vue'),Review=require('../../src/pages/ReviewRebateAdmin/index.vue'),Actions=require('../../src/pages/Tickets/TicketAccountActions.vue')
 async function settle(){await nextTick();await flushPromises();await nextTick();await flushPromises()}
 async function page(component,props={}){user.setStoredCurrentUser(admin);const router=createRouter({history:createMemoryHistory(),routes:[{path:'/fixture',component:{template:'<div />'}}]});await router.push('/fixture');await router.isReady();const wrapper=mount(component,{props,attachTo:document.body,global:{plugins:[{install:registerConsoleUI},router]}});mounts.push({wrapper,router});await settle();return wrapper}
-afterEach(async()=>{for(const {wrapper,router}of mounts.splice(0)){wrapper.unmount();router.options.history.destroy()}Antd.Modal.destroyAll();Antd.message.destroy();await settle();document.body.replaceChildren();calls.length=0;user.clearStoredCurrentUser()})
+afterEach(async()=>{for(const {wrapper,router}of mounts.splice(0)){wrapper.unmount();router.options.history.destroy()}Antd.Modal.destroyAll();Antd.message.destroy();await settle();document.body.replaceChildren();calls.length=0;resolveReply=undefined;user.clearStoredCurrentUser()})
 test('banned administrator sees only feedback and enabled administrator shares referral and review entries',async()=>{
  const wrapper=await page(Sider,{currentUser:{...admin,status:'banned'}})
  assert.match(wrapper.text(),/工单反馈/)
@@ -49,4 +53,42 @@ test('native account-action submit requires confirmation before one scoped reque
  const confirmation=document.querySelector('.ant-modal-confirm .ant-btn-primary');assert.ok(confirmation,'a real confirmation opens after native form submit')
  confirmation.click();await settle()
  assert.equal(calls.length,1);assert.equal(calls[0].url,'/api/tickets/31/account-action');assert.equal(calls[0].data.action,'unban');assert.equal(Object.hasOwn(calls[0].data,'userId'),false)
+})
+
+async function confirmAppealResolution(wrapper) {
+ await wrapper.get('.ant-select-selector').trigger('mousedown',{button:0})
+ await settle()
+ const option = [...document.querySelectorAll('.ant-select-item-option')]
+   .find(node=>node.textContent.trim()==='通过申诉并解封')
+ assert.ok(option,'expected explicit resolve-appeal choice')
+ option.click()
+ await settle()
+ await wrapper.get('textarea').setValue('已人工核实申诉与账号')
+ await wrapper.get('button[type="submit"]').trigger('click')
+ await settle()
+ assert.equal(calls.length,0)
+ const modal=document.querySelector('.ant-modal-confirm')
+ assert.ok(modal)
+ assert.match(modal.textContent,/已解决/)
+ modal.querySelector('.ant-btn-primary').click()
+ await settle()
+}
+test('appeal confirmation sends one scoped action and only accepts a matching resolved receipt',async()=>{
+ resolveReply={status:200,body:{message:'申诉已通过',ticketId:31,targetUserId:12,status:'resolved',banned:false}}
+ const wrapper=await page(Actions,{ticket:{id:31,userId:11,category:'blacklist_appeal',status:'open'},appealTarget:{id:12,username:'appeal-target',status:'banned'}})
+ await confirmAppealResolution(wrapper)
+ assert.equal(calls.length,1)
+ assert.equal(calls[0].url,'/api/tickets/31/account-action')
+ assert.equal(calls[0].data.action,'resolve_appeal')
+ assert.equal(Object.hasOwn(calls[0].data,'userId'),false)
+ assert.deepEqual(wrapper.emitted('updated'),[[resolveReply.body]])
+})
+test('legacy account ticket retains the input on an unconfirmed resolve receipt',async()=>{
+ resolveReply={status:200,body:{message:'账号处理完成'}}
+ const wrapper=await page(Actions,{ticket:{id:31,userId:11,category:'account',status:'open'}})
+ await confirmAppealResolution(wrapper)
+ assert.equal(calls.length,1)
+ assert.equal(wrapper.emitted('updated'),undefined)
+ assert.match(wrapper.text(),/未收到有效的申诉处理回执/)
+ assert.equal(wrapper.get('textarea').element.value,'已人工核实申诉与账号')
 })

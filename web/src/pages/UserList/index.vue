@@ -45,7 +45,7 @@
         type="info"
         show-icon
         class="page-alert"
-        message="当前页面展示的是平台全部用户。管理员可以创建用户，并直接编辑角色、状态、昵称、手机号与微信绑定。"
+        message="当前页面展示平台用户。管理员可编辑资料和绑定；封禁与解封需单独确认。"
       />
 
 
@@ -118,7 +118,10 @@
         <template #bodyCell="{ column, record }">
           <span v-if="column.key === 'nickname'">{{ record.nickname || '-' }}</span>
           <a-tag v-else-if="column.key === 'role'" :color="roleColor(record.role)">{{ roleText(record.role) }}</a-tag>
-          <a-badge v-else-if="column.key === 'status'" :status="statusBadge(record.status)" :text="statusText(record.status)" />
+          <a-space v-else-if="column.key === 'status'" size="small" wrap>
+            <a-badge :status="statusBadge(record.status)" :text="statusText(record.status)" />
+            <a-badge v-if="record.banned && record.status !== 'banned'" status="error" text="已封禁" />
+          </a-space>
           <span v-else-if="column.key === 'balance'">¥ {{ formatBalance(record.balance) }}</span>
           <span v-else-if="column.key === 'phone'" class="location-value">{{ formatValueWithLocation(record.phone, phoneLocations[normalizeLocationKey(record.phone)]) || '-' }}</span>
           <a-tag v-else-if="column.key === 'wechat'" :color="record.wechatId ? 'green' : 'default'">
@@ -173,7 +176,7 @@
           <dl class="mobile-user-card__meta">
             <div><dt>余额</dt><dd>¥ {{ formatBalance(record.balance) }}</dd></div>
             <div><dt>角色</dt><dd>{{ roleText(record.role) }}</dd></div>
-            <div><dt>状态</dt><dd>{{ statusText(record.status) }}</dd></div>
+            <div><dt>状态</dt><dd>{{ statusText(record.status) }}<template v-if="record.banned && record.status !== 'banned'"> · 已封禁</template></dd></div>
             <div><dt>手机号</dt><dd>{{ record.phone || '-' }}</dd></div>
             <div><dt>微信</dt><dd>{{ record.wechatId ? '已绑定' : '未绑定' }}</dd></div>
           </dl>
@@ -1410,16 +1413,10 @@ export default defineComponent({
         if (role === 'admin') {
           acc.adminCount += 1
         }
-        if (status === 'disabled') {
-          acc.disabledCount += 1
-        } else if (status === 'banned') {
-          // 已封禁账号单独计数。**不能并进 enabledCount** ——
-          // 否则「当前页启用账号」这个数字会包含被封禁的人，
-          // 运营看统计时会以为这些人还能用。
-          acc.bannedCount += 1
-        } else {
-          acc.enabledCount += 1
-        }
+        const banned = item?.banned === true || status === 'banned'
+        if (status === 'disabled') acc.disabledCount += 1
+        if (banned) acc.bannedCount += 1
+        if (!banned && (status === 'enabled' || status === '')) acc.enabledCount += 1
         if (Number.isFinite(balance)) {
           acc.totalBalance += balance
         }
@@ -2271,7 +2268,6 @@ export default defineComponent({
         nickname: record.nickname || '',
         perms: record.perms || '',
         role: record.role || 'user',
-        status: record.status || 'enabled',
         balance: record.balance ?? '',
         registerSource: record.registerSource || 'admin',
         phone: normalizePhonePaste(record.phone) || record.phone || '',

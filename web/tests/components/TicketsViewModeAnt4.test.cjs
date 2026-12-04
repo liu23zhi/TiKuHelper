@@ -17,7 +17,7 @@ const admin = { id: 89101, username: 'SYNTHETIC_VIEW_ADMIN', nickname: 'SYNTHETI
 const user = { id: 89102, username: 'SYNTHETIC_VIEW_USER', nickname: 'SYNTHETIC_USER_NICK', role: 'user', status: 'enabled' }
 const calls = [], pending = [], pages = [], unexpected = [], runtime = [], holds = new Set()
 const originalAdapter = axios.defaults.adapter
-let refundRecord = null, appealTarget = null
+let refundRecord = null, appealTarget = null, appealResolved = false
 
 function response(config, data, status = 200) { return { status, data, config, headers: {}, request: { memoryOnly: true } } }
 // Install before importing Tickets, whose request module creates an Axios instance.
@@ -30,12 +30,13 @@ axios.defaults.adapter = config => {
   if (url === '/api/tickets' && method === 'get') {
     kind = params.scope === 'self' ? 'self-list' : 'management-list'
     const own = params.scope === 'self' || currentUser.getStoredCurrentUser()?.role !== 'admin'
-    result = response(config, { items: [{ id: own ? 71 : 72, subject: own ? 'SYNTHETIC_SELF_ROW' : 'SYNTHETIC_MANAGEMENT_ROW', userName: 'Synthetic', status: 'open', ...(refundRecord ? { category: 'refund', refund: { refundId: refundRecord.id, ...refundRecord } } : {}), updatedAt: '2026-11-19T00:00:00Z' }], total: 1 })
+    const excluded = appealResolved && params.status === 'open'
+    result = response(config, { items: excluded ? [] : [{ id: own ? 71 : 72, subject: own ? 'SYNTHETIC_SELF_ROW' : 'SYNTHETIC_MANAGEMENT_ROW', userName: 'Synthetic', status: appealResolved ? 'resolved' : 'open', ...(refundRecord ? { category: 'refund', refund: { refundId: refundRecord.id, ...refundRecord } } : {}), updatedAt: '2026-11-19T00:00:00Z' }], total: excluded ? 0 : 1 })
   } else if (/^\/api\/tickets\/\d+$/.test(url) && method === 'get') {
     kind = 'detail'
     const id = Number(url.split('/').pop())
     result = response(config, {
-      ticket: { id, subject: 'SYNTHETIC_SELF_DETAIL', status: 'open', ...(refundRecord ? { category: 'refund' } : appealTarget ? { category: 'blacklist_appeal' } : {}), updatedAt: '2026-11-19T00:00:00Z' },
+      ticket: { id, subject: 'SYNTHETIC_SELF_DETAIL', status: appealResolved ? 'resolved' : 'open', ...(refundRecord ? { category: 'refund' } : appealTarget ? { category: 'blacklist_appeal' } : {}), updatedAt: '2026-11-19T00:00:00Z' },
       ...(appealTarget ? { appealTarget } : {}),
       ...(refundRecord ? { refund: { refundId: refundRecord.id, ...refundRecord } } : {}),
       messages: [
@@ -46,6 +47,10 @@ axios.defaults.adapter = config => {
       user: { id: 89102, username: 'SYNTHETIC_VIEW_USER', nickname: 'SYNTHETIC_USER_NICK', createdAt: '2026-01-02T03:04:05Z', lastLoginAt: '2026-11-20T20:00:00Z', lastLoginIp: '192.0.2.10' },
       notification: { id: 9, status: 'skipped', lastError: 'SYNTHETIC_ADMIN_ONLY_FAILURE' },
     })
+  } else if (url === '/api/tickets/72/account-action' && method === 'post' && appealTarget && data?.action === 'resolve_appeal') {
+    appealResolved = true
+    appealTarget = { ...appealTarget, status: 'enabled', banned: false, banReason: '' }
+    result = response(config, { ticketId: 72, targetUserId: appealTarget.id, status: 'resolved', banned: false })
   } else if (url === '/api/tickets/config' && method === 'get') {
     kind = 'config'; result = response(config, { enabled: false, configured: false, mentionedList: [] })
   } else if (url === '/api/tickets' && method === 'post') {
@@ -118,7 +123,7 @@ afterEach(async () => {
   assert.deepEqual(unexpected, [], 'HTTP never leaves the memory fixture')
   assert.deepEqual(runtime, [], 'no Vue runtime errors')
   assert.ok(pending.every(item => item.done), 'all deferred HTTP settled')
-  calls.length = pending.length = unexpected.length = runtime.length = 0; holds.clear(); refundRecord = null; appealTarget = null
+  calls.length = pending.length = unexpected.length = runtime.length = 0; holds.clear(); refundRecord = null; appealTarget = null; appealResolved = false
 })
 after(() => { axios.defaults.adapter = originalAdapter })
 
@@ -360,4 +365,41 @@ test('管理员切换管理路由关闭创建并使旧列表、创建请求和�
   assert.equal(state(wrapper, 'createVisible'), false)
   assert.equal(state(wrapper, 'tickets')[0].subject, 'SYNTHETIC_MANAGEMENT_ROW')
   assert.equal([...document.querySelectorAll('.ant-message-success')].some(node => /工单已提交/.test(node.textContent)), false, 'retired create success stays silent')
+})
+
+test('resolved appeal refreshes its detail and leaves the pending filter with the correct count', async () => {
+  appealTarget = { id: 992, username: 'SYNTHETIC_APPEAL_TARGET', status: 'banned', banned: true }
+  const { wrapper } = await openPage(admin, '/ticket-admin')
+  state(wrapper, 'setFilter')('status', 'open')
+  state(wrapper, 'applyFilters')()
+  await settle()
+  assert.equal(listCalls().at(-1).params.status, 'open')
+  assert.equal(state(wrapper, 'pagination').total, 1)
+  await click(button('查看详情'))
+  for (let i = 0; i < 30 && !document.querySelector('.ticket-account-actions'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await settle()
+  }
+  const section = document.querySelector('.ticket-account-actions')
+  assert.ok(section)
+  const select = section.querySelector('input[role="combobox"]')
+  select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  select.click()
+  await settle()
+  const option = [...document.querySelectorAll('.ant-select-item-option')]
+    .find(node=>visible(node) && compact(node.textContent)==='通过申诉并解封')
+  await click(option)
+  await type(section.querySelector('textarea'), '已人工核实申诉与账号')
+  await click(button('确认处理', section))
+  assert.equal(calls.filter(call => call.method === 'post').length, 0)
+  await click(document.querySelector('.ant-modal-confirm .ant-btn-primary'))
+  const posted = calls.findIndex(call => call.url === '/api/tickets/72/account-action')
+  assert.ok(posted > 0)
+  assert.equal(calls[posted].data.action, 'resolve_appeal')
+  assert.ok(calls.slice(posted + 1).some(call => call.url === '/api/tickets' && call.params.status === 'open'))
+  assert.ok(calls.slice(posted + 1).some(call => call.url === '/api/tickets/72'))
+  assert.equal(state(wrapper, 'pagination').total, 0)
+  assert.equal(state(wrapper, 'tickets').length, 0)
+  assert.equal(document.querySelector('[data-ticket-effective-status]')?.textContent.trim(), '已解决')
+  assert.equal(state(wrapper, 'detailAppealTarget').banned, false)
 })

@@ -10,6 +10,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 账号封禁（user_bans）与**双读判定**（task_doc/121 §4.8 + 121 决策 6 / 46 号 §5）。
@@ -350,7 +351,7 @@ func hasUnexpiredUserBan(db *gorm.DB, userID int32, now time.Time) (bool, error)
 	err := db.Session(&gorm.Session{NewDB: true}).
 		Model(&entity.UserBan{}).
 		Where("user_id = ?", userID).
-		Where("expires_at IS NULL OR expires_at > ?", now.UTC()).
+		Where(activeUserBanExpiryCondition, now.UTC()).
 		Limit(1).
 		Count(&count).Error
 	if err != nil {
@@ -410,7 +411,9 @@ func Ban(db *gorm.DB, req UserBanRequest) (entity.UserBan, error) {
 
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var user entity.User
+		// Serialize ban changes for the same user, including a first ban with no history.
 		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
 			Select("id", "status").
 			Where("id = ?", req.UserID).
 			First(&user).Error; err != nil {
@@ -511,6 +514,16 @@ const userBanReasonMaxRunes = 255
 //
 // 没有未过期行且 status 不是 banned 时，什么都不做且不报错（重复点解封是正常操作）。
 func Unban(db *gorm.DB, req UserUnbanRequest) error {
+	return unban(db, req, true)
+}
+
+// UnbanInTransaction keeps the same unban semantics but leaves success reporting
+// to the caller, which must own the outer transaction and its durable audit.
+func UnbanInTransaction(tx *gorm.DB, req UserUnbanRequest) error {
+	return unban(tx, req, false)
+}
+
+func unban(db *gorm.DB, req UserUnbanRequest, logSuccess bool) error {
 	if db == nil {
 		return ErrUserBanDBUnavailable
 	}
@@ -530,7 +543,9 @@ func Unban(db *gorm.DB, req UserUnbanRequest) error {
 
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var user entity.User
+		// Same lock order as Ban and batch import: lock the user before changing records.
 		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
 			Select("id", "status").
 			Where("id = ?", req.UserID).
 			First(&user).Error; err != nil {
@@ -568,8 +583,10 @@ func Unban(db *gorm.DB, req UserUnbanRequest) error {
 	if err != nil {
 		return err
 	}
-	logger.SysLog(fmt.Sprintf("已解除用户 %d 的封禁（操作者 %d）：%s",
-		req.UserID, req.OperatorUserID, strings.TrimSpace(req.Reason)))
+	if logSuccess {
+		logger.SysLog(fmt.Sprintf("已解除用户 %d 的封禁（操作者 %d）：%s",
+			req.UserID, req.OperatorUserID, strings.TrimSpace(req.Reason)))
+	}
 	return nil
 }
 
@@ -589,7 +606,7 @@ func userBanUnexpiredRow(tx *gorm.DB, userID int32, now time.Time) (*entity.User
 	if err := tx.Session(&gorm.Session{NewDB: true}).
 		Model(&entity.UserBan{}).
 		Where("user_id = ?", userID).
-		Where("expires_at IS NULL OR expires_at > ?", now.UTC()).
+		Where(activeUserBanExpiryCondition, now.UTC()).
 		Order("banned_at DESC, id DESC").
 		Limit(1).
 		Find(&rows).Error; err != nil {
