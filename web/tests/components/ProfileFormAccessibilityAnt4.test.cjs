@@ -334,6 +334,35 @@ function balancePointer(element, type, pointerType) {
   Object.defineProperty(event, 'pointerType', { value: pointerType })
   element.dispatchEvent(event)
 }
+test('Profile balance mouse click pins the preview until clicked again or dismissed', async () => {
+  const { first } = await open()
+  const { trigger, details } = balanceControls(first.element)
+  const card = trigger.closest('.ant-card')
+  const move = async type => { balancePointer(card, type, 'mouse'); await settle() }
+  const click = async () => {
+    trigger.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }))
+    await settle()
+  }
+  const expectOpen = (expected, step) => {
+    assert.equal(visible(details), expected, step)
+    assert.equal(trigger.getAttribute('aria-expanded'), String(expected), step)
+  }
+
+  expectOpen(false, 'closed before hover')
+  await move('pointerenter'); expectOpen(true, 'hover previews the details')
+  await move('pointerleave'); expectOpen(false, 'leaving an unpinned preview hides it')
+  await move('pointerenter'); await click(); expectOpen(true, 'first click pins rather than hides the preview')
+  await move('pointerleave'); expectOpen(true, 'leaving a pinned preview keeps it open')
+  await move('pointerenter'); await click(); expectOpen(true, 'second click unpins but still previews under the pointer')
+  await move('pointerleave'); expectOpen(false, 'unpinning restores hover-only dismissal')
+
+  await move('pointerenter'); await click(); await move('pointerleave')
+  document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await settle(); expectOpen(false, 'Escape also dismisses a pinned preview')
+  await move('pointerenter'); await move('pointerleave')
+  expectOpen(false, 'Escape clears the pin for the next hover')
+})
+
 test('Profile balance is closed by default; named, independent controls handle hover, keyboard dismissal and repeated tap', async () => {
   me = { ...ORDINARY, balance: 96, giftBalance: 0 }
   const { host, first } = await open({ many: true })

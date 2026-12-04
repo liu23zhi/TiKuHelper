@@ -403,6 +403,7 @@ export default defineComponent({
     const balanceDetailsOpen = ref(false), balanceDetails = ref(null)
     const balanceDisplay = computed(() => buildProfileBalanceDisplay(currentUser.value,
       loading.value ? 'loading' : profileError.value ? 'failed' : profileReady.value ? 'ready' : 'loading'))
+    let balanceMouseInside = false, balanceDetailsPinned = false
     let balanceEscapeDocument = null
     const onBalanceEscape = event => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
@@ -414,6 +415,7 @@ export default defineComponent({
       closeBalanceDetails()
     }
     const closeBalanceDetails = () => {
+      balanceDetailsPinned = false
       balanceDetailsOpen.value = false
       balanceEscapeDocument?.removeEventListener('keydown', onBalanceEscape)
       balanceEscapeDocument = null
@@ -435,10 +437,27 @@ export default defineComponent({
         if (rect.bottom > bottom) window.scrollBy({ top: Math.ceil(rect.bottom - bottom), behavior: 'instant' })
       })
     }
-    const onBalancePointerEnter = event => { if (event.pointerType === 'mouse') openBalanceDetails() }
-    const onBalancePointerLeave = event => { if (event.pointerType === 'mouse') closeBalanceDetails() }
+    const onBalancePointerEnter = event => {
+      if (event.pointerType !== 'mouse') return
+      balanceMouseInside = true
+      openBalanceDetails()
+    }
+    const onBalancePointerLeave = event => {
+      if (event.pointerType !== 'mouse') return
+      balanceMouseInside = false
+      if (!balanceDetailsPinned) closeBalanceDetails()
+    }
     const onBalanceFocus = event => { if (event.currentTarget.matches(':focus-visible')) openBalanceDetails() }
-    const toggleBalanceDetails = () => {
+    const toggleBalanceDetails = event => {
+      const mouseClick = event.pointerType === 'mouse' ||
+        (!event.pointerType && event.detail > 0 && balanceMouseInside)
+      if (mouseClick) {
+        // Clicking changes the pin, not the preview while the mouse is inside.
+        balanceDetailsPinned = !balanceDetailsPinned
+        if (balanceMouseInside || balanceDetailsPinned) openBalanceDetails()
+        else closeBalanceDetails()
+        return
+      }
       if (balanceDetailsOpen.value) closeBalanceDetails()
       else openBalanceDetails()
     }
@@ -627,6 +646,7 @@ export default defineComponent({
         })
         scrubInputs('input:not([type="radio"]):not([type="checkbox"]), textarea')
         profileRoot.value?.querySelectorAll('[data-profile-private]').forEach(node => { node.textContent = '' })
+        balanceMouseInside = false
         closeBalanceDetails()
         profileUser.value = null; profileReady.value = false; profileDraftDirty = false
         profileError.value = '账号上下文已变化，请刷新个人信息后继续操作'
