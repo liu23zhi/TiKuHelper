@@ -11,10 +11,14 @@ import (
 	"strings"
 	"time"
 
+	sqlite "github.com/glebarez/go-sqlite"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlog "gorm.io/gorm/logger"
 )
 
 var (
@@ -134,22 +138,54 @@ func (s AgreementStore) Current() (r entity.AgreementRelease, err error) {
 
 // The public ID is never accepted as proof. Only this independently random, scoped
 // secret authorizes a server-issued logical installation (not a physical fingerprint).
-func (s AgreementStore) Enroll() (d entity.AgreementDevice, secret string, err error) {
-	var raw [32]byte
-	if _, err = rand.Read(raw[:]); err != nil {
-		return
+func (s AgreementStore) Enroll() (entity.AgreementDevice, string, error) {
+	// Do not send a failed candidate's SQL arguments to the logger. The
+	// only retried failure is a duplicate server-generated primary ID,
+	// before a public ID or proof has been returned to a caller.
+	insert := s.DB.Session(&gorm.Session{Logger: s.DB.Logger.LogMode(gormlog.Silent)})
+	for attempt := 0; ; attempt++ {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return entity.AgreementDevice{}, "", err
+		}
+		id, err := uuid.NewRandom()
+		if err != nil {
+			return entity.AgreementDevice{}, "", err
+		}
+		secret := "agd_" + base64.RawURLEncoding.EncodeToString(raw[:])
+		d := entity.AgreementDevice{ID: id.String(), SecretHash: agreementDigest(secret), ClientKind: ClientKindUnknown}
+		err = insert.Create(&d).Error
+		if err == nil {
+			return d, secret, nil
+		}
+		if !agreementEnrollmentIDCollision(err) {
+			return entity.AgreementDevice{}, "", err
+		}
+		if attempt != 0 {
+			logger.SysWarn("agreement enrollment: unissued installation ID collision; retry exhausted")
+			return entity.AgreementDevice{}, "", err
+		}
+		logger.SysWarn("agreement enrollment: unissued installation ID collision; retry once")
 	}
-	id, e := uuid.NewRandom()
-	if e != nil {
-		return d, "", e
-	}
-	secret = "agd_" + base64.RawURLEncoding.EncodeToString(raw[:])
-	d = entity.AgreementDevice{ID: id.String(), SecretHash: agreementDigest(secret), ClientKind: ClientKindUnknown}
-	if err = s.DB.Create(&d).Error; err != nil {
-		return d, "", err
-	}
-	return
 }
+
+func agreementEnrollmentIDCollision(err error) bool {
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) {
+		const primaryKeyConstraint = 1555 // SQLITE_CONSTRAINT_PRIMARYKEY
+		return sqliteErr.Code() == primaryKeyConstraint &&
+			strings.HasSuffix(sqliteErr.Error(), "UNIQUE constraint failed: agreement_devices.id (1555)")
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		return strings.HasSuffix(mysqlErr.Message, " for key 'PRIMARY'") ||
+			strings.HasSuffix(mysqlErr.Message, " for key 'agreement_devices.PRIMARY'")
+	}
+	// The SQLite/MySQL drivers report the constraint before error
+	// translation. If the constraint name is unavailable, fail closed.
+	return false
+}
+
 func agreementDigest(secret string) string {
 	h := sha256.Sum256([]byte(secret))
 	return hex.EncodeToString(h[:])

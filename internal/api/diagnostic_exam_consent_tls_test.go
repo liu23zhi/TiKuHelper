@@ -7,12 +7,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -41,6 +43,8 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		policyPath   = "/api/extension-logs/receipt-policy?mode=native_exam"
 		batchPath    = "/api/extension-logs/batches"
 		ownerID      = int32(939)
+		ordinaryKey  = "synthetic-t07-consent-tls-only"
+		ordinaryID   = "synthetic-t07-ordinary-tls-device"
 	)
 	mgr, err := manager.CreateManager()
 	if err != nil {
@@ -56,7 +60,7 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = service.ConfigureSiteHosts(nil) })
-	seedHostAccount(t, db, ownerID, "synthetic-t07-consent-tls-only", 4)
+	seedHostAccount(t, db, ownerID, ordinaryKey, 4)
 	owner := entity.User{ID: ownerID}
 	if err := db.Model(&owner).Update("balance", 100).Error; err != nil {
 		t.Fatal(err)
@@ -118,7 +122,6 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		state.Balance = row.Balance
 		return state
 	}
-	before := snapshot()
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -163,8 +166,7 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 	roots.AddCert(server.Certificate())
 	client := clientFor(roots)
 
-	var proof string
-	call := func(method, path string, body []byte, want int) []byte {
+	callAs := func(method, path string, body []byte, want int, token, proof, scriptIdentity string) []byte {
 		t.Helper()
 		req, err := http.NewRequest(method, origin+path, bytes.NewReader(body))
 		if err != nil {
@@ -175,8 +177,12 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		}
 		if proof != "" {
 			req.Header.Set("X-Agreement-Device", proof)
-			req.Header.Set("X-Script-Identity", identity)
-			req.Header.Set("Authorization", "Bearer "+lease.Token)
+		}
+		if scriptIdentity != "" {
+			req.Header.Set("X-Script-Identity", scriptIdentity)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		res, err := client.Do(req)
 		if err != nil {
@@ -193,6 +199,14 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		}
 		return b
 	}
+	var proof string
+	call := func(method, path string, body []byte, want int) []byte {
+		t.Helper()
+		if proof == "" {
+			return callAs(method, path, body, want, "", "", "")
+		}
+		return callAs(method, path, body, want, lease.Token, proof, identity)
+	}
 	decode := func(data []byte, value any) {
 		t.Helper()
 		if err := json.Unmarshal(data, value); err != nil {
@@ -207,10 +221,30 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		}
 		return out
 	}
-	var enrollment struct {
+	var admission struct {
+		Admitted bool   `json:"admitted"`
+		DeviceID string `json:"deviceId"`
+	}
+	decode(callAs(http.MethodPost, "/api/user/device-admission",
+		encode(map[string]string{"deviceId": ordinaryID, "clientInstance": "synthetic-t07-tls-ordinary-instance"}),
+		http.StatusOK, ordinaryKey, "", ""), &admission)
+	if !admission.Admitted || admission.DeviceID != ordinaryID {
+		t.Fatal("ordinary control did not receive matching admission")
+	}
+	before := snapshot()
+	checkOrdinaryPool := func() {
+		t.Helper()
+		if used, err := service.CountDevices(db, ownerID); err != nil || used != 1 {
+			t.Fatalf("ordinary control uses %d slots, want 1: %v", used, err)
+		}
+	}
+	checkOrdinaryPool()
+
+	type installation struct {
 		DeviceID   string `json:"deviceId"`
 		Credential string `json:"deviceCredential"`
 	}
+	var enrollment installation
 	decode(call(http.MethodPost, "/api/agreements/devices", nil, http.StatusCreated), &enrollment)
 	proof = enrollment.Credential
 	if enrollment.DeviceID == "" || len(proof) != 47 || !strings.HasPrefix(proof, "agd_") {
@@ -256,13 +290,18 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		DeviceID: enrollment.DeviceID, LaunchID: "11111111-1111-4111-8111-111111111111"}
 	const batchID = "22222222-2222-4222-8222-222222222222"
 	const eventID = "33333333-3333-4333-8333-333333333333"
-	body := encode(struct {
-		extensionlogs.Session
-		extensionlogs.ReceiptBatch
-	}{scope, extensionlogs.ReceiptBatch{BatchID: batchID, Entries: []extensionlogs.ReceiptEvent{{
+	event := extensionlogs.ReceiptEvent{
 		EventID: eventID, EventSeq: 1, Time: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		Event: "runtime.error", Level: "error",
-	}}}})
+	}
+	packet := func(s extensionlogs.Session, events []extensionlogs.ReceiptEvent) ordinaryBrowserPacket {
+		return ordinaryBrowserPacket{Session: s, ReceiptBatch: extensionlogs.ReceiptBatch{BatchID: batchID, Entries: events}}
+	}
+	body := encode(packet(scope, []extensionlogs.ReceiptEvent{event}))
+	second := scope
+	second.LaunchID = "12121212-1212-4212-8212-121212121212"
+	// Reuse the same batch and event IDs to isolate the launch dimension.
+	secondBody := encode(packet(second, []extensionlogs.ReceiptEvent{event}))
 	policy(false)
 	call(http.MethodPost, batchPath, body, http.StatusForbidden)
 	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
@@ -291,22 +330,104 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 	accepted := decide("accept", "55555555-5555-4555-8555-555555555555", pending, http.StatusOK)
 	status(true, 1)
 	policy(true)
-	first := call(http.MethodPost, batchPath, body, http.StatusOK)
-	replayed := call(http.MethodPost, batchPath, body, http.StatusOK)
-	var receipt struct {
-		Scope    extensionlogs.Session `json:"scope"`
-		BatchID  string                `json:"batch_id"`
-		EventIDs []string              `json:"accepted_event_ids"`
+	empty := encode(packet(scope, []extensionlogs.ReceiptEvent{}))
+	var invalid struct{ Code string }
+	decode(call(http.MethodPost, batchPath, empty, http.StatusBadRequest), &invalid)
+	if invalid.Code != "invalid_batch" {
+		t.Fatal("the consented empty batch did not fail validation")
 	}
-	decode(first, &receipt)
-	if !bytes.Equal(first, replayed) || receipt.Scope != scope || receipt.BatchID != batchID ||
-		!reflect.DeepEqual(receipt.EventIDs, []string{eventID}) {
-		t.Fatal("a retry did not return the exact expected durable receipt")
+	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+		t.Fatalf("the consented empty batch created diagnostic storage: %v", err)
+	}
+
+	// Put a real ordinary receipt in the same owner and launch range so that
+	// the test detects modifying an existing ordinary projection, not just creating one.
+	var ordinaryInstallation installation
+	decode(callAs(http.MethodPost, "/api/agreements/devices", nil, http.StatusCreated, "", "", ""), &ordinaryInstallation)
+	callAs(http.MethodPost, "/api/agreements/consents", encode(map[string]string{"version": current.Version}),
+		http.StatusOK, ordinaryKey, ordinaryInstallation.Credential, "")
+	ordinaryScope := scope
+	ordinaryScope.Mode, ordinaryScope.DeviceID = extensionlogs.ModeExtension, ordinaryID
+	ordinaryPacket := packet(ordinaryScope, []extensionlogs.ReceiptEvent{event})
+	callAs(http.MethodPost, batchPath, encode(ordinaryPacket), http.StatusOK, ordinaryKey, ordinaryInstallation.Credential, "")
+	readOrdinary := func() ordinaryLogSnapshot {
+		t.Helper()
+		const ordinaryPolicy = "/api/extension-logs/receipt-policy?mode=extension"
+		p := callAs(http.MethodGet, ordinaryPolicy, nil, http.StatusOK, ordinaryKey, ordinaryInstallation.Credential, "")
+		if string(p) != `{"enabled":true,"transport":"receipt-v1"}` {
+			t.Fatal("exam consent changed the ordinary receipt policy")
+		}
+		got, err := browserLogSnapshot(context.Background(), ownerID, ordinaryPacket, 1)
+		if err != nil || !reflect.DeepEqual(parseRestartDiagnosticRows(t, got.data), got.rows) {
+			t.Fatalf("ordinary projection and cold receipt differ: %v", err)
+		}
+		files, err := os.ReadDir(ordinaryBrowserViewDir)
+		if err != nil || len(files) != 1 || files[0].Name() != ordinaryLogFile(ownerID, got.rows[0]) {
+			t.Fatal("ordinary projection must contain only its original file")
+		}
+		return got
+	}
+	ordinaryBefore := readOrdinary()
+
+	checkReceipt := func(data []byte, want extensionlogs.Session) {
+		t.Helper()
+		var receipt struct {
+			Scope    extensionlogs.Session `json:"scope"`
+			BatchID  string                `json:"batch_id"`
+			EventIDs []string              `json:"accepted_event_ids"`
+		}
+		decode(data, &receipt)
+		if receipt.Scope != want || receipt.BatchID != batchID || !reflect.DeepEqual(receipt.EventIDs, []string{eventID}) {
+			t.Fatal("batch acknowledgement did not match the exact launch and event")
+		}
+	}
+	const examDir = "logs/client/Exam_Client_Injection"
+	readExam := func(s extensionlogs.Session, files int) ordinaryLogSnapshot {
+		t.Helper()
+		rows, next, err := extensionlogs.New("logs").ReadReceipts(context.Background(),
+			extensionlogs.Filter{UserID: ownerID, Mode: s.Mode, DeviceID: s.DeviceID, LaunchID: s.LaunchID}, 5, "")
+		if err != nil || next != "" || len(rows) != 1 {
+			t.Fatalf("cold launch %s has %d rows, want exactly one: %v", s.LaunchID, len(rows), err)
+		}
+		row := rows[0]
+		if row.Mode != s.Mode || row.LaunchID != s.LaunchID || row.UserID != ownerID || row.BrowserID != "" ||
+			row.Time != event.Time || row.Event != event.Event || row.Level != event.Level ||
+			!diagnosticRestartMask.MatchString(row.DeviceID) {
+			t.Fatal("exam log did not preserve its pseudonym, launch, or event")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, row.ReceivedAt); err != nil {
+			t.Fatal("exam log did not preserve a valid receive time")
+		}
+		entries, err := os.ReadDir(examDir)
+		if err != nil || len(entries) != files {
+			t.Fatalf("exam projection has %d files, want %d: %v", len(entries), files, err)
+		}
+		name := fmt.Sprintf("receipt_u%d_m%s_dh%s_s%s_p00000001.jsonl", ownerID, s.Mode,
+			strings.TrimPrefix(row.DeviceID, "h:"), s.LaunchID)
+		info, data, err := readPrivateOrdinaryLogFile(filepath.Join(examDir, name))
+		if err != nil || !bytes.HasSuffix(data, []byte("\n")) || !reflect.DeepEqual(parseRestartDiagnosticRows(t, data), rows) {
+			t.Fatal("private exam JSONL did not match its cold receipt scope")
+		}
+		return ordinaryLogSnapshot{rows: rows, data: data, info: info}
+	}
+
+	first := call(http.MethodPost, batchPath, body, http.StatusOK)
+	checkReceipt(first, scope)
+	firstBefore := readExam(scope, 1)
+	if replayed := call(http.MethodPost, batchPath, body, http.StatusOK); !bytes.Equal(first, replayed) ||
+		!firstBefore.unchanged(readExam(scope, 1)) {
+		t.Fatal("exact replay did not retain the original receipt and unchanged projection")
+	}
+	checkReceipt(call(http.MethodPost, batchPath, secondBody, http.StatusOK), second)
+	secondBefore := readExam(second, 2)
+	if firstBefore.rows[0].DeviceID != secondBefore.rows[0].DeviceID || !firstBefore.unchanged(readExam(scope, 2)) {
+		t.Fatal("a new launch for the same installation changed the first projection or its pseudonym")
 	}
 	decide("withdraw", "66666666-6666-4666-8666-666666666666", accepted, http.StatusOK)
 	status(false, 2)
 	policy(false)
 	call(http.MethodPost, batchPath, body, http.StatusForbidden)
+	call(http.MethodPost, batchPath, secondBody, http.StatusForbidden)
 	fresh := []byte(strings.NewReplacer(batchID, "77777777-7777-4777-8777-777777777777",
 		eventID, "88888888-8888-4888-8888-888888888888").Replace(string(body)))
 	call(http.MethodPost, batchPath, fresh, http.StatusForbidden)
@@ -357,14 +478,19 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 	status(false, 4)
 	policy(false)
 	call(http.MethodPost, batchPath, body, http.StatusForbidden)
+	call(http.MethodPost, batchPath, secondBody, http.StatusForbidden)
 	call(http.MethodPost, batchPath, fresh, http.StatusForbidden)
+	checkOrdinaryPool()
+	if !firstBefore.unchanged(readExam(scope, 2)) || !secondBefore.unchanged(readExam(second, 2)) ||
+		!ordinaryBefore.unchanged(readOrdinary()) {
+		t.Fatal("withdrawal changed an exam or ordinary receipt or projection")
+	}
 	if !reflect.DeepEqual(snapshot(), before) {
 		t.Fatal("diagnostic consent changed a device binding, lease, ticket, ledger or balance")
 	}
-	cold := extensionlogs.New("logs")
-	rows, _, err := cold.ReadReceipts(context.Background(),
-		extensionlogs.Filter{UserID: ownerID, Mode: scope.Mode, DeviceID: scope.DeviceID, LaunchID: scope.LaunchID}, 5, "")
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("cold reopen after withdrawal got %d rows, want only the pre-withdrawal receipt: %v", len(rows), err)
+	rows, next, err := extensionlogs.New("logs").ReadReceipts(context.Background(), extensionlogs.Filter{UserID: ownerID}, 5, "")
+	if err != nil || next != "" || len(rows) != 3 {
+		t.Fatalf("cold reopen after withdrawal got %d rows, want two exam and one ordinary receipt: %v", len(rows), err)
 	}
+	t.Log("T07_EXAM_TLS empty=400/no storage; one installation, two launch files; replay unchanged; both withdrawn; ordinary file and slot unchanged")
 }
