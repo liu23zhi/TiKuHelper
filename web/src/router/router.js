@@ -77,7 +77,6 @@ const routes = [
   {
     path: '/',
     name: 'loginlayout',
-    meta: { webAgreement: 'browser' },
     component: AdapterLoginLayout,
     redirect: 'login',
     children: [
@@ -89,11 +88,13 @@ const routes = [
       {
         path: 'register',
         name: 'adapterregister',
+        meta: { webAgreement: 'browser' },
         component: AdapterRegisterPage
       },
       {
         path: 'wechat-bind',
         name: 'wechat-bind',
+        meta: { webAgreement: 'browser' },
         component: WechatBind
       }
     ]

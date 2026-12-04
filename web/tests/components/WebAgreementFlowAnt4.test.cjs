@@ -26,6 +26,7 @@ levelApi.exports = { getMyUserLevel: async () => ({ status: 404 }) }
 require.cache[levelPath] = levelApi
 const App = require('../../src/App.vue')
 const LoginLayout = require('../../src/layout/LoginLayout.vue')
+const Login = require('../../src/pages/Login/index.vue')
 const Profile = require('../../src/pages/Profile/index.vue')
 const productionRouter = require('../../src/router/router.js').default
 
@@ -67,8 +68,11 @@ async function open(path = '/login') {
     routes: [{
       path: '/login',
       component: LoginLayout,
-      meta: productionRouter.resolve('/login').meta,
-      children: [{ path: '', component: { template: '<button data-login-fixture>登录表单</button>' } }],
+      children: [
+        { path: '', component: Login, meta: productionRouter.resolve('/login').meta },
+        { path: '/register', component: { template: '<button data-register-fixture>注册表单</button>' }, meta: productionRouter.resolve('/register').meta },
+        { path: '/wechat-bind', component: { template: '<button data-wechat-bind-fixture>微信绑定表单</button>' }, meta: productionRouter.resolve('/wechat-bind').meta },
+      ],
     }, {
       path: '/profile',
       component: Profile,
@@ -99,7 +103,18 @@ afterEach(() => {
   global.fetch = originalFetch
 })
 
-test('first Web open hides login until explicit server-confirmed browser assent and never repeats on a reload with a receipt', async () => {
+test('the signed-out login form is usable without any agreement request even with a published unaccepted release', async () => {
+  const calls = respond(() => response(200, { agreement: release, accepted: false }))
+  const { wrapper } = await open('/login')
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false, 'login must not render an agreement dialog')
+  const submit = wrapper.get('button[type="submit"]')
+  await wrapper.get('input[autocomplete="username"]').setValue('fixture-user')
+  await wrapper.get('input[autocomplete="current-password"]').setValue('fixture-password')
+  assert.equal(submit.element.disabled, false)
+  assert.deepEqual(calls, [])
+})
+
+test('registration hides its form until explicit server-confirmed browser assent and never repeats on reload with a receipt', async () => {
   const save = deferred()
   let receipt = false
   const calls = respond(({ path, method }) => {
@@ -107,15 +122,15 @@ test('first Web open hides login until explicit server-confirmed browser assent 
     if (method === 'GET') return response(200, { agreement: release, accepted: receipt })
     return save.promise
   })
-  const { wrapper } = await open()
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  const { wrapper } = await open('/register')
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
   assert.equal(wrapper.find('a[href="/agreement-support"]').exists(), false)
   assert.match(modal(wrapper).text(), /v1\.0/)
   assert.equal(modal(wrapper).get('pre').text(), release.body)
   assert.equal(modal(wrapper).find('em').exists(), false)
   assert.equal(document.activeElement, modal(wrapper).element)
   await modal(wrapper).trigger('keydown', { key: 'Escape' })
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
   assert.equal(calls.length, 1)
   await accept(wrapper).trigger('click')
   assert.equal(accept(wrapper).element.disabled, true)
@@ -123,15 +138,15 @@ test('first Web open hides login until explicit server-confirmed browser assent 
     { method: 'GET', data: undefined },
     { method: 'POST', data: { version: 'v1.0', content_hash: 'a'.repeat(64) } },
   ])
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
   receipt = true
   save.resolve(response(200, accepted(release)))
   await settle()
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), true)
   assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
   assert.equal(wrapper.find('a[href="/agreement-support"]').exists(), false)
-  const reopened = await open()
-  assert.equal(reopened.wrapper.find('[data-login-fixture]').exists(), true)
+  const reopened = await open('/register')
+  assert.equal(reopened.wrapper.find('[data-register-fixture]').exists(), true)
   assert.equal(reopened.wrapper.find('[data-web-agreement]').exists(), false)
   assert.equal(calls.length, 3)
 })
@@ -147,14 +162,14 @@ test('a newer release replaces the stale dialog without auto-assent, and a faile
     }
     return response(503)
   })
-  const { wrapper } = await open()
+  const { wrapper } = await open('/register')
   await accept(wrapper).trigger('click')
   await settle()
   assert.equal(modal(wrapper).get('pre').text(), amended.body)
   assert.equal(mutation, 1)
   await accept(wrapper).trigger('click')
   await settle()
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
   assert.match(modal(wrapper).text(), /未能确认/)
   assert.equal(wrapper.find('button[data-web-agreement-accept]').exists(), false)
   await wrapper.get('button[data-web-agreement-retry]').trigger('click')
@@ -164,6 +179,14 @@ test('a newer release replaces the stale dialog without auto-assent, and a faile
   ])
 })
 
+test('WeChat binding still requires browser assent before showing its form', async () => {
+  const calls = respond(() => response(200, { agreement: release, accepted: false }))
+  const { wrapper } = await open('/wechat-bind')
+  assert.equal(wrapper.find('[data-wechat-bind-fixture]').exists(), false)
+  assert.equal(modal(wrapper).get('pre').text(), release.body)
+  assert.deepEqual(calls.map(c => [c.path, c.method]), [[browser, 'GET']])
+})
+
 test('browser assent does not attest the account, and changing account retires pending responses before rendering personal center', async () => {
   const pending = deferred()
   const calls = respond(({ path, method, data }) => {
@@ -171,8 +194,8 @@ test('browser assent does not attest the account, and changing account retires p
     if (method === 'POST') return data.userId === userA.id ? pending.promise : response(200, accepted(release, userB.id))
     return response(200, { agreement: release, accepted: false, userId: user.getStoredCurrentUser().id })
   })
-  const { wrapper, router } = await open()
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
+  const { wrapper, router } = await open('/register')
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), true)
   user.setStoredCurrentUser(userA)
   await router.push('/profile')
   await settle()
@@ -193,7 +216,7 @@ test('browser assent does not attest the account, and changing account retires p
   assert.equal(wrapper.findComponent(Profile).exists(), true)
 })
 
-test('no published version does not gate login or write a receipt; profile viewer distinguishes it from errors', async () => {
+test('no published version does not gate registration or write a receipt; profile viewer distinguishes it from errors', async () => {
   let failsRead = false
   const calls = respond(({ path }) => {
     if (path === browser) return response(200, { agreement: null, accepted: false })
@@ -201,8 +224,8 @@ test('no published version does not gate login or write a receipt; profile viewe
       ? response(503)
       : response(200, { agreement: null, accepted: false, userId: userA.id })
   })
-  const { wrapper, router } = await open()
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
+  const { wrapper, router } = await open('/register')
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), true)
   assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
   user.setStoredCurrentUser(userA)
   await router.push('/profile')
@@ -241,7 +264,7 @@ test('already accepted users can read current published terms without a second a
   assert.deepEqual(calls.map(c => [c.path, c.method]), [[account, 'GET'], [account, 'GET']])
 })
 
-test('an expired account session returns to login and checks its own browser receipt', async () => {
+test('an expired account session returns to login without checking a browser receipt', async () => {
   user.setStoredCurrentUser(userA)
   const calls = respond(({ path }) => path === account
     ? response(401)
@@ -249,6 +272,6 @@ test('an expired account session returns to login and checks its own browser rec
   const { wrapper, router } = await open('/profile')
   assert.equal(router.currentRoute.value.path, '/login')
   assert.equal(user.getStoredCurrentUser(), null)
-  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
-  assert.deepEqual(calls.map(c => [c.path, c.method]), [[account, 'GET'], [browser, 'GET']])
+  assert.equal(wrapper.findComponent(Login).exists(), true)
+  assert.deepEqual(calls.map(c => [c.path, c.method]), [[account, 'GET']])
 })
