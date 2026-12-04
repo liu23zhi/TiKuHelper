@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,6 +144,109 @@ func TestD16OwnedLauncherPrivateRelayFixture(t *testing.T) {
 		t.Fatal("D16 native fixture must be Windows PE32 x86")
 	}
 	runExamDiagnosticConsentFixture(t, exe, true, false, runner)
+}
+
+// seedD16EnrollmentCollision instruments only this child process's private SQLite
+// store. Substitute the occupied ID on the first INSERT, not its error; SQLite
+// must report the actual constraint. Leave the second random candidate untouched.
+func seedD16EnrollmentCollision(t *testing.T, db *gorm.DB, ownerID int32) func(nativeExamPipeBatch) {
+	t.Helper()
+	const occupied = "d1600000-0000-4000-8000-000000000001"
+	const host = "d1600000-0000-4000-8000-000000000002"
+	existing := entity.AgreementDevice{ID: occupied, SecretHash: strings.Repeat("b", 64),
+		UserID: &ownerID, ClientKind: service.ClientKindExamClient}
+	if err := db.Create(&existing).Error; err != nil {
+		t.Fatal("could not seed the occupied diagnostic installation")
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	ordinary := []entity.AccountDeviceBinding{
+		{UserID: ownerID, DeviceID: occupied, DeviceLabel: "D16 ordinary extension", LastSeenAt: now},
+		{UserID: ownerID, DeviceID: host, DeviceLabel: "D16 ordinary EXE host", LastSeenAt: now,
+			SessionCount: 2, SessionReportedAt: &now},
+	}
+	if err := db.Create(&ordinary).Error; err != nil {
+		t.Fatal("could not seed the ordinary extension and EXE controls")
+	}
+	readBindings := func() []entity.AccountDeviceBinding {
+		t.Helper()
+		var rows []entity.AccountDeviceBinding
+		if err := db.Order("id").Find(&rows).Error; err != nil || len(rows) != 2 {
+			t.Fatal("D16 must keep exactly its two ordinary control bindings")
+		}
+		if slots, err := service.CountDevices(db, ownerID); err != nil || slots != 3 {
+			t.Fatal("D16 must keep one extension and two EXE slots")
+		}
+		return rows
+	}
+	baseline := readBindings()
+	var mu sync.Mutex
+	var candidates []entity.AgreementDevice
+	const callback = "test:d16-enrollment-collision"
+	if err := db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		row, ok := tx.Statement.Dest.(*entity.AgreementDevice)
+		if !ok {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		candidates = append(candidates, *row)
+		if len(candidates) == 1 {
+			row.ID = occupied
+		}
+	}); err != nil {
+		t.Fatal("could not instrument the first private SQLite enrollment insert")
+	}
+	t.Cleanup(func() {
+		if err := db.Callback().Create().Remove(callback); err != nil {
+			t.Error("could not remove the private D16 enrollment callback")
+		}
+	})
+	return func(batch nativeExamPipeBatch) {
+		t.Helper()
+		mu.Lock()
+		attempts := slices.Clone(candidates)
+		mu.Unlock()
+		if len(attempts) != 2 {
+			t.Fatalf("expected exactly two private SQLite inserts after one unissued ID collision, got %d", len(attempts))
+		}
+		first, final := attempts[0], attempts[1]
+		for _, candidate := range attempts {
+			if !ordinaryLogUUID.MatchString(candidate.ID) || candidate.UserID != nil || candidate.ClientKind != service.ClientKindUnknown {
+				t.Fatal("provider did not allocate a fresh unbound UUIDv4 candidate")
+			}
+		}
+		if first.ID == final.ID || first.SecretHash == final.SecretHash || final.ID != batch.DeviceID ||
+			final.ID == occupied || final.ID == host || batch.LaunchID == occupied || batch.LaunchID == host ||
+			batch.LaunchID == first.ID || batch.LaunchID == final.ID {
+			t.Fatal("diagnostic installation, launch, or ordinary identity was reused across scopes")
+		}
+		var stored []entity.AgreementDevice
+		if err := db.Find(&stored).Error; err != nil || len(stored) != 2 || !slices.ContainsFunc(stored, func(d entity.AgreementDevice) bool {
+			return reflect.DeepEqual(d, existing)
+		}) || !slices.ContainsFunc(stored, func(d entity.AgreementDevice) bool {
+			return d.ID == final.ID && d.SecretHash == final.SecretHash &&
+				d.ClientKind == service.ClientKindExamClient && d.UserID != nil && *d.UserID == ownerID
+		}) {
+			t.Fatal("only the final installation may be published; the existing installation must remain intact")
+		}
+		if !reflect.DeepEqual(baseline, readBindings()) {
+			t.Fatal("ordinary extension or EXE binding changed during diagnostic enrollment")
+		}
+		if _, err := os.Lstat(filepath.Join("logs", "client", "Browser_extensions")); !os.IsNotExist(err) {
+			t.Fatal("exam diagnostic created an ordinary browser log directory")
+		}
+		warning, err := os.ReadFile(filepath.Join("logs", "Tiku-warning.txt"))
+		const reason = "agreement enrollment: unissued installation ID collision; retry once"
+		if err != nil || bytes.Count(warning, []byte(reason)) != 1 || bytes.Contains(warning, []byte("retry exhausted")) {
+			t.Fatal("provider did not record the single retry reason")
+		}
+		for _, value := range []string{occupied, first.ID, final.ID, first.SecretHash, final.SecretHash, "agd_"} {
+			if bytes.Contains(warning, []byte(value)) {
+				t.Fatal("private warning disclosed enrollment identifiers or proofs")
+			}
+		}
+		t.Log("T07_D16_VISIBLE_PIPE identity: one HTTPS enrollment, two real SQLite INSERT attempts, only the new UUIDv4 issued; retry reason recorded; ordinary extension and EXE bindings and three slots unchanged")
+	}
 }
 
 func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRestart bool, wineRunner string) {
@@ -278,6 +382,10 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 	if err := db.Where("script_id = ?", script.ID).Take(&before).Error; err != nil {
 		t.Fatal(err)
 	}
+	var verifyD16Identity func(nativeExamPipeBatch)
+	if d16Visible {
+		verifyD16Identity = seedD16EnrollmentCollision(t, db, ownerID)
+	}
 	var beforeBusiness nativeExamPipeBusiness
 	if ownedPipe {
 		beforeBusiness = readNativeExamPipeBusiness(t, db, ownerID)
@@ -299,7 +407,7 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	var requests, unexpected, batches, enabledPolicy, disabledPolicy atomic.Int64
+	var requests, unexpected, enrollments, batches, enabledPolicy, disabledPolicy atomic.Int64
 	authority := listener.Addr().String()
 	endpoint := func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -310,7 +418,9 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 		}
 		key := r.Method + " " + r.URL.Path
 		switch key {
-		case "POST " + enrollPath, "GET " + noticePath, "GET " + decisionPath, "POST " + decisionPath,
+		case "POST " + enrollPath:
+			enrollments.Add(1)
+		case "GET " + noticePath, "GET " + decisionPath, "POST " + decisionPath,
 			"GET " + ownerPath, "POST " + ownerPath + "/withdraw":
 		case "GET " + policyPath:
 			// Confirm denial is from the real policy route, not from a broken
@@ -421,6 +531,12 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 			rows[0].Event != batch.Entries[0].Event || rows[0].Level != batch.Entries[0].Level {
 			t.Fatalf("private D16 journal must keep exactly its one accepted readiness event: %d, %v", len(rows), err)
 		}
+		byInstallation, next, err := cold.ReadReceipts(ctx, extensionlogs.Filter{
+			UserID: ownerID, Mode: extensionlogs.ModeExam, DeviceID: batch.DeviceID, LaunchID: batch.LaunchID,
+		}, 5, "")
+		if err != nil || next != "" || !reflect.DeepEqual(rows, byInstallation) {
+			t.Fatal("D16 cold receipt was not isolated to the released installation and launch")
+		}
 		return assertNativeExamPipeProjection(t, batch, rows, 1)
 	}
 	var nativeBatch nativeExamPipeBatch
@@ -485,7 +601,11 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 		if !d16First.unchanged(readD16Projection(nativeBatch)) {
 			t.Fatal("D16 replay or withdrawal changed the first committed receipt or projection")
 		}
-		if beforeBusiness != readNativeExamPipeBusiness(t, db, ownerID) || beforeBusiness.bindings != 0 {
+		if enrollments.Load() != 1 {
+			t.Fatal("the native window must enroll once; only the provider may retry the unissued candidate")
+		}
+		verifyD16Identity(nativeBatch)
+		if beforeBusiness != readNativeExamPipeBusiness(t, db, ownerID) || beforeBusiness.bindings != 2 {
 			t.Fatal("D16 visible diagnostic relay changed ordinary bindings, balances or billing")
 		}
 		t.Log("T07_D16_VISIBLE_PIPE Wine HWND review/accept/send/withdraw; real strict Gin HTTPS; two exact submissions, one private JSONL, withdrawn replay denied; ordinary business and lease unchanged")
