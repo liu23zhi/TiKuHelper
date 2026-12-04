@@ -43,6 +43,7 @@ const (
 	ordinaryWithdrawal     = "T07_ORDINARY_BROWSER_WITHDRAWAL"
 	ordinaryFreshInstall   = "T07_ORDINARY_BROWSER_FRESH_INSTALL"
 	ordinaryCrossTab       = "T07_ORDINARY_BROWSER_CROSS_TAB_ADMISSION"
+	ordinaryBrowserRetry   = "T08_ORDINARY_BROWSER_RETRY"
 	ordinaryBrowserDir     = "T07_ORDINARY_BROWSER_WORKSPACE"
 	ordinaryBrowserConfig  = `{"database":{"path":"t07-ordinary-browser.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
 )
@@ -66,6 +67,44 @@ const (
 	ordinaryBrowserFreshInstall
 	ordinaryBrowserCrossTab
 )
+
+// This observation belongs to the loopback wrapper, not the real Gin receipt
+// observer. Only the first two attempts are faulted, before any journal write.
+type ordinaryBrowserRetryObservation struct {
+	armed       bool
+	attempts    int
+	firstBody   []byte
+	lastArrival time.Time
+	delays      [2]time.Duration
+	failure     string
+}
+
+func (o *ordinaryBrowserRetryObservation) initialFault(input []byte, at time.Time) int {
+	if !o.armed || o.attempts >= 3 {
+		return 0
+	}
+	if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
+		o.failure = "diagnostic storage appeared before the first actual Gin commit"
+	}
+	if o.attempts == 0 {
+		o.firstBody = bytes.Clone(input)
+	} else {
+		if !bytes.Equal(o.firstBody, input) {
+			o.failure = "the retry after an HTTP failure changed its batch bytes"
+		}
+		o.delays[o.attempts-1] = at.Sub(o.lastArrival)
+	}
+	o.lastArrival = at
+	o.attempts++
+	switch o.attempts {
+	case 1:
+		return http.StatusTooManyRequests
+	case 2:
+		return http.StatusServiceUnavailable
+	default:
+		return 0
+	}
+}
 
 // Check the literal wire properties: a decoded empty string alone cannot
 // distinguish omitted browser_id from a field explicitly set to "" or null.
@@ -164,6 +203,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	withdrawal := scenario == ordinaryBrowserWithdrawal
 	freshInstall := scenario == ordinaryBrowserFreshInstall
 	crossTab := scenario == ordinaryBrowserCrossTab
+	retry := scenario == ordinaryBrowserLifecycle && os.Getenv(ordinaryBrowserRetry) == "1"
 	driver := os.Getenv(ordinaryBrowserDriver)
 	if driver == "" {
 		t.Skip("ordinary Chrome/Gin fixture not selected")
@@ -277,6 +317,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	var admissions []browserAdmission
 	var logs ordinaryBrowserLogObservation
 	var revoked ordinaryBrowserWithdrawalObservation
+	var retries ordinaryBrowserRetryObservation
 	var unexpected int
 	authority := listener.Addr().String()
 	endpoint := func(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +335,17 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		admissionOrBatch := r.Method == http.MethodPost && (r.URL.Path == admissionPath || r.URL.Path == batchPath)
 		withdrawalDecision := withdrawal && r.Method == http.MethodPost && r.URL.Path == decisionPath
 		withdrawalPolicy := withdrawal && r.Method == http.MethodGet && r.URL.Path == policyPath
+		if retry && r.Method == http.MethodPost && r.URL.Path == decisionPath {
+			// The browser still uses the real explicit consent routes. Ensure
+			// visiting them never creates diagnostic storage before approval.
+			mu.Lock()
+			if !retries.armed {
+				if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
+					retries.failure = "diagnostic storage appeared before a real consent decision"
+				}
+			}
+			mu.Unlock()
+		}
 		if !admissionOrBatch && !withdrawalDecision && !withdrawalPolicy {
 			router.ServeHTTP(w, r)
 			return
@@ -304,6 +356,26 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			(r.URL.Path == admissionPath && json.Unmarshal(requestBody, &candidate) != nil) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if retry && r.Method == http.MethodPost && r.URL.Path == batchPath && r.Header.Get("Authorization") == "Bearer "+primaryToken &&
+			strings.HasPrefix(r.Header.Get("X-Agreement-Device"), "agd_") {
+			mu.Lock()
+			status := retries.initialFault(requestBody, time.Now())
+			mu.Unlock()
+			if status != 0 {
+				// Give Chromium a visible HTTP status, not a CORS/network error.
+				// The private wrapper is the only source of these responses.
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				if status == http.StatusTooManyRequests {
+					_, _ = io.WriteString(w, `{"code":"diagnostic_capacity"}`)
+				} else {
+					_, _ = io.WriteString(w, `{"code":"diagnostic_unavailable"}`)
+				}
+				return
+			}
 		}
 		r.Body = io.NopCloser(bytes.NewReader(requestBody))
 		view := httptest.NewRecorder()
@@ -586,6 +658,16 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 and matching 200; two already-open tabs updated only in extension worlds, no native session or diagnostic routes or files")
 		return
 	}
+	if retry {
+		mu.Lock()
+		if retries.failure != "" {
+			failure := retries.failure
+			mu.Unlock()
+			t.Fatal(failure)
+		}
+		retries.armed = true
+		mu.Unlock()
+	}
 	if _, err := io.WriteString(input, "OPEN_TARGET\n"); err != nil {
 		t.Fatal("could not release the owned page fixture")
 	}
@@ -685,12 +767,22 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	mu.Lock()
 	complete := len(admissions) == 2 && unexpected == 0
 	observed, proofErr := logs.coldInput(primary, competing, replacement)
+	initialAttempts, delays, retryError := retries.attempts, retries.delays, retries.failure
 	mu.Unlock()
 	if err != nil || !complete {
 		t.Fatalf("browser/provider failed or cold boot attempted another registration: %v", err)
 	}
 	if proofErr != nil {
 		t.Fatal(proofErr)
+	}
+	if retry {
+		if retryError != "" || initialAttempts != 3 || delays[0] < 1800*time.Millisecond || delays[0] > 7*time.Second ||
+			delays[1] < 3800*time.Millisecond || delays[1] > 10*time.Second {
+			t.Fatalf("private retry fixture wanted 429 then 503 before the identical first Gin submit: attempts=%d, delays=%v, failure=%s",
+				initialAttempts, delays, retryError)
+		}
+		t.Logf("T07_ORDINARY_CHROME_STAGE private 429 then 503; unchanged bytes, no storage before actual commit; ingress backoff=%s/%s; two wrapper faults separate from five Gin attempts",
+			delays[0].Round(time.Millisecond), delays[1].Round(time.Millisecond))
 	}
 	requireOneOrdinarySlot("after same-launch refresh and cold launch receipt")
 	server.Close()
