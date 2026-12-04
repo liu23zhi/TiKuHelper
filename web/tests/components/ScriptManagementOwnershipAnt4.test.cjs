@@ -55,7 +55,7 @@ api.exports = {
   },
   createScript(payload, key) {
     if (!holdWrites) return Promise.resolve(okay({}))
-    return new Promise(resolve => writes.push({ payload, key, resolve }))
+    return new Promise((resolve, reject) => writes.push({ payload, key, resolve, reject }))
   },
 }
 require.cache[apiPath] = api
@@ -768,6 +768,93 @@ test('script save deduplicates clicks and retains the idempotency key only for a
   assert.equal(state.modalOpen, false)
   assert.equal(state.form.name, '')
   assert.equal(state.rows.length, 0)
+})
+
+test('script save feedback explains correctable failures without exposing the response text', async () => {
+  const { state, page } = await open(admin, 'self')
+  holdWrites = true
+  state.openCreate()
+  await settle()
+  state.setFormField('name', '待修正的脚本')
+  const editor = scriptEditor(page)
+  const privateText = 'PRIVATE_BACKEND_FIXTURE /internal/config.sql'
+  for (const [status, code, expected] of [
+    [402, 'SCRIPT_ESCROW_INSUFFICIENT', /余额不足.*充值/],
+    [400, 'SCRIPT_ESCROW_POLICY_UNAVAILABLE', /暂不能使用冻结金.*联系管理员/],
+    [409, 'SCRIPT_ACTIVATION_UNAVAILABLE', /创建资格.*重新兑换/],
+    [400, 'SCRIPT_DOMAIN_UNAVAILABLE', /地址格式.*管理员/],
+    [403, 'SCRIPT_BINDINGS_REQUIRED', /绑定手机号和微信.*管理员选项/],
+    [409, 'SCRIPT_IDEMPOTENCY_PENDING', /正在处理.*刷新/],
+  ]) {
+    editor.vm.$emit('ok')
+    await settle()
+    assert.equal(document.querySelector('.ant-modal .ant-alert-error'), null, 'clear previous feedback on retry')
+    writes.at(-1).resolve({ status, data: { code, message: privateText, detail: privateText } })
+    await settle()
+    const feedback = document.querySelector('.ant-modal .ant-alert-error')?.textContent
+    assert.match(feedback || document.querySelector('.ant-message-error')?.textContent || '', expected)
+    assert.ok(feedback, 'save feedback remains visible in the editor')
+    assert.doesNotMatch(document.body.textContent, /PRIVATE_BACKEND_FIXTURE/)
+    assert.equal(state.form.name, '待修正的脚本')
+    assert.equal(state.saving, false)
+  }
+  editor.vm.$emit('ok')
+  writes.at(-1).resolve(okay({}))
+  await settle()
+  assert.equal(state.modalOpen, false, 'a successful retry still closes the editor')
+})
+
+test('script save feedback never renders the HTTPS error response text', async () => {
+  const { state } = await open(normal, 'self')
+  holdWrites = true
+  state.openCreate()
+  await settle()
+  state.setFormField('name', '保留 HTTPS 草稿')
+  const pending = state.handleSubmit()
+  writes[0].resolve({ status: 400, data: { code: 'SCRIPT_LAUNCHER_HTTPS_REQUIRED', message: 'PRIVATE_HTTPS_DETAIL' } })
+  await pending
+  await settle()
+  const visibleMessage = document.querySelector('.ant-modal .ant-alert-error, .ant-message-error')?.textContent || ''
+  assert.match(visibleMessage, /使用 HTTPS/)
+  assert.doesNotMatch(document.body.textContent, /PRIVATE_HTTPS_DETAIL/)
+})
+
+test('script save feedback is safe for rejected, unknown and ambiguous responses', async () => {
+  const { state } = await open(normal, 'self')
+  holdWrites = true
+  state.openCreate()
+  await settle()
+  state.setFormField('name', '保留草稿')
+  const submit = async (method, value, expected) => {
+    const pending = state.handleSubmit()
+    writes.at(-1)[method](value)
+    await pending
+    await settle()
+    assert.match(document.querySelector('.ant-modal .ant-alert-error, .ant-message-error')?.textContent || '', expected)
+    assert.doesNotMatch(document.body.textContent, /PRIVATE_BACKEND_FIXTURE/)
+    assert.equal(state.form.name, '保留草稿')
+  }
+  const message = 'PRIVATE_BACKEND_FIXTURE'
+  await submit('reject', { response: { status: 403, data: { code: 'SCRIPT_BINDINGS_REQUIRED', message } } }, /创建脚本前请绑定手机号和微信。/)
+  await submit('resolve', { status: 400, data: { code: 'constructor', message } }, /检查表单/)
+  await submit('resolve', { status: 502, data: { code: 'SCRIPT_ACTIVATION_UNAVAILABLE', message } }, /保存结果未确认.*刷新/)
+  await submit('reject', new Error(message), /保存结果未确认.*刷新/)
+})
+
+test('script save feedback keeps an edit draft when the original script no longer exists', async t => {
+  t.mock.method(api.exports, 'updateScript', async () => ({
+    status: 404,
+    data: { code: 'SCRIPT_NOT_FOUND', message: 'PRIVATE_BACKEND_FIXTURE' },
+  }))
+  const { state } = await open(admin, 'self')
+  state.openEdit(state.rows[0])
+  await settle()
+  state.setFormField('name', '待保留的编辑')
+  await state.handleSubmit()
+  await settle()
+  assert.match(document.querySelector('.ant-modal .ant-alert-error, .ant-message-error')?.textContent || '', /脚本已不存在.*刷新列表/)
+  assert.doesNotMatch(document.body.textContent, /PRIVATE_BACKEND_FIXTURE/)
+  assert.equal(state.form.name, '待保留的编辑')
 })
 
 test('leaving the script page asks before discarding a draft but never traps logout', async () => {

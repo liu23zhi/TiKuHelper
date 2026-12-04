@@ -359,6 +359,7 @@
           <div class="command-preview"><code>{{ editingAddress || '保存后自动生成 HTTPS 地址' }}</code></div>
         </ConsolePanel>
       </a-form>
+      <a-alert v-if="saveError" type="error" show-icon :message="saveError" />
       </div>
     </a-modal>
     <a-modal v-if="shortAuthorizationRecord" :open="true" :title="shortAuthorizationMode === 'full' ? '长命令授权设置' : '短命令授权设置'" width="660px" :footer="null" :closable="!shortAuthorizationBusy" :mask-closable="!shortAuthorizationBusy" :keyboard="!shortAuthorizationBusy" :onCancel="pageEntry.bind(closeShortAuthorization)" :wrap-props="{ 'aria-modal': true }">
@@ -468,7 +469,7 @@ import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import { createScript, deleteScript, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
 import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
-import { shouldShowSkipBindingButton, buildCreateScriptPayload, isBindingsRequiredError, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
+import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
 import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
 import { describeScriptAdminAction, describeScriptUploadGate } from '@/utils/scriptUploadGate.mjs'
@@ -596,6 +597,7 @@ const uploading = ref(false)
 const uploadVersion = ref('')
 const versions = ref([])
 const saving = ref(false)
+const saveError = ref('')
 const modalOpen = ref(false)
 const editing = ref(false)
 // 「跳过手机号/微信绑定校验」按钮的勾选状态（2026-11-17 用户需求）。
@@ -837,6 +839,7 @@ function retireEditor() {
   // retireEditor 是所有关闭路径的共同出口（保存成功、取消、路由离开），
   // 只在 openCreate 清会漏掉「保存失败后关弹窗再开」这类路径。
   resetSkipBinding()
+  saveError.value = ''
   editorKey.value += 1; editorEntry.value = makeEntry(() => false); modalOpen.value = false; saving.value = false; editing.value = false
   initialInteractionState.value = ''; draft.cancelPendingLeave(); resetForm()
 }
@@ -1025,8 +1028,50 @@ function resetSkipBinding() {
   skipBindingCheck.value = false
 }
 
-async function handleSubmit() {  const owns = editorEntry.value.isCurrent
+const scriptSaveMessages = new Map([
+  ['SCRIPT_NAME_REQUIRED', '请输入脚本名称。'],
+  ['SCRIPT_NAME_TOO_LONG', '脚本名称最多 128 个字符。'],
+  ['SCRIPT_VERSION_UNAVAILABLE', '当前 EXE 版本不可用，请刷新页面或联系管理员。'],
+  ['SCRIPT_NATIVE_VERSION_REQUIRED', '当前 EXE 版本不支持所选计费方式，请联系管理员更新版本。'],
+  ['SCRIPT_DOMAIN_UNAVAILABLE', '所选长命令地址格式不可用，请更换格式或联系管理员。'],
+  ['SCRIPT_ADDRESS_IN_USE', '命令地址已被占用，请重试。'],
+  ['SCRIPT_DURATION_INVALID', '令牌有效期须为 1 至 150 分钟的整数。'],
+  ['SCRIPT_BILLING_MODE_INVALID', '所选计费方式不可用，请重新选择。'],
+  ['SCRIPT_ESCROW_INSUFFICIENT', '余额不足以支付冻结金，请充值后重试。'],
+  ['SCRIPT_ESCROW_POLICY_UNAVAILABLE', '当前暂不能使用冻结金，请稍后重试或联系管理员。'],
+  ['SCRIPT_ACTIVATION_UNAVAILABLE', '一次性脚本创建资格已使用或不可用，请重新兑换。'],
+  ['SCRIPT_IDEMPOTENCY_PENDING', '上一次保存正在处理，请稍后刷新列表核对。'],
+  ['SCRIPT_IDEMPOTENCY_CONFLICT', '保存请求与上一次提交不一致，请刷新列表核对后重试。'],
+  ['SCRIPT_ESCROW_CLOSE_PENDING', '脚本正在关闭结算，请稍后刷新列表。'],
+  ['SCRIPT_LAUNCHER_HTTPS_REQUIRED', '请使用 HTTPS 打开此页面后重试。'],
+])
+
+// Use only known codes and statuses. The response's free-form text may contain private data.
+function describeScriptSaveFailure(error, isEditing) {
+  const response = error?.response ?? error
+  const { status, data } = response ?? {}
+  if (Number.isInteger(status) && status >= 400 && status < 500) {
+    if (!isEditing && status === 403 && data?.code === 'SCRIPT_BINDINGS_REQUIRED') {
+      return showSkipBindingButton.value
+        ? '创建脚本前请绑定手机号和微信，或在「管理员选项」中跳过本次校验。'
+        : '创建脚本前请绑定手机号和微信。'
+    }
+    const known = scriptSaveMessages.get(data?.code)
+    if (known) return known
+    if (status === 400 || status === 422) return '表单信息不符合要求，请检查表单后重试。'
+    if (status === 401) return '登录已失效，请重新登录。'
+    if (status === 403) return '当前账号无权保存此脚本，请核对账号权限。'
+    if (status === 404 && isEditing) return '脚本已不存在或不可编辑，请刷新列表。'
+    if (status === 409) return '脚本状态已变化，请刷新列表核对后重试。'
+    if (status === 429) return '操作过于频繁，请稍后重试。'
+  }
+  return '保存结果未确认，请刷新列表核对后重试。'
+}
+
+async function handleSubmit() {
+  const owns = editorEntry.value.isCurrent
   if (!owns() || saving.value || deleting.value || activationBusy.value) return
+  saveError.value = ''
   if (initialInteractionState.value === 'loading') return message.warning('正在读取管理员预置，请稍候。')
   if (!form.answerMode) return message.warning('请先选择答题模式。')
   if (managedInteraction.value) {
@@ -1074,16 +1119,7 @@ async function handleSubmit() {  const owns = editorEntry.value.isCurrent
     const response = isEditing ? await updateScript(payload) : await createScript(payload, createRetryKey(payload))
     if (!owns()) return
     if (response?.status !== 200) {
-      // 缺绑定的提示分流（2026-11-17）：管理员已经能看到「跳过绑定校验」开关，
-      // 所以对他要提示「可以先勾跳过」，对普通用户只说去绑定 ——
-      // 否则管理员会以为功能坏了。
-      message.error(isBindingsRequiredError(response)
-        ? (showSkipBindingButton.value
-          ? '创建脚本前请绑定手机号和微信（管理员可在弹窗内「管理员选项」中跳过本次校验）。'
-          : '创建脚本前请绑定手机号和微信。')
-        : response?.data?.code === 'SCRIPT_LAUNCHER_HTTPS_REQUIRED'
-          ? response.data.message
-          : '保存脚本未完成，请刷新列表核对后重试。')
+      saveError.value = describeScriptSaveFailure(response, isEditing)
       return
     }
     if (!isEditing) retry = null
@@ -1093,11 +1129,7 @@ async function handleSubmit() {  const owns = editorEntry.value.isCurrent
     message.success(isEditing ? '脚本已更新' : '脚本已创建')
     await loadScripts()
   } catch (error) {
-    if (owns()) message.error(isBindingsRequiredError(error)
-      ? '创建脚本前请绑定手机号和微信。'
-      : error?.response?.data?.code === 'SCRIPT_LAUNCHER_HTTPS_REQUIRED'
-        ? error.response.data.message
-        : '保存结果未确认，请刷新核对；如重试，请保留原表单。')
+    if (owns()) saveError.value = describeScriptSaveFailure(error, isEditing)
   } finally { if (owns()) saving.value = false }
 }
 

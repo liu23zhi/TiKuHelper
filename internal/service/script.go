@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -36,6 +37,7 @@ const (
 	ScriptRunSessionTTL                = 150 * time.Minute
 	ScriptVersionMaxBytes        int64 = 64 << 20
 	scriptCreateOperation              = "script-create"
+	scriptNameMaxCharacters            = 128 // entity.UserScript.Name is varchar(128).
 )
 
 var (
@@ -44,6 +46,7 @@ var (
 	ErrScriptNotFound                 = errors.New("脚本不存在")
 	ErrScriptVersionNotFound          = errors.New("脚本版本不存在")
 	ErrScriptNameRequired             = errors.New("脚本名称不能为空")
+	ErrScriptNameTooLong              = errors.New("脚本名称最多 128 个字符")
 	ErrScriptDomainRequired           = errors.New("脚本域名不能为空")
 	ErrScriptLauncherHTTPSRequired    = errors.New("当前站点无法生成 HTTPS 脚本地址，请通过 HTTPS 打开控制台后重试")
 	ErrScriptVersionRequired          = errors.New("脚本版本不能为空")
@@ -243,6 +246,9 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		return ScriptListItem{}, ErrScriptNameRequired
+	}
+	if utf8.RuneCountInString(name) > scriptNameMaxCharacters {
+		return ScriptListItem{}, ErrScriptNameTooLong
 	}
 	baseDomain := normalizeScriptDomain(input.BaseDomain)
 	if input.LauncherOrigin == nil {
@@ -662,6 +668,9 @@ func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 }
 
 func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, input UpdateUserScriptInput) (ScriptListItem, error) {
+	if db == nil {
+		return ScriptListItem{}, errors.New("数据库不可用")
+	}
 	var item ScriptListItem
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var script entity.UserScript
@@ -678,6 +687,10 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		if script.EscrowClosingAt != nil {
 			return ErrScriptEscrowClosePending
 		}
+		name := strings.TrimSpace(input.Name)
+		if utf8.RuneCountInString(name) > scriptNameMaxCharacters {
+			return ErrScriptNameTooLong
+		}
 		updates := map[string]any{}
 		if input.Description != nil {
 			updates["description"] = strings.TrimSpace(*input.Description)
@@ -687,8 +700,8 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 				return err
 			}
 		}
-		if value := strings.TrimSpace(input.Name); value != "" {
-			updates["name"] = value
+		if name != "" {
+			updates["name"] = name
 		}
 		parameterValues := input.Parameters
 		if parameterValues == nil {

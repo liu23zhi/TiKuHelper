@@ -222,7 +222,7 @@ func CreateScript(c *gin.Context) {
 	}
 	var input service.CreateUserScriptInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "参数错误"})
+		writeScriptSaveError(c, errScriptSaveInputInvalid)
 		return
 	}
 	input.IdempotencyKey = c.GetHeader("Idempotency-Key")
@@ -255,7 +255,7 @@ func CreateScript(c *gin.Context) {
 	}
 	item, err := service.CreateUserScriptWithDB(scriptDB(), operator, input)
 	if err != nil {
-		writeScriptError(c, err, "创建脚本失败")
+		writeScriptSaveError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, item)
@@ -310,17 +310,17 @@ func UpdateScript(c *gin.Context) {
 	}
 	id, err := strconv.ParseInt(c.Param("id"), 10, 32)
 	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "脚本参数错误"})
+		writeScriptSaveError(c, errScriptSaveInputInvalid)
 		return
 	}
 	var input service.UpdateUserScriptInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "参数错误"})
+		writeScriptSaveError(c, errScriptSaveInputInvalid)
 		return
 	}
 	item, err := service.UpdateUserScriptWithDB(scriptDB(), operator, int32(id), input)
 	if err != nil {
-		writeScriptError(c, err, "更新脚本失败")
+		writeScriptSaveError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, item)
