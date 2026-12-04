@@ -8,6 +8,9 @@ const keys = {
   panelMode: 'script.ui.panelMode',
   panelKey: 'script.ui.panelShortcut',
   exitKey: 'script.ui.exitShortcut',
+  // 深度思考直接用客户端真正读取的键：托管脚本没有本地 config.json，
+  // 不写进参数就等于永远关闭（请求里没有 deepThinking，服务端只能走普通搜题）。
+  deepThinking: 'cx.new.study.deepThinking',
 }
 
 const modifiers = ['Ctrl', 'Alt', 'Shift']
@@ -78,6 +81,9 @@ export function scriptInteractionFromParameters(parameters = {}) {
     panelMode: ['always', 'hold', 'never'].includes(panelMode) ? panelMode :
       (enabled === false || enabled === 'false' || Object.hasOwn(parameters, '--no-panel')) ? 'never' : 'always',
     panelKey: displayedShortcut(option(parameters, keys.panelKey, ['panelkey', 'panelshortcut'])),
+    // 托管脚本默认开启深度思考：老脚本参数里没有这个键时也按开启处理，
+    // 只有显式写过 false 才算关闭。
+    deepThinking: option(parameters, keys.deepThinking, ['deepthinking']) !== false,
   }
 }
 
@@ -120,6 +126,8 @@ export function buildScriptInteractionParameters(parameters, fields) {
   // 由显示面板按键控制可见性（客户端未实现前退化为常显，不会消失）。
   result[keys.panelEnabled] = fields.panelMode !== 'never'
   result[keys.panelMode] = fields.panelMode
+  // 显式写布尔值：缺键按开启处理，只有 false 才关闭。
+  result[keys.deepThinking] = fields.deepThinking !== false
   if (fields.answerMode === 'manual' && fields.answerKey) result[keys.answer] = normalizeInteractionShortcut(fields.answerKey)
   if (fields.exitKey) result[keys.exitKey] = normalizeInteractionShortcut(fields.exitKey)
   if (fields.panelMode === 'hold' && fields.panelKey) result[keys.panelKey] = normalizeInteractionShortcut(fields.panelKey)

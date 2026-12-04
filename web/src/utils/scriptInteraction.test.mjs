@@ -42,3 +42,20 @@ test('hold panel mode round-trips the panel shortcut', () => {
   assert.equal(scriptInteractionFromParameters(parameters).panelMode, 'hold')
   assert.equal(scriptInteractionFromParameters(parameters).panelKey, 'F9')
 })
+
+test('managed scripts enable deep thinking unless it is explicitly disabled', () => {
+  // 老脚本参数里没有这个键：必须按开启处理，否则托管脚本永远走普通搜题。
+  const absent = scriptInteractionFromParameters({})
+  assert.equal(absent.deepThinking, true)
+  assert.equal(buildScriptInteractionParameters({}, absent)['cx.new.study.deepThinking'], true)
+
+  // 显式关闭要能保住，且写入的是客户端真正读取的键。
+  const off = buildScriptInteractionParameters({}, { ...absent, deepThinking: false })
+  assert.equal(off['cx.new.study.deepThinking'], false)
+  assert.equal(scriptInteractionFromParameters(off).deepThinking, false)
+
+  // 其它参数照旧保留，不被深度思考开关影响。
+  const kept = buildScriptInteractionParameters({ 'common.settings.windows-panel-width': 560 }, absent)
+  assert.equal(kept['common.settings.windows-panel-width'], 560)
+  assert.equal(kept['cx.new.study.deepThinking'], true)
+})

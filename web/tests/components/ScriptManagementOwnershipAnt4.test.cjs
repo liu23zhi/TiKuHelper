@@ -1060,6 +1060,8 @@ test('script interaction settings apply the admin default and validate the visib
     'common.settings.windows-panel-enabled': true,
     'script.ui.panelMode': 'hold',
     'script.ui.panelShortcut': 'F9',
+    // 托管脚本默认开启深度思考，未改动开关时按开启下发。
+    'cx.new.study.deepThinking': true,
   })
   writes[0].resolve(okay({}))
   await settle()
@@ -1100,6 +1102,8 @@ test('script interaction settings preview follows the admin role even in the sel
   const preview = document.querySelector('[data-script-parameter-preview]')
   assert.ok(preview?.readOnly)
   assert.equal(JSON.parse(preview.value)['common.settings.windows-answer-mode'], 'auto')
+  // 新建脚本默认自动开启深度思考：托管脚本没有本地配置，只能靠下发参数。
+  assert.equal(JSON.parse(preview.value)['cx.new.study.deepThinking'], true)
   assert.match(document.body.textContent, /复制参数预览/)
 })
 
@@ -1166,6 +1170,8 @@ test('script interaction settings save full admin defaults and apply them to new
     // hold 与 always 都要挂面板：hold 只是默认隐藏，由显示面板按键控制可见性。
     'common.settings.windows-panel-enabled': true, 'script.ui.panelMode': 'hold',
     'script.ui.exitShortcut': 'F8', 'script.ui.panelShortcut': 'F9',
+    // 托管脚本默认开启深度思考。
+    'cx.new.study.deepThinking': true,
   })
   writes[0].resolve(okay({}))
   await settle()

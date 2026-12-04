@@ -78,6 +78,26 @@ func TestManagedScriptPanelModeControlsMounting(t *testing.T) {
 	}
 }
 
+// 脚本没有本地 config.json，深度思考只能由下发设置决定：缺键补 true，显式 false 保持关闭。
+func TestScriptSettingsEnableDeepThinkingByDefault(t *testing.T) {
+	settings := map[string]any{"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket"}
+	applyScriptDeepThinkingDefault(settings)
+	if settings["cx.new.study.deepThinking"] != true {
+		t.Fatalf("scripts must enable deep thinking when the parameter is absent, got %#v", settings["cx.new.study.deepThinking"])
+	}
+	// 显式关闭必须被保住，不能被默认值覆盖。
+	off := map[string]any{"cx.new.study.deepThinking": false}
+	applyScriptDeepThinkingDefault(off)
+	if off["cx.new.study.deepThinking"] != false {
+		t.Fatalf("an explicit false must keep deep thinking off, got %#v", off["cx.new.study.deepThinking"])
+	}
+	// 托管下发配置要原样带上这个键。
+	managed := buildManagedScriptConfig(settings)["settings"].(map[string]any)
+	if managed["cx.new.study.deepThinking"] != true {
+		t.Fatalf("managed bootstrap must carry deep thinking, got %#v", managed["cx.new.study.deepThinking"])
+	}
+}
+
 func TestManagedScriptDebugModeKeepsPowerShellConsoleOpen(t *testing.T) {
 	settings := map[string]any{
 		"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket",

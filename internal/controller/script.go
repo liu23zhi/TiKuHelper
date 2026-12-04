@@ -505,6 +505,9 @@ func ScriptExchangeScript(c *gin.Context) {
 	settings["common.settings.tiku-adapter.baseurl"] = result.LaunchOrigin
 	settings["common.settings.tiku-adapter.script-activation-token"] = result.ActivationToken
 	settings["common.settings.tiku-adapter.script-session-url"] = result.LaunchOrigin + "/api/script-command/" + shortCode + "/activate"
+	// 脚本搜题默认自动开启深度思考：脚本 EXE 跑在临时目录，没有本地 config.json，
+	// 只能靠下发设置打开；参数里显式写过 false 才保持关闭。
+	applyScriptDeepThinkingDefault(settings)
 	configValues := map[string]any{
 		"settings":                     settings,
 		"noDiskWrite":                  true,
@@ -546,6 +549,18 @@ func ScriptExchangeScript(c *gin.Context) {
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(content))
 }
 
+// applyScriptDeepThinkingDefault 给脚本下发设置补上客户端的深度思考开关。
+// 客户端只认 cx.new.study.deepThinking === true；缺键等于普通搜题，
+// 而脚本没有本地配置可覆盖，所以缺键时由服务端补 true。
+func applyScriptDeepThinkingDefault(settings map[string]any) {
+	if settings == nil {
+		return
+	}
+	if _, present := settings["cx.new.study.deepThinking"]; !present {
+		settings["cx.new.study.deepThinking"] = true
+	}
+}
+
 func buildManagedScriptConfig(settings map[string]any) map[string]any {
 	debugMode := settings["script.ui.debugMode"] == true
 	// 面板显示模式为“按住显示”时，客户端仍要先挂上面板（再由按键决定可见性），
@@ -554,6 +569,8 @@ func buildManagedScriptConfig(settings map[string]any) map[string]any {
 	if mode, ok := settings["script.ui.panelMode"].(string); ok && (mode == "hold" || mode == "always") {
 		panelEnabled = true
 	}
+	// 托管脚本没有本地 config.json，客户端只能从下发设置里读到深度思考。
+	// 默认开启；脚本所有者显式写过 false 才关闭。
 	config := map[string]any{
 		"settings":            settings,
 		"silentScenario":      true,

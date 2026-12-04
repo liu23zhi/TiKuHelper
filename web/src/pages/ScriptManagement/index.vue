@@ -279,6 +279,12 @@
               required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
             <p class="hint">旧客户端不支持按住显示，会保持隐藏。按住显示、松开及失焦隐藏仍需客户端支持。</p>
           </a-form-item>
+          <a-form-item label="深度思考" :html-for="fieldId('deepThinking')">
+            <a-switch :id="fieldId('deepThinking')" data-script-deep-thinking :checked="form.deepThinking === true"
+              :disabled="saving || initialInteractionState === 'loading'"
+              :onUpdate:checked="editorEntry.bind(setInteractionField, 'deepThinking')" />
+            <p class="hint">默认开启：脚本搜题请求会带 deepThinking，模型进行多轮推理与联网搜索，等待更久、费用更高。关闭后走普通搜题。</p>
+          </a-form-item>
           <a-form-item v-if="isAdministrator" label="调试模式" :html-for="fieldId('debugMode')">
             <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
               :onUpdate:checked="editorEntry.bind(setDebugMode)" />
@@ -676,7 +682,7 @@ const adminInteraction = ref(scriptInteractionFromParameters())
 const adminInteractionSaved = shallowRef(null)
 const adminInteractionBusy = ref(false)
 const adminInteractionError = ref('')
-const interactionFields = Object.keys(scriptInteractionFromParameters())
+const interactionFields = Object.keys(scriptInteractionFromParameters()).filter(name => name !== 'deepThinking')
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))
 const managedInteraction = computed(() => !editing.value || form.interactionChanged ||
@@ -719,6 +725,9 @@ function resetForm(record) {
 function isInteractionFieldValue(name, value) {
   if (name === 'answerMode') return ['auto', 'manual'].includes(value)
   if (name === 'panelMode') return ['always', 'hold', 'never'].includes(value)
+  // 深度思考只存在于单条脚本的参数里，管理员默认值接口仍是五字段；
+  // 旧响应缺这个字段时按 false 处理，不能让整包默认值被判为无效。
+  if (name === 'deepThinking') return value === undefined || typeof value === 'boolean'
   return ['answerKey', 'exitKey', 'panelKey'].includes(name) && typeof value === 'string'
 }
 
@@ -776,7 +785,11 @@ function setAdminInteractionField(name, value) {
 
 async function transferAdminInteraction(write) {
   if (!canAct() || !isAdmin.value || adminInteractionBusy.value || (write && !adminInteractionDirty.value)) return
-  const payload = write ? { ...adminInteraction.value } : null
+  // 管理员默认值接口只接受 mode/answerKey/exitKey/panelMode/panelKey 五个字段；
+  // 深度思考是单条脚本参数，不能塞进这个 payload（服务端会按未知字段拒绝）。
+  const payload = write
+    ? Object.fromEntries(interactionFields.map(name => [name, adminInteraction.value[name]]))
+    : null
   if (write) {
     adminInteractionError.value = validateScriptInteraction(payload)
     if (adminInteractionError.value) return
