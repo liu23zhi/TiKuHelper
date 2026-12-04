@@ -7,22 +7,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itihey/tikuAdapter/internal/entity"
+
 	"gorm.io/gorm"
 )
 
 type TicketWecomSettings struct {
-	Enabled       bool     `json:"enabled"`
-	Configured    bool     `json:"configured"`
-	WebhookURL    string   `json:"webhookUrl"`
-	Preview       string   `json:"preview"`
-	MentionedList []string `json:"mentionedList"`
+	ReviewRebateEnabled bool     `json:"reviewRebateEnabled"`
+	Enabled             bool     `json:"enabled"`
+	Configured          bool     `json:"configured"`
+	WebhookURL          string   `json:"webhookUrl"`
+	Preview             string   `json:"preview"`
+	MentionedList       []string `json:"mentionedList"`
 }
 
 type UpdateTicketWecomSettingsInput struct {
-	Enabled       *bool    `json:"enabled"`
-	WebhookURL    string   `json:"webhookUrl"`
-	ClearWebhook  bool     `json:"clearWebhook"`
-	MentionedList []string `json:"mentionedList"`
+	ReviewRebateEnabled *bool    `json:"reviewRebateEnabled"`
+	Enabled             *bool    `json:"enabled"`
+	WebhookURL          string   `json:"webhookUrl"`
+	ClearWebhook        bool     `json:"clearWebhook"`
+	MentionedList       []string `json:"mentionedList"`
 }
 
 var ErrInvalidTicketWecomWebhook = errors.New("企业微信工单 Webhook 必须是 HTTPS 群机器人地址")
@@ -33,7 +37,7 @@ func GetTicketWecomSettingsWithDB(db *gorm.DB) (TicketWecomSettings, error) {
 		return TicketWecomSettings{}, err
 	}
 	return TicketWecomSettings{
-		Enabled: config.Enabled, Configured: strings.TrimSpace(config.WebhookURL) != "",
+		Enabled: config.Enabled, ReviewRebateEnabled: config.ReviewRebateEnabled, Configured: strings.TrimSpace(config.WebhookURL) != "",
 		// Never return the credential-bearing URL; blank updates retain it.
 		WebhookURL: "",
 		Preview:    maskTicketWebhookURL(config.WebhookURL), MentionedList: config.MentionedList,
@@ -59,6 +63,11 @@ func UpdateTicketWecomSettingsWithDB(db *gorm.DB, input UpdateTicketWecomSetting
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
+	if input.ReviewRebateEnabled != nil && *input.ReviewRebateEnabled {
+		if err := validateTicketWecomConfig(TicketWecomConfig{Enabled: enabled, WebhookURL: webhook}); err != nil {
+			return TicketWecomSettings{}, ErrInvalidTicketWecomWebhook
+		}
+	}
 	if enabled {
 		if err := validateTicketWecomWebhookURL(webhook); err != nil {
 			return TicketWecomSettings{}, err
@@ -73,14 +82,43 @@ func UpdateTicketWecomSettingsWithDB(db *gorm.DB, input UpdateTicketWecomSetting
 		return TicketWecomSettings{}, err
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		settings := []struct{ key, value, remark string }{
-			{TicketWecomEnabledSettingKey, map[bool]string{true: "true", false: "false"}[enabled], "是否启用企业微信工单通知"},
-			{TicketWecomWebhookURLSettingKey, webhook, "企业微信工单群机器人 Webhook"},
-			{TicketWecomMentionedListSettingKey, string(encoded), "企业微信工单通知 @成员 ID"},
+		type setting struct{ key, value, remark string }
+		var settings []setting
+		if input.Enabled != nil {
+			settings = append(settings, setting{TicketWecomEnabledSettingKey, map[bool]string{true: "true", false: "false"}[enabled], "是否启用企业微信工单通知"})
+		}
+		if input.ClearWebhook || (strings.TrimSpace(input.WebhookURL) != "" && input.WebhookURL != SecretMask) {
+			settings = append(settings, setting{TicketWecomWebhookURLSettingKey, webhook, "企业微信工单群机器人 Webhook"})
+		}
+		if input.MentionedList != nil {
+			settings = append(settings, setting{TicketWecomMentionedListSettingKey, string(encoded), "企业微信工单通知 @成员 ID"})
 		}
 		for _, item := range settings {
 			if err := saveSystemSettingValue(tx, item.key, item.value, item.remark); err != nil {
 				return err
+			}
+		}
+		destinationChanged := webhook != config.WebhookURL
+		groupDisabled := input.Enabled != nil && !enabled
+		if input.ReviewRebateEnabled != nil || destinationChanged || groupDisabled {
+			approval := config.reviewRebateApproval
+			if destinationChanged || groupDisabled || (input.ReviewRebateEnabled != nil && !*input.ReviewRebateEnabled) {
+				approval = ""
+			}
+			if input.ReviewRebateEnabled != nil && *input.ReviewRebateEnabled && (destinationChanged || !config.ReviewRebateEnabled) {
+				approval = newReviewRebateTicketApproval(webhook)
+			}
+			if approval != config.reviewRebateApproval {
+				if err := saveSystemSettingValue(tx, TicketWecomReviewRebateEnabledSettingKey, approval, "评价返现工单提醒的接收方授权"); err != nil {
+					return err
+				}
+			}
+			if approval != config.reviewRebateApproval || destinationChanged || groupDisabled {
+				if err := tx.Model(&entity.TicketNotification{}).
+					Where("event_type LIKE ? ESCAPE '!' AND status IN ?", strings.ReplaceAll(ticketEventReviewRebateManual, "_", "!_")+"%", []string{ticketNotificationPending, ticketNotificationSending, ticketNotificationFailed}).
+					Updates(map[string]interface{}{"status": ticketNotificationSkipped, "last_error": errReviewRebateTicketWebhookDisabled.Error(), "next_attempt_at": nil}).Error; err != nil {
+					return err
+				}
 			}
 		}
 		// Disabling or clearing the integration must make existing pending

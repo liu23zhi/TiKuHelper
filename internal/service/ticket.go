@@ -503,6 +503,10 @@ const ticketSystemAuthorName = "系统自动创建"
 // 因此这里不加唯一索引（部分唯一索引在两种方言上不可移植），
 // 由「后台任务串行重试」+ 事务内判重共同保证。
 func CreateSystemTicketWithDB(db *gorm.DB, input CreateSystemTicketInput) (SystemTicketResult, error) {
+	return createSystemTicketWithDB(db, input, false)
+}
+
+func createSystemTicketWithDB(db *gorm.DB, input CreateSystemTicketInput, reviewClaimLocked bool) (SystemTicketResult, error) {
 	if db == nil {
 		return SystemTicketResult{}, ErrTicketForbidden
 	}
@@ -548,9 +552,15 @@ func CreateSystemTicketWithDB(db *gorm.DB, input CreateSystemTicketInput) (Syste
 	created := false
 	err = db.Transaction(func(tx *gorm.DB) error {
 		var existing entity.Ticket
-		findErr := tx.Where("user_id = ? AND category = ? AND origin = ? AND status <> ?",
-			input.UserID, category, entity.TicketOriginSystem, entity.TicketStatusClosed).
-			Order("id DESC").First(&existing).Error
+		matching := tx.Where("user_id = ? AND category = ? AND origin = ?", input.UserID, category, entity.TicketOriginSystem)
+		if reviewClaimLocked && category == entity.TicketCategoryReviewRebate {
+			// The server generates the stable subject from the locked claim ID.
+			// Ticket updates cannot edit the subject; closing does not reset dedupe.
+			matching = matching.Clauses(clause.Locking{Strength: "UPDATE"}).Where("subject = ?", subject)
+		} else {
+			matching = matching.Where("status <> ?", entity.TicketStatusClosed)
+		}
+		findErr := matching.Order("id DESC").First(&existing).Error
 		if findErr == nil {
 			ticket = existing
 			return nil
@@ -1300,9 +1310,11 @@ func ticketAuthorRole(user *entity.User) string {
 // TicketWecomConfig is read from system_settings by the notification worker.
 // The webhook URL is never included in ordinary ticket responses or logs.
 type TicketWecomConfig struct {
-	Enabled       bool
-	WebhookURL    string
-	MentionedList []string
+	Enabled              bool
+	WebhookURL           string
+	MentionedList        []string
+	ReviewRebateEnabled  bool
+	reviewRebateApproval string
 }
 
 func GetTicketWecomConfigWithDB(db *gorm.DB) (TicketWecomConfig, error) {
@@ -1310,7 +1322,7 @@ func GetTicketWecomConfigWithDB(db *gorm.DB) (TicketWecomConfig, error) {
 		return TicketWecomConfig{}, errors.New("数据库未初始化")
 	}
 	var settings []entity.SystemSetting
-	if err := db.Where(clause.IN{Column: clause.Column{Name: "key"}, Values: []interface{}{TicketWecomEnabledSettingKey, TicketWecomWebhookURLSettingKey, TicketWecomMentionedListSettingKey}}).Find(&settings).Error; err != nil {
+	if err := db.Where(clause.IN{Column: clause.Column{Name: "key"}, Values: []interface{}{TicketWecomEnabledSettingKey, TicketWecomWebhookURLSettingKey, TicketWecomMentionedListSettingKey, TicketWecomReviewRebateEnabledSettingKey}}).Find(&settings).Error; err != nil {
 		return TicketWecomConfig{}, err
 	}
 	config := TicketWecomConfig{}
@@ -1318,12 +1330,17 @@ func GetTicketWecomConfigWithDB(db *gorm.DB) (TicketWecomConfig, error) {
 		switch setting.Key {
 		case TicketWecomEnabledSettingKey:
 			config.Enabled = strings.EqualFold(strings.TrimSpace(setting.Value), "true") || strings.TrimSpace(setting.Value) == "1"
+		case TicketWecomReviewRebateEnabledSettingKey:
+			config.reviewRebateApproval = strings.TrimSpace(setting.Value)
 		case TicketWecomWebhookURLSettingKey:
 			config.WebhookURL = strings.TrimSpace(setting.Value)
 		case TicketWecomMentionedListSettingKey:
 			config.MentionedList = normalizeMentionedList(setting.Value)
 		}
 	}
+	generation, fingerprint, found := strings.Cut(config.reviewRebateApproval, ":")
+	config.ReviewRebateEnabled = found && len(generation) == 16 && config.WebhookURL != "" &&
+		fingerprint == reviewRebateWebhookFingerprint(config.WebhookURL)
 	return config, nil
 }
 
@@ -1360,14 +1377,25 @@ func normalizeMentionedList(value string) []string {
 // configuration decision is made in the same transaction so a disabled or
 // malformed integration never creates an automatically retryable task.
 func enqueueTicketNotificationInTx(tx *gorm.DB, ticket entity.Ticket, body, eventType string) error {
-	content := buildTicketNotificationContent(ticket, body, eventType)
+	// The review-rebate flow has a dedicated, allowlisted event. Generic ticket
+	// events (including user replies) must not forward names or message bodies.
+	if ticket.Category == entity.TicketCategoryReviewRebate {
+		return nil
+	}
+	return enqueueTicketNotificationPayloadInTx(tx, ticket.ID, eventType, buildTicketNotificationContent(ticket, body, eventType))
+}
+
+func enqueueTicketNotificationPayloadInTx(tx *gorm.DB, ticketID int64, eventType, content string) error {
 	now := time.Now()
 	config, err := GetTicketWecomConfigWithDB(tx)
 	if err != nil {
 		return err
 	}
-	status, reason := ticketNotificationStatusForConfig(config)
-	notification := entity.TicketNotification{TicketID: ticket.ID, EventType: eventType, Payload: content, Status: status}
+	status, reason := ticketNotificationPending, ""
+	if err := validateTicketWecomConfigForEvent(config, eventType); err != nil {
+		status, reason = ticketNotificationSkipped, err.Error()
+	}
+	notification := entity.TicketNotification{TicketID: ticketID, EventType: eventType, Payload: content, Status: status}
 	if status == ticketNotificationPending {
 		notification.NextAttemptAt = &now
 	} else {
@@ -1404,7 +1432,7 @@ func RetryTicketNotificationWithDB(db *gorm.DB, notificationID int64) error {
 		return gorm.ErrRecordNotFound
 	}
 	var existing entity.TicketNotification
-	if err := db.Select("status").First(&existing, notificationID).Error; err != nil {
+	if err := db.Select("status", "event_type").First(&existing, notificationID).Error; err != nil {
 		return err
 	}
 	if existing.Status != ticketNotificationFailed {
@@ -1414,7 +1442,7 @@ func RetryTicketNotificationWithDB(db *gorm.DB, notificationID int64) error {
 	if err != nil {
 		return err
 	}
-	if configErr := validateTicketWecomConfig(config); configErr != nil {
+	if configErr := validateTicketWecomConfigForEvent(config, existing.EventType); configErr != nil {
 		return configErr
 	}
 	now := time.Now()
@@ -1701,13 +1729,16 @@ func processTicketNotification(ctx context.Context, db *gorm.DB, row entity.Tick
 		}
 		return err
 	}
-	if configErr := validateTicketWecomConfig(config); configErr != nil {
+	if configErr := validateTicketWecomConfigForEvent(config, row.EventType); configErr != nil {
 		return db.Model(&entity.TicketNotification{}).Where("id = ? AND status = ?", row.ID, ticketNotificationSending).
 			Updates(map[string]interface{}{"status": ticketNotificationSkipped, "last_error": configErr.Error(), "next_attempt_at": nil, "updated_at": now}).Error
 	}
 	mentioned := normalizeMentionedList(row.MentionedList)
 	if strings.TrimSpace(row.MentionedList) == "" {
 		mentioned = config.MentionedList
+	}
+	if isReviewRebateTicketEvent(row.EventType) {
+		mentioned = nil // category approval covers the minimal body only
 	}
 	err = SendTicketWebhook(ctx, config, row.Payload, mentioned)
 	now = time.Now()
@@ -1716,7 +1747,7 @@ func processTicketNotification(ctx context.Context, db *gorm.DB, row entity.Tick
 	}
 	attempts := row.AttemptCount + 1
 	if err == nil {
-		return db.Model(&entity.TicketNotification{}).Where("id = ?", row.ID).Updates(map[string]interface{}{"status": ticketNotificationSent, "attempt_count": attempts, "last_error": "", "sent_at": now, "next_attempt_at": nil, "updated_at": now}).Error
+		return db.Model(&entity.TicketNotification{}).Where("id = ? AND status = ?", row.ID, ticketNotificationSending).Updates(map[string]interface{}{"status": ticketNotificationSent, "attempt_count": attempts, "last_error": "", "sent_at": now, "next_attempt_at": nil, "updated_at": now}).Error
 	}
 	var werr *webhookError
 	retryable := errors.As(err, &werr) && werr.retryable
@@ -1731,7 +1762,7 @@ func processTicketNotification(ctx context.Context, db *gorm.DB, row entity.Tick
 		updates["status"] = ticketNotificationFailed
 		updates["next_attempt_at"] = nil
 	}
-	return db.Model(&entity.TicketNotification{}).Where("id = ?", row.ID).Updates(updates).Error
+	return db.Model(&entity.TicketNotification{}).Where("id = ? AND status = ?", row.ID, ticketNotificationSending).Updates(updates).Error
 }
 
 func restoreCanceledTicketNotification(db *gorm.DB, id int64, now time.Time) error {
@@ -1807,11 +1838,18 @@ func RunTicketNotificationWorker(ctx context.Context, db *gorm.DB) error {
 	lastInvalidConfig := ""
 	backoff := time.Second
 	nextRecovery := time.Time{}
+	nextReviewTickets := time.Time{}
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
 		now := time.Now()
+		if !now.Before(nextReviewTickets) {
+			if err := retryReviewRebateManualTicketsWithDB(db); err != nil && ctx.Err() == nil {
+				logger.SysWarn("评价返现系统工单仍有待恢复的意向")
+			}
+			nextReviewTickets = now.Add(10 * time.Second)
+		}
 		config, err := GetTicketWecomConfigWithDB(db)
 		if err != nil {
 			logger.SysWarn(fmt.Sprintf("ticket_notification_config_read_failed error=%v", err))

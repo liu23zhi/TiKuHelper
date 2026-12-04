@@ -8,19 +8,20 @@ const axios = require('axios')
 const { registerConsoleUI } = require('../../src/registerUI.js')
 const { setStoredCurrentUser, clearStoredCurrentUser } = require('../../src/utils/currentUser.js')
 
-// TODO.md §16.5：评价返现管理里的独立 Webhook 配置。
-//
-// 为什么卡片默认收起、展开才请求：这份配置与提交列表无关，页面一进来就多打一个
-// 请求既浪费也会让其它用例被迫准备夹具。用例因此必须先展开，再断言「读到的是关」。
 const base = '/api/admin/review-rebate'
+const notificationConfigPath = '/api/tickets/config'
 const admin = { id: 101, role: 'admin', status: 'enabled' }
-const webhook = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=11111111-2222-3333-4444-555555555555'
+const initialSettings = () => ({ enabled: true, configured: true, reviewRebateEnabled: false })
 
 for (const name of ['ConsolePageHeading', 'ConsolePanel', 'ConsoleSummaryGrid', 'ConsoleTableShell']) delete config.global.components[name]
 
 let wrapper
 let router
-let settings
+let settings = initialSettings()
+let readStatus = 200
+let saveStatus = 200
+let wrapConfig = true
+const reads = []
 const updates = []
 
 axios.defaults.adapter = async request => {
@@ -29,18 +30,17 @@ axios.defaults.adapter = async request => {
     if (request.url === base + '/programs') return reply(200, { data: [{ id: 1, source: 'edge', name: '评价返现', enabled: true }] })
     if (request.url === base + '/rules') return reply(200, { data: [] })
     if (request.url === base + '/claims') return reply(200, { total: 0, data: [] })
-    if (request.url === base + '/notifications') return reply(200, settings)
+    if (request.url === notificationConfigPath) {
+      reads.push(request.url)
+      return reply(readStatus, wrapConfig ? { data: settings } : settings)
+    }
   }
-  if (request.method === 'put' && request.url === base + '/notifications') {
+  if (request.method === 'put' && request.url === notificationConfigPath) {
     const body = JSON.parse(request.data)
     updates.push(body)
-    settings = {
-      enabled: body.enabled === true,
-      configured: Boolean(body.webhookUrl),
-      webhookUrl: '',
-      preview: body.webhookUrl ? 'https://qyapi.weixin.qq.com/***5555' : '',
-    }
-    return reply(200, settings)
+    if (saveStatus !== 200) return reply(saveStatus, { message: '模拟写入失败' })
+    settings = { ...settings, reviewRebateEnabled: body.reviewRebateEnabled }
+    return reply(200, wrapConfig ? { data: settings } : settings)
   }
   throw new Error(`Unexpected fixture operation ${request.method} ${request.url}`)
 }
@@ -53,59 +53,113 @@ async function settle() {
   await nextTick()
 }
 
-async function openPanel() {
+async function mountPage() {
   setStoredCurrentUser(admin)
   router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/review-rebate-admin', component: Review }] })
   await router.push('/review-rebate-admin')
   wrapper = mount(Review, { attachTo: document.body, global: { plugins: [router, { install: registerConsoleUI }] } })
   await settle()
+  return wrapper
+}
+
+async function openPanel() {
+  if (!wrapper) await mountPage()
   await wrapper.get('[data-notify-expand]').trigger('click')
   await settle()
-  return wrapper
+  return wrapper.get('[data-notify-settings]')
 }
 
 afterEach(() => {
   wrapper?.unmount()
+  wrapper = undefined
   clearStoredCurrentUser()
   document.body.replaceChildren()
-  settings = { enabled: false, configured: false, webhookUrl: '', preview: '' }
+  settings = initialSettings()
+  readStatus = saveStatus = 200
+  wrapConfig = true
+  reads.length = 0
   updates.length = 0
 })
 
-settings = { enabled: false, configured: false, webhookUrl: '', preview: '' }
+test('展开后才读取工单通知配置；默认只关闭本类别，不展示凭据输入', async () => {
+  await mountPage()
+  assert.deepEqual(reads, [])
+  const panel = await openPanel()
+  assert.deepEqual(reads, [notificationConfigPath])
+  assert.equal(panel.get('[data-notify-enabled]').attributes('aria-checked'), 'false')
+  assert.equal(panel.find('[data-notify-webhook]').exists(), false)
+  assert.match(panel.text(), /工单管理/)
+  assert.match(panel.get('[data-notify-status]').text(), /本类别未开启/)
+})
 
-test('默认关闭，展开后才读取配置', async () => {
-  const host = await openPanel()
-  const panel = host.get('[data-notify-settings]')
-  assert.match(panel.text(), /待人工通知/)
+test('通道可用时只更新评价类别布尔值，成功读取直接响应并显示已启用', async () => {
+  wrapConfig = false
+  const panel = await openPanel()
+  await panel.get('[data-notify-enabled]').trigger('click')
+  await settle()
+  await panel.get('[data-notify-save]').trigger('click')
+  await settle()
+  assert.deepEqual(updates, [{ reviewRebateEnabled: true }])
+  assert.match(panel.get('[data-notify-status]').text(), /已生效/)
+})
+
+test('未配置工单通道时禁止开启和提交', async () => {
+  settings = { enabled: false, configured: false, reviewRebateEnabled: false }
+  const panel = await openPanel()
   const toggle = panel.get('[data-notify-enabled]')
-  // Ant Switch 的选中态落在 aria-checked 上。
-  assert.equal(toggle.attributes('aria-checked'), 'false')
-  assert.match(panel.text(), /默认关闭|关闭时提交照常/)
+  const saveButton = panel.get('[data-notify-save]')
+  assert.equal(toggle.element.disabled, true)
+  assert.equal(saveButton.element.disabled, true)
+  assert.match(panel.get('[data-notify-status]').text(), /工单通道尚未配置/)
+  await toggle.trigger('click')
+  await saveButton.trigger('click')
+  assert.deepEqual(updates, [])
 })
 
-test('启用但没填地址时拒绝保存并给出原因', async () => {
-  const host = await openPanel()
-  const panel = host.get('[data-notify-settings]')
+test('工单通道已配置但全局关闭时，可关闭已有类别设置而不改通道', async () => {
+  settings = { enabled: false, configured: true, reviewRebateEnabled: true }
+  const panel = await openPanel()
+  assert.match(panel.get('[data-notify-status]').text(), /已配置.*全局关闭/)
+  const toggle = panel.get('[data-notify-enabled]')
+  assert.equal(toggle.attributes('aria-checked'), 'true')
+  assert.equal(toggle.element.disabled, false)
+  await toggle.trigger('click')
+  await settle()
+  await panel.get('[data-notify-save]').trigger('click')
+  await settle()
+  assert.deepEqual(updates, [{ reviewRebateEnabled: false }])
+  assert.equal(toggle.element.disabled, true)
+})
+
+test('读取失败或配置缺少类别状态时不能保存，可收起后重试', async () => {
+  // Use a terminal response; retry/backoff for transient GET failures has its own tests.
+  readStatus = 422
+  const panel = await openPanel()
+  assert.equal(panel.get('[data-notify-save]').element.disabled, true)
+  assert.match(panel.get('[role="alert"]').text(), /读取通知配置失败/)
+  await panel.get('[data-notify-close]').trigger('click')
+  readStatus = 200
+  settings = { enabled: true, configured: true }
+  await openPanel()
+  assert.equal(panel.get('[data-notify-save]').element.disabled, true)
+  assert.match(panel.get('[role="alert"]').text(), /读取通知配置失败/)
+  await panel.get('[data-notify-close]').trigger('click')
+  settings = initialSettings()
+  await openPanel()
+  assert.equal(panel.find('[role="alert"]').exists(), false)
+  assert.equal(panel.get('[data-notify-enabled]').element.disabled, false)
+  assert.deepEqual(updates, [])
+})
+
+test('保存失败保留本次开关但不会误报已生效', async () => {
+  saveStatus = 503
+  const panel = await openPanel()
   await panel.get('[data-notify-enabled]').trigger('click')
   await settle()
   await panel.get('[data-notify-save]').trigger('click')
   await settle()
-
-  assert.equal(updates.length, 0, '未填地址时不得发出保存请求')
-  assert.match(panel.text(), /必须先填写企业微信 Webhook 地址/)
-})
-
-test('填合法地址后保存，并把掩码回显出来', async () => {
-  const host = await openPanel()
-  const panel = host.get('[data-notify-settings]')
-  await panel.get('[data-notify-enabled]').trigger('click')
-  await panel.get('[data-notify-webhook]').setValue(webhook)
-  await settle()
-  await panel.get('[data-notify-save]').trigger('click')
-  await settle()
-
-  assert.equal(updates.length, 1)
-  assert.deepEqual(updates[0], { enabled: true, webhookUrl: webhook })
-  assert.match(host.get('[data-notify-settings]').text(), /当前已配置/)
+  assert.deepEqual(updates, [{ reviewRebateEnabled: true }])
+  assert.match(panel.get('[role="alert"]').text(), /保存通知配置失败/)
+  assert.match(panel.get('[data-notify-status]').text(), /本类别未开启/)
+  assert.equal(panel.get('[data-notify-enabled]').attributes('aria-checked'), 'true')
 })

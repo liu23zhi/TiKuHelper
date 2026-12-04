@@ -187,7 +187,7 @@ func TestAutoDecisionDoesNotEnqueueManualNotification(t *testing.T) {
 		t.Fatalf("precondition: claim must be auto-approved, got %q", decided.Status)
 	}
 	var count int64
-	if err := db.Model(&entity.ReviewRebateNotification{}).Count(&count).Error; err != nil {
+	if err := db.Model(&entity.TicketNotification{}).Count(&count).Error; err != nil {
 		t.Fatalf("count notifications: %v", err)
 	}
 	if count != 0 {
@@ -213,11 +213,11 @@ func TestLowConfidenceEnqueuesManualNotification(t *testing.T) {
 	if _, err := ScoreReviewRebateClaimWithDB(db, claim.ID, fixedScoreScorer(4, 6, 0.1)); err != nil {
 		t.Fatalf("score: %v", err)
 	}
-	var row entity.ReviewRebateNotification
-	if err := db.Where("claim_id = ?", claim.ID).First(&row).Error; err != nil {
+	var row entity.TicketNotification
+	if err := db.Where("event_type LIKE ?", ticketEventReviewRebateManual+"%").First(&row).Error; err != nil {
 		t.Fatalf("expected a manual notification for the low-confidence claim: %v", err)
 	}
-	if row.Reason != entity.ReviewRebateNotifyReasonLowConfidence {
-		t.Fatalf("reason = %q, want low_confidence", row.Reason)
+	if !strings.Contains(row.Payload, "低置信度") || row.Status != ticketNotificationSkipped {
+		t.Fatalf("want skipped low-confidence ticket event, got %+v", row)
 	}
 }

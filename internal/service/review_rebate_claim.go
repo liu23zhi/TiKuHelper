@@ -536,11 +536,25 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 	defer func() {
 		if !saved {
 			// 只结束自己的尝试。数据库暂不可写时，租约到期也能恢复重试。
-			_ = reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).
-				Where("id = ? AND agent_score_run = ?", id, run).
-				UpdateColumn("agent_score_run", reviewRebateScoreFailed).Error
-			// 评分失败同样是一条待办（用户提交了、系统没判出来），必须通知。
-			enqueueReviewRebateManualNotificationBestEffort(db, id, entity.ReviewRebateNotifyReasonScoreFailed)
+			failed := false
+			err := db.Transaction(func(tx *gorm.DB) error {
+				stored := reviewRebateSession(tx).Model(&entity.ReviewRebateClaim{}).
+					Where("id = ? AND agent_score_run = ?", id, run).
+					UpdateColumn("agent_score_run", reviewRebateScoreFailed)
+				if stored.Error != nil {
+					return stored.Error
+				}
+				failed = stored.RowsAffected == 1
+				if failed {
+					if _, err := stageReviewRebateTicket(tx, id, entity.ReviewRebateNotifyReasonScoreFailed); err != nil {
+						logger.SysWarn(fmt.Sprintf("评价返现失败复核意向登记失败 claimId=%d", id))
+					}
+				}
+				return nil
+			})
+			if err == nil && failed {
+				createReviewRebateManualTicketBestEffort(db, id, entity.ReviewRebateNotifyReasonScoreFailed)
+			}
 		}
 	}()
 	score, err := scorer.Score(snapshot)
@@ -573,6 +587,7 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 	autoAction := ""
 	autoRejectReason := ""
 	autoRuleID := int32(0)
+	notifyReason := ""
 
 	// 阶段二（事务内，很快）：重新加锁 → 复核状态 → 写分数与候选金额。
 	var scored entity.ReviewRebateClaim
@@ -642,9 +657,6 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 		if res.RowsAffected != 1 {
 			return ErrReviewRebateClaimState
 		}
-		// 待人工事件与状态在**同一事务**里登记（TODO.md §16.5 要求先落状态再发送）。
-		// 登记失败只记日志：通知是运营便利，不能让一条待办反而把评分回滚。
-		notifyReason := ""
 		switch {
 		case status == entity.ReviewRebateStatusPendingReview:
 			notifyReason = entity.ReviewRebateNotifyReasonLowConfidence
@@ -655,8 +667,10 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 			notifyReason = entity.ReviewRebateNotifyReasonManualRule
 		}
 		if notifyReason != "" {
-			if err := EnqueueReviewRebateManualNotificationInTx(tx, claim.ID, notifyReason); err != nil {
-				logger.SysWarn("评价返现待人工通知登记失败: " + logger.RedactSecrets(err.Error()))
+			// Use a savepoint so failure to register a notification does not
+			// override the committed human-review outcome.
+			if _, err := stageReviewRebateTicket(tx, claim.ID, notifyReason); err != nil {
+				logger.SysWarn(fmt.Sprintf("评价返现系统工单意向登记失败 claimId=%d", claim.ID))
 			}
 		}
 		return reviewRebateSession(tx).Model(&entity.ReviewRebateClaim{}).Where("id = ?", claim.ID).Take(&scored).Error
@@ -665,6 +679,9 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 		return entity.ReviewRebateClaim{}, txErr
 	}
 	saved = true
+	if notifyReason != "" {
+		createReviewRebateManualTicketBestEffort(db, id, notifyReason)
+	}
 	// 成功路径的 trace 在这里写：此刻事务已提交，scored 是回读的落库行，
 	// matchedRuleId / awardAmount 是**本次**算出来的真实值。
 	//
@@ -702,10 +719,11 @@ func reviewRebateApplyAutoDecision(db *gorm.DB, claim entity.ReviewRebateClaim, 
 	if action == "" || db == nil {
 		return
 	}
-	if !strings.EqualFold(strings.TrimSpace(score.Scorer), "agent") {
+	if claim.Status != entity.ReviewRebateStatusScored {
 		return
 	}
-	if claim.Status != entity.ReviewRebateStatusScored {
+	if !strings.EqualFold(strings.TrimSpace(score.Scorer), "agent") {
+		createReviewRebateManualTicketBestEffort(db, claim.ID, entity.ReviewRebateNotifyReasonAutoUnfinished)
 		return
 	}
 	approve := action == entity.ReviewRebateRuleActionApprove
@@ -719,10 +737,11 @@ func reviewRebateApplyAutoDecision(db *gorm.DB, claim entity.ReviewRebateClaim, 
 		// 自动处置失败**不改变评分结论**：claim 留在 scored，人工仍能看到分数与金额。
 		// 把钱留给人判，比在失败路径上重试一个可能失败的发放更安全。
 		logger.SysWarn("评价返现自动处置失败（保持待人工）: " + logger.RedactSecrets(err.Error()))
-		_ = reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).Where("id = ?", claim.ID).
+		_ = reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).
+			Where("id = ? AND status = ?", claim.ID, entity.ReviewRebateStatusScored).
 			UpdateColumn("review_note",
 				ReviewRebateSystemReviewNotePrefix+"自动处置未完成，请人工复核（"+logger.RedactSecrets(err.Error())+"）").Error
-		enqueueReviewRebateManualNotificationBestEffort(db, claim.ID, entity.ReviewRebateNotifyReasonAutoUnfinished)
+		createReviewRebateManualTicketBestEffort(db, claim.ID, entity.ReviewRebateNotifyReasonAutoUnfinished)
 	}
 }
 

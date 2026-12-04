@@ -358,7 +358,7 @@ func TestReviewRebateManualScoreFallsBackToHumanWhenRuleFails(t *testing.T) {
 	}
 	// 待办同样要登记：状态落到 below_threshold 时的 notifyReason 是 no_rule。
 	var notifications int64
-	if err := db.Model(&entity.ReviewRebateNotification{}).Where("claim_id = ?", claim.ID).Count(&notifications).Error; err != nil {
+	if err := db.Model(&entity.TicketNotification{}).Where("event_type LIKE ? AND payload LIKE ?", ticketEventReviewRebateManual+"%", "%无可用规则%").Count(&notifications).Error; err != nil {
 		t.Fatalf("count notifications: %v", err)
 	}
 	if notifications != 1 {

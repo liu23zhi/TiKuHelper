@@ -202,15 +202,3 @@ func truncateReviewRebateNotifyError(text string) string {
 	}
 	return text
 }
-
-// enqueueReviewRebateManualNotificationBestEffort 在非事务路径上登记通知。
-//
-// 通知登记失败**不能**影响主流程（评分/处置已经落库），因此只记日志。
-func enqueueReviewRebateManualNotificationBestEffort(db *gorm.DB, claimID int32, reason string) {
-	if db == nil || claimID <= 0 {
-		return
-	}
-	if err := EnqueueReviewRebateManualNotificationInTx(db, claimID, reason); err != nil {
-		logger.SysWarn("评价返现待人工通知登记失败: " + logger.RedactSecrets(err.Error()))
-	}
-}
