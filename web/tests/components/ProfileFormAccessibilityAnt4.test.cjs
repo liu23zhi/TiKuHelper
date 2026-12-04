@@ -347,13 +347,18 @@ test('Profile balance mouse click pins the preview until clicked again or dismis
     assert.equal(visible(details), expected, step)
     assert.equal(trigger.getAttribute('aria-expanded'), String(expected), step)
   }
+  const expectOverlay = (expected, step) => assert.equal(details.classList.contains('balance-details--overlay'), expected, step)
 
   expectOpen(false, 'closed before hover')
   await move('pointerenter'); expectOpen(true, 'hover previews the details')
+  expectOverlay(true, 'hover preview uses the out-of-flow overlay')
   await move('pointerleave'); expectOpen(false, 'leaving an unpinned preview hides it')
   await move('pointerenter'); await click(); expectOpen(true, 'first click pins rather than hides the preview')
+  expectOverlay(false, 'pinned details use the card layout')
   await move('pointerleave'); expectOpen(true, 'leaving a pinned preview keeps it open')
+  expectOverlay(false, 'mouse leaving does not remove pinned details from the layout')
   await move('pointerenter'); await click(); expectOpen(true, 'second click unpins but still previews under the pointer')
+  expectOverlay(true, 'unpinning restores the overlay immediately')
   await move('pointerleave'); expectOpen(false, 'unpinning restores hover-only dismissal')
 
   await move('pointerenter'); await click(); await move('pointerleave')
@@ -361,6 +366,24 @@ test('Profile balance mouse click pins the preview until clicked again or dismis
   await settle(); expectOpen(false, 'Escape also dismisses a pinned preview')
   await move('pointerenter'); await move('pointerleave')
   expectOpen(false, 'Escape clears the pin for the next hover')
+})
+
+test('Profile balance preview prefers above but flips below if the viewport top is too close', async () => {
+  const { first } = await open()
+  const { trigger, details } = balanceControls(first.element)
+  const card = trigger.closest('.ant-card')
+  let top = 140
+  card.getBoundingClientRect = () => ({ top, bottom: top + 100 })
+  details.getBoundingClientRect = () => ({ height: 100 })
+  const move = async type => { balancePointer(card, type, 'mouse'); await settle() }
+
+  await move('pointerenter')
+  assert.ok(details.classList.contains('balance-details--overlay'))
+  assert.ok(!details.classList.contains('balance-details--below'), 'enough room above takes priority')
+  await move('pointerleave')
+  top = 30
+  await move('pointerenter')
+  assert.ok(details.classList.contains('balance-details--below'), 'near the viewport top the preview flips below')
 })
 
 test('Profile balance is closed by default; named, independent controls handle hover, keyboard dismissal and repeated tap', async () => {
@@ -407,11 +430,16 @@ test('Profile balance is closed by default; named, independent controls handle h
   delete a.trigger.matches
   assert.equal(document.activeElement, a.trigger)
   assert.equal(visible(a.details), true)
+  assert.ok(a.details.classList.contains('balance-details--overlay'), 'keyboard focus previews without pushing the layout')
+  a.trigger.click(); await settle()
+  assert.equal(visible(a.details), true, 'keyboard activation pins the visible focus preview')
+  assert.ok(!a.details.classList.contains('balance-details--overlay'), 'keyboard pin occupies the card layout')
   a.trigger.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle()
   assert.equal(visible(a.details), false)
   assert.equal(document.activeElement, a.trigger)
   a.trigger.click(); await settle()
   assert.equal(visible(a.details), true)
+  assert.ok(!a.details.classList.contains('balance-details--overlay'), 'tap opens pinned details, not a hover preview')
   a.trigger.click(); await settle()
   assert.equal(visible(a.details), false)
   assert.equal(reads.filter(name => name === 'getCurrentUser').length, 2, 'disclosure performs no read or mutation')

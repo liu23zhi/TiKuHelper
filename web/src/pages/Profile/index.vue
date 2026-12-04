@@ -39,7 +39,9 @@
             <span :id="fieldId('balance-hint')" class="summary-hint">充值本金与赠送余额合计</span>
             <span class="balance-chevron" aria-hidden="true">{{ balanceDetailsOpen ? '▴' : '▾' }}</span>
           </button>
-          <dl v-show="balanceDetailsOpen" :id="fieldId('balance-details')" ref="balanceDetails" class="balance-details">
+          <dl v-show="balanceDetailsOpen" :id="fieldId('balance-details')" ref="balanceDetails" class="balance-details"
+            :class="{ 'balance-details--overlay': !balanceDetailsPinned, 'balance-details--below': !balanceDetailsPinned && balancePreviewBelow }"
+          >
             <dt>充值本金（可退款）</dt>
             <dd data-profile-private>{{ balanceDisplay.principal }}</dd>
             <dt>赠送余额（不可退款）</dt>
@@ -400,10 +402,11 @@ export default defineComponent({
     const currentUser = computed(() => profileUser.value || {})
     const profileReady = ref(false), profileError = ref('')
     const loading = ref(false), updatingPhone = ref(false), updatingProfile = ref(false)
-    const balanceDetailsOpen = ref(false), balanceDetails = ref(null)
+    const balanceDetailsOpen = ref(false), balanceDetailsPinned = ref(false), balanceDetails = ref(null)
+    const balancePreviewBelow = ref(false)
     const balanceDisplay = computed(() => buildProfileBalanceDisplay(currentUser.value,
       loading.value ? 'loading' : profileError.value ? 'failed' : profileReady.value ? 'ready' : 'loading'))
-    let balanceMouseInside = false, balanceDetailsPinned = false
+    let balanceMouseInside = false
     let balanceEscapeDocument = null
     const onBalanceEscape = event => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
@@ -415,10 +418,25 @@ export default defineComponent({
       closeBalanceDetails()
     }
     const closeBalanceDetails = () => {
-      balanceDetailsPinned = false
+      balanceDetailsPinned.value = false
       balanceDetailsOpen.value = false
+      balancePreviewBelow.value = false
       balanceEscapeDocument?.removeEventListener('keydown', onBalanceEscape)
       balanceEscapeDocument = null
+    }
+    const placeBalancePreview = () => {
+      const details = balanceDetails.value
+      if (!balanceDetailsOpen.value || balanceDetailsPinned.value || !details) return
+      const card = details.closest('.balance-card')?.getBoundingClientRect()
+      if (!card) return
+      const viewport = window.visualViewport
+      const top = viewport?.offsetTop ?? 0
+      const bottom = top + (viewport?.height ?? window.innerHeight)
+      const height = details.getBoundingClientRect().height
+      const gap = Number.parseFloat(window.getComputedStyle(details).getPropertyValue('--balance-overlay-gap')) || 0
+      const above = card.top - top
+      const below = bottom - card.bottom
+      balancePreviewBelow.value = above < height + gap && below > above
     }
     const openBalanceDetails = () => {
       if (balanceDetailsOpen.value) return
@@ -426,16 +444,15 @@ export default defineComponent({
       // Hover can open the details without bringing focus to the trigger.
       balanceEscapeDocument = profileRoot.value?.ownerDocument
       balanceEscapeDocument?.addEventListener('keydown', onBalanceEscape)
-      nextTick(() => {
-        if (!balanceDetailsOpen.value || !balanceDetails.value) return
-        // Keep the in-flow panel inside the visible screen, including mobile
-        // browsers where the layout and visual viewports can differ.
-        const viewport = window.visualViewport
-        const top = viewport?.offsetTop ?? 0
-        const bottom = top + (viewport?.height ?? window.innerHeight)
-        const rect = balanceDetails.value.getBoundingClientRect()
-        if (rect.bottom > bottom) window.scrollBy({ top: Math.ceil(rect.bottom - bottom), behavior: 'instant' })
-      })
+      nextTick(placeBalancePreview)
+    }
+    const revealPinnedBalanceDetails = () => {
+      if (!balanceDetailsPinned.value || !balanceDetails.value) return
+      // Only explicit expansion may scroll; a floating preview leaves the page in place.
+      const viewport = window.visualViewport
+      const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight)
+      const rect = balanceDetails.value.getBoundingClientRect()
+      if (rect.bottom > bottom) window.scrollBy({ top: Math.ceil(rect.bottom - bottom), behavior: 'instant' })
     }
     const onBalancePointerEnter = event => {
       if (event.pointerType !== 'mouse') return
@@ -445,21 +462,21 @@ export default defineComponent({
     const onBalancePointerLeave = event => {
       if (event.pointerType !== 'mouse') return
       balanceMouseInside = false
-      if (!balanceDetailsPinned) closeBalanceDetails()
+      if (!balanceDetailsPinned.value) closeBalanceDetails()
     }
     const onBalanceFocus = event => { if (event.currentTarget.matches(':focus-visible')) openBalanceDetails() }
     const toggleBalanceDetails = event => {
       const mouseClick = event.pointerType === 'mouse' ||
         (!event.pointerType && event.detail > 0 && balanceMouseInside)
-      if (mouseClick) {
-        // Clicking changes the pin, not the preview while the mouse is inside.
-        balanceDetailsPinned = !balanceDetailsPinned
-        if (balanceMouseInside || balanceDetailsPinned) openBalanceDetails()
-        else closeBalanceDetails()
-        return
+      balanceDetailsPinned.value = !balanceDetailsPinned.value
+      if (balanceDetailsPinned.value) {
+        openBalanceDetails()
+        nextTick(revealPinnedBalanceDetails)
+      } else if (!mouseClick || !balanceMouseInside) {
+        closeBalanceDetails()
+      } else {
+        nextTick(placeBalancePreview)
       }
-      if (balanceDetailsOpen.value) closeBalanceDetails()
-      else openBalanceDetails()
     }
     const sendingPhoneCode = ref(false), unbindingWechat = ref(false), wechatQrLoading = ref(false)
     const wechatQrCodeImageData = ref(''), wechatLoginToken = ref('')
@@ -1217,7 +1234,7 @@ export default defineComponent({
       sendPhoneChangeCode, submitPhoneChange, submitProfile, startWechatBind, handleWechatBindSubModeChange,
       submitWechatCodeBind, unbindWechat, loadProfile, normalizeSMSCodeInput, normalizeWechatCodeInput,
       registerSourceText: buildRegisterSourceLabel, formatDateTime,
-      balanceDisplay, balanceDetails, balanceDetailsOpen, onBalancePointerEnter, onBalancePointerLeave,
+      balanceDisplay, balanceDetails, balanceDetailsOpen, balanceDetailsPinned, balancePreviewBelow, onBalancePointerEnter, onBalancePointerLeave,
       onBalanceFocus, closeBalanceDetails, toggleBalanceDetails,
       deviceLimitText, deviceLimitHint,
       ipLocations, phoneLocations, normalizeLocationKey, formatValueWithLocation, roleText, statusText,
@@ -1269,6 +1286,7 @@ export default defineComponent({
   overflow-wrap: anywhere;
 }
 
+.balance-card { position: relative; }
 .balance-card :deep(.ant-card-body) { justify-content: flex-start; }
 .balance-trigger {
   position: relative;
@@ -1303,7 +1321,34 @@ export default defineComponent({
   padding: 10px;
   border: 1px solid var(--console-border, #dce5e1);
   border-radius: 8px;
+  background: var(--console-surface-secondary, #f8faf9);
   font-size: 12px;
+}
+.balance-details--overlay {
+  --balance-overlay-gap: 8px;
+  position: absolute;
+  z-index: 10;
+  inset-block-end: calc(100% + var(--balance-overlay-gap));
+  inset-inline: 0;
+  margin: 0;
+  background: var(--console-surface, #fff);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .12);
+}
+.balance-details--overlay::before {
+  /* Bridge the gap so the preview stays open while the pointer moves into it. */
+  content: '';
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline: 0;
+  block-size: var(--balance-overlay-gap);
+}
+.balance-details--below {
+  inset-block-start: calc(100% + var(--balance-overlay-gap));
+  inset-block-end: auto;
+}
+.balance-details--below::before {
+  inset-block-start: auto;
+  inset-block-end: 100%;
 }
 .balance-details dd {
   max-width: 100%;
