@@ -564,13 +564,13 @@ func applyScriptDeepThinkingDefault(settings map[string]any) {
 func buildManagedScriptConfig(settings map[string]any) map[string]any {
 	debugMode := settings["script.ui.debugMode"] == true
 	// 面板显示模式为“按住显示”时，客户端仍要先挂上面板（再由按键决定可见性），
-	// 否则显示面板按键永远没有可显示的对象。
+	// 否则显示面板按键永远没有可显示的对象。存量脚本里可能还存着旧的
+	// windows-panel-enabled=false，这里按面板模式统一覆盖，避免下层设置把顶层 panel 顶掉。
 	panelEnabled := false
-	if mode, ok := settings["script.ui.panelMode"].(string); ok && (mode == "hold" || mode == "always") {
-		panelEnabled = true
+	if mode, ok := settings["script.ui.panelMode"].(string); ok {
+		panelEnabled = mode == "hold" || mode == "always"
+		settings["common.settings.windows-panel-enabled"] = panelEnabled
 	}
-	// 托管脚本没有本地 config.json，客户端只能从下发设置里读到深度思考。
-	// 默认开启；脚本所有者显式写过 false 才关闭。
 	config := map[string]any{
 		"settings":            settings,
 		"silentScenario":      true,

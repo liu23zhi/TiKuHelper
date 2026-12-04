@@ -75,6 +75,12 @@ func TestManagedScriptPanelModeControlsMounting(t *testing.T) {
 		if config["panel"] != tc.want {
 			t.Fatalf("panelMode=%q produced panel=%#v, want %#v", tc.mode, config["panel"], tc.want)
 		}
+		// 存量的 windows-panel-enabled 必须跟随面板模式，否则它会在下层设置里把 panel 顶掉。
+		if tc.mode != "" {
+			if got := config["settings"].(map[string]any)["common.settings.windows-panel-enabled"]; got != tc.want {
+				t.Fatalf("panelMode=%q left windows-panel-enabled=%#v, want %#v", tc.mode, got, tc.want)
+			}
+		}
 	}
 }
 
