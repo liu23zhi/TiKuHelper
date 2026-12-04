@@ -25,6 +25,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/controller"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/util"
@@ -33,7 +34,23 @@ import (
 // The actual router, disposable SQLite state, and a real loopback TLS
 // socket. The synthetic lease does not launch any process or external service.
 func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
-	if !hostAdmissionChild(t) {
+	testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t, false)
+}
+
+// D16 A installs the candidate handler only in a separately scoped test
+// router. Neither the production router nor the launch path enables it.
+func TestOwnedReadinessD16LifecycleOverPinnedLoopbackTLS(t *testing.T) {
+	testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t, true)
+}
+
+func testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T, ownedReadiness bool) {
+	t.Helper()
+	if ownedReadiness {
+		const fixtureConfig = `{"database":{"path":"t07-d16-readiness.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+		if !t07IsolatedFixtureChild(t, "T07_D16_READY_WORKSPACE", fixtureConfig, "T07_D16_TLS") {
+			return
+		}
+	} else if !hostAdmissionChild(t) {
 		return
 	}
 	const (
@@ -127,9 +144,22 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 	router := gin.New()
 	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
 	SetAPIRouter(router)
+	var batchRouter *gin.Engine
+	ordinaryBatchPath := batchPath
+	if ownedReadiness {
+		batchRouter = gin.New()
+		batchRouter.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
+		batchRouter.POST(batchPath, middleware.BodyLimit(64<<10), controller.DiagnosticOwnedReadinessBatchHandler)
+		ordinaryBatchPath = "/api/t07-fixture/ordinary-batches"
+		router.POST(ordinaryBatchPath, middleware.BodyLimit(64<<10), controller.UploadDiagnosticReceiptBatch)
+	}
 	var reached atomic.Int64
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached.Add(1)
+		if batchRouter != nil && r.Method == http.MethodPost && r.URL.Path == batchPath {
+			batchRouter.ServeHTTP(w, r)
+			return
+		}
 		router.ServeHTTP(w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -294,6 +324,10 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		EventID: eventID, EventSeq: 1, Time: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		Event: "runtime.error", Level: "error",
 	}
+	if ownedReadiness {
+		scope.Version = "6.3.0"
+		event.Event, event.Level = "sync.success", "info"
+	}
 	packet := func(s extensionlogs.Session, events []extensionlogs.ReceiptEvent) ordinaryBrowserPacket {
 		return ordinaryBrowserPacket{Session: s, ReceiptBatch: extensionlogs.ReceiptBatch{BatchID: batchID, Entries: events}}
 	}
@@ -336,8 +370,39 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 	if invalid.Code != "invalid_batch" {
 		t.Fatal("the consented empty batch did not fail validation")
 	}
+	if ownedReadiness {
+		extraEvent := event
+		extraEvent.Event, extraEvent.Level = "runtime.error", "error"
+		secondEvent := event
+		secondEvent.EventID, secondEvent.EventSeq = "abababab-abab-4bab-8bab-abababababab", 2
+		wrongSeq := event
+		wrongSeq.EventSeq = 2
+		badTime := event
+		badTime.Time = "2026-13-01T01:02:03.000Z"
+		badEventID := event
+		badEventID.EventID = "not-a-uuid"
+		for _, denied := range []struct {
+			name string
+			body []byte
+		}{
+			{"generic allowed event is outside D16", encode(packet(scope, []extensionlogs.ReceiptEvent{extraEvent}))},
+			{"two otherwise valid events", encode(packet(scope, []extensionlogs.ReceiptEvent{event, secondEvent}))},
+			{"not the first event", encode(packet(scope, []extensionlogs.ReceiptEvent{wrongSeq}))},
+			{"invalid event time", encode(packet(scope, []extensionlogs.ReceiptEvent{badTime}))},
+			{"invalid event ID", encode(packet(scope, []extensionlogs.ReceiptEvent{badEventID}))},
+			{"extra envelope field", append([]byte(`{"browser_id":null,`), body[1:]...)},
+			{"extra event field even when null", bytes.Replace(body, []byte(`"entries":[{`), []byte(`"entries":[{"count":null,`), 1)},
+			{"duplicate envelope field", append([]byte(`{"mode":"native_exam",`), body[1:]...)},
+		} {
+			t.Logf("reject outside D16: %s", denied.name)
+			decode(call(http.MethodPost, batchPath, denied.body, http.StatusBadRequest), &invalid)
+			if invalid.Code != "invalid_batch" {
+				t.Fatalf("outside-scope batch did not fail validation: %s", denied.name)
+			}
+		}
+	}
 	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
-		t.Fatalf("the consented empty batch created diagnostic storage: %v", err)
+		t.Fatalf("empty or rejected batches created diagnostic storage: %v", err)
 	}
 
 	// Put a real ordinary receipt in the same owner and launch range so that
@@ -348,8 +413,10 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		http.StatusOK, ordinaryKey, ordinaryInstallation.Credential, "")
 	ordinaryScope := scope
 	ordinaryScope.Mode, ordinaryScope.DeviceID = extensionlogs.ModeExtension, ordinaryID
-	ordinaryPacket := packet(ordinaryScope, []extensionlogs.ReceiptEvent{event})
-	callAs(http.MethodPost, batchPath, encode(ordinaryPacket), http.StatusOK, ordinaryKey, ordinaryInstallation.Credential, "")
+	ordinaryEvent := event
+	ordinaryEvent.Event, ordinaryEvent.Level = "runtime.error", "error"
+	ordinaryPacket := packet(ordinaryScope, []extensionlogs.ReceiptEvent{ordinaryEvent})
+	callAs(http.MethodPost, ordinaryBatchPath, encode(ordinaryPacket), http.StatusOK, ordinaryKey, ordinaryInstallation.Credential, "")
 	readOrdinary := func() ordinaryLogSnapshot {
 		t.Helper()
 		const ordinaryPolicy = "/api/extension-logs/receipt-policy?mode=extension"
@@ -417,6 +484,14 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 	if replayed := call(http.MethodPost, batchPath, body, http.StatusOK); !bytes.Equal(first, replayed) ||
 		!firstBefore.unchanged(readExam(scope, 1)) {
 		t.Fatal("exact replay did not retain the original receipt and unchanged projection")
+	}
+	if ownedReadiness {
+		changed := []byte(strings.NewReplacer(batchID, "acacacac-acac-4cac-8cac-acacacacacac",
+			eventID, "adadadad-adad-4dad-8dad-adadadadadad").Replace(string(body)))
+		call(http.MethodPost, batchPath, changed, http.StatusConflict)
+		if !firstBefore.unchanged(readExam(scope, 1)) {
+			t.Fatal("another logical event changed the first accepted D16 readiness")
+		}
 	}
 	checkReceipt(call(http.MethodPost, batchPath, secondBody, http.StatusOK), second)
 	secondBefore := readExam(second, 2)
@@ -493,4 +568,7 @@ func TestExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T) {
 		t.Fatalf("cold reopen after withdrawal got %d rows, want two exam and one ordinary receipt: %v", len(rows), err)
 	}
 	t.Log("T07_EXAM_TLS empty=400/no storage; one installation, two launch files; replay unchanged; both withdrawn; ordinary file and slot unchanged")
+	if ownedReadiness {
+		t.Log("T07_D16_TLS strict isolated route; extra data and second logical event refused; exact replay and withdrawals verified; ordinary control unchanged")
+	}
 }

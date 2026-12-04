@@ -87,7 +87,79 @@ type diagnosticReceiptResponse struct {
 	AcceptedIDs []string              `json:"accepted_event_ids"`
 }
 
+// This wire shape is intentionally narrower than the ordinary receipt packet.
+// Check exact, required keys before decoding: encoding/json alone accepts
+// duplicate and case-folded keys and treats null as an omitted scalar.
+type ownedDiagnosticReadinessPacket diagnosticPacket
+
+func (p *ownedDiagnosticReadinessPacket) UnmarshalJSON(data []byte) error {
+	fields := exactOwnedReadinessFields(data, "mode", "version", "device_id", "launch_id", "batch_id", "entries")
+	if fields == nil {
+		return extensionlogs.ErrBatch
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(fields["entries"], &entries) != nil || len(entries) != 1 ||
+		exactOwnedReadinessFields(entries[0], "event_id", "event_seq", "time", "event", "level") == nil {
+		return extensionlogs.ErrBatch
+	}
+	var packet diagnosticPacket
+	if json.Unmarshal(data, &packet) != nil || packet.Mode != extensionlogs.ModeExam {
+		return extensionlogs.ErrBatch
+	}
+	e := packet.Entries[0]
+	if e.Event != "sync.success" || e.Level != "info" || e.EventSeq != 1 {
+		return extensionlogs.ErrBatch
+	}
+	*p = ownedDiagnosticReadinessPacket(packet)
+	return nil
+}
+
+func exactOwnedReadinessFields(data []byte, keys ...string) map[string]json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return nil
+	}
+	fields := make(map[string]json.RawMessage, len(keys))
+	for _, key := range keys {
+		fields[key] = nil
+	}
+	remaining := len(keys)
+	for dec.More() {
+		token, err := dec.Token()
+		key, _ := token.(string)
+		if prev, known := fields[key]; err != nil || !known || prev != nil {
+			return nil
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil || bytes.Equal(value, []byte("null")) {
+			return nil
+		}
+		fields[key] = value
+		remaining--
+	}
+	if token, err := dec.Token(); err != nil || token != json.Delim('}') || remaining != 0 {
+		return nil
+	}
+	return fields
+}
+
 func UploadDiagnosticReceiptBatch(c *gin.Context) {
+	uploadDiagnosticReceiptBatch(c, false)
+}
+
+// DiagnosticOwnedReadinessBatchHandler is for a private, explicitly mounted
+// first-party readiness test service only. The production router continues to
+// use UploadDiagnosticReceiptBatch and never mounts this handler.
+func DiagnosticOwnedReadinessBatchHandler(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !service.IsConfiguredSiteAuthority(c.Request.Host) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	uploadDiagnosticReceiptBatch(c, true)
+}
+
+func uploadDiagnosticReceiptBatch(c *gin.Context, ownedReadinessOnly bool) {
 	if !agreementTLS(c, "diagnostic_receipt") {
 		return
 	}
@@ -95,7 +167,16 @@ func UploadDiagnosticReceiptBatch(c *gin.Context) {
 		return
 	}
 	var b diagnosticPacket
-	if !readLogJSON(c, &b, 64<<10) {
+	if ownedReadinessOnly {
+		var raw json.RawMessage
+		if !readLogJSON(c, &raw, 64<<10) {
+			return
+		}
+		if err := json.Unmarshal(raw, (*ownedDiagnosticReadinessPacket)(&b)); err != nil {
+			diagnosticReceiptError(c, err)
+			return
+		}
+	} else if !readLogJSON(c, &b, 64<<10) {
 		return
 	}
 	var proof extensionlogs.ReceiptProof
