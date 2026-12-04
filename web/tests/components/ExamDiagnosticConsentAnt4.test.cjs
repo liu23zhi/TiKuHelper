@@ -3,9 +3,9 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const web = process.env.TIKU_WEB_SOURCE || path.resolve(__dirname, '../..')
 
-const SECRET_REF = 'private-server-ref-of-my-consent_1'
-const ACTIVE = { consentRef: SECRET_REF, version: 'v1.0', acceptedAt: '2026-12-02T21:15:16Z', epoch: 1 }
-const LIST = '/api/user/diagnostic-agreements'
+const SECRET_REF = 'private-server-ref-of-another-account_1'
+const ACTIVE = { consentRef: SECRET_REF, version: 'v1.0', acceptedAt: '2026-12-02T21:15:16Z', epoch: 1, userId: 1302, deviceId: '11111111-aaaa-4aaa-8aaa-123456789abc' }
+const LIST = '/api/admin/agreements/diagnostic-consents'
 const WITHDRAW = LIST + '/withdraw'
 const calls = []
 const replies = []
@@ -19,7 +19,7 @@ async function settle() {
 }
 const status = (number, data) => ({ status: number, data })
 const list = (items = [ACTIVE], more = false) => status(200, { items, more })
-const setAccount = id => user.setStoredCurrentUser({ id, username: 'owner-' + id, role: 'user' })
+const setAccount = id => user.setStoredCurrentUser({ id, username: 'owner-' + id, role: 'admin', status: 'enabled' })
 
 function setup() {
   if (!widget) {
@@ -33,7 +33,7 @@ function setup() {
     try {
       axios.defaults.adapter = async config => {
         const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
-        calls.push({ url: config.url, method: config.method, body, withCredentials: config.withCredentials })
+        calls.push({ url: config.url, method: config.method, body, params: config.params, withCredentials: config.withCredentials })
         const next = replies.shift()
         assert.ok(next, 'unexpected privacy request')
         return { ...await next(), config, headers: {} }
@@ -44,7 +44,7 @@ function setup() {
     }
   }
   setAccount(7701)
-  wrapper = mount(widget, { attachTo: document.body, global: { plugins: [Antd] } })
+  wrapper = mount(widget, { attachTo: document.body, props: { adminRequest: request => request() }, global: { plugins: [Antd] } })
 }
 const respond = response => replies.push(() => Promise.resolve(response))
 const open = () => wrapper.get('[data-exam-consent-read]').trigger('click')
@@ -66,10 +66,16 @@ test('existing consent lists only after a local action; cancellation writes noth
   assert.equal(calls.length, 0)
   respond(list())
   await open(); await settle()
-  assert.deepEqual(calls, [{ url: LIST, method: 'get', body: undefined, withCredentials: true }])
+  assert.deepEqual(calls, [{ url: LIST, method: 'get', body: undefined, params: { limit: 25, offset: 0 }, withCredentials: true }])
   assert.match(wrapper.text(), /v1\.0.*2026-12-03 05:15:16/s)
   assert.ok(!wrapper.html().includes(SECRET_REF), 'opaque reference is not rendered')
-  await choose()
+  assert.match(wrapper.get('[data-exam-consent-choose]').attributes('aria-label'), /撤回同意.*1302.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
+  await choose(); await settle()
+  const cancel = wrapper.get('[data-exam-consent-cancel]')
+  const confirmButton = wrapper.get('[data-exam-consent-confirm]')
+  assert.equal(document.activeElement, cancel.element, 'focus must not default to the destructive action')
+  const description = wrapper.get('#' + confirmButton.attributes('aria-describedby'))
+  assert.match(description.text(), /用户 ID.*1302.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
   assert.match(wrapper.text(), /不会.*解绑|不影响.*设备/s)
   assert.equal(calls.length, 1, 'opening confirmation is not withdrawal')
   await wrapper.get('[data-exam-consent-cancel]').trigger('click')
@@ -79,8 +85,8 @@ test('existing consent lists only after a local action; cancellation writes noth
   respond(list([]))
   await confirm(); await settle()
   assert.deepEqual(calls.slice(1), [
-    { url: WITHDRAW, method: 'post', body: { consentRef: SECRET_REF, epoch: 1 }, withCredentials: true },
-    { url: LIST, method: 'get', body: undefined, withCredentials: true },
+    { url: WITHDRAW, method: 'post', body: { consentRef: SECRET_REF, epoch: 1 }, params: undefined, withCredentials: true },
+    { url: LIST, method: 'get', body: undefined, params: { limit: 25, offset: 0 }, withCredentials: true },
   ])
   assert.match(wrapper.text(), /已撤回/)
   assert.match(wrapper.text(), /暂无可撤回/)
@@ -94,7 +100,7 @@ test('stale consent refreshes without retrying; network error does not turn into
   respond(list([{ ...ACTIVE, epoch: 3 }], true))
   await confirm(); await settle()
   assert.match(wrapper.text(), /状态已变化/)
-  assert.match(wrapper.text(), /仅显示部分/)
+  assert.equal(wrapper.find('[data-exam-consent-next]').exists(), true)
   assert.doesNotMatch(wrapper.text(), /已撤回|UNSAFE_RAW_ERROR/)
   assert.equal(calls.filter(call => call.method === 'post').length, 1)
   await choose()
@@ -167,4 +173,53 @@ test('an old withdrawal acknowledgement cannot produce success or refresh after 
   await settle()
   assert.equal(calls.length, 2)
   assert.doesNotMatch(wrapper.text(), /已撤回|v1\.0/)
+})
+
+test('same-account session replacement clears a pending read and then a selected record without replaying either', async () => {
+  setup()
+  let resolve
+  replies.push(() => new Promise(done => { resolve = done }))
+  await open(); await settle()
+  user.advanceCurrentSessionRevision()
+  resolve(list()); await settle()
+  assert.doesNotMatch(wrapper.text(), /v1\.0|正在读取/)
+  assert.equal(calls.length, 1)
+  respond(list()); await open(); await settle(); await choose()
+  const detachedConfirm = wrapper.get('[data-exam-consent-confirm]').element
+  const key = 'adapter_session_revision'
+  const newValue = 'another-tab-fixture-revision'
+  window.localStorage.setItem(key, newValue)
+  window.dispatchEvent(new window.StorageEvent('storage', { key, newValue, storageArea: window.localStorage }))
+  detachedConfirm.click(); await settle()
+  assert.equal(calls.length, 2, 'stale confirmation cannot dispatch a withdrawal')
+  assert.equal(wrapper.find('[data-exam-consent-confirm]').exists(), false)
+  respond(list()); await open(); await settle()
+  assert.equal(calls.length, 3, 'the replacement session can still query explicitly')
+  assert.match(wrapper.text(), /v1\.0/)
+})
+
+test('starts with all accounts, pages the explicit query and reapplies an edited user ID only on submit', async () => {
+  setup()
+  respond(list([ACTIVE], true))
+  await open(); await settle()
+  respond(list([{ ...ACTIVE, userId: 1303 }]))
+  await wrapper.get('[data-exam-consent-next]').trigger('click'); await settle()
+  assert.match(wrapper.text(), /第 2 页/)
+  assert.match(wrapper.text(), /用户 ID.*1303/s)
+  const filter = wrapper.get('[data-exam-consent-user-id]')
+  await filter.setValue('01')
+  await open(); await settle()
+  assert.match(wrapper.text(), /输入有效的用户 ID/)
+  assert.equal(calls.length, 2)
+  await filter.setValue('1302')
+  assert.equal(calls.length, 2)
+  respond(list([ACTIVE]))
+  await open(); await settle()
+  assert.deepEqual(calls.map(c => c.params), [
+    { limit: 25, offset: 0 },
+    { limit: 25, offset: 25 },
+    { limit: 25, offset: 0, userId: 1302 },
+  ])
+  assert.match(wrapper.text(), /用户 ID.*1302/s)
+  assert.equal(wrapper.find('[data-exam-consent-previous]').exists(), false)
 })

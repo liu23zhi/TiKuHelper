@@ -11,7 +11,7 @@ const user = require('../../src/utils/currentUser.js')
 
 const route = '/agreement-admin'
 const base = '/api/admin/agreements'
-const diagnostics = '/api/user/diagnostic-agreements'
+const diagnostics = base + '/diagnostic-consents'
 const admin = { id: 18, role: 'admin', status: 'enabled' }
 const member = { id: 27, role: 'user', status: 'enabled' }
 const doc = { id: 11, revision: 4, version: 'demo-2', summary: '合成摘要', body: '<strong data-fixture="markup">合成正文</strong>\n第二行' }
@@ -95,10 +95,11 @@ test('restricted navigation hides the page from members and direct route is guar
   assert.equal(router.resolve(route).name, 'agreement-admin')
 })
 
-test('exam diagnostic consent is nested in admin consent records and stays scoped to the signed-in account', async () => {
+test('admin consent records allow withdrawing a matching diagnostic consent of another account', async () => {
   const ref = 'private-fixture-consent'
   const active = { consentRef: ref, epoch: 1, version: release.version, acceptedAt: '2026-11-27T02:03:04Z' }
-  const auditRow = { ...consent, userId: admin.id }
+  const auditRow = { ...consent, deviceId: '11111111-aaaa-4aaa-8aaa-123456789abc' }
+  Object.assign(active, { userId: auditRow.userId, deviceId: auditRow.deviceId })
   let withdrawn = false
   respond = c => {
     if (c.path === diagnostics) return ok({ items: withdrawn ? [] : [active], more: false })
@@ -119,20 +120,52 @@ test('exam diagnostic consent is nested in admin consent records and stays scope
   assert.match(records.text(), /考试诊断回传/)
   const auditTable = () => records.get('[aria-label="协议同意记录列表"]')
   assert.match(auditTable().text(), /已同意/)
+  await records.get('[data-exam-consent-user-id]').setValue(String(auditRow.userId))
+  assert.equal(calls.some(c => c.path.startsWith(diagnostics)), false, 'editing the filter never sends a request')
   await records.get('[data-exam-consent-read]').trigger('click'); await settle()
-  assert.match(records.text(), /协议 demo-1/)
+  const activeList = records.get('[aria-label="当前有效的考试诊断同意"]')
+  assert.match(activeList.text(), /用户 ID.*38.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc.*协议.*demo-1/s)
   assert.equal(records.html().includes(ref), false, 'opaque identifier does not appear in DOM')
   await records.get('[data-exam-consent-choose]').trigger('click'); await settle()
+  assert.match(records.get('[role="group"]').text(), /用户 ID.*38.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
   await records.get('[data-exam-consent-confirm]').trigger('click'); await settle()
   assert.match(records.text(), /已撤回这一条考试诊断同意/)
   assert.match(records.text(), /暂无可撤回/)
   assert.match(auditTable().text(), /已撤回/)
   assert.equal(calls.filter(c => c.path === base + '/records').length, 2, 'confirmed withdrawal refreshes the audit table')
   assert.deepEqual(calls.filter(c => c.path.startsWith(diagnostics)), [
-    { path: diagnostics, method: 'get', params: undefined, data: null },
+    { path: diagnostics, method: 'get', params: { limit: 25, offset: 0, userId: 38 }, data: null },
     { path: diagnostics + '/withdraw', method: 'post', params: undefined, data: { consentRef: ref, epoch: 1 } },
-    { path: diagnostics, method: 'get', params: undefined, data: null },
+    { path: diagnostics, method: 'get', params: { limit: 25, offset: 0, userId: 38 }, data: null },
   ])
+})
+
+test('diagnostic consent 403 hides all management content through the existing admin permission gate', async () => {
+  respond = c => {
+    if (c.path === diagnostics) return forbidden
+    if (c.path === info) return ok(admin)
+    return null
+  }
+  const w = await open()
+  await w.get('[data-exam-consent-read]').trigger('click'); await settle()
+  assert.match(w.text(), /服务器已拒绝管理访问/)
+  assert.equal(w.find('[data-exam-consent-read]').exists(), false)
+  assert.equal(w.find('[aria-label="同意记录筛选"]').exists(), false)
+  assert.equal(calls.filter(c => c.path === diagnostics).length, 1)
+  assert.equal(calls.filter(c => c.path === info).length, 1)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('a stale diagnostic denial cannot block the same account after its session was replaced', async () => {
+  const denied = deferred()
+  respond = c => c.path === diagnostics && denied.promise
+  const w = await open()
+  await w.get('[data-exam-consent-read]').trigger('click'); await settle()
+  user.advanceCurrentSessionRevision()
+  denied.resolve(forbidden); await settle()
+  assert.doesNotMatch(w.text(), /服务器已拒绝管理访问|正在读取当前考试诊断同意/)
+  assert.equal(w.find('[data-exam-consent-read]').exists(), true)
+  assert.equal(calls.some(c => c.path === info), false)
 })
 
 test('admin browses multiple draft summaries and previews the server body as inert text', async () => {

@@ -1,9 +1,9 @@
 import request from '@/utils/request'
 
-const endpoint = '/api/user/diagnostic-agreements'
+const endpoint = '/api/admin/agreements/diagnostic-consents'
 
-export function listExamDiagnosticConsents(signal) {
-  return request({ url: endpoint, method: 'get', signal, errorFeedback: 'local', retryPolicy: 'single' })
+export function listExamDiagnosticConsents(params, signal) {
+  return request({ url: endpoint, method: 'get', params, signal, errorFeedback: 'local', retryPolicy: 'single' })
 }
 
 export function withdrawExamDiagnosticConsent(consentRef, epoch, signal) {

@@ -166,6 +166,24 @@ export function resolveHomePath(user) {
 const SESSION_REVISION_STORAGE_KEY = 'adapter_session_revision'
 let sessionRevision = ''
 let sessionRevisionMemoryOnly = false
+const sessionRevisionListeners = new Set()
+
+// Opt-in invalidation for sensitive page state that can outlive an in-tab or cross-tab login.
+export function useCurrentSessionRevision() {
+  const host = window
+  const revision = shallowRef(getCurrentSessionRevision())
+  const sync = () => { revision.value = getCurrentSessionRevision() }
+  const onStorage = event => {
+    if (event.key === SESSION_REVISION_STORAGE_KEY || event.key === null) sync()
+  }
+  sessionRevisionListeners.add(sync)
+  host.addEventListener('storage', onStorage)
+  onScopeDispose(() => {
+    host.removeEventListener('storage', onStorage)
+    sessionRevisionListeners.delete(sync)
+  })
+  return shallowReadonly(revision)
+}
 
 export function getCurrentSessionRevision() {
   if (!sessionRevisionMemoryOnly) {
@@ -187,4 +205,5 @@ export function advanceCurrentSessionRevision() {
     // A failed write must not let an older persisted revision replace this one.
     sessionRevisionMemoryOnly = true
   }
+  for (const sync of sessionRevisionListeners) sync()
 }

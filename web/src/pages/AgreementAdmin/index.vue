@@ -180,7 +180,7 @@
           <span>第 {{ 1 + records.offset / PAGE_SIZE }} 页</span>
           <a-button v-if="records.hasNext" data-action="next-records" :onClick="owned(turnPage, 'records', 1)">下一页</a-button>
         </div>
-        <ExamDiagnosticConsentPanel @withdrawn="loadPage('records', records.offset)" />
+        <ExamDiagnosticConsentPanel :admin-request="diagnosticAdminRequest" @withdrawn="loadPage('records', records.offset)" />
       </ConsolePanel>
 
       <a-modal v-if="dialog" :key="dialog.key" :open="true" :title="titles[dialog.mode]"
@@ -439,6 +439,14 @@ async function adminRequest(request, owner) {
   }
   return result
 }
+const diagnosticAdminRequest = computed(() => {
+  const owner = capture()
+  return request => {
+    const session = getCurrentSessionRevision()
+    const live = () => owner() && session === getCurrentSessionRevision()
+    return live() ? adminRequest(request, live) : undefined
+  }
+})
 
 function applyContacts(channels) {
   for (const { kind } of publicContactKinds) contacts.fields[kind] = channels.find(row => row.kind === kind)?.value ?? ''

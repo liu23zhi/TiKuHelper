@@ -106,6 +106,11 @@ func SetAPIRouter(router *gin.Engine) {
 	adminAgreements.GET("/releases/diff", controller.AgreementReleaseDiff)
 	adminAgreements.GET("/records", controller.AgreementAuditRecords)
 
+	adminDiagnosticConsents := apiRouter.Group("/admin/agreements/diagnostic-consents",
+		controller.RequireAdminExamConsentTLS, controller.Auth, middleware.RequireAdmin, controller.RequireEnabledAdminExamConsent)
+	adminDiagnosticConsents.GET("", controller.AdminExamConsents)
+	adminDiagnosticConsents.POST("/withdraw", controller.WithdrawAdminExamConsent)
+
 	apiRouter.POST("/upload", controller.Auth, middleware.RequireAdmin, controller.UploadFile)
 	// EXE uploads need a larger multipart envelope than ordinary API requests.
 	scriptUploadRouter := router.Group("/api/script-versions")
