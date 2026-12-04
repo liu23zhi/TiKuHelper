@@ -16,13 +16,10 @@ import (
 // 否则新用户 level_id=0 就是「无等级」，前端要么显示空白要么到处特判。
 // rank 从 1 起，0 一律表示「无等级」（等级被删或全部停用时的兜底）。
 //
-// device_limit 全部留 0：C3（设备池）本轮不实现，这一列只是契约占位，
-// 没有任何业务读取它。C3 落地时改这一列即可，不必再动表结构。
+// 空库只初始化一条无门槛的基础等级。设备数量 0 表示不限，仍保留
+// 设备登记、身份验证、封禁和已有账号的显式名额覆盖。
 var defaultUserLevels = []entity.UserLevel{
 	{Name: "基础会员", Rank: 1, MinRechargeTotal: 0, MinConsumptionTotal: 0, DeviceLimit: 0, Enabled: true, Description: "注册即有，不设门槛"},
-	{Name: "进阶会员", Rank: 2, MinRechargeTotal: 100, MinConsumptionTotal: 0, DeviceLimit: 0, Enabled: true, Description: "累计充值满 100"},
-	{Name: "资深会员", Rank: 3, MinRechargeTotal: 500, MinConsumptionTotal: 100, DeviceLimit: 0, Enabled: true, Description: "累计充值满 500 且累计消费满 100"},
-	{Name: "核心会员", Rank: 4, MinRechargeTotal: 2000, MinConsumptionTotal: 500, DeviceLimit: 0, Enabled: true, Description: "累计充值满 2000 且累计消费满 500"},
 }
 
 // ensureUserLevelSchema 建等级体系的两张表，并给 users 补 level_id 列。

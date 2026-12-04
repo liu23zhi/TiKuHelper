@@ -100,8 +100,8 @@ func TestEnsureRiskSchemaCreatesTablesIndexesAndSeeds(t *testing.T) {
 		if rule.Threshold != expected {
 			t.Fatalf("rule %s threshold = %v, want %v", rule.RuleID, rule.Threshold, expected)
 		}
-		if !rule.Enabled {
-			t.Fatalf("rule %s must be enabled by default (112 号安全阀)", rule.RuleID)
+		if rule.Enabled {
+			t.Fatalf("fresh default rule %s unexpectedly enabled", rule.RuleID)
 		}
 		if rule.Name == "" || rule.Severity == "" {
 			t.Fatalf("rule %s missing name/severity: %+v", rule.RuleID, rule)
@@ -464,14 +464,6 @@ func TestSeedDefaultRiskRulesBackfillsMissingRulesOnExistingInstance(t *testing.
 	if err := db.Create(&legacy).Error; err != nil {
 		t.Fatalf("seed legacy rule: %v", err)
 	}
-	// ⚠️ 必须**两步**：Enabled 的 tag 是 `default:true`，GORM 会把等于默认值的字段
-	// 从 INSERT 里省略，所以 `Create(&RiskRule{Enabled:false})` 会被静默写成 true。
-	// 这条陷阱 `entity/risk.go:431-434` 早就记过（「若将来要新建一条停用规则，
-	// 必须走 Create 之后 Update 两步」）—— 本用例正是第一个踩到它的场景。
-	if err := db.Model(&entity.RiskRule{}).Where("rule_id = ?", entity.RiskRuleIDDebtUser).
-		UpdateColumn("enabled", false).Error; err != nil {
-		t.Fatalf("disable legacy rule: %v", err)
-	}
 	// 前置自检：确认停用真的落库了，否则下面的「不被覆盖」断言会恒真。
 	var precheck entity.RiskRule
 	if err := db.Session(&gorm.Session{NewDB: true}).
@@ -527,13 +519,13 @@ func TestSeedDefaultRiskRulesBackfillsMissingRulesOnExistingInstance(t *testing.
 		t.Fatalf("重复执行后行数 = %d，期望 %d（种子必须幂等）", after, len(defaults))
 	}
 
-	// 4) 新增的规则必须是启用的 —— 否则补齐了也不生效。
+	// 4) 新增规则补齐配置，但必须保持关闭，等待管理员显式启用。
 	for _, d := range defaults {
 		if d.RuleID == entity.RiskRuleIDDebtUser {
 			continue
 		}
-		if !got[d.RuleID].Enabled {
-			t.Errorf("补齐的规则 %q 未启用，仍然不会生效", d.RuleID)
+		if got[d.RuleID].Enabled {
+			t.Errorf("补齐的规则 %q 被自动启用", d.RuleID)
 		}
 	}
 }

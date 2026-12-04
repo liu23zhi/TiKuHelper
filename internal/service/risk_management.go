@@ -138,16 +138,8 @@ func CreateRiskRule(db *gorm.DB, input RiskRuleInput, actorID int32) (RiskRuleRe
 		Type: typeDefault.RuleID, ConfigJSON: config, ResponsePolicyJSON: policy, Severity: strings.TrimSpace(input.Severity), Enabled: input.Enabled,
 		Threshold: input.Threshold, ThrottleSeconds: input.ThrottleSeconds, Source: "custom", CreatedBy: actorID, UpdatedBy: actorID}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		// GORM can replace an explicitly false bool with the column default on INSERT.
-		row.Enabled = true
 		if err := tx.Create(&row).Error; err != nil {
 			return err
-		}
-		if !input.Enabled {
-			if err := tx.Model(&entity.RiskRule{}).Where("rule_id = ?", ruleID).UpdateColumn("enabled", false).Error; err != nil {
-				return err
-			}
-			row.Enabled = false
 		}
 		if err := persistRiskRuleThreshold(tx, row); err != nil {
 			return err
@@ -229,7 +221,7 @@ func SetRiskRuleEnabledManaged(db *gorm.DB, ruleID string, enabled bool, actorID
 				return fmt.Errorf("%w：%s", ErrRiskRuleUnknown, ruleID)
 			}
 			row = entity.RiskRule{RuleID: ruleID, Name: defaultRule.Name, Description: defaultRule.Description,
-				Type: ruleID, ConfigJSON: `{}`, Severity: defaultRule.Severity, Enabled: true, Threshold: defaultRule.Threshold,
+				Type: ruleID, ConfigJSON: `{}`, Severity: defaultRule.Severity, Enabled: enabled, Threshold: defaultRule.Threshold,
 				ThrottleSeconds: defaultRule.ThrottleSeconds, Source: "builtin"}
 			if err := tx.Create(&row).Error; err != nil {
 				return err

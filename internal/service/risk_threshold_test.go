@@ -454,8 +454,7 @@ func TestSetRiskRuleEnabledStopsWarnings(t *testing.T) {
 
 // 判据：停用「仅靠代码默认值补齐」的规则时要建行。
 //
-// 若只 Update 不 Create，下次 loadRiskRules 又按默认启用 →
-// 表现为「停用了但没生效」，且没有任何报错。
+// 保留显式状态行，不能只更新不存在的记录。
 func TestSetRiskRuleEnabledCreatesRowWhenMissing(t *testing.T) {
 	db := newRiskAlertTestDB(t)
 	seedRiskRules(t, db)
@@ -480,37 +479,32 @@ func TestSetRiskRuleEnabledCreatesRowWhenMissing(t *testing.T) {
 	}
 }
 
-// 判据：行不存在时「停用」必须真的让规则停止告警。
-//
-// ⚠️ 这条与 TestSetRiskRuleEnabledStopsWarnings 不重复：那条的行是 seedRiskRules 建好的，
-// 走 UpdateColumn 分支；这条的行被删掉，走「Create 建行」分支 ——
-// 而 Create 分支有 `default:true` 的坑（零值 false 被数据库默认值覆盖）。
-// 实测：去掉 Create 后的 UpdateColumn 补写，只有本用例会红，
-// StopsWarnings 仍绿（它走不到那条分支）—— 所以两条都必须存在。
+// A builtin without a row is disabled. Explicitly enabling creates a
+// persisted rule; disabling it keeps historical warnings but emits no new one.
 func TestSetRiskRuleEnabledWithoutRowActuallyStopsWarnings(t *testing.T) {
 	db := newRiskAlertTestDB(t)
-	seedRiskRules(t, db)
 	now := riskR1TestTime()
-	// 先删掉该规则的行（模拟「只有代码默认值」的部署）。
-	if err := db.Where("rule_id = ?", "ticket_flood").Delete(&entity.RiskRule{}).Error; err != nil {
-		t.Fatalf("delete row: %v", err)
-	}
-	// 6 单 ≥ 默认阈值 5 → 前置必须告警。
 	for i := 0; i < 6; i++ {
 		seedRiskTicket(t, db, 888, entity.TicketOriginUser, now.Add(-time.Duration(i)*time.Minute))
 	}
 	if _, err := EvaluateDebtAlerts(db, now); err != nil {
-		t.Fatalf("evaluate: %v", err)
+		t.Fatalf("evaluate default: %v", err)
+	}
+	if got := countRuleWarnings(t, db, "ticket_flood"); got != 0 {
+		t.Fatalf("missing rule must not emit a warning before opt-in, got %d", got)
+	}
+	if _, err := SetRiskRuleEnabledWithDB(db, "ticket_flood", true); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if _, err := EvaluateDebtAlerts(db, now); err != nil {
+		t.Fatalf("evaluate after enable: %v", err)
 	}
 	if got := countRuleWarnings(t, db, "ticket_flood"); got != 1 {
-		t.Fatalf("前置条件：行不存在时按默认启用，6 单必须告警，实际 %d 条", got)
+		t.Fatalf("explicitly enabled rule must emit one warning, got %d", got)
 	}
-
-	// 停用（此时表里没有行 → 走 Create 分支）。
 	if _, err := SetRiskRuleEnabledWithDB(db, "ticket_flood", false); err != nil {
 		t.Fatalf("disable: %v", err)
 	}
-	// 次日再评估：必须不再产生新告警。
 	nextDay := now.AddDate(0, 0, 1)
 	for i := 0; i < 6; i++ {
 		seedRiskTicket(t, db, 889, entity.TicketOriginUser, nextDay.Add(-time.Duration(i)*time.Minute))
@@ -519,8 +513,7 @@ func TestSetRiskRuleEnabledWithoutRowActuallyStopsWarnings(t *testing.T) {
 		t.Fatalf("evaluate after disable: %v", err)
 	}
 	if got := countRuleWarnings(t, db, "ticket_flood"); got != 1 {
-		t.Fatalf("行不存在时停用后必须不再告警（应仍 1 条），实际 %d 条。"+
-			"若为 2 说明 Create 分支的 enabled=false 被数据库默认值覆盖了", got)
+		t.Fatalf("one historical warning and no new warning expected, got %d", got)
 	}
 }
 

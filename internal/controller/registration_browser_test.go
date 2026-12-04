@@ -138,6 +138,10 @@ func TestRegistrationBrowserFromStatusToCommittedAccountsAndAlert(t *testing.T) 
 	if res := request("POST", "/api/user/register", body, a); res.Code != 200 {
 		t.Fatalf("wechat registration failed: %d %s", res.Code, res.Body.String())
 	}
+	eval(0) // Fresh rules do not act before an administrator opts in.
+	if _, err := service.SetRiskRuleEnabledManaged(db, entity.RiskRuleIDDeviceRegisterBurst, true, 7); err != nil {
+		t.Fatal(err)
+	}
 	eval(1)
 	eval(0)
 	var w entity.RiskWarning

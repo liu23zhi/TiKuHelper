@@ -220,7 +220,7 @@ func seedDefaultRiskRules(db *gorm.DB) error {
 			RuleID:          item.RuleID,
 			Name:            item.Name,
 			Severity:        item.Severity,
-			Enabled:         true,
+			Enabled:         false,
 			Threshold:       item.Threshold,
 			ThrottleSeconds: item.ThrottleSeconds,
 			Description:     item.Description,

@@ -85,7 +85,7 @@ func newRiskAlertTestDBNamed(t *testing.T, rawName string) *gorm.DB {
 	return db
 }
 
-// seedRiskRules 写入**全部**代码默认规则（欠款 3 条 + 行为规则），与 registry 种子同值。
+// seedRiskRules 在检测器测试中显式启用全部规则，只沿用内置阈值与节流值；真实新库默认关闭。
 //
 // ⚠️ 必须用 entity.DefaultRiskRules() 而不是只写欠款三条：R1（multi_account_ip）
 // 落地后，写死三条会让所有涉及行为规则的用例在「规则行不存在」的兜底路径上跑 ——
@@ -955,7 +955,7 @@ func TestRiskEvaluateDebtAlertsRespectsDisabledRules(t *testing.T) {
 	}
 }
 
-// 规则行被删光时用代码默认值兜底：少一条规则等于少一道闸。
+// 无持久化规则行时仍显示内置目录和阈值，但不启用缺失规则。
 //
 // ⚠️ 这里的阈值断言必须写**字面量 100 / 1000 / 5000 / 5**，不能写成
 // `rule.Threshold != riskDefaultThreshold(rule.RuleID)` —— 那是拿函数输出和它自己比，
@@ -999,8 +999,8 @@ func TestLoadRiskRulesFallsBackToCodeDefaults(t *testing.T) {
 	}
 	seen := make(map[string]bool, len(rules))
 	for _, rule := range rules {
-		if !rule.Enabled {
-			t.Fatalf("fallback rule %s must be enabled", rule.RuleID)
+		if rule.Enabled {
+			t.Fatalf("fallback rule %s unexpectedly enabled", rule.RuleID)
 		}
 		want, ok := wantThreshold[rule.RuleID]
 		if !ok {

@@ -464,9 +464,8 @@ func riskRuleThreshold(db *gorm.DB, rule entity.RiskRule, fallback float64) floa
 
 // loadRiskRules 读取规则行并按默认值补齐缺失的规则。
 //
-// 缺失规则（表还没建/行被删）**不能**被静默跳过：少一条规则等于少一道闸，
-// 而且不会有任何报错。所以这里用代码默认值补齐，并把「行不存在」当成
-// 「用默认值、按默认启用」处理。
+// 缺表或缺行仍显示内置规则和默认阈值，但只有持久化的显式开关才启用规则。
+// 已软删除的规则仍不恢复。
 //
 // 遍历 entity.DefaultRiskRules()（欠款 + 行为）：任何新规则只要登记在默认值里，
 // 判定链就自动拿到它，不需要再改这个函数 —— 这是 R1 范式的一部分。
@@ -517,7 +516,7 @@ func loadRiskRules(db *gorm.DB) ([]entity.RiskRule, error) {
 			ConfigJSON:      `{}`,
 			Source:          "builtin",
 			Severity:        item.Severity,
-			Enabled:         true,
+			Enabled:         false,
 			Threshold:       item.Threshold,
 			ThrottleSeconds: item.ThrottleSeconds,
 			Description:     item.Description,

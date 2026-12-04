@@ -421,13 +421,9 @@ type RiskRule struct {
 	Name   string `gorm:"column:name;type:varchar(128);not null;default:''" json:"name"`
 	// Severity 取 high / medium / low（96 §2.1）。
 	Severity string `gorm:"column:severity;type:varchar(16);not null;default:'medium'" json:"severity"`
-	// Enabled 单条开关。
-	//
-	// ⚠️ 带 `default:true` 的已知陷阱（本仓 blacklist.go / review_rebate.go 都记过）：
-	// GORM 会把**等于默认值**的字段从 INSERT 里省略，所以 `Create(&riskRule{Enabled: false})`
-	// 会被静默写成 true。本表种子全部是 true，不受影响；若将来要新建一条停用规则，
-	// 必须走「Create 之后 Update enabled=false」两步。
-	Enabled bool `gorm:"column:enabled;not null;default:true" json:"enabled"`
+	// Enabled requires an explicit opt-in. The model default also keeps
+	// GORM from substituting true for a disabled rule on insert.
+	Enabled bool `gorm:"column:enabled;not null;default:false" json:"enabled"`
 	// Threshold 是阈值（金额，元）。种子写入代码默认值，运营可直接改这一列；
 	// `risk_rule_<rule_id>_threshold` 系统设置仍然优先（见 service.resolveRiskRuleThreshold）。
 	Threshold float64 `gorm:"column:threshold;type:decimal(18,6);not null;default:0" json:"threshold"`

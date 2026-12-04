@@ -96,6 +96,9 @@ func TestParsePositiveIntSetting(t *testing.T) {
 // 等到 risk_warnings 出现行。
 func TestStartRiskAlertEvaluationWorkerEvaluatesAndWrites(t *testing.T) {
 	db := newRiskAlertTestDB(t)
+	if _, err := SetRiskRuleEnabledManaged(db, entity.RiskRuleIDDebtUser, true, 7); err != nil {
+		t.Fatal(err)
+	}
 	seedDebtUserForWorker(t, db, "worker-debt-user", -500)
 
 	before := countRiskWarnings(t, db)

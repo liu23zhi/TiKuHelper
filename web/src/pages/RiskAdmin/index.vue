@@ -1173,7 +1173,7 @@ export default {
           : await createRiskRule({
             ...payload,
             type: ruleDraft.type,
-            enabled: true,
+            enabled: false,
           })
         if (!owns()) return
         if (Number(res?.status) !== 200 && Number(res?.status) !== 201) {

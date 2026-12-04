@@ -74,7 +74,12 @@ func checkRulePolicyLegacyMigration(t *testing.T, db *gorm.DB) {
 			got[rule.RuleID] = rule
 		}
 		for id, mode := range map[string]string{login: "temporary", registration: "notify", "custom_hot": wantCustom, "custom_cold": "notify"} {
-			if rv := got[id]; rv.ResponsePolicy.Mode != mode || rv.EffectiveResponsePolicy.Mode != "notify" || (mode == "temporary" && (rv.ResponsePolicy.Scope != "ip" || rv.ResponsePolicy.DurationMinutes != 27)) {
+			wantEffective := "notify"
+			if id == login || id == registration {
+				// Backfilled builtins preserve the legacy policy but are not implicitly enabled.
+				wantEffective = "disabled"
+			}
+			if rv := got[id]; rv.ResponsePolicy.Mode != mode || rv.EffectiveResponsePolicy.Mode != wantEffective || (mode == "temporary" && (rv.ResponsePolicy.Scope != "ip" || rv.ResponsePolicy.DurationMinutes != 27)) {
 				t.Fatalf("pass=%d id=%s rule=%+v", pass, id, rv)
 			}
 		}
@@ -111,7 +116,7 @@ func TestMariaDBRiskRuleAutomaticSegmentRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	const login = entity.RiskRuleIDLoginBruteforce
-	if err := db.Model(&entity.RiskRule{}).Where("rule_id <> ?", login).Update("enabled", false).Error; err != nil {
+	if _, err := service.SetRiskRuleEnabledManaged(db, login, true, 7); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&entity.SystemSetting{Key: service.BlacklistEnabledSettingKey, Value: "true"}).Error; err != nil {
