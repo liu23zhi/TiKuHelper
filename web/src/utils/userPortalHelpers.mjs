@@ -640,7 +640,6 @@ export function buildUserProfileUpdatePayload(formValue) {
     id: formValue?.id,
     nickname: String(formValue?.nickname || '').trim(),
     role: String(formValue?.role || 'user').trim(),
-    status: String(formValue?.status || 'enabled').trim(),
     phone: String(formValue?.phone || '').trim(),
     forceReassignPhone: !!formValue?.forceReassignPhone,
     wechatId: String(formValue?.wechatId || '').trim(),
@@ -651,6 +650,8 @@ export function buildUserProfileUpdatePayload(formValue) {
 // Kept for legacy callers; current profile forms use the balance-free helper.
 export function buildUserBalanceUpdatePayload(formValue) {
   const payload = buildUserProfileUpdatePayload(formValue)
+  const status = String(formValue?.status || '').trim()
+  if (status) payload.status = status
 
   const rawBalance = String(formValue?.balance ?? '').trim()
   if (!rawBalance) {

@@ -233,6 +233,25 @@ scenario('original nonempty rows summary and negative six-decimal balance remain
   assert.deepEqual(state.rows, [original], 'ORIGINAL_DATA_NOT_DECORATED_OR_MUTATED')
   expect(result, state.visibleEmptyCount === 0 && state.mobileEmptyCount === 0 && state.visibleStatus.length === 0 && state.mobileStatus.length === 0, 'ROWS_NOT_EMPTY')
 })
+scenario('effective bans appear on desktop and mobile without masking independent restrictions', async result => {
+  const w = await open()
+  const active = { ...row('SYNTHETIC_EFFECTIVE_BAN'), id: 431, status: 'banned', banned: true }
+  const overlap = { ...row('SYNTHETIC_DISABLED_AND_BANNED'), id: 432, status: 'disabled', banned: true }
+  const expired = { ...row('SYNTHETIC_EXPIRED_BAN'), id: 433, status: 'enabled', banned: false }
+  await finish(calls.at(-1), ok([active, overlap, expired]))
+  const state = snapshot(w, result, 'effective bans')
+  for (const [surface, rows] of [['desktop', state.visibleRows], ['mobile', state.mobileRows]]) {
+    const byUser = name => rows.find(text => text.includes(name)) || ''
+    assert.match(byUser(active.username), /已封禁/, surface)
+    assert.doesNotMatch(byUser(active.username), /启用/, surface)
+    assert.match(byUser(overlap.username), /禁用.*已封禁/, surface)
+    assert.match(byUser(expired.username), /启用/, surface)
+    assert.doesNotMatch(byUser(expired.username), /已封禁/, surface)
+  }
+  assert.equal(state.summary.bannedCount, 2)
+  assert.equal(state.summary.disabledCount, 1)
+  assert.equal(state.summary.enabledCount, 1)
+})
 scenario('initial controlled GET pending is not a confirmed absence', async result => {
   const w = await open(), read = calls.at(-1)
   const pending = snapshot(w, result, 'initial GET controlled pending'); safeState(result, pending, PENDING, 'INITIAL_PENDING')

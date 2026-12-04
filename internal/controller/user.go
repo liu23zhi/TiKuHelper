@@ -2,6 +2,7 @@ package controller
 
 import (
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1321,25 +1322,41 @@ func UserList(c *gin.Context) {
 		pageSize = 10
 	}
 
-	query := buildUserListQuery(withDatabasePriority(dao.User.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow).Model(&entity.User{}), c.Query("keyword"), c.Query("role"), c.Query("status"))
-
+	db := withDatabasePriority(dao.User.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+	now := time.Now()
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
+	var users []userListRow
+	read := func(tx *gorm.DB) error {
+		bannedSQL, bannedArgs, err := service.UserBanListPredicate(tx, now)
+		if err != nil {
+			return err
+		}
+		query := buildUserListQuery(tx.Model(&entity.User{}), c.Query("keyword"), c.Query("role"), c.Query("status"), bannedSQL, bannedArgs)
+		if err := query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+			return err
+		}
+		offset := (page - 1) * pageSize
+		return query.Select("users.*, CASE WHEN "+bannedSQL+" THEN 1 ELSE 0 END AS effective_banned", bannedArgs...).
+			Order("users.id asc").Limit(pageSize).Offset(offset).Find(&users).Error
+	}
+	// Count and rows must see the same restrictions if a ban changes during
+	// pagination. MariaDB may default to READ COMMITTED; SQLite has snapshot reads.
+	var err error
+	if db.Dialector.Name() == "mysql" {
+		err = db.Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	} else {
+		err = db.Transaction(read)
+	}
+	if err != nil {
 		c.JSON(400, gin.H{
 			"message": "获取用户列表失败",
 		})
 		return
 	}
 
-	var users []entity.User
-	offset := (page - 1) * pageSize
-	if err := query.Order("id asc").Limit(pageSize).Offset(offset).Find(&users).Error; err != nil {
-		c.JSON(400, gin.H{
-			"message": "获取用户列表失败",
-		})
-		return
+	for i := range users {
+		users[i].Status = userListEffectiveStatus(users[i].Status, users[i].Banned)
 	}
-
 	c.JSON(200, gin.H{
 		"data":     users,
 		"total":    total,
@@ -1348,14 +1365,44 @@ func UserList(c *gin.Context) {
 	})
 }
 
+type userListRow struct {
+	entity.User
+	Banned bool `gorm:"column:effective_banned" json:"banned"`
+}
+
+// userListEffectiveStatus changes only the displayed status. An independent
+// disabled or closure restriction survives an overlapping account ban.
+func userListEffectiveStatus(raw string, banned bool) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "disabled":
+		return "disabled"
+	case userStatusClosurePending:
+		return userStatusClosurePending
+	case "", userStatusEnabled, userStatusBanned:
+		if banned {
+			return userStatusBanned
+		}
+		return userStatusEnabled
+	default:
+		return raw
+	}
+}
+
 // buildUserListQuery 组装用户列表的筛选条件。
-// 抽成独立函数便于单测覆盖关键词转义与筛选组合。
-func buildUserListQuery(query *gorm.DB, keyword string, role string, status string) *gorm.DB {
+func buildUserListQuery(query *gorm.DB, keyword, role, status, bannedSQL string, bannedArgs []any) *gorm.DB {
 	if trimmedRole := strings.TrimSpace(role); trimmedRole != "" {
 		query = query.Where("role = ?", trimmedRole)
 	}
-	if trimmedStatus := strings.TrimSpace(status); trimmedStatus != "" {
-		query = query.Where("status = ?", trimmedStatus)
+	const normalized = "LOWER(TRIM(users.status))"
+	switch status = strings.ToLower(strings.TrimSpace(status)); status {
+	case "":
+	case userStatusBanned:
+		query = query.Where(bannedSQL, bannedArgs...)
+	case userStatusEnabled:
+		query = query.Where(normalized+" IN ('', 'enabled', 'banned')").
+			Where("NOT "+bannedSQL, bannedArgs...)
+	default:
+		query = query.Where(normalized+" = ?", status)
 	}
 
 	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），见 util.BuildInstrCondition。
@@ -1578,10 +1625,17 @@ func UpdateUser(c *gin.Context) {
 		if _, err := service.UpdateUserWechatBindingWithDB(tx, target.ID, payload.WechatID, payload.ForceReassignWechat); err != nil {
 			return err
 		}
-		// Update only profile columns: an open edit dialog must not restore an old balance.
-		if err := tx.Model(&entity.User{}).Where("id = ?", target.ID).Updates(map[string]any{
-			"nickname": strings.TrimSpace(payload.Nickname), "role": normalizeUserRole(payload.Role), "status": normalizeUserStatus(payload.Status),
-		}).Error; err != nil {
+		// A profile edit does not carry the list's displayed state back into users.
+		// Keep intentional status writes by legacy admin callers, but never let
+		// an omitted, blank or unknown value implicitly enable the account.
+		profile := map[string]any{
+			"nickname": strings.TrimSpace(payload.Nickname), "role": normalizeUserRole(payload.Role),
+		}
+		switch status := strings.ToLower(strings.TrimSpace(payload.Status)); status {
+		case userStatusEnabled, "disabled", userStatusClosurePending, userStatusBanned:
+			profile["status"] = status
+		}
+		if err := tx.Model(&entity.User{}).Where("id = ?", target.ID).Updates(profile).Error; err != nil {
 			return err
 		}
 		if adjustBalance {

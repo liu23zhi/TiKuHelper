@@ -12,7 +12,7 @@ const {mount,flushPromises}=require('@vue/test-utils'),{nextTick,h,toRaw,unref}=
 const zhCN=require('ant-design-vue/lib/locale/zh_CN').default,user=require(path.join(web,'src/utils/currentUser.js'))
 const A={id:65201,username:'SYNTHETIC_WRITE_ADMIN_A',role:'admin',status:'enabled'}
 const STRONG='AaSynthetic246!_LOCAL_ONLY',UNSAFE='SYNTHETIC_USER_WRITE403_PRIVATE_DETAIL',ROW={id:71,username:'SYNTHETIC_WRITE_TARGET',nickname:'合成用户',role:'user',status:'enabled',balance:1.234567,phone:'',wechatId:'',perms:'search',registerSource:'admin',lastLoginIp:'',registerIp:''}
-const EDIT_KEYS=['forceReassignPhone','forceReassignWechat','id','nickname','phone','role','status','wechatId'].sort(),CREATE_KEYS=['giftAmount','giftEnabled','nickname','password','registerSource','role','status','username'].sort()
+const EDIT_KEYS=['forceReassignPhone','forceReassignWechat','id','nickname','phone','role','wechatId'].sort(),CREATE_KEYS=['giftAmount','giftEnabled','nickname','password','registerSource','role','status','username'].sort()
 const cases=[],roots=[],calls=[],intents=[],attempts=[],replies=[],plans=[],copies=[],toasts=[],realIO=[],runtime=[],consoleErrors=[],consoleWarnings=[],IDs=new Set(),wireResponses=new Map(),originalErrors=new Map()
 let cur=null,serial=0,intentSerial=0,clock=0
 const compact=x=>String(x??'').replace(/\s+/g,' ').trim(),H=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')

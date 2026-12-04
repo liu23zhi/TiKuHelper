@@ -5,6 +5,7 @@
   <a-alert v-if="error" type="error" :message="error" show-icon />
   <a-form :model="form" layout="vertical" :disabled="busy" @finish="submit">
    <a-form-item label="处理动作"><a-select v-model:value="form.action" :options="options" /></a-form-item>
+   <p v-if="form.action === resolveAppealAction">请先核对申诉及处理账号。此操作只解除账号封禁，不改变停用、注销或设备限制。</p>
    <a-form-item v-if="form.action==='phone'||form.action==='wechat'" :label="form.action==='phone'?'新的手机号（留空解绑）':'新的微信 ID（留空解绑）'"><a-input v-model:value="form.value" autocomplete="off" /><small>已被其他账号占用的绑定不会被强制抢占。</small></a-form-item>
    <a-form-item v-if="form.action==='ban'" label="封禁时长（小时，0 为永久）"><a-input-number v-model:value="form.durationAmount" :min="0" :precision="0" /></a-form-item>
    <a-form-item label="处理原因"><a-textarea v-model:value="form.reason" :rows="2" /></a-form-item>
@@ -20,7 +21,17 @@ import {useCurrentUserDisplay,isAdminUser,getCurrentUserLogoutEpoch} from '@/uti
 import {currentUserIdentity} from '@/utils/currentUserScope'
 const props=defineProps({ticket:{type:Object,default:null},appealTarget:{type:Object,default:null},active:{type:Boolean,default:true}}),emit=defineEmits(['updated'])
 const {currentUser}=useCurrentUserDisplay(),busy=ref(false),error=ref(''),form=reactive({action:'unban',value:'',reason:'',durationAmount:24})
-const options=[{value:'unban',label:'解除账号封禁'},{value:'ban',label:'封禁账号'},{value:'phone',label:'绑定 / 解绑手机号'},{value:'wechat',label:'绑定 / 解绑微信'}]
+const resolveAppealAction = 'resolve_appeal'
+const canResolveAppeal = computed(() =>
+  ['account', 'blacklist_appeal'].includes(props.ticket?.category) &&
+  ['open', 'pending'].includes(props.ticket?.status))
+const options = computed(() => [
+  ...(canResolveAppeal.value ? [{ value: resolveAppealAction, label: '通过申诉并解封' }] : []),
+  { value: 'unban', label: '仅解除账号封禁（不更新工单）' },
+  { value: 'ban', label: '封禁账号' },
+  { value: 'phone', label: '绑定 / 解绑手机号' },
+  { value: 'wechat', label: '绑定 / 解绑微信' },
+])
 let alive=true,version=0,confirmation=null
 const targetId = computed(() => props.appealTarget?.id ?? props.ticket?.userId)
 const accountLabel = computed(() => props.appealTarget?.username || props.ticket?.userName)
@@ -36,11 +47,15 @@ async function submit() {
   const userId = targetId.value
   const logout = getCurrentUserLogoutEpoch()
   const payload = { ...form, reason: form.reason.trim(), durationUnit: 'hour' }
+  const resolving = payload.action === resolveAppealAction
+  if (resolving && !canResolveAppeal.value) return
   const owns = () => eligible.value && key === version && ticketId === props.ticket?.id &&
     userId === targetId.value && logout === getCurrentUserLogoutEpoch()
   confirmation = Modal.confirm({
-    title: `确认处理账号 ${accountLabel.value || userId}？`,
-    content: `账号 ID ${userId}`,
+    title: resolving ? '确认通过申诉并解封？' : `确认处理账号 ${accountLabel.value || userId}？`,
+    content: resolving
+      ? `解除 ${accountLabel.value || userId}（账号 ID ${userId}）的封禁，并将本工单标为已解决。`
+      : `账号 ID ${userId}`,
     onCancel: () => { confirmation = null },
     onOk: async () => {
       confirmation = null
@@ -48,10 +63,21 @@ async function submit() {
       busy.value = true
       error.value = ''
       try {
-        await submitTicketAccountAction(ticketId, payload)
+        const response = await submitTicketAccountAction(ticketId, payload)
         if (!owns()) return
-        message.success('账号处理完成')
-        emit('updated')
+        if (resolving) {
+          const receipt = response?.data
+          if (response?.status !== 200 || receipt?.ticketId !== Number(ticketId) ||
+              receipt?.targetUserId !== Number(userId) || receipt?.status !== 'resolved' || receipt?.banned !== false) {
+            error.value = '未收到有效的申诉处理回执，请刷新核对工单和账号状态，勿直接重复提交。'
+            return
+          }
+          message.success('申诉已通过，账号封禁已解除，工单已解决')
+          emit('updated', receipt)
+        } else {
+          message.success('账号处理完成')
+          emit('updated')
+        }
       } catch (failure) {
         if (owns()) error.value = failure?.data?.message || failure?.message || '账号处理失败，请核对后重试'
       } finally {
@@ -61,7 +87,7 @@ async function submit() {
   })
 }
 
-watch(() => [props.active, props.ticket?.id, targetId.value, props.appealTarget?.status,
+watch(() => [props.active, props.ticket?.id, props.ticket?.status, targetId.value, props.appealTarget?.status,
   currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status, getCurrentUserLogoutEpoch()], () => {
   version++
   confirmation?.destroy()

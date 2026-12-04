@@ -43,3 +43,11 @@ test('balance adjustments reject missing, invalid, excess-precision and negative
 test('administrative balance adjustments have clear fallback labels', () => {
   assert.equal(helpers.buildBillingRecordTypeText({ type: 'balance_adjustment' }), '管理员调整余额');
 });
+
+test('profile edits do not submit the status from the user list', () => {
+  for (const status of ['enabled', 'banned', 'disabled', 'closure_pending', undefined]) {
+    const payload = helpers.buildUserProfileUpdatePayload({ id: 2, nickname: ' name ', role: 'user', status });
+    assert.equal(payload.nickname, 'name');
+    assert.equal(Object.hasOwn(payload, 'status'), false);
+  }
+});
