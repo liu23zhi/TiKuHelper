@@ -116,6 +116,10 @@ func SetAPIRouter(router *gin.Engine) {
 	// 不暴露任何管理员开关，也不允许写入。
 	apiRouter.GET("/script-domain-formats", controller.Auth, controller.ScriptDomainFormats)
 
+	// 新建脚本表单的初始值，不改变既有脚本或普通原生导出。
+	apiRouter.GET("/script-interaction-defaults", controller.Auth, controller.GetScriptInteractionDefaults)
+	apiRouter.PUT("/admin/script-interaction-defaults", controller.Auth, middleware.RequireAdmin, middleware.BodyLimit(service.ScriptInteractionDefaultsMaxBody), controller.UpdateScriptInteractionDefaults)
+
 	// 普通原生配置预置独立于脚本实例与运行授权；普通账号可读，只有管理员可写。
 	apiRouter.GET("/ordinary-native-preset", controller.Auth, controller.PreviewOrdinaryNativePreset)
 	apiRouter.PUT("/admin/ordinary-native-preset", controller.Auth, middleware.RequireAdmin, middleware.BodyLimit(service.OrdinaryNativePresetMaxBody), controller.UpdateOrdinaryNativePreset)

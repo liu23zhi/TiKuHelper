@@ -34,6 +34,7 @@ axios.defaults.adapter = async config => {
     return { ...response, config }
   }
   assert.equal(config.method, 'get', 'opening a preset must not touch script mutations')
+  if (config.url === '/api/script-interaction-defaults') return { status: 200, data: { answerMode: 'auto' }, config }
   if (config.url === scriptsRoute) {
     scriptScopes.push(config.params.scope)
     return { ...await (scriptReply || { status: 200, data: [] }), config }

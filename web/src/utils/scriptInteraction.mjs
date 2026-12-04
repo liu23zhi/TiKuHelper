@@ -1,0 +1,125 @@
+// Only mode/answer key and boolean panel visibility are understood by the current
+// native settings reader. Keep the remaining choices as script UI preferences.
+const prefix = 'common.settings.windows-'
+const keys = {
+  mode: prefix + 'answer-mode',
+  answer: prefix + 'answer-key',
+  panelEnabled: prefix + 'panel-enabled',
+  panelMode: 'script.ui.panelMode',
+  panelKey: 'script.ui.panelShortcut',
+  exitKey: 'script.ui.exitShortcut',
+}
+
+const modifiers = ['Ctrl', 'Alt', 'Shift']
+const namedBases = ['Space', 'Enter', 'Insert', 'Delete', 'Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
+function shortcutBase(value) {
+  const upper = value.toUpperCase()
+  if (/^(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))$/u.test(upper)) return upper
+  if (value === ' ') return 'Space'
+  const alias = /^(?:up|down|left|right)$/iu.test(value) ? 'arrow' + value : value
+  return namedBases.find(key => key.toLowerCase() === alias.toLowerCase()) || ''
+}
+
+export function normalizeInteractionShortcut(value) {
+  if (typeof value !== 'string' || !value) return ''
+  const used = new Set()
+  let base = ''
+  for (const part of value.split('+')) {
+    const modifier = modifiers.find(key => key.toLowerCase() === part.toLowerCase())
+    if (modifier) {
+      if (used.has(modifier)) return ''
+      used.add(modifier)
+    } else {
+      if (base) return ''
+      base = shortcutBase(part)
+      if (!base) return ''
+    }
+  }
+  if (!base || (used.has('Ctrl') && base === 'W') ||
+    (used.has('Alt') && (base === 'Space' || /^F\d+$/u.test(base)))) return ''
+  return [...modifiers.filter(key => used.has(key)), base].join('+')
+}
+
+export function interactionShortcutFromKey(event) {
+  if (event.metaKey || event.getModifierState?.('AltGraph')) return ''
+  // Shift+digit often changes event.key to punctuation; use its digit key.
+  const digit = /^Digit([0-9])$/u.exec(event.code || '')
+  return normalizeInteractionShortcut([
+    event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', digit?.[1] || event.key,
+  ].filter(Boolean).join('+'))
+}
+
+function optionName(name) {
+  return name.toLowerCase().replace(/^common\.settings\.windows-/u, '').replace(/[-_]/gu, '')
+}
+
+function isExitShortcutAlias(name) {
+  return /^(?:selfdestructkeys?|selfdestructshortcut|destroykeys?)$/u.test(optionName(name))
+}
+
+function option(parameters, canonical, aliases = []) {
+  if (Object.hasOwn(parameters, canonical)) return parameters[canonical]
+  return Object.entries(parameters).find(([name]) => aliases.includes(optionName(name)))?.[1]
+}
+
+function displayedShortcut(value) {
+  const key = Array.isArray(value) ? value[0] : value
+  return typeof key === 'string' ? normalizeInteractionShortcut(key) || key : ''
+}
+
+export function scriptInteractionFromParameters(parameters = {}) {
+  const mode = option(parameters, keys.mode, ['answermode'])
+  const enabled = option(parameters, keys.panelEnabled, ['panelenabled'])
+  const panelMode = option(parameters, keys.panelMode, ['panelmode'])
+  return {
+    answerMode: mode === 'manual' ? 'manual' : 'auto',
+    answerKey: displayedShortcut(option(parameters, keys.answer, ['answerkey'])),
+    exitKey: displayedShortcut(option(parameters, keys.exitKey, ['selfdestructkeys', 'selfdestructkey', 'selfdestructshortcut', 'destroykeys', 'destroykey'])),
+    panelMode: ['always', 'hold', 'never'].includes(panelMode) ? panelMode :
+      (enabled === false || enabled === 'false' || Object.hasOwn(parameters, '--no-panel')) ? 'never' : 'always',
+    panelKey: displayedShortcut(option(parameters, keys.panelKey, ['panelkey', 'panelshortcut'])),
+  }
+}
+
+export function validateScriptInteraction(fields) {
+  const shortcuts = [
+    ['答题按键', fields.answerMode === 'manual', fields.answerKey, fields.answerMode === 'manual'],
+    ['自毁按键', false, fields.exitKey, true],
+    ['显示面板按键', fields.panelMode === 'hold', fields.panelKey, fields.panelMode === 'hold'],
+  ]
+  const used = new Map()
+  for (const [label, required, value, active] of shortcuts) {
+    if (!active) continue
+    if (!value) {
+      if (required) return '请录制' + label + '。'
+      continue
+    }
+    const key = normalizeInteractionShortcut(value)
+    if (!key) return label + '不受支持，请重新录制。'
+    if (used.has(key)) return label + '不能与' + used.get(key) + '相同。'
+    used.set(key, label)
+  }
+  return ''
+}
+
+function stripExitShortcutAliases(value) {
+  if (Array.isArray(value)) return value.map(stripExitShortcutAliases)
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value)
+    .filter(([name]) => name !== keys.exitKey && !isExitShortcutAlias(name))
+    .map(([name, entry]) => [name, stripExitShortcutAliases(entry)]))
+}
+
+export function buildScriptInteractionParameters(parameters, fields) {
+  const ownedOptions = new Set(Object.values(keys))
+  const aliases = new Set(['answermode', 'answerkey', 'panelmode', 'panelenabled', 'panelkey', 'panelshortcut', 'nopanel'])
+  const result = Object.fromEntries(Object.entries(stripExitShortcutAliases(parameters))
+    .filter(([name]) => !ownedOptions.has(name) && !aliases.has(optionName(name))))
+  result[keys.mode] = fields.answerMode === 'manual' ? 'manual' : 'auto'
+  result[keys.panelEnabled] = fields.panelMode === 'always'
+  result[keys.panelMode] = fields.panelMode
+  if (fields.answerMode === 'manual' && fields.answerKey) result[keys.answer] = normalizeInteractionShortcut(fields.answerKey)
+  if (fields.exitKey) result[keys.exitKey] = normalizeInteractionShortcut(fields.exitKey)
+  if (fields.panelMode === 'hold' && fields.panelKey) result[keys.panelKey] = normalizeInteractionShortcut(fields.panelKey)
+  return result
+}

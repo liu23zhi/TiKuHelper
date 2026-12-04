@@ -16,6 +16,19 @@
     </ConsolePageHeading>
 
     <OrdinaryNativePreset v-if="isAdmin" :entry="pageEntry" admin />
+    <ConsolePanel v-if="isAdmin" title="新建脚本默认答题模式" description="只作为新建脚本的初始值；用户可以更改，不更新已保存的脚本。">
+      <a-form-item label="默认答题模式" :html-for="fieldId('adminAnswerMode')">
+        <a-radio-group :id="fieldId('adminAnswerMode')" data-script-admin-answer-mode :value="adminAnswerMode" :disabled="adminAnswerModeBusy || !adminAnswerModeSaved"
+          :onUpdate:value="pageEntry.bind(setAdminAnswerMode)">
+          <a-radio value="auto">自动答题</a-radio>
+          <a-radio value="manual">手动答题</a-radio>
+        </a-radio-group>
+      </a-form-item>
+      <p v-if="adminAnswerModeError" role="alert" class="hint">{{ adminAnswerModeError }}</p>
+      <a-button v-if="adminAnswerModeError && !adminAnswerModeSaved" :onClick="pageEntry.bind(loadAdminAnswerMode)">重试读取</a-button>
+      <a-button data-script-admin-answer-save type="primary" :loading="adminAnswerModeBusy"
+        :disabled="!adminAnswerModeSaved || adminAnswerMode === adminAnswerModeSaved" :onClick="pageEntry.bind(saveAdminAnswerMode)">保存默认答题模式</a-button>
+    </ConsolePanel>
 
     <!-- 诉求 ②：这行绑定提示只属于用户侧「我的脚本」。
          管理员视图（script-admin）是运维入口，提示他去绑手机/微信没有意义 ——
@@ -206,10 +219,46 @@
           </a-select>
           <div class="hint">此版本由服务端维护。新建脚本使用当前发布版本，管理员上传新 EXE 后会自动切换所有未删除脚本。</div>
         </a-form-item>
-        <a-form-item label="预置参数" :html-for="fieldId('presetText')">
-          <a-textarea :id="fieldId('presetText')" :value="form.presetText" :onUpdate:value="editorEntry.bind(setFormField, 'presetText')" :rows="4" placeholder="每行一个 KEY=VALUE，例如\nkey=your-api-key\ncourseId=123" />
-          <div class="hint">参数由服务端在脚本执行入口注入；此处只保存键和值，不会写进 PowerShell 命令文本。</div>
-        </a-form-item>
+        <ConsolePanel title="脚本交互设置" class="billing-panel">
+          <div v-if="initialAnswerModeState === 'loading'" role="status" class="hint">正在读取管理员预置的答题模式…</div>
+          <div v-else-if="initialAnswerModeState === 'error'" role="status" class="hint">
+            未能读取管理员预置，请手动选择答题模式，或
+            <a-button type="link" :onClick="editorEntry.bind(loadInitialAnswerMode)">重试读取</a-button>。
+          </div>
+          <a-form-item label="答题模式" :html-for="fieldId('answerMode')" required>
+            <a-radio-group :id="fieldId('answerMode')" data-script-answer-mode :value="form.answerMode"
+              :disabled="initialAnswerModeState === 'loading'" :onUpdate:value="editorEntry.bind(setInteractionField, 'answerMode')">
+              <a-radio value="auto">自动答题</a-radio>
+              <a-radio value="manual">手动答题</a-radio>
+            </a-radio-group>
+          </a-form-item>
+          <a-form-item v-if="form.answerMode === 'manual'" label="答题按键" :html-for="fieldId('answerKey')" required>
+            <ScriptShortcutInput :id="fieldId('answerKey')" field="answerKey" :model-value="form.answerKey" :disabled="saving"
+              required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'answerKey')" />
+          </a-form-item>
+          <a-form-item label="自毁按键" :html-for="fieldId('exitKey')">
+            <ScriptShortcutInput :id="fieldId('exitKey')" field="exitKey" :model-value="form.exitKey" :disabled="saving"
+              clearable :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'exitKey')" />
+            <p class="hint">可留空。此处只记录按键设置，不启用客户端自毁操作。</p>
+          </a-form-item>
+          <a-form-item label="面板显示模式" :html-for="fieldId('panelMode')" required>
+            <a-radio-group :id="fieldId('panelMode')" data-script-panel-mode :value="form.panelMode"
+              :onUpdate:value="editorEntry.bind(setInteractionField, 'panelMode')">
+              <a-radio value="always">一直显示</a-radio>
+              <a-radio value="hold">按下按键才显示</a-radio>
+              <a-radio value="never">一直不显示</a-radio>
+            </a-radio-group>
+          </a-form-item>
+          <a-form-item v-if="form.panelMode === 'hold'" label="显示面板按键" :html-for="fieldId('panelKey')" required>
+            <ScriptShortcutInput :id="fieldId('panelKey')" field="panelKey" :model-value="form.panelKey" :disabled="saving"
+              required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
+            <p class="hint">旧客户端不支持按住显示，会保持隐藏。按住显示、松开及失焦隐藏仍需客户端支持。</p>
+          </a-form-item>
+          <a-form-item label="参数预览" :html-for="fieldId('parameterPreview')">
+            <a-textarea :id="fieldId('parameterPreview')" data-script-parameter-preview :value="parameterPreview" :rows="6" readonly />
+            <a-button :onClick="editorEntry.bind(copyParameterPreview)">复制参数预览</a-button>
+          </a-form-item>
+        </ConsolePanel>
         <a-form-item label="启用状态" :html-for="fieldId('enabled')"><a-switch :id="fieldId('enabled')" :checked="form.enabled" :onUpdate:checked="editorEntry.bind(setFormField, 'enabled')" /></a-form-item>
         <ConsolePanel title="脚本计费与运行" description="创建后不能切换计费模式。新模式均要求 HTTPS。" class="billing-panel">
           <a-form-item label="计费模式" :html-for="fieldId('billingMode')">
@@ -391,8 +440,8 @@ import { message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
-import { createScript, deleteScript, getScripts, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
-import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, parsePresetParams, formatPresetParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
+import { createScript, deleteScript, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
+import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, isBindingsRequiredError, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
 import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
@@ -401,6 +450,8 @@ import { describeScriptAdminAction, describeScriptUploadGate } from '@/utils/scr
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
+import ScriptShortcutInput from './ScriptShortcutInput.vue'
+import { buildScriptInteractionParameters, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 defineOptions({ name: 'ScriptManagement' })
@@ -585,8 +636,17 @@ const canBuyActivationCode = computed(() => modalOpen.value && !editing.value &&
   && !saving.value && !activationBusy.value && !purchasedCode.value && !form.entitlementId
   && (purchaseUncertain.value || activationPrice.value?.enabled === true))
 
-const emptyForm = () => ({ id: undefined, name: '', versionId: undefined, enabled: true, presetText: '', billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
+const emptyForm = () => ({ id: undefined, name: '', versionId: undefined, enabled: true, parameterSnapshot: {}, interactionChanged: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
 const form = reactive(emptyForm())
+const initialAnswerModeState = ref('')
+const adminAnswerMode = ref('')
+const adminAnswerModeSaved = ref('')
+const adminAnswerModeBusy = ref(false)
+const adminAnswerModeError = ref('')
+const managedInteraction = computed(() => !editing.value || form.interactionChanged)
+const parameters = computed(() => managedInteraction.value && form.answerMode
+  ? buildScriptInteractionParameters(form.parameterSnapshot, form) : form.parameterSnapshot)
+const parameterPreview = computed(() => JSON.stringify(parameters.value, null, 2))
 const draft = useUnsavedDraft(form, { focusTriggerAfterClose: false })
 const editingAddress = ref('')
 const scopeDescription = computed(() => isAdmin.value ? '当前显示全部用户的脚本；删除和编辑仍由服务端校验权限。' : '当前只显示自己的脚本。')
@@ -607,13 +667,71 @@ function resetForm(record) {
   if (record) {
     const normalized = normalizeScriptRecord(record)
     for (const name of Object.keys(fields)) if (Object.hasOwn(normalized, name)) fields[name] = normalized[name]
-    fields.presetText = formatPresetParams(normalized.presetParams)
+    Object.assign(fields, scriptInteractionFromParameters(fields.parameterSnapshot))
     fields.billingMode = ['escrow', 'activation_code'].includes(normalized.billingMode) ? normalized.billingMode : 'legacy'
     if (!fields.runDurationMinutes) fields.runDurationMinutes = 150
   }
   Object.assign(form, fields)
   draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
 }
+
+function setInteractionField(name, value) {
+  if (!editorEntry.value.isCurrent() || saving.value) return
+  if (name === 'answerMode') {
+    if (initialAnswerModeState.value === 'loading' || !['auto', 'manual'].includes(value)) return
+    initialAnswerModeState.value = ''
+  } else if (name === 'panelMode') {
+    if (!['always', 'hold', 'never'].includes(value)) return
+  } else if (!['answerKey', 'exitKey', 'panelKey'].includes(name)) return
+  form[name] = value
+  form.interactionChanged = true
+}
+function copyParameterPreview() { return copyText(parameterPreview.value) }
+function responseAnswerMode(response) {
+  const mode = response?.data?.answerMode
+  return response?.status === 200 && ['auto', 'manual'].includes(mode) ? mode : ''
+}
+async function loadInitialAnswerMode() {
+  const owns = editorEntry.value.isCurrent
+  if (!owns() || editing.value || initialAnswerModeState.value === 'loading') return
+  initialAnswerModeState.value = 'loading'
+  let mode = ''
+  try {
+    mode = responseAnswerMode(await getScriptInteractionDefaults())
+  } catch {
+    // A failed read leaves the choice open, with an explicit retry in the form.
+  }
+  if (!owns()) return
+  const unchanged = !draft.hasUnsavedChanges.value
+  form.answerMode = mode
+  if (unchanged) draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
+  initialAnswerModeState.value = mode ? '' : 'error'
+}
+function setAdminAnswerMode(value) {
+  if (isAdmin.value && !adminAnswerModeBusy.value && ['auto', 'manual'].includes(value)) adminAnswerMode.value = value
+}
+async function transferAdminAnswerMode(write) {
+  if (!canAct() || !isAdmin.value || adminAnswerModeBusy.value ||
+    (write && (!adminAnswerModeSaved.value || adminAnswerMode.value === adminAnswerModeSaved.value))) return
+  const owns = captureOwner()
+  adminAnswerModeBusy.value = true
+  adminAnswerModeError.value = ''
+  try {
+    const response = write ? await updateScriptInteractionDefaults({ answerMode: adminAnswerMode.value })
+      : await getScriptInteractionDefaults()
+    if (!owns()) return
+    const mode = responseAnswerMode(response)
+    if (!mode) throw new Error('default not confirmed')
+    adminAnswerMode.value = adminAnswerModeSaved.value = mode
+    if (write) message.success('新建脚本默认答题模式已保存')
+  } catch {
+    if (owns()) adminAnswerModeError.value = write ? '保存未确认，请重试。' : '无法读取默认答题模式。'
+  } finally {
+    if (owns()) adminAnswerModeBusy.value = false
+  }
+}
+function loadAdminAnswerMode() { return transferAdminAnswerMode(false) }
+function saveAdminAnswerMode() { return transferAdminAnswerMode(true) }
 
 function setFormField(name, value) {
   if (!editorEntry.value.isCurrent() || saving.value || !Object.hasOwn(form, name) || name === 'entitlementId') return
@@ -641,6 +759,7 @@ function startEditor(record) {
   const key = ++editorKey.value
   editorEntry.value = makeEntry(() => modalOpen.value && key === editorKey.value)
   modalOpen.value = true
+  if (!record) void loadInitialAnswerMode()
 }
 function openCreate() { startEditor() }
 function openPurchases() { if (canAct()) purchasesOpen.value = true }
@@ -663,7 +782,7 @@ function retireEditor() {
   // 只在 openCreate 清会漏掉「保存失败后关弹窗再开」这类路径。
   resetSkipBinding()
   editorKey.value += 1; editorEntry.value = makeEntry(() => false); modalOpen.value = false; saving.value = false; editing.value = false
-  draft.cancelPendingLeave(); resetForm()
+  initialAnswerModeState.value = ''; draft.cancelPendingLeave(); resetForm()
 }
 async function closeModal() {
   if (saving.value || activationBusy.value || !editorEntry.value.isCurrent()) return
@@ -852,6 +971,12 @@ function resetSkipBinding() {
 
 async function handleSubmit() {  const owns = editorEntry.value.isCurrent
   if (!owns() || saving.value || deleting.value || activationBusy.value) return
+  if (initialAnswerModeState.value === 'loading') return message.warning('正在读取管理员预置，请稍候。')
+  if (!form.answerMode) return message.warning('请先选择答题模式。')
+  if (managedInteraction.value) {
+    const error = validateScriptInteraction(form)
+    if (error) return message.warning(error)
+  }
   // 跳过绑定校验（2026-11-17）：只在新建时生效。
   //
   // 二次确认由模板里的 a-popconfirm 承担（与页面其它危险操作同一交互范式），
@@ -863,7 +988,7 @@ async function handleSubmit() {  const owns = editorEntry.value.isCurrent
   const payload = buildCreateScriptPayload({
     name: form.name.trim(),
     enabled: form.enabled,
-    parameters: parsePresetParams(form.presetText),
+    ...(managedInteraction.value ? { parameters: parameters.value } : {}),
   }, requestSkipBinding)
   if (!payload.name) return message.warning('请输入脚本名称')
   const isEditing = editing.value, sentSnapshot = draft.currentConfigSnapshot.value
@@ -1330,10 +1455,10 @@ async function saveActivationPrice() {
     if (owns() && revision === priceRevision) message.error('保存结果未确认，请刷新核对。')
   } finally { if (owns() && revision === priceRevision) savingPrice.value = false }
 }
-function refreshScripts() { void loadBillingSettings(); return loadScripts() }
+function refreshScripts() { void loadBillingSettings(); void loadAdminAnswerMode(); return loadScripts() }
 function startReads() {
   if (!canAct()) return
-  void loadVersions(); void loadDomainSettings(); void loadDomainFormats(); void loadBillingSettings(); void loadScripts()
+  void loadVersions(); void loadDomainSettings(); void loadDomainFormats(); void loadBillingSettings(); void loadAdminAnswerMode(); void loadScripts()
 }
 function retireScope() {
   const ticket = ++epoch
@@ -1344,6 +1469,7 @@ function retireScope() {
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
   domainFormats.value = []
+  adminAnswerMode.value = ''; adminAnswerModeSaved.value = ''; adminAnswerModeBusy.value = false; adminAnswerModeError.value = ''
   reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]
   lastUploadKey.value = ''; uploadVersion.value = ''; uploading.value = false
   escrowPolicy.value = null; activationPrice.value = null; policyError.value = ''; priceForm.value = ''

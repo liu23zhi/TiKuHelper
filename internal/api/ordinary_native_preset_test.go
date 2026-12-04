@@ -169,4 +169,36 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 	assertPreset(updated, body)
 	assertRows(1)
 	t.Logf("T24_PROVIDER_FIXTURE_JSON=%s", body)
+
+	// The authenticated script form defaults do not reuse or modify the ordinary export.
+	const getDefaults = "/api/script-interaction-defaults"
+	const putDefaults = "/api/admin/script-interaction-defaults"
+	const manual = `{"answerMode":"manual"}`
+	const automatic = `{"answerMode":"auto"}`
+	request("GET", getDefaults, "", own, nil, 401)
+	request("PUT", putDefaults, manual, own, nil, 401)
+	assertPreset(automatic, request("GET", getDefaults, "", own, &member, 200))
+	request("PUT", putDefaults, manual, own, &member, 403)
+	request("PUT", putDefaults, manual, "cross-site", &admin, 403)
+	assertPreset(automatic, request("GET", getDefaults, "", own, &member, 200))
+
+	assertPreset(manual, request("PUT", putDefaults, manual, own, &admin, 200))
+	assertPreset(manual, request("GET", getDefaults, "", own, &member, 200))
+	for _, invalid := range []string{
+		`{}`, `[]`, `null`, `{"answerMode":null}`, `{"answerMode":true}`,
+		`{"answerMode":"MANUAL"}`, `{"answerMode":" manual "}`, `{"AnswerMode":"manual"}`,
+		`{"answerMode":"auto","answerMode":"manual"}`, `{"answerMode":"manual","extra":true}`,
+		manual + `{}`,
+	} {
+		request("PUT", putDefaults, invalid, own, &admin, 400)
+	}
+	request("PUT", putDefaults, strings.Repeat(" ", 8192)+manual, own, &admin, 413)
+	assertPreset(manual, request("GET", getDefaults, "", own, &member, 200))
+	assertPreset(updated, request("GET", getPath, "", own, &member, 200))
+	assertPreset(automatic, request("PUT", putDefaults, automatic, own, &admin, 200))
+	assertPreset(automatic, request("GET", getDefaults, "", own, &member, 200))
+	var count int64
+	if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": "script_interaction_defaults_v1"}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("expected a single independent default setting, got %d (%v)", count, err)
+	}
 }

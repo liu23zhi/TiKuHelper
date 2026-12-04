@@ -14,9 +14,11 @@ const normal = { id: 222, role: 'user', username: 'fixture_user' }
 const ownerCommand = 'powershell -EncodedCommand ZgA='
 const row = (name, ownerId) => ({ id: 7, ownerId, name, scheme: 'https', baseDomain: 'fixture.example.test', shortCode: 'a', versionId: 5, command: ownerCommand })
 const okay = data => ({ status: 200, data })
+const answerModeWrites = []
 const reads = [], writes = [], purchases = [], redemptions = [], updates = [], policyWrites = [], deletes = [], shortWrites = [], mounts = []
 let holdReads = false, holdWrites = false, activationPriceFixture = 12.345678
 let allowFullNeverExpire = true, allowShortNeverExpire = false
+let answerModeFixture = 'auto'
 let domainFormatsFixture = ['*.example.test']
 let reservedPrefixesFixture
 let listFixture = [row('现有脚本', 111)]
@@ -29,6 +31,12 @@ api.exports = {
     return new Promise(resolve => reads.push({ params, resolve }))
   },
   getScriptVersions: async () => okay([{ id: 5, version: 'synthetic', nativeLeaseProtocol: true, isCurrent: true }]),
+  getScriptInteractionDefaults: async () => answerModeFixture ? okay({ answerMode: answerModeFixture }) : { status: 503 },
+  updateScriptInteractionDefaults: async payload => {
+    answerModeWrites.push(payload)
+    answerModeFixture = payload.answerMode
+    return okay(payload)
+  },
   getScriptDomainSettings: async () => okay({ domains: ['*.example.test'] }),
   getScriptDomainFormats: async () => okay({ formats: domainFormatsFixture.map(raw => ({ raw })), allowFullNeverExpire, allowShortNeverExpire, reservedPrefixes: reservedPrefixesFixture }),
   configureScriptShortAuthorization(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, resolve })) },
@@ -93,6 +101,8 @@ afterEach(async () => {
   allowFullNeverExpire = true; allowShortNeverExpire = false
   domainFormatsFixture = ['*.example.test']
   reservedPrefixesFixture = undefined
+  answerModeFixture = 'auto'
+  answerModeWrites.length = 0
 })
 
 const activeLease = id => ({ status: 409, data: { code: 'SCRIPT_ACTIVE_LEASE_CONFIRM_REQUIRED', activeRunSessionId: id } })
@@ -908,4 +918,122 @@ test('a resolved HTTP stale-quote conflict refreshes the quote and requires a ne
   assert.notEqual(purchases[1].key, purchases[0].key)
   purchases[1].resolve({ status: 503 })
   await newIntent
+})
+
+
+function recordInteractionKey(input, key, modifiers = {}) {
+  input.focus()
+  input.click()
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers })
+  input.dispatchEvent(event)
+  return event
+}
+
+test('script interaction settings apply the admin default and validate the visible shortcut rows', async () => {
+  answerModeFixture = 'manual'
+  const { state, page } = await open(normal, 'self')
+  holdWrites = true
+  state.openCreate()
+  await settle()
+  const editor = scriptEditor(page)
+  const manual = document.querySelector('[data-script-answer-mode] [value="manual"]')
+  assert.ok(manual, 'the create modal offers manual mode')
+  assert.equal(manual.checked, true)
+  const answerKey = document.querySelector('[data-script-shortcut="answerKey"]')
+  assert.ok(answerKey.readOnly)
+  assert.equal(answerKey.required, true)
+  assert.ok(document.querySelector('[data-script-shortcut="exitKey"]'))
+  assert.equal(document.querySelector('[data-script-shortcut="panelKey"]'), null)
+  state.setFormField('name', '本地设置回归')
+  editor.vm.$emit('ok')
+  assert.equal(writes.length, 0, 'manual answer requires a shortcut')
+  assert.equal(recordInteractionKey(answerKey, 'k', { altKey: true, ctrlKey: true }).defaultPrevented, true)
+  await settle()
+  assert.equal(answerKey.value, 'Ctrl+Alt+K')
+  document.querySelector('[data-script-panel-mode] [value="hold"]').click()
+  await settle()
+  const panelKey = document.querySelector('[data-script-shortcut="panelKey"]')
+  assert.ok(panelKey.required)
+  editor.vm.$emit('ok')
+  assert.equal(writes.length, 0, 'hold mode requires a shortcut')
+  recordInteractionKey(panelKey, 'k', { altKey: true, ctrlKey: true })
+  await settle()
+  editor.vm.$emit('ok')
+  assert.equal(writes.length, 0, 'duplicate shortcuts cannot be saved')
+  recordInteractionKey(panelKey, 'F9')
+  document.querySelector('[data-script-answer-mode] [value="auto"]').click()
+  await settle()
+  assert.equal(document.querySelector('[data-script-shortcut="answerKey"]'), null)
+  assert.ok(document.querySelector('[data-script-parameter-preview]').readOnly)
+  editor.vm.$emit('ok')
+  assert.deepEqual(writes[0].payload.parameters, {
+    'common.settings.windows-answer-mode': 'auto',
+    'common.settings.windows-panel-enabled': false,
+    'script.ui.panelMode': 'hold',
+    'script.ui.panelShortcut': 'F9',
+  })
+  writes[0].resolve(okay({}))
+  await settle()
+})
+
+test('script interaction settings can clear a historical shortcut without changing unrelated typed parameters', async () => {
+  listFixture = [{ ...row('已有脚本', 111), presetParams: {
+    selfDestructKeys: ['F8', 'F11'], '--self-destruct-key': 'F12',
+    'common.settings.windows-self_destruct_key': 'F6',
+    'common.settings.windows-panel-width': 560, preserved: { enabled: false, count: 4 },
+  } }]
+  const { state, page } = await open(admin, 'self')
+  state.openEdit(state.rows[0])
+  await settle()
+  const input = document.querySelector('[data-script-shortcut="exitKey"]')
+  assert.ok(input, 'the optional shortcut exists')
+  assert.equal(input.value, 'F8')
+  const cancel = recordInteractionKey(input, 'Escape')
+  assert.equal(cancel.defaultPrevented, true)
+  await settle()
+  assert.equal(input.value, 'F8', 'Escape cancels recording without closing or changing the value')
+  document.querySelector('[data-script-shortcut-clear="exitKey"]').click()
+  await settle()
+  scriptEditor(page).vm.$emit('ok')
+  await settle()
+  const result = updates[0].parameters
+  assert.equal(Object.keys(result).some(key => /self[-_]?destruct|exitShortcut/i.test(key)), false)
+  assert.equal(result['common.settings.windows-panel-width'], 560)
+  assert.deepEqual(result.preserved, { enabled: false, count: 4 })
+})
+
+
+test('script interaction settings keep the admin default separate from script writes', async () => {
+  const { state, page } = await open()
+  const adminManual = document.querySelector('[data-script-admin-answer-mode] [value="manual"]')
+  assert.ok(adminManual)
+  adminManual.click()
+  await settle()
+  page.get('[data-script-admin-answer-save]').element.click()
+  await settle()
+  assert.deepEqual(answerModeWrites, [{ answerMode: 'manual' }])
+  assert.deepEqual(writes, [])
+  assert.deepEqual(updates, [])
+  state.openCreate()
+  await settle()
+  assert.equal(document.querySelector('[data-script-answer-mode] [value="manual"]').checked, true)
+})
+
+test('script interaction settings let a user explicitly choose if the read fails', async () => {
+  answerModeFixture = ''
+  const { state, page } = await open(normal, 'self')
+  holdWrites = true
+  state.openCreate()
+  await settle()
+  const editor = scriptEditor(page)
+  assert.match(document.body.textContent, /未能读取管理员预置/)
+  state.setFormField('name', '模式读取失败时的脚本')
+  editor.vm.$emit('ok')
+  assert.equal(writes.length, 0)
+  document.querySelector('[data-script-answer-mode] [value="auto"]').click()
+  await settle()
+  editor.vm.$emit('ok')
+  assert.equal(writes[0].payload.parameters['common.settings.windows-answer-mode'], 'auto')
+  writes[0].resolve(okay({}))
+  await settle()
 })

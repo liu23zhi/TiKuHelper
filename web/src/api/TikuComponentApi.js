@@ -910,6 +910,14 @@ export function uploadScriptVersion(file, version, nativeLeaseProtocol = false) 
   })
 }
 
+export function getScriptInteractionDefaults() {
+  return request({ errorFeedback: 'local', url: '/api/script-interaction-defaults', method: 'get' })
+}
+
+export function updateScriptInteractionDefaults(data) {
+  return request({ errorFeedback: 'local', url: '/api/admin/script-interaction-defaults', method: 'put', data })
+}
+
 export function getScriptDomainSettings() {
   return request({
     errorFeedback: 'local',

@@ -10,6 +10,7 @@
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="status" role="status">{{ status }}</p>
           <a-button v-if="error && !saved && !pending" @click="read">重试加载</a-button>
+          <OrdinaryNativeParameterGenerator :saved-config="saved?.config" />
           <form v-if="admin && draft" @submit.prevent="save">
             <fieldset :disabled="pending">
               <legend>编辑共享预置</legend>
@@ -67,12 +68,11 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import request from '@/utils/request'
+import OrdinaryNativeParameterGenerator from './OrdinaryNativeParameterGenerator.vue'
+import { isOrdinaryWindowsPath, numberLimits, panelFields, panelPrefix as prefix, validPanel } from './ordinaryNativePresetExports.mjs'
 
 const props = defineProps({ admin: Boolean, entry: { type: Object, required: true } })
-const prefix = 'common.settings.windows-panel-'
 const schema = 'ordinary-native-options/v1'
-const panelFields = ['enabled', 'collapsed', 'top', 'right', 'width', 'theme']
-const numberLimits = { top: [0, 10000], right: [0, 10000], width: [320, 800] }
 const numberKeys = new Set(Object.keys(numberLimits).map(key => prefix + key))
 const maxConfigBytes = 32 * 1024
 // Validation messages are fixed by the preset endpoint; other response details are not UI copy.
@@ -119,32 +119,6 @@ function install(data) {
 function exactKeys(object, keys) {
   return object !== null && typeof object === 'object' && !Array.isArray(object)
     && Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key))
-}
-
-function validPanel(settings) {
-  return typeof settings?.[prefix + 'enabled'] === 'boolean' && typeof settings[prefix + 'collapsed'] === 'boolean'
-    && ['pink', 'blue', 'green'].includes(settings[prefix + 'theme'])
-    && Object.entries(numberLimits).every(([name, [min, max]]) => {
-      const value = settings[prefix + name]
-      return Number.isInteger(value) && value >= min && value <= max
-    })
-}
-
-function validDataDir(value) {
-  if (typeof value !== 'string' || !value || value.length > 1023 || value.trim() !== value || value.startsWith('-')
-    || /[\uD800-\uDFFF"<>|?*!%^&;$]/u.test(value)) return false
-  for (const character of value) {
-    const code = character.codePointAt(0)
-    if (code < 32 || code === 127) return false
-  }
-  const path = value.replace(/\//g, '\\')
-  const driveRoot = /^[A-Za-z]:\\/u.test(path)
-  const unc = /^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/u.exec(path)
-  const uncRoot = unc && !['.', '..'].includes(unc[1]) && !['.', '..', 'pipe', 'mailslot'].includes(unc[2].toLowerCase())
-  if ((path.startsWith('\\') && !uncRoot) || (path.includes(':') && (!driveRoot || path.slice(2).includes(':')))) return false
-  const rest = driveRoot ? path.slice(3) : uncRoot ? unc[3] || '' : path
-  return rest.split('\\').every(part => !part || part === '.' || part === '..'
-    || (!/[ .]$/u.test(part) && !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/iu.test(part)))
 }
 
 // JSON.parse checks syntax but discards duplicate keys and integer spelling.
@@ -198,7 +172,7 @@ function applyJson() {
     jsonError.value = '主参数字段须与当前草稿中的数据目录和六项面板设置一致。'
     return
   }
-  if (!validDataDir(config.dataDir)) {
+  if (!isOrdinaryWindowsPath(config.dataDir)) {
     jsonError.value = '请输入有效的普通 Windows 数据目录。'
     return
   }

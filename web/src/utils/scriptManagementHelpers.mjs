@@ -61,6 +61,8 @@ export function normalizeScriptRecord(record = {}) {
   const billingEnabled = firstDefined(record, ['billingEnabled', 'enableBilling'], true) !== false
   const billingUseTikuPrice = firstDefined(record, ['billingUseTikuPrice', 'useTikuPrice', 'useTikuBilling', 'tikuBilling'], true) !== false
   const multiplierRaw = Number(firstDefined(record, ['priceMultiplier', 'answerPriceMultiplier', 'answer_multiplier'], 1))
+  const rawParameters = firstDefined(record, ['parameterSnapshot', 'presetParams', 'parameters', 'configParams'], {})
+  const parameterSnapshot = typeof rawParameters === 'object' && !Array.isArray(rawParameters) ? rawParameters : parsePresetParams(rawParameters)
   const answerPriceRaw = Number(firstDefined(record, ['answerPrice', 'scriptAnswerPrice', 'questionPrice'], 0))
   return {
     ...record,
@@ -80,7 +82,8 @@ export function normalizeScriptRecord(record = {}) {
     enabled: firstDefined(record, ['enabled', 'status'], true) !== false && firstDefined(record, ['status'], 'enabled') !== 'disabled',
     ownerId: firstDefined(record, ['ownerId', 'userId'], undefined),
     ownerName: text(firstDefined(record, ['ownerName', 'username', 'owner'], '')),
-    presetParams: parsePresetParams(firstDefined(record, ['presetParams', 'parameters', 'configParams'], {})),
+    presetParams: parsePresetParams(parameterSnapshot),
+    parameterSnapshot,
     billingEnabled,
     billingUseTikuPrice,
     priceMultiplier: Number.isFinite(multiplierRaw) && multiplierRaw >= 0 ? multiplierRaw : 1,

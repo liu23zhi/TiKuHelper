@@ -45,7 +45,7 @@ test('visual and JSON editors update the current draft while saved output waits 
   const dialog = await openEditor()
   const currentPreview = dialog.get('[data-preset-draft-preview]')
   const savedPreview = dialog.get('[data-preset-preview]')
-  const field = dialog.get('input[max="800"]')
+  const field = dialog.get('form input[max="800"]')
   const editor = dialog.get('[data-preset-json-input]')
   assert.equal(currentPreview.element.readOnly, true)
   assert.deepEqual(JSON.parse(currentPreview.element.value), config())

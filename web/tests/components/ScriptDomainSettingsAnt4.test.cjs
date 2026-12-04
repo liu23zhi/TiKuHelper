@@ -21,6 +21,7 @@ const api = new Module(apiPath); api.loaded = true
 api.exports = {
   getScripts: async () => okay([]),
   getScriptVersions: async () => okay([]),
+  getScriptInteractionDefaults: async () => okay({ answerMode: 'auto' }),
   getScriptDomainSettings() {
     if (holdReads) return new Promise(resolve => reads.push({ resolve }))
     reads.push({})
