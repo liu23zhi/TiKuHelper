@@ -33,6 +33,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/controller"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 )
@@ -44,6 +45,7 @@ const (
 	ordinaryFreshInstall   = "T07_ORDINARY_BROWSER_FRESH_INSTALL"
 	ordinaryCrossTab       = "T07_ORDINARY_BROWSER_CROSS_TAB_ADMISSION"
 	ordinaryBrowserRetry   = "T08_ORDINARY_BROWSER_RETRY"
+	ordinaryBrowserDenial  = "T08_ORDINARY_BROWSER_DENIAL"
 	ordinaryBrowserDir     = "T07_ORDINARY_BROWSER_WORKSPACE"
 	ordinaryBrowserConfig  = `{"database":{"path":"t07-ordinary-browser.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
 )
@@ -204,6 +206,20 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	freshInstall := scenario == ordinaryBrowserFreshInstall
 	crossTab := scenario == ordinaryBrowserCrossTab
 	retry := scenario == ordinaryBrowserLifecycle && os.Getenv(ordinaryBrowserRetry) == "1"
+	var wantDenial int
+	if mode := os.Getenv(ordinaryBrowserDenial); mode != "" {
+		if scenario != ordinaryBrowserLifecycle || retry {
+			t.Fatal("batch denial cannot share another ordinary-browser fixture mode")
+		}
+		switch mode {
+		case "401":
+			wantDenial = http.StatusUnauthorized
+		case "403":
+			wantDenial = http.StatusForbidden
+		default:
+			t.Fatal("ordinary-browser batch denial must be 401 or 403")
+		}
+	}
 	driver := os.Getenv(ordinaryBrowserDriver)
 	if driver == "" {
 		t.Skip("ordinary Chrome/Gin fixture not selected")
@@ -318,6 +334,14 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	var logs ordinaryBrowserLogObservation
 	var revoked ordinaryBrowserWithdrawalObservation
 	var retries ordinaryBrowserRetryObservation
+	var denial struct {
+		armed, enabledBefore, changed, exactReply bool
+		attempts                                  int
+		replyAt                                   time.Time
+	}
+	denialRelease := make(chan struct{})
+	releaseDenial := sync.OnceFunc(func() { close(denialRelease) })
+	defer releaseDenial()
 	var unexpected int
 	authority := listener.Addr().String()
 	endpoint := func(w http.ResponseWriter, r *http.Request) {
@@ -335,6 +359,8 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		admissionOrBatch := r.Method == http.MethodPost && (r.URL.Path == admissionPath || r.URL.Path == batchPath)
 		withdrawalDecision := withdrawal && r.Method == http.MethodPost && r.URL.Path == decisionPath
 		withdrawalPolicy := withdrawal && r.Method == http.MethodGet && r.URL.Path == policyPath
+		denialBatch := wantDenial != 0 && r.Method == http.MethodPost && r.URL.Path == batchPath
+		denialPolicy := wantDenial != 0 && r.Method == http.MethodGet && r.URL.Path == policyPath
 		if retry && r.Method == http.MethodPost && r.URL.Path == decisionPath {
 			// The browser still uses the real explicit consent routes. Ensure
 			// visiting them never creates diagnostic storage before approval.
@@ -346,7 +372,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			}
 			mu.Unlock()
 		}
-		if !admissionOrBatch && !withdrawalDecision && !withdrawalPolicy {
+		if !admissionOrBatch && !withdrawalDecision && !withdrawalPolicy && !denialPolicy {
 			router.ServeHTTP(w, r)
 			return
 		}
@@ -356,6 +382,59 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			(r.URL.Path == admissionPath && json.Unmarshal(requestBody, &candidate) != nil) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		firstDenialBatch := false
+		if denialBatch {
+			mu.Lock()
+			denial.attempts++
+			firstDenialBatch = denial.attempts == 1
+			eligible := denial.armed && denial.enabledBefore
+			mu.Unlock()
+			if firstDenialBatch {
+				var packet ordinaryBrowserPacket
+				proof := r.Header.Get("X-Agreement-Device")
+				if !eligible || r.Header.Get("Authorization") != "Bearer "+primaryToken ||
+					len(proof) != 47 || !strings.HasPrefix(proof, "agd_") || json.Unmarshal(requestBody, &packet) != nil ||
+					packet.Mode != extensionlogs.ModeExtension || packet.BrowserID != "" || len(packet.Entries) != 1 ||
+					packet.Entries[0].Event != "extension.ready" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				// The browser really staged this POST after an enabled policy.
+				// Only the temporary provider state changes. The original browser
+				// credentials and body still go through the full Gin route below.
+				select {
+				case <-denialRelease:
+				case <-r.Context().Done():
+					return
+				}
+				var changeErr error
+				if wantDenial == http.StatusUnauthorized {
+					digest := sha256.Sum256([]byte(primaryToken))
+					res := db.WithContext(r.Context()).Model(&entity.AccessToken{}).
+						Where("user_id = ? AND token_hash = ? AND status = ?", primary, hex.EncodeToString(digest[:]), "enabled").
+						Update("status", "disabled")
+					if res.Error != nil || res.RowsAffected != 1 {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+				} else {
+					policy, err := extensionlogs.Default.Policy()
+					if err != nil || !policy.Enabled {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					policy.Enabled = false
+					changeErr = extensionlogs.Default.SetPolicy(policy)
+				}
+				if changeErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				mu.Lock()
+				denial.changed = true
+				mu.Unlock()
+			}
 		}
 		if retry && r.Method == http.MethodPost && r.URL.Path == batchPath && r.Header.Get("Authorization") == "Bearer "+primaryToken &&
 			strings.HasPrefix(r.Header.Get("X-Agreement-Device"), "agd_") {
@@ -387,6 +466,19 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			revoked.observeDecision(requestBody, view.Body.Bytes(), view.Code)
 		case withdrawalPolicy:
 			revoked.observePolicy(view.Body.Bytes(), view.Code)
+		case denialPolicy:
+			if denial.attempts == 0 && view.Code == http.StatusOK && view.Body.String() == `{"enabled":true,"transport":"receipt-v1"}` {
+				denial.enabledBefore = true
+			}
+		case denialBatch:
+			if firstDenialBatch {
+				wantBody := `{"code":"proof_required"}`
+				if wantDenial == http.StatusForbidden {
+					wantBody = `{"code":"diagnostic_disabled","enabled":false}`
+				}
+				denial.exactReply = view.Code == wantDenial && view.Body.String() == wantBody
+				denial.replyAt = time.Now()
+			}
 		case r.URL.Path == admissionPath:
 			candidate.Status = view.Code
 			if candidate.Status == http.StatusConflict {
@@ -616,7 +708,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	mu.Lock()
 	beforeTarget := len(admissions) == 2 && admissions[0].Device == legacyDevice && admissions[0].Status == http.StatusConflict && admissions[0].Conflict &&
 		ordinaryBrowserUUID.MatchString(admissions[1].Device) && admissions[1].Device != legacyDevice && admissions[1].Status == http.StatusOK &&
-		admissions[0].Instance != admissions[1].Instance && logs.attempts == 0 && unexpected == 0
+		admissions[0].Instance != admissions[1].Instance && logs.attempts == 0 && denial.attempts == 0 && unexpected == 0
 	var replacement string
 	if beforeTarget {
 		replacement = admissions[1].Device
@@ -668,8 +760,45 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		retries.armed = true
 		mu.Unlock()
 	}
+	if wantDenial != 0 {
+		mu.Lock()
+		denial.armed = true
+		mu.Unlock()
+	}
 	if _, err := io.WriteString(input, "OPEN_TARGET\n"); err != nil {
 		t.Fatal("could not release the owned page fixture")
+	}
+	if wantDenial != 0 {
+		if !lines.Scan() || lines.Text() != "T08_CHROME_DENIAL_QUEUED" {
+			t.Fatal("browser did not passively observe the staged batch before its denial")
+		}
+		releaseDenial()
+		if !lines.Scan() || lines.Text() != "T08_CHROME_DENIAL_COMPLETE" {
+			t.Fatal("browser did not prove the denied batch was purged without a replay")
+		}
+		observedUntil := time.Now()
+		_ = input.Close()
+		if lines.Scan() || lines.Err() != nil {
+			t.Fatal("browser denial fixture emitted unexpected output")
+		}
+		err = client.Wait()
+		waited = true
+		server.Close()
+		mu.Lock()
+		quietFor := observedUntil.Sub(denial.replyAt)
+		complete := denial.enabledBefore && denial.changed && denial.exactReply && denial.attempts == 1 &&
+			quietFor >= 4*time.Second && logs.attempts == 0 && len(admissions) == 2 && unexpected == 0
+		mu.Unlock()
+		if err != nil || !complete {
+			t.Fatalf("expected one actual Gin %d after enabled policy and at least 4s without a blind replay", wantDenial)
+		}
+		if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
+			t.Fatal("denied browser request created receipt or diagnostic storage")
+		}
+		requireOneOrdinarySlot("after actual diagnostic batch denial")
+		t.Logf("T07_ORDINARY_CHROME_STAGE actual enabled policy then one Gin POST %d; staged outbox purged; no blind retry for %s, no journal/JSONL or slot changes",
+			wantDenial, quietFor.Round(time.Millisecond))
+		return
 	}
 	if withdrawal {
 		if !lines.Scan() || lines.Text() != "T07_CHROME_BEFORE_WITHDRAW" {
