@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
@@ -85,6 +86,66 @@ type diagnosticReceiptResponse struct {
 	Scope       extensionlogs.Session `json:"scope"`
 	BatchID     string                `json:"batch_id"`
 	AcceptedIDs []string              `json:"accepted_event_ids"`
+}
+
+type diagnosticReceiptRequest struct {
+	packet          diagnosticPacket
+	ambiguousTiming bool
+}
+
+func (r *diagnosticReceiptRequest) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r.packet); err != nil {
+		return err
+	}
+	// The normal decoder overwrites earlier keys and accepts case variants.
+	// For the event array and its ordering keys this can hide an invalid
+	// event clock or sequence. Check the original keys before using values.
+	fields, ok := diagnosticReceiptWireFields(data, "entries")
+	if !ok || fields["entries"] == nil {
+		r.ambiguousTiming = !ok
+		return nil // absent entries remain subject to the existing batch check
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(fields["entries"], &entries); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if _, ok := diagnosticReceiptWireFields(entry, "time", "event_seq"); !ok {
+			r.ambiguousTiming = true
+			break
+		}
+	}
+	return nil
+}
+
+func diagnosticReceiptWireFields(data []byte, keys ...string) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	fields := make(map[string]json.RawMessage, len(keys))
+	first, err := dec.Token()
+	if err != nil || first != json.Delim('{') {
+		return fields, err == nil && first == nil // null has no fields
+	}
+	for dec.More() {
+		token, err := dec.Token()
+		name, named := token.(string)
+		var value json.RawMessage
+		if err != nil || !named || dec.Decode(&value) != nil {
+			return nil, false
+		}
+		for _, key := range keys {
+			if strings.EqualFold(name, key) {
+				if name != key || fields[key] != nil {
+					return nil, false
+				}
+				fields[key] = value
+				break
+			}
+		}
+	}
+	end, err := dec.Token()
+	return fields, err == nil && end == json.Delim('}')
 }
 
 // This wire shape is intentionally narrower than the ordinary receipt packet.
@@ -167,6 +228,7 @@ func uploadDiagnosticReceiptBatch(c *gin.Context, ownedReadinessOnly bool) {
 		return
 	}
 	var b diagnosticPacket
+	var ambiguousTiming bool
 	if ownedReadinessOnly {
 		var raw json.RawMessage
 		if !readLogJSON(c, &raw, 64<<10) {
@@ -176,14 +238,23 @@ func uploadDiagnosticReceiptBatch(c *gin.Context, ownedReadinessOnly bool) {
 			diagnosticReceiptError(c, err)
 			return
 		}
-	} else if !readLogJSON(c, &b, 64<<10) {
-		return
+	} else {
+		var request diagnosticReceiptRequest
+		if !readLogJSON(c, &request, 64<<10) {
+			return
+		}
+		b, ambiguousTiming = request.packet, request.ambiguousTiming
 	}
 	var proof extensionlogs.ReceiptProof
 	err, ok := diagnosticGrant(c, b.Mode, func(owner int32, installation string) error {
 		// An exam receipt must use the installation whose consent was proven.
 		if b.Mode == extensionlogs.ModeExam && b.DeviceID != installation {
 			return service.ErrDiagnosticConsent
+		}
+		if ambiguousTiming {
+			// Keep the locked store policy ahead of batch validation. Discard
+			// ambiguous entries so an enabled store rejects them without writing.
+			b.Entries = nil
 		}
 		var e error
 		proof, e = extensionLogFiles.AppendReceipt(c.Request.Context(), owner, b.Session, b.ReceiptBatch)

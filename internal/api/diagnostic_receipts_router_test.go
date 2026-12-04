@@ -147,14 +147,36 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	}
 	policy(`{"enabled":false,"transport":"receipt-v1"}`)
 	check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 403)
+	ambiguousTime := strings.Replace(diagnosticFixtureBody, `"time":`, `"time":"not-a-timestamp","time":`, 1)
+	check("POST", base+"/batches", auth, proof, ambiguousTime, 403)
 	if _, err = os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("unconfirmed upload created logs: %v", err)
 	}
 	check("POST", "/api/agreements/consents", auth, proof, `{"version":"v1.0"}`, 200)
 	policy(`{"enabled":true,"transport":"receipt-v1"}`)
 	check("POST", base+"/batches", auth, "", diagnosticFixtureBody, 401)
+	check("POST", base+"/batches", auth, "", ambiguousTime, 401)
 	check("POST", base+"/batches", "Bearer "+otherKey, proof, diagnosticFixtureBody, 401)
 	check("POST", base+"/batches", auth, proof, strings.Replace(diagnosticFixtureBody, `"entries":[{`, `"entries":[{"raw":"DO_NOT_COLLECT",`, 1), 400)
+	for _, tc := range []struct{ name, from, to string }{
+		{"duplicate_time", `"time":`, `"time":"not-a-timestamp","time":`},
+		{"uppercase_time", `"time":`, `"TIME":`},
+		{"duplicate_sequence", `"event_seq":1`, `"event_seq":0,"event_seq":1`},
+		{"uppercase_sequence", `"event_seq":`, `"EVENT_SEQ":`},
+		{"duplicate_entries", `"entries":`, `"entries":[],"entries":`},
+		{"uppercase_entries", `"entries":`, `"ENTRIES":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(diagnosticFixtureBody, tc.from, tc.to, 1)
+			w := diagnosticFixtureRequest(r, "POST", base+"/batches", auth, proof, body)
+			if w.Code != 400 || w.Body.String() != `{"code":"invalid_batch"}` {
+				t.Fatalf("ambiguous receipt timing must be rejected before append: status=%d", w.Code)
+			}
+		})
+	}
+	if _, err = os.Stat("logs/client"); !os.IsNotExist(err) {
+		t.Fatal("ambiguous receipt timing created diagnostic storage")
+	}
 	check("POST", base, auth, "", diagnosticFixtureBody, 403)
 	first := check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 200).Body.String()
 	retry := check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 200).Body.String()
@@ -197,7 +219,17 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	check("PUT", admin+"/settings", jwt, "", `{"enabled":false,"retention_days":7,"max_gb":10}`, 200)
 	policy(`{"enabled":false,"transport":"receipt-v1"}`)
 	check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 403)
+	if w := check("POST", base+"/batches", auth, proof, ambiguousTime, 403); w.Body.String() != `{"code":"diagnostic_disabled","enabled":false}` {
+		t.Fatal("the administrator-disabled policy must take priority over ambiguous timing")
+	}
 	check("PUT", admin+"/settings", jwt, "", `{"enabled":true,"retention_days":7,"max_gb":10}`, 200)
+	policy(`{"enabled":true,"transport":"receipt-v1"}`)
+	if w := check("POST", base+"/batches", auth, proof, ambiguousTime, 400); w.Body.String() != `{"code":"invalid_batch"}` {
+		t.Fatal("the re-enabled policy must reject ambiguous timing without treating it as a replay")
+	}
+	if w := check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 200); w.Body.String() != first {
+		t.Fatal("ambiguous timing or policy toggling changed the existing receipt")
+	}
 	nextDraft, err := s.SaveDraft(0, 0, entity.AgreementContent{Version: "fixture-rotation-2", Summary: "rotation", Body: "rotation is not approved T06 content"})
 	if err != nil {
 		t.Fatal(err)
