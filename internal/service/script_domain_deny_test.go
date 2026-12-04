@@ -239,14 +239,14 @@ func TestScriptDomainDeniedShortGrantExchangeIsRechecked(t *testing.T) {
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "muioi.com/denied", DurationMinutes: 5}); err != nil {
 		t.Fatal(err)
 	}
-	_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/denied")
+	_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/denied")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := scriptDeniedSettings(t, db, `{"deniedDomains":["muioi.com"]}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/denied"); !errors.Is(err, ErrScriptNotFound) || strings.Contains(err.Error(), "muioi.com") {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/denied"); !errors.Is(err, ErrScriptNotFound) || strings.Contains(err.Error(), "muioi.com") {
 		t.Fatalf("short entry leaked or bypassed deny policy: %v", err)
 	}
 	if _, err := ExchangeScriptTokenWithDB(db, script.ShortCode, grant.Token); err == nil {
@@ -364,7 +364,7 @@ func TestScriptDomainDeniedShortOriginPersistsThroughRunningSession(t *testing.T
 			if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "muioi.com/short-run", DurationMinutes: 5}); err != nil {
 				t.Fatal(err)
 			}
-			_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/short-run")
+			_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/short-run")
 			if err != nil {
 				t.Fatal(err)
 			}

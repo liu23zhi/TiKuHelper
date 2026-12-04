@@ -305,7 +305,7 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, altExchange, err := service.ConsumeScriptShortAuthorizationWithDB(db, shortURL.Host, shortURL.Path)
+	_, altExchange, err := service.IssueScriptShortExchangeTokenWithDB(db, shortURL.Host, shortURL.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	}
 	launched := readTickets()
 	if len(launched) != 2 || launched[0].Purpose != "exchange" || launched[0].UsedAt == nil ||
-		launched[1].Purpose != "activation" || launched[1].UsedAt != nil || launched[1].AuthorizationKind != "full" {
+		launched[1].Purpose != "activation" || launched[1].UsedAt != nil || launched[1].AuthorizationKind != "full_v2" {
 		t.Fatal("fixture has no pending activation after exchange")
 	}
 	activation := launched[1]

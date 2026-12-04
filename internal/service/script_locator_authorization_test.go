@@ -32,7 +32,11 @@ func TestScriptBearerLocatorChecksFullWindowBudgetAndRevokesOldAddress(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token); err != nil {
+	grantTicket, err := ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ActivateScriptRunSessionWithDB(db, grant.ShortCode, grantTicket.ActivationToken, "grant-fixture"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := IssuePublicScriptExchangeTokenByLocatorWithDB(db, address.Host, address.Path, 0); !errors.Is(err, ErrScriptNotFound) {

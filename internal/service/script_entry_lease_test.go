@@ -33,7 +33,7 @@ func TestScriptLeaseLongShortEntriesShareOneClientAndLeaveRejectedTicketUnused(t
 				var grant ScriptExchangeGrant
 				var err error
 				if short {
-					_, grant, err = ConsumeScriptShortAuthorizationWithDB(db, "lease.example", "/custom")
+					_, grant, err = IssueScriptShortExchangeTokenWithDB(db, "lease.example", "/custom")
 				} else {
 					grant, err = IssuePublicScriptExchangeTokenByLocatorWithDB(db, longURL.Host, longURL.Path, 0)
 				}

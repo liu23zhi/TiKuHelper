@@ -55,7 +55,7 @@ func TestScriptHostRoutesAreSeparateFromOrdinarySite(t *testing.T) {
 	// No launcher bytes, clients, upstream services or executable payloads are used.
 	captured := map[int32]service.ScriptExchangeGrant{}
 	entry := func(c *gin.Context) bool {
-		s, grant, err := service.ConsumeScriptShortAuthorizationWithDB(db, c.Request.Host, c.Request.URL.Path)
+		s, grant, err := service.IssueScriptShortExchangeTokenWithDB(db, c.Request.Host, c.Request.URL.Path)
 		if err != nil {
 			if errors.Is(err, service.ErrScriptShortAuthorizationInactive) {
 				c.String(404, "unavailable")

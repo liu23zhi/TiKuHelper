@@ -43,7 +43,7 @@ func TestScriptBearerAddressIsAbsentFromOtherOwnerAndShortExchangeResponses(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "fixture.invalid", "/quick")
+	_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "fixture.invalid", "/quick")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,7 +23,7 @@ func TestExistingResourcePrefixShortGrantSurvivesButCannotBeNewlyAllocated(t *te
 		if err := db.Model(&entity.UserScript{}).Where("id = ?", item.ID).Updates(map[string]any{"short_entry_address": address, "short_entry_address_key": key}).Error; err != nil {
 			t.Fatal(err)
 		}
-		_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", path)
+		_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", path)
 		if err != nil {
 			t.Fatalf("existing /%s capability was broken on upgrade: %v", prefix, err)
 		}
@@ -39,7 +39,7 @@ func TestExistingResourcePrefixShortGrantSurvivesButCannotBeNewlyAllocated(t *te
 	if err := db.Model(&entity.UserScript{}).Where("id = ?", item.ID).Updates(map[string]any{"short_entry_address": "https://muioi.com" + path, "short_entry_address_key": key}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", path); err == nil {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", path); err == nil {
 		t.Fatal("legacy exception admitted a real API prefix")
 	}
 }

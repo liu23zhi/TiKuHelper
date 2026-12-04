@@ -1352,14 +1352,14 @@ func IssuePublicScriptExchangeTokenWithDB(db *gorm.DB, shortCode, capability str
 		if normalizeScriptScheme(script.Scheme) != "https" || expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(capability)) != 1 {
 			return ErrScriptNotFound
 		}
-		if err := consumeScriptLauncherAuthorizationInTx(tx, script, time.Now()); err != nil {
-			return err
+		if status, _ := storedScriptAuthorizationStatus(script, false, time.Now()); status != "active" {
+			return ErrScriptNotFound
 		}
 		grant, err := IssueScriptExchangeTokenWithDB(tx, entity.User{ID: script.UserID}, script.ID, ttl)
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"authorization_kind": "full", "authorization_generation": script.LauncherGeneration}).Error; err != nil {
+		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"authorization_kind": scriptAuthorizationFullRun, "authorization_generation": script.LauncherGeneration}).Error; err != nil {
 			return err
 		}
 		token, expires, resolvedShortCode = grant.Token, grant.ExpiresAt, grant.ShortCode
@@ -1371,7 +1371,7 @@ func IssuePublicScriptExchangeTokenWithDB(db *gorm.DB, shortCode, capability str
 }
 
 func deleteExpiredScriptExchangeTokens(tx *gorm.DB, scriptID int32) error {
-	return tx.Where("script_id = ? AND (used_at IS NOT NULL OR expires_at < ?)", scriptID, time.Now()).Delete(&entity.ScriptExchangeToken{}).Error
+	return tx.Where("script_id = ? AND (expires_at < ? OR (purpose = ? AND used_at IS NOT NULL))", scriptID, time.Now(), "exchange").Delete(&entity.ScriptExchangeToken{}).Error
 }
 
 func DownloadScriptVersionWithDB(db *gorm.DB, id int32) (entity.ScriptVersion, error) {

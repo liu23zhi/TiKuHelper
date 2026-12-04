@@ -37,7 +37,7 @@ func shortAuthorizationFixture(t *testing.T) (*gorm.DB, entity.User, entity.User
 
 func TestScriptShortAuthorizationIsExplicitExpiringAndSingleUse(t *testing.T) {
 	db, owner, _, script := shortAuthorizationFixture(t)
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "a.muioi.com", "/"); !errors.Is(err, ErrScriptNotFound) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "a.muioi.com", "/"); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("default entry must stay disabled: %v", err)
 	}
 	view, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "a.muioi.com", DurationMinutes: 5, MaxUses: 1})
@@ -47,12 +47,9 @@ func TestScriptShortAuthorizationIsExplicitExpiringAndSingleUse(t *testing.T) {
 	if view.Address != "https://a.muioi.com" || view.Command != `powershell -c "iex(irm https://a.muioi.com -MaximumRedirection 0 -TimeoutSec 15)"` || view.Status != "active" || view.ExpiresAt.Before(time.Now().Add(4*time.Minute)) {
 		t.Fatalf("wrong short authorization: %+v", view)
 	}
-	resolved, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "a.muioi.com", "/")
+	resolved, grant, err := IssueScriptShortExchangeTokenWithDB(db, "a.muioi.com", "/")
 	if err != nil || resolved.ID != script.ID || grant.Token == "" || grant.LaunchOrigin != "https://a.muioi.com" {
 		t.Fatalf("short entry did not mint scoped exchange: %v", err)
-	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "a.muioi.com", "/"); !errors.Is(err, ErrScriptNotFound) {
-		t.Fatalf("short entry replay accepted: %v", err)
 	}
 	result, err := ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
 	if err != nil || result.LaunchOrigin != "https://a.muioi.com" {
@@ -60,6 +57,12 @@ func TestScriptShortAuthorizationIsExplicitExpiringAndSingleUse(t *testing.T) {
 	}
 	if strings.Contains(result.Instruction, script.AccessKey) {
 		t.Fatal("short flow leaked owner capability")
+	}
+	if _, err := ActivateScriptRunSessionWithDB(db, grant.ShortCode, result.ActivationToken, "single-use-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "a.muioi.com", "/"); !errors.Is(err, ErrScriptNotFound) {
+		t.Fatalf("short entry replay accepted: %v", err)
 	}
 	if _, err := IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, "", 0); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("full launcher auth was weakened: %v", err)
@@ -82,13 +85,13 @@ func TestScriptShortAuthorizationEnforcesOwnerDomainExpiryAndRevocation(t *testi
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, input); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "evil.test", "/a"); !errors.Is(err, ErrScriptNotFound) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "evil.test", "/a"); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("wrong host accepted: %v", err)
 	}
 	if err := db.Model(&entity.UserScript{}).Where("id = ?", script.ID).Update("short_entry_expires_at", time.Now().Add(-time.Second)).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("expired entry accepted: %v", err)
 	}
 	input.Address = "muioi.com/new-entry"
@@ -98,7 +101,7 @@ func TestScriptShortAuthorizationEnforcesOwnerDomainExpiryAndRevocation(t *testi
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("revoked entry accepted: %v", err)
 	}
 	input.DurationMinutes = 0
@@ -127,7 +130,7 @@ func TestScriptShortAuthorizationReservesAddressAndRechecksCurrentDomainPolicy(t
 	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"*.other.test"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("revoked domain policy accepted: %v", err)
 	}
 }

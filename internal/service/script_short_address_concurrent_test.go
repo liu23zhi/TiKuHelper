@@ -63,7 +63,7 @@ func TestScriptShortAddressConcurrentClaimIsExclusiveAcrossAccounts(t *testing.T
 		if _, err := ConfigureScriptShortAuthorizationWithDB(db, claim.owner, item.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: claim.oldHost, DurationMinutes: 10, MaxUses: 3}); err != nil {
 			t.Fatal(err)
 		}
-		_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, claim.oldHost, "/")
+		_, grant, err := IssueScriptShortExchangeTokenWithDB(db, claim.oldHost, "/")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,7 +136,7 @@ func TestScriptShortAddressConcurrentClaimIsExclusiveAcrossAccounts(t *testing.T
 		{"a.zelly.cn", winningClaim.before.ID},
 		{losingClaim.oldHost, losingClaim.before.ID},
 	} {
-		resolved, _, err := ConsumeScriptShortAuthorizationWithDB(db, route.host, "/")
+		resolved, _, err := IssueScriptShortExchangeTokenWithDB(db, route.host, "/")
 		if err != nil || resolved.ID != route.id {
 			t.Fatalf("address %s resolved to %d, wanted %d: %v", route.host, resolved.ID, route.id, err)
 		}

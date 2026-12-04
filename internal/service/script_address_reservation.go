@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -15,17 +16,31 @@ const (
 	scriptAddressShort          = "short"
 	blockedScriptAddressOwnerID = 0
 	scriptAddressBackfillKey    = "script_address_reservations_backfilled_v1"
+	scriptAddressReleaseKey     = "deleted_script_addresses_released_v1"
 )
 
 // BackfillScriptAddressReservationsWithDB runs at startup before an exchange
 // request can clean up old tickets. Conflicting historical owners leave a
-// reservation with no owner, so neither can claim the address again.
+// reservation with no owner, so neither can claim the address again. Deleted
+// owners no longer reserve any current or historical addresses.
 func BackfillScriptAddressReservationsWithDB(db *gorm.DB) error {
 	_, done, err := getSystemSettingByKey(db, scriptAddressBackfillKey)
-	if err != nil || done {
+	if err != nil {
+		return err
+	}
+	_, released, err := getSystemSettingByKey(db, scriptAddressReleaseKey)
+	if err != nil || (done && released) {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		if !released {
+			if err := backfillDeletedScriptAddressReleaseInTx(tx); err != nil {
+				return err
+			}
+		}
+		if done {
+			return nil
+		}
 		preserve := func(address string, scriptID int32) error {
 			_, _, key := parseScriptReservedAddress(address)
 			if key == "" {
@@ -39,7 +54,7 @@ func BackfillScriptAddressReservationsWithDB(db *gorm.DB) error {
 			return err
 		}
 		var scripts []entity.UserScript
-		result := tx.Select("id", "short_entry_address").Where("short_entry_address <> ''").
+		result := tx.Select("id", "short_entry_address").Where("deleted_at IS NULL AND short_entry_address <> ''").
 			FindInBatches(&scripts, 500, func(_ *gorm.DB, _ int) error {
 				for _, script := range scripts {
 					if err := preserve(script.ShortEntryAddress, script.ID); err != nil {
@@ -52,7 +67,9 @@ func BackfillScriptAddressReservationsWithDB(db *gorm.DB) error {
 			return result.Error
 		}
 		var tickets []entity.ScriptExchangeToken
-		result = tx.Select("id", "script_id", "launch_address").Where("launch_address <> ''").
+		liveScripts := tx.Model(&entity.UserScript{}).Select("id").Where("deleted_at IS NULL")
+		result = tx.Select("id", "script_id", "launch_address").
+			Where("launch_address <> '' AND script_id IN (?)", liveScripts).
 			FindInBatches(&tickets, 500, func(_ *gorm.DB, _ int) error {
 				for _, ticket := range tickets {
 					if err := preserve(ticket.LaunchAddress, ticket.ScriptID); err != nil {
@@ -66,6 +83,46 @@ func BackfillScriptAddressReservationsWithDB(db *gorm.DB) error {
 		}
 		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.SystemSetting{Key: scriptAddressBackfillKey, Value: "1"}).Error
 	})
+}
+
+func backfillDeletedScriptAddressReleaseInTx(tx *gorm.DB) error {
+	var scripts []entity.UserScript
+	result := tx.Select("id").Where("deleted_at IS NOT NULL").
+		FindInBatches(&scripts, 500, func(_ *gorm.DB, _ int) error {
+			for _, script := range scripts {
+				if err := tx.Model(&entity.UserScript{}).Where("id = ?", script.ID).
+					UpdateColumns(deletedScriptAddressUpdates(script.ID)).Error; err != nil {
+					return err
+				}
+				if err := releaseScriptAddressesInTx(tx, script.ID); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.SystemSetting{Key: scriptAddressReleaseKey, Value: "1"}).Error
+}
+
+func deletedScriptAddressUpdates(scriptID int32) map[string]any {
+	// The internal short code is non-nullable. Release the original value
+	// by moving the tombstone to a unique, non-routable namespace.
+	return map[string]any{
+		"short_code":              "~" + strconv.FormatInt(int64(scriptID), 10),
+		"launcher_locator":        nil,
+		"launcher_bearer_enabled": false,
+		"short_entry_address":     "",
+		"short_entry_address_key": nil,
+		"instruction":             "",
+	}
+}
+
+func releaseScriptAddressesInTx(tx *gorm.DB, scriptID int32) error {
+	// Reservations with unknown/ambiguous provenance (owner 0) are not
+	// deleted. A replacement may already own any formerly released address.
+	return tx.Where("script_id = ?", scriptID).Delete(&entity.ScriptAddressReservation{}).Error
 }
 
 func parseScriptReservedAddress(address string) (host, path, key string) {
@@ -94,10 +151,9 @@ func checkScriptAddressAvailable(db *gorm.DB, address, kind string, scriptID int
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	// Existing installations may have addresses assigned before reservations
-	// were introduced. Keep checking the current script rows, including deleted
-	// scripts. Replacement saves the old address before writing the new one.
-	short := db.Model(&entity.UserScript{}).Where("short_entry_address = ?", "https://"+host+path)
+	// Existing installations may have live addresses assigned before reservations
+	// were introduced. Replacement saves the old address before writing the new one.
+	short := db.Model(&entity.UserScript{}).Where("deleted_at IS NULL AND short_entry_address = ?", "https://"+host+path)
 	if kind == scriptAddressShort {
 		short = short.Where("id <> ?", scriptID)
 	}
@@ -117,7 +173,7 @@ func checkScriptAddressAvailable(db *gorm.DB, address, kind string, scriptID int
 	}
 	if isScriptLauncherLocator(locator) {
 		existing, err := findGeneratedScriptLauncherWithDB(db, host, path, locator)
-		if err == nil && (kind != scriptAddressFull || existing.ID != scriptID) {
+		if err == nil && existing.DeletedAt == nil && (kind != scriptAddressFull || existing.ID != scriptID) {
 			return ErrScriptShortAddressInUse
 		}
 		if err != nil && !errors.Is(err, ErrScriptNotFound) {
@@ -129,7 +185,7 @@ func checkScriptAddressAvailable(db *gorm.DB, address, kind string, scriptID int
 		return nil
 	}
 	var existing entity.UserScript
-	err = db.Where("short_code = ? AND launcher_locator IS NULL AND use_wildcard_domain = ?", locator, path == "").Take(&existing).Error
+	err = db.Where("short_code = ? AND launcher_locator IS NULL AND use_wildcard_domain = ? AND deleted_at IS NULL", locator, path == "").Take(&existing).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}

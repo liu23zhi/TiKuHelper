@@ -260,79 +260,79 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 	return result, err
 }
 
-// The compact URL is itself the explicitly enabled, limited capability. This
-// separate flow does not bypass or relax the full launcher's header check.
-func ConsumeScriptShortAuthorizationWithDB(db *gorm.DB, requestHost, requestPath string) (entity.UserScript, ScriptExchangeGrant, error) {
-	var script entity.UserScript
-	var grant ScriptExchangeGrant
+// resolveScriptShortEntry is read-only unless the caller requests a row lock
+// in its ticket-issuance transaction. Known inactive short addresses must not
+// fall through to the long launcher.
+func resolveScriptShortEntry(db *gorm.DB, requestHost, requestPath string, lock bool) (script entity.UserScript, address, origin string, err error) {
 	host := normalizeScriptLauncherHost(requestHost)
 	path, err := cleanScriptRequestPath(requestPath)
 	prefix := scriptFirstPathSegment(path)
 	if host == "" || err != nil || (scriptReservedPrefix(prefix) && !legacyScriptResourcePrefix(prefix)) {
-		return script, grant, ErrScriptNotFound
+		return script, "", "", ErrScriptNotFound
 	}
 	key := shortEntryAddressKey(host, path)
-	err = db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("short_entry_address_key = ? AND deleted_at IS NULL AND enabled = ?", key, true).First(&script).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				var known int64
-				if lookupErr := tx.Model(&entity.ScriptAddressReservation{}).Where("address_key = ? AND kind = ?", key, scriptAddressShort).Count(&known).Error; lookupErr != nil {
-					return lookupErr
-				}
-				if known > 0 {
-					return ErrScriptShortAuthorizationInactive
-				}
-				if lookupErr := tx.Model(&entity.UserScript{}).Where("short_entry_address = ?", "https://"+host+path).Count(&known).Error; lookupErr != nil {
-					return lookupErr
-				}
-				if known > 0 {
-					return ErrScriptShortAuthorizationInactive
-				}
-				return ErrScriptNotFound
+	query := db
+	if lock {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err = query.Where("short_entry_address_key = ? AND deleted_at IS NULL AND enabled = ?", key, true).Take(&script).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		var known int64
+		if err := db.Model(&entity.ScriptAddressReservation{}).Where("address_key = ? AND kind = ?", key, scriptAddressShort).Count(&known).Error; err != nil {
+			return script, "", "", err
+		}
+		if known == 0 {
+			if err := db.Model(&entity.UserScript{}).Where("short_entry_address = ? AND deleted_at IS NULL", "https://"+host+path).Count(&known).Error; err != nil {
+				return script, "", "", err
 			}
-			return err
 		}
-		now := time.Now()
-		var blocked int64
-		if err := tx.Model(&entity.ScriptAddressReservation{}).Where("address_key = ? AND script_id = ?", key, blockedScriptAddressOwnerID).Count(&blocked).Error; err != nil {
-			return err
+		if known > 0 {
+			return script, "", "", ErrScriptShortAuthorizationInactive
 		}
-		if blocked > 0 {
-			return ErrScriptShortAuthorizationInactive
-		}
-		status, _ := storedScriptAuthorizationStatus(script, true, now)
-		if status != "active" {
-			return ErrScriptShortAuthorizationInactive
-		}
-		address, origin, err := validateScriptShortAddressForUseWithDB(tx, script.ShortEntryAddress, host, true)
+		return script, "", "", ErrScriptNotFound
+	}
+	if err != nil {
+		return script, "", "", err
+	}
+	var blocked int64
+	if err := db.Model(&entity.ScriptAddressReservation{}).Where("address_key = ? AND script_id = ?", key, blockedScriptAddressOwnerID).Count(&blocked).Error; err != nil {
+		return script, "", "", err
+	}
+	status, _ := storedScriptAuthorizationStatus(script, true, time.Now())
+	if blocked > 0 || status != "active" {
+		return script, "", "", ErrScriptShortAuthorizationInactive
+	}
+	address, origin, err = validateScriptShortAddressForUseWithDB(db, script.ShortEntryAddress, host, true)
+	if err != nil {
+		return script, "", "", ErrScriptShortAuthorizationInactive
+	}
+	if address != "https://"+host+path {
+		return script, "", "", ErrScriptNotFound
+	}
+	return script, address, origin, nil
+}
+
+// The compact URL is itself the explicitly enabled, limited capability. A
+// ticket only prepares a start; the client's successful activation counts it.
+func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath string) (entity.UserScript, ScriptExchangeGrant, error) {
+	var script entity.UserScript
+	var grant ScriptExchangeGrant
+	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		var address, origin string
+		var err error
+		script, address, origin, err = resolveScriptShortEntry(tx, requestHost, requestPath, true)
 		if err != nil {
-			return ErrScriptShortAuthorizationInactive
-		}
-		parsed, _ := url.Parse(address)
-		if parsed.Host != host || parsed.Path != path {
-			return ErrScriptNotFound
+			return err
 		}
 		var owner entity.User
 		if err := tx.First(&owner, script.UserID).Error; err != nil {
 			return err
 		}
-		// Conditional counters protect the same budget on SQLite and MySQL.
-		updates := map[string]any{"short_entry_used_at": now, "short_entry_used_count": gorm.Expr("short_entry_used_count + 1")}
-		if script.ShortEntryMaxUses > 0 && script.ShortEntryUsedCount+1 >= script.ShortEntryMaxUses {
-			updates["short_entry_address_key"] = nil
-		}
-		claimed := tx.Model(&entity.UserScript{}).Where("id = ? AND short_entry_address_key = ? AND short_entry_used_count = ? AND (short_entry_expires_at IS NULL OR short_entry_expires_at > ?)", script.ID, key, script.ShortEntryUsedCount, now).Updates(updates)
-		if claimed.Error != nil {
-			return claimed.Error
-		}
-		if claimed.RowsAffected != 1 {
-			return ErrScriptNotFound
-		}
 		grant, err = IssueScriptExchangeTokenWithDB(tx, owner, script.ID, ScriptExchangeTokenTTL)
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"launch_address": address, "authorization_kind": "short", "authorization_generation": script.ShortEntryGeneration}).Error; err != nil {
+		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"launch_address": address, "authorization_kind": scriptAuthorizationShortRun, "authorization_generation": script.ShortEntryGeneration}).Error; err != nil {
 			return err
 		}
 		grant.LaunchOrigin = origin

@@ -84,7 +84,7 @@ func TestScriptWindowGapRejectsEntryAndTicketsButRetainsShortAddress(t *testing.
 	if err := db.Model(&entity.UserScript{}).Where("id = ?", item.ID).Update("short_entry_windows", string(wire)).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "quick.muioi.com", ""); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "quick.muioi.com", ""); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
 		t.Fatalf("gap accepted launch: %v", err)
 	}
 	var script entity.UserScript
@@ -140,14 +140,18 @@ func TestScriptMultipleWindowsShareBudgetAcrossLaterWindowInLocalSQLZone(t *test
 				if full {
 					return IssuePublicScriptExchangeTokenWithDB(db, current.ShortCode, scriptLauncherCapability(current), 0)
 				}
-				_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "quick.muioi.com", "")
+				_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "quick.muioi.com", "")
 				return grant, err
 			}
 			first, err := issue()
 			if err != nil {
 				t.Fatalf("first UTC-JSON/local-SQL window failed: %v", err)
 			}
-			if _, err := ExchangeScriptTokenWithDB(db, first.ShortCode, first.Token); err != nil {
+			firstTicket, err := ExchangeScriptTokenWithDB(db, first.ShortCode, first.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ActivateScriptRunSessionWithDB(db, first.ShortCode, firstTicket.ActivationToken, "first-fixture"); err != nil {
 				t.Fatal(err)
 			}
 			// Advance schedule around the real clock without resetting generation or
@@ -169,9 +173,12 @@ func TestScriptMultipleWindowsShareBudgetAcrossLaterWindowInLocalSQLZone(t *test
 			if err != nil {
 				t.Fatalf("later window did not retain address/budget: %v", err)
 			}
-			// The final issued ticket must remain exchangeable after the shared
-			// limit is reached; consuming it cannot count another use.
-			if _, err := ExchangeScriptTokenWithDB(db, second.ShortCode, second.Token); err != nil {
+			// The second window can spend only the remaining use.
+			secondTicket, err := ExchangeScriptTokenWithDB(db, second.ShortCode, second.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ActivateScriptRunSessionWithDB(db, second.ShortCode, secondTicket.ActivationToken, "second-fixture"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := issue(); err == nil {

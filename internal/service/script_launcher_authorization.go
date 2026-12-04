@@ -136,35 +136,60 @@ func ConfigureScriptLauncherAuthorizationWithDB(db *gorm.DB, operator entity.Use
 	return result, err
 }
 
-func consumeScriptLauncherAuthorizationInTx(tx *gorm.DB, script entity.UserScript, now time.Time) error {
-	status, _ := storedScriptAuthorizationStatus(script, false, now)
-	if status != "active" {
-		return ErrScriptNotFound
+const (
+	// Existing "full"/"short" tickets were already counted when issued.
+	// Version the kind within the existing column; do not count those twice.
+	scriptAuthorizationFullRun  = "full_v2"
+	scriptAuthorizationShortRun = "short_v2"
+)
+
+func countScriptActivationInTx(tx *gorm.DB, script entity.UserScript, grant entity.ScriptExchangeToken, now time.Time) error {
+	short := grant.AuthorizationKind == scriptAuthorizationShortRun
+	if !short && grant.AuthorizationKind != scriptAuthorizationFullRun {
+		return nil
 	}
-	claimed := tx.Model(&entity.UserScript{}).Where("id = ? AND launcher_generation = ? AND launcher_used_count = ? AND launcher_disabled = ?", script.ID, script.LauncherGeneration, script.LauncherUsedCount, false).UpdateColumn("launcher_used_count", gorm.Expr("launcher_used_count + 1"))
+	rejected := ErrScriptNotFound
+	if short {
+		rejected = ErrScriptShortAuthorizationInactive
+	}
+	if status, _ := storedScriptAuthorizationStatus(script, short, now); status != "active" {
+		return rejected
+	}
+	query := tx.Model(&entity.UserScript{}).Where("id = ? AND enabled = ? AND deleted_at IS NULL AND escrow_closing_at IS NULL", script.ID, true)
+	var claimed *gorm.DB
+	if short {
+		updates := map[string]any{"short_entry_used_at": now, "short_entry_used_count": gorm.Expr("short_entry_used_count + 1")}
+		if script.ShortEntryMaxUses > 0 && script.ShortEntryUsedCount+1 >= script.ShortEntryMaxUses {
+			updates["short_entry_address_key"] = nil
+		}
+		claimed = query.Where("short_entry_generation = ? AND short_entry_address_key = ? AND short_entry_used_count = ?",
+			grant.AuthorizationGeneration, *script.ShortEntryAddressKey, script.ShortEntryUsedCount).UpdateColumns(updates)
+	} else {
+		claimed = query.Where("launcher_generation = ? AND launcher_used_count = ? AND launcher_disabled = ?",
+			grant.AuthorizationGeneration, script.LauncherUsedCount, false).UpdateColumn("launcher_used_count", gorm.Expr("launcher_used_count + 1"))
+	}
 	if claimed.Error != nil {
 		return claimed.Error
 	}
 	if claimed.RowsAffected != 1 {
-		return ErrScriptNotFound
+		return rejected
 	}
 	return nil
 }
 
-// The entry already consumed its count when the ticket was issued. Subsequent
-// exchange checks only the authorization generation/time, so revocation and
-// expiry still apply without charging a second use for the same start.
+// Generations and time windows apply from issuance through activation. Older
+// tickets were pre-counted and remain valid without consuming a second use.
 func validateIssuedScriptAuthorization(script entity.UserScript, grant entity.ScriptExchangeToken, now time.Time) error {
 	var starts, expires *time.Time
 	var raw string
 	switch grant.AuthorizationKind {
-	case "full":
+	case "full", scriptAuthorizationFullRun:
 		if script.LauncherDisabled || script.LauncherGeneration != grant.AuthorizationGeneration {
 			return ErrScriptTokenInvalid
 		}
 		starts, expires = script.LauncherStartsAt, script.LauncherExpiresAt
 		raw = script.LauncherWindows
-	case "short":
+	case "short", scriptAuthorizationShortRun:
 		if script.ShortEntryGeneration != grant.AuthorizationGeneration {
 			return ErrScriptTokenInvalid
 		}
@@ -174,7 +199,7 @@ func validateIssuedScriptAuthorization(script entity.UserScript, grant entity.Sc
 		return nil
 	}
 	if raw != "" {
-		windows, err := decodeScriptAuthorizationWindows(raw, grant.AuthorizationKind == "short")
+		windows, err := decodeScriptAuthorizationWindows(raw, grant.AuthorizationKind == "short" || grant.AuthorizationKind == scriptAuthorizationShortRun)
 		if err != nil || scriptAuthorizationWindowsStatus(true, windows, 0, 0, now) != "active" {
 			return ErrScriptTokenInvalid
 		}

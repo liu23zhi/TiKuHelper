@@ -148,7 +148,7 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 				return
 			}
 		case "", "/":
-			if c.Request.Method == http.MethodGet && entry(c) {
+			if (c.Request.Method == http.MethodGet || explicitPublicScriptStart(c)) && entry(c) {
 				c.Abort()
 				return
 			}

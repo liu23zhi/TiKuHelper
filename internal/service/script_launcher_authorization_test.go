@@ -9,7 +9,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 )
 
-func TestScriptFullAuthorizationKeepsDefaultAndAtomicallyBudgetsOnlyLaunchEntry(t *testing.T) {
+func TestScriptFullAuthorizationCountsSuccessfulActivation(t *testing.T) {
 	db, owner, admin, script := shortAuthorizationFixture(t)
 	legacyCapability := scriptLauncherCapability(script.UserScript)
 	view, err := ConfigureScriptLauncherAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, DurationMinutes: 10, MaxUses: 2})
@@ -31,14 +31,22 @@ func TestScriptFullAuthorizationKeepsDefaultAndAtomicallyBudgetsOnlyLaunchEntry(
 	if _, err := IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, 0); !errors.Is(err, ErrScriptExchangeAlreadyIssued) {
 		t.Fatalf("pending exchange should not count a launch: %v", err)
 	}
-	if _, err := ExchangeScriptTokenWithDB(db, first.ShortCode, first.Token); err != nil {
+	firstTicket, err := ExchangeScriptTokenWithDB(db, first.ShortCode, first.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ActivateScriptRunSessionWithDB(db, first.ShortCode, firstTicket.ActivationToken, "first-fixture"); err != nil {
 		t.Fatal(err)
 	}
 	second, err := IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExchangeScriptTokenWithDB(db, second.ShortCode, second.Token); err != nil {
+	secondTicket, err := ExchangeScriptTokenWithDB(db, second.ShortCode, second.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ActivateScriptRunSessionWithDB(db, second.ShortCode, secondTicket.ActivationToken, "second-fixture"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, 0); !errors.Is(err, ErrScriptNotFound) {
@@ -81,7 +89,7 @@ func TestScriptAuthorizationConcurrentRequestsNeverExceedBudget(t *testing.T) {
 					defer workers.Done()
 					<-start
 					if short {
-						_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a")
+						_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a")
 						if err == nil {
 							results <- grant
 						}
@@ -131,14 +139,14 @@ func TestScriptShortAuthorizationScheduleAndIssuedTicketRevocation(t *testing.T)
 	if err != nil || view.Status != "scheduled" {
 		t.Fatalf("scheduled short authorization invalid: %+v %v", view, err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
 		t.Fatalf("scheduled short started early: %v", err)
 	}
 	input.StartsAt = nil
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, input); err != nil {
 		t.Fatal(err)
 	}
-	_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a")
+	_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +167,7 @@ func TestScriptShortAuthorizationAcceptsUTCInputOnServerWithLocalTimezone(t *tes
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "muioi.com/a", StartsAt: &starts, ExpiresAt: &expires, MaxUses: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a"); err != nil {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a"); err != nil {
 		t.Fatalf("valid UTC expiry must remain usable in the server's local timezone: %v", err)
 	}
 }
@@ -208,21 +216,29 @@ func TestScriptFullAndShortAuthorizationHaveIndependentSchedulesAndBudgets(t *te
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "muioi.com/a", DurationMinutes: 5, MaxUses: 2}); err != nil {
 		t.Fatal(err)
 	}
-	_, first, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a")
+	_, first, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExchangeScriptTokenWithDB(db, first.ShortCode, first.Token); err != nil {
-		t.Fatal(err)
-	}
-	_, second, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a")
+	firstTicket, err := ExchangeScriptTokenWithDB(db, first.ShortCode, first.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ExchangeScriptTokenWithDB(db, second.ShortCode, second.Token); err != nil {
+	if _, err := ActivateScriptRunSessionWithDB(db, first.ShortCode, firstTicket.ActivationToken, "first-fixture"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
+	_, second, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondTicket, err := ExchangeScriptTokenWithDB(db, second.ShortCode, second.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ActivateScriptRunSessionWithDB(db, second.ShortCode, secondTicket.ActivationToken, "second-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/a"); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("short use budget exceeded: %v", err)
 	}
 	if err := db.First(&fresh, script.ID).Error; err != nil || fresh.LauncherUsedCount != 0 || fresh.ShortEntryUsedCount != 2 {

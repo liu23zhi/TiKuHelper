@@ -54,7 +54,7 @@ func resolveScriptLaunch(db *gorm.DB) gin.HandlerFunc {
 		var origin string
 		var parameters map[string]any
 		err = db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
-			_, issued, err := service.ConsumeScriptShortAuthorizationWithDB(tx, address.Host, address.Path)
+			_, issued, err := service.IssueScriptShortExchangeTokenWithDB(tx, address.Host, address.Path)
 			if errors.Is(err, service.ErrScriptNotFound) && !errors.Is(err, service.ErrScriptShortAuthorizationInactive) {
 				issued, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(tx, address.Host, address.Path, 0)
 			}

@@ -116,7 +116,7 @@ func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 			if err != nil || resolved.ID != item.ID {
 				t.Fatalf("resolve generated locator = %d, %v", resolved.ID, err)
 			}
-			if _, _, err := service.ConsumeScriptShortAuthorizationWithDB(db, addr.Host, addr.Path); err == nil {
+			if _, _, err := service.IssueScriptShortExchangeTokenWithDB(db, addr.Host, addr.Path); err == nil {
 				t.Fatal("generated locator also opened a short grant")
 			}
 			shortInput := service.ConfigureScriptShortAuthorizationInput{Enabled: true, Address: item.DownloadURL, RequestHost: tt.host, DurationMinutes: 5, MaxUses: 1}
@@ -168,10 +168,10 @@ func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 				if err != nil || shortURL.Scheme != "https" || shortURL.Host != addr.Host || !strings.HasPrefix(shortURL.Path, "/s-") {
 					t.Fatalf("wrong generated short address %q: %v", view.Address, err)
 				}
-				if _, _, err := service.ConsumeScriptShortAuthorizationWithDB(db, otherAuthority, shortURL.Path); !errors.Is(err, service.ErrScriptNotFound) {
+				if _, _, err := service.IssueScriptShortExchangeTokenWithDB(db, otherAuthority, shortURL.Path); !errors.Is(err, service.ErrScriptNotFound) {
 					t.Fatalf("generated short address on a different port: %v", err)
 				}
-				_, grant, err := service.ConsumeScriptShortAuthorizationWithDB(db, shortURL.Host, shortURL.Path)
+				_, grant, err := service.IssueScriptShortExchangeTokenWithDB(db, shortURL.Host, shortURL.Path)
 				if err != nil {
 					t.Fatalf("generated short address could not be consumed: %v", err)
 				}
@@ -211,7 +211,7 @@ func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 				if err != nil || view.Address != shortInput.Address || view.MaxUses != 1 {
 					t.Fatalf("console short grant failed: %v", err)
 				}
-				_, grant, err := service.ConsumeScriptShortAuthorizationWithDB(db, tt.host, "/quick")
+				_, grant, err := service.IssueScriptShortExchangeTokenWithDB(db, tt.host, "/quick")
 				if err != nil {
 					t.Fatal(err)
 				}

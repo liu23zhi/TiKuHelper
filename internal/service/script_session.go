@@ -55,18 +55,26 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 		}
 		plainSessionToken = "sr_" + secret
 	}
+	ticketHash := hashScriptSecret(activationToken)
+	fresh := db.Session(&gorm.Session{NewDB: true})
+	var locator entity.ScriptExchangeToken
+	if err := fresh.Select("id", "script_id").Where("token_hash = ? AND purpose = ?", ticketHash, "activation").Take(&locator).Error; err != nil {
+		return ScriptRunSessionGrant{}, ErrScriptTokenInvalid
+	}
 	var result ScriptRunSessionGrant
-	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+	err := fresh.Transaction(func(tx *gorm.DB) error {
+		var script entity.UserScript
+		// Lock script then ticket, matching issuance; re-read the ticket under
+		// lock to see concurrent consumption even on MySQL REPEATABLE READ.
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", locator.ScriptID, shortCode, true).First(&script).Error; err != nil {
+			return ErrScriptTokenInvalid
+		}
 		var activation entity.ScriptExchangeToken
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token_hash = ? AND purpose = ?", hashScriptSecret(activationToken), "activation").First(&activation).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND script_id = ? AND token_hash = ? AND purpose = ?", locator.ID, script.ID, ticketHash, "activation").Take(&activation).Error; err != nil {
 			return ErrScriptTokenInvalid
 		}
 		now := time.Now()
 		if !now.Before(activation.ExpiresAt) || (lease == nil && activation.UsedAt != nil) {
-			return ErrScriptTokenInvalid
-		}
-		var script entity.UserScript
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", activation.ScriptID, shortCode, true).First(&script).Error; err != nil {
 			return ErrScriptTokenInvalid
 		}
 		if activation.UsedAt == nil {
@@ -118,6 +126,11 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 				result = scriptRunLeaseGrant(prior, plainSessionToken, shortCode)
 				return nil
 			}
+		}
+		if err := countScriptActivationInTx(tx, script, activation, now); err != nil {
+			return err
+		}
+		if lease != nil {
 			if err := claimScriptLeaseSlot(tx, script.ID, now); err != nil {
 				return err
 			}

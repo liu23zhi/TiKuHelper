@@ -410,7 +410,7 @@ func TestScriptLeaseEndSelfRevokesExactRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, issued, err := service.ConsumeScriptShortAuthorizationWithDB(db, u.Host, u.Path)
+	_, issued, err := service.IssueScriptShortExchangeTokenWithDB(db, u.Host, u.Path)
 	if err != nil {
 		t.Fatal(err)
 	}

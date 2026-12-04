@@ -571,25 +571,18 @@ func ScriptBinaryDownload(c *gin.Context) {
 // ScriptPublicHostMiddleware handles the root of a wildcard host before the
 // embedded web app's static middleware gets a chance to serve index.html.
 func ScriptPublicHostMiddleware(c *gin.Context) {
-	if !c.GetBool(platformRootKey) && c.Request.Method == http.MethodGet && c.Request.URL.Path == "/" {
-		if servePublicScriptBootstrap(c) {
-			c.Abort()
-			return
-		}
+	if !c.GetBool(platformRootKey) && c.Request.URL.Path == "/" && c.FullPath() == "" &&
+		(c.Request.Method == http.MethodGet || explicitPublicScriptStart(c)) && servePublicScriptBootstrap(c) {
+		c.Abort()
+		return
 	}
 	c.Next()
 }
 
-// ScriptPublicPath is called from the web router's NoRoute handler for the
-// non-wildcard `/shortCode` form.
+// ScriptPublicPath is called from the web router's NoRoute handler for
+// public launchers using a path. Registered platform routes take precedence.
 func ScriptPublicPath(c *gin.Context) bool {
-	if c.GetBool(platformRootKey) && c.Request.URL.Path == "/" {
-		return false
-	}
-	// 两个 API 前缀都要排除（2026-11-14 改名 /adapter-service → /api）：
-	// 它们是接口路径，不是脚本短码。只排新前缀会让旧路径的未知请求被当成
-	// 短码去查库（多一次无谓查询，且可能命中一个同名短码）。
-	if c.Request.Method != http.MethodGet {
+	if c.GetBool(platformRootKey) && c.Request.URL.Path == "/" && c.Request.Method == http.MethodGet {
 		return false
 	}
 	for _, prefix := range []string{"/api/", "/adapter-service/"} {
@@ -597,56 +590,93 @@ func ScriptPublicPath(c *gin.Context) bool {
 			return false
 		}
 	}
-	return servePublicScriptBootstrap(c)
+	if c.Request.Method == http.MethodGet {
+		return servePublicScriptBootstrap(c)
+	}
+	if c.Request.Method != http.MethodPost || c.GetHeader(service.ScriptStartHeader) != service.ScriptStartHeaderValue {
+		return false
+	}
+	if explicitPublicScriptStart(c) && servePublicScriptBootstrap(c) {
+		return true
+	}
+	// A deleted/unknown entry or an unverified transport must not send the
+	// SPA HTML fallback to a client expecting executable launcher text.
+	c.Header("Cache-Control", "no-store")
+	c.Status(http.StatusNotFound)
+	return true
+}
+
+func explicitPublicScriptStart(c *gin.Context) bool {
+	return c.Request.Method == http.MethodPost &&
+		c.GetHeader(service.ScriptStartHeader) == service.ScriptStartHeaderValue &&
+		(c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey))
 }
 
 func servePublicScriptBootstrap(c *gin.Context) bool {
-	if service.IsReservedScriptHostRoot(c.Request.Host, c.Request.URL.Path) {
+	path := c.Request.URL.Path
+	if service.IsReservedScriptHostRoot(c.Request.Host, path) {
 		return false
 	}
 	db := scriptDB()
 	if db == nil {
 		return false
 	}
-	// Header-bearing requests retain legacy authentication. Header-free long
-	// launchers require the exact high-entropy UUID, never the legacy short code.
 	capability := strings.TrimSpace(c.GetHeader(service.ScriptLauncherHeader))
-	if capability == "" {
-		script, grant, err := service.ConsumeScriptShortAuthorizationWithDB(db, c.Request.Host, c.Request.URL.Path)
-		if err == nil {
-			c.Set(logger.ScriptEntryLogKey, true)
+	if c.Request.Method == http.MethodGet {
+		address, err := service.PublicScriptStartAddressWithDB(db, c.Request.Host, path, capability)
+		if err != nil {
+			if err == service.ErrScriptNotFound {
+				return false
+			}
 			c.Header("Cache-Control", "no-store")
-			c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, script.ShortCode, grant.Token, script.BillingMode != "")))
+			writeScriptError(c, err, "脚本入口暂不可用")
 			return true
 		}
-		if errors.Is(err, service.ErrScriptShortAuthorizationInactive) || !errors.Is(err, service.ErrScriptNotFound) {
-			c.Header("Cache-Control", "no-store")
-			writeScriptError(c, err, "短命令暂不可用")
-			return true
-		}
-	}
-	script, err := service.ResolvePublicScriptWithDB(db, c.Request.Host, c.Request.URL.Path)
-	if err != nil {
-		if errors.Is(err, service.ErrScriptNotFound) {
-			return false
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "脚本入口暂不可用"})
+		c.Set(logger.ScriptEntryLogKey, true)
+		c.Header("Cache-Control", "no-store")
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildPublicScriptStart(address, capability)))
 		return true
 	}
-	c.Set(logger.ScriptEntryLogKey, true)
-	var grant service.ScriptExchangeGrant
-	if capability == "" {
-		grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, c.Request.Host, c.Request.URL.Path, service.ScriptExchangeTokenTTL)
-	} else {
-		grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, service.ScriptExchangeTokenTTL)
+	if !explicitPublicScriptStart(c) || c.Request.URL.RawPath != "" || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
+		return false
 	}
+	// Header-bearing requests retain legacy authentication. Header-free long
+	// launchers require the exact high-entropy UUID, never the legacy short code.
+	var script entity.UserScript
+	var grant service.ScriptExchangeGrant
+	var err error
+	if capability == "" {
+		script, grant, err = service.IssueScriptShortExchangeTokenWithDB(db, c.Request.Host, path)
+		if err == service.ErrScriptNotFound {
+			script, err = service.ResolvePublicScriptWithDB(db, c.Request.Host, path)
+			if err == service.ErrScriptNotFound {
+				return false
+			}
+			if err == nil {
+				grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, c.Request.Host, path, service.ScriptExchangeTokenTTL)
+			}
+		}
+	} else {
+		script, err = service.ResolvePublicScriptWithDB(db, c.Request.Host, path)
+		if err == service.ErrScriptNotFound {
+			return false
+		}
+		if err == nil {
+			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, service.ScriptExchangeTokenTTL)
+			grant.LaunchOrigin = service.ScriptCommandOrigin(script)
+		}
+	}
+	c.Set(logger.ScriptEntryLogKey, true)
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
 	if err != nil {
 		writeScriptError(c, err, "生成脚本兑换令牌失败")
 		return true
 	}
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(service.ScriptCommandOrigin(script), script.ShortCode, grant.Token, script.BillingMode != "")))
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, grant.ShortCode, grant.Token, script.BillingMode != "")))
 	return true
 }
 

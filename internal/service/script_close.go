@@ -145,6 +145,17 @@ func revokeClosedScriptCredentialsInTx(tx *gorm.DB, script entity.UserScript, no
 		}).Error
 }
 
+func markUserScriptDeletedInTx(tx *gorm.DB, scriptID int32, now time.Time) error {
+	fresh := tx.Session(&gorm.Session{NewDB: true})
+	updates := deletedScriptAddressUpdates(scriptID)
+	updates["deleted_at"], updates["enabled"], updates["access_key"] = now, false, ""
+	if err := fresh.Model(&entity.UserScript{}).Where("id = ? AND deleted_at IS NULL", scriptID).
+		Updates(updates).Error; err != nil {
+		return err
+	}
+	return releaseScriptAddressesInTx(tx, scriptID)
+}
+
 func deleteNonEscrowScriptInTx(tx *gorm.DB, script entity.UserScript, now time.Time) error {
 	if script.DeletedAt != nil {
 		return nil
@@ -152,7 +163,7 @@ func deleteNonEscrowScriptInTx(tx *gorm.DB, script entity.UserScript, now time.T
 	if script.BillingMode != "" && script.BillingMode != entity.ScriptBillingModeActivation {
 		return ErrScriptBillingModeInvalid
 	}
-	if err := tx.Model(&script).Updates(map[string]any{"deleted_at": now}).Error; err != nil {
+	if err := markUserScriptDeletedInTx(tx, script.ID, now); err != nil {
 		return err
 	}
 	if err := revokeClosedScriptCredentialsInTx(tx, script, now); err != nil {
@@ -204,8 +215,7 @@ func finalizeEscrowScriptInTx(tx *gorm.DB, script entity.UserScript, now time.Ti
 	}
 	// Tombstone and money movement are atomic. Never let the ordinary delete
 	// path credit the legacy fixed reserve for a managed escrow.
-	if err := fresh.Model(&entity.UserScript{}).Where("id = ? AND deleted_at IS NULL", script.ID).
-		UpdateColumn("deleted_at", now).Error; err != nil {
+	if err := markUserScriptDeletedInTx(tx, script.ID, now); err != nil {
 		return pending, err
 	}
 	var movement ScriptEscrowMovement

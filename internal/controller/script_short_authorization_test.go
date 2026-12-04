@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"gorm.io/gorm"
 )
@@ -68,11 +69,16 @@ func TestScriptShortAuthorizationHTTPUsesExplicitOwnerGrantOnly(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &grant); err != nil || grant.Address != "https://a.muioi.com" {
 		t.Fatalf("grant address incorrect: %v", err)
 	}
-	res = call("GET", "a.muioi.com", "/", "")
-	if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "no-store" || !strings.Contains(res.Body.String(), "https://a.muioi.com/api/script-command/") || strings.Contains(res.Body.String(), script.AccessKey) {
-		t.Fatalf("one-use short bootstrap invalid: %d", res.Code)
+	for range 2 {
+		res = call("GET", "a.muioi.com", "/", "")
+		if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "no-store" ||
+			!strings.Contains(res.Body.String(), service.ScriptStartHeader) || strings.Contains(res.Body.String(), "X-Script-Token") ||
+			strings.Contains(res.Body.String(), script.AccessKey) {
+			t.Fatalf("GET should only return the tokenless launcher: %d", res.Code)
+		}
 	}
-	if res := call("GET", "a.muioi.com", "/", ""); res.Code != http.StatusNotFound {
-		t.Fatalf("short grant replay accepted: %d", res.Code)
+	var tickets int64
+	if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ?", script.ID).Count(&tickets).Error; err != nil || tickets != 0 {
+		t.Fatalf("opening the link created %d tickets: %v", tickets, err)
 	}
 }

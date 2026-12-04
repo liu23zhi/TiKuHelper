@@ -70,7 +70,7 @@ func TestScriptActivationCodeKeepsOnlyTheFirstClientAfterRecordedSearch(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, shortExchange, err := service.ConsumeScriptShortAuthorizationWithDB(db, shortAddress.Host, shortAddress.Path)
+	_, shortExchange, err := service.IssueScriptShortExchangeTokenWithDB(db, shortAddress.Host, shortAddress.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestScriptActivationCodeKeepsOnlyTheFirstClientAfterRecordedSearch(t *testi
 	if _, err := service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, fullAddress.Host, fullAddress.Path, 0); !errors.Is(err, service.ErrScriptActivationRunConsumed) {
 		t.Fatalf("full command launched after release: %v", err)
 	}
-	if _, _, err := service.ConsumeScriptShortAuthorizationWithDB(db, shortAddress.Host, shortAddress.Path); !errors.Is(err, service.ErrScriptActivationRunConsumed) {
+	if _, _, err := service.IssueScriptShortExchangeTokenWithDB(db, shortAddress.Host, shortAddress.Path); !errors.Is(err, service.ErrScriptActivationRunConsumed) {
 		t.Fatalf("short command launched after release: %v", err)
 	}
 	now := time.Now()

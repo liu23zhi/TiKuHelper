@@ -84,7 +84,7 @@ type UserScript struct {
 	LauncherWindows    string     `gorm:"column:launcher_windows;type:text" json:"-"`
 	LauncherMaxUses    int64      `gorm:"column:launcher_max_uses;not null;default:0" json:"-"`
 	LauncherUsedCount  int64      `gorm:"column:launcher_used_count;not null;default:0" json:"-"`
-	// NULL frees the short address after exhaustion/revocation.
+	// NULL retires the short entry; its reservation is freed only on deletion.
 	ShortEntryAddress    string     `gorm:"column:short_entry_address;type:varchar(512);not null;default:''" json:"-"`
 	ShortEntryAddressKey *string    `gorm:"column:short_entry_address_key;type:char(64);uniqueIndex:ux_user_scripts_short_entry" json:"-"`
 	ShortEntryExpiresAt  *time.Time `gorm:"column:short_entry_expires_at;index" json:"-"`

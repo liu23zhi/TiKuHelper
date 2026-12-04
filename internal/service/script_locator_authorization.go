@@ -72,14 +72,14 @@ func IssuePublicScriptExchangeTokenByLocatorWithDB(db *gorm.DB, requestHost, req
 			}
 			return err
 		}
-		if err := consumeScriptLauncherAuthorizationInTx(tx, script, time.Now()); err != nil {
-			return err
+		if status, _ := storedScriptAuthorizationStatus(script, false, time.Now()); status != "active" {
+			return ErrScriptNotFound
 		}
 		grant, err := IssueScriptExchangeTokenWithDB(tx, entity.User{ID: script.UserID}, script.ID, ttl)
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"authorization_kind": "full", "authorization_generation": script.LauncherGeneration}).Error; err != nil {
+		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"authorization_kind": scriptAuthorizationFullRun, "authorization_generation": script.LauncherGeneration}).Error; err != nil {
 			return err
 		}
 		grant.LaunchOrigin = ScriptCommandOrigin(script)

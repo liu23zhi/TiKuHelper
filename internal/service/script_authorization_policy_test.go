@@ -28,7 +28,7 @@ func TestShortAuthorizationGeneratesFreshAddressFromAllowedFormat(t *testing.T) 
 			t.Fatalf("renewed address for %s: %+v, %v (previous %s)", format, second, err, first.Address)
 		}
 		previous, _ := url.Parse(first.Address)
-		if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, previous.Host, previous.Path); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
+		if _, _, err := IssueScriptShortExchangeTokenWithDB(db, previous.Host, previous.Path); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
 			t.Fatalf("previous address still active: %v", err)
 		}
 	}
@@ -99,7 +99,7 @@ func TestShortAuthorizationRetainsHistoricalExchangeAddress(t *testing.T) {
 			t.Fatalf("historical address %s reassigned: %v", address, err)
 		}
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/ambiguous"); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/ambiguous"); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
 		t.Fatalf("ambiguous legacy address remained active: %v", err)
 	}
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, first.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "https://muioi.com/ambiguous", DurationMinutes: 5}); !errors.Is(err, ErrScriptShortAddressInUse) {
@@ -214,14 +214,18 @@ func TestScriptAuthorizationNeverExpiryPolicyChangesOnlyFutureWrites(t *testing.
 	if _, err := ConfigureScriptLauncherAuthorizationWithDB(db, owner, script.ID, input); err == nil {
 		t.Fatal("domains-only update cleared the separate expiry policies")
 	}
-	_, grant, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/lasting")
+	_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/lasting")
 	if err != nil {
 		t.Fatalf("permanent short command could not be used: %v", err)
 	}
-	if _, err := ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token); err != nil {
+	ticket, err := ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
+	if err != nil {
 		t.Fatalf("permanent short ticket could not be exchanged: %v", err)
 	}
-	if _, _, err := ConsumeScriptShortAuthorizationWithDB(db, "muioi.com", "/lasting"); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
+	if _, err := ActivateScriptRunSessionWithDB(db, grant.ShortCode, ticket.ActivationToken, "permanent-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/lasting"); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
 		t.Fatalf("permanent short command exceeded its use limit: %v", err)
 	}
 }
