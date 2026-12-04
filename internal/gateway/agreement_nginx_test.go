@@ -1,0 +1,184 @@
+package gateway
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNginxLocalAgreementOverwritesForeignAttestation(t *testing.T) {
+	nginx := os.Getenv("TIKU_TEST_NGINX")
+	if nginx == "" {
+		t.Skip("set TIKU_TEST_NGINX to a real Nginx binary with HTTP realip")
+	}
+	proof := strings.Repeat("af012345", 8) // Synthetic only.
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		marks := r.Header.Values("X-Tiku-Local-Agreement")
+		result := "absent"
+		if len(marks) != 0 {
+			result = "bad"
+			if len(marks) == 1 && marks[0] == proof && r.Header.Get("X-Forwarded-Proto") == "http" {
+				result = "trusted"
+			}
+		}
+		_, _ = io.WriteString(w, result)
+	}))
+	t.Cleanup(backend.Close)
+	grabListener := func() net.Listener {
+		t.Helper()
+		l, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	local, public := grabListener(), grabListener()
+	localAddr, publicAddr := local.Addr().(*net.TCPAddr), public.Addr().(*net.TCPAddr)
+	root := t.TempDir()
+	write := func(name string, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	main, err := embeddedTemplate("tiku-adapter.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	include, err := embeddedTemplate("tiku-proxy.inc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := ProxyConfig("127.0.0.1/32,127.0.0.3/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust, err := localAgreementProxyConfig(proof, netip.MustParseAddr("172.19.0.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use only isolated listeners and an inert local backend. Treat a synthetic
+	// loopback alias as a denied raw ingress so the XFF test needs no external NIC.
+	trust = strings.Replace(trust, "127.0.0.0/8 1;", "127.0.0.0/8 1;\n 127.0.0.3/32 0;", 1)
+	mainConfig := strings.Replace(string(main), ":8060:127.0.0.1:8060", fmt.Sprintf(":%d:127.0.0.1:8060", localAddr.Port), 1)
+	mainConfig = strings.Replace(mainConfig, "server 127.0.0.1:8061;", "server "+strings.TrimPrefix(backend.URL, "http://")+";", 1)
+	write("adapter.conf", mainConfig)
+	write("proxy.inc", string(include))
+	write("nginx.conf", fmt.Sprintf(`pid nginx.pid;
+error_log stderr;
+events {}
+http {
+ access_log off;
+ client_body_temp_path client_temp;
+ proxy_temp_path proxy_temp;
+ fastcgi_temp_path fastcgi_temp;
+ uwsgi_temp_path uwsgi_temp;
+ scgi_temp_path scgi_temp;
+ %s
+ %s
+ include adapter.conf;
+ server {
+  listen %s;
+  listen %s;
+  location / { proxy_pass http://tiku_adapter; include proxy.inc; }
+ }
+}
+`, proxy, trust, localAddr, publicAddr))
+	check := exec.Command(nginx, "-p", root+"/", "-c", "nginx.conf", "-t")
+	if out, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("nginx rejected the generated fixture: %v (%s)", err, out)
+	}
+	_ = local.Close()
+	_ = public.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	logFile, err := os.Create(filepath.Join(root, "nginx.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	cmd := exec.CommandContext(ctx, nginx, "-p", root+"/", "-c", "nginx.conf", "-g", "daemon off; master_process off;")
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		_ = cmd.Wait()
+	}()
+	client := &http.Client{Timeout: time.Second}
+	for end := time.Now().Add(5 * time.Second); ; {
+		res, err := client.Get("http://" + localAddr.String() + "/ready-fixture")
+		if err == nil {
+			res.Body.Close()
+			break
+		}
+		if time.Now().After(end) {
+			nginxLog, _ := os.ReadFile(logFile.Name())
+			t.Fatalf("isolated Nginx did not start: %v (%s)", err, nginxLog)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	for _, tc := range []struct {
+		name, method, path, host, expect string
+		public, badPeer                  bool
+		headers                          map[string]string
+	}{
+		{"local status", "GET", "/api/agreements/status", "127.0.0.1:8060", "trusted", false, false, nil},
+		{"local preflight", "OPTIONS", "/api/agreements/decisions", "127.0.0.1:8060", "trusted", false, false, nil},
+		{"local enrollment overwrites inbound", "POST", "/api/agreements/devices", "127.0.0.1:8060", "trusted", false, false,
+			map[string]string{"X-Tiku-Local-Agreement": "tampered"}},
+		{"public listener strips correct synthetic inbound", "GET", "/api/agreements/status", "127.0.0.1:8060", "absent", true, false,
+			map[string]string{"X-Tiku-Local-Agreement": proof}},
+		{"wrong Host", "GET", "/api/agreements/status", "localhost:8060", "absent", false, false, nil},
+		{"forwarded HTTPS claim denied", "GET", "/api/agreements/status", "127.0.0.1:8060", "absent", false, false,
+			map[string]string{"X-Forwarded-Proto": "https"}},
+		{"realip cannot impersonate peer", "GET", "/api/agreements/status", "127.0.0.1:8060", "absent", false, true,
+			map[string]string{"X-Forwarded-For": "127.0.0.1", "X-Tiku-Local-Agreement": proof}},
+		{"D04 route never attested", "POST", "/api/extension-logs/status", "127.0.0.1:8060", "absent", false, false, nil},
+		{"admin route never attested", "GET", "/api/admin/agreements/drafts", "127.0.0.1:8060", "absent", false, false, nil},
+		{"method outside ordinary path allowlist", "PUT", "/api/agreements/status", "127.0.0.1:8060", "absent", false, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr := localAddr
+			if tc.public {
+				addr = publicAddr
+			}
+			r, err := http.NewRequest(tc.method, "http://"+addr.String()+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Host = tc.host
+			for name, value := range tc.headers {
+				r.Header.Set(name, value)
+			}
+			transport := &http.Transport{}
+			if tc.badPeer {
+				dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.3")}}
+				transport.DialContext = dialer.DialContext
+			}
+			defer transport.CloseIdleConnections()
+			res, err := (&http.Client{Transport: transport, Timeout: time.Second}).Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			data, err := io.ReadAll(io.LimitReader(res.Body, 2048))
+			if res.StatusCode != http.StatusOK || string(data) != tc.expect || err != nil {
+				t.Fatalf("status=%d attestation=%q err=%v; want %q", res.StatusCode, data, err, tc.expect)
+			}
+			t.Logf("attestation=%s", data)
+		})
+	}
+}

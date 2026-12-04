@@ -3,6 +3,7 @@ package controller
 import (
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/middleware"
@@ -16,9 +17,21 @@ const platformRootKey = "platform_host_root"
 // ScriptHostBoundary is installed before registering any Gin routes. Matched
 // platform routes and the SPA fallback must obey the same authority decision.
 func ScriptHostBoundary(db *gorm.DB) gin.HandlerFunc {
-	return scriptHostBoundary(db, servePublicScriptBootstrap)
+	return ScriptHostBoundaryWithGateway(db, false, "")
 }
+
+// ScriptHostBoundaryWithGateway explicitly enables assertions from the
+// container's private managed gateway listener.
+func ScriptHostBoundaryWithGateway(db *gorm.DB, bundledGateway bool, gatewayProof string) gin.HandlerFunc {
+	return scriptHostBoundaryMode(db, servePublicScriptBootstrap, bundledGateway, gatewayProof)
+}
+
 func scriptHostBoundary(db *gorm.DB, entry func(*gin.Context) bool) gin.HandlerFunc {
+	return scriptHostBoundaryMode(db, entry, false, "")
+}
+
+func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledGateway bool, gatewayProof string) gin.HandlerFunc {
+	gatewayProof = configLocalAgreementGatewayProof(gatewayProof)
 	return func(c *gin.Context) {
 		// A gateway itself is a loopback peer. Exempt only the existing public
 		// liveness/readiness probes, never other site/API routes on that basis.
@@ -34,9 +47,13 @@ func scriptHostBoundary(db *gorm.DB, entry func(*gin.Context) bool) gin.HandlerF
 			reject()
 			return
 		}
-		// Apply before address probes and CORS: the legacy platform role also
-		// includes implicit local aliases that cannot receive agreement credentials.
-		if agreementRoute(c.Request.URL.Path) && !service.IsConfiguredSiteAuthority(c.Request.Host) {
+		// Apply before address probes and CORS. An implicit local alias is not
+		// a platform origin except for the directly verified ordinary HTTP flow.
+		// The admin console uses its normal web session, not device proof.
+		adminAgreement := strings.HasPrefix(c.Request.URL.Path, "/api/admin/agreements/")
+		agreement := !adminAgreement && agreementRoute(c.Request.URL.Path)
+		localAgreement := agreement && ordinaryLoopbackAgreement(c, bundledGateway, gatewayProof)
+		if agreement && !localAgreement && !service.IsConfiguredSiteAuthority(c.Request.Host) {
 			reject()
 			return
 		}
@@ -60,9 +77,18 @@ func scriptHostBoundary(db *gorm.DB, entry func(*gin.Context) bool) gin.HandlerF
 		}
 		// Device credentials and their preflight must not be served on
 		// standalone aliases or dedicated script origins.
-		if agreementRoute(c.Request.URL.Path) && role != service.PlatformWebHost {
+		if agreement && role != service.PlatformWebHost {
 			reject()
 			return
+		}
+		// Match normal Web console admission, without exposing management
+		// routes on script origins. Auth, admin role and audit checks still run.
+		if adminAgreement && role != service.PlatformWebHost && role != service.StandaloneWebHost {
+			reject()
+			return
+		}
+		if localAgreement {
+			c.Set(ordinaryLoopbackAgreementKey, true)
 		}
 		switch role {
 		case service.PlatformWebHost:

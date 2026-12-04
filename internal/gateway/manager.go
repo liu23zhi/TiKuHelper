@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,8 @@ import (
 type Manager struct {
 	Root, CertificateDir, ConfigDir string
 	ProxyConfig                     string
+	LocalAgreementProof             string
+	LocalAgreementPeer              netip.Addr
 	// PasswordProvider reads the current certificate password candidates from
 	// the application store. A provider error is reported and the last
 	// successful candidates remain active for this refresh.
@@ -124,8 +127,13 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	localAgreement, err := localAgreementProxyConfig(m.LocalAgreementProof, m.LocalAgreementPeer)
+	if err != nil {
+		return false, err
+	}
+	proxyConfig := m.ProxyConfig + localAgreement
 	digest := sha256.New()
-	digest.Write([]byte(m.ProxyConfig))
+	digest.Write([]byte(proxyConfig))
 	var names []string
 	for name := range files {
 		names = append(names, name)
@@ -195,7 +203,7 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 	if err = os.WriteFile(filepath.Join(candidate, "servers.conf"), []byte(servers), 0600); err != nil {
 		return false, err
 	}
-	if err = os.WriteFile(filepath.Join(candidate, "trusted.conf"), []byte(m.ProxyConfig), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(candidate, "trusted.conf"), []byte(proxyConfig), 0600); err != nil {
 		return false, err
 	}
 	config := fmt.Sprintf("# tiku-gateway-generation: %s\nworker_processes auto;\npid %s;\nerror_log /dev/stderr warn;\nevents { worker_connections 1024; }\nhttp {\n include /etc/nginx/mime.types;\n default_type application/octet-stream;\n include %s;\n include %s;\n include %s;\n include %s;\n include %s;\n}\n", filepath.Base(candidate), nginxQuote(filepath.Join(m.Root, "nginx.pid")), nginxQuote(filepath.Join(candidate, "trusted.conf")), nginxQuote(filepath.Join(configRoot, "*.conf")), nginxQuote(filepath.Join(candidate, "extra", "*.conf")), nginxQuote(filepath.Join(candidate, "extra", "*.inc")), nginxQuote(filepath.Join(candidate, "servers.conf")))
@@ -285,6 +293,7 @@ func reservedExternalConfig(data []byte) string {
 		{regexp.MustCompile(`(?im)\bdefault_server\b`), "reserved default listener"},
 		{regexp.MustCompile(`(?im)\bserver_name\s+_\s*;`), "reserved catch-all server"},
 		{regexp.MustCompile(`(?im)\binclude\s+["']?/etc/nginx/conf\.d/`), "reserved generated config include"},
+		{regexp.MustCompile(`(?i)\$\{?tiku_local_agreement_|\bx-tiku-local-agreement\b|/run/tiku-gateway(?:/|[\s;'"\x60])`), "reserved private local agreement configuration"},
 	}
 	for _, check := range checks {
 		if check.pattern.MatchString(text) {

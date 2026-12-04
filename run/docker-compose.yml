@@ -30,6 +30,8 @@ services:
       # 可选 HTTPS 公网入口。仅在有有效证书/私钥配对快照时实际监听。
       - "9043:9043"
     environment:
+      # 仅当上面的 8060 发布严格绑定宿主 127.0.0.1 时保留；允许本机普通扩展使用 HTTP 协议。
+      TIKU_LOCAL_AGREEMENT_PUBLISHED: "1"
       # 可选值只有 production / development；空值按 production 处理。
       # Compose 不读取宿主环境，需要开发模式时直接把本行改为 "development"。
       TIKU_APP_MODE: ""

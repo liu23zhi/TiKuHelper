@@ -15,7 +15,7 @@ import (
 func AgreementDecisionStatus(c *gin.Context) {
 	const op = "decision_status"
 	s, ok := agreementStore(c, op)
-	if !ok || !agreementTLS(c, op) {
+	if !ok || !ordinaryAgreementTransport(c, op) {
 		return
 	}
 	if c.Request.URL.RawQuery != "" {
@@ -33,7 +33,7 @@ func AgreementDecisionStatus(c *gin.Context) {
 func SubmitAgreementDecision(c *gin.Context) {
 	const op = "submit_decision"
 	s, ok := agreementStore(c, op)
-	if !ok || !agreementTLS(c, op) {
+	if !ok || !ordinaryAgreementTransport(c, op) {
 		return
 	}
 	in, err := readAgreementDecision(c)

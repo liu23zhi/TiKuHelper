@@ -103,7 +103,11 @@ func main() {
 	if err := service.ConfigureSiteHosts(mg.GetConfig().SiteHosts); err != nil {
 		logger.FatalLog(err)
 	}
-	server.Use(controller.ScriptHostBoundary(mg.GetDB()))
+	gatewayAgreementProof := ""
+	if httpRuntime.InternalGateway {
+		gatewayAgreementProof = os.Getenv("TIKU_INTERNAL_LOOPBACK_AGREEMENT_PROOF")
+	}
+	server.Use(controller.ScriptHostBoundaryWithGateway(mg.GetDB(), httpRuntime.InternalGateway, gatewayAgreementProof))
 	server.Use(controller.AgreementSourcePolicy(trustedProxies.List[:trustedProxies.ConfiguredCount], httpRuntime.InternalGateway))
 	api.SetAPIRouter(server)
 	healthDB, err := mg.GetDB().DB()

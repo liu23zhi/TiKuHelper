@@ -45,7 +45,13 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	manager := &gateway.Manager{Root: runtimeRoot, CertificateDir: "/etc/nginx/ssl", ConfigDir: "/app/nginx-extra", ProxyConfig: proxyConfig, Report: func(s string) { log.Print(s) }}
+	localAgreementProof, err := newLocalAgreementProof()
+	if err != nil {
+		return err
+	}
+	manager := &gateway.Manager{Root: runtimeRoot, CertificateDir: "/etc/nginx/ssl", ConfigDir: "/app/nginx-extra",
+		ProxyConfig: proxyConfig, LocalAgreementProof: localAgreementProof, LocalAgreementPeer: localAgreementPublishedPeer(),
+		Report: func(s string) { log.Print(s) }}
 	manager.PasswordProvider = gateway.NewDatabasePasswordProvider()
 	manager.Check = func(path string) error { return nginxCommand("-t", "-c", path) }
 	if _, err = manager.Refresh(time.Now()); err != nil {
@@ -62,7 +68,8 @@ func run(args []string) error {
 	// active.conf may remain after a container restart, but no master exists yet.
 	manager.Reload = func() error { return reloadNginx(manager.ActiveConfig()) }
 	backend := exec.Command("/app/tiku-adapter")
-	backend.Env = append(os.Environ(), "TIKU_LISTEN_ADDRESS=127.0.0.1:8061", "TIKU_INTERNAL_GATEWAY=1")
+	backend.Env = append(os.Environ(), "TIKU_LISTEN_ADDRESS=127.0.0.1:8061", "TIKU_INTERNAL_GATEWAY=1",
+		"TIKU_INTERNAL_LOOPBACK_AGREEMENT_PROOF="+localAgreementProof)
 	nginx := exec.Command("nginx", "-c", manager.ActiveConfig(), "-g", "daemon off;")
 	for _, command := range []*exec.Cmd{backend, nginx} {
 		command.Stdout = os.Stdout

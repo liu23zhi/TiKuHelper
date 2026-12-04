@@ -24,8 +24,8 @@ const agreementDeviceHeader = "X-Agreement-Device"
 
 var agreementDB = scriptDB
 
-// Registration is the only unauthenticated persistent write. Limit even when
-// the optional general API quota is off.
+// Device enrollment and anonymous Web consent each limit their own writes
+// even when the optional general API quota is off.
 type agreementEnrollmentBudget struct {
 	seed    maphash.Seed
 	global  *rate.Limiter
@@ -99,7 +99,7 @@ func agreementProof(c *gin.Context) service.AgreementCredentials {
 func EnrollAgreementDevice(c *gin.Context) {
 	const op = "enroll"
 	s, ok := agreementStore(c, op)
-	if !ok || !agreementTLS(c, op) {
+	if !ok || !ordinaryAgreementTransport(c, op) {
 		return
 	}
 	if c.Request.ContentLength != 0 || c.Request.URL.RawQuery != "" {
@@ -129,7 +129,7 @@ func CurrentAgreement(c *gin.Context) {
 	var e error
 	cred := agreementProof(c)
 	if cred.Secret != "" || cred.Authorization != "" || cred.Identity != "" {
-		if !agreementTLS(c, op) {
+		if !ordinaryAgreementTransport(c, op) {
 			return
 		}
 		st, err := s.Status(cred)
@@ -167,7 +167,7 @@ func CurrentAgreement(c *gin.Context) {
 func AgreementDeviceStatus(c *gin.Context) {
 	const op = "status"
 	s, ok := agreementStore(c, op)
-	if !ok || !agreementTLS(c, op) {
+	if !ok || !ordinaryAgreementTransport(c, op) {
 		return
 	}
 	if c.Request.URL.RawQuery != "" {
@@ -184,7 +184,7 @@ func AgreementDeviceStatus(c *gin.Context) {
 func SubmitAgreement(c *gin.Context) {
 	const op = "submit"
 	s, ok := agreementStore(c, op)
-	if !ok || !agreementTLS(c, op) {
+	if !ok || !ordinaryAgreementTransport(c, op) {
 		return
 	}
 	var in struct {
