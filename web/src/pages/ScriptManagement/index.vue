@@ -50,14 +50,14 @@
       <p class="hint">{{ scriptAdminAction.hint }}</p>
     </ConsolePanel>
 
-    <!-- 诉求 ④：域名语法重写为 `*.a.com`（泛域名）/ `a.com/*`（路径通配），旧格式全部舍弃。
+    <!-- 诉求 ④：域名语法重写为 `*.a.com`（泛域名）/ `a.com/*`（路径通配，可指定端口），旧格式全部舍弃。
          `AllowWildcard` 开关被删除：泛域名是否可用由「列表里有没有 *.a.com」直接表达，
          两个开关表达同一件事必然出现互相矛盾的状态。 -->
       <ConsolePanel v-if="isAdmin" title="脚本可用域名" description="每行一条。长命令地址由服务端按配置生成。留空时使用当前站点的非根路径。">
-      <a-textarea :id="fieldId('domains')" :value="domainText" :onUpdate:value="pageEntry.bind(setDomainText)" aria-label="脚本允许域名格式" :rows="4" placeholder="每行一条，例如：&#10;*.example.test&#10;example.test/*" :disabled="domainSaving || !domainReady" />
+      <a-textarea :id="fieldId('domains')" :value="domainText" :onUpdate:value="pageEntry.bind(setDomainText)" aria-label="脚本允许域名格式" :rows="4" placeholder="每行一条，例如：&#10;*.example.test&#10;example.test/*&#10;example.test:8443/*" :disabled="domainSaving || !domainReady" />
       <p class="hint">
         <strong>*.example.test</strong> 使用独立子域名，例如 <code>a.example.test/</code>；根路径按访问的主机名区分。
-        <strong>example.test/*</strong> 使用同一主机下的非根路径，例如 <code>example.test/team</code>。
+        <strong>example.test/*</strong> 使用同一主机下的非根路径；也可填 <code>example.test:8443/*</code>，仅匹配指定端口下的非根路径。不填写协议。
         未被脚本占用的主机名仍可访问管理界面与常规 API；已占用的独立脚本主机名只提供脚本入口。
       </p>
       <div class="denied-domain-field">

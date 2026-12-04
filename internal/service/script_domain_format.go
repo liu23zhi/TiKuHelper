@@ -5,7 +5,7 @@ package service
 // 只有两种形态，别的全部是非法：
 //
 //	*.a.com    泛域名：任意子域（至少一级），**不包含** a.com 本身
-//	a.com/*    路径通配：a.com 下的任意非空路径（可多段）
+//	a.com/*    路径通配：a.com 下的任意非空路径（可多段），也可写 a.com:8443/* 指定端口
 //
 // 为什么把边界定成这样（这三条都是「不做兼容」之后必须明确表态的地方）：
 //
@@ -31,16 +31,16 @@ import (
 const (
 	// ScriptDomainFormatWildcard 是 `*.a.com` 形态。
 	ScriptDomainFormatWildcard = "wildcard"
-	// ScriptDomainFormatPath 是 `a.com/*` 形态。
+	// ScriptDomainFormatPath 是 `a.com/*` 或 `a.com:8443/*` 形态。
 	ScriptDomainFormatPath = "path"
 )
 
 var (
 	// ErrScriptDomainFormatLegacy 旧格式（不做兼容）。错误文案必须直接告诉管理员
 	// 该改成什么，否则他只会看到「保存失败」而无从下手。
-	ErrScriptDomainFormatLegacy = errors.New("脚本域名语法已变更：旧格式不再支持，请改用 *.a.com（泛域名）或 a.com/*（路径通配）")
+	ErrScriptDomainFormatLegacy = errors.New("脚本域名语法已变更：旧格式不再支持，请改用 *.a.com（泛域名）或 a.com/*（路径通配，可指定端口，如 a.com:8443/*）")
 	// ErrScriptDomainFormatInvalid 新语法形态不合法。
-	ErrScriptDomainFormatInvalid = errors.New("脚本域名格式不合法：只支持 *.a.com（泛域名）与 a.com/*（路径通配）两种写法")
+	ErrScriptDomainFormatInvalid = errors.New("脚本域名格式不合法：只支持 *.a.com（泛域名）与 a.com/*（路径通配，可指定 1–65535 的端口，如 a.com:8443/*）")
 	// ErrScriptDomainSlotInvalid 用户填的占位内容不合法。
 	ErrScriptDomainSlotInvalid = errors.New("域名占位内容不合法：子域只能含字母、数字与连字符；路径不能含 *、空格、反斜杠，也不能有 . 或 .. 段")
 )
@@ -54,7 +54,7 @@ var (
 type ScriptDomainFormat struct {
 	// Raw 是归一化后的模板文本，也是落库形态。
 	Raw string
-	// Host 是模板里的固定主机部分（不含 `*`）。
+	// Host 是模板里的固定主机部分（不含 `*`）；路径格式可含非默认 HTTPS 端口。
 	Host string
 	// Kind 取值 ScriptDomainFormatWildcard / ScriptDomainFormatPath。
 	Kind string
@@ -88,13 +88,19 @@ func parseScriptDomainFormat(raw string) (ScriptDomainFormat, bool, error) {
 	// 判据：`*` 出现在**除 `/*` 之外**的位置 ⇒ 他在尝试通配但位置/数量不对 ⇒ Invalid。
 	// 完全没有 `*` 的路径（`a.com/a`、`a.com/a.com`）⇒ 旧格式。
 	if slash := strings.IndexByte(lowered, '/'); slash >= 0 {
-		host := lowered[:slash]
+		authority := lowered[:slash]
 		pathPart := lowered[slash:]
-		if pathPart == "/*" && !strings.Contains(host, "*") {
+		if pathPart == "/*" && !strings.Contains(authority, "*") {
+			host, _, _ := strings.Cut(authority, ":")
 			if !validScriptDomainHost(host) {
 				return ScriptDomainFormat{}, true, ErrScriptDomainFormatInvalid
 			}
-			return ScriptDomainFormat{Raw: host + "/*", Host: host, Kind: ScriptDomainFormatPath}, true, nil
+			authority = normalizeScriptLauncherHost(authority)
+			// 存入 user_scripts.base_domain（VARCHAR(255)）；443 与省略端口等价。
+			if authority == "" || len(authority) > 255 {
+				return ScriptDomainFormat{}, true, ErrScriptDomainFormatInvalid
+			}
+			return ScriptDomainFormat{Raw: authority + "/*", Host: authority, Kind: ScriptDomainFormatPath}, true, nil
 		}
 		// 带 `*` 但不是合法的 `host/*`：用户在新语法上写错了。
 		if strings.Contains(lowered, "*") {
@@ -183,10 +189,8 @@ func scriptDomainWildcardCovers(format ScriptDomainFormat, host string) bool {
 	return len(host) > len(suffix) && strings.HasSuffix(host, suffix)
 }
 
-// scriptDomainPathCovers 判断一条路径格式是否覆盖给定主机（只看主机维度）。
-//
-// 路径格式要求主机**全等**：`a.com/*` 只负责 a.com 自己的路径，
-// 不把 subdomain 拉进来。路径段的判定见 scriptDomainTemplateMatches。
+// scriptDomainPathCovers 要求主机和端口全等，不匹配子域或其他端口。
+// 传入的 host 是完整主机（含非默认端口）；路径段由调用方检查。
 func scriptDomainPathCovers(format ScriptDomainFormat, host string) bool {
 	return format.Kind == ScriptDomainFormatPath && strings.EqualFold(host, format.Host)
 }

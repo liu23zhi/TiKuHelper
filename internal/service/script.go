@@ -1257,6 +1257,13 @@ func ResolvePublicScriptWithDB(db *gorm.DB, requestHost, requestPath string) (en
 	if domain == "" || !strings.EqualFold(host, scriptHost) {
 		return entity.UserScript{}, ErrScriptNotFound
 	}
+	// 公共主机名比较会忽略端口，但旧路径命令若明确绑定端口，也不能由其他端口访问。
+	if !wildcard && strings.Contains(domain, ":") {
+		actualAuthority := normalizeScriptLauncherHost(requestHost)
+		if actualAuthority == "" || actualAuthority != normalizeScriptLauncherHost(script.ShortCode+"."+domain) {
+			return entity.UserScript{}, ErrScriptNotFound
+		}
+	}
 	settings, err := GetScriptDomainSettingsWithDB(db)
 	if err != nil {
 		return entity.UserScript{}, err

@@ -19,11 +19,13 @@ import (
 
 func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 	cases := []struct {
-		name, rule, host, suffix string
+		name, rule, host, suffix, portMode string
 	}{
 		{name: "wildcard", rule: "*.a.com", host: "console.test", suffix: ".a.com"},
 		{name: "wildcard-alias", rule: "*a.com", host: "console.test", suffix: ".a.com"},
 		{name: "path", rule: "a.com/*", host: "console.test", suffix: "a.com"},
+		{name: "path-with-port", rule: "guangzhou.zelly.cn:10086/*", host: "console.test", suffix: "guangzhou.zelly.cn:10086", portMode: "nondefault"},
+		{name: "path-with-default-port", rule: "a.com:00443/*", host: "console.test", suffix: "a.com", portMode: "default"},
 		{name: "unrestricted", host: "console.test:8443", suffix: "console.test:8443"},
 	}
 	for _, tt := range cases {
@@ -41,15 +43,31 @@ func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := service.UpdateScriptDomainSettingsWithDB(db, service.ScriptDomainSettings{Domains: []string{tt.rule}}); err != nil {
-				t.Fatal(err)
-			}
 			previous := scriptDB
 			scriptDB = func() *gorm.DB { return db }
 			t.Cleanup(func() { scriptDB = previous })
 			router := gin.New()
 			router.Use(ScriptProxyHTTPS([]string{"192.0.2.2/32", "0.0.0.0/0"}))
 			router.POST("/api/scripts", func(c *gin.Context) { c.Set("user", &owner) }, CreateScript)
+			const settingsPath, formatsPath = "/api/script-domain-settings", "/api/script-domain-formats"
+			router.PUT(settingsPath, func(c *gin.Context) { c.Set("user", &admin) }, UpdateScriptDomainSettings)
+			router.GET(formatsPath, func(c *gin.Context) { c.Set("user", &owner) }, ScriptDomainFormats)
+			put := httptest.NewRequest(http.MethodPut, settingsPath, strings.NewReader(fmt.Sprintf(`{"domains":[%q]}`, tt.rule)))
+			put.Header.Set("Content-Type", "application/json")
+			settings := httptest.NewRecorder()
+			router.ServeHTTP(settings, put)
+			if settings.Code != http.StatusOK {
+				t.Fatalf("configuration %q returned %d: %s", tt.rule, settings.Code, settings.Body.String())
+			}
+			if tt.portMode != "" {
+				t.Logf("configuration %q returned %d: %s", tt.rule, settings.Code, settings.Body.String())
+				formats := httptest.NewRecorder()
+				router.ServeHTTP(formats, httptest.NewRequest(http.MethodGet, formatsPath, nil))
+				if formats.Code != http.StatusOK || !strings.Contains(formats.Body.String(), fmt.Sprintf(`"raw":%q`, tt.suffix+"/*")) ||
+					!strings.Contains(formats.Body.String(), fmt.Sprintf(`"host":%q`, tt.suffix)) {
+					t.Fatalf("GET formats lost the canonical path authority: %d %s", formats.Code, formats.Body.String())
+				}
+			}
 			create := func(bodySuffix string) service.ScriptListItem {
 				t.Helper()
 				body := fmt.Sprintf(`{"name":"fixture","versionId":%d%s}`, version.ID, bodySuffix)
@@ -108,6 +126,60 @@ func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 			replay := create(`,"baseDomain":"external.test","scheme":"http","description":"injected"`)
 			if replay.ID != item.ID || replay.DownloadURL != item.DownloadURL || replay.Description != "" {
 				t.Fatal("retry did not keep its original generated locator and creation data")
+			}
+			if tt.portMode != "" {
+				otherAuthority := addr.Hostname() + ":10087"
+				for _, host := range []string{otherAuthority, "other." + addr.Host} {
+					if _, err := service.ResolvePublicScriptWithDB(db, host, addr.Path); !errors.Is(err, service.ErrScriptNotFound) {
+						t.Fatalf("long command resolved for %s: %v", host, err)
+					}
+				}
+				if _, err := service.ResolvePublicScriptWithDB(db, addr.Host, "/"); !errors.Is(err, service.ErrScriptNotFound) {
+					t.Fatalf("path rule resolved a long command on /: %v", err)
+				}
+				explicit := shortInput
+				for _, address := range []string{"https://" + otherAuthority + "/custom", "https://" + addr.Host + "/"} {
+					explicit.Address = address
+					if _, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, explicit); !errors.Is(err, service.ErrScriptShortAddressInvalid) {
+						t.Fatalf("mismatched short address %s: %v", address, err)
+					}
+				}
+				if tt.portMode == "nondefault" {
+					if _, err := service.ResolvePublicScriptWithDB(db, addr.Hostname(), addr.Path); !errors.Is(err, service.ErrScriptNotFound) {
+						t.Fatalf("long command resolved on the default port: %v", err)
+					}
+					explicit.Address = "https://" + addr.Hostname() + "/custom"
+					if _, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, explicit); !errors.Is(err, service.ErrScriptShortAddressInvalid) {
+						t.Fatalf("short address accepted the default port: %v", err)
+					}
+				} else if _, err := service.ResolvePublicScriptWithDB(db, addr.Host+":443", addr.Path); err != nil {
+					t.Fatalf("explicit default HTTPS port failed to resolve: %v", err)
+				}
+				explicit.Address = "https://" + addr.Host + "/custom"
+				if _, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, explicit); err != nil {
+					t.Fatalf("configured port did not allow the explicit short path: %v", err)
+				}
+				shortInput.Address, shortInput.DomainFormat = "", tt.rule
+				view, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, shortInput)
+				if err != nil {
+					t.Fatalf("generate short address: %v", err)
+				}
+				shortURL, err := url.Parse(view.Address)
+				if err != nil || shortURL.Scheme != "https" || shortURL.Host != addr.Host || !strings.HasPrefix(shortURL.Path, "/s-") {
+					t.Fatalf("wrong generated short address %q: %v", view.Address, err)
+				}
+				if _, _, err := service.ConsumeScriptShortAuthorizationWithDB(db, otherAuthority, shortURL.Path); !errors.Is(err, service.ErrScriptNotFound) {
+					t.Fatalf("generated short address on a different port: %v", err)
+				}
+				_, grant, err := service.ConsumeScriptShortAuthorizationWithDB(db, shortURL.Host, shortURL.Path)
+				if err != nil {
+					t.Fatalf("generated short address could not be consumed: %v", err)
+				}
+				launch, err := service.ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
+				if err != nil || launch.LaunchOrigin != "https://"+addr.Host {
+					t.Fatalf("short command lost the configured origin: %q (%v)", launch.LaunchOrigin, err)
+				}
+				t.Logf("long and short HTTPS addresses retained %s; wrong ports and root rejected", addr.Host)
 			}
 			if tt.rule == "" {
 				before := entity.User{}

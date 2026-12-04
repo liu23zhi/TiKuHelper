@@ -103,6 +103,22 @@ test('domain settings save both overlapping lists atomically and explicitly clea
   assert.equal(denyInput(page).element.value, '', 'explicit clearing survives a subsequent settings read')
 })
 
+test('domain settings save and reload explicit-port path rules for the short command selector', async () => {
+  const { page, state } = await open()
+  const rule = 'guangzhou.zelly.cn:10086/*'
+  assert.match(allowInput(page).attributes('placeholder'), /example\.test:8443\/\*/)
+  await allowInput(page).setValue(`*.a.com\n${rule}`)
+  const request = await save(page)
+  assert.deepEqual(request.payload.domains, ['*.a.com', rule])
+  saved = request.payload
+  request.resolve(okay(saved)); await settle()
+  await state.loadDomainSettings(); await settle()
+  assert.equal(allowInput(page).element.value, `*.a.com\n${rule}`)
+  assert.equal(saveButton(page).element.disabled, true)
+  assert.ok(state.authorizationFormatChoices.some(option => option.value === rule))
+  assert.equal(state.domainFormats.find(format => format.raw === rule)?.host, 'guangzhou.zelly.cn:10086')
+})
+
 test('domain settings accept old records without deniedDomains as an empty editable list', async () => {
   delete saved.deniedDomains
   const { page } = await open()

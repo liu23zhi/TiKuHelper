@@ -10,6 +10,7 @@ package service
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -37,6 +38,39 @@ func TestScriptDomainFormatParsesOnlyStarSyntax(t *testing.T) {
 		}
 		if format.Kind != c.wantKind || format.Host != c.wantHost {
 			t.Fatalf("parseScriptDomainFormat(%q) = %+v, want kind=%s host=%s", c.raw, format, c.wantKind, c.wantHost)
+		}
+	}
+}
+
+func TestScriptDomainFormatPathPortCanonicalization(t *testing.T) {
+	for raw, want := range map[string]string{
+		" GUANGZHOU.ZELLY.CN:010086/* ": "guangzhou.zelly.cn:10086",
+		"a.com:00443/*":                 "a.com",
+		"a.com:1/*":                     "a.com:1",
+		"a.com:65535/*":                 "a.com:65535",
+	} {
+		format := mustFormat(t, raw)
+		if format.Kind != ScriptDomainFormatPath || format.Host != want || format.Raw != want+"/*" {
+			t.Fatalf("parseScriptDomainFormat(%q) = %+v, want %q path", raw, format, want)
+		}
+		domain, err := BuildScriptDomainFromFormat(format, "p/q")
+		if err != nil || domain != want+"/p/q" {
+			t.Fatalf("build from %q = %q, %v", raw, domain, err)
+		}
+		if slot, ok := SplitScriptDomainForFormat(format, domain); !ok || slot != "p/q" {
+			t.Fatalf("split %q = %q, %v", domain, slot, ok)
+		}
+	}
+	longHost := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 57)
+	if want := longHost + ":65535"; mustFormat(t, want+"/*").Host != want {
+		t.Fatal("255-character authority must fit")
+	}
+	for _, raw := range []string{
+		"a.com:/*", "a.com:*/*", "a.com:0/*", "a.com:65536/*", "a.com:+4/*", "a.com:-1/*", "a.com:abcd/*",
+		"a.com:443:4/*", "*.a.com:10086", "a.com@b.com:10086/*", longHost + "x:65535/*",
+	} {
+		if _, _, err := parseScriptDomainFormat(raw); !errors.Is(err, ErrScriptDomainFormatInvalid) {
+			t.Errorf("parseScriptDomainFormat(%q) = %v, want invalid", raw, err)
 		}
 	}
 }

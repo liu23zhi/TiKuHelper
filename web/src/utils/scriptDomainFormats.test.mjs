@@ -54,6 +54,32 @@ test('normalizeScriptDomainFormats 去非法、去重、排序', () => {
   )
 })
 
+test('路径通配保留非默认端口并精确回填', () => {
+  const raw = 'guangzhou.zelly.cn:10086/*'
+  assert.deepEqual(parseScriptDomainFormat(raw), {
+    raw, host: 'guangzhou.zelly.cn:10086', kind: 'path', slot: 'suffix',
+  })
+  assert.equal(buildScriptDomainFromFormat(raw, 'team/path'), 'guangzhou.zelly.cn:10086/team/path')
+  assert.equal(splitScriptDomainForFormat(raw, 'guangzhou.zelly.cn:10086/team/path'), 'team/path')
+  for (const address of ['guangzhou.zelly.cn/team', 'guangzhou.zelly.cn:10087/team', 'guangzhou.zelly.cn:10086/']) {
+    assert.equal(splitScriptDomainForFormat(raw, address), null, address)
+  }
+})
+
+test('仅路径通配接受有效的十进制端口，HTTPS 默认端口按裸域归一', () => {
+  assert.equal(parseScriptDomainFormat('A.COM:00443/*')?.raw, 'a.com/*')
+  assert.deepEqual(
+    normalizeScriptDomainFormats(['A.COM:00443/*', 'a.com/*', 'a.com:00001/*', 'a.com:65535/*']),
+    ['a.com/*', 'a.com:1/*', 'a.com:65535/*'],
+  )
+  for (const raw of ['a.com:/*', 'a.com:0/*', 'a.com:65536/*', 'a.com:abc/*', 'a.com:+443/*', 'a.com:443:444/*', '*.a.com:10086', '*.a.com:10086/*']) {
+    assert.equal(parseScriptDomainFormat(raw), null, `${raw} 必须被拒绝`)
+  }
+  const maxHost = ['a'.repeat(63), 'b'.repeat(63), 'c'.repeat(63), 'd'.repeat(61)].join('.')
+  assert.equal(parseScriptDomainFormat(`${maxHost}:01/*`)?.host, `${maxHost}:1`)
+  assert.equal(parseScriptDomainFormat(`${maxHost}:10/*`), null)
+})
+
 test('Q2：*.a.com 的 slot 拼在**前面**，且只接受子域内容', () => {
   assert.equal(buildScriptDomainFromFormat('*.a.com', 'x'), 'x.a.com')
   assert.equal(buildScriptDomainFromFormat('*.a.com', 'x.y'), 'x.y.a.com')

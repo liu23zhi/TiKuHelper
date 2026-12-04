@@ -15,6 +15,7 @@ package service
 // 测出来的场景在线上根本不存在（这正是最初误判的来源）。
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -111,6 +112,28 @@ func TestScriptDomainEndToEndPathFormatResolves(t *testing.T) {
 	// 根路径在路径格式下不是脚本入口（Q3：`a.com/*` 不含根路径）。
 	if _, err := ResolvePublicScriptWithDB(db, host, ""); err == nil {
 		t.Fatal("路径格式下根路径不该解析到脚本")
+	}
+}
+
+func TestScriptDomainEndToEndLegacyPathHonorsExplicitPort(t *testing.T) {
+	db := newScriptTestDB(t)
+	owner, _, version := seedDomainCreationFixture(t, db, "port")
+	domain := "script.example:10086"
+	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{domain + "/*"}}); err != nil {
+		t.Fatal(err)
+	}
+	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "legacy-port", VersionID: version.ID, BaseDomain: domain})
+	if err != nil || item.UseWildcardDomain {
+		t.Fatalf("create legacy path with port: wildcard=%v, %v", item.UseWildcardDomain, err)
+	}
+	path := "/" + item.ShortCode
+	if got, err := ResolvePublicScriptWithDB(db, item.ShortCode+"."+domain, path); err != nil || got.ID != item.ID {
+		t.Fatalf("legacy path on configured port: ID=%d, %v", got.ID, err)
+	}
+	for _, host := range []string{"script.example", "script.example:10087"} {
+		if _, err := ResolvePublicScriptWithDB(db, item.ShortCode+"."+host, path); !errors.Is(err, ErrScriptNotFound) {
+			t.Errorf("legacy path resolved on %q: %v", host, err)
+		}
 	}
 }
 

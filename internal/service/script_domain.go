@@ -24,7 +24,7 @@ const ScriptDomainSettingsKey = "script_domain_settings"
 //   - 去掉了 AllowWildcard：泛域名能否使用不再是一个独立开关，而是由「列表里有没有
 //     `*.a.com` 这一条」直接表达。两个开关表达同一件事必然出现互相矛盾的状态
 //     （列表里有 `*.a.com` 但开关关着），那种状态在 UI 上无法解释。
-//   - Domains 里的每一条都必须是新语法（`*.a.com` 或 `a.com/*`），旧格式显式报错。
+//   - Domains 的格式为 `*.a.com` 或 `a.com/*`（路径格式可指定端口），旧格式显式报错。
 //
 // 列表为空 = 不限制（保持既有语义：没配置过就不阻塞脚本创建）。
 type ScriptDomainSettings struct {
@@ -398,7 +398,7 @@ func normalizeScriptDomainList(values []string) []string {
 // 语义（新语法下重新定义）：
 //   - 列表为空 → 放行（保持「没配置就不限制」的既有行为）；
 //   - `*.a.com` 覆盖 `x.a.com`（任意深度子域），**不覆盖** `a.com` 本身；
-//   - `a.com/*` 覆盖主机恰好是 `a.com` 的脚本（路径部分由脚本绑定决定，
+//   - `a.com/*` 覆盖主机和端口恰好匹配的脚本（路径部分由脚本绑定决定，
 //     不在这里判定 —— 创建脚本时还没分配具体路径）。
 func ValidateScriptDomainWithDB(db *gorm.DB, domain string) error {
 	settings, err := GetScriptDomainSettingsWithDB(db)

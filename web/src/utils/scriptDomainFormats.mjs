@@ -6,7 +6,7 @@
 //
 // 只有两种格式：
 //   *.a.com   泛域名：slot 在**前面** →  `[输入框].a.com`
-//   a.com/*   路径通配：slot 在**后面** → `a.com/[输入框]`
+//   a.com/*   路径通配：slot 在**后面** → `a.com/[输入框]`（可写 `a.com:8443/*`）
 //
 // 边界（与 Go 侧同一套，写在测试里）：
 //   - `*.a.com` **不匹配** `a.com` 本身（通配只覆盖子域）
@@ -47,6 +47,18 @@ function isValidHost(host) {
   return true
 }
 
+function normalizePathAuthority(value) {
+  const match = /^([^:]+)(?::([0-9]+))?$/.exec(value)
+  if (!match || !isValidHost(match[1])) return ''
+  const [, hostname, rawPort] = match
+  if (rawPort === undefined) return hostname
+  const port = Number(rawPort)
+  if (port < 1 || port > 65535) return ''
+  const authority = port === 443 ? hostname : `${hostname}:${port}`
+  // 与服务端 user_scripts.base_domain 的存储宽度一致。
+  return authority.length <= 255 ? authority : ''
+}
+
 /**
  * 解析一条管理员配置的格式。返回 null 表示非法。
  *
@@ -61,10 +73,10 @@ export function parseScriptDomainFormat(raw) {
 
   const slash = lowered.indexOf('/')
   if (slash >= 0) {
-    const host = lowered.slice(0, slash)
-    const pathPart = lowered.slice(slash)
-    // 只有 `host/*` 是新语法；`host/a/*`、`host/a/**` 都是上一版的段级 glob。
-    if (pathPart !== '/*' || host.includes('*') || !isValidHost(host)) return null
+    // 只有整个路径可通配；`host/a/*`、`host/a/**` 都是上一版的段级 glob。
+    if (lowered.slice(slash) !== '/*') return null
+    const host = normalizePathAuthority(lowered.slice(0, slash))
+    if (!host) return null
     return { raw: `${host}/*`, host, kind: FORMAT_PATH, slot: 'suffix' }
   }
 

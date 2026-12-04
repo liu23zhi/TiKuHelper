@@ -121,9 +121,7 @@ func validateScriptShortAddressForUseWithDB(db *gorm.DB, address, fallbackHost s
 	if len(formats) == 0 && path != "" && host == normalizeScriptLauncherHost(fallbackHost) {
 		return "https://" + host + path, "https://" + host, nil
 	}
-	if parsed.Port() != "" && parsed.Port() != "443" {
-		return "", "", ErrScriptShortAddressInvalid
-	}
+	// host 已保留非默认端口，由路径格式精确匹配；不带端口的格式不会命中。
 	for _, format := range formats {
 		if scriptDomainEntryCovers(format, host, path) {
 			return "https://" + host + path, "https://" + host, nil
