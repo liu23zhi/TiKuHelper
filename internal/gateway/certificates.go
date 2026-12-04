@@ -68,7 +68,7 @@ var errCertificateScanFileBudget = errors.New("certificate scan file budget reac
 
 type certificateBundle struct {
 	path  string
-	certs []byte
+	certs []*x509.Certificate
 }
 
 type privateKeyCandidate struct {
@@ -128,11 +128,47 @@ func appendCertificateChain(path string, certificates []*x509.Certificate, bundl
 	if len(certificates) == 0 {
 		return
 	}
-	var chain []byte
-	for _, certificate := range certificates {
-		chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})...)
+	*bundles = append(*bundles, certificateBundle{path: path, certs: certificates})
+}
+
+// orderCAFirstBundle accepts only one leaf and a single signature-linked path
+// using every supplied certificate.
+func orderCAFirstBundle(certificates []*x509.Certificate) ([]*x509.Certificate, error) {
+	var leaf *x509.Certificate
+	issuers := make(map[string]*x509.Certificate, len(certificates)-1)
+	for _, cert := range certificates {
+		if !cert.IsCA {
+			if leaf != nil {
+				return nil, errors.New("cannot order CA-first bundle: multiple server leaves")
+			}
+			leaf = cert
+			continue
+		}
+		subject := string(cert.RawSubject)
+		if issuers[subject] != nil {
+			return nil, errors.New("cannot order CA-first bundle: ambiguous issuer")
+		}
+		issuers[subject] = cert
 	}
-	*bundles = append(*bundles, certificateBundle{path: path, certs: chain})
+	if leaf == nil {
+		return nil, errors.New("CA-first bundle has no server leaf")
+	}
+	chain := []*x509.Certificate{leaf}
+	for len(issuers) > 0 {
+		child := chain[len(chain)-1]
+		name := string(child.RawIssuer)
+		issuer := issuers[name]
+		if issuer == nil || child.CheckSignatureFrom(issuer) != nil {
+			return nil, errors.New("cannot order CA-first bundle: issuer does not sign previous certificate")
+		}
+		chain = append(chain, issuer)
+		delete(issuers, name)
+	}
+	return chain, nil
+}
+
+func (c Certificate) validAt(now time.Time) bool {
+	return !now.Before(c.ValidFrom) && now.Before(c.ValidUntil)
 }
 
 func parseCertificateFile(path string, raw []byte, passwords []string, bundles *[]certificateBundle, keys map[string]privateKeyCandidate, report func(string)) {
@@ -223,6 +259,12 @@ func ScanCertificates(root string, now time.Time, report func(string)) ([]Certif
 // included in diagnostics. The scanner is bounded to avoid a misplaced large
 // file or an unbounded directory blocking the gateway refresh loop.
 func ScanCertificatesWithPasswords(root string, now time.Time, passwords []string, report func(string)) ([]Certificate, error) {
+	return scanCertificateCandidates(root, now, passwords, report, false)
+}
+
+// Only the gateway may serve a date-invalid pair, and only as a last resort.
+// These pairs must still pass server usage, SAN, and private-key checks.
+func scanCertificateCandidates(root string, now time.Time, passwords []string, report func(string), includeDateInvalid bool) ([]Certificate, error) {
 	var bundles []certificateBundle
 	keys := map[string]privateKeyCandidate{}
 	readBytes := int64(0)
@@ -281,14 +323,24 @@ func ScanCertificatesWithPasswords(root string, now time.Time, passwords []strin
 	}
 	var result []Certificate
 	for _, b := range bundles {
-		block, _ := pem.Decode(b.certs)
-		leaf, e := x509.ParseCertificate(block.Bytes)
-		if e != nil {
-			diagnostic(report, "certificate scan: %s invalid certificate", b.path)
-			continue
+		chain := b.certs
+		if chain[0].IsCA {
+			ordered, err := orderCAFirstBundle(chain)
+			if err != nil {
+				diagnostic(report, "certificate scan: %s %v", b.path, err)
+				continue
+			}
+			chain = ordered
 		}
-		if leaf.IsCA || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-			diagnostic(report, "certificate scan: %s certificate is CA, expired or not yet valid", b.path)
+		leaf := chain[0]
+		leafDateInvalid := now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter)
+		switch {
+		case now.Before(leaf.NotBefore):
+			diagnostic(report, "certificate scan: %s leaf certificate not yet valid (NotBefore %s)", b.path, leaf.NotBefore.UTC().Format(time.RFC3339))
+		case !now.Before(leaf.NotAfter):
+			diagnostic(report, "certificate scan: %s leaf certificate expired (NotAfter %s)", b.path, leaf.NotAfter.UTC().Format(time.RFC3339))
+		}
+		if leafDateInvalid && !includeDateInvalid {
 			continue
 		}
 		server := len(leaf.ExtKeyUsage) == 0
@@ -324,39 +376,36 @@ func ScanCertificatesWithPasswords(root string, now time.Time, passwords []strin
 			diagnostic(report, "certificate scan: %s has no matching private key", b.path)
 			continue
 		}
-		if _, e = tls.X509KeyPair(b.certs, key.pem); e != nil {
+		var certPEM []byte
+		notBefore, notAfter := leaf.NotBefore, leaf.NotAfter
+		chainDateInvalid := false
+		for i, cert := range chain {
+			if i > 0 && (now.Before(cert.NotBefore) || !now.Before(cert.NotAfter)) {
+				chainDateInvalid = true
+			}
+			if cert.NotBefore.After(notBefore) {
+				notBefore = cert.NotBefore
+			}
+			if cert.NotAfter.Before(notAfter) {
+				notAfter = cert.NotAfter
+			}
+			certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+		}
+		if chainDateInvalid {
+			diagnostic(report, "certificate scan: %s contains an invalid or expired chain certificate", b.path)
+		}
+		if !notBefore.Before(notAfter) || chainDateInvalid && !includeDateInvalid {
+			continue
+		}
+		if _, e = tls.X509KeyPair(certPEM, key.pem); e != nil {
 			diagnostic(report, "certificate scan: %s invalid certificate/key pair: %v", b.path, e)
 			continue
 		}
-		validChain := true
-		notBefore, notAfter := leaf.NotBefore, leaf.NotAfter
-		for remaining := b.certs; len(remaining) > 0; {
-			p, rest := pem.Decode(remaining)
-			if p == nil {
-				break
-			}
-			remaining = rest
-			c, parseErr := x509.ParseCertificate(p.Bytes)
-			if parseErr != nil || now.Before(c.NotBefore) || !now.Before(c.NotAfter) {
-				validChain = false
-				break
-			}
-			if c.NotBefore.After(notBefore) {
-				notBefore = c.NotBefore
-			}
-			if c.NotAfter.Before(notAfter) {
-				notAfter = c.NotAfter
-			}
-		}
-		if !validChain {
-			diagnostic(report, "certificate scan: %s contains an invalid or expired chain certificate", b.path)
-			continue
-		}
 		content := sha256.New()
-		content.Write(b.certs)
+		content.Write(certPEM)
 		content.Write(key.pem)
 		sort.Strings(names)
-		result = append(result, Certificate{ID: hex.EncodeToString(content.Sum(nil)), CertPath: b.path, KeyPath: key.path, DNSNames: names, CertificatePEM: b.certs, KeyPEM: key.pem, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, ValidFrom: notBefore, ValidUntil: notAfter})
+		result = append(result, Certificate{ID: hex.EncodeToString(content.Sum(nil)), CertPath: b.path, KeyPath: key.path, DNSNames: names, CertificatePEM: certPEM, KeyPEM: key.pem, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter, ValidFrom: notBefore, ValidUntil: notAfter})
 	}
 	sort.Slice(result, func(i, j int) bool { return certificateStableLess(result[i], result[j]) })
 	return result, nil

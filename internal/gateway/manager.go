@@ -31,11 +31,11 @@ type Manager struct {
 	activeDir, rollbackDir, fingerprint string
 	uncertainDirs                       []string
 	certificatePasswords                []string
-	restored                            bool
+	restored, tlsDegraded               bool
 }
 
 func (m *Manager) ActiveConfig() string { return filepath.Join(m.Root, "active.conf") }
-func (m *Manager) TLSReady() bool       { return len(m.active) > 0 }
+func (m *Manager) TLSReady() bool       { return len(m.active) > 0 && !m.tlsDegraded }
 
 func nginxQuote(path string) string {
 	return `"` + strings.NewReplacer(`\`, `/`, `"`, `\"`, `$`, `\$`).Replace(path) + `"`
@@ -69,7 +69,7 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 			m.certificatePasswords = append([]string(nil), loaded...)
 		}
 	}
-	pairs, err := ScanCertificatesWithPasswords(m.CertificateDir, now, passwords, m.Report)
+	pairs, err := scanCertificateCandidates(m.CertificateDir, now, passwords, m.Report, true)
 	if err != nil {
 		return false, err
 	}
@@ -80,10 +80,20 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 		ids[p.ID] = true
 	}
 	for _, p := range m.active {
-		if !ids[p.ID] && !now.Before(p.ValidFrom) && now.Before(p.ValidUntil) {
+		if !ids[p.ID] && p.validAt(now) {
 			pairs = append(pairs, p)
 			ids[p.ID] = true
 		}
+	}
+	var valid []Certificate
+	for _, pair := range pairs {
+		if pair.validAt(now) {
+			valid = append(valid, pair)
+		}
+	}
+	degraded := len(valid) == 0 && len(pairs) > 0
+	if !degraded {
+		pairs = valid
 	}
 	fallback, selected := SelectCertificates(pairs)
 	effective := map[string]Certificate{}
@@ -145,7 +155,7 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 	for _, p := range ordered {
 		fmt.Fprintf(digest, "%s\x00", p.ID)
 	}
-	fmt.Fprintf(digest, "default:%s\x00", fallback.ID)
+	fmt.Fprintf(digest, "default:%s\x00degraded:%t\x00", fallback.ID, degraded)
 	var selectedNames []string
 	for name := range selected {
 		selectedNames = append(selectedNames, name)
@@ -267,12 +277,15 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 	m.rollbackDir = m.activeDir
 	m.activeDir = candidate
 	m.active = ordered
+	m.tlsDegraded = degraded
 	m.fingerprint = fingerprint
 	keep = true
 	cleanupGenerations(m.Root, m.activeDir, m.rollbackDir)
 	m.uncertainDirs = nil
 	if m.TLSReady() {
 		diagnostic(m.Report, "HTTPS enabled: %d verified certificate snapshots", len(ordered))
+	} else if degraded {
+		diagnostic(m.Report, "HTTPS 已保留监听：仅有有效期异常的证书，客户端仍按自身 TLS 策略校验")
 	} else {
 		diagnostic(m.Report, "HTTPS 未启用：未找到有效证书；HTTP 入口继续运行")
 	}
@@ -363,6 +376,10 @@ func renderServers(directory, confRoot string, fallback Certificate, selected ma
 			serverName = "~^(?i:[^.]+\\." + regexp.QuoteMeta(name[2:]) + ")$"
 		}
 		tlsServer(serverName, selected[name], false)
+	}
+	// Exact SAN and one-label wildcard blocks above win before suffix rules.
+	for _, route := range nearestCertificateRoutes(fallback, selected) {
+		tlsServer("~^(?i:(?:[^.]+\\.)*"+regexp.QuoteMeta(route.suffix)+")$", route.pair, false)
 	}
 	return b.String()
 }

@@ -183,7 +183,7 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
   try {
     await eventually(() => request(ports[0]), 'HTTP-only gateway start');
     assert.match(successful(execute('docker', ['exec', name, '/app/container-gateway', '--healthcheck'])), /HTTP ready; HTTPS 未启用/);
-	await eventually(() => assert.rejects(request(ports[2], true)), 'expired TLS listener removed');
+    await eventually(() => assert.rejects(request(ports[2], true)), 'empty certificate directory does not start TLS');
     for (const port of ports.slice(0, 2)) {
       const data = await request(port, false, { Host: 'scripts.example:8680', 'X-Forwarded-For': '198.51.100.99, 203.0.113.7', 'X-Forwarded-Proto': 'https', Forwarded: 'for=spoof' });
       assert.equal(data.host, 'scripts.example:8680');
@@ -280,8 +280,9 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
       }
     }
     await eventually(async () => assert.equal(await peerSerial(ports[2], 'expiry.example'), '2C'), 'short-lived TLS snapshot accepted');
-    await eventually(() => assert.match(successful(execute('docker', ['exec', name, '/app/container-gateway', '--healthcheck'])), /HTTP ready; HTTPS 未启用/), 'natural expiry disables TLS', 180);
-	    await eventually(() => assert.rejects(request(ports[2], true)), 'expired TLS listener removed');
+    await eventually(() => assert.match(successful(execute('docker', ['exec', name, '/app/container-gateway', '--healthcheck'])), /HTTP ready; HTTPS 未就绪/), 'natural expiry reports unready TLS', 180);
+    await eventually(async () => assert.equal(await peerSerial(ports[2], 'expiry.example'), '2C'), 'expired pair keeps the TLS listener');
+    await request(ports[2], true);
     await request(ports[1]);
     certificate('renewed', 'expiry.example', '-1m', '1h', 55);
     await eventually(async () => assert.equal(await peerSerial(ports[2], 'expiry.example'), '37'), 'renewed certificate restores TLS');
