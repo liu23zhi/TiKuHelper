@@ -116,7 +116,9 @@ export function buildScriptInteractionParameters(parameters, fields) {
   const result = Object.fromEntries(Object.entries(stripExitShortcutAliases(parameters))
     .filter(([name]) => !ownedOptions.has(name) && !aliases.has(optionName(name))))
   result[keys.mode] = fields.answerMode === 'manual' ? 'manual' : 'auto'
-  result[keys.panelEnabled] = fields.panelMode === 'always'
+  // 面板必须"存在但默认不可见"才能按住显示：hold 也要让客户端挂上面板，
+  // 由显示面板按键控制可见性（客户端未实现前退化为常显，不会消失）。
+  result[keys.panelEnabled] = fields.panelMode !== 'never'
   result[keys.panelMode] = fields.panelMode
   if (fields.answerMode === 'manual' && fields.answerKey) result[keys.answer] = normalizeInteractionShortcut(fields.answerKey)
   if (fields.exitKey) result[keys.exitKey] = normalizeInteractionShortcut(fields.exitKey)

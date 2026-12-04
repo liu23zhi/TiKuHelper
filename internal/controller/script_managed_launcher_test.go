@@ -56,6 +56,28 @@ func TestManagedScriptProfileKeepsSilentDefaultsAndInjectedInteraction(t *testin
 	}
 }
 
+// 面板显示模式为 hold 时客户端仍要先挂上面板，否则显示面板按键永远没有对象可显示。
+func TestManagedScriptPanelModeControlsMounting(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		want bool
+	}{
+		{"never", false},
+		{"hold", true},
+		{"always", true},
+		{"", false},
+	} {
+		settings := map[string]any{"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket"}
+		if tc.mode != "" {
+			settings["script.ui.panelMode"] = tc.mode
+		}
+		config := buildManagedScriptConfig(settings)
+		if config["panel"] != tc.want {
+			t.Fatalf("panelMode=%q produced panel=%#v, want %#v", tc.mode, config["panel"], tc.want)
+		}
+	}
+}
+
 func TestManagedScriptDebugModeKeepsPowerShellConsoleOpen(t *testing.T) {
 	settings := map[string]any{
 		"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket",

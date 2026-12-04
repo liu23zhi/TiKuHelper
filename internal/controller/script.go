@@ -548,6 +548,12 @@ func ScriptExchangeScript(c *gin.Context) {
 
 func buildManagedScriptConfig(settings map[string]any) map[string]any {
 	debugMode := settings["script.ui.debugMode"] == true
+	// 面板显示模式为“按住显示”时，客户端仍要先挂上面板（再由按键决定可见性），
+	// 否则显示面板按键永远没有可显示的对象。
+	panelEnabled := false
+	if mode, ok := settings["script.ui.panelMode"].(string); ok && (mode == "hold" || mode == "always") {
+		panelEnabled = true
+	}
 	config := map[string]any{
 		"settings":            settings,
 		"silentScenario":      true,
@@ -558,7 +564,7 @@ func buildManagedScriptConfig(settings map[string]any) map[string]any {
 		"retainData":          false,
 		"logFileEnabled":      false,
 		"quiet":               true,
-		"panel":               false,
+		"panel":               panelEnabled,
 		"selfDestructKeys":    []string{"Ctrl+Alt+Shift+E", "F8"},
 		"selfDestructConfirm": false,
 		"answerMode":          "manual",

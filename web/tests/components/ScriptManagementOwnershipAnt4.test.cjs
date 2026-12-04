@@ -1056,7 +1056,8 @@ test('script interaction settings apply the admin default and validate the visib
   editor.vm.$emit('ok')
   assert.deepEqual(writes[0].payload.parameters, {
     'common.settings.windows-answer-mode': 'auto',
-    'common.settings.windows-panel-enabled': false,
+    // 按住显示也要让客户端先挂上面板（可见性由显示面板按键决定），否则按键无效。
+    'common.settings.windows-panel-enabled': true,
     'script.ui.panelMode': 'hold',
     'script.ui.panelShortcut': 'F9',
   })
@@ -1162,7 +1163,8 @@ test('script interaction settings save full admin defaults and apply them to new
   scriptEditor(userPage).vm.$emit('ok')
   assert.deepEqual(writes[0].payload.parameters, {
     'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'Ctrl+K',
-    'common.settings.windows-panel-enabled': false, 'script.ui.panelMode': 'hold',
+    // hold 与 always 都要挂面板：hold 只是默认隐藏，由显示面板按键控制可见性。
+    'common.settings.windows-panel-enabled': true, 'script.ui.panelMode': 'hold',
     'script.ui.exitShortcut': 'F8', 'script.ui.panelShortcut': 'F9',
   })
   writes[0].resolve(okay({}))
