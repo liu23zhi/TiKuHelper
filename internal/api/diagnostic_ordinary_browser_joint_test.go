@@ -41,6 +41,8 @@ const (
 	ordinaryBrowserDriver  = "T07_ORDINARY_BROWSER_DRIVER"
 	ordinaryDoubleConflict = "T07_ORDINARY_BROWSER_DOUBLE_CONFLICT"
 	ordinaryWithdrawal     = "T07_ORDINARY_BROWSER_WITHDRAWAL"
+	ordinaryFreshInstall   = "T07_ORDINARY_BROWSER_FRESH_INSTALL"
+	ordinaryCrossTab       = "T07_ORDINARY_BROWSER_CROSS_TAB_ADMISSION"
 	ordinaryBrowserDir     = "T07_ORDINARY_BROWSER_WORKSPACE"
 	ordinaryBrowserConfig  = `{"database":{"path":"t07-ordinary-browser.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
 )
@@ -61,6 +63,8 @@ const (
 	ordinaryBrowserLifecycle ordinaryBrowserScenario = iota
 	ordinaryBrowserDoubleConflict
 	ordinaryBrowserWithdrawal
+	ordinaryBrowserFreshInstall
+	ordinaryBrowserCrossTab
 )
 
 // Check the literal wire properties: a decoded empty string alone cannot
@@ -136,10 +140,30 @@ func TestOrdinaryBrowserGinWithdrawalFixture(t *testing.T) {
 	runOrdinaryBrowserGinFixture(t, ordinaryBrowserWithdrawal)
 }
 
+// TestOrdinaryBrowserGinFreshInstallFixture starts without any seeded device,
+// then proves the only registration and its cold profile reuse.
+func TestOrdinaryBrowserGinFreshInstallFixture(t *testing.T) {
+	if os.Getenv(ordinaryFreshInstall) != "1" {
+		t.Skip("ordinary Chrome/Gin fresh install fixture not selected")
+	}
+	runOrdinaryBrowserGinFixture(t, ordinaryBrowserFreshInstall)
+}
+
+// TestOrdinaryBrowserGinCrossTabAdmissionFixture isolates two already-open
+// content-script worlds from the diagnostic receipt/replay lifecycle.
+func TestOrdinaryBrowserGinCrossTabAdmissionFixture(t *testing.T) {
+	if os.Getenv(ordinaryCrossTab) != "1" {
+		t.Skip("ordinary Chrome/Gin cross-tab admission fixture not selected")
+	}
+	runOrdinaryBrowserGinFixture(t, ordinaryBrowserCrossTab)
+}
+
 func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario) {
 	t.Helper()
 	doubleConflict := scenario == ordinaryBrowserDoubleConflict
 	withdrawal := scenario == ordinaryBrowserWithdrawal
+	freshInstall := scenario == ordinaryBrowserFreshInstall
+	crossTab := scenario == ordinaryBrowserCrossTab
 	driver := os.Getenv(ordinaryBrowserDriver)
 	if driver == "" {
 		t.Skip("ordinary Chrome/Gin fixture not selected")
@@ -184,7 +208,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		return token
 	}
 	primaryToken := newToken(primary, "ordinary-primary-fixture")
-	competingToken := newToken(competing, "ordinary-other-fixture")
+	var competingToken string
+	if !freshInstall {
+		competingToken = newToken(competing, "ordinary-other-fixture")
+	}
 	agreement := service.AgreementStore{DB: db}
 	draft, err := agreement.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
 	if err != nil {
@@ -223,7 +250,9 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			t.Fatalf("other owner's fixture admission did not return its matching receipt: %d", seed.Code)
 		}
 	}
-	seedCompetingDevice(legacyDevice, "fixture-other-owner")
+	if !freshInstall {
+		seedCompetingDevice(legacyDevice, "fixture-other-owner")
+	}
 	certificate, caFile := ordinaryBrowserTestCertificate(t)
 	listener, err := net.Listen("tcp4", local+":0")
 	if err != nil {
@@ -240,7 +269,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		policyPath:                 "GET",
 		batchPath:                  "POST", admissionPath: "POST",
 	}
-	if doubleConflict {
+	if doubleConflict || freshInstall || crossTab {
 		delete(allow, policyPath)
 		delete(allow, batchPath)
 	}
@@ -340,6 +369,12 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if withdrawal {
 		args = append(args, "--withdrawal")
 	}
+	if freshInstall {
+		args = append(args, "--fresh-install")
+	}
+	if crossTab {
+		args = append(args, "--cross-tab-admission")
+	}
 	if doubleConflict {
 		args = append(args, "--double-conflict")
 		candidateReader, candidateWriter, err = os.Pipe()
@@ -390,6 +425,42 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		t.Fatal("could not pass fixture bootstrap over the private pipe")
 	}
 	lines := bufio.NewScanner(output)
+	if freshInstall {
+		if !lines.Scan() || lines.Text() != "T07_CHROME_FRESH_INSTALL_COMPLETE" {
+			t.Fatal("unseeded Chrome profile did not complete first admission and cold reuse")
+		}
+		_ = input.Close()
+		if lines.Scan() || lines.Err() != nil {
+			t.Fatal("browser fixture emitted unexpected output")
+		}
+		err = client.Wait()
+		waited = true
+		mu.Lock()
+		var first browserAdmission
+		registrations, batches, unexpectedRequests := len(admissions), logs.attempts, unexpected
+		if registrations == 1 {
+			first = admissions[0]
+		}
+		mu.Unlock()
+		if err != nil || batches != 0 || unexpectedRequests != 0 || first.Status != http.StatusOK || first.Device == legacyDevice ||
+			first.Device == first.Instance || !ordinaryBrowserUUID.MatchString(first.Device) || !ordinaryBrowserUUID.MatchString(first.Instance) {
+			t.Fatalf("expected one real successful first admission with distinct UUIDv4 identity and instance, and no cold registration (registrations=%d status=%d diagnostics=%d unexpected=%d)",
+				registrations, first.Status, batches, unexpectedRequests)
+		}
+		var rows []entity.AccountDeviceBinding
+		if err := db.Where("user_id = ?", primary).Find(&rows).Error; err != nil || len(rows) != 1 ||
+			rows[0].DeviceID != first.Device || rows[0].RevokedAt != nil || rows[0].SessionCount != 0 || rows[0].SessionReportedAt != nil {
+			t.Fatal("fresh ordinary profile did not create exactly its one business binding without a native session")
+		}
+		if used, err := service.CountDevices(db, primary); err != nil || used != 1 {
+			t.Fatal("fresh ordinary profile did not consume exactly one slot")
+		}
+		if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
+			t.Fatal("fresh-install fixture must not create diagnostic files")
+		}
+		t.Log("T07_ORDINARY_CHROME_STAGE unseeded Chromium: no pre-consent first registration; one actual Gin 200 for UUIDv4; cold storage retained ID with a new instance and no POST; one slot, no native session or diagnostics")
+		return
+	}
 	if doubleConflict {
 		if !lines.Scan() || lines.Text() != "T07_CHROME_REPLACEMENT_STAGED" {
 			t.Fatal("browser double-conflict fixture did not stage a replacement")
@@ -460,13 +531,20 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 409; cold registration attempts=0; bindings/slots unchanged (0+2); no diagnostics route or file")
 		return
 	}
-	if !lines.Scan() || lines.Text() != "T07_CHROME_BEFORE_TARGET" {
+	marker := "T07_CHROME_BEFORE_TARGET"
+	if crossTab {
+		marker = "T07_CHROME_CROSS_TAB_ADMISSION_COMPLETE"
+	}
+	if !lines.Scan() || lines.Text() != marker {
+		if crossTab {
+			t.Fatal("browser did not confirm the real replacement in both already-open extension worlds")
+		}
 		t.Fatal("browser did not confirm the replacement before opening the owned page")
 	}
 	mu.Lock()
-	beforeTarget := len(admissions) == 2 && admissions[0].Device == legacyDevice && admissions[0].Status == http.StatusConflict &&
-		admissions[1].Device != "" && admissions[1].Device != legacyDevice && admissions[1].Status == http.StatusOK &&
-		admissions[0].Instance != admissions[1].Instance && logs.attempts == 0
+	beforeTarget := len(admissions) == 2 && admissions[0].Device == legacyDevice && admissions[0].Status == http.StatusConflict && admissions[0].Conflict &&
+		ordinaryBrowserUUID.MatchString(admissions[1].Device) && admissions[1].Device != legacyDevice && admissions[1].Status == http.StatusOK &&
+		admissions[0].Instance != admissions[1].Instance && logs.attempts == 0 && unexpected == 0
 	var replacement string
 	if beforeTarget {
 		replacement = admissions[1].Device
@@ -494,6 +572,19 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	requireOneOrdinarySlot("before first target event")
 	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("diagnostic files appeared before an owned page event: %v", err)
+	}
+	if crossTab {
+		_ = input.Close()
+		if lines.Scan() || lines.Err() != nil {
+			t.Fatal("browser fixture emitted unexpected output")
+		}
+		err = client.Wait()
+		waited = true
+		if err != nil {
+			t.Fatal("cross-tab admission fixture did not finish successfully")
+		}
+		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 and matching 200; two already-open tabs updated only in extension worlds, no native session or diagnostic routes or files")
+		return
 	}
 	if _, err := io.WriteString(input, "OPEN_TARGET\n"); err != nil {
 		t.Fatal("could not release the owned page fixture")

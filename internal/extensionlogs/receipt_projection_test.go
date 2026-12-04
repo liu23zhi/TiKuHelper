@@ -556,56 +556,142 @@ func TestReceiptProjectionSegmentsColdRepairAndExpiry(t *testing.T) {
 }
 
 func TestReceiptProjectionMigratesFlatLegacyWithoutSecondIngestion(t *testing.T) {
+	ctx := context.Background()
 	s := New(t.TempDir())
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
+	const owner = 29
 	meta := receiptFixtureMeta()
-	meta.Mode, meta.BrowserID = ModeBrowser, "legacy:safe-browser"
-	legacyOwnedRecord(t, s, 29, meta, "sync.failed", now.Add(-time.Hour))
-	var old string
-	for name := range s.files {
-		old = filepath.Join(s.dir, legacyDir, filepath.Base(name))
-		if err := os.MkdirAll(filepath.Dir(old), 0700); err != nil {
+	// Deliberately reuse the source device and launch text in all three
+	// archives. Mode remains part of each resulting scope.
+	scopes := []Session{meta, meta, meta}
+	scopes[1].Mode, scopes[1].BrowserID = ModeBrowser, "legacy:safe-browser"
+	scopes[2].Mode = ModeExam
+	for i, scope := range scopes {
+		legacyOwnedRecord(t, s, owner, scope, "sync.failed", now.Add(-time.Duration(i+1)*time.Hour))
+	}
+	if len(s.files) != len(scopes) {
+		t.Fatalf("expected three independent archive segments, got %d", len(s.files))
+	}
+	type source struct {
+		name string
+		raw  []byte
+		info os.FileInfo
+	}
+	sources := make(map[string]source)
+	for name, seg := range s.files {
+		old := filepath.Join(legacyDir, filepath.Base(name))
+		path := filepath.Join(s.dir, old)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Rename(filepath.Join(s.dir, name), old); err != nil {
+		if err := os.Rename(filepath.Join(s.dir, name), path); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources[seg.key.mode] = source{old, raw, info}
+	}
+	cold := New(s.dir)
+	cold.now = s.now
+	if err := cold.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	files := projectionFixtureFiles(t, cold.dir)
+	if len(files) != len(scopes) {
+		t.Fatalf("want three independent migrated views, got %d", len(files))
+	}
+	deviceKey := receiptKey("device", meta.DeviceID)
+	for _, scope := range scopes {
+		src := sources[scope.Mode]
+		sourceID := sha256.Sum256([]byte(src.name))
+		dir, browserPart, browserAlias := plainDir, "", ""
+		switch scope.Mode {
+		case ModeBrowser:
+			key := receiptKey("browser", scope.BrowserID)
+			dir, browserPart, browserAlias = browserDir+"/h"+deviceKey, "_bh"+key, "h:"+key
+		case ModeExam:
+			dir = examDir
+		}
+		wantPath := fmt.Sprintf("%s/migrated_u29_m%s_dh%s%s_s%s_f%x_p00000001.jsonl",
+			dir, scope.Mode, deviceKey, browserPart, scope.LaunchID, sourceID[:12])
+		rows := files[wantPath]
+		if len(rows) != 1 || rows[0].Mode != scope.Mode || rows[0].BrowserID != browserAlias ||
+			rows[0].LaunchID != scope.LaunchID || rows[0].DeviceID != "h:"+deviceKey || rows[0].UserID != owner {
+			t.Fatalf("legacy scope %s was lost during projection: rows=%d", scope.Mode, len(rows))
+		}
+		byName, cursor, err := cold.ReadReceipts(ctx, Filter{UserID: owner, Mode: scope.Mode,
+			DeviceID: "h:" + deviceKey, BrowserID: browserAlias, LaunchID: scope.LaunchID}, 20, "")
+		if err != nil || cursor != "" || !reflect.DeepEqual(byName, rows) {
+			t.Fatalf("migrated filename did not select its original %s scope: %v", scope.Mode, err)
+		}
+		path := filepath.Join(s.dir, src.name)
+		raw, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(raw, src.raw) {
+			t.Fatalf("legacy source for %s moved or changed bytes: %v", scope.Mode, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil || !os.SameFile(info, src.info) || !info.ModTime().Equal(src.info.ModTime()) {
+			t.Fatalf("legacy source for %s was rewritten: %v", scope.Mode, err)
+		}
+	}
+	rows, _, err := cold.ReadReceipts(ctx, Filter{}, 20, "")
+	if err != nil || len(rows) != len(scopes) {
+		t.Fatalf("derived views were counted as canonical rows: %d, %v", len(rows), err)
+	}
+}
+
+func TestReceiptProjectionKeepsOversizeLegacySourceReadable(t *testing.T) {
+	ctx := context.Background()
+	s := New(t.TempDir())
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	const owner = 29
+	meta := receiptFixtureMeta()
+	meta.Mode, meta.BrowserID = ModeBrowser, "legacy:safe-large-browser"
+	path := filepath.Join(s.dir, legacyDir, filepath.Base(meta.key(owner).segmentName(now.UnixNano())))
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var raw bytes.Buffer
+	enc := json.NewEncoder(&raw)
+	row := Record{Entry: Entry{Time: now.Add(-time.Minute), Level: "info", Event: "sync.success"},
+		Session: meta, UserID: owner, ReceivedAt: now}
+	for raw.Len() <= projectionMaxLegacyFile {
+		row.Seq++
+		if err := enc.Encode(row); err != nil {
 			t.Fatal(err)
 		}
 	}
-	raw, err := os.ReadFile(old)
-	if err != nil {
+	before := sha256.Sum256(raw.Bytes())
+	if err := os.WriteFile(path, raw.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	files := projectionFixtureFiles(t, s.dir)
-	if len(files) != 1 {
-		t.Fatalf("want exactly one migrated projection, got %d", len(files))
+	if views := projectionFixtureFiles(t, s.dir); len(views) != 0 {
+		t.Fatalf("oversize legacy source must use compatible reads, not duplicate views: %d", len(views))
 	}
-	deviceKey, browserKey := receiptKey("device", meta.DeviceID), receiptKey("browser", meta.BrowserID)
-	sourceID := sha256.Sum256([]byte(filepath.Join(legacyDir, filepath.Base(old))))
-	wantPath := fmt.Sprintf("%s/h%s/migrated_u29_mnative_browser_dh%s_bh%s_s%s_f%x_p00000001.jsonl",
-		browserDir, deviceKey, deviceKey, browserKey, meta.LaunchID, sourceID[:12])
-	for path, rows := range files {
-		if path != wantPath ||
-			len(rows) != 1 || rows[0].Mode != ModeBrowser || rows[0].BrowserID != maskedDiagnosticID(browserKey) ||
-			rows[0].LaunchID != meta.LaunchID || rows[0].UserID != 29 {
-			t.Fatal("legacy scope was lost during projection", path, rows)
-		}
+	after, err := os.ReadFile(path)
+	if err != nil || sha256.Sum256(after) != before {
+		t.Fatalf("oversize legacy source changed bytes: %v", err)
 	}
-	after, err := os.ReadFile(old)
-	if err != nil || string(after) != string(raw) {
-		t.Fatal("legacy source was moved or rewritten", err)
+	f := Filter{UserID: owner, Mode: ModeBrowser, DeviceID: meta.DeviceID, BrowserID: meta.BrowserID, LaunchID: meta.LaunchID}
+	first, next, err := s.ReadReceipts(ctx, f, 1, "")
+	if err != nil || next == "" || len(first) != 1 || first[0].Seq != 1 ||
+		first[0].BrowserID != maskedDiagnosticID(receiptKey("browser", meta.BrowserID)) || first[0].LaunchID != meta.LaunchID {
+		t.Fatalf("oversize source's first filtered page lost its scope: %v", err)
 	}
-	rows, _, err := s.ReadReceipts(context.Background(), Filter{}, 20, "")
-	if err != nil || len(rows) != 1 {
-		t.Fatal("legacy copy replayed back into canonical results", len(rows), err)
-	}
-	byName, _, err := s.ReadReceipts(context.Background(), Filter{UserID: 29, Mode: ModeBrowser,
-		DeviceID: "h:" + deviceKey, BrowserID: "h:" + browserKey, LaunchID: meta.LaunchID}, 20, "")
-	if err != nil || !reflect.DeepEqual(byName, rows) {
-		t.Fatalf("migrated filename did not select the original legacy scope: %v", err)
+	second, _, err := s.ReadReceipts(ctx, f, 1, next)
+	if err != nil || len(second) != 1 || second[0].Seq != 2 || second[0].Session != first[0].Session {
+		t.Fatalf("oversize source's next filtered page lost its scope: %v", err)
 	}
 }
 
