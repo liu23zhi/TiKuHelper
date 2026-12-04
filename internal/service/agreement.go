@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -22,10 +23,12 @@ import (
 )
 
 var (
-	ErrAgreementProof    = errors.New("agreement device or owner proof required")
-	ErrAgreementConflict = errors.New("agreement revision or version changed")
-	ErrAgreementInput    = errors.New("invalid agreement input")
-	agreementVersion     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
+	ErrAgreementProof            = errors.New("agreement device or owner proof required")
+	ErrAgreementConflict         = errors.New("agreement revision or version changed")
+	ErrAgreementInput            = errors.New("invalid agreement input")
+	ErrAgreementVersionPublished = fmt.Errorf("%w: version number is already published", ErrAgreementConflict)
+	ErrAgreementReservedContent  = fmt.Errorf("%w: reserved version must match the approved content", ErrAgreementInput)
+	agreementVersion             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
 )
 
 type AgreementStore struct{ DB *gorm.DB }
@@ -85,7 +88,21 @@ func (s AgreementStore) DeleteDraft(id int64) error {
 	}
 	return nil
 }
+
+// CopyReleaseToDraft copies the server's immutable snapshot into a new, independent
+// draft. The administrator can edit its content and assign an unused version.
+func (s AgreementStore) CopyReleaseToDraft(id int64) (entity.AgreementDraft, error) {
+	var r entity.AgreementRelease
+	if err := s.DB.First(&r, id).Error; err != nil {
+		return entity.AgreementDraft{}, err
+	}
+	return s.SaveDraft(0, 0, entity.AgreementContent{Version: r.Version, Summary: r.Summary, Body: r.Body})
+}
+
 func (s AgreementStore) Publish(id, rev int64) (r entity.AgreementRelease, err error) {
+	if id <= 0 || rev <= 0 {
+		return r, ErrAgreementInput
+	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
 		var h entity.AgreementHead
 		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&h, 1).Error; e != nil {
@@ -115,19 +132,22 @@ func (s AgreementStore) Publish(id, rev int64) (r entity.AgreementRelease, err e
 			return e
 		}
 		if used != 0 {
-			return ErrAgreementConflict
+			return ErrAgreementVersionPublished
 		}
 		if isReservedDiagnosticAgreementVersion(d.Version) {
 			if d.Summary != approvedDiagnosticAgreementSummary ||
 				!isDiagnosticReceiptAgreement(d.Version, AgreementContentHash(d.Body)) {
-				return ErrAgreementInput
+				return ErrAgreementReservedContent
 			}
 		}
 		r = entity.AgreementRelease{DraftID: id, Revision: rev, Version: d.Version, Summary: d.Summary, Body: d.Body, PublishedAt: time.Now().UTC()}
 		if e := tx.Create(&r).Error; e != nil {
 			return e
 		}
-		return tx.Model(&h).Update("release_id", r.ID).Error
+		if e := tx.Model(&h).Update("release_id", r.ID).Error; e != nil {
+			return e
+		}
+		return (AgreementStore{DB: tx}).DeleteDraft(id)
 	})
 	return
 }

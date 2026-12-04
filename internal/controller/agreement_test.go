@@ -120,7 +120,7 @@ func TestAgreementHTTPAuthorityAndAudit(t *testing.T) {
 	}
 	call("POST", "/drafts", `{"version":"v2","summary":"two","body":"must roll back"}`, 503)
 	db.Model(&entity.AgreementDraft{}).Count(&count)
-	if count != 1 {
-		t.Fatal("unaudited draft committed")
+	if count != 0 {
+		t.Fatalf("published draft should already be removed; unaudited create left %d drafts", count)
 	}
 }

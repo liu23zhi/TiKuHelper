@@ -105,7 +105,7 @@ func TestOwnerCanWithdrawOnlyOwnExamDiagnosticConsentWithoutALiveLease(t *testin
 		}
 		return r
 	}
-	release := publish(service.ApprovedDiagnosticAgreementTemplate())
+	release := requireBuiltInAgreementRelease(t, db)
 	now := time.Now().UTC().Truncate(time.Second)
 	makeState := func(id int32, deviceKind, decisionKind string, releaseID int64, epoch int64, action string) (entity.AgreementDevice, entity.AgreementConsent) {
 		t.Helper()

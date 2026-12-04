@@ -95,6 +95,7 @@ func SetAPIRouter(router *gin.Engine) {
 	adminAgreements.POST("/drafts/:id/publish", controller.PublishAgreementDraft)
 	adminAgreements.GET("/releases", controller.AgreementHistory)
 	adminAgreements.GET("/releases/:id", controller.AgreementReleaseDetail)
+	adminAgreements.POST("/releases/:id/copy-to-draft", controller.CopyAgreementReleaseToDraft)
 	// D04 / B1：只读对比两个已保存版本。
 	//
 	// 与 /releases/:id 共存是安全的。两条都实测过：

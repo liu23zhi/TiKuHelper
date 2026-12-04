@@ -13,6 +13,7 @@ export const deleteAgreementDrafts = ids => send('post', '/drafts/batch-delete',
 export const publishAgreementDraft = (id, revision) => send('post', '/drafts/' + id + '/publish', { data: { revision } })
 export const listAgreementReleases = params => send('get', '/releases', { params })
 export const getAgreementRelease = id => send('get', '/releases/' + id)
+export const copyAgreementReleaseToDraft = id => send('post', '/releases/' + id + '/copy-to-draft')
 export const listAgreementRecords = params => send('get', '/records', { params })
 
 export const getAgreementContacts = () => send('get', '/contacts')

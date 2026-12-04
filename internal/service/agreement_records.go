@@ -7,6 +7,11 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 )
 
+const (
+	agreementRecordWebAccount = "web_account"
+	agreementRecordWebBrowser = "web_browser"
+)
+
 type AgreementFilter struct {
 	DeviceID, Version, ClientKind string
 	UserID                        *int32
@@ -28,8 +33,9 @@ type AgreementRecord struct {
 	IP            *string    `json:"ip"`
 }
 
-// One row per enrolled device for the selected version. Absence is not a
-// rejection event: it has no invented timestamp/IP. Default version is current.
+// For the selected release, show explicit Web receipts separately from device
+// decisions. Absence of a device receipt is not a rejection event. Default
+// version is current.
 func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err error) {
 	if f.Limit < 1 || f.Limit > 100 || f.Offset < 0 ||
 		(f.AcceptedFrom != nil && f.AcceptedTo != nil && !f.AcceptedFrom.Before(*f.AcceptedTo)) {
@@ -55,11 +61,12 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 	// Preserve the acceptance-time/IP filters on the original receipt.
 	// A missing decision is compatible with old accepted or pending rows.
 	const isAccepted = "(c.id IS NOT NULL AND (a.id IS NULL OR a.action = 'accept'))"
+	const webKind = "CASE WHEN w.user_id IS NULL THEN '" + agreementRecordWebBrowser + "' ELSE '" + agreementRecordWebAccount + "' END"
 	q := s.DB.Table("agreement_devices AS d").
 		Select("d.id AS device_id, d.user_id, ? AS version, COALESCE(c.client_kind,d.client_kind) AS client_kind, "+
 			isAccepted+" AS accepted, c.accepted_at, c.ip, "+
 			"CASE WHEN a.action = 'withdraw' THEN 'withdrawn' WHEN "+isAccepted+" THEN 'accepted' ELSE 'pending' END AS decision_state, "+
-			"a.decided_at AS withdrawn_at", r.Version).
+			"a.decided_at AS withdrawn_at, 1 AS source_order, NULL AS sort_time, d.id AS sort_key", r.Version).
 		Joins("LEFT JOIN agreement_consents c ON c.device_id = d.id AND c.release_id = ?", r.ID).
 		Joins("LEFT JOIN agreement_decisions a ON a.device_id = d.id AND a.release_id = ? AND "+
 			"a.epoch = (SELECT MAX(x.epoch) FROM agreement_decisions x WHERE x.device_id = a.device_id AND x.release_id = a.release_id)", r.ID)
@@ -90,8 +97,43 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 	if ip != "" {
 		q = q.Where("c.ip = ?", ip)
 	}
+
+	// Device-only filters must not match a Web receipt. Web receipts represent
+	// only affirmative actions; an anonymous receipt is not an unbound device.
+	includeWeb := f.DeviceID == "" && !f.Unbound && ip == "" && (f.Accepted == nil || *f.Accepted) &&
+		(f.ClientKind == "" || f.ClientKind == agreementRecordWebAccount || f.ClientKind == agreementRecordWebBrowser)
+	if includeWeb {
+		web := s.DB.Table("agreement_web_consents AS w").
+			Select("'' AS device_id, w.user_id, ? AS version, "+webKind+" AS client_kind, "+
+				"1 AS accepted, w.accepted_at, NULL AS ip, 'accepted' AS decision_state, NULL AS withdrawn_at, "+
+				"0 AS source_order, w.accepted_at AS sort_time, w.subject AS sort_key", r.Version).
+			Where("w.release_id = ? AND (w.expires_at IS NULL OR w.expires_at > ?)", r.ID, time.Now().UTC())
+		if f.UserID != nil {
+			web = web.Where("w.user_id = ?", *f.UserID)
+		}
+		switch f.ClientKind {
+		case agreementRecordWebBrowser:
+			web = web.Where("w.user_id IS NULL")
+		case agreementRecordWebAccount:
+			web = web.Where("w.user_id IS NOT NULL")
+		}
+		if f.AcceptedFrom != nil {
+			web = web.Where("w.accepted_at >= ?", f.AcceptedFrom.UTC())
+		}
+		if f.AcceptedTo != nil {
+			web = web.Where("w.accepted_at < ?", f.AcceptedTo.UTC())
+		}
+		// Page once across both sources. Recent Web receipts stay visible even
+		// when many devices are enrolled. The private subject only breaks sort
+		// ties; it is not selected, returned or treated as a device identifier.
+		q = s.DB.Table("(? UNION ALL ?) AS agreement_records", q, web).
+			Select("device_id, user_id, version, client_kind, accepted, accepted_at, ip, decision_state, withdrawn_at").
+			Order("source_order ASC, sort_time DESC, sort_key ASC")
+	} else {
+		q = q.Order("d.id")
+	}
 	rows = []AgreementRecord{}
-	err = q.Order("d.id").Limit(f.Limit).Offset(f.Offset).Scan(&rows).Error
+	err = q.Limit(f.Limit).Offset(f.Offset).Scan(&rows).Error
 	// Select the datetime column directly so SQLite and MariaDB both scan it
 	// as time.Time. Only expose it as a withdrawal when that is still active.
 	for i := range rows {

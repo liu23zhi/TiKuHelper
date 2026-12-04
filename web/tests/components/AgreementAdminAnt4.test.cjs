@@ -155,6 +155,7 @@ test('publish visibly presents the server preview and needs both review and conf
   let finished = false
   respond = c => {
     if (c.path === base + '/drafts/11/publish') return request.promise
+    if (c.path === base + '/drafts' && finished) return ok([])
     if (c.path === base + '/releases' && finished) return ok([listing(published), listing(release)])
     return null
   }
@@ -174,8 +175,72 @@ test('publish visibly presents the server preview and needs both review and conf
   finished = true; request.resolve(ok(published)); await settle()
   assert.match(w.text(), /协议 demo-2 已发布/)
   assert.match(w.get('[aria-label="当前发布版本"]').text(), /demo-2/)
-  assert.equal(w.find('[data-action="publish"]').exists(), false)
-  assert.equal(w.find('[data-action="edit"]').exists(), false)
+  assert.match(w.text(), /暂无协议草稿/)
+  assert.equal(w.find('[aria-label="协议草稿列表"]').exists(), false)
+})
+
+test('copies the selected published version into a persisted draft without changing the current release', async () => {
+  const older = { ...release, id: 280, version: 'demo-old', summary: '旧版摘要', body: '旧版正文' }
+  const copy = { id: 12, revision: 1, version: older.version, summary: older.summary, body: older.body }
+  const request = deferred()
+  let finished = false
+  respond = c => {
+    if (c.path === base + '/releases') return ok([listing(release), listing(older)])
+    if (c.path === base + '/releases/280/copy-to-draft') return request.promise
+    if (c.path === base + '/drafts' && finished) return ok([listing(copy), listing(doc)])
+    return null
+  }
+  const w = await open()
+  await click(w, 'copy-current-release')
+  assert.match(modal().text(), /demo-1.*新版本号/)
+  await click(modal(), 'cancel')
+  assert.deepEqual(mutateCalls(), [])
+
+  await w.get('[data-action="copy-release"][data-release-id="280"]').trigger('click'); await settle()
+  assert.match(modal().text(), /demo-old.*新版本号/)
+  const confirm = action(modal(), 'confirm-copy-release')
+  await confirm.trigger('click'); await confirm.trigger('click'); await settle()
+  assert.ok(confirm.element.disabled)
+  assert.deepEqual(mutateCalls(), [{ path: base + '/releases/280/copy-to-draft', method: 'post', params: undefined, data: null }])
+  finished = true; request.resolve(ok(copy)); await settle()
+  assert.match(w.text(), /已复制.*demo-old.*草稿/)
+  assert.match(w.get('[aria-label="协议草稿列表"]').text(), /demo-old.*旧版摘要/)
+  assert.match(w.get('[aria-label="当前发布版本"]').text(), /demo-1/)
+  assert.equal(calls.filter(c => c.path === base + '/releases').length, 1)
+})
+
+test('a reserved-template rejection lets the admin fix the version, review again and publish', async () => {
+  let draft = { ...doc, version: 'v1.1' }, published
+  respond = c => {
+    if (c.path === base + '/drafts') return ok(published ? [] : [listing(draft)])
+    if (c.path === base + '/drafts/11' && c.method === 'get') return ok(preview(draft))
+    if (c.path === base + '/drafts/11' && c.method === 'put') {
+      draft = { ...draft, ...c.data, revision: draft.revision + 1 }
+      return ok(draft)
+    }
+    if (c.path === base + '/drafts/11/publish') {
+      if (draft.version === 'v1.1') return err(400, 'reserved_version_content_mismatch')
+      published = { ...draft, id: 282, draftId: draft.id, publishedAt: release.publishedAt }
+      return ok(published)
+    }
+    if (c.path === base + '/releases' && published) return ok([listing(published), listing(release)])
+    return null
+  }
+  const w = await open()
+  await click(w, 'publish'); await modal().get('#agreement-reviewed').setValue(true)
+  await click(modal(), 'confirm-publish')
+  assert.match(modal().text(), /v1\.1.*已审定.*新版本号/)
+  await click(modal(), 'edit-publish-draft')
+  assert.equal(modal().get('#agreement-body').element.value, doc.body)
+  await fill(modal(), 'version', 'demo-corrected')
+  await submit(modal(), '协议草稿编辑')
+  await click(w, 'publish')
+  assert.ok(action(modal(), 'confirm-publish').element.disabled)
+  await modal().get('#agreement-reviewed').setValue(true)
+  await click(modal(), 'confirm-publish')
+  assert.deepEqual(mutateCalls().map(c => [c.method, c.data.revision]), [['post', 4], ['put', 4], ['post', 5]])
+  assert.match(w.get('[aria-label="当前发布版本"]').text(), /demo-corrected/)
+  assert.match(w.text(), /暂无协议草稿/)
 })
 
 test('HTTP 403 on publish closes the page, retires pending reads, and restores only fresh data after a verified retry', async () => {
@@ -324,6 +389,30 @@ test('explicitly withdrawn consent is distinct from pending and retains original
   assert.equal(rows[0].get('time[datetime="' + withdrawnAt + '"]').attributes('datetime'), withdrawnAt)
   assert.match(rows[1].text(), /尚未同意/)
   assert.equal(rows[1].find('time').exists(), false)
+})
+
+test('Web consent receipts distinguish signed-in accounts and anonymous browsers without a device or IP', async () => {
+  const acceptedAt = '2026-11-27T02:03:04Z'
+  const webReceipt = { deviceId: '', version: 'demo-1', accepted: true, decisionState: 'accepted', acceptedAt, ip: null }
+  const account = { ...webReceipt, userId: 38, clientKind: 'web_account' }
+  const browser = { ...webReceipt, userId: null, clientKind: 'web_browser' }
+  const recordsPath = base + '/records'
+  respond = c => c.path === recordsPath && ok(c.params.clientKind === 'web_browser' ? [browser] : [account, browser, consent])
+  const w = await open()
+  const rows = () => w.get('[aria-label="协议同意记录列表"]').findAll('tbody tr')
+  assert.match(rows()[0].text(), /—.*38.*WebUI（登录账号）.*demo-1.*已同意/)
+  assert.match(rows()[1].text(), /—.*未登录.*WebUI（匿名浏览器）.*demo-1.*已同意/)
+  assert.doesNotMatch(rows()[1].text(), /未绑定/)
+  for (const row of rows().slice(0, 2)) {
+    assert.equal(row.get('time').attributes('datetime'), acceptedAt)
+    assert.equal(row.findAll('td').at(-1).text(), '—')
+  }
+  assert.match(rows()[2].text(), /fixture-private-device.*考试模式/)
+  await fill(w, 'filter-client', 'web_browser')
+  await submit(w, '同意记录筛选')
+  assert.deepEqual(calls.filter(c => c.path === recordsPath).at(-1).params, { limit: 26, offset: 0, clientKind: 'web_browser' })
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0].text(), /WebUI（匿名浏览器）/)
 })
 
 test('consent records use exact synchronous filters, keep false, preserve historical timestamps and represent unbound and no-event separately', async () => {

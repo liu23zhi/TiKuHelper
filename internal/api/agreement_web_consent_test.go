@@ -79,12 +79,17 @@ func TestWebAgreementConsentSeparatesBrowserAccountAndDevice(t *testing.T) {
 		return out
 	}
 
-	if empty := get(anonymousPath); empty.Agreement != nil || empty.Accepted {
-		t.Fatal("unpublished default draft must not be offered")
+	initial := requireBuiltInAgreementRelease(t, db)
+	wantInitial := func(view webResponse, userID int32) {
+		t.Helper()
+		if view.Agreement == nil || view.Agreement.Version != initial.Version ||
+			view.Agreement.Body != initial.Body || view.Agreement.Hash != service.AgreementContentHash(initial.Body) ||
+			view.UserID != userID || view.Accepted || !view.AcceptedAt.IsZero() {
+			t.Fatalf("first visit must show the exact built-in v1.0 without assuming consent (user=%d)", userID)
+		}
 	}
-	if empty := get(accountPath, authCookie(a)); empty.Agreement != nil || empty.Accepted || empty.UserID != a {
-		t.Fatal("unpublished default draft must not be offered to accounts; active account must be known")
-	}
+	wantInitial(get(anonymousPath), 0)
+	wantInitial(get(accountPath, authCookie(a)), a)
 	call(http.MethodPost, accountPath, "{}", site, http.StatusUnauthorized)
 
 	store := service.AgreementStore{DB: db}
@@ -182,5 +187,5 @@ func TestWebAgreementConsentSeparatesBrowserAccountAndDevice(t *testing.T) {
 		count("agreement_web_consents", "user_id = ?", a) != 1 {
 		t.Fatal("expiry must remove only browser receipts")
 	}
-	t.Log("unpublished=none; pre-login receipt=1; saved browser accepted; first account independent and recorded once; other account=false; banned appeal prerequisites preserved; stale=409; device/diagnostic rows=0; expiry purges only browser receipt")
+	t.Log("startup v1.0 offered without consent; pre-login receipt=1; saved browser accepted; first account independent and recorded once; other account=false; banned appeal prerequisites preserved; stale=409; device/diagnostic rows=0; expiry purges only browser receipt")
 }

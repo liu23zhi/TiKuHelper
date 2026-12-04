@@ -64,13 +64,10 @@ func TestDiagnosticReceiptRoutesDoNotTreatOldOrLookalikeAgreementAsConsent(t *te
 		call("POST", base+"/batches", diagnosticFixtureBody, 403)
 	}
 	wantDisabled()
-	// Simulate an older archive containing a v1.0 whose text predates the
-	// new publication check; new attempts to publish it are already refused.
-	other := entity.AgreementRelease{DraftID: 7001, Revision: 1, Version: "v1.0", Summary: "Archive", Body: "private fixture lookalike", PublishedAt: time.Now().UTC()}
-	if err = db.Create(&other).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Model(&entity.AgreementHead{}).Where("id = ?", 1).Update("release_id", other.ID).Error; err != nil {
+	// Simulate an older archive whose v1.0 text predates the publication
+	// check. Only the isolated fixture mutates the immutable snapshot.
+	original := requireBuiltInAgreementRelease(t, db)
+	if err = db.Model(&original).Updates(map[string]any{"summary": "Archive", "body": "private fixture lookalike"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Accept(service.AgreementCredentials{Secret: proof, Authorization: authorization, IP: "127.0.0.1"}, "v1.0"); err != nil {
@@ -118,13 +115,7 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	if _, err := s.SetPublicContacts(service.AgreementContacts{Channels: []service.AgreementContact{{Kind: "email", Value: "fixture@example.invalid"}}}); err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.Publish(d.ID, d.Revision); err != nil {
-		t.Fatal(err)
-	}
+	requireBuiltInAgreementRelease(t, db)
 	_, proof, err := s.Enroll()
 	if err != nil {
 		t.Fatal(err)

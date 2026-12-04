@@ -30,8 +30,8 @@ const approvedDiagnosticAgreementBody = `用户协议与必要运行日志告知
 
 var approvedDiagnosticAgreementHash = AgreementContentHash(approvedDiagnosticAgreementBody)
 
-// ApprovedDiagnosticAgreementTemplate is an inert starting point for admin
-// review. Only the existing explicit publish operation makes it current.
+// ApprovedDiagnosticAgreementTemplate returns the exact built-in v1.0
+// content used by the one-time initialization and by publish validation.
 func ApprovedDiagnosticAgreementTemplate() entity.AgreementContent {
 	return entity.AgreementContent{
 		Version: ApprovedDiagnosticAgreementVersion,

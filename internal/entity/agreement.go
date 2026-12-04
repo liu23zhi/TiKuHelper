@@ -23,7 +23,7 @@ type AgreementRelease struct {
 	PublishedAt time.Time `gorm:"not null" json:"publishedAt"`
 }
 
-// One seeded row, never a default publication.
+// One seeded row pointing to the current immutable publication.
 type AgreementHead struct {
 	ID        int   `gorm:"primaryKey;autoIncrement:false"`
 	ReleaseID int64 `gorm:"not null;default:0"`

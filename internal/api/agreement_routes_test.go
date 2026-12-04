@@ -15,6 +15,9 @@ func TestAgreementRoutes(t *testing.T) {
 	for _, v := range r.Routes() {
 		got[v.Method+" "+v.Path] = true
 	}
+	if !got["POST /api/admin/agreements/releases/:id/copy-to-draft"] {
+		t.Error("missing administrator release copy route")
+	}
 	for _, path := range []string{"POST /api/agreements/devices", "GET /api/agreements/current", "GET /api/agreements/status", "POST /api/agreements/consents", "GET /api/agreements/decisions", "POST /api/agreements/decisions", "POST /api/admin/agreements/drafts", "GET /api/admin/agreements/drafts", "GET /api/admin/agreements/drafts/:id", "PUT /api/admin/agreements/drafts/:id", "DELETE /api/admin/agreements/drafts/:id", "POST /api/admin/agreements/drafts/:id/publish", "GET /api/admin/agreements/releases", "GET /api/admin/agreements/records", "POST /api/admin/agreements/drafts/batch-delete"} {
 		if !got[path] {
 			t.Errorf("missing %s", path)

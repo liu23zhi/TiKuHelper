@@ -370,14 +370,7 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	agreement := service.AgreementStore{DB: db}
-	draft, err := agreement.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := agreement.Publish(draft.ID, draft.Revision); err != nil {
-		t.Fatal(err)
-	}
+	requireBuiltInAgreementRelease(t, db)
 	var before entity.ScriptRunSession
 	if err := db.Where("script_id = ?", script.ID).Take(&before).Error; err != nil {
 		t.Fatal(err)

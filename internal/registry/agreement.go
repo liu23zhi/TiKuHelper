@@ -19,40 +19,74 @@ func EnsureAgreementSchema(db *gorm.DB) error {
 	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.AgreementHead{ID: 1}).Error
 }
 
-const defaultAgreementDraftMarker = "agreement_default_v1_draft_initialized"
+const (
+	defaultAgreementDraftMarker   = "agreement_default_v1_draft_initialized"
+	defaultAgreementReleaseMarker = "agreement_default_v1_release_initialized"
+)
 
-// EnsureDefaultAgreementDraft initializes a new agreement workspace once. The
-// marker and optional draft commit together, so editing or deleting the row
-// does not cause startup to overwrite or recreate it.
-func EnsureDefaultAgreementDraft(db *gorm.DB) error {
+// EnsureDefaultAgreementRelease publishes the approved v1.0 in an empty
+// agreement workspace, and also handles the untouched seed from older builds.
+// It does not restore a discarded legacy seed, publish administrator drafts,
+// change release history, or record consent.
+func EnsureDefaultAgreementRelease(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var head entity.AgreementHead
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&head, 1).Error; err != nil {
 			return err
 		}
 
-		var initialized int64
-		if err := tx.Model(&entity.SystemSetting{}).Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: defaultAgreementDraftMarker}).Count(&initialized).Error; err != nil {
+		var markers []string
+		if err := tx.Model(&entity.SystemSetting{}).
+			Where(clause.IN{Column: clause.Column{Name: "key"}, Values: []interface{}{defaultAgreementDraftMarker, defaultAgreementReleaseMarker}}).
+			Pluck("key", &markers).Error; err != nil {
 			return err
 		}
-		if initialized != 0 {
-			return nil
+		legacyInitialized := false
+		for _, marker := range markers {
+			if marker == defaultAgreementReleaseMarker {
+				return nil
+			}
+			legacyInitialized = legacyInitialized || marker == defaultAgreementDraftMarker
 		}
 
-		var drafts, releases int64
-		if err := tx.Model(&entity.AgreementDraft{}).Count(&drafts).Error; err != nil {
+		// Older builds kept published drafts. The immutable snapshots retain
+		// their full contents and origin IDs after we remove their draft rows.
+		publishedDrafts := tx.Model(&entity.AgreementRelease{}).Select("draft_id")
+		if err := tx.Where("id IN (?)", publishedDrafts).Delete(&entity.AgreementDraft{}).Error; err != nil {
 			return err
 		}
+
+		var releases int64
 		if err := tx.Model(&entity.AgreementRelease{}).Count(&releases).Error; err != nil {
 			return err
 		}
-		if drafts == 0 && releases == 0 && head.ReleaseID == 0 {
-			draft := entity.AgreementDraft{Revision: 1, AgreementContent: service.ApprovedDiagnosticAgreementTemplate()}
-			if err := tx.Create(&draft).Error; err != nil {
+		if releases == 0 && head.ReleaseID == 0 {
+			var drafts []entity.AgreementDraft
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Limit(2).Find(&drafts).Error; err != nil {
 				return err
 			}
+			template := service.ApprovedDiagnosticAgreementTemplate()
+			var seed entity.AgreementDraft
+			switch {
+			case !legacyInitialized && len(drafts) == 0:
+				seed = entity.AgreementDraft{Revision: 1, AgreementContent: template}
+				if err := tx.Create(&seed).Error; err != nil {
+					return err
+				}
+			case legacyInitialized && len(drafts) == 1 &&
+				drafts[0].Revision == 1 && drafts[0].AgreementContent == template:
+				seed = drafts[0]
+			}
+			if seed.ID != 0 {
+				// Publish participates in this transaction; a failure here or
+				// writing the marker rolls back the snapshot and draft removal.
+				store := service.AgreementStore{DB: tx.Session(&gorm.Session{DisableNestedTransaction: true})}
+				if _, err := store.Publish(seed.ID, seed.Revision); err != nil {
+					return err
+				}
+			}
 		}
-		setting := entity.SystemSetting{Key: defaultAgreementDraftMarker, Value: "1", Remark: "默认协议草稿已完成一次性初始化"}
+		setting := entity.SystemSetting{Key: defaultAgreementReleaseMarker, Value: "1", Remark: "内置协议发布已完成一次性初始化检查"}
 		return tx.Create(&setting).Error
 	})
 }

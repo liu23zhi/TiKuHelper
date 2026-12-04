@@ -1,6 +1,6 @@
 <template>
   <div class="console-page agreement-admin">
-    <ConsolePageHeading title="用户协议管理" description="编辑协议草稿、发布不可变版本，并查询设备的同意记录。" />
+    <ConsolePageHeading title="用户协议管理" description="编辑协议草稿、发布不可变版本，并查询 WebUI 与设备的同意记录。" />
     <section v-if="eligible && accessBlocked" class="console-panel agreement-access" aria-label="管理权限检查">
       <p role="alert">{{ accessMessage }}</p>
       <a-button data-action="recheck-access" :loading="checkingAccess" :disabled="checkingAccess" @click="recheckAccess(true)">重新检查权限</a-button>
@@ -29,7 +29,7 @@
         </template>
       </ConsolePanel>
 
-      <ConsolePanel title="协议草稿" description="首次初始化且无既有协议时提供 v1.0 草稿，可编辑或删除。保存草稿不会影响已发布版本或设备。">
+      <ConsolePanel title="协议草稿" description="保存草稿不会影响已发布版本或设备；审阅并发布后，草稿会从此列表移除。">
         <template #actions>
           <a-button data-action="refresh-drafts" :disabled="drafts.status === 'loading'" :onClick="owned(loadPage, 'drafts', 0)">刷新草稿</a-button>
           <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入已审定 v1.0 模板</a-button>
@@ -48,11 +48,8 @@
                 <td>{{ row.version }}</td><td class="summary">{{ row.summary }}</td><td>{{ row.revision }}</td>
                 <td><div class="row-actions">
                   <a-button type="link" data-action="preview" :onClick="owned(openDialog, 'preview', row.id)">预览</a-button>
-                  <template v-if="!publishedDrafts.has(row.id)">
-                    <a-button type="link" data-action="edit" :onClick="owned(openDialog, 'edit', row.id)">编辑</a-button>
-                    <a-button type="link" data-action="publish" :onClick="owned(openDialog, 'publish', row.id)">审阅并发布</a-button>
-                  </template>
-                  <span v-else>已发布</span>
+                  <a-button type="link" data-action="edit" :onClick="owned(openDialog, 'edit', row.id)">编辑</a-button>
+                  <a-button type="link" data-action="publish" :onClick="owned(openDialog, 'publish', row.id)">审阅并发布</a-button>
                   <a-button type="link" danger data-action="delete" :onClick="owned(openDelete, row)">删除草稿</a-button>
                 </div></td>
               </tr>
@@ -68,6 +65,7 @@
 
       <ConsolePanel title="发布版本" description="发布后版本和正文不可修改；历史只读。选择一个比较基准后，可在历史列表中查看它与另一版本的差异。时间均为北京时间。">
         <template #actions>
+          <a-button v-if="currentRelease" data-action="copy-current-release" :onClick="owned(openCopyRelease, currentRelease)">复制当前版本到草稿箱</a-button>
           <a-button data-action="refresh-releases" :disabled="releases.status === 'loading'" :onClick="owned(loadPage, 'releases', 0)">刷新发布版本</a-button>
         </template>
         <section aria-label="当前发布版本" class="current-release">
@@ -92,6 +90,8 @@
                 <td><time :datetime="row.publishedAt">{{ displayTime(row.publishedAt) }}</time></td>
                 <td><div class="row-actions">
                   <a-button type="link" data-action="view-release" :onClick="owned(openDialog, 'release', row.id)">查看已发布协议</a-button>
+                  <a-button type="link" data-action="copy-release" :data-release-id="row.id"
+                    :aria-label="'复制 ' + row.version + ' 到草稿箱'" :onClick="owned(openCopyRelease, row)">复制到草稿箱</a-button>
                   <a-button v-if="compareBase?.id !== row.id" type="link" data-action="set-compare-base" :data-release-id="row.id"
                     :aria-label="'将 ' + row.version + ' 设为比较基准'" :onClick="owned(setCompareBase, row)">设为比较基准</a-button>
                   <a-button v-if="compareBase && compareBase.id !== row.id" type="link" data-action="compare-release" :data-release-id="row.id"
@@ -108,7 +108,7 @@
         </div>
       </ConsolePanel>
 
-      <ConsolePanel title="同意记录" description="未选择版本时查询当前发布版本。尚未同意表示没有该版本的同意事件，不代表设备拒绝。">
+      <ConsolePanel title="同意记录" description="未选择版本时查询当前发布版本。WebUI 同意与设备同意分别记录；尚未同意表示没有该版本的同意事件，不代表设备拒绝。">
         <template #actions>
           <a-button data-action="refresh-records" :disabled="records.status === 'loading'" :onClick="owned(loadPage, 'records', records.offset)">刷新记录</a-button>
         </template>
@@ -159,8 +159,8 @@
           <table>
             <thead><tr><th scope="col">设备 ID</th><th scope="col">用户 ID</th><th scope="col">客户端类型</th><th scope="col">协议版本</th><th scope="col">同意情况</th><th scope="col">同意时间</th><th scope="col">同意 IP</th></tr></thead>
             <tbody>
-              <tr v-for="row in records.rows" :key="row.deviceId">
-                <td><code>{{ row.deviceId }}</code></td><td>{{ row.userId ?? '未绑定' }}</td>
+              <tr v-for="(row, index) in records.rows" :key="recordKey(row, index)">
+                <td><code>{{ row.deviceId || '—' }}</code></td><td>{{ row.userId ?? (row.clientKind === 'web_browser' ? '未登录' : '未绑定') }}</td>
                 <td>{{ clientKinds.get(row.clientKind) || row.clientKind || '未知' }}</td><td>{{ row.version }}</td>
                 <td>
                   {{ row.decisionState === 'withdrawn' ? '已撤回' : row.accepted ? '已同意' : '尚未同意' }}
@@ -189,6 +189,7 @@
         <a-button v-if="dialog.canReload" data-action="reload-detail" :onClick="owned(loadDetail, dialog)">
           {{ dialog.mode === 'edit' && dialog.locked ? '放弃本地改动并重新读取草稿' : '重新读取' }}
         </a-button>
+        <a-button v-if="dialog.canEdit" data-action="edit-publish-draft" :onClick="owned(editPublishDraft, dialog)">前往编辑草稿</a-button>
         <form v-if="dialog.form" id="agreement-draft-form" aria-label="协议草稿编辑" class="draft-form" @submit.prevent="ownedSubmitDraft">
           <label for="agreement-version">协议版本（必填）
             <input id="agreement-version" v-model="dialog.form.version" required maxlength="48" autocomplete="off" :disabled="dialog.busy" />
@@ -244,6 +245,7 @@
           </div>
         </div>
         <p v-if="dialog.mode === 'delete'">确认删除 {{ dialog.ids.length }} 个草稿{{ dialog.version ? '（' + dialog.version + '）' : '' }}？此操作不会删除已发布版本或同意记录。</p>
+        <p v-if="dialog.mode === 'copy'">将 {{ dialog.version }} 的版本号、摘要和正文原样复制为一份独立草稿。不会修改已发布版本；发布这份草稿前，请先填写未使用的新版本号。</p>
         <template #footer>
           <a-button data-action="cancel" :disabled="dialog.busy" :onClick="owned(closeDialog)">
             {{ ['preview', 'release', 'compare'].includes(dialog.mode) ? '关闭' : '取消' }}
@@ -254,6 +256,8 @@
             :loading="dialog.busy" :disabled="!dialog.detail || !dialog.reviewed || dialog.locked || dialog.busy" :onClick="owned(commitDialog, dialog)">确认发布</a-button>
           <a-button v-if="dialog.mode === 'delete'" data-action="confirm-delete" type="primary" danger
             :loading="dialog.busy" :disabled="dialog.locked || dialog.busy" :onClick="owned(commitDialog, dialog)">确认删除</a-button>
+          <a-button v-if="dialog.mode === 'copy'" data-action="confirm-copy-release" type="primary"
+            :loading="dialog.busy" :disabled="dialog.locked || dialog.busy" :onClick="owned(commitDialog, dialog)">确认复制</a-button>
         </template>
       </a-modal>
     </div>
@@ -266,7 +270,7 @@ import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import {
   listAgreementDrafts, getAgreementDraft, saveAgreementDraft, deleteAgreementDraft, deleteAgreementDrafts,
-  publishAgreementDraft, listAgreementReleases, getAgreementRelease, listAgreementRecords,
+  publishAgreementDraft, listAgreementReleases, getAgreementRelease, copyAgreementReleaseToDraft, listAgreementRecords,
   getAgreementContacts, putAgreementContacts, getDiagnosticAgreementTemplate,
 } from '@/api/AgreementAdminApi'
 import { getCurrentUser } from '@/api/TikuComponentApi'
@@ -279,8 +283,13 @@ defineOptions({ name: 'AgreementAdmin' })
 
 const PAGE_SIZE = 25
 const VERSION = /^[a-z0-9][a-z0-9._-]{0,47}$/
-const clientKinds = new Map([['exam_client', 'EXE 考试模式'], ['extension', '浏览器扩展'], ['unknown', '未知']])
-const titles = { create: '新建协议草稿', edit: '编辑协议草稿', preview: '预览协议草稿', publish: '审阅并发布用户协议', delete: '删除协议草稿', release: '查看已发布协议（只读）', compare: '比较已发布协议（只读）' }
+const clientKinds = new Map([
+  ['web_account', 'WebUI（登录账号）'], ['web_browser', 'WebUI（匿名浏览器）'],
+  ['exam_client', 'EXE 考试模式'], ['extension', '浏览器扩展'], ['unknown', '未知'],
+])
+const recordKey = (row, index) => row.deviceId ? `device:${row.deviceId}` :
+  row.userId != null ? `account:${row.userId}` : `browser:${row.acceptedAt}:${index}`
+const titles = { create: '新建协议草稿', edit: '编辑协议草稿', preview: '预览协议草稿', publish: '审阅并发布用户协议', delete: '删除协议草稿', release: '查看已发布协议（只读）', compare: '比较已发布协议（只读）', copy: '复制已发布协议到草稿箱' }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai' })
 const utf8 = new TextEncoder()
 function displayTime(value) {
@@ -292,7 +301,7 @@ const drafts = reactive(newList()), releases = reactive(newList()), records = re
 const lists = { drafts, releases, records }
 const reads = { drafts: listAgreementDrafts, releases: listAgreementReleases, records: listAgreementRecords }
 const readNames = { drafts: '草稿', releases: '发布版本', records: '同意记录' }
-const currentRelease = shallowRef(null), headLoaded = ref(false), publishedDrafts = reactive(new Set())
+const currentRelease = shallowRef(null), headLoaded = ref(false)
 const compareBase = shallowRef(null)
 const selected = ref([]), notice = ref(''), dialog = shallowRef(null), generation = ref(0)
 let dialogKey = 0
@@ -344,7 +353,7 @@ function clear() {
   for (const list of Object.values(lists)) Object.assign(list, newList())
   notice.value = ''; dialog.value = null; selected.value = []; compareBase.value = null
   Object.assign(contacts, blankContacts())
-  currentRelease.value = null; headLoaded.value = false; publishedDrafts.clear()
+  currentRelease.value = null; headLoaded.value = false
   Object.assign(filter, emptyFilter()); applied.value = {}
 }
 function open() {
@@ -504,7 +513,6 @@ async function loadPage(type, offset) {
     if (type === 'releases') {
       // Publish appends one release and advances head in the same transaction;
       // a retry returning an existing release does not move head.
-      for (const row of result.data) publishedDrafts.add(row.draftId)
       if (offset === 0) { currentRelease.value = result.data[0] ?? null; headLoaded.value = true }
     }
     list.rows = result.data.slice(0, PAGE_SIZE)
@@ -596,16 +604,23 @@ async function loadComparison(target, owner, live) {
     if (live()) target.loading = false
   }
 }
-function openDialog(mode, id) {
+function openDialog(mode, id, version) {
   if (dialog.value || (mode !== 'create' && !validId(id))) return
-  if (['edit', 'publish'].includes(mode) && publishedDrafts.has(id)) return
   const target = dialog.value = reactive({
-    key: ++dialogKey, mode, id, detail: null, busy: false, error: '', reviewed: false,
-    loading: false, locked: false, canReload: false,
+    key: ++dialogKey, mode, id, version, detail: null, busy: false, error: '', reviewed: false,
+    loading: false, locked: false, canReload: false, canEdit: false,
     form: mode === 'create' ? { version: '', summary: '', body: '', revision: 0 } : null,
   })
   notice.value = ''
-  if (mode !== 'create') loadDetail(target)
+  if (mode !== 'create' && mode !== 'copy') loadDetail(target)
+}
+function openCopyRelease(row) {
+  if (validReleaseSelection(row)) openDialog('copy', row.id, row.version)
+}
+function editPublishDraft(target) {
+  if (dialog.value !== target || target.mode !== 'publish' || !target.canEdit || target.busy) return
+  closeDialog()
+  openDialog('edit', target.id)
 }
 async function openDiagnosticsTemplate() {
   if (dialog.value) return
@@ -642,7 +657,7 @@ async function loadDetail(target) {
   const owner = capture(), live = () => owner() && dialog.value === target
   if (target.mode === 'compare') return loadComparison(target, owner, live)
   const isRelease = target.mode === 'release'
-  target.loading = true; target.error = ''; target.canReload = false; target.locked = false
+  target.loading = true; target.error = ''; target.canReload = false; target.canEdit = false; target.locked = false
   target.detail = null; target.form = null; target.reviewed = false
   try {
     const result = await adminRequest(() => isRelease ? getAgreementRelease(target.id) : getAgreementDraft(target.id), owner)
@@ -674,36 +689,45 @@ async function commitDialog(target) {
   if (!authorized.value || !target || dialog.value !== target || target.busy || target.locked || target.loading) return
   const { mode, id, form, detail } = target
   const saving = mode === 'create' || mode === 'edit'
-  if (saving ? !form || draftError.value : mode === 'publish' ? !detail || !target.reviewed : mode !== 'delete') return
+  if (saving ? !form || draftError.value : mode === 'publish' ? !detail || !target.reviewed : !['copy', 'delete'].includes(mode)) return
   const owner = capture(), live = () => owner() && dialog.value === target
   const { ids, batch } = target
   target.busy = true; target.reviewed = false; target.error = ''
   try {
     const result = await adminRequest(() => saving ? saveAgreementDraft(id, { ...form }) :
       mode === 'publish' ? publishAgreementDraft(id, detail.revision) :
-        batch ? deleteAgreementDrafts(ids) : deleteAgreementDraft(ids[0]), owner)
+        mode === 'copy' ? copyAgreementReleaseToDraft(id) :
+          batch ? deleteAgreementDrafts(ids) : deleteAgreementDraft(ids[0]), owner)
     if (!live()) return
     const { status, data } = result
     if (status !== 200) {
-      if (status === 409) {
+      if (mode === 'publish' && status === 409 && data?.code === 'version_already_published') {
+        target.error = '版本 ' + detail.version + ' 已发布。请为草稿填写未使用的新版本号，再重新审阅并发布。'
+        target.locked = true; target.canEdit = true
+      } else if (mode === 'publish' && status === 400 && data?.code === 'reserved_version_content_mismatch') {
+        target.error = detail.version + ' 的摘要和正文必须与已审定模板完全一致；如需发布这些修改，请填写未保留的新版本号。'
+        target.locked = true; target.canEdit = true
+      } else if (status === 409) {
         target.error = '版本冲突：草稿修订已改变、协议已发布或版本号已使用。请核对后再操作。'
         target.locked = true; target.canReload = mode === 'edit' || mode === 'publish'
-      } else if (status === 404) { target.error = '目标草稿已不存在；请刷新列表。'; target.locked = true }
-      else if (status === 400) target.error = mode === 'publish' && detail.version === 'v1.0'
-        ? '正式 v1.0 的摘要和正文必须与已审定模板完全一致。' : '服务端未接受本次提交，请检查填写内容。'
+      } else if (status === 404) {
+        target.error = mode === 'copy' ? '目标发布版本不存在；请刷新发布版本。' : '目标草稿已不存在；请刷新列表。'
+        target.locked = true
+      } else if (status === 400) target.error = '服务端未接受本次提交，请检查填写内容。'
       else lockUnconfirmed(target)
       return
     }
     const recorded = saving ? validId(data?.id) && (!id || id === data.id) && data.revision === form.revision + 1 :
       mode === 'publish' ? validId(data?.id) && data.draftId === id && data.revision === detail.revision &&
         data.version === detail.version && Boolean(data.publishedAt) :
-        batch ? Array.isArray(data) && data.length === ids.length && ids.every(id => data.includes(id)) : data?.deleted === ids[0]
+        mode === 'copy' ? validId(data?.id) && data.revision === 1 && data.version === target.version && validContent(data) :
+          batch ? Array.isArray(data) && data.length === ids.length && ids.every(id => data.includes(id)) : data?.deleted === ids[0]
     if (!recorded) { lockUnconfirmed(target); return }
-    notice.value = saving ? '草稿已保存。' : mode === 'publish' ? '协议 ' + data.version + ' 已发布。' : '已删除 ' + ids.length + ' 个草稿。'
+    notice.value = saving ? '草稿已保存。' : mode === 'publish' ? '协议 ' + data.version + ' 已发布。' :
+      mode === 'copy' ? '已复制协议 ' + data.version + ' 到草稿箱。' : '已删除 ' + ids.length + ' 个草稿。'
     dialog.value = null
     loadPage('drafts', 0)
     if (mode === 'publish') {
-      publishedDrafts.add(id)
       loadPage('releases', 0)
       if (!applied.value.version) loadPage('records', 0)
     }

@@ -72,13 +72,7 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 	const policy = base + "/receipt-policy"
 	seedHostAccount(t, db, owner, key, 4)
 	agreements := service.AgreementStore{DB: db}
-	draft, err := agreements.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := agreements.Publish(draft.ID, draft.Revision); err != nil {
-		t.Fatal(err)
-	}
+	requireBuiltInAgreementRelease(t, db)
 	_, proof, err := agreements.Enroll()
 	if err != nil {
 		t.Fatal(err)

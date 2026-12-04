@@ -52,6 +52,10 @@ func agreementFail(c *gin.Context, op string, err error) {
 	switch {
 	case errors.Is(err, service.ErrAgreementProof):
 		code, status = "proof_required", 401
+	case errors.Is(err, service.ErrAgreementReservedContent):
+		code, status = "reserved_version_content_mismatch", 400
+	case errors.Is(err, service.ErrAgreementVersionPublished):
+		code, status = "version_already_published", 409
 	case errors.Is(err, service.ErrAgreementInput):
 		code, status = "invalid_request", 400
 	case errors.Is(err, service.ErrAgreementConflict):
@@ -224,7 +228,11 @@ func agreementAdmin(name string, action int32, op agreementAdminOp) gin.HandlerF
 			}
 			target := c.Param("id")
 			if d, ok := out.(entity.AgreementDraft); ok {
-				target = strconv.FormatInt(d.ID, 10)
+				if name == "copy_to_draft" {
+					target = fmt.Sprintf("release=%s draft=%d", target, d.ID)
+				} else {
+					target = strconv.FormatInt(d.ID, 10)
+				}
 			}
 			if ids, ok := out.([]int64); ok {
 				target = fmt.Sprint(ids)
@@ -398,6 +406,18 @@ var AgreementReleaseDetail = agreementAdmin("release", logActionSearch, func(c *
 	e = s.DB.First(&r, id).Error
 	return r, e
 })
+
+var CopyAgreementReleaseToDraft = agreementAdmin("copy_to_draft", logActionCreate, func(c *gin.Context, s service.AgreementStore) (any, error) {
+	id, e := agreementID(c)
+	if e != nil {
+		return nil, e
+	}
+	if c.Request.ContentLength != 0 || c.Request.URL.RawQuery != "" {
+		return nil, service.ErrAgreementInput
+	}
+	return s.CopyReleaseToDraft(id)
+})
+
 var AgreementAuditRecords = agreementAdmin("records", logActionSearch, func(c *gin.Context, s service.AgreementStore) (any, error) {
 	l, o, e := agreementPage(c)
 	if e != nil {

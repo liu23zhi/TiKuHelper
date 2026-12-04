@@ -95,6 +95,9 @@ func TestAgreementAdminReadsOnOrdinaryWebHosts(t *testing.T) {
 			}
 		}
 	}
+	builtIn := requireBuiltInAgreementRelease(t, db)
+	// Only configured native hosts expose this public native endpoint;
+	// the standalone WebUI host instead uses its web-consent endpoint.
 	check(standalone, "/api/agreements/current", "", "", true, http.StatusNotFound)
 
 	// Verify both reads on the original configured host, as well as on the
@@ -114,8 +117,12 @@ func TestAgreementAdminReadsOnOrdinaryWebHosts(t *testing.T) {
 						!service.IsApprovedDiagnosticAgreement(content.Version, service.AgreementContentHash(content.Body)) {
 						t.Error("response did not return the exact approved editable template")
 					}
-				} else if w.Body.String() != "[]" {
-					t.Errorf("unpublished history should be an empty list: %s", w.Body)
+				} else {
+					var history []entity.AgreementRelease
+					if err := json.Unmarshal(w.Body.Bytes(), &history); err != nil || len(history) != 1 ||
+						history[0].ID != builtIn.ID || history[0].Version != builtIn.Version || history[0].Body != "" {
+						t.Errorf("initial history must contain the built-in release summary: %s", w.Body)
+					}
 				}
 			}
 		})
@@ -133,9 +140,10 @@ func TestAgreementAdminReadsOnOrdinaryWebHosts(t *testing.T) {
 	w := check(standalone, releases+"?limit=26&offset=0", admin, "same-origin", true, http.StatusOK)
 	if w.Code == http.StatusOK {
 		var got []entity.AgreementRelease
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 1 ||
-			got[0].ID != r1.ID || got[0].Version != "fixture-release" || got[0].Body != "" {
-			t.Errorf("history must include the current release without full body: %s", w.Body)
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 2 ||
+			got[0].ID != r1.ID || got[0].Version != "fixture-release" || got[0].Body != "" ||
+			got[1].ID != builtIn.ID || got[1].Version != builtIn.Version || got[1].Body != "" {
+			t.Errorf("history must include current and built-in releases without full bodies: %s", w.Body)
 		}
 	}
 	var audits int64

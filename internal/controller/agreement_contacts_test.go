@@ -110,7 +110,9 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 	mutated := tpl
 	mutated.Body += "different text"
 	const pub = `{"revision":1}`
-	call("POST", save(mutated), pub, 400)
+	if got := call("POST", save(mutated), pub, 400); !strings.Contains(got, `"code":"reserved_version_content_mismatch"`) {
+		t.Fatalf("a modified reserved version needs an actionable error: %s", got)
+	}
 	publish := save(tpl)
 	call("POST", publish, pub, 200)
 	if got := call("GET", "/contacts", "", 200); got != empty {

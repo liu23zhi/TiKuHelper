@@ -94,15 +94,7 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := service.AgreementStore{DB: db}
-	template := service.ApprovedDiagnosticAgreementTemplate()
-	draft, err := store.SaveDraft(0, 0, template)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.Publish(draft.ID, draft.Revision); err != nil {
-		t.Fatal(err)
-	}
+	template := requireBuiltInAgreementRelease(t, db)
 	callFrom := func(peer, host, method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		q := httptest.NewRequest(method, host+path, strings.NewReader(body))

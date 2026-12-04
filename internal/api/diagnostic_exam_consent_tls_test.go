@@ -107,15 +107,7 @@ func testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T, owned
 	if err != nil {
 		t.Fatal(err)
 	}
-	agreement := service.AgreementStore{DB: db}
-	current := service.ApprovedDiagnosticAgreementTemplate()
-	draft, err := agreement.SaveDraft(0, 0, current)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := agreement.Publish(draft.ID, draft.Revision); err != nil {
-		t.Fatal(err)
-	}
+	current := requireBuiltInAgreementRelease(t, db)
 
 	type businessState struct {
 		Bindings []entity.AccountDeviceBinding

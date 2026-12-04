@@ -59,8 +59,8 @@ func TestAgreementLifecycle(t *testing.T) {
 	if _, e = s.Publish(b.ID, 1); !errors.Is(e, ErrAgreementConflict) {
 		t.Fatalf("published stale preview: %v", e)
 	}
-	if e = s.DeleteDraft(a.ID); e != nil {
-		t.Fatal(e)
+	if e = s.DeleteDraft(a.ID); !errors.Is(e, gorm.ErrRecordNotFound) {
+		t.Fatalf("successfully published draft must already be removed: %v", e)
 	}
 	cur, e := s.Current()
 	if e != nil || cur.Body != "first" {

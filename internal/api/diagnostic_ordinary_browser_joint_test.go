@@ -268,14 +268,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if !freshInstall {
 		competingToken = newToken(competing, "ordinary-other-fixture")
 	}
-	agreement := service.AgreementStore{DB: db}
-	draft, err := agreement.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := agreement.Publish(draft.ID, draft.Revision); err != nil {
-		t.Fatal(err)
-	}
+	requireBuiltInAgreementRelease(t, db)
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	if err := router.SetTrustedProxies(nil); err != nil {
