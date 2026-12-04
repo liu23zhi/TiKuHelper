@@ -1,26 +1,40 @@
 <template>
   <main class="agreement-support">
-    <h1>协议与公开联系方式</h1>
-    <p>不需要登录，也不需要同意协议，即可查看本页。请勿向任何渠道发送密码、验证码或访问凭据。</p>
-    <section aria-labelledby="agreement-support-channels">
-      <h2 id="agreement-support-channels">公开联系方式</h2>
-      <p v-if="channels === null" role="status">{{ contactMessage }}</p>
-      <p v-else-if="!channels.length">管理员尚未配置公开联系方式。</p>
-      <dl v-else>
-        <template v-for="row in channels" :key="row.kind">
-          <dt>{{ row.label }}</dt><dd>{{ row.value }}</dd>
+    <header>
+      <h1>协议与公开联系方式</h1>
+      <p>不需要登录，也不需要同意协议，即可查看本页。请勿向任何渠道发送密码、验证码或访问凭据。</p>
+    </header>
+    <div class="agreement-support__sections">
+      <section aria-labelledby="agreement-support-channels" :aria-busy="contactState === 'loading'">
+        <h2 id="agreement-support-channels">公开联系方式</h2>
+        <p v-if="contactState === 'idle' || contactState === 'loading'" role="status">正在读取公开联系方式…</p>
+        <template v-else-if="contactState === 'error'">
+          <p role="status">暂时无法读取公开联系方式。</p>
+          <button type="button" data-agreement-support-retry="contacts" @click="loadContacts">重试读取公开联系方式</button>
         </template>
-      </dl>
-      <p>已登录用户可在 <RouterLink to="/tickets">TiKuHelper 工单反馈</RouterLink> 提交问题。</p>
-    </section>
-    <section aria-labelledby="agreement-support-release">
-      <h2 id="agreement-support-release">当前已发布协议</h2>
-      <p v-if="!release" role="status">{{ releaseMessage }}</p>
-      <details v-else>
-        <summary>{{ release.summary || '阅读正式协议' }}（{{ release.version }}）</summary>
-        <pre>{{ release.body }}</pre>
-      </details>
-    </section>
+        <p v-else-if="!channels.length">管理员尚未配置公开联系方式。</p>
+        <dl v-else>
+          <template v-for="row in channels" :key="row.kind">
+            <dt>{{ row.label }}</dt>
+            <dd>{{ row.value }}</dd>
+          </template>
+        </dl>
+        <p>已登录用户可在 <RouterLink to="/tickets">TiKuHelper 工单反馈</RouterLink> 提交问题。</p>
+      </section>
+      <section aria-labelledby="agreement-support-release" :aria-busy="releaseState === 'loading'">
+        <h2 id="agreement-support-release">当前已发布协议</h2>
+        <p v-if="releaseState === 'idle' || releaseState === 'loading'" role="status">正在读取当前已发布协议…</p>
+        <template v-else-if="releaseState === 'error'">
+          <p role="status">暂时无法读取当前协议。</p>
+          <button type="button" data-agreement-support-retry="release" @click="loadRelease">重试读取当前协议</button>
+        </template>
+        <p v-else-if="releaseState === 'missing'">尚未发布正式协议。</p>
+        <details v-else>
+          <summary>{{ release.summary || '阅读正式协议' }}（{{ release.version }}）</summary>
+          <pre>{{ release.body }}</pre>
+        </details>
+      </section>
+    </div>
     <RouterLink to="/login">返回登录页</RouterLink>
   </main>
 </template>
@@ -31,36 +45,46 @@ import { readAgreementChannels } from '@/utils/agreementContacts.mjs'
 
 defineOptions({ name: 'AgreementPublicSupport' })
 
-const channels = ref(null), release = ref(null)
-const contactMessage = ref('正在读取公开联系方式…')
-const releaseMessage = ref('正在读取当前已发布协议…')
+const channels = ref([])
+const release = ref(null)
+const contactState = ref('idle')
+const releaseState = ref('idle')
 const abort = new AbortController()
 const read = path => fetch(path, { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error', signal: abort.signal })
 
 async function loadContacts() {
+  if (contactState.value === 'loading' || abort.signal.aborted) return
+  contactState.value = 'loading'
   try {
     const result = await read('/api/agreements/contacts')
     const data = result.ok ? readAgreementChannels(await result.json()) : null
     if (!data) throw new Error('invalid public contact catalog')
-    if (!abort.signal.aborted) channels.value = data
+    if (abort.signal.aborted) return
+    channels.value = data
+    contactState.value = 'ready'
   } catch {
-    if (!abort.signal.aborted) contactMessage.value = '暂时无法读取公开联系方式，请稍后刷新。'
+    if (!abort.signal.aborted) contactState.value = 'error'
   }
 }
+
 async function loadRelease() {
+  if (releaseState.value === 'loading' || abort.signal.aborted) return
+  releaseState.value = 'loading'
   try {
     const result = await read('/api/agreements/current')
     if (abort.signal.aborted) return
     if (result.status === 404) {
-      releaseMessage.value = '尚未发布正式协议。'
+      releaseState.value = 'missing'
       return
     }
     if (!result.ok) throw new Error('published agreement unavailable')
     const data = await result.json()
     if (typeof data?.version !== 'string' || typeof data?.body !== 'string') throw new Error('invalid published agreement')
-    if (!abort.signal.aborted) release.value = data
+    if (abort.signal.aborted) return
+    release.value = data
+    releaseState.value = 'ready'
   } catch {
-    if (!abort.signal.aborted) releaseMessage.value = '暂时无法读取当前协议，请稍后刷新。'
+    if (!abort.signal.aborted) releaseState.value = 'error'
   }
 }
 onMounted(() => { void loadContacts(); void loadRelease() })
@@ -68,9 +92,50 @@ onBeforeUnmount(() => abort.abort())
 </script>
 
 <style scoped>
-.agreement-support { max-width: 48rem; margin: 0 auto; padding: min(8vw, 3rem) 1.25rem; color: var(--console-text); }
-.agreement-support section { margin: 1.75rem 0; }
+.agreement-support {
+  box-sizing: border-box;
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: clamp(1rem, 5vw, 3rem);
+  color: var(--console-text);
+  overflow-wrap: anywhere;
+}
+.agreement-support__sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 1rem;
+  margin: 1.5rem 0;
+}
+.agreement-support section {
+  min-width: 0;
+  padding: clamp(.75rem, 3vw, 1.5rem);
+  border: 1px solid var(--console-border);
+  border-radius: var(--radius-card, .75rem);
+  background: var(--console-surface);
+}
+.agreement-support h2 { margin-top: 0; }
+.agreement-support section > :last-child { margin-bottom: 0; }
 .agreement-support dt { font-weight: 600; }
-.agreement-support dd { margin: 0 0 .65rem; overflow-wrap: anywhere; }
+.agreement-support dd { margin: 0 0 .65rem; }
+.agreement-support summary { cursor: pointer; }
 .agreement-support pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.agreement-support button {
+  max-width: 100%;
+  padding: .45rem .75rem;
+  color: inherit;
+  font: inherit;
+  white-space: normal;
+  border: 1px solid currentColor;
+  border-radius: .375rem;
+  background: transparent;
+  cursor: pointer;
+}
+.agreement-support :is(a, button, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+@media (max-width: 44rem) {
+  .agreement-support__sections { grid-template-columns: minmax(0, 1fr); }
+}
 </style>
