@@ -170,7 +170,7 @@ func deleteNonEscrowScriptInTx(tx *gorm.DB, script entity.UserScript, now time.T
 		return err
 	}
 	if script.BillingMode == entity.ScriptBillingModeActivation {
-		return nil
+		return recordScriptActivationDeletionInTx(tx, script, now)
 	}
 	var user entity.User
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, script.UserID).Error; err != nil {

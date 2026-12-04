@@ -145,6 +145,22 @@ func ListScriptActivationCodePurchases(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+func ListScriptActivationRecords(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	page, _ := strconv.Atoi(c.Query("page"))
+	pageSize, _ := strconv.Atoi(c.Query("pageSize"))
+	result, err := service.ListScriptActivationRecordsWithDB(scriptDB(), operator.ID, c.Query("action"), page, pageSize)
+	if err != nil {
+		writeScriptActivationCodeError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
 func RedeemScriptActivationCode(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	operator, ok := currentOperator(c)
@@ -169,6 +185,8 @@ func RedeemScriptActivationCode(c *gin.Context) {
 func writeScriptActivationCodeError(c *gin.Context, err error) {
 	status, code, message := http.StatusInternalServerError, "SCRIPT_ACTIVATION_UNAVAILABLE", "脚本激活码服务暂不可用"
 	switch {
+	case errors.Is(err, service.ErrScriptActivationRecordAction):
+		status, code, message = http.StatusBadRequest, "SCRIPT_ACTIVATION_RECORD_ACTION_INVALID", err.Error()
 	case errors.Is(err, service.ErrScriptActivationCodeFrozen):
 		status, code, message = http.StatusConflict, "SCRIPT_ACTIVATION_CODE_FROZEN", err.Error()
 	case errors.Is(err, service.ErrScriptActivationSalesDisabled):

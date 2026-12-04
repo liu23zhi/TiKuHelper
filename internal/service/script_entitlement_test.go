@@ -18,7 +18,7 @@ var syntheticActivationSigningKey = []byte("unit-test-script-activation-signing-
 func activationEntitlementFixture(t *testing.T) (*gorm.DB, entity.User) {
 	t.Helper()
 	db := newScriptTestDB(t)
-	if err := db.AutoMigrate(&entity.ScriptActivationEntitlement{}); err != nil {
+	if err := db.AutoMigrate(&entity.ScriptActivationEntitlement{}, &entity.ScriptActivationRecord{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, err := db.DB()

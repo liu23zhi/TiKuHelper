@@ -19,9 +19,16 @@ const receipt = (entitlementId, code, status = 'unused') => ({
 })
 const history = (items, total = items.length) => okay({ items, total })
 const historyRequests = []
+const activityRequests = []
 const purchaseRequests = []
 const mounts = new Set()
 let readHistory = async () => history([])
+const activity = (id, action, scriptName, restored) => ({
+  id, action, entitlementId: 401, scriptId: id + 100, scriptName, restored,
+  createdAt: '2026-11-20T04:00:00Z',
+})
+const activityHistory = (records, total = records.length) => okay({ records, total })
+let readActivity = async () => activityHistory([])
 const offer = price => okay({ enabled: true, price })
 let readOffer = async () => offer(quote)
 
@@ -33,6 +40,10 @@ api.exports = {
   getScriptActivationCodePurchases(params) {
     historyRequests.push(params)
     return readHistory(params)
+  },
+  getScriptActivationCodeRecords(params) {
+    activityRequests.push(params)
+    return readActivity(params)
   },
   purchaseScriptActivationCode(key, quotedPrice) {
     return new Promise((resolve, reject) => purchaseRequests.push({ key, quotedPrice, resolve, reject }))
@@ -70,6 +81,15 @@ function find(selector) {
   return element
 }
 
+async function showTab(label) {
+  const tab = [...document.querySelectorAll('[role="tab"]')].find(item => item.textContent.trim() === label)
+  assert.ok(tab, `expected a tab named ${label}`)
+  tab.click()
+  await flushPromises()
+  assert.equal(tab.getAttribute('aria-selected'), 'true')
+  return find('[role="tabpanel"]:not([aria-hidden="true"])')
+}
+
 const buyButton = 'button[data-standalone-activation-buy]'
 const purchasePopup = '.ant-popconfirm:not(.ant-popover-hidden)'
 
@@ -100,9 +120,74 @@ afterEach(async () => {
   clearScriptPurchaseIntent(firstAccount.id)
   clearScriptPurchaseIntent(secondAccount.id)
   historyRequests.length = 0
+  activityRequests.length = 0
   purchaseRequests.length = 0
   readHistory = async () => history([])
+  readActivity = async () => activityHistory([])
   readOffer = async () => offer(quote)
+})
+
+test('activation records show separate purchase, use and deletion tabs and refresh each record source', async () => {
+  const restoredCode = codeFor('a')
+  readHistory = async () => history([receipt(401, restoredCode, 'used')])
+  readActivity = async ({ action }) => activityHistory(action === 'use'
+    ? [activity(1, 'use', '创建过的脚本')]
+    : [activity(2, 'delete', '未兑换的已删除脚本', true), activity(3, 'delete', '已兑换的已删除脚本', false)])
+  const wrapper = await open()
+  assert.equal(wrapper.findComponent(Antd.Modal).props('title'), '激活码记录')
+  assert.ok(find(buyButton))
+  assert.match(find('tr[data-row-key="401"]').textContent, /激活码编号：401/)
+  assert.equal(button('填入新建脚本', find('tr[data-row-key="401"]')).disabled, true)
+
+  const usePanel = await showTab('使用记录')
+  assert.match(usePanel.textContent, /创建过的脚本/)
+  assert.match(usePanel.textContent, /激活码编号[：:]?\s*401/)
+  assert.doesNotMatch(usePanel.textContent, /已删除脚本/)
+
+  const deletionPanel = await showTab('删除记录')
+  assert.match(deletionPanel.textContent, /未兑换的已删除脚本.*已恢复为有效状态/)
+  assert.match(deletionPanel.textContent, /已兑换的已删除脚本.*未恢复/)
+  assert.doesNotMatch(deletionPanel.textContent, /创建过的脚本/)
+  assert.doesNotMatch(deletionPanel.textContent, new RegExp(restoredCode))
+
+  readHistory = async () => history([receipt(401, restoredCode)])
+  readActivity = async ({ action }) => activityHistory(action === 'use'
+    ? [activity(1, 'use', '创建过的脚本')]
+    : [activity(4, 'delete', '新删除的脚本', true)])
+  button('刷新').click()
+  await flushPromises()
+  assert.match(deletionPanel.textContent, /新删除的脚本/)
+  assert.deepEqual(historyRequests, Array(2).fill({ page: 1, pageSize: 10 }))
+  for (const action of ['use', 'delete']) assert.deepEqual(activityRequests.filter(item => item.action === action), Array(2).fill({ action, page: 1, pageSize: 10 }))
+  await showTab('购买记录')
+  assert.equal(button('填入新建脚本', find('tr[data-row-key="401"]')).disabled, false)
+})
+
+test('use history pages independently and an in-flight activity read cannot expose a previous account', async () => {
+  let resolvePreviousAccount
+  readActivity = ({ action, page }) => {
+    if (action === 'delete') return activityHistory([activity(20, 'delete', '旧账号删除脚本', true)])
+    if (page === 2) return new Promise(resolve => { resolvePreviousAccount = resolve })
+    return activityHistory(Array.from({ length: 10 }, (_, index) => activity(index + 1, 'use', `旧账号脚本${index}`)), 11)
+  }
+  const first = await open()
+  const panel = await showTab('使用记录')
+  panel.querySelector('.ant-pagination-item-2').click()
+  await flushPromises()
+  assert.deepEqual(activityRequests.at(-1), { action: 'use', page: 2, pageSize: 10 })
+  assert.equal(activityRequests.filter(item => item.action === 'delete').length, 1)
+  assert.equal(historyRequests.length, 1)
+
+  user.setStoredCurrentUser(secondAccount)
+  await flushPromises()
+  assert.doesNotMatch(document.body.textContent, /旧账号/)
+  unmount(first)
+  readActivity = async ({ action }) => activityHistory(action === 'use' ? [activity(31, 'use', '新账号脚本')] : [])
+  await open(secondAccount)
+  resolvePreviousAccount(activityHistory([activity(11, 'use', '旧账号迟到的脚本')], 11))
+  await flushPromises()
+  assert.match((await showTab('使用记录')).textContent, /新账号脚本/)
+  assert.doesNotMatch(document.body.textContent, /旧账号/)
 })
 
 test('reopening purchase history restores codes for copying and filling a new script', async () => {
@@ -213,7 +298,7 @@ test('an account switch hides previous records and discards a late history respo
 
   let resolveHistory
   readHistory = () => new Promise(resolve => { resolveHistory = resolve })
-  button('刷新购买记录').click()
+  button('刷新').click()
   await flushPromises()
   assert.equal(historyRequests.length, 2)
 

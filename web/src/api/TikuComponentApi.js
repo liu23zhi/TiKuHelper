@@ -987,6 +987,10 @@ export function getScriptActivationCodePurchases(params = {}) {
   return request({ errorFeedback: 'local', retryPolicy: 'single', url: '/api/script-activation-codes/purchases', method: 'get', params })
 }
 
+export function getScriptActivationCodeRecords(params) {
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: '/api/script-activation-codes/records', method: 'get', params })
+}
+
 // A diagnostic snapshot is explicit-only: one request per mount or manual refresh.
 export function getSystemMetrics() {
   return request({

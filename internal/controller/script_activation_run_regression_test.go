@@ -18,7 +18,7 @@ import (
 
 func TestScriptActivationCodeKeepsOnlyTheFirstClientAfterRecordedSearch(t *testing.T) {
 	db := newSearchControllerTestDB(t)
-	if err := db.AutoMigrate(&entity.IdempotencyRecord{}, &entity.ScriptActivationEntitlement{}, &entity.ScriptSubsidizedUsage{}); err != nil {
+	if err := db.AutoMigrate(&entity.IdempotencyRecord{}, &entity.ScriptActivationEntitlement{}, &entity.ScriptActivationRecord{}, &entity.ScriptSubsidizedUsage{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := seedControllerUser(t, db, 0, "one-run-owner", "user")

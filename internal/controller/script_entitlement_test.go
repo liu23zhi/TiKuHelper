@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +17,7 @@ import (
 
 func TestScriptActivationHTTPChecksFreshAdminAndKeepsPurchaseOwnerWithSeparateRedeemer(t *testing.T) {
 	db := newSearchControllerTestDB(t)
-	if err := db.AutoMigrate(&entity.ScriptActivationEntitlement{}, &entity.SystemSetting{}); err != nil {
+	if err := db.AutoMigrate(&entity.ScriptActivationEntitlement{}, &entity.ScriptActivationRecord{}, &entity.SystemSetting{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := seedControllerUser(t, db, 0, "activation-code-owner", "user")
@@ -131,4 +132,63 @@ func TestScriptActivationHTTPChecksFreshAdminAndKeepsPurchaseOwnerWithSeparateRe
 	}
 	request(http.MethodPost, purchaseURL, "owner", "different-new-purchase", "", http.StatusServiceUnavailable)
 	request(http.MethodPost, purchaseURL, "owner", "unit-test-purchase", "", http.StatusOK)
+}
+
+func TestScriptActivationRecordsHTTPScopesToCurrentAccount(t *testing.T) {
+	db := newSearchControllerTestDB(t)
+	if err := db.AutoMigrate(&entity.ScriptActivationEntitlement{}, &entity.ScriptActivationRecord{}, &entity.UserScript{}); err != nil {
+		t.Fatal(err)
+	}
+	owner := seedControllerUser(t, db, 0, "activation-record-owner", "user")
+	other := seedControllerUser(t, db, 0, "activation-record-other", "user")
+	restored := true
+	if err := db.Create(&entity.ScriptActivationRecord{ScriptID: 12, Action: service.ScriptActivationActionDelete,
+		UserID: owner.ID, EntitlementID: 17, ScriptName: "private script fixture", Restored: &restored}).Error; err != nil {
+		t.Fatal(err)
+	}
+	previous := scriptDB
+	scriptDB = func() *gorm.DB { return db }
+	t.Cleanup(func() { scriptDB = previous })
+	router := gin.New()
+	router.GET("/api/script-activation-codes/records", func(c *gin.Context) {
+		switch c.GetHeader("X-Test-Actor") {
+		case "owner":
+			c.Set("user", &owner)
+		case "other":
+			c.Set("user", &other)
+		}
+	}, ListScriptActivationRecords)
+
+	base := "/api/script-activation-codes/records?"
+	request := func(actor, query string, wantStatus int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, base+query, nil)
+		req.Header.Set("X-Test-Actor", actor)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != wantStatus || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status=%d want=%d cache=%q body=%s", rec.Code, wantStatus, rec.Header().Get("Cache-Control"), rec.Body.String())
+		}
+		return rec
+	}
+	request("", "action=delete", http.StatusUnauthorized)
+	request("owner", "action=bad", http.StatusBadRequest)
+	body := request("owner", "action=delete&pageSize=1", http.StatusOK).Body.String()
+	for _, want := range []string{`"total":1`, `"pageSize":1`, `"scriptId":12`, `"entitlementId":17`, `"restored":true`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("owner missing %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "userId") || strings.Contains(body, "codeHash") {
+		t.Fatalf("private fields leaked: %s", body)
+	}
+	for _, query := range []string{"action=use", "action=delete&page=2&pageSize=1"} {
+		if body := request("owner", query, http.StatusOK).Body.String(); !strings.Contains(body, `"records":[]`) {
+			t.Fatalf("unexpected result for %s: %s", query, body)
+		}
+	}
+	otherBody := request("other", fmt.Sprintf("action=delete&userId=%d", owner.ID), http.StatusOK).Body.String()
+	if !strings.Contains(otherBody, `"records":[]`) || strings.Contains(otherBody, "private script fixture") {
+		t.Fatalf("other account read private history: %s", otherBody)
+	}
 }

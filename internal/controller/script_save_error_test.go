@@ -17,7 +17,7 @@ import (
 
 func TestScriptSaveReturnsActionableErrorsWithoutBackendDetails(t *testing.T) {
 	db := newSearchControllerTestDB(t)
-	if err := db.AutoMigrate(&entity.ScriptEscrow{}, &entity.ScriptEscrowEntry{}, &entity.ScriptActivationEntitlement{}); err != nil {
+	if err := db.AutoMigrate(&entity.ScriptEscrow{}, &entity.ScriptEscrowEntry{}, &entity.ScriptActivationEntitlement{}, &entity.ScriptActivationRecord{}); err != nil {
 		t.Fatal(err)
 	}
 	user := seedControllerUser(t, db, 0, "script-save-owner", "user")

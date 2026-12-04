@@ -129,7 +129,7 @@ test('administrator using the ordinary script view still reads only own scripts'
 test('own command is visible in the script list and purchases have an independent entry', async () => {
   const { page } = await open(admin, 'self')
   assert.ok(page.text().includes(ownerCommand), 'command should be selectable without opening settings')
-  assert.ok(page.find('[data-script-activation-purchases]').exists(), 'standalone purchase and receipt entry')
+  assert.equal(page.find('[data-script-activation-purchases]').text().replace(/\s+/g, ''), '激活码记录')
 })
 
 function commandActions(scope) { return [...scope.querySelectorAll('.command-cell button')].map(button => button.textContent.replace(/\s/g, '')) }

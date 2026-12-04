@@ -174,6 +174,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.PUT("/script-activation-code-price", controller.Auth, middleware.RequireAdmin, controller.PutScriptActivationCodePrice)
 	apiRouter.POST("/script-activation-codes/purchase", controller.Auth, controller.PurchaseScriptActivationCode)
 	apiRouter.GET("/script-activation-codes/purchases", controller.Auth, controller.ListScriptActivationCodePurchases)
+	apiRouter.GET("/script-activation-codes/records", controller.Auth, controller.ListScriptActivationRecords)
 	apiRouter.POST("/script-activation-codes/redeem", controller.Auth, controller.RedeemScriptActivationCode)
 	apiRouter.GET("/script-versions/:id/download", controller.Auth, controller.DownloadScriptVersion)
 	apiRouter.GET("/scripts", controller.Auth, controller.ScriptList)

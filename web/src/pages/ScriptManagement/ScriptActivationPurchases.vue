@@ -1,51 +1,85 @@
 <template>
-  <a-modal :open="true" title="购买一次性激活码" width="900px" :footer="null" :mask-closable="!buying" :closable="!buying" :keyboard="!buying" @cancel="close">
+  <a-modal :open="true" title="激活码记录" width="900px" :footer="null" :mask-closable="!buying" :closable="!buying" :keyboard="!buying" @cancel="close">
     <div v-if="isCurrent()" class="activation-purchases">
-      <p class="hint">购买后可自己使用或分享给他人。兑换后保留 30 分钟创建资格，超时未创建将恢复未使用；成功创建后消耗。</p>
       <div class="purchase-actions">
-        <a-popconfirm title="确认从钱包购买一次性激活码？" :description="priceText" :disabled="!price.enabled || buying || loading" @confirm="buy">
-          <a-button type="primary" :loading="buying" :disabled="!price.enabled || buying || loading" data-standalone-activation-buy>钱包购买 {{ price.enabled ? '¥' + price.price : '暂未开放' }}</a-button>
-        </a-popconfirm>
-        <a-button :loading="loading" :disabled="buying || loading" @click="load">刷新购买记录</a-button>
+        <a-button :loading="refreshing" :disabled="buying || refreshing" @click="refresh">刷新</a-button>
       </div>
-      <a-alert v-if="error" type="error" show-icon :message="error" />
-      <a-alert v-if="latestCode" type="success" show-icon message="购买成功，激活码已保存到购买记录。">
-        <template #description><code class="activation-code">{{ latestCode }}</code><a-button size="small" @click="copy(latestCode)">复制</a-button></template>
-      </a-alert>
-      <a-table class="purchase-table" :data-source="rows" :columns="columns" row-key="entitlementId" size="small" :loading="loading" :scroll="{ x: 800 }" :pagination="{ current: page, pageSize: 10, total, showSizeChanger: false }" @change="changePage">
-        <template #bodyCell="{ column, record }">
-          <span v-if="column.key === 'createdAt'">{{ dateTime(record.createdAt) }}</span>
-          <span v-else-if="column.key === 'price'">¥{{ record.price }}</span>
-          <div v-else-if="column.key === 'status'"><a-tag>{{ statusText(record.status) }}</a-tag><p v-if="record.status === 'frozen' && record.frozenUntil" class="hint">保留至 {{ dateTime(record.frozenUntil) }}</p></div>
-          <div v-else-if="column.key === 'code'"><code v-if="record.code" class="activation-code">{{ record.code }}</code><span v-else>{{ record.receiptError ? '历史激活码无法恢复，请联系管理员' : '—' }}</span></div>
-          <a-space v-else-if="column.key === 'actions'" wrap>
-            <a-button size="small" :disabled="!record.code" @click="copy(record.code)">复制</a-button>
-            <a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">填入新建脚本</a-button>
-          </a-space>
-        </template>
-      </a-table>
-      <div class="purchase-cards">
-        <p v-if="!rows.length" class="hint">{{ loading ? '正在读取购买记录…' : '暂无购买记录' }}</p>
-        <article v-for="record in rows" :key="record.entitlementId" class="purchase-card">
-          <div class="purchase-card-heading"><strong>¥{{ record.price }}</strong><a-tag>{{ statusText(record.status) }}</a-tag></div>
-          <time class="hint">{{ dateTime(record.createdAt) }}</time>
-          <p v-if="record.status === 'frozen' && record.frozenUntil" class="hint">保留至 {{ dateTime(record.frozenUntil) }}</p>
-          <code v-if="record.code" class="activation-code">{{ record.code }}</code>
-          <p v-else class="hint">历史激活码无法恢复，请联系管理员</p>
-          <a-space wrap><a-button size="small" :disabled="!record.code" @click="copy(record.code)">复制</a-button><a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">填入新建脚本</a-button></a-space>
-        </article>
-        <div v-if="total > 10" class="purchase-actions"><a-button :disabled="page <= 1 || loading || buying" @click="changePage({ current: page - 1 })">上一页</a-button><span>{{ page }} / {{ Math.ceil(total / 10) }}</span><a-button :disabled="page * 10 >= total || loading || buying" @click="changePage({ current: page + 1 })">下一页</a-button></div>
-      </div>
+      <a-tabs default-active-key="purchase" destroy-inactive-tab-pane>
+        <a-tab-pane key="purchase" tab="购买记录">
+          <div class="activation-purchases">
+            <p class="hint">购买后可自己使用或分享给他人。兑换后保留 30 分钟创建资格，超时未创建将恢复未使用；创建后将占用激活码。删除尚未兑换一次性运行令牌的脚本，可恢复仍在有效期内的激活码。</p>
+            <div class="purchase-actions">
+              <a-popconfirm title="确认从钱包购买一次性激活码？" :description="priceText" :disabled="!price.enabled || buying || loading" @confirm="buy">
+                <a-button type="primary" :loading="buying" :disabled="!price.enabled || buying || loading" data-standalone-activation-buy>钱包购买 {{ price.enabled ? '¥' + price.price : '暂未开放' }}</a-button>
+              </a-popconfirm>
+            </div>
+            <a-alert v-if="error" type="error" show-icon :message="error" />
+            <a-alert v-if="latestCode" type="success" show-icon message="购买成功，激活码已保存到购买记录。">
+              <template #description><code class="activation-code">{{ latestCode }}</code><a-button size="small" @click="copy(latestCode)">复制</a-button></template>
+            </a-alert>
+            <a-table class="purchase-table" :data-source="rows" :columns="columns" row-key="entitlementId" size="small" :loading="loading" :scroll="{ x: 800 }" :pagination="{ current: page, pageSize: 10, total, showSizeChanger: false }" @change="changePage">
+              <template #bodyCell="{ column, record }">
+                <span v-if="column.key === 'createdAt'">{{ dateTime(record.createdAt) }}</span>
+                <span v-else-if="column.key === 'price'">¥{{ record.price }}</span>
+                <div v-else-if="column.key === 'status'"><a-tag>{{ statusText(record.status) }}</a-tag><p v-if="record.status === 'frozen' && record.frozenUntil" class="hint">保留至 {{ dateTime(record.frozenUntil) }}</p></div>
+                <div v-else-if="column.key === 'code'">
+                  <code v-if="record.code" class="activation-code">{{ record.code }}</code>
+                  <span v-else>{{ record.receiptError ? '历史激活码无法恢复，请联系管理员' : '—' }}</span>
+                  <p class="hint">激活码编号：{{ record.entitlementId }}</p>
+                </div>
+                <a-space v-else-if="column.key === 'actions'" wrap>
+                  <a-button size="small" :disabled="!record.code" @click="copy(record.code)">复制</a-button>
+                  <a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">填入新建脚本</a-button>
+                </a-space>
+              </template>
+            </a-table>
+            <div class="purchase-cards">
+              <p v-if="!rows.length" class="hint">{{ loading ? '正在读取购买记录…' : '暂无购买记录' }}</p>
+              <article v-for="record in rows" :key="record.entitlementId" class="purchase-card">
+                <div class="purchase-card-heading"><strong>¥{{ record.price }}</strong><a-tag>{{ statusText(record.status) }}</a-tag></div>
+                <time class="hint">{{ dateTime(record.createdAt) }}</time>
+                <p v-if="record.status === 'frozen' && record.frozenUntil" class="hint">保留至 {{ dateTime(record.frozenUntil) }}</p>
+                <code v-if="record.code" class="activation-code">{{ record.code }}</code>
+                <p v-else class="hint">历史激活码无法恢复，请联系管理员</p>
+                <p class="hint">激活码编号：{{ record.entitlementId }}</p>
+                <a-space wrap><a-button size="small" :disabled="!record.code" @click="copy(record.code)">复制</a-button><a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">填入新建脚本</a-button></a-space>
+              </article>
+              <div v-if="total > 10" class="purchase-actions"><a-button :disabled="page <= 1 || loading || buying" @click="changePage({ current: page - 1 })">上一页</a-button><span>{{ page }} / {{ Math.ceil(total / 10) }}</span><a-button :disabled="page * 10 >= total || loading || buying" @click="changePage({ current: page + 1 })">下一页</a-button></div>
+            </div>
+          </div>
+        </a-tab-pane>
+        <a-tab-pane v-for="{ action, label } in activityTabs" :key="action" :tab="label">
+          <div class="activation-purchases" :aria-busy="activity[action].loading">
+            <a-alert v-if="activity[action].error" type="error" show-icon :message="activity[action].error" />
+            <a-spin :spinning="activity[action].loading">
+              <ul v-if="activity[action].rows.length" class="record-list">
+                <li v-for="record in activity[action].rows" :key="record.id" class="purchase-card">
+                  <div class="purchase-card-heading">
+                    <strong>{{ record.scriptName || '脚本 #' + record.scriptId }}</strong>
+                    <a-tag v-if="action === 'delete'" :color="record.restored ? 'green' : undefined">{{ record.restored ? '已恢复为有效状态' : '未恢复' }}</a-tag>
+                    <a-tag v-else>已用于创建脚本</a-tag>
+                  </div>
+                  <time class="hint" :datetime="record.createdAt">{{ dateTime(record.createdAt) }}</time>
+                  <span class="hint">激活码编号：{{ record.entitlementId }}</span>
+                </li>
+              </ul>
+              <p v-else-if="!activity[action].loading && !activity[action].error" class="hint">暂无{{ label }}</p>
+            </a-spin>
+            <a-pagination v-if="activity[action].total > 10" :current="activity[action].page" :page-size="10" :total="activity[action].total"
+              size="small" :show-size-changer="false" :disabled="activity[action].loading" @change="next => loadActivity(action, next)" />
+          </div>
+        </a-tab-pane>
+      </a-tabs>
       <div class="purchase-actions"><a-button :disabled="buying" @click="close">关闭</a-button></div>
     </div>
   </a-modal>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, useCurrentUserDisplay } from '@/utils/currentUser'
-import { getScriptActivationCodePrice, getScriptActivationCodePurchases, purchaseScriptActivationCode } from '@/api/TikuComponentApi'
+import { getScriptActivationCodePrice, getScriptActivationCodePurchases, getScriptActivationCodeRecords, purchaseScriptActivationCode } from '@/api/TikuComponentApi'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 const props = defineProps({ canUse: { type: Function, required: true } })
@@ -55,6 +89,10 @@ const owner = String(currentUser.value?.id || ''), logout = getCurrentUserLogout
 let alive = true, readVersion = 0
 const loading = ref(false), buying = ref(false), error = ref(''), latestCode = ref('')
 const rows = ref([]), page = ref(1), total = ref(0), price = ref({ enabled: false, price: '' })
+const activityTabs = [{ action: 'use', label: '使用记录' }, { action: 'delete', label: '删除记录' }]
+const emptyActivity = () => ({ rows: [], page: 1, total: 0, loading: false, error: '' })
+const activity = reactive({ use: emptyActivity(), delete: emptyActivity() })
+const refreshing = computed(() => loading.value || activityTabs.some(({ action }) => activity[action].loading))
 const priceText = computed(() => `将扣除钱包余额 ¥${price.value.price}。激活码可从购买记录再次查看。`)
 const columns = [
   { title: '购买时间', key: 'createdAt', width: 170 }, { title: '金额', key: 'price', width: 90 },
@@ -64,7 +102,10 @@ function isCurrent() {
   getStoredCurrentUser()
   return alive && props.canUse() && owner && String(currentUser.value?.id || '') === owner && logout === getCurrentUserLogoutEpoch()
 }
-function retire() { readVersion++; rows.value = []; latestCode.value = ''; error.value = ''; price.value = { enabled: false, price: '' } }
+function retire() {
+  alive = false; readVersion++; rows.value = []; latestCode.value = ''; error.value = ''; price.value = { enabled: false, price: '' }
+  activity.use = emptyActivity(); activity.delete = emptyActivity()
+}
 watch(() => [currentUser.value?.id, getCurrentUserLogoutEpoch()], () => { if (!isCurrent()) retire() }, { flush: 'sync' })
 function statusText(status) { return ({ unused: '未使用', frozen: '已兑换，待创建', used: '已创建脚本' })[status] || '待核对' }
 function dateTime(value) { const date = new Date(value); return value && !Number.isNaN(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '—' }
@@ -93,6 +134,26 @@ async function load() {
   } catch (failure) { if (isCurrent() && ticket === readVersion) error.value = failure.message || '购买记录未读取成功。' }
   finally { if (isCurrent() && ticket === readVersion) loading.value = false }
 }
+async function loadActivity(action, nextPage = activity[action].page) {
+  const state = activity[action]
+  if (!isCurrent() || state.loading) return
+  state.loading = true; state.error = ''
+  const unavailable = `${activityTabs.find(tab => tab.action === action).label}未读取成功，请刷新。`
+  try {
+    const response = await getScriptActivationCodeRecords({ action, page: nextPage, pageSize: 10 })
+    if (!isCurrent()) return
+    if (response?.status !== 200 || !Array.isArray(response.data?.records)) throw new Error(unavailable)
+    state.rows = response.data.records; state.total = Number(response.data.total) || 0; state.page = nextPage
+  } catch {
+    if (isCurrent()) state.error = unavailable
+  } finally {
+    if (isCurrent()) state.loading = false
+  }
+}
+async function refresh() {
+  if (!isCurrent() || buying.value || refreshing.value) return
+  await Promise.all([load(), ...activityTabs.map(({ action }) => loadActivity(action))])
+}
 async function changePage(pagination) { if (!loading.value && !buying.value && isCurrent()) { page.value = pagination.current; await load() } }
 async function buy() {
   if (!isCurrent() || buying.value || loading.value || !price.value.enabled) return
@@ -114,8 +175,8 @@ async function buy() {
     }
   } finally { if (isCurrent()) buying.value = false }
 }
-onMounted(load)
-onBeforeUnmount(() => { alive = false; retire() })
+onMounted(refresh)
+onBeforeUnmount(retire)
 </script>
 
 <style scoped>
@@ -126,6 +187,7 @@ onBeforeUnmount(() => { alive = false; retire() })
 .activation-code { display: block; overflow-wrap: anywhere; user-select: all; white-space: normal; }
 .purchase-cards { display: none; }
 .purchase-card { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--console-border, #e5e7eb); border-radius: 12px; min-width: 0; }
-.purchase-card-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.purchase-card-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.record-list { display: grid; gap: 12px; list-style: none; margin: 0; padding: 0; }
 @media (max-width: 640px) { .purchase-table { display: none; } .purchase-cards { display: grid; gap: 12px; } }
 </style>

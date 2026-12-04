@@ -309,13 +309,13 @@ func GetScriptActivationEntitlementByScriptWithDB(db *gorm.DB, userID, scriptID 
 // BindScriptActivationEntitlementInTx must be called in the script creation
 // transaction, after the caller has freshly checked both account bindings.
 // The persisted script is scoped to the owner; no other script can consume
-// the same entitlement, including concurrent requests or deleted scripts.
+// the same entitlement until an unconsumed binding is explicitly restored.
 func BindScriptActivationEntitlementInTx(tx *gorm.DB, userID int32, entitlementID int64, scriptID int32) error {
 	if tx == nil || userID <= 0 || entitlementID <= 0 || scriptID <= 0 {
 		return ErrScriptActivationEntitlementUnavailable
 	}
 	var script entity.UserScript
-	err := tx.Select("id").Where("id = ? AND user_id = ? AND deleted_at IS NULL", scriptID, userID).First(&script).Error
+	err := tx.Select("id", "name").Where("id = ? AND user_id = ? AND deleted_at IS NULL", scriptID, userID).First(&script).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrScriptActivationEntitlementUnavailable
 	}
@@ -380,7 +380,10 @@ func BindScriptActivationEntitlementInTx(tx *gorm.DB, userID int32, entitlementI
 			return ErrScriptActivationEntitlementUnavailable
 		}
 	}
-	return nil
+	return tx.Create(&entity.ScriptActivationRecord{
+		ScriptID: script.ID, Action: ScriptActivationActionUse, UserID: userID,
+		EntitlementID: entitlementID, ScriptName: script.Name, CreatedAt: now,
+	}).Error
 }
 
 func redeemGeneratedAdminScriptCode(db *gorm.DB, userID int32, code string) (entity.ScriptActivationEntitlement, error) {
