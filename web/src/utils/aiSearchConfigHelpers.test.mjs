@@ -231,13 +231,25 @@ test('buildAISearchTestResult normalizes response fields for the dialog', () => 
     answers: ['你好', '世界'],
     requestBody: 'POST https://api.example.com/v1/chat/completions\n\n{"hello":true}',
     rawResponse: 'data: [DONE]',
+    note: '',
   });
 
   assert.deepEqual(buildAISearchTestResult({ data: null }), {
     answers: [],
     requestBody: '',
     rawResponse: '',
+    note: '',
   });
+});
+
+// note 必须透传到界面：后端在「模型可达但没作答」时用 200 + note 表达，
+// 丢掉它界面就只会显示「暂无解析答案」，运营无法区分「配置坏了」与「模型没答」。
+test('buildAISearchTestResult keeps the reachable-but-no-answer note', () => {
+  const result = buildAISearchTestResult({
+    data: { endpoint: 'https://api.example.com/v1/responses', answers: [], rawResponse: '{"answers":[]}', note: '模型可正常调用，但对内置连通性问题未给出答案' },
+  });
+  assert.equal(result.note, '模型可正常调用，但对内置连通性问题未给出答案');
+  assert.equal(result.rawResponse, '{"answers":[]}');
 });
 
 test('hasAISearchTestResult detects whether any result block should be shown', () => {

@@ -12,6 +12,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	internalsearch "github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/service"
+	pkgerrors "github.com/itihey/tikuAdapter/pkg/errors"
 	"github.com/itihey/tikuAdapter/pkg/model"
 )
 
@@ -64,7 +65,7 @@ var runAISearchDebug = func(input aiSearchTestInput) ([][]string, internalsearch
 	if strings.TrimSpace(client.Prompt) == "" {
 		client.Prompt = resolved.Config.Prompt
 	}
-	return client.SearchAnswerDebug(model.SearchRequest{Question: "hello"})
+	return client.SearchAnswerDebug(model.SearchRequest{Question: aiSearchConnectivityQuestion})
 }
 
 func AISearchConfigDetail(c *gin.Context) {
@@ -99,6 +100,29 @@ func AISearchModels(c *gin.Context) {
 	})
 }
 
+// aiSearchConnectivityQuestion 是「hello 连通性测试」实际发给模型的问题。
+//
+// 为什么不是字面上的 "hello"（2026-12-05 修正）：
+// 这个测试走的是**完整搜题链路**（SearchAnswerDebug，同样的系统提示词、
+// 同样的 {"answers":[...]} 契约、同样的答案归一化）。提示词里明确写着
+// 「缺少关键证据、无法完整且唯一确认时，只返回 {"answers":[]}，不猜测」，
+// 而 "hello" 根本不是一道题 —— 模型忠实地返回空数组，链路随即报
+// ErrTargetNoAnswer（"对方没有答案"），接口 500「AI 搜索测试失败」。
+// 于是**模型完全正常时，连通性测试也必然失败**，运营无从判断配置对错。
+//
+// 换成一道答案唯一、不依赖任何外部知识的题：模型能答出来才说明
+// 「地址 + 密钥 + 模型名 + 流式解析 + 答案解析」整条链路是通的。
+const aiSearchConnectivityQuestion = "连通性自检：1 加 1 等于多少？请直接给出结果。"
+
+// TestAISearchConfig 只验证「配置可用」，所以对空答案单独放宽。
+//
+// 语义边界（重要）：
+//   - 上游错误（鉴权失败/模型不存在/超时/流式解析失败）→ 仍然 500，运营必须看到；
+//   - 模型可达且返回了合法空数组 → 200 + note，明确说明「链路通，但模型未作答」。
+//
+// 为什么不能把空答案也算 500：ErrTargetNoAnswer 在搜题主链路里的含义是
+// 「这次没搜到」，那是**正常结果**（用户界面会提示换个问法），不是服务故障；
+// 把它当 500 会让管理端的连通性测试永远红着，反而掩盖真正的配置错误。
 func TestAISearchConfig(c *gin.Context) {
 	operator, ok := currentOperator(c)
 	if !ok {
@@ -118,9 +142,14 @@ func TestAISearchConfig(c *gin.Context) {
 	clearAIResponseWriteDeadline(c)
 	input.requestContext = c.Request.Context()
 	answers, debug, err := runAISearchDebug(input)
+	note := ""
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "AI 搜索测试失败"})
-		return
+		if !errors.Is(err, pkgerrors.ErrTargetNoAnswer) {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "AI 搜索测试失败"})
+			return
+		}
+		// 链路通了、模型也回了，只是没给出答案（它认为这不是一道题）。
+		note = "模型可正常调用，但对内置连通性问题未给出答案；可查看下方原始响应确认实际输出。"
 	}
 
 	flattened := make([]string, 0)
@@ -134,6 +163,7 @@ func TestAISearchConfig(c *gin.Context) {
 		"requestBody": debug.RequestBody,
 		"rawResponse": debug.RawResponse,
 		"usage":       debug.Usage,
+		"note":        note,
 	})
 }
 

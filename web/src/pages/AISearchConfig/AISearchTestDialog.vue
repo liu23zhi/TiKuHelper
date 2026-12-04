@@ -78,10 +78,11 @@
       </template>
     </a-form>
 
-    <a-alert v-if="testType === 'hello'" type="info" show-icon class="test-alert" message="固定发送 hello，展示请求体、原始流式响应和解析答案。此测试不写入账单。" />
+    <a-alert v-if="testType === 'hello'" type="info" show-icon class="test-alert" message="发送一道答案唯一的连通性自检题，展示请求体、原始流式响应和解析答案。此测试不写入账单。" />
     <a-alert v-else type="info" show-icon class="test-alert" :message="testModeDescription" :description="toolTestDescription" />
     <a-alert v-if="submitting && includesWebRead" type="info" show-icon class="test-alert" message="网页读取为异步任务，提交后将自动轮询，请等待任务完成并返回正文。" />
     <a-alert v-if="error" type="error" show-icon class="test-alert" :message="error" />
+    <a-alert v-if="testType === 'hello' && result?.note" type="warning" show-icon class="test-alert" :message="result.note" />
 
     <div v-if="result" class="test-result-panel" aria-live="polite">
       <template v-if="testType !== 'hello'">

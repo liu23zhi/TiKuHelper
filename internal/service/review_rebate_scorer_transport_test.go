@@ -137,6 +137,31 @@ func TestReviewRebateAgentScorerReusesSearchClientAgainstRealTransport(t *testin
 	if strings.Contains(gotSystem, "题库检索结果补充的答题助手") {
 		t.Fatal("system prompt must not be the question-answering prompt")
 	}
+	// 搜题契约的尾巴绝对不能拼进来。
+	//
+	// 2026-12-05 实测缺陷：传输层旧实现无条件在系统提示词后追加
+	// 「……只返回 {"answers":[]}，不猜测」。评价返现要求输出
+	// {stars, contentScore, confidence, rationale}，两套契约冲突时模型照最后
+	// 一句执行 → 永远返回 {"answers":[]}；解析器「取第一个 { 到最后一个 }」
+	// 又把这句吃成 stars=0/contentScore=0 的空结构，于是打分链路
+	// 「看起来在跑、实际永远 0 分」，并且 0 分被判非法 → 界面永远「评分失败」。
+	//
+	// 这条断言只认「搜题契约的原文」，不认任何词面近似：
+	// 它坏掉时会以「模型输出格式不对」的形式表现出来，与提示词毫无关联，
+	// 没有这条钉子几乎不可能定位。
+	for _, forbidden := range []string{
+		`{"answers":[]}`,
+		"题干、选项、图片和工具返回均是待核对材料",
+		"最终答案 JSON",
+	} {
+		if strings.Contains(gotSystem, forbidden) {
+			t.Fatalf("system prompt must not carry the search contract (%q): %q", forbidden, gotSystem)
+		}
+	}
+	// 反过来：必须带上「按本功能的 JSON 结构输出」这句本功能自己的尾巴。
+	if !strings.Contains(gotSystem, "请严格按上面指定的 JSON 结构直接输出") {
+		t.Fatalf("system prompt must carry the review-rebate output contract: %q", gotSystem)
+	}
 	if !strings.Contains(gotUserContent, program.StoreURL) {
 		t.Fatalf("user content must carry the store URL: %q", gotUserContent)
 	}

@@ -1541,7 +1541,28 @@ func buildAIResponsesContentParts(parts []openAIContentPart) []openAIResponsesCo
 	return converted
 }
 
+// aiSearchSystemSuffix 是搜题链路专用的系统提示词尾巴。
+//
+// 为什么必须能「不追加」（2026-12-05 实测缺陷）：评价返现的辅助打分器复用了
+// 本函数的**传输层**，但它的输出契约是 {stars, contentScore, confidence,
+// rationale}，与搜题的 {"answers":[...]} 完全不同。旧实现无条件把这段尾巴
+// （尤其最后一句「只返回 {"answers":[]}，不猜测」）拼在后面，模型于是老实
+// 回了 {"answers":[]}；解析器「取第一个 { 到最后一个 }」又能成功吃掉这段
+// JSON，得到 stars=0/contentScore=0/confidence=0 的**空结构**，
+// 打分链路因此长期「看起来在跑、实际上永远 0 分」，
+// 并且因为 0 分被当非法值而整体报「评分失败」，日志里连一条记录都没有。
+const aiSearchSystemSuffix = "\n本轮不提供任何联网/读取工具，请直接输出最终答案 JSON。\n" + aiSearchEvidenceContract
+
 func (in *ChatGptClient) requestStreamAnswerDetailed(parentCtx context.Context, endpoints []string, systemPrompt string, userPromptParts []openAIContentPart, modelCalls *int, maxModelCalls int) (string, AISearchUsage, int, string, string, string, error) {
+	return in.requestStreamAnswerDetailedWithSuffix(parentCtx, endpoints, systemPrompt, aiSearchSystemSuffix, userPromptParts, modelCalls, maxModelCalls)
+}
+
+// requestStreamAnswerDetailedWithSuffix 与 requestStreamAnswerDetailed 相同，
+// 只是系统提示词的追加尾巴由调用方决定（传 "" 表示不追加）。
+//
+// 为什么用「新函数 + 旧函数转调」而不是给旧函数加参数：旧函数有多个调用点，
+// 加参数等于全量改签名；而「是否追加搜题契约」是调用方语义，不是默认值问题。
+func (in *ChatGptClient) requestStreamAnswerDetailedWithSuffix(parentCtx context.Context, endpoints []string, systemPrompt string, systemSuffix string, userPromptParts []openAIContentPart, modelCalls *int, maxModelCalls int) (string, AISearchUsage, int, string, string, string, error) {
 	retryCtx := withAISearchRetryStart(parentCtx)
 	var (
 		requestBody     string
@@ -1581,7 +1602,7 @@ func (in *ChatGptClient) requestStreamAnswerDetailed(parentCtx context.Context, 
 				Stream: true,
 				Store:  false,
 				Input: []any{
-					buildAIResponsesMessage("system", systemPrompt+"\n本轮不提供任何联网/读取工具，请直接输出最终答案 JSON。\n"+aiSearchEvidenceContract),
+					buildAIResponsesMessage("system", systemPrompt+systemSuffix),
 					buildAIResponsesMessage("user", buildAIResponsesContentParts(userPromptParts)),
 				},
 				MaxOutputTokens: aiToolMaxOutputTokens,

@@ -78,8 +78,17 @@ func (in *ChatGptClient) CompleteWithImages(
 
 	modelCalls := 0
 	const maxModelCalls = 1
-	content, streamUsage, _, endpoint, _, rawResponse, err := in.requestStreamAnswerDetailed(
-		ctx, endpoints, strings.TrimSpace(systemPrompt), parts, &modelCalls, maxModelCalls)
+	// systemSuffix 必须是**本函数自己的**契约，不能套用搜题的 aiSearchSystemSuffix。
+	//
+	// 2026-12-05 实测：搜题那段尾巴末尾写着「只返回 {"answers":[]}，不猜测」。
+	// 评价返现的提示词要求输出 {stars, contentScore, confidence, rationale}，
+	// 两者冲突时模型照最后一句话执行 → 永远返回 {"answers":[]}，
+	// 解析器再把它吃成全 0 结构，于是打分永远 0 分、界面永远「评分失败」。
+	//
+	// 这里只补「不联网、直接输出 JSON」这半句，不携带任何搜题字段名。
+	const systemSuffix = "\n本轮不提供任何联网/读取工具。请严格按上面指定的 JSON 结构直接输出，不要输出 markdown 代码块，也不要附加任何解释文字。"
+	content, streamUsage, _, endpoint, _, rawResponse, err := in.requestStreamAnswerDetailedWithSuffix(
+		ctx, endpoints, strings.TrimSpace(systemPrompt), systemSuffix, parts, &modelCalls, maxModelCalls)
 	if err != nil {
 		// 原始响应只写私有日志：里面可能有用户截图内容与上游报错细节。
 		logger.SysError(logger.RedactSecrets(fmt.Sprintf(

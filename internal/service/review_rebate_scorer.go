@@ -305,13 +305,32 @@ func (s *agentReviewRebateScorer) reviewRebateTraceFor() (reviewRebateTraceConte
 // scored 必须是事务内回读的那一行（不是入参 claim 的旧快照）——
 // 旧快照里的这两个字段是上一次打分留下的，写进日志就是假数据。
 func finalizeReviewRebateScoringTrace(ctx reviewRebateTraceContext, scored entity.ReviewRebateClaim, score ReviewRebateScore) {
+	finalizeReviewRebateScoringTraceWithOutcome(ctx, scored, score, "ok")
+}
+
+// finalizeReviewRebateScoringTraceWithOutcome 同上，但允许指定 outcome。
+//
+// 为什么要单独一个入口（2026-12-05）：模型照提示词返回
+// stars=0 / contentScore=0（「截图里读不出依据」）时，落库结果是
+// pending_review + 金额 0，与「正常给分」完全不同。若两者都写 outcome=ok，
+// 复盘时无法区分「模型打了分」和「模型说没法判定」——
+// 而后者恰恰是运营最需要人工介入的那一类。
+func finalizeReviewRebateScoringTraceWithOutcome(
+	ctx reviewRebateTraceContext,
+	scored entity.ReviewRebateClaim,
+	score ReviewRebateScore,
+	outcome string,
+) {
+	if strings.TrimSpace(outcome) == "" {
+		outcome = "ok"
+	}
 	traceReviewRebateScoring(reviewRebateTraceRecord{
 		Claim: scored, UserName: ctx.UserName, Scorer: score.Scorer, Model: ctx.Model,
 		Attempt: ctx.Attempt, SystemPrompt: ctx.SystemPrompt,
 		StartedAt:  ctx.StartedAt,
 		DurationMs: ctx.DurationMs, UserPrompt: ctx.UserPrompt, RawResponse: ctx.RawResponse,
 		MatchedRuleID: scored.MatchedRuleID, AwardAmount: scored.AwardAmount,
-		Parsed: &score, Outcome: "ok",
+		Parsed: &score, Outcome: outcome,
 	})
 }
 

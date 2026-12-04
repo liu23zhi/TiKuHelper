@@ -563,16 +563,22 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 	}
 
 	// 打分结果先做取值域校验：越界即视为打分失败，绝不放宽成「夹到边界」。
+	//
+	// 2026-12-05：失败分支必须**留下 trace**。旧实现在这里直接 return，
+	// 打分器已经把「提示词 + 原始输出」暂存在 lastTrace 里却没人取，
+	// 于是「模型越界 → 评分失败」在 Tiku-review-rebate.txt 里一条记录都没有，
+	// 运维只能看到界面上的「评分失败」四个字。用户本轮报的正是这个现象。
 	stars, scoreErr := normalizeReviewRebateScoredStars(score.Stars)
-	if scoreErr != nil {
-		return entity.ReviewRebateClaim{}, scoreErr
+	var contentScore int
+	var confidence float64
+	if scoreErr == nil {
+		contentScore, scoreErr = normalizeReviewRebateContentScore(score.ContentScore)
 	}
-	contentScore, scoreErr := normalizeReviewRebateContentScore(score.ContentScore)
-	if scoreErr != nil {
-		return entity.ReviewRebateClaim{}, scoreErr
+	if scoreErr == nil {
+		confidence, scoreErr = normalizeReviewRebateConfidence(score.Confidence)
 	}
-	confidence, scoreErr := normalizeReviewRebateConfidence(score.Confidence)
 	if scoreErr != nil {
+		recordReviewRebateValidationFailure(scorer, snapshot, score, scoreErr)
 		return entity.ReviewRebateClaim{}, scoreErr
 	}
 	rationale := strings.TrimSpace(score.Rationale)
@@ -581,6 +587,13 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 		rationale = fmt.Sprintf("模型给出 %d 星 / %d 分（置信度 %.2f）；系统不核验评价作者归属，请结合截图判断。",
 			stars, contentScore, confidence)
 	}
+	// noEvidence = 模型明确说「截图里读不出可判定的星级或正文」。
+	//
+	// 这两种 0 是提示词规定的合法输出（stars 取 0 / contentScore 取 0），
+	// 不是打分失败：分数与理由照常落库，但必须强制人工、且**不套规则表、
+	// 不算候选金额** —— 拿 0 分去匹配规则只会落进最低档，等于替运营做了
+	// 一个它没有依据的结论。
+	noEvidence := stars == 0 || contentScore == 0
 
 	// 自动处置所需的规则动作必须在事务内取（规则可能在此刻被改），
 	// 但**执行**放到事务提交之后：decision 自己会开事务并锁 users 行。
@@ -622,6 +635,11 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 		amount := 0.0
 		matchedRuleID := int32(0)
 		switch {
+		case noEvidence:
+			// 模型说「截图里没有可判定的星级/正文」→ 强制人工，不算金额。
+			// 与低置信度分支的区别只在语义：这里连分数本身都不存在（0 分），
+			// 所以理由里必须保留模型看到的画面描述，管理员才知道该不该自己看图。
+			status = entity.ReviewRebateStatusPendingReview
 		case confidence < program.MinAgentConfidence:
 			// 置信度不足 → 强制人工，**既不套规则也不算金额**。
 			// 算出一个候选金额会诱使运营「点一下批准就发」，那等于绕过人工判断。
@@ -692,7 +710,14 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 		reviewRebateTraceFor() (reviewRebateTraceContext, bool)
 	}); ok {
 		if ctx, has := tracer.reviewRebateTraceFor(); has {
-			finalizeReviewRebateScoringTrace(ctx, scored, score)
+			outcome := "ok"
+			if noEvidence {
+				// 让日志一眼区分「正常给分」与「模型判定读不出依据」：
+				// 后者金额恒为 0、状态恒为 pending_review，是**预期结果**，
+				// 不是失败（旧实现把它当 400 失败，日志里一条都没有）。
+				outcome = "no_evidence"
+			}
+			finalizeReviewRebateScoringTraceWithOutcome(ctx, scored, score, outcome)
 		}
 	}
 	reviewRebateApplyAutoDecision(db, scored, score, autoAction, autoRejectReason, autoRuleID)
@@ -753,24 +778,74 @@ func decideReviewRebateClaimBySystemWithDB(db *gorm.DB, id int32, approve bool, 
 	return decideReviewRebateClaimWithDB(db, entity.User{}, id, approve, note, nil)
 }
 
-// normalizeReviewRebateScoredStars 校验 Agent 给出的星数：必须 1–5。
+// normalizeReviewRebateScoredStars 校验 Agent 给出的星数：0，或 1–5。
 //
-// 与用户自填星数不同，这里 **0 不合法**：Agent 说不出星数就是「无法判定」，
-// 应该返回 confidence=0 走强制人工，而不是拿 0 去套规则表。
+// 2026-12-05 修正（实测缺陷）：旧口径「0 不合法」与提示词自相矛盾 ——
+// ReviewRebateAgentSystemPrompt 明确写「截图看不到星级时 stars 取 0」，
+// 模型如实给 0 时旧实现返回 ErrReviewRebateInvalidInput（HTTP 400），
+// 于是「模型诚实地说无法判定」被当成「用户参数错误」：整条评价落到
+// agent_score_run=failed，且失败点在打分器**之外**，连 trace 都写不出来。
+// 现场证据：claim#2 的截图是其它软件的界面，模型给 stars=0/contentScore=0，
+// 上游返回 200 且用了 8 秒，用户却只看到「评分失败」和一份空日志。
+//
+// 现在的语义：0 = 无法判定，是**合法结果**，由写库阶段强制转人工
+// （status=pending_review，金额 0，不套规则）。真正的非法值只剩越界
+// （<0 或 >max），那属于「模型没按格式答」= 打分失败
+// （ErrReviewRebateScoringFailed → HTTP 502 可重试），不是用户输入错误，
+// 所以不能再报 ErrReviewRebateInvalidInput（400 会让前端提示「参数无效」）。
 func normalizeReviewRebateScoredStars(stars int) (int, error) {
-	if stars < reviewRebateStarsMin || stars > reviewRebateStarsMax {
-		return 0, fmt.Errorf("%w: Agent 星数必须在 %d–%d", ErrReviewRebateInvalidInput, reviewRebateStarsMin, reviewRebateStarsMax)
+	if stars < 0 || stars > reviewRebateStarsMax {
+		return 0, fmt.Errorf("%w: Agent 星数越界（%d，允许 0 或 %d–%d）",
+			ErrReviewRebateScoringFailed, stars, reviewRebateStarsMin, reviewRebateStarsMax)
 	}
 	return stars, nil
 }
 
-// normalizeReviewRebateContentScore 校验 Agent 给出的内容分：必须 1–10。
+// normalizeReviewRebateContentScore 校验 Agent 给出的内容分：0，或 1–10。
+//
+// 0 的口径与星数一致（提示词原文：「正文不可辨认或为空时，contentScore 取 0」）。
 func normalizeReviewRebateContentScore(score int) (int, error) {
-	if score < reviewRebateContentScoreMin || score > reviewRebateContentScoreMax {
-		return 0, fmt.Errorf("%w: Agent 内容分必须在 %d–%d",
-			ErrReviewRebateInvalidInput, reviewRebateContentScoreMin, reviewRebateContentScoreMax)
+	if score < 0 || score > reviewRebateContentScoreMax {
+		return 0, fmt.Errorf("%w: Agent 内容分越界（%d，允许 0 或 %d–%d）",
+			ErrReviewRebateScoringFailed, score, reviewRebateContentScoreMin, reviewRebateContentScoreMax)
 	}
 	return score, nil
+}
+
+// recordReviewRebateValidationFailure 在「模型输出越界」这条失败路径上补写 trace。
+//
+// 为什么需要它（2026-12-05 实测缺陷）：打分器把「提示词 + 原始输出」暂存在
+// lastTrace 里交给写库阶段消费，但旧实现在取值域校验失败时直接 return，
+// 没有走 finalize —— 于是模型越界这种**最需要看原始输出**的失败，
+// 在 Tiku-review-rebate.txt 里反而一条记录都没有，运维只能看到界面上的
+// 「评分失败」四个字。
+//
+// 这里用 claim 的**入参快照**填 matchedRuleId / awardAmount：本条分支没有
+// 算过规则，如实反映「上一次打分留下的值」（配 outcome=score_invalid 读才不歧义）。
+func recordReviewRebateValidationFailure(
+	scorer ReviewRebateScorer,
+	claim entity.ReviewRebateClaim,
+	score ReviewRebateScore,
+	failure error,
+) {
+	tracer, ok := scorer.(interface {
+		reviewRebateTraceFor() (reviewRebateTraceContext, bool)
+	})
+	if !ok {
+		return
+	}
+	ctx, has := tracer.reviewRebateTraceFor()
+	if !has {
+		return
+	}
+	traceReviewRebateScoring(reviewRebateTraceRecord{
+		Claim: claim, UserName: ctx.UserName, Scorer: score.Scorer, Model: ctx.Model,
+		Attempt: ctx.Attempt, SystemPrompt: ctx.SystemPrompt,
+		StartedAt:  ctx.StartedAt,
+		DurationMs: ctx.DurationMs, UserPrompt: ctx.UserPrompt, RawResponse: ctx.RawResponse,
+		MatchedRuleID: claim.MatchedRuleID, AwardAmount: claim.AwardAmount,
+		Parsed: &score, Outcome: "score_invalid", Error: failure.Error(),
+	})
 }
 
 // DecideReviewRebateClaimWithDB 管理员批准/拒绝一条提交单。

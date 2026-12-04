@@ -108,6 +108,9 @@ export function buildAISearchTestResult(response) {
     answers: Array.isArray(data?.answers) ? data.answers.map(item => trimText(item)).filter(Boolean) : [],
     requestBody: endpoint && requestBody ? `POST ${endpoint}\n\n${requestBody}` : requestBody,
     rawResponse: trimText(data?.rawResponse),
+    // note：后端在「模型可达但未作答」时给的说明。必须透传，
+    // 否则界面只会显示「暂无解析答案」，运营分不清是配置坏了还是模型没答。
+    note: trimText(data?.note),
   };
 }
 
