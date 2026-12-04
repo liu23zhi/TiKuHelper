@@ -14,7 +14,7 @@
         <p class="generator-help">可手动载入共享设置。本机 EXE 路径不会载入或保存。</p>
         <label>原生 EXE 绝对路径
           <input v-model="fields.nativePath" class="ant-input" name="nativePath" maxlength="1023"
-            autocomplete="off" placeholder="C:\Tools\chaoxing_plus.exe" required>
+            autocomplete="off" placeholder="C:\Tools\chaoxing_plus.exe" :required="!output.jsonOnly">
         </label>
         <label>数据目录
           <input v-model="fields.dataDir" class="ant-input" name="generatorDataDir" maxlength="1023"
@@ -36,6 +36,7 @@
             <option value="pink">粉色</option><option value="blue">蓝色</option><option value="green">绿色</option>
           </select>
         </label>
+        <OrdinaryNativeAdvancedFields v-model:settings="fields.advanced" />
         <p class="generator-help" aria-live="polite">{{ output.error }}</p>
       </fieldset>
       <div class="generator-card">
@@ -43,7 +44,8 @@
           <textarea ref="cliPreview" :value="output.cli" class="ant-input" data-native-output-cli rows="4"
             readonly spellcheck="false" />
         </label>
-        <p class="generator-help">CLI 为 Win32 参数文本，不是 Shell 脚本。相对数据目录由原生宿主的工作目录解析。</p>
+        <p v-if="output.jsonOnly" class="generator-help" role="status">已选的普通浏览器会话偏好仅支持原生 JSON，不能通过普通 CLI 完整表达，请复制或下载 JSON。</p>
+        <p v-else class="generator-help">CLI 为 Win32 参数文本，不是 Shell 脚本。相对数据目录由原生宿主的工作目录解析。</p>
         <div class="generator-actions">
           <a-button size="small" html-type="button" data-native-copy-cli :disabled="!output.cli"
             @click="copy('cli')">复制 CLI 文本</a-button>
@@ -52,6 +54,7 @@
           <textarea ref="jsonPreview" :value="output.json" class="ant-input" data-native-output-json rows="8"
             readonly spellcheck="false" />
         </label>
+        <p v-if="output.jsonOnly" class="generator-help">请使用已支持这些偏好的普通 Windows EXE，将下载的 chaoxing-plus.json 放在 EXE 同目录后正常打开首页。</p>
         <div class="generator-actions">
           <a-button size="small" html-type="button" data-native-copy-json :disabled="!output.json"
             @click="copy('json')">复制 JSON</a-button>
@@ -66,12 +69,13 @@
 
 <script setup>
 import { computed, reactive, ref, useId, watch } from 'vue'
-import { buildOrdinaryNativeOutputs, numberLimits, panelFields, panelPrefix } from './ordinaryNativePresetExports.mjs'
+import OrdinaryNativeAdvancedFields from './OrdinaryNativeAdvancedFields.vue'
+import { buildOrdinaryNativeOutputs, getAdvancedSettings, numberLimits, panelFields, panelPrefix } from './ordinaryNativePresetExports.mjs'
 
 const props = defineProps({ savedConfig: Object })
 const titleId = useId()
 const fields = reactive({ nativePath: '', dataDir: '.data', enabled: true, collapsed: true,
-  top: 16, right: 16, width: 460, theme: 'pink' })
+  top: 16, right: 16, width: 460, theme: 'pink', advanced: {} })
 const numericFields = [
   { name: 'top', label: '顶部距离', field: 'generatorPanelTop' },
   { name: 'right', label: '右侧距离', field: 'generatorPanelRight' },
@@ -95,6 +99,7 @@ function loadSaved() {
   if (!config) return
   fields.dataDir = config.dataDir
   for (const field of panelFields) fields[field] = config.settings[panelPrefix + field]
+  fields.advanced = getAdvancedSettings(config.settings)
 }
 
 async function copy(kind) {

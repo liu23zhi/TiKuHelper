@@ -17,10 +17,13 @@ import (
 )
 
 const (
-	OrdinaryNativePresetSchema   = "ordinary-native-options/v1"
-	OrdinaryNativePresetMaxBody  = 32 << 10
-	ordinaryNativePresetKey      = "ordinary_native_preset_v1"
-	ordinaryNativePanelKeyPrefix = "common.settings.windows-panel-"
+	OrdinaryNativePresetSchema    = "ordinary-native-options/v1"
+	OrdinaryNativePresetMaxBody   = 32 << 10
+	ordinaryNativePresetSchemaV2  = "ordinary-native-options/v2"
+	ordinaryNativePresetKey       = "ordinary_native_preset_v1" // Both schemas share the original row.
+	ordinaryNativePanelKeyPrefix  = "common.settings.windows-panel-"
+	ordinaryNativePanelFieldCount = 6
+	ordinaryNativeExtraFieldCount = 7
 )
 
 var (
@@ -37,17 +40,27 @@ type OrdinaryNativePreset struct {
 }
 
 type OrdinaryNativeConfig struct {
-	DataDir  string                      `json:"dataDir"`
-	Settings OrdinaryNativePanelSettings `json:"settings"`
+	DataDir  string                 `json:"dataDir"`
+	Settings OrdinaryNativeSettings `json:"settings"`
 }
 
-type OrdinaryNativePanelSettings struct {
+type OrdinaryNativeSettings struct {
 	Enabled   bool   `json:"common.settings.windows-panel-enabled"`
 	Collapsed bool   `json:"common.settings.windows-panel-collapsed"`
 	Top       int    `json:"common.settings.windows-panel-top"`
 	Right     int    `json:"common.settings.windows-panel-right"`
 	Width     int    `json:"common.settings.windows-panel-width"`
 	Theme     string `json:"common.settings.windows-panel-theme"`
+
+	// A nil preference keeps the native client's default rather than exporting
+	// an override. Explicit false is a valid override, not an omission.
+	ExtensionEnabled         *bool   `json:"common.settings.extension-enabled,omitempty"`
+	AnswerThreads            *int    `json:"common.settings.windows-answer-threads,omitempty"`
+	EnableAnswer             *bool   `json:"cx.new.study.enableAnswer,omitempty"`
+	EnableAIFallbackAnswer   *bool   `json:"cx.new.study.enableAIFallbackAnswer,omitempty"`
+	UseAsyncTikuSearch       *bool   `json:"cx.new.study.useAsyncTikuSearch,omitempty"`
+	AIFallbackFailureAction  *string `json:"cx.new.study.aiFallbackFailureAction,omitempty"`
+	EnableLocalQuestionCache *bool   `json:"cx.new.study.enableLocalQuestionCache,omitempty"`
 }
 
 func GetOrdinaryNativePreset(db *gorm.DB) (OrdinaryNativePreset, error) {
@@ -60,7 +73,7 @@ func GetOrdinaryNativePreset(db *gorm.DB) (OrdinaryNativePreset, error) {
 			Schema: OrdinaryNativePresetSchema,
 			Config: OrdinaryNativeConfig{
 				DataDir:  ".data",
-				Settings: OrdinaryNativePanelSettings{Enabled: true, Collapsed: true, Top: 16, Right: 16, Width: 460, Theme: "pink"},
+				Settings: OrdinaryNativeSettings{Enabled: true, Collapsed: true, Top: 16, Right: 16, Width: 460, Theme: "pink"},
 			},
 		}, nil
 	}
@@ -89,18 +102,24 @@ func parseOrdinaryNativePreset(raw []byte) (OrdinaryNativePreset, error) {
 	if !validPresetUnicode(raw) {
 		return preset, ErrInvalidOrdinaryNativePreset
 	}
-	root, ok := presetObject(raw, 3)
-	if !ok || !presetValue(root["schema"], &preset.Schema) || preset.Schema != OrdinaryNativePresetSchema {
+	root, ok := presetObject(raw, 3, 3)
+	if !ok || !presetValue(root["schema"], &preset.Schema) ||
+		(preset.Schema != OrdinaryNativePresetSchema && preset.Schema != ordinaryNativePresetSchemaV2) {
 		return preset, ErrInvalidOrdinaryNativePreset
 	}
 	if !presetValue(root["note"], &preset.Note) || utf16Units(preset.Note) > 2048 || strings.ContainsRune(preset.Note, 0) {
 		return preset, fmt.Errorf("%w：说明最多 2048 个 UTF-16 单元，不能含 NUL", ErrInvalidOrdinaryNativePreset)
 	}
-	config, ok := presetObject(root["config"], 2)
+	config, ok := presetObject(root["config"], 2, 2)
 	if !ok || !presetValue(config["dataDir"], &preset.Config.DataDir) || !validOrdinaryNativeDataDir(preset.Config.DataDir) {
 		return preset, fmt.Errorf("%w：请输入有效的普通 Windows 数据目录", ErrInvalidOrdinaryNativePreset)
 	}
-	settings, ok := presetObject(config["settings"], 6)
+	minFields, maxFields := ordinaryNativePanelFieldCount, ordinaryNativePanelFieldCount
+	if preset.Schema == ordinaryNativePresetSchemaV2 {
+		minFields++
+		maxFields += ordinaryNativeExtraFieldCount
+	}
+	settings, ok := presetObject(config["settings"], minFields, maxFields)
 	panel := &preset.Config.Settings
 	if !ok ||
 		!presetValue(settings[ordinaryNativePanelKeyPrefix+"enabled"], &panel.Enabled) ||
@@ -114,21 +133,51 @@ func parseOrdinaryNativePreset(raw []byte) (OrdinaryNativePreset, error) {
 		(panel.Theme != "pink" && panel.Theme != "blue" && panel.Theme != "green") {
 		return preset, fmt.Errorf("%w：面板开关、位置、宽度或主题无效", ErrInvalidOrdinaryNativePreset)
 	}
+	if preset.Schema == ordinaryNativePresetSchemaV2 && !parseOrdinaryNativePreferences(settings, panel) {
+		return preset, fmt.Errorf("%w：普通会话参数无效", ErrInvalidOrdinaryNativePreset)
+	}
 	return preset, nil
 }
 
-// Exact member count plus exact name lookup separates unknown or missing keys
-// from legitimate zero values; prohibit duplicate keys before decoding values.
-func presetObject(raw []byte, count int) (map[string]json.RawMessage, bool) {
+func parseOrdinaryNativePreferences(settings map[string]json.RawMessage, dest *OrdinaryNativeSettings) bool {
+	return takeOptionalPresetValue(settings, "common.settings.extension-enabled", &dest.ExtensionEnabled) &&
+		takeOptionalPresetValue(settings, "common.settings.windows-answer-threads", &dest.AnswerThreads) &&
+		(dest.AnswerThreads == nil || (*dest.AnswerThreads >= 1 && *dest.AnswerThreads <= 4)) &&
+		takeOptionalPresetValue(settings, "cx.new.study.enableAnswer", &dest.EnableAnswer) &&
+		takeOptionalPresetValue(settings, "cx.new.study.enableAIFallbackAnswer", &dest.EnableAIFallbackAnswer) &&
+		takeOptionalPresetValue(settings, "cx.new.study.useAsyncTikuSearch", &dest.UseAsyncTikuSearch) &&
+		takeOptionalPresetValue(settings, "cx.new.study.aiFallbackFailureAction", &dest.AIFallbackFailureAction) &&
+		(dest.AIFallbackFailureAction == nil || *dest.AIFallbackFailureAction == "pause" || *dest.AIFallbackFailureAction == "skip") &&
+		takeOptionalPresetValue(settings, "cx.new.study.enableLocalQuestionCache", &dest.EnableLocalQuestionCache) &&
+		len(settings) == ordinaryNativePanelFieldCount // Only the previously checked panel keys may remain.
+}
+
+func takeOptionalPresetValue[T bool | int | string](settings map[string]json.RawMessage, key string, dest **T) bool {
+	raw, exists := settings[key]
+	if !exists {
+		return true
+	}
+	var value T
+	if !presetValue(raw, &value) {
+		return false
+	}
+	*dest = &value
+	delete(settings, key)
+	return true
+}
+
+// Bounded member counts plus exact name lookups separate unknown or missing
+// keys from legitimate zero values. Reject duplicate keys before decoding.
+func presetObject(raw []byte, minCount, maxCount int) (map[string]json.RawMessage, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
 		return nil, false
 	}
-	fields := make(map[string]json.RawMessage, count)
+	fields := make(map[string]json.RawMessage, maxCount)
 	for decoder.More() {
 		token, err := decoder.Token()
 		name, ok := token.(string)
-		if err != nil || !ok || fields[name] != nil || len(fields) == count {
+		if err != nil || !ok || fields[name] != nil || len(fields) == maxCount {
 			return nil, false
 		}
 		var value json.RawMessage
@@ -137,7 +186,7 @@ func presetObject(raw []byte, count int) (map[string]json.RawMessage, bool) {
 		}
 		fields[name] = value
 	}
-	if end, err := decoder.Token(); err != nil || end != json.Delim('}') || len(fields) != count {
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') || len(fields) < minCount {
 		return nil, false
 	}
 	_, err := decoder.Token()

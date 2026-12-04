@@ -230,4 +230,56 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 	if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": key}).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("expected a single independent default setting, got %d (%v)", count, err)
 	}
+
+	// Expanded presets use the existing permissions and storage, without filling
+	// in preferences the editor did not explicitly override.
+	{
+		const oldSchema = `"ordinary-native-options/v1"`
+		const newSchema = `"ordinary-native-options/v2"`
+		base := strings.Replace(updated, oldSchema, newSchema, 1)
+		withSettings := func(payload, fields string) string {
+			return strings.Replace(payload, `"settings":{`, `"settings":{`+fields+`,`, 1)
+		}
+		full := withSettings(base, `"common.settings.extension-enabled":false,`+
+			`"common.settings.windows-answer-threads":1,`+
+			`"cx.new.study.enableAnswer":false,`+
+			`"cx.new.study.enableAIFallbackAnswer":false,`+
+			`"cx.new.study.useAsyncTikuSearch":false,`+
+			`"cx.new.study.aiFallbackFailureAction":"skip",`+
+			`"cx.new.study.enableLocalQuestionCache":false`)
+		request("PUT", putPath, full, own, nil, 401)
+		request("PUT", putPath, full, own, &member, 403)
+		request("PUT", putPath, full, "cross-site", &admin, 403)
+		assertPreset(updated, request("GET", getPath, "", own, &member, 200))
+		assertPreset(full, request("PUT", putPath, full, own, &admin, 200))
+		assertPreset(full, request("GET", getPath, "", own, &member, 200))
+		assertRows(1)
+
+		for _, invalid := range []string{
+			base, // v2 requires at least one explicitly supplied preference.
+			strings.Replace(full, newSchema, oldSchema, 1), // v1 is the original exact shape.
+			withSettings(base, `"common.settings.tiku-adapter.key":"fixture-secret"`),
+			withSettings(base, `"cx.new.study.unknown":true`),
+			withSettings(base, `"cx.new.study.enableAnswer":false,"cx.new.study.enableAnswer":true`),
+			withSettings(base, `"cx.new.study.enableAnswer":null`),
+			withSettings(base, `"common.settings.extension-enabled":"false"`),
+			withSettings(base, `"common.settings.windows-answer-threads":0`),
+			withSettings(base, `"common.settings.windows-answer-threads":5`),
+			withSettings(base, `"common.settings.windows-answer-threads":2.0`),
+			withSettings(base, `"common.settings.windows-answer-threads":2e0`),
+			withSettings(base, `"cx.new.study.aiFallbackFailureAction":"other"`),
+			withSettings(strings.Replace(base, `"common.settings.windows-panel-theme":"blue"`, `"wrong-panel-theme":"blue"`, 1),
+				`"cx.new.study.enableLocalQuestionCache":false`),
+		} {
+			request("PUT", putPath, invalid, own, &admin, 400)
+		}
+		assertPreset(full, request("GET", getPath, "", own, &member, 200))
+
+		sparse := withSettings(base, `"common.settings.windows-answer-threads":4`)
+		assertPreset(sparse, request("PUT", putPath, sparse, own, &admin, 200))
+		assertPreset(sparse, request("GET", getPath, "", own, &member, 200))
+		assertPreset(updated, request("PUT", putPath, updated, own, &admin, 200))
+		assertPreset(updated, request("GET", getPath, "", own, &member, 200))
+		assertRows(1)
+	}
 }

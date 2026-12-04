@@ -28,6 +28,7 @@
                   </select>
                 </label>
               </div>
+              <OrdinaryNativeAdvancedFields v-model:settings="draft.config.settings" />
               <label>附加说明（可选） <textarea v-model="draft.note" name="note" maxlength="2048" rows="3" /></label>
               <div class="preset-json-editors">
                 <div class="preset-json-source">
@@ -57,7 +58,7 @@
             <p v-if="saved.note">已保存的附加说明（仅文本）</p>
             <pre v-if="saved.note" v-text="saved.note" data-preset-note />
             <a-button data-preset-download @click="download">下载预置 JSON</a-button>
-            <p>下载后可用支持预置导入的原生参数生成器手动导入。这个预置包不能直接作为 EXE 配置使用。</p>
+            <p>下载后可用支持相应版本的原生参数生成器手动导入。这个预置包不能直接作为 EXE 配置使用。</p>
           </template>
         </div>
       </a-modal>
@@ -68,12 +69,11 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import request from '@/utils/request'
+import OrdinaryNativeAdvancedFields from './OrdinaryNativeAdvancedFields.vue'
 import OrdinaryNativeParameterGenerator from './OrdinaryNativeParameterGenerator.vue'
-import { isOrdinaryWindowsPath, numberLimits, panelFields, panelPrefix as prefix, validPanel } from './ordinaryNativePresetExports.mjs'
+import { numericSettingKeys, panelPrefix as prefix, presetSchema, validOrdinaryNativeConfig } from './ordinaryNativePresetExports.mjs'
 
 const props = defineProps({ admin: Boolean, entry: { type: Object, required: true } })
-const schema = 'ordinary-native-options/v1'
-const numberKeys = new Set(Object.keys(numberLimits).map(key => prefix + key))
 const maxConfigBytes = 32 * 1024
 // Validation messages are fixed by the preset endpoint; other response details are not UI copy.
 const validationMessages = new Set([
@@ -81,6 +81,7 @@ const validationMessages = new Set([
   '普通原生预置不符合配置格式：说明最多 2048 个 UTF-16 单元，不能含 NUL',
   '普通原生预置不符合配置格式：请输入有效的普通 Windows 数据目录',
   '普通原生预置不符合配置格式：面板开关、位置、宽度或主题无效',
+  '普通原生预置不符合配置格式：普通会话参数无效',
   '无法读取预置内容',
   '预置内容过大',
 ])
@@ -104,21 +105,14 @@ onBeforeUnmount(() => { mounted = false })
 
 function ownRequest(entry) { return mounted && entry === props.entry && entry.isCurrent() }
 function install(data) {
-  if (data?.schema !== schema || typeof data.note !== 'string' || typeof data.config?.dataDir !== 'string') return false
-  const settings = data.config.settings
-  if (!validPanel(settings)) return false
-  // Project only the known schema. Keep the separate note out of the EXE JSON.
-  const safe = { schema, config: { dataDir: data.config.dataDir, settings: {} }, note: data.note }
-  for (const field of panelFields) safe.config.settings[prefix + field] = settings[prefix + field]
+  if (typeof data?.note !== 'string' || !validOrdinaryNativeConfig(data.config)
+    || data.schema !== presetSchema(data.config.settings)) return false
+  // Keep the separate note out of the EXE JSON.
+  const safe = { schema: data.schema, config: data.config, note: data.note }
   saved.value = safe
   draft.value = props.admin ? JSON.parse(JSON.stringify(safe)) : null
   resetJson()
   return true
-}
-
-function exactKeys(object, keys) {
-  return object !== null && typeof object === 'object' && !Array.isArray(object)
-    && Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key))
 }
 
 // JSON.parse checks syntax but discards duplicate keys and integer spelling.
@@ -136,8 +130,8 @@ function checkJsonTokens(text) {
       const names = levels.at(-1)
       if (names.has(key)) throw new Error('主参数包含重复字段。')
       names.add(key)
-      if (numberKeys.has(key) && !/^-?(?:0|[1-9]\d*)$/u.test(tokens[i + 2])) {
-        throw new Error('面板位置和宽度须使用整数。')
+      if (numericSettingKeys.has(key) && !/^-?(?:0|[1-9]\d*)$/u.test(tokens[i + 2])) {
+        throw new Error('面板位置、宽度与答题并发数须使用整数。')
       }
     }
   }
@@ -168,16 +162,8 @@ function applyJson() {
     return
   }
 
-  if (!exactKeys(config, ['dataDir', 'settings']) || !exactKeys(config.settings, panelFields.map(key => prefix + key))) {
-    jsonError.value = '主参数字段须与当前草稿中的数据目录和六项面板设置一致。'
-    return
-  }
-  if (!isOrdinaryWindowsPath(config.dataDir)) {
-    jsonError.value = '请输入有效的普通 Windows 数据目录。'
-    return
-  }
-  if (!validPanel(config.settings)) {
-    jsonError.value = '面板开关、位置、宽度或主题无效。'
+  if (!validOrdinaryNativeConfig(config)) {
+    jsonError.value = '请检查数据目录、六项面板设置及可选的普通浏览器会话参数；不能填写未知字段。'
     return
   }
   try {
@@ -219,8 +205,9 @@ async function save() {
   savedConfirmed.value = false
   operation.value = 'save'
   try {
+    const config = JSON.parse(JSON.stringify(draft.value.config))
     const result = await request({ url: '/api/admin/ordinary-native-preset', method: 'put',
-      data: JSON.parse(JSON.stringify(draft.value)), errorFeedback: 'local' })
+      data: { schema: presetSchema(config.settings), config, note: draft.value.note }, errorFeedback: 'local' })
     if (!ownRequest(entry)) return
     if (result.status === 200 && install(result.data)) savedConfirmed.value = open.value
     else if (result.status === 403) error.value = '无权限保存共享预置。请核对当前账号。'

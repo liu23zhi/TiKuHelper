@@ -106,3 +106,63 @@ test('the modal close control returns to the preset entry', async () => {
   assert.equal(trigger.attributes('aria-expanded'), 'false')
   assert.equal(wrapper.find('[data-preset-draft-preview]').exists(), false)
 })
+
+test('advanced preferences save only explicit values, reload into the local generator, and can return to legacy v1', async () => {
+  const dialog = await openEditor()
+  const shared = dialog.get('form [data-native-advanced]')
+  const generator = dialog.get('[data-native-parameter-generator]')
+  const field = (area, key) => area.get(`select[name="${key}"]`)
+  const advanced = {
+    'common.settings.extension-enabled': false,
+    'common.settings.windows-answer-threads': 2,
+    'cx.new.study.enableAnswer': false,
+    'cx.new.study.enableAIFallbackAnswer': true,
+    'cx.new.study.useAsyncTikuSearch': false,
+    'cx.new.study.aiFallbackFailureAction': 'skip',
+    'cx.new.study.enableLocalQuestionCache': false,
+  }
+  for (const [key, value] of Object.entries(advanced)) {
+    assert.equal(field(shared, key).element.value, '')
+    await field(shared, key).setValue(String(value))
+  }
+  assert.deepEqual(writes, [])
+  const extendedConfig = config()
+  Object.assign(extendedConfig.settings, advanced)
+  assert.deepEqual(JSON.parse(dialog.get('[data-preset-draft-preview]').element.value), extendedConfig)
+  await dialog.get('form').trigger('submit')
+  await flushPromises()
+  assert.deepEqual(writes, [{ schema: 'ordinary-native-options/v2', config: extendedConfig, note: '保留说明' }])
+
+  await generator.get('input[name="nativePath"]').setValue('C:\\Tools\\chaoxing_plus.exe')
+  assert.equal(generator.get('[data-native-copy-cli]').element.disabled, false)
+  await generator.get('[data-native-load-preset]').trigger('click')
+  assert.equal(generator.get('[data-native-copy-cli]').element.disabled, true)
+  assert.equal(generator.get('[data-native-output-cli]').element.value, '')
+  assert.match(generator.text(), /仅支持原生 JSON/)
+  assert.equal(generator.get('[data-native-copy-json]').element.disabled, false)
+  assert.deepEqual(JSON.parse(generator.get('[data-native-output-json]').element.value), extendedConfig)
+
+  const editor = dialog.get('[data-preset-json-input]')
+  for (const invalid of [
+    { 'common.settings.extension-enabled': null },
+    { 'common.settings.windows-answer-threads': 5 },
+    { 'cx.new.study.aiFallbackFailureAction': 'ignore' },
+    { 'cx.new.study.enableExamAutoSubmit': true },
+  ]) {
+    const input = config()
+    Object.assign(input.settings, invalid)
+    await editor.setValue(JSON.stringify(input))
+    await dialog.get('[data-preset-json-apply]').trigger('click')
+    assert.ok(dialog.get('[data-preset-json-error]').text())
+    assert.deepEqual(JSON.parse(dialog.get('[data-preset-draft-preview]').element.value), extendedConfig)
+  }
+  await editor.setValue(JSON.stringify(config()))
+  await dialog.get('[data-preset-json-apply]').trigger('click')
+  assert.deepEqual(JSON.parse(dialog.get('[data-preset-draft-preview]').element.value), config())
+  await dialog.get('form').trigger('submit')
+  await flushPromises()
+  assert.deepEqual(writes[1], { schema: 'ordinary-native-options/v1', config: config(), note: '保留说明' })
+  await generator.get('[data-native-load-preset]').trigger('click')
+  assert.equal(generator.get('[data-native-copy-cli]').element.disabled, false)
+  assert.deepEqual(JSON.parse(generator.get('[data-native-output-json]').element.value), config())
+})

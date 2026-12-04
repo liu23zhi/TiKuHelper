@@ -2,6 +2,48 @@ export const panelPrefix = 'common.settings.windows-panel-'
 export const panelFields = ['enabled', 'collapsed', 'top', 'right', 'width', 'theme']
 export const numberLimits = { top: [0, 10000], right: [0, 10000], width: [320, 800] }
 const themes = ['pink', 'blue', 'green']
+const switchChoices = [[true, '启用'], [false, '停用']]
+const study = 'cx.new.study.'
+const browserFields = [
+  ['common.settings.extension-enabled', '启用浏览器扩展', switchChoices],
+  ['common.settings.windows-answer-threads', '答题并发数', [1, 2, 3, 4].map(n => [n, String(n)])],
+  [study + 'enableAnswer', '自动答题', switchChoices],
+  [study + 'enableAIFallbackAnswer', 'AI 兜底搜题', switchChoices],
+  [study + 'useAsyncTikuSearch', '搜题方式', [[true, '异步'], [false, '同步']]],
+  [study + 'aiFallbackFailureAction', 'AI 兜底失败后', [['pause', '停留当前页'], ['skip', '继续后续流程']]],
+  [study + 'enableLocalQuestionCache', '本地题库缓存', switchChoices],
+]
+export const advancedFields = browserFields.map(([key, label, choices]) => ({ key, label, choices }))
+export const numericSettingKeys = new Set([
+  ...Object.keys(numberLimits).map(key => panelPrefix + key),
+  'common.settings.windows-answer-threads',
+])
+const v1 = 'ordinary-native-options/v1'
+const v2 = 'ordinary-native-options/v2'
+const panelSettingKeys = panelFields.map(key => panelPrefix + key)
+
+export function getAdvancedSettings(settings) {
+  return Object.fromEntries(advancedFields.filter(({ key }) => Object.hasOwn(settings, key))
+    .map(({ key }) => [key, settings[key]]))
+}
+
+function validAdvanced(settings) {
+  return settings !== null && typeof settings === 'object' && !Array.isArray(settings)
+    && Object.entries(settings).every(([name, value]) =>
+      advancedFields.find(({ key }) => key === name)?.choices.some(([allowed]) => allowed === value))
+}
+
+export function presetSchema(settings) {
+  return Object.keys(getAdvancedSettings(settings)).length ? v2 : v1
+}
+
+export function validOrdinaryNativeConfig(config) {
+  if (!config || Array.isArray(config) || Object.keys(config).length !== 2
+    || !Object.hasOwn(config, 'dataDir') || !Object.hasOwn(config, 'settings')
+    || !isOrdinaryWindowsPath(config.dataDir) || !validPanel(config.settings)) return false
+  const advanced = Object.fromEntries(Object.entries(config.settings).filter(([key]) => !panelSettingKeys.includes(key)))
+  return validAdvanced(advanced)
+}
 
 // Keep this subset aligned with the standalone Windows parameter generator and the preset API.
 export function isOrdinaryWindowsPath(value, executable = false) {
@@ -45,14 +87,17 @@ function quoteWindowsArgument(value) {
   return '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1') + '"'
 }
 
-export function buildOrdinaryNativeOutputs({ nativePath, dataDir, enabled, collapsed, top, right, width, theme }) {
-  if (!isOrdinaryWindowsPath(nativePath, true)) throw new Error('请填写有效的 chaoxing_plus.exe 完整路径。')
+export function buildOrdinaryNativeOutputs({ nativePath, dataDir, enabled, collapsed, top, right, width, theme, advanced = {} }) {
+  if (!validAdvanced(advanced)) throw new Error('普通会话设置无效。')
+  const jsonOnly = Object.keys(advanced).length > 0
+  if (!jsonOnly && !isOrdinaryWindowsPath(nativePath, true)) throw new Error('请填写有效的 chaoxing_plus.exe 完整路径。')
   if (!isOrdinaryWindowsPath(dataDir)) throw new Error('请输入有效的普通 Windows 数据目录。')
+  if (typeof enabled !== 'boolean' || typeof collapsed !== 'boolean') throw new Error('请选择有效的面板开关。')
   if (!themes.includes(theme)) throw new Error('请选择支持的面板主题。')
   const topValue = integerField(top, 'top', '顶部距离')
   const rightValue = integerField(right, 'right', '右侧距离')
   const widthValue = integerField(width, 'width', '宽度')
-  const cli = [
+  const cli = jsonOnly ? '' : [
     quoteWindowsArgument(nativePath), '--data-dir', quoteWindowsArgument(dataDir),
     enabled ? '--panel' : '--no-panel', collapsed ? '--panel-collapsed' : '--panel-expanded',
     '--panel-top', topValue, '--panel-right', rightValue, '--panel-width', widthValue, '--panel-theme', theme,
@@ -61,6 +106,7 @@ export function buildOrdinaryNativeOutputs({ nativePath, dataDir, enabled, colla
     [panelPrefix + 'enabled']: enabled, [panelPrefix + 'collapsed']: collapsed,
     [panelPrefix + 'top']: topValue, [panelPrefix + 'right']: rightValue,
     [panelPrefix + 'width']: widthValue, [panelPrefix + 'theme']: theme,
+    ...advanced,
   } }, null, 2)
-  return { cli, json }
+  return { cli, json, jsonOnly }
 }
