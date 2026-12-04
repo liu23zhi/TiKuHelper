@@ -173,32 +173,61 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 	// The authenticated script form defaults do not reuse or modify the ordinary export.
 	const getDefaults = "/api/script-interaction-defaults"
 	const putDefaults = "/api/admin/script-interaction-defaults"
+	const key = "script_interaction_defaults_v1"
 	const manual = `{"answerMode":"manual"}`
 	const automatic = `{"answerMode":"auto"}`
-	request("GET", getDefaults, "", own, nil, 401)
-	request("PUT", putDefaults, manual, own, nil, 401)
-	assertPreset(automatic, request("GET", getDefaults, "", own, &member, 200))
-	request("PUT", putDefaults, manual, own, &member, 403)
-	request("PUT", putDefaults, manual, "cross-site", &admin, 403)
-	assertPreset(automatic, request("GET", getDefaults, "", own, &member, 200))
+	const manualLegacy = `{"answerMode":"manual","answerKey":"","exitKey":"","panelMode":"always","panelKey":""}`
+	const initial = `{"answerMode":"auto","answerKey":"","exitKey":"","panelMode":"always","panelKey":""}`
+	const input = `{"panelMode":"hold","exitKey":"f24","answerKey":"shift+ctrl+x","answerMode":"manual","panelKey":"Alt+up"}`
+	const configured = `{"answerMode":"manual","answerKey":"Ctrl+Shift+X","exitKey":"F24","panelMode":"hold","panelKey":"Alt+ArrowUp"}`
+	const hidden = `{"answerMode":"auto","answerKey":"","exitKey":"","panelMode":"never","panelKey":""}`
 
-	assertPreset(manual, request("PUT", putDefaults, manual, own, &admin, 200))
-	assertPreset(manual, request("GET", getDefaults, "", own, &member, 200))
+	request("GET", getDefaults, "", own, nil, 401)
+	request("PUT", putDefaults, input, own, nil, 401)
+	assertPreset(initial, request("GET", getDefaults, "", own, &member, 200))
+	request("PUT", putDefaults, input, own, &member, 403)
+	request("PUT", putDefaults, input, "cross-site", &admin, 403)
+	assertPreset(initial, request("GET", getDefaults, "", own, &member, 200))
+
+	// Existing settings can contain the old raw mode rather than a JSON object.
+	if err := db.Create(&entity.SystemSetting{Key: key, Value: "manual"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertPreset(manualLegacy, request("GET", getDefaults, "", own, &member, 200))
+	assertPreset(configured, request("PUT", putDefaults, input, own, &admin, 200))
+	assertPreset(configured, request("GET", getDefaults, "", own, &member, 200))
 	for _, invalid := range []string{
 		`{}`, `[]`, `null`, `{"answerMode":null}`, `{"answerMode":true}`,
 		`{"answerMode":"MANUAL"}`, `{"answerMode":" manual "}`, `{"AnswerMode":"manual"}`,
 		`{"answerMode":"auto","answerMode":"manual"}`, `{"answerMode":"manual","extra":true}`,
+		`{"answerMode":"auto","answerKey":"","exitKey":"","panelMode":"always"}`,
 		manual + `{}`,
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":""`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":null`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":["F4"]`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":"shift+ctrl+x"`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":"Alt+F4"`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":"Alt+Space"`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":"Alt+Alt+Up"`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":"Alt"`, 1),
+		strings.Replace(configured, `"panelKey":"Alt+ArrowUp"`, `"panelKey":"F25"`, 1),
+		strings.Replace(configured, `"hold"`, `"sometimes"`, 1),
+		strings.Replace(configured, `"exitKey":"F24"`, `"exitKey":"Ctrl+Shift+W"`, 1),
+		strings.Replace(configured, `"exitKey":"F24"`, `"exitKey":"Alt+ArrowUp"`, 1),
+		strings.Replace(configured, `"answerKey":"Ctrl+Shift+X"`, `"answerKey":""`, 1),
 	} {
 		request("PUT", putDefaults, invalid, own, &admin, 400)
 	}
 	request("PUT", putDefaults, strings.Repeat(" ", 8192)+manual, own, &admin, 413)
-	assertPreset(manual, request("GET", getDefaults, "", own, &member, 200))
+	assertPreset(configured, request("GET", getDefaults, "", own, &member, 200))
 	assertPreset(updated, request("GET", getPath, "", own, &member, 200))
-	assertPreset(automatic, request("PUT", putDefaults, automatic, own, &admin, 200))
-	assertPreset(automatic, request("GET", getDefaults, "", own, &member, 200))
+	assertPreset(hidden, request("PUT", putDefaults, hidden, own, &admin, 200))
+	assertPreset(hidden, request("GET", getDefaults, "", own, &member, 200))
+	assertPreset(manualLegacy, request("PUT", putDefaults, manual, own, &admin, 200))
+	assertPreset(initial, request("PUT", putDefaults, automatic, own, &admin, 200))
+	assertPreset(initial, request("GET", getDefaults, "", own, &member, 200))
 	var count int64
-	if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": "script_interaction_defaults_v1"}).Count(&count).Error; err != nil || count != 1 {
+	if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": key}).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("expected a single independent default setting, got %d (%v)", count, err)
 	}
 }

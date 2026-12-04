@@ -18,7 +18,7 @@ const answerModeWrites = []
 const reads = [], writes = [], purchases = [], redemptions = [], updates = [], policyWrites = [], deletes = [], shortWrites = [], mounts = []
 let holdReads = false, holdWrites = false, activationPriceFixture = 12.345678
 let allowFullNeverExpire = true, allowShortNeverExpire = false
-let answerModeFixture = 'auto'
+let answerModeFixture = 'auto', interactionDefaultsFixture
 let domainFormatsFixture = ['*.example.test']
 let reservedPrefixesFixture
 let listFixture = [row('现有脚本', 111)]
@@ -31,10 +31,10 @@ api.exports = {
     return new Promise(resolve => reads.push({ params, resolve }))
   },
   getScriptVersions: async () => okay([{ id: 5, version: 'synthetic', nativeLeaseProtocol: true, isCurrent: true }]),
-  getScriptInteractionDefaults: async () => answerModeFixture ? okay({ answerMode: answerModeFixture }) : { status: 503 },
+  getScriptInteractionDefaults: async () => interactionDefaultsFixture ? okay(interactionDefaultsFixture) : answerModeFixture ? okay({ answerMode: answerModeFixture }) : { status: 503 },
   updateScriptInteractionDefaults: async payload => {
     answerModeWrites.push(payload)
-    answerModeFixture = payload.answerMode
+    interactionDefaultsFixture = payload
     return okay(payload)
   },
   getScriptDomainSettings: async () => okay({ domains: ['*.example.test'] }),
@@ -101,7 +101,7 @@ afterEach(async () => {
   allowFullNeverExpire = true; allowShortNeverExpire = false
   domainFormatsFixture = ['*.example.test']
   reservedPrefixesFixture = undefined
-  answerModeFixture = 'auto'
+  answerModeFixture = 'auto'; interactionDefaultsFixture = undefined
   answerModeWrites.length = 0
 })
 
@@ -964,7 +964,8 @@ test('script interaction settings apply the admin default and validate the visib
   document.querySelector('[data-script-answer-mode] [value="auto"]').click()
   await settle()
   assert.equal(document.querySelector('[data-script-shortcut="answerKey"]'), null)
-  assert.ok(document.querySelector('[data-script-parameter-preview]').readOnly)
+  assert.equal(document.querySelector('[data-script-parameter-preview]'), null)
+  assert.doesNotMatch(document.body.textContent, /参数预览/)
   editor.vm.$emit('ok')
   assert.deepEqual(writes[0].payload.parameters, {
     'common.settings.windows-answer-mode': 'auto',
@@ -1003,20 +1004,92 @@ test('script interaction settings can clear a historical shortcut without changi
 })
 
 
-test('script interaction settings keep the admin default separate from script writes', async () => {
-  const { state, page } = await open()
-  const adminManual = document.querySelector('[data-script-admin-answer-mode] [value="manual"]')
-  assert.ok(adminManual)
-  adminManual.click()
+test('script interaction settings preview follows the admin role even in the self view', async () => {
+  const { state, page } = await open(admin, 'self')
+  assert.equal(page.find('[data-script-admin-answer-save]').exists(), false)
+  state.openCreate()
   await settle()
-  page.get('[data-script-admin-answer-save]').element.click()
+  const preview = document.querySelector('[data-script-parameter-preview]')
+  assert.ok(preview?.readOnly)
+  assert.equal(JSON.parse(preview.value)['common.settings.windows-answer-mode'], 'auto')
+  assert.match(document.body.textContent, /复制参数预览/)
+})
+
+test('script interaction settings save full admin defaults and apply them to new but not existing scripts', async () => {
+  const existingParams = {
+    'common.settings.windows-answer-mode': 'auto', 'common.settings.windows-panel-enabled': false,
+    'script.ui.panelMode': 'never', 'script.ui.exitShortcut': 'F6', extra: { enabled: true },
+  }
+  listFixture = [{ ...row('已有脚本', 111), presetParams: existingParams }]
+  interactionDefaultsFixture = { answerMode: 'auto', answerKey: '', exitKey: '', panelMode: 'always', panelKey: '' }
+  const { page } = await open()
+  const choose = (group, value) => {
+    const input = document.querySelector(`[data-script-admin-${group}-mode] [value="${value}"]`)
+    assert.ok(input, `admin default offers ${group}=${value}`)
+    input.click()
+  }
+  const shortcut = name => document.querySelector(`[data-script-shortcut="${name}"]`)
+  const save = () => page.get('[data-script-admin-answer-save]').element.click()
+  assert.equal(shortcut('adminAnswerKey'), null)
+  assert.equal(shortcut('adminPanelKey'), null)
+  assert.ok(shortcut('adminExitKey'), 'admin can set the optional exit shortcut')
+  choose('answer', 'manual')
+  choose('panel', 'never')
   await settle()
-  assert.deepEqual(answerModeWrites, [{ answerMode: 'manual' }])
+  assert.equal(shortcut('adminPanelKey'), null)
+  choose('panel', 'hold')
+  await settle()
+  assert.ok(shortcut('adminAnswerKey')?.required)
+  assert.ok(shortcut('adminPanelKey')?.required)
+  save()
+  await settle()
+  assert.deepEqual(answerModeWrites, [], 'required shortcuts must be set before saving')
+  recordInteractionKey(shortcut('adminAnswerKey'), 'k', { ctrlKey: true })
+  recordInteractionKey(shortcut('adminExitKey'), 'F8')
+  recordInteractionKey(shortcut('adminPanelKey'), 'k', { ctrlKey: true })
+  await settle()
+  save()
+  await settle()
+  assert.deepEqual(answerModeWrites, [], 'duplicate active shortcuts must not be saved')
+  recordInteractionKey(shortcut('adminPanelKey'), 'F9')
+  await settle()
+  save()
+  await settle()
+  assert.deepEqual(answerModeWrites, [{ answerMode: 'manual', answerKey: 'Ctrl+K', exitKey: 'F8', panelMode: 'hold', panelKey: 'F9' }])
   assert.deepEqual(writes, [])
   assert.deepEqual(updates, [])
+
+  listFixture = [{ ...row('已有脚本', normal.id), presetParams: existingParams }]
+  const { state, page: userPage } = await open(normal, 'self')
+  holdWrites = true
   state.openCreate()
   await settle()
   assert.equal(document.querySelector('[data-script-answer-mode] [value="manual"]').checked, true)
+  assert.equal(document.querySelector('[data-script-panel-mode] [value="hold"]').checked, true)
+  assert.equal(shortcut('answerKey').value, 'Ctrl+K')
+  assert.equal(shortcut('exitKey').value, 'F8')
+  assert.equal(shortcut('panelKey').value, 'F9')
+  assert.equal(userPage.find('[data-script-admin-answer-save]').exists(), false)
+  assert.equal(document.querySelector('[data-script-parameter-preview]'), null)
+  state.setFormField('name', '继承管理员默认值的新脚本')
+  scriptEditor(userPage).vm.$emit('ok')
+  assert.deepEqual(writes[0].payload.parameters, {
+    'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'Ctrl+K',
+    'common.settings.windows-panel-enabled': false, 'script.ui.panelMode': 'hold',
+    'script.ui.exitShortcut': 'F8', 'script.ui.panelShortcut': 'F9',
+  })
+  writes[0].resolve(okay({}))
+  await settle()
+
+  state.openEdit(state.rows[0])
+  await settle()
+  assert.equal(document.querySelector('[data-script-answer-mode] [value="auto"]').checked, true)
+  assert.equal(document.querySelector('[data-script-panel-mode] [value="never"]').checked, true)
+  assert.equal(shortcut('exitKey').value, 'F6')
+  scriptEditor(userPage).vm.$emit('ok')
+  await settle()
+  assert.equal(updates.length, 1)
+  assert.equal(Object.hasOwn(updates[0], 'parameters'), false, 'an unrelated edit does not rewrite the stored settings')
 })
 
 test('script interaction settings let a user explicitly choose if the read fails', async () => {

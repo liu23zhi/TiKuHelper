@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"regexp"
+	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
@@ -16,15 +19,18 @@ const (
 	scriptInteractionDefaultsKey     = "script_interaction_defaults_v1"
 )
 
-var ErrInvalidScriptInteractionDefaults = errors.New("答题模式只能是 auto 或 manual")
+var (
+	ErrInvalidScriptInteractionDefaults = errors.New("脚本交互默认值不符合配置格式")
+	interactionShortcutBase             = regexp.MustCompile(`^(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))$`)
+)
 
-// ScriptInteractionDefaults is a starting value for new forms, not a launch setting.
+// ScriptInteractionDefaults is a set of initial form values, not launch settings.
 type ScriptInteractionDefaults struct {
 	AnswerMode string `json:"answerMode"`
-}
-
-func (defaults ScriptInteractionDefaults) valid() bool {
-	return defaults.AnswerMode == "auto" || defaults.AnswerMode == "manual"
+	AnswerKey  string `json:"answerKey"`
+	ExitKey    string `json:"exitKey"`
+	PanelMode  string `json:"panelMode"`
+	PanelKey   string `json:"panelKey"`
 }
 
 func GetScriptInteractionDefaults(db *gorm.DB) (ScriptInteractionDefaults, error) {
@@ -33,46 +39,170 @@ func GetScriptInteractionDefaults(db *gorm.DB) (ScriptInteractionDefaults, error
 		return ScriptInteractionDefaults{}, err
 	}
 	if !exists {
-		return ScriptInteractionDefaults{AnswerMode: "auto"}, nil
+		return ScriptInteractionDefaults{AnswerMode: "auto", PanelMode: "always"}, nil
 	}
-	defaults := ScriptInteractionDefaults{AnswerMode: row.Value}
-	if !defaults.valid() {
-		return ScriptInteractionDefaults{}, ErrInvalidScriptInteractionDefaults
+	if row.Value == "auto" || row.Value == "manual" {
+		return ScriptInteractionDefaults{AnswerMode: row.Value, PanelMode: "always"}, nil
 	}
-	return defaults, nil
+	defaults, _, err := parseScriptInteractionDefaults([]byte(row.Value))
+	return defaults, err
 }
 
 func SaveScriptInteractionDefaults(db *gorm.DB, raw []byte) (ScriptInteractionDefaults, error) {
-	defaults, err := parseScriptInteractionDefaults(raw)
+	defaults, legacy, err := parseScriptInteractionDefaults(raw)
 	if err != nil {
 		return ScriptInteractionDefaults{}, err
 	}
-	row := entity.SystemSetting{Key: scriptInteractionDefaultsKey, Value: defaults.AnswerMode, Remark: "新建脚本的答题模式初始值"}
+	// Keep the previous representation for mode-only requests. They set a mode
+	// without any shortcut or panel override; a legacy manual mode needs no key.
+	value := defaults.AnswerMode
+	if !legacy {
+		encoded, err := json.Marshal(defaults)
+		if err != nil {
+			return ScriptInteractionDefaults{}, err
+		}
+		value = string(encoded)
+	}
+	row := entity.SystemSetting{Key: scriptInteractionDefaultsKey, Value: value, Remark: "新建脚本的交互初始值"}
 	err = db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "key"}},
-		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+		DoUpdates: clause.AssignmentColumns([]string{"value", "remark", "updated_at"}),
 	}).Create(&row).Error
 	return defaults, err
 }
 
-func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, error) {
-	// Decode the exact one-member shape so unknown and duplicate keys cannot be silently accepted.
+func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, bool, error) {
+	// Decode exact string members; do not accept duplicates, unknown fields,
+	// nulls, case variants of field names, partial bundles, or trailing JSON.
 	var defaults ScriptInteractionDefaults
+	fields := map[string]*string{
+		"answerMode": &defaults.AnswerMode,
+		"answerKey":  &defaults.AnswerKey,
+		"exitKey":    &defaults.ExitKey,
+		"panelMode":  &defaults.PanelMode,
+		"panelKey":   &defaults.PanelKey,
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
-		return defaults, ErrInvalidScriptInteractionDefaults
+		return defaults, false, ErrInvalidScriptInteractionDefaults
 	}
-	if key, err := decoder.Token(); err != nil || key != "answerMode" {
-		return defaults, ErrInvalidScriptInteractionDefaults
-	}
-	if err := decoder.Decode(&defaults.AnswerMode); err != nil || !defaults.valid() {
-		return defaults, ErrInvalidScriptInteractionDefaults
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, _ := key.(string)
+		dest, ok := fields[name]
+		if err != nil || !ok {
+			return defaults, false, ErrInvalidScriptInteractionDefaults
+		}
+		value, err := decoder.Token()
+		s, ok := value.(string)
+		if err != nil || !ok {
+			return defaults, false, ErrInvalidScriptInteractionDefaults
+		}
+		*dest = s
+		delete(fields, name)
 	}
 	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
-		return defaults, ErrInvalidScriptInteractionDefaults
+		return defaults, false, ErrInvalidScriptInteractionDefaults
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return defaults, ErrInvalidScriptInteractionDefaults
+		return defaults, false, ErrInvalidScriptInteractionDefaults
 	}
-	return defaults, nil
+	if defaults.AnswerMode != "auto" && defaults.AnswerMode != "manual" {
+		return defaults, false, fmt.Errorf("%w：答题模式只能是 auto 或 manual", ErrInvalidScriptInteractionDefaults)
+	}
+	if len(fields) == 4 {
+		defaults.PanelMode = "always"
+		return defaults, true, nil
+	}
+	if len(fields) != 0 || (defaults.PanelMode != "always" && defaults.PanelMode != "hold" && defaults.PanelMode != "never") {
+		return defaults, false, ErrInvalidScriptInteractionDefaults
+	}
+	used := make(map[string]string, 3)
+	for _, shortcut := range []struct {
+		label    string
+		key      *string
+		active   bool
+		required bool
+	}{
+		{"答题按键", &defaults.AnswerKey, defaults.AnswerMode == "manual", defaults.AnswerMode == "manual"},
+		{"自毁按键", &defaults.ExitKey, true, false},
+		{"显示面板按键", &defaults.PanelKey, defaults.PanelMode == "hold", defaults.PanelMode == "hold"},
+	} {
+		if *shortcut.key == "" {
+			if shortcut.required {
+				return defaults, false, fmt.Errorf("%w：请录制%s", ErrInvalidScriptInteractionDefaults, shortcut.label)
+			}
+			continue
+		}
+		key := normalizeScriptInteractionShortcut(*shortcut.key)
+		if key == "" {
+			return defaults, false, fmt.Errorf("%w：%s不受支持", ErrInvalidScriptInteractionDefaults, shortcut.label)
+		}
+		*shortcut.key = key
+		if shortcut.active {
+			if other, exists := used[key]; exists {
+				return defaults, false, fmt.Errorf("%w：%s不能与%s相同", ErrInvalidScriptInteractionDefaults, shortcut.label, other)
+			}
+			used[key] = shortcut.label
+		}
+	}
+	return defaults, false, nil
+}
+
+// Keep the accepted keys and modifier order aligned with the web recorder
+// (web/src/utils/scriptInteraction.mjs). OS-reserved combinations stay invalid.
+func normalizeScriptInteractionShortcut(value string) string {
+	modifiers := [...]string{"Ctrl", "Alt", "Shift"}
+	var used [3]bool
+	base := ""
+	for _, part := range strings.Split(value, "+") {
+		modifier := -1
+		for i, name := range modifiers {
+			if strings.EqualFold(name, part) {
+				modifier = i
+				break
+			}
+		}
+		if modifier >= 0 {
+			if used[modifier] {
+				return ""
+			}
+			used[modifier] = true
+			continue
+		}
+		if base != "" {
+			return ""
+		}
+		switch strings.ToLower(part) {
+		case " ":
+			base = "Space"
+		case "up", "down", "left", "right":
+			part = "arrow" + part
+			fallthrough
+		default:
+			if upper := strings.ToUpper(part); interactionShortcutBase.MatchString(upper) {
+				base = upper
+			} else {
+				for _, name := range [...]string{"Space", "Enter", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"} {
+					if strings.ToLower(part) == strings.ToLower(name) {
+						base = name
+						break
+					}
+				}
+			}
+		}
+		if base == "" {
+			return ""
+		}
+	}
+	if base == "" || (used[0] && base == "W") || (used[1] && (base == "Space" || (len(base) > 1 && base[0] == 'F'))) {
+		return ""
+	}
+	keys := make([]string, 0, 4)
+	for i, name := range modifiers {
+		if used[i] {
+			keys = append(keys, name)
+		}
+	}
+	return strings.Join(append(keys, base), "+")
 }
