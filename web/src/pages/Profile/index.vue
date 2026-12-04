@@ -7,7 +7,8 @@
   >
     <ConsolePageHeading title="个人中心" description="查看账号状态，更新个人资料与登录绑定信息。">
       <template #actions>
-      <a-button @click="renderHandlers.loadProfile" :loading="loading">刷新</a-button>
+        <WebAgreementReview />
+        <a-button @click="renderHandlers.loadProfile" :loading="loading">刷新</a-button>
       </template>
     </ConsolePageHeading>
 
@@ -311,6 +312,7 @@
 import { computed, defineComponent, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
+import WebAgreementReview from '@/components/WebAgreementReview.vue'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { message } from 'ant-design-vue'
 import {
@@ -1201,7 +1203,7 @@ export default defineComponent({
       ipLocations, phoneLocations, normalizeLocationKey, formatValueWithLocation, roleText, statusText,
     }
   },
-  components: { AccountCard, ClosureGuide, MainlandPhoneInput, RequestFailureAlert },
+  components: { AccountCard, ClosureGuide, MainlandPhoneInput, RequestFailureAlert, WebAgreementReview },
 })
 </script>
 

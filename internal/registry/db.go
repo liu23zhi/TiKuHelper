@@ -36,6 +36,7 @@ var databaseScheduler *dbqueue.Scheduler
 var once sync.Once
 var idempotencyCleanupStop func()
 var loginAttemptCleanupStop func()
+var webAgreementCleanupStop func()
 
 // CloseDB close db
 func CloseDB() error {
@@ -46,6 +47,10 @@ func CloseDB() error {
 	if loginAttemptCleanupStop != nil {
 		loginAttemptCleanupStop()
 		loginAttemptCleanupStop = nil
+	}
+	if webAgreementCleanupStop != nil {
+		webAgreementCleanupStop()
+		webAgreementCleanupStop = nil
 	}
 	if databaseScheduler != nil {
 		databaseScheduler.Close()
@@ -1231,6 +1236,9 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	// 所以清理任务挂了只会让表变大，不会让限流失效。
 	if loginAttemptCleanupStop == nil {
 		loginAttemptCleanupStop = service.StartLoginAttemptCleanup(db, service.LoginAttemptCleanupInterval)
+	}
+	if webAgreementCleanupStop == nil {
+		webAgreementCleanupStop = service.StartWebAgreementReceiptCleanup(db)
 	}
 	return db
 }

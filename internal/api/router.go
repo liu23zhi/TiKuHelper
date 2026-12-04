@@ -71,6 +71,10 @@ func SetAPIRouter(router *gin.Engine) {
 	// 方向与黑名单的 fail-open 相反 —— 拿不到规则时凭空给出豁免是错的。
 	apiRouter.Use(middleware.WhitelistIP())
 
+	apiRouter.GET("/agreements/web-consent", controller.WebBrowserAgreement)
+	apiRouter.POST("/agreements/web-consent", middleware.BodyLimit(1024), controller.WebBrowserAgreement)
+	apiRouter.GET("/user/agreement", controller.Auth, controller.WebAccountAgreement)
+	apiRouter.POST("/user/agreement", controller.Auth, middleware.BodyLimit(1024), controller.WebAccountAgreement)
 	apiRouter.POST("/agreements/devices", controller.EnrollAgreementDevice)
 	apiRouter.GET("/agreements/current", controller.CurrentAgreement)
 	apiRouter.GET("/agreements/contacts", controller.AgreementPublicContacts)

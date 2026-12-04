@@ -1,0 +1,254 @@
+const { test, afterEach } = require('node:test')
+const assert = require('node:assert/strict')
+const Module = require('node:module')
+require('../helpers/vue-dom.cjs')
+const { mount, flushPromises } = require('@vue/test-utils')
+const { nextTick } = require('vue')
+const { createMemoryHistory, createRouter } = require('vue-router')
+const Antd = require('ant-design-vue')
+
+const user = require('../../src/utils/currentUser.js')
+const userA = { id: 42, username: 'fixture-a', role: 'user', status: 'active' }
+const userB = { id: 56, username: 'fixture-b', role: 'user', status: 'active' }
+const apiPath = require.resolve('../../src/api/TikuComponentApi.js')
+const api = new Module(apiPath)
+api.loaded = true
+api.exports = {
+  getCurrentUser: async () => ({ status: 200, data: user.getStoredCurrentUser() }),
+  getPublicRegisterStatus: async () => ({ status: 200, data: { registerEnabled: true } }),
+  getMyLocations: async () => ({ status: 200, data: {} }),
+}
+require.cache[apiPath] = api
+const levelPath = require.resolve('../../src/api/UserLevelApi.js')
+const levelApi = new Module(levelPath)
+levelApi.loaded = true
+levelApi.exports = { getMyUserLevel: async () => ({ status: 404 }) }
+require.cache[levelPath] = levelApi
+const App = require('../../src/App.vue')
+const LoginLayout = require('../../src/layout/LoginLayout.vue')
+const Profile = require('../../src/pages/Profile/index.vue')
+const productionRouter = require('../../src/router/router.js').default
+
+const browser = '/api/agreements/web-consent'
+const account = '/api/user/agreement'
+const release = { version: 'v1.0', summary: '协议摘要', body: '已发布正文 <em>只当文本</em>', content_hash: 'a'.repeat(64), publishedAt: '2026-12-04T13:10:00Z' }
+const amended = { ...release, version: 'v1.1', body: '新的正式协议', content_hash: 'b'.repeat(64) }
+const accepted = (agreement, userId) => ({
+  accepted: true, version: agreement.version, content_hash: agreement.content_hash, acceptedAt: '2026-12-04T13:11:00Z',
+  ...(userId ? { userId } : {}),
+})
+const response = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body })
+const originalFetch = global.fetch
+const wrappers = []
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+
+function respond(fn) {
+  const calls = []
+  global.fetch = async (path, options) => {
+    const call = { path, method: options.method, data: options.body && JSON.parse(options.body), signal: options.signal }
+    calls.push(call)
+    assert.equal(options.cache, 'no-store')
+    assert.equal(options.redirect, 'error')
+    assert.ok(path === browser || path === account)
+    assert.equal(options.credentials, 'same-origin')
+    return fn(call)
+  }
+  return calls
+}
+
+async function settle() { await flushPromises(); await nextTick(); await flushPromises() }
+async function open(path = '/login') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{
+      path: '/login',
+      component: LoginLayout,
+      meta: productionRouter.resolve('/login').meta,
+      children: [{ path: '', component: { template: '<button data-login-fixture>登录表单</button>' } }],
+    }, {
+      path: '/profile',
+      component: Profile,
+      meta: productionRouter.resolve('/profile').meta,
+    }],
+  })
+  await router.push(path)
+  const wrapper = mount(App, {
+    attachTo: document.body,
+    global: {
+      plugins: [router, Antd],
+      stubs: {
+        ClosureGuide: true,
+        ConsoleSummaryGrid: { template: '<div><slot /></div>' },
+      },
+    },
+  })
+  wrappers.push(wrapper)
+  await settle()
+  return { wrapper, router }
+}
+const accept = wrapper => wrapper.get('button[data-web-agreement-accept]')
+const modal = wrapper => wrapper.get('[role="dialog"][data-web-agreement]')
+afterEach(() => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  window.localStorage.clear()
+  document.body.replaceChildren()
+  global.fetch = originalFetch
+})
+
+test('first Web open hides login until explicit server-confirmed browser assent and never repeats on a reload with a receipt', async () => {
+  const save = deferred()
+  let receipt = false
+  const calls = respond(({ path, method }) => {
+    assert.equal(path, browser)
+    if (method === 'GET') return response(200, { agreement: release, accepted: receipt })
+    return save.promise
+  })
+  const { wrapper } = await open()
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  assert.equal(wrapper.find('a[href="/agreement-support"]').exists(), false)
+  assert.match(modal(wrapper).text(), /v1\.0/)
+  assert.equal(modal(wrapper).get('pre').text(), release.body)
+  assert.equal(modal(wrapper).find('em').exists(), false)
+  assert.equal(document.activeElement, modal(wrapper).element)
+  await modal(wrapper).trigger('keydown', { key: 'Escape' })
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  assert.equal(calls.length, 1)
+  await accept(wrapper).trigger('click')
+  assert.equal(accept(wrapper).element.disabled, true)
+  assert.deepEqual(calls.map(({ method, data }) => ({ method, data })), [
+    { method: 'GET', data: undefined },
+    { method: 'POST', data: { version: 'v1.0', content_hash: 'a'.repeat(64) } },
+  ])
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  receipt = true
+  save.resolve(response(200, accepted(release)))
+  await settle()
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  assert.equal(wrapper.find('a[href="/agreement-support"]').exists(), false)
+  const reopened = await open()
+  assert.equal(reopened.wrapper.find('[data-login-fixture]').exists(), true)
+  assert.equal(reopened.wrapper.find('[data-web-agreement]').exists(), false)
+  assert.equal(calls.length, 3)
+})
+
+test('a newer release replaces the stale dialog without auto-assent, and a failed mutation requires a status read before resubmission', async () => {
+  let published = release
+  let mutation = 0
+  const calls = respond(({ method }) => {
+    if (method === 'GET') return response(200, { agreement: published, accepted: false })
+    if (++mutation === 1) {
+      published = amended
+      return response(409, { code: 'version_conflict' })
+    }
+    return response(503)
+  })
+  const { wrapper } = await open()
+  await accept(wrapper).trigger('click')
+  await settle()
+  assert.equal(modal(wrapper).get('pre').text(), amended.body)
+  assert.equal(mutation, 1)
+  await accept(wrapper).trigger('click')
+  await settle()
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), false)
+  assert.match(modal(wrapper).text(), /未能确认/)
+  assert.equal(wrapper.find('button[data-web-agreement-accept]').exists(), false)
+  await wrapper.get('button[data-web-agreement-retry]').trigger('click')
+  await settle()
+  assert.deepEqual(calls.map(c => [c.method, c.data?.version]), [
+    ['GET', undefined], ['POST', 'v1.0'], ['GET', undefined], ['POST', 'v1.1'], ['GET', undefined],
+  ])
+})
+
+test('browser assent does not attest the account, and changing account retires pending responses before rendering personal center', async () => {
+  const pending = deferred()
+  const calls = respond(({ path, method, data }) => {
+    if (path === browser) return response(200, { agreement: release, accepted: true })
+    if (method === 'POST') return data.userId === userA.id ? pending.promise : response(200, accepted(release, userB.id))
+    return response(200, { agreement: release, accepted: false, userId: user.getStoredCurrentUser().id })
+  })
+  const { wrapper, router } = await open()
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
+  user.setStoredCurrentUser(userA)
+  await router.push('/profile')
+  await settle()
+  assert.match(modal(wrapper).text(), /当前账号/)
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
+  await accept(wrapper).trigger('click')
+  assert.deepEqual(calls.at(-1).data, { version: 'v1.0', content_hash: 'a'.repeat(64), userId: userA.id })
+  const retired = calls.at(-1).signal
+  user.setStoredCurrentUser(userB)
+  await settle()
+  assert.equal(retired.aborted, true)
+  pending.resolve(response(200, accepted(release, userA.id)))
+  await settle()
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
+  await accept(wrapper).trigger('click')
+  await settle()
+  assert.deepEqual(calls.at(-1).data, { version: 'v1.0', content_hash: 'a'.repeat(64), userId: userB.id })
+  assert.equal(wrapper.findComponent(Profile).exists(), true)
+})
+
+test('no published version does not gate login or write a receipt; profile viewer distinguishes it from errors', async () => {
+  let failsRead = false
+  const calls = respond(({ path }) => {
+    if (path === browser) return response(200, { agreement: null, accepted: false })
+    return failsRead
+      ? response(503)
+      : response(200, { agreement: null, accepted: false, userId: userA.id })
+  })
+  const { wrapper, router } = await open()
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  user.setStoredCurrentUser(userA)
+  await router.push('/profile')
+  await settle()
+  assert.equal(wrapper.get('h1').text(), '个人中心')
+  const trigger = wrapper.get('button[data-profile-agreement]')
+  assert.match(trigger.text(), /查看用户协议/)
+  failsRead = true
+  await trigger.trigger('click')
+  await settle()
+  const review = document.querySelector('[data-web-agreement-review]')
+  assert.match(review.textContent, /未能读取/)
+  assert.doesNotMatch(review.textContent, /尚未发布/)
+  failsRead = false
+  review.querySelector('button[data-web-agreement-review-retry]').click()
+  await settle()
+  assert.match(review.textContent, /尚未发布正式协议/)
+  assert.deepEqual(calls.map(c => [c.path, c.method]), [
+    [browser, 'GET'], [account, 'GET'], [account, 'GET'], [account, 'GET'],
+  ])
+})
+
+test('already accepted users can read current published terms without a second assent or discarding current profile edits', async () => {
+  user.setStoredCurrentUser(userA)
+  const calls = respond(() => response(200, { agreement: release, accepted: true, userId: userA.id }))
+  const { wrapper } = await open('/profile')
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  const nickname = wrapper.get('input[placeholder="可选，最多255个字符"]')
+  await nickname.setValue('未保存的名字')
+  await wrapper.get('button[data-profile-agreement]').trigger('click')
+  await settle()
+  const review = document.querySelector('[data-web-agreement-review]')
+  assert.equal(review.querySelector('pre').textContent, release.body)
+  assert.equal(review.querySelector('em, [data-web-agreement-accept]'), null)
+  assert.equal(nickname.element.value, '未保存的名字')
+  assert.deepEqual(calls.map(c => [c.path, c.method]), [[account, 'GET'], [account, 'GET']])
+})
+
+test('an expired account session returns to login and checks its own browser receipt', async () => {
+  user.setStoredCurrentUser(userA)
+  const calls = respond(({ path }) => path === account
+    ? response(401)
+    : response(200, { agreement: release, accepted: true }))
+  const { wrapper, router } = await open('/profile')
+  assert.equal(router.currentRoute.value.path, '/login')
+  assert.equal(user.getStoredCurrentUser(), null)
+  assert.equal(wrapper.find('[data-login-fixture]').exists(), true)
+  assert.deepEqual(calls.map(c => [c.path, c.method]), [[account, 'GET'], [browser, 'GET']])
+})

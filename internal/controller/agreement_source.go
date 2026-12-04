@@ -14,7 +14,7 @@ const agreementSourceKey = "agreement_verified_source"
 const agreementGatewayMark = "by=_tiku_agreement_gateway"
 
 func agreementRoute(path string) bool {
-	return strings.HasPrefix(path, "/api/agreements/") || strings.HasPrefix(path, "/api/admin/agreements/") ||
+	return (path != WebAgreementBrowserPath && strings.HasPrefix(path, "/api/agreements/")) || strings.HasPrefix(path, "/api/admin/agreements/") ||
 		path == "/api/extension-logs/receipt-policy" || path == "/api/extension-logs/batches" ||
 		isOwnerExamConsentRoute(path) || middleware.DiagnosticStatusTransportPath(path)
 }
@@ -60,7 +60,7 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 		// agreement credential and site-admission boundary (agreementRoute).
 		policyAuditWrite := c.Request.Method == http.MethodPut && path == "/api/admin/extension-logs/settings"
 		statusRoute := middleware.DiagnosticStatusTransportPath(path)
-		if (!agreementRoute(path) && !policyAuditWrite) ||
+		if (!agreementRoute(path) && !policyAuditWrite && !(path == WebAgreementBrowserPath && c.Request.Method == http.MethodPost)) ||
 			(statusRoute && c.Request.Method != http.MethodPost && c.Request.Method != http.MethodOptions) {
 			c.Next()
 			return

@@ -77,6 +77,7 @@ const routes = [
   {
     path: '/',
     name: 'loginlayout',
+    meta: { webAgreement: 'browser' },
     component: AdapterLoginLayout,
     redirect: 'login',
     children: [
@@ -115,6 +116,7 @@ const routes = [
     // 其余路径会落到本路由上。两个布局的子路径名互不重叠，无需额外判重。
     path: '/',
     name: 'adapterlayout',
+    meta: { webAgreement: 'account' },
     component: TikuAdapterLayout,
     children: [
       {

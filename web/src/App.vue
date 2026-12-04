@@ -1,7 +1,9 @@
 <template>
   <div id="app">
     <a-config-provider :locale="locale" :theme="antdTheme" :auto-insert-space-in-button="false">
-      <router-view></router-view>
+      <WebAgreementGate :route-scope="$route?.meta?.webAgreement">
+        <router-view />
+      </WebAgreementGate>
     </a-config-provider>
   </div>
 </template>
@@ -10,6 +12,7 @@
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'ant-design-vue'
 import zhCN from 'ant-design-vue/lib/locale/zh_CN'
+import WebAgreementGate from './components/WebAgreementGate.vue'
 import { createThemeController, THEME_CONTROLLER_KEY } from './utils/themeMode.mjs'
 import { getPublicRegisterStatus } from './api/TikuComponentApi'
 import { applySiteName } from './utils/siteName'
@@ -17,7 +20,7 @@ import { installLegacyFormFallback } from './utils/legacyFormAccessibility.mjs'
 
 export default {
   name: 'App',
-  components: { AConfigProvider: ConfigProvider },
+  components: { AConfigProvider: ConfigProvider, WebAgreementGate },
   setup() {
     let stopLegacyForms = () => {}
     const controller = createThemeController()

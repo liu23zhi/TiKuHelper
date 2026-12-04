@@ -45,6 +45,9 @@ func bannedSessionRouteAllowed(c *gin.Context) bool {
 	switch path {
 	case "/api/user/info", "/api/user/session":
 		return c.Request.Method == http.MethodGet
+	case WebAgreementAccountPath:
+		// The Web agreement gate does not remove otherwise eligible access to appeals.
+		return c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPost
 	case "/api/user/logout":
 		return c.Request.Method == http.MethodPost
 	case "/api/tickets":

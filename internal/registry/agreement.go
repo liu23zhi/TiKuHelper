@@ -8,7 +8,7 @@ import (
 )
 
 func EnsureAgreementSchema(db *gorm.DB) error {
-	if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.AgreementDecision{}, &entity.D04DiagnosticDeviceBinding{}); err != nil {
+	if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.AgreementDecision{}, &entity.AgreementWebConsent{}, &entity.D04DiagnosticDeviceBinding{}); err != nil {
 		return err
 	}
 	// On fresh installs the device-pool migration creates the account bindings
