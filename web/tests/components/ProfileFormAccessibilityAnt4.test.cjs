@@ -192,6 +192,27 @@ test('Profile actual label clicks focus all four native enabled inputs without a
   assert.equal(first.vm.profileForm.username, ORDINARY.username); assert.equal(first.vm.phoneForm.phone, '')
 })
 
+test('Profile groups the overview and account settings under named regions and pairs each displayed account detail', async () => {
+  const { first } = await open(), root = first.element
+  const overview = root.querySelector('section[aria-label="账户概览"]')
+  const settingsRegion = root.querySelector('section.account-settings[aria-labelledby]')
+  assert.ok(overview, 'account overview has a specific accessible name')
+  assert.ok(settingsRegion, 'account settings have a dedicated named region')
+  const heading = document.getElementById(settingsRegion.getAttribute('aria-labelledby'))
+  assert.ok(settingsRegion.contains(heading))
+  assert.equal(heading.tagName, 'H2')
+  assert.equal(compact(heading.textContent), '账号设置')
+  assert.deepEqual([...settingsRegion.querySelectorAll('[data-profile-card] h3')].map(node => compact(node.textContent)),
+    ['基础信息', '修改用户名和昵称', '手机号绑定', '微信绑定'])
+  const rows = [...settingsRegion.querySelectorAll('[data-profile-card="base"] dl > .profile-field')]
+  assert.deepEqual(rows.map(row => compact(row.querySelector('dt')?.textContent)),
+    ['用户名', '昵称', '注册来源', '注册时间', '上次登录', '登录 IP'])
+  for (const row of rows) assert.ok(compact(row.querySelector('dd[data-profile-private]')?.textContent))
+  assert.equal(compact(rows[1].querySelector('dd').textContent), ORDINARY.nickname)
+  allAssociated(root)
+  noDuplicateIds()
+})
+
 test('Profile username/nickname edits, +86 native phone paste and six-digit OTP preserve independent existing models', async () => {
   const { first } = await open(), root = first.element
   const initialIds = ids(root), phone = associated(root, '新手机号').control, otp = associated(root, '新手机号验证码').control

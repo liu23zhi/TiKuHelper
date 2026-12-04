@@ -16,7 +16,7 @@
       <RequestFailureAlert :key="currentUserFailureContextKey" :failure="currentUserFailure" :message="currentUserFailureText" :context-key="currentUserFailureContextKey" :is-current="isCurrentCurrentUserFailure" />
     </section>
 
-    <ConsoleSummaryGrid>
+    <ConsoleSummaryGrid aria-label="账户概览">
         <a-card :bordered="false" class="summary-card">
           <div class="summary-label">账号状态</div>
           <div data-profile-private class="summary-value">{{ statusText(currentUser.status) }}</div>
@@ -63,36 +63,40 @@
         </a-card>
     </ConsoleSummaryGrid>
 
-    <div class="account-columns">
+    <section class="account-settings" :aria-labelledby="fieldId('settings-heading')">
+      <header class="account-settings-heading">
+        <h2 :id="fieldId('settings-heading')">账号设置</h2>
+        <p>资料修改与登录绑定分别保存。</p>
+      </header>
       <div class="account-column">
         <AccountCard kind="base" :heading-id="fieldId('base-heading')" title="基础信息"
           description="账号创建与最近登录情况。" :view="cards.base">
-          <template v-if="profileReady">
+          <dl v-if="profileReady" class="profile-facts">
             <div class="profile-field">
-              <span class="profile-field-label">用户名</span>
-              <span data-profile-private>{{ currentUser.username || '-' }}</span>
+              <dt>用户名</dt>
+              <dd data-profile-private>{{ currentUser.username || '-' }}</dd>
             </div>
             <div class="profile-field">
-              <span class="profile-field-label">昵称</span>
-              <span data-profile-private>{{ currentUser.nickname || '-' }}</span>
+              <dt>昵称</dt>
+              <dd data-profile-private>{{ currentUser.nickname || '-' }}</dd>
             </div>
             <div class="profile-field">
-              <span class="profile-field-label">注册来源</span>
-              <span data-profile-private>{{ registerSourceText(currentUser.registerSource) }}</span>
+              <dt>注册来源</dt>
+              <dd data-profile-private>{{ registerSourceText(currentUser.registerSource) }}</dd>
             </div>
             <div class="profile-field">
-              <span class="profile-field-label">注册时间</span>
-              <span data-profile-private>{{ formatDateTime(currentUser.createdAt) }}</span>
+              <dt>注册时间</dt>
+              <dd data-profile-private>{{ formatDateTime(currentUser.createdAt) }}</dd>
             </div>
             <div class="profile-field">
-              <span class="profile-field-label">上次登录</span>
-              <span data-profile-private>{{ formatDateTime(currentUser.lastLoginAt) }}</span>
+              <dt>上次登录</dt>
+              <dd data-profile-private>{{ formatDateTime(currentUser.lastLoginAt) }}</dd>
             </div>
             <div class="profile-field">
-              <span class="profile-field-label">登录 IP</span>
-              <span data-profile-private class="location-value">{{ formatValueWithLocation(currentUser.lastLoginIp, ipLocations[normalizeLocationKey(currentUser.lastLoginIp)]) || '-' }}</span>
+              <dt>登录 IP</dt>
+              <dd data-profile-private class="location-value">{{ formatValueWithLocation(currentUser.lastLoginIp, ipLocations[normalizeLocationKey(currentUser.lastLoginIp)]) || '-' }}</dd>
             </div>
-          </template>
+          </dl>
         </AccountCard>
         <AccountCard kind="identity" :heading-id="fieldId('identity-heading')" title="修改用户名和昵称"
           description="更新后使用新用户名登录。" :view="cards.identity">
@@ -271,7 +275,7 @@
           <a-button v-if="(settingsState === 'error' || (settingsState === 'ready' && !bindingSettingsKnown.wechat)) && profileReady && !currentUser.wechatId" @click="renderHandlers.loadSettings">重新读取绑定设置</a-button>
         </AccountCard>
       </div>
-    </div>
+    </section>
 
     <!-- ─────────── 自助注销（B2-5）───────────
          用户诉求：「注销提供两个入口，另一个入口在个人中心」。
@@ -1316,22 +1320,25 @@ export default defineComponent({
 }
 
 .location-value {
-  display: inline-block;
   white-space: pre-line;
   line-height: 1.5;
-  text-align: left;
 }
 
-.account-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
+.account-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
+.account-settings-heading { grid-column: 1 / -1; }
+.account-settings-heading h2 { margin: 0; color: var(--console-text, #172b27); font-size: 18px; line-height: 1.5; }
+.account-settings-heading p { margin: 4px 0 0; color: var(--console-muted, #62766e); font-size: 13px; }
 .account-column { min-width: 0; display: grid; gap: 16px; }
 .binding-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 12px; }
 .binding-summary span { color: var(--console-muted, #62766e); font-size: 13px; }
-@media (max-width: 800px) { .account-columns { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 800px) { .account-settings { grid-template-columns: minmax(0, 1fr); } }
+.profile-facts { margin: 0; }
 .profile-field {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: start;
+  gap: 4px 16px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--console-border, #dce5e1);
   color: var(--console-text, #172b27);
   overflow-wrap: anywhere;
@@ -1341,9 +1348,14 @@ export default defineComponent({
   border-bottom: none;
 }
 
-.profile-field-label {
+.profile-field dt {
   color: var(--console-muted, #62766e);
-  flex-shrink: 0;
+}
+
+.profile-field dd {
+  min-width: 0;
+  margin: 0;
+  text-align: end;
 }
 
 .sms-code-row {
@@ -1431,14 +1443,19 @@ export default defineComponent({
 }
 
 @media (max-width: 640px) {
-  .profile-field {
-    align-items: flex-start;
-    gap: 12px;
+  .summary-card :deep(.ant-card-body) {
+    min-height: 0;
+    padding: 14px;
   }
 
-  .profile-field > :last-child {
-    max-width: 65%;
-    text-align: right;
+  .summary-value { margin-top: 6px; }
+
+  .profile-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .profile-field dd {
+    text-align: start;
   }
 
   .sms-code-row {
