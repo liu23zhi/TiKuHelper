@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"debug/pe"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/controller"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/util"
@@ -110,13 +112,52 @@ func TestExamDiagnosticConsentWinHTTPFixture(t *testing.T) {
 }
 
 func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe, coldRestart bool) {
+	runExamDiagnosticConsentFixture(t, exe, ownedPipe, coldRestart, "")
+}
+
+// The explicit runner is a private Wine wrapper for this test only. The PE32
+// child uses its existing relay stubs; it never makes a network connection.
+func TestD16OwnedLauncherPrivateRelayFixture(t *testing.T) {
+	exe, runner := os.Getenv("T07_D16_VISIBLE_EXE"), os.Getenv("T07_D16_WINE_RUNNER")
+	if exe == "" && runner == "" {
+		t.Skip("D16 isolated Wine relay not selected")
+	}
+	if runtime.GOOS != "linux" || !filepath.IsAbs(exe) || filepath.Base(exe) != "t07-winhttp-client.exe" ||
+		!filepath.IsAbs(runner) {
+		t.Fatal("select an absolute PE32 fixture and an absolute private Linux Wine runner")
+	}
+	if info, err := os.Lstat(exe); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("D16 native fixture must be a regular file")
+	}
+	if info, err := os.Lstat(runner); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0100 == 0 {
+		t.Fatal("D16 private Wine runner must be a regular owner-executable file")
+	}
+	f, err := pe.Open(exe)
+	if err != nil {
+		t.Fatal("could not open D16 native fixture PE header")
+	}
+	_, pe32 := f.OptionalHeader.(*pe.OptionalHeader32)
+	machine := f.Machine
+	_ = f.Close()
+	if !pe32 || machine != pe.IMAGE_FILE_MACHINE_I386 {
+		t.Fatal("D16 native fixture must be Windows PE32 x86")
+	}
+	runExamDiagnosticConsentFixture(t, exe, true, false, runner)
+}
+
+func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRestart bool, wineRunner string) {
 	t.Helper()
+	d16Visible := wineRunner != ""
 	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || !filepath.IsAbs(exe) ||
 		!strings.EqualFold(filepath.Ext(exe), ".exe") || runtime.GOOS == "windows" && len(filepath.VolumeName(exe)) != 2 {
 		t.Fatal("set the fixture to an absolute, local Windows client path accessible from Windows or WSL")
 	}
 	if ownedPipe {
-		if !t07IsolatedFixtureChild(t, nativeExamPipeWorkspace, winHTTPFixtureConfig, "T07_EXAM_PIPE_STAGE ") {
+		workspace, marker := nativeExamPipeWorkspace, "T07_EXAM_PIPE_STAGE "
+		if d16Visible {
+			workspace, marker = "T07_D16_VISIBLE_PIPE_WORKSPACE", "T07_D16_VISIBLE_PIPE "
+		}
+		if !t07IsolatedFixtureChild(t, workspace, winHTTPFixtureConfig, marker) {
 			return
 		}
 		// The receipt journal and cold JSONL views need an owner-only root.
@@ -140,6 +181,9 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe,
 	roots := x509.NewCertPool()
 	if ownedPipe {
 		mode = "--consent-pipe"
+		if d16Visible {
+			mode = "--d16-visible-pipe"
+		}
 	} else if dir := os.Getenv(winHTTPFixtureTLS); dir != "" {
 		if runtime.GOOS != "linux" {
 			t.Fatal("trusted fixture needs the provider on WSL with a private POSIX journal directory")
@@ -242,6 +286,14 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe,
 	router := gin.New()
 	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
 	SetAPIRouter(router)
+	var d16BatchRouter *gin.Engine
+	if d16Visible {
+		// Separate private route binding; SetAPIRouter and its generic
+		// handler are not modified by the visible diagnostic fixture.
+		d16BatchRouter = gin.New()
+		d16BatchRouter.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
+		d16BatchRouter.POST(batchPath, middleware.BodyLimit(nativeExamPipeLimit), controller.DiagnosticOwnedReadinessBatchHandler)
+	}
 	listener, err := net.Listen("tcp4", loopback+":0")
 	if err != nil {
 		t.Fatal(err)
@@ -285,6 +337,10 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe,
 			return
 		case "POST " + batchPath:
 			batches.Add(1)
+			if d16BatchRouter != nil {
+				d16BatchRouter.ServeHTTP(w, r)
+				return
+			}
 		default:
 			unexpected.Add(1)
 			http.NotFound(w, r)
@@ -304,9 +360,21 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe,
 	if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("fresh fixture already has diagnostic files: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	timeout := 50 * time.Second
+	if d16Visible {
+		timeout = 70 * time.Second // allow startup in a fresh private Wine prefix
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	client := exec.CommandContext(ctx, exe, mode)
+	var client *exec.Cmd
+	if d16Visible {
+		client = exec.CommandContext(ctx, wineRunner, exe, mode)
+		// The runner owns its fresh prefix and private display; it never
+		// inherits the host HOME, system proxy or service configuration.
+		client.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
+	} else {
+		client = exec.CommandContext(ctx, exe, mode)
+	}
 	var nativeStderr bytes.Buffer
 	client.Stderr = &nativeStderr
 	input, err := client.StdinPipe()
@@ -345,9 +413,29 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe,
 			t.Fatalf("native fixture did not reach stage %s (no client payloads logged)", marker)
 		}
 	}
+	readD16Projection := func(batch nativeExamPipeBatch) ordinaryLogSnapshot {
+		t.Helper()
+		cold := extensionlogs.New("logs")
+		rows, next, err := cold.ReadReceipts(ctx, extensionlogs.Filter{Mode: extensionlogs.ModeExam}, 5, "")
+		if err != nil || next != "" || len(rows) != 1 || rows[0].LaunchID != batch.LaunchID || rows[0].UserID != ownerID ||
+			rows[0].Event != batch.Entries[0].Event || rows[0].Level != batch.Entries[0].Level {
+			t.Fatalf("private D16 journal must keep exactly its one accepted readiness event: %d, %v", len(rows), err)
+		}
+		return assertNativeExamPipeProjection(t, batch, rows, 1)
+	}
 	var nativeBatch nativeExamPipeBatch
+	var d16First ordinaryLogSnapshot
 	if mode == "--expect-untrusted" {
 		expect("T07_UNTRUSTED_OK")
+	} else if d16Visible {
+		relay := newNativeExamPipeRelay(t, ctx, server.URL, roots, lines, input, lease.Token, identity)
+		nativeBatch = relay.runD16Visible(func() {
+			if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
+				t.Fatal("reviewing the first-party notice produced diagnostic storage")
+			}
+		}, func(first nativeExamPipeBatch) {
+			d16First = readD16Projection(first)
+		})
 	} else if ownedPipe {
 		relay := newNativeExamPipeRelay(t, ctx, server.URL, roots, lines, input, lease.Token, identity)
 		nativeBatch = relay.run(firstOwnedExamWireIDs, func() {
@@ -389,6 +477,18 @@ func runExamDiagnosticConsentWindowsFixture(t *testing.T, exe string, ownedPipe,
 			t.Fatalf("the failed TLS handshake created diagnostic files: %v", err)
 		}
 		t.Log("T07_WINHTTP_STAGE INVALID_CA; TLS ClientHello=1; Gin requests=0; diagnostic files=0")
+	} else if d16Visible {
+		if requests.Load() != 12 || batches.Load() != 3 || enabledPolicy.Load() != 2 || disabledPolicy.Load() != 2 {
+			t.Fatalf("expected two byte-identical submissions and one denied replay, got requests=%d batches=%d policy=%d/%d",
+				requests.Load(), batches.Load(), enabledPolicy.Load(), disabledPolicy.Load())
+		}
+		if !d16First.unchanged(readD16Projection(nativeBatch)) {
+			t.Fatal("D16 replay or withdrawal changed the first committed receipt or projection")
+		}
+		if beforeBusiness != readNativeExamPipeBusiness(t, db, ownerID) || beforeBusiness.bindings != 0 {
+			t.Fatal("D16 visible diagnostic relay changed ordinary bindings, balances or billing")
+		}
+		t.Log("T07_D16_VISIBLE_PIPE Wine HWND review/accept/send/withdraw; real strict Gin HTTPS; two exact submissions, one private JSONL, withdrawn replay denied; ordinary business and lease unchanged")
 	} else {
 		wantDisabled := int64(2)
 		if ownedPipe {

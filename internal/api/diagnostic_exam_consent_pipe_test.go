@@ -21,6 +21,7 @@ import (
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/service"
 	"gorm.io/gorm"
 )
 
@@ -247,6 +248,141 @@ func (r *nativeExamPipeRelay) run(ids ownedExamWireIDs, beforeAccept, ownerWithd
 		r.respond(http.StatusOK, r.policy(false))
 	}
 	r.marker("T07_OWNER_WITHDRAWAL_OK")
+	return packet
+}
+
+// runD16Visible relays the separately opted-in visible launcher fixture. The
+// child drives the fixed UI actions; this side checks and relays only their
+// bounded requests. The synthetic grant is supplied before this exchange and
+// is never echoed in the action/response frames or fixture output.
+func (r *nativeExamPipeRelay) runD16Visible(beforeAccept func(), afterFirst func(nativeExamPipeBatch)) nativeExamPipeBatch {
+	r.t.Helper()
+	const decisionPath, batchPath = "/api/agreements/decisions", "/api/extension-logs/batches"
+	decode := func(body []byte, target any) bool {
+		d := json.NewDecoder(bytes.NewReader(body))
+		d.DisallowUnknownFields()
+		return d.Decode(target) == nil && d.Decode(new(any)) == io.EOF
+	}
+	seenIDs := make(map[string]bool)
+	newID := func(id string) bool {
+		if !ordinaryLogUUID.MatchString(id) || seenIDs[id] {
+			return false
+		}
+		seenIDs[id] = true
+		return true
+	}
+	r.request("ENROLL", false)
+	enroll := r.call(http.MethodPost, "/api/agreements/devices", nil, http.StatusCreated, false)
+	var installation struct {
+		DeviceID string `json:"deviceId"`
+		Proof    string `json:"deviceCredential"`
+	}
+	if err := json.Unmarshal(enroll, &installation); err != nil || !newID(installation.DeviceID) ||
+		!strings.HasPrefix(installation.Proof, "agd_") || len(installation.Proof) != 47 {
+		r.t.Fatal("visible diagnostic did not enroll a separate installation")
+	}
+	r.deviceID, r.proof = installation.DeviceID, installation.Proof
+	r.respond(http.StatusCreated, enroll)
+	r.request("STATUS", false)
+	status := r.call(http.MethodGet, decisionPath, nil, http.StatusOK, true)
+	var pending service.AgreementDecisionState
+	if !decode(status, &pending) || pending.DeviceID != r.deviceID || pending.Version != "v1.0" ||
+		pending.Accepted || pending.Epoch != 0 || pending.DecidedAt != nil || pending.RequestID != "" {
+		r.t.Fatal("visible diagnostic did not begin from a fresh unaccepted installation")
+	}
+	r.respond(http.StatusOK, status)
+	r.request("NOTICE", false)
+	notice := r.call(http.MethodGet, "/api/agreements/current?version=v1.0", nil, http.StatusOK, true)
+	var review struct {
+		Type            string     `json:"type"`
+		Version         string     `json:"version"`
+		Body            string     `json:"body"`
+		ContentHash     string     `json:"content_hash"`
+		PublishedAt     *time.Time `json:"publishedAt"`
+		NeedsAcceptance bool       `json:"needsAcceptance"`
+	}
+	if err := json.Unmarshal(notice, &review); err != nil || review.Type != "user_agreement" ||
+		review.Version != pending.Version || review.Body == "" || review.PublishedAt == nil || !review.NeedsAcceptance ||
+		review.ContentHash != pending.ContentHash || service.AgreementContentHash(review.Body) != review.ContentHash {
+		r.t.Fatal("visible diagnostic did not receive the actual notice matching the pending decision")
+	}
+	r.respond(http.StatusOK, notice)
+	r.marker("T07_D16_REVIEWED")
+	r.policy(false)
+	beforeAccept()
+	decide := func(action string, epoch int64) {
+		raw := r.request("DECISION", true)
+		var request service.AgreementDecisionInput
+		if !decode(raw, &request) || request.Action != action || request.Version != pending.Version ||
+			request.ContentHash != pending.ContentHash || request.Epoch == nil || *request.Epoch != epoch || !newID(request.RequestID) {
+			r.t.Fatalf("visible diagnostic %s did not bind a fresh request to the reviewed notice and exact epoch", action)
+		}
+		body := r.call(http.MethodPost, decisionPath, raw, http.StatusOK, true)
+		var decision service.AgreementDecisionState
+		if !decode(body, &decision) || decision.DeviceID != r.deviceID || decision.RequestID != request.RequestID ||
+			decision.Version != pending.Version || decision.ContentHash != pending.ContentHash || decision.Epoch != epoch+1 ||
+			decision.DecidedAt == nil || decision.Accepted != (action == "accept") {
+			r.t.Fatalf("actual Gin decision did not confirm the exact visible %s action", action)
+		}
+		r.respond(http.StatusOK, body)
+	}
+	r.signal("ACCEPT")
+	decide("accept", 0)
+	r.marker("T07_D16_CONSENTED")
+	if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
+		r.t.Fatal("explicit consent alone created diagnostic storage before the manual send")
+	}
+	r.signal("SEND")
+	r.request("POLICY", false)
+	r.respond(http.StatusOK, r.policy(true))
+	raw := bytes.Clone(r.request("BATCH", true)) // Scanner storage is reused on the next frame.
+	var packet nativeExamPipeBatch
+	if !decode(raw, &packet) || packet.Mode != extensionlogs.ModeExam || packet.Version != "6.3.0" ||
+		packet.DeviceID != r.deviceID || packet.BrowserID != "" || !newID(packet.LaunchID) || !newID(packet.BatchID) || len(packet.Entries) != 1 {
+		r.t.Fatal("visible diagnostic did not send one batch for a fresh launch of the enrolled installation")
+	}
+	event := packet.Entries[0]
+	if _, err := time.Parse("2006-01-02T15:04:05.000Z", event.Time); err != nil || !newID(event.EventID) ||
+		event.EventSeq != 1 || event.Event != "sync.success" || event.Level != "info" || event.Count != nil || event.DurationMS != nil {
+		r.t.Fatal("visible diagnostic sent data other than the fixed first readiness event")
+	}
+	first := r.call(http.MethodPost, batchPath, raw, http.StatusOK, true)
+	var receipt struct {
+		Scope    extensionlogs.Session `json:"scope"`
+		BatchID  string                `json:"batch_id"`
+		EventIDs []string              `json:"accepted_event_ids"`
+	}
+	if !decode(first, &receipt) || receipt.Scope != packet.Session || receipt.BatchID != packet.BatchID ||
+		len(receipt.EventIDs) != 1 || receipt.EventIDs[0] != event.EventID {
+		r.t.Fatal("actual Gin response did not acknowledge exactly the fixed event")
+	}
+	afterFirst(packet)
+	// Simulate loss of the proof only after the real server has committed it.
+	r.respond(http.StatusOK, []byte("{}"))
+	r.request("POLICY", false)
+	r.respond(http.StatusOK, r.policy(true))
+	replay := r.request("BATCH", true)
+	if !bytes.Equal(raw, replay) {
+		r.t.Fatal("ambiguous native receipt did not trigger a byte-identical replay")
+	}
+	proof := r.call(http.MethodPost, batchPath, replay, http.StatusOK, true)
+	if !bytes.Equal(first, proof) {
+		r.t.Fatal("duplicate exact upload did not return its original receipt")
+	}
+	r.respond(http.StatusOK, proof)
+	r.marker("T07_D16_READY_RECEIVED")
+	r.signal("WITHDRAW")
+	decide("withdraw", 1)
+	r.marker("T07_D16_WITHDRAWN")
+	r.policy(false)
+	denied := r.call(http.MethodPost, batchPath, raw, http.StatusForbidden, true)
+	var disabled struct {
+		Enabled *bool  `json:"enabled"`
+		Code    string `json:"code"`
+	}
+	if !decode(denied, &disabled) || disabled.Enabled == nil || *disabled.Enabled || disabled.Code != "diagnostic_disabled" {
+		r.t.Fatal("post-withdrawal denial was not from the real disabled diagnostic grant")
+	}
 	return packet
 }
 
