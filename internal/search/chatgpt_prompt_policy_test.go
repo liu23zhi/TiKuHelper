@@ -1,6 +1,8 @@
 package search
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -16,6 +18,10 @@ func TestDefaultAISearchPromptPrioritizesAccuracyAndConditionalBrowsing(t *testi
 		"不得编造事实、引用或执行结果",
 		"核心代码、配置及验证步骤",
 		"不得声称已经创建文件、运行构建或通过测试",
+		"结合题干、现有材料与可靠的学科知识",
+		"优先采用题目明确指定的口径",
+		"初选只有 1 项时，复核题型、其他选项及其同义表述",
+		"全部成立时全选",
 	} {
 		if !strings.Contains(prompt, expected) {
 			t.Errorf("default prompt is missing accuracy or delivery guidance %q", expected)
@@ -27,8 +33,27 @@ func TestDefaultAISearchPromptPrioritizesAccuracyAndConditionalBrowsing(t *testi
 		}
 	}
 	const custom = "自定义系统规则，不得自动替换。"
-	if got := effectiveAISearchPrompt("  " + custom + "  "); got != custom {
+	if got := EffectiveAISearchPrompt("  " + custom + "  "); got != custom {
 		t.Fatalf("custom prompt must be preserved, got %q", got)
+	}
+}
+
+func TestSavedPreviousDefaultUsesCurrentAISearchPrompt(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/ai_search_previous_default.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	if err := json.Unmarshal(fixture, &lines); err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.Join(lines, "\n")
+	if got := EffectiveAISearchPrompt(legacy); got != DefaultAISearchPrompt() || got == legacy {
+		t.Fatal("a saved copy of the previous default should follow the current built-in prompt")
+	}
+	custom := legacy + "\n请用本课程指定的定义作答。"
+	if got := EffectiveAISearchPrompt(custom); got != custom {
+		t.Fatal("an edited copy of the previous default should keep the administrator's rules")
 	}
 }
 
@@ -39,7 +64,7 @@ func TestAIResearchPromptsShareAccuracyBudgetAndDeliveryPolicy(t *testing.T) {
 				"准确率是最高优先级",
 				"首次工具调用必须为 web_search",
 				"web_read",
-				"已知相关网页地址时可直接浏览",
+				"已有可信相关链接且可读取就先用 web_read 核验正文",
 				"至少预留一次模型调用用于最终作答",
 				"复杂项目",
 				"核心代码、配置及验证步骤",

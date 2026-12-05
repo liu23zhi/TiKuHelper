@@ -733,7 +733,7 @@ func TestDefaultAISearchPromptKeepsStudentPersonaAndAbstainsWhenNecessary(t *tes
 	for _, expected := range []string{
 		"【作答身份】",
 		"第一人称作答",
-		"无法确认时使用空 answers 数组",
+		"无法用已有信息推出完整答案时，才返回 {\"answers\":[]}",
 		"遇到“你能不能……”“你是否愿意……”这类表态题或自我要求题",
 		"直接给出正面、具体、可执行的承诺",
 	} {
@@ -751,7 +751,7 @@ func TestDefaultAISearchPromptIsSingleSourceSharedWithServiceLayer(t *testing.T)
 }
 
 // 回归：离散 LSI 系统差分方程题（图片以透明底 PNG 给出）曾经稳定返回「不确定」。
-// 用户提示必须带上图号对应关系、小问编号要求和证据不足时的 JSON 无解约束。
+// 用户提示必须带上图号对应关系、小问编号要求和证据来源说明。
 func TestBuildAISearchPromptKeepsFormulaImageQuestionAnswerable(t *testing.T) {
 	const (
 		equationURL = "https://p.ananas.chaoxing.com/star3/origin/3969438ce57a85e4d3fa8d3faaa0bc87.png"
@@ -908,14 +908,17 @@ func TestBuildAISearchPromptNormalizesChaoxingStyleOptionPrefixes(t *testing.T) 
 
 func TestT26EvidenceInsufficientInCommonFinalPrompts(t *testing.T) {
 	for name, prompt := range map[string]string{
-		"built-in":       DefaultAISearchPrompt(),
-		"single request": buildAISearchPrompt(model.SearchRequest{Question: "合成练习：图缺失。"}),
-		"native rules":   aiSearchEvidenceAndDeliveryPrompt,
+		"single request": DefaultAISearchPrompt() + aiSearchSystemSuffix,
+		"native rules":   DefaultAISearchPrompt() + aiSearchToolsPrompt,
 		"native final":   buildAISearchBudgetPrompt(0, 0, 0, true),
+		"mcp rules":      DefaultAISearchPrompt() + aiMCPInstructions,
 		"mcp final":      buildAIMCPBudgetPrompt(0, 0, 0, true),
 	} {
 		if !strings.Contains(prompt, `"answers":[]`) {
 			t.Errorf("%s does not permit a structured no-answer response", name)
+		}
+		if strings.Contains(prompt, "无法完整且唯一确认") {
+			t.Errorf("%s still treats lack of certainty as a reason to abstain", name)
 		}
 	}
 }

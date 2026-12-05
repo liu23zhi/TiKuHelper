@@ -73,12 +73,14 @@ const aiSearchToolsPrompt = `
 
 const aiSearchEvidenceAndDeliveryPrompt = `
 【准确性与有限调用规划】
-- 准确率是最高优先级：正式联网答题的首次工具调用必须为 web_search，先进行一次针对题目关键事实的搜索，不能仅依赖模型知识库。只有搜索工具不可用或没有后续模型调用机会时才基于已有资料完成答案，并说明未联网核验；管理员指定工具的专项测试遵循测试范围和顺序。
-- 首次搜索后，工具用于消除影响结论的关键疑点，不以用满次数或反复检索为目标。对时效信息、关键接口、来源冲突或搜索摘要不完整的内容，优先选择可信原始网页并通过 web_read 核验正文与上下文；已知相关网页地址时可直接浏览，无需再次搜索。资料足够时立即完成作答。
+- 准确率是最高优先级：正式联网答题的首次工具调用必须为 web_search，先进行一次针对题目关键事实的搜索，不能仅依赖模型知识库。搜索不可用时按作答规则继续，不声称已联网核验；管理员指定工具的专项测试遵循测试范围和顺序。
+- 同题干但选项不同的题库条目只能提供知识线索，其答案组合不适用于当前题目，也不构成当前选项的冲突。优先核对可信来源对当前各选项的解释。
+- 首次搜索后，工具用于消除影响结论的关键疑点。摘要不完整、来源口径冲突或需要核验时效信息与关键接口时，已有可信相关链接且可读取就先用 web_read 核验正文。只有尚未找到相关来源或核验后仍有关键疑点时，才用不同关键词补搜。资料足够时立即作答。
+- 多选初步只得到一项时，若尚未核对原文且已有可信相关链接，并且本轮可读网页、之后还有作答机会，先调用 web_read 查清剩余选项。优先读取直接解释该考点的课程、教材或权威机构来源。
 - 先规划搜索、浏览和最终作答的调用链，至少预留一次模型调用用于最终作答。搜索后再选择网页浏览需要两次后续模型调用；次数不足时选最能提升准确率的一步，不安排无法完成的后续链路。
 - 复杂项目只核验影响实现正确性的关键版本、接口和约束，资料足够就停止检索；优先交付覆盖核心要求的核心代码、配置及验证步骤，再补充细节，不因逐项搜集资料而遗漏实现或最终答案。
 - 本接口只提供文本作答和联网读取，不执行文件写入、构建、测试或打包，不声称已完成文件创建、构建、测试或打包；可以在答案文本中提供必要文件内容、实现代码及待实际执行的验证步骤。篇幅不足时明确已覆盖范围与待补充项，不假装完整交付。
-- 工具失败或预算用尽时不再重试同一操作；现有证据充分才完成小问。不得编造资料、引用或工具结果。
+- 工具失败或预算用尽时，根据题干、现有材料与可靠的学科知识继续推导并按作答规则完成答案。不得编造资料、引用或工具结果。
 ` + aiSearchEvidenceContract
 
 type openAITool struct {
@@ -413,7 +415,7 @@ func (in *ChatGptClient) searchAnswerWithToolModeWithOptions(parent context.Cont
 	}
 	debug.promptParts = parts
 	input := []any{
-		buildAIResponsesMessage("system", effectiveAISearchPrompt(in.Prompt)+"\n"+toolPrompt),
+		buildAIResponsesMessage("system", EffectiveAISearchPrompt(in.Prompt)+"\n"+toolPrompt),
 		buildAIResponsesMessage("user", buildAIResponsesContentParts(parts)),
 	}
 	anchors := append([]any(nil), input...)
@@ -510,7 +512,7 @@ func (in *ChatGptClient) searchAnswerWithToolModeWithOptions(parent context.Cont
 			remainingSearches = 0
 		}
 		remainingWebReads := maxWebReads - webReads
-		if remainingWebReads < 0 {
+		if remainingWebReads < 0 || !webReaderAvailable {
 			remainingWebReads = 0
 		}
 		if finalRound {
@@ -566,13 +568,13 @@ func (in *ChatGptClient) searchAnswerWithToolModeWithOptions(parent context.Cont
 			for _, candidateEndpoint := range endpoints {
 				endpoint = candidateEndpoint
 				for recovery := 0; ; recovery++ {
-					in.appendAISearchTrace(&debug.Usage, AISearchTrace{Round: round + 1, Attempt: retry + 1, AttemptBudget: attempts, Stage: "模型调用开始", Model: modelName, Endpoint: endpoint, ModelCallCount: round + 1 + compactor.summaryRequests, ModelCallBudget: maxModelCalls, RemainingModelCalls: remainingModelCalls, SearchCount: searches + tikuSearches, SearchBudget: maxSearches, RemainingSearches: remainingSearches, RequestBody: string(encoded)})
+					in.appendAISearchTrace(&debug.Usage, AISearchTrace{Round: round + 1, Attempt: retry + 1, AttemptBudget: attempts, Stage: "模型调用开始", Model: modelName, Endpoint: endpoint, ModelCallCount: round + 1 + compactor.summaryRequests, ModelCallBudget: maxModelCalls, RemainingModelCalls: remainingModelCalls, SearchCount: searches + tikuSearches, SearchBudget: maxSearches, RemainingSearches: remainingSearches, RemainingWebReads: remainingWebReads, RequestBody: string(encoded)})
 					attemptStartedAt := time.Now()
 					result, status, callErr = in.requestAIToolRound(ctx, endpoint, encoded)
 					if callErr == nil && requireInitialSearch && (len(result.Calls) == 0 || result.Calls[0].Function.Name != "web_search") {
 						callErr = fmt.Errorf("AI联网搜题首次工具调用必须为 web_search，尚未执行搜索")
 					}
-					responseTrace := AISearchTrace{Round: round + 1, Attempt: retry + 1, AttemptBudget: attempts, Stage: "模型响应", Endpoint: endpoint, Model: modelName, ModelCallCount: round + 1 + compactor.summaryRequests, ModelCallBudget: maxModelCalls, RemainingModelCalls: remainingModelCalls, Status: fmt.Sprintf("%d", status), DurationMs: time.Since(attemptStartedAt).Milliseconds(), SearchCount: searches + tikuSearches, SearchBudget: maxSearches, RemainingSearches: remainingSearches, ReasoningChars: result.ReasoningChars, ContentPreview: result.Content, FullResponse: formatAIModelCompleteResponse(result), RawResponse: result.Raw, Error: errorString(callErr)}
+					responseTrace := AISearchTrace{Round: round + 1, Attempt: retry + 1, AttemptBudget: attempts, Stage: "模型响应", Endpoint: endpoint, Model: modelName, ModelCallCount: round + 1 + compactor.summaryRequests, ModelCallBudget: maxModelCalls, RemainingModelCalls: remainingModelCalls, Status: fmt.Sprintf("%d", status), DurationMs: time.Since(attemptStartedAt).Milliseconds(), SearchCount: searches + tikuSearches, SearchBudget: maxSearches, RemainingSearches: remainingSearches, RemainingWebReads: remainingWebReads, ReasoningChars: result.ReasoningChars, ContentPreview: result.Content, FullResponse: formatAIModelCompleteResponse(result), RawResponse: result.Raw, Error: errorString(callErr)}
 					if call, ok := buildAIModelCallUsage(result.Usage, modelName, round+1, retry+1); ok {
 						appendAIModelCallUsage(&debug.Usage, call)
 						applyAIModelCallUsageToTrace(&responseTrace, debug.Usage.ModelCalls[len(debug.Usage.ModelCalls)-1])
@@ -752,7 +754,7 @@ func buildAISearchBudgetPrompt(remainingModelCalls int, remainingSearches int, r
 		remainingWebReads = 0
 	}
 	if finalRound {
-		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，必须直接输出最终答案 JSON，证据充分时覆盖全部小问，格式为 {\"answers\":[\"答案\"]}；缺失关键证据时返回 {\"answers\":[]}。不得调用工具或输出额外文字，不得编造依据。", remainingModelCalls, remainingSearches, remainingWebReads)
+		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，按作答规则用已有信息直接输出最终答案 JSON，覆盖全部小问，格式为 {\"answers\":[\"答案\"]}。确实无法推出完整答案时返回 {\"answers\":[]}。不得调用工具或输出额外文字，不得编造依据。", remainingModelCalls, remainingSearches, remainingWebReads)
 	}
 	return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。%s", remainingModelCalls, remainingSearches, remainingWebReads, buildAIResearchBudgetGuidance(remainingModelCalls, remainingSearches, remainingWebReads))
 }
@@ -762,7 +764,7 @@ func buildAIResearchBudgetGuidance(remainingModelCalls, remainingSearches, remai
 		return "两类工具均不可再调用，请根据已有资料直接完成最终作答。"
 	}
 	if remainingModelCalls <= 1 {
-		return "本轮若调用工具，下一轮必须直接完成最终作答，不能再计划先搜索再浏览的链路。仅选择最能核验关键结论的单步工具调用，资料足够时立即输出最终答案。"
+		return "本轮若调用工具，下一轮必须直接完成最终作答，不能再计划先搜索再浏览的链路。仅选择最能核验关键结论的单步工具调用。仍有关键疑点或多选暂时仅得一项时，如果网页读取可用且尚未核对相关正文，优先用 web_read 核验已有相关原文。已有完整答案时立即作答。"
 	}
 	return "只选择能提高关键结论准确率的工具调用，至少预留一次模型调用用于最终作答；已有资料足够时立即完成，不必用满次数。"
 }
