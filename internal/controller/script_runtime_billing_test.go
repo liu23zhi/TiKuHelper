@@ -3,10 +3,14 @@ package controller
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -15,6 +19,133 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"gorm.io/gorm"
 )
+
+func TestScriptDeepThinkingSearchHonorsPersistedOffAndKeepsManagedDefault(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, user, token, session := newScriptRuntimeBillingFixture(t, entity.ScriptBillingModeActivation, 1)
+	useScriptRuntimeBillingDAO(t, db)
+	const input = `{"question":"fixture question","skipCache":true}`
+	for _, tc := range []struct {
+		name, settings string
+		want           bool
+	}{
+		{"opted out", `{"cx.new.study.deepThinking":false}`, false},
+		{"legacy opt-out", `{"deep-thinking":false}`, false},
+		{"explicitly enabled", `{"cx.new.study.deepThinking":true}`, true},
+		{"old script with no setting", `{}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := db.Model(&entity.UserScript{}).Where("id = ?", session.ScriptID).
+				Update("parameters", tc.settings).Error; err != nil {
+				t.Fatal(err)
+			}
+			requests := make(chan bool, 2)
+			withStubSearchDependencies(t, nil,
+				func(string, string, url.Values) (resolvedSearchRequestContext, error) {
+					policy, _, err := checkResolvedScriptSpendingAdmission(db, user, token, session)
+					return resolvedSearchRequestContext{ScriptBilling: policy, RequestID: "fixture-search", SearchMode: searchModeAI}, err
+				}, nil,
+				func(_ resolvedSearchRequestContext, req model.SearchRequest) ([][]string, search.AISearchUsage, error) {
+					requests <- req.DeepThinking
+					return nil, search.AISearchUsage{}, nil
+				}, func() {
+					makeRequest := func() *http.Request {
+						request := httptest.NewRequest(http.MethodPost, "/api/search?noRecord=1", strings.NewReader(input))
+						request.Header.Set("Content-Type", "application/json")
+						return request
+					}
+					recorder := httptest.NewRecorder()
+					ctx, _ := gin.CreateTestContext(recorder)
+					ctx.Request = makeRequest()
+					Search(ctx)
+					if recorder.Code != http.StatusOK {
+						t.Fatalf("sync search returned HTTP %d: %s", recorder.Code, recorder.Body.String())
+					}
+					if _, err := executeSearchTask(makeRequest()); err != nil {
+						t.Fatalf("async search failed: %v", err)
+					}
+					for _, route := range []string{"sync", "async"} {
+						select {
+						case deep := <-requests:
+							if deep != tc.want {
+								t.Errorf("%s provider deepThinking = %t, wanted %t", route, deep, tc.want)
+							}
+						default:
+							t.Errorf("%s provider was not called", route)
+						}
+					}
+				})
+		})
+	}
+}
+
+func TestScriptDeepThinkingOffReachesSyncAndAsyncFallbackProviders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, user, token, session := newScriptRuntimeBillingFixture(t, entity.ScriptBillingModeActivation, 1)
+	useScriptRuntimeBillingDAO(t, db)
+	if err := db.AutoMigrate(&entity.Log{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.UserScript{}).Where("id = ?", session.ScriptID).
+		Update("parameters", `{"cx.new.study.deepThinking":false}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	originalRun, originalStore := runAIFallbackService, defaultAIFallbackTaskStore
+	t.Cleanup(func() { runAIFallbackService, defaultAIFallbackTaskStore = originalRun, originalStore })
+	defaultAIFallbackTaskStore = newAIFallbackTaskStore(time.Minute, time.Now)
+	requests := make(chan model.SearchRequest, 2)
+	runAIFallbackService = func(req model.SearchRequest) service.AIFallbackResult {
+		requests <- req
+		return service.BuildAIFallbackInvalidInputResult("fixture only")
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+		code int
+		run  gin.HandlerFunc
+	}{
+		{"sync", "/api/ai-fallback", http.StatusOK, AIFallback},
+		{"async", "/api/ai-fallback/tasks", http.StatusAccepted, CreateAIFallbackTask},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Set("user", &user)
+			ctx.Set("access_token", &token)
+			ctx.Set("script_session", session)
+			ctx.Request = httptest.NewRequest(http.MethodPost, tc.path,
+				strings.NewReader(`{"question":"fixture question","deepThinking":true,"skipCache":true}`))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			tc.run(ctx)
+			if recorder.Code != tc.code {
+				t.Fatalf("HTTP %d, wanted %d: %s", recorder.Code, tc.code, recorder.Body.String())
+			}
+			select {
+			case req := <-requests:
+				if req.DeepThinking {
+					t.Error("the owner's saved false must override even a stale client sending true")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("provider was not reached: %s", recorder.Body.String())
+			}
+			if tc.code == http.StatusAccepted {
+				var created aiFallbackTaskResponse
+				if err := json.Unmarshal(recorder.Body.Bytes(), &created); err != nil {
+					t.Fatal(err)
+				}
+				for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+					task, err := defaultAIFallbackTaskStore.get(created.TaskID, user.ID, scriptRunActorScope(ctx))
+					if err == nil && task.Status != aiFallbackTaskStatusRunning {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("task never completed: %v", err)
+					}
+				}
+			}
+		})
+	}
+}
 
 func newScriptRuntimeBillingFixture(t *testing.T, mode string, balance float64) (*gorm.DB, entity.User, entity.AccessToken, entity.ScriptRunSession) {
 	t.Helper()

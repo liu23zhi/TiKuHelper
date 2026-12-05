@@ -1,9 +1,8 @@
-// Only mode/answer key and boolean panel visibility are understood by the current
-// native settings reader. Keep the remaining choices as script UI preferences.
 const prefix = 'common.settings.windows-'
 const keys = {
   mode: prefix + 'answer-mode',
   answer: prefix + 'answer-key',
+  manualAnswerCount: prefix + 'manual-answer-count',
   panelEnabled: prefix + 'panel-enabled',
   panelMode: 'script.ui.panelMode',
   panelKey: 'script.ui.panelShortcut',
@@ -70,24 +69,38 @@ function displayedShortcut(value) {
   return typeof key === 'string' ? normalizeInteractionShortcut(key) || key : ''
 }
 
-export function scriptInteractionFromParameters(parameters = {}) {
+export function isManualAnswerCount(value) {
+  return Number.isSafeInteger(value) && value >= 1
+}
+
+export function scriptInteractionFromParameters(parameters = {}, { defaultManualAnswerCount = 1 } = {}) {
   const mode = option(parameters, keys.mode, ['answermode'])
   const enabled = option(parameters, keys.panelEnabled, ['panelenabled'])
   const panelMode = option(parameters, keys.panelMode, ['panelmode'])
+  const count = parameters[keys.manualAnswerCount]
+  const oldThreads = Number.parseInt(String(parameters[prefix + 'answer-threads']), 10)
+  const deepOff = value => value === false || value === 'false'
+  const deepThinkingDisabled = Object.hasOwn(parameters, keys.deepThinking)
+    ? deepOff(parameters[keys.deepThinking])
+    : Object.entries(parameters).some(([name, value]) => optionName(name) === 'deepthinking' && deepOff(value))
   return {
     answerMode: mode === 'manual' ? 'manual' : 'auto',
     answerKey: displayedShortcut(option(parameters, keys.answer, ['answerkey'])),
+    manualAnswerCount: isManualAnswerCount(count) ? count :
+      Number.isFinite(oldThreads) ? Math.max(1, Math.min(4, oldThreads)) : defaultManualAnswerCount,
     exitKey: displayedShortcut(option(parameters, keys.exitKey, ['selfdestructkeys', 'selfdestructkey', 'selfdestructshortcut', 'destroykeys', 'destroykey'])),
     panelMode: ['always', 'hold', 'never'].includes(panelMode) ? panelMode :
       (enabled === false || enabled === 'false' || Object.hasOwn(parameters, '--no-panel')) ? 'never' : 'always',
     panelKey: displayedShortcut(option(parameters, keys.panelKey, ['panelkey', 'panelshortcut'])),
     // 托管脚本默认开启深度思考：老脚本参数里没有这个键时也按开启处理，
     // 只有显式写过 false 才算关闭。
-    deepThinking: option(parameters, keys.deepThinking, ['deepthinking']) !== false,
+    deepThinking: !deepThinkingDisabled,
   }
 }
 
 export function validateScriptInteraction(fields) {
+  if (fields.answerMode === 'manual' && Object.hasOwn(fields, 'manualAnswerCount') &&
+      !isManualAnswerCount(fields.manualAnswerCount)) return '一次答几题必须填写正整数。'
   const shortcuts = [
     ['答题按键', fields.answerMode === 'manual', fields.answerKey, fields.answerMode === 'manual'],
     ['自毁按键', false, fields.exitKey, true],
@@ -116,19 +129,23 @@ function stripExitShortcutAliases(value) {
     .map(([name, entry]) => [name, stripExitShortcutAliases(entry)]))
 }
 
-export function buildScriptInteractionParameters(parameters, fields) {
+export function buildScriptInteractionParameters(parameters, fields, { preserveLegacyManualAnswerCount = false } = {}) {
   const ownedOptions = new Set(Object.values(keys))
-  const aliases = new Set(['answermode', 'answerkey', 'panelmode', 'panelenabled', 'panelkey', 'panelshortcut', 'nopanel'])
+  const aliases = new Set(['answermode', 'answerkey', 'panelmode', 'panelenabled', 'panelkey', 'panelshortcut', 'nopanel', 'deepthinking'])
   const result = Object.fromEntries(Object.entries(stripExitShortcutAliases(parameters))
     .filter(([name]) => !ownedOptions.has(name) && !aliases.has(optionName(name))))
   result[keys.mode] = fields.answerMode === 'manual' ? 'manual' : 'auto'
   // 面板必须"存在但默认不可见"才能按住显示：hold 也要让客户端挂上面板，
-  // 由显示面板按键控制可见性（客户端未实现前退化为常显，不会消失）。
+  // 由显示面板按键控制实际可见性。
   result[keys.panelEnabled] = fields.panelMode !== 'never'
   result[keys.panelMode] = fields.panelMode
   // 显式写布尔值：缺键按开启处理，只有 false 才关闭。
   result[keys.deepThinking] = fields.deepThinking !== false
   if (fields.answerMode === 'manual' && fields.answerKey) result[keys.answer] = normalizeInteractionShortcut(fields.answerKey)
+  if (fields.answerMode === 'manual' && isManualAnswerCount(fields.manualAnswerCount) &&
+      (!preserveLegacyManualAnswerCount || isManualAnswerCount(parameters[keys.manualAnswerCount]))) {
+    result[keys.manualAnswerCount] = fields.manualAnswerCount
+  }
   if (fields.exitKey) result[keys.exitKey] = normalizeInteractionShortcut(fields.exitKey)
   if (fields.panelMode === 'hold' && fields.panelKey) result[keys.panelKey] = normalizeInteractionShortcut(fields.panelKey)
   return result

@@ -381,7 +381,7 @@ func executeSearch(c *gin.Context) {
 	// disappearing does not select a new cancellation policy.
 	resolved := resolveResult
 	req.RequestID = strings.TrimSpace(resolved.RequestID)
-	req.DeepThinking = req.DeepThinking || resolved.ScriptBilling.managed()
+	req.DeepThinking = resolved.ScriptBilling.resolveDeepThinking(req.DeepThinking)
 
 	var result [][]string      // 最后所有的答案的二维数组
 	var localAnswer [][]string // 本地答案

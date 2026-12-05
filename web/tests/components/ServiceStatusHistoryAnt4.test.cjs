@@ -81,9 +81,9 @@ test('status page renders a search-only 24-hour band and supports keyboard inspe
   const band = wrapper.find('[data-search-history-band]')
   assert.equal(band.attributes('role'), 'slider')
   await band.trigger('keydown', { key: 'Home' })
-  assert.match(wrapper.find('[data-search-history-detail]').text(), /暂无采样/)
+  assert.match(wrapper.get('[data-status-history-band]').attributes('aria-valuetext'), /暂无采样/)
   await band.trigger('keydown', { key: 'End' })
-  assert.match(wrapper.find('[data-search-history-detail]').text(), /100%.*3 次请求/)
+  assert.match(wrapper.get('[data-status-history-band]').attributes('aria-valuetext'), /100%.*3 次请求/)
   assert.ok(!wrapper.text().includes('99 次请求'), 'must never mix site-wide series into search history')
 })
 
@@ -103,7 +103,6 @@ test('hovering the history band opens a transient popover and follows five-minut
   assert.equal(popup.isVisible(), true)
   assert.equal(popup.attributes('data-placement'), 'above', 'initial placement prioritizes room for the enlarged history')
   assert.equal(band.attributes('aria-valuenow'), '287')
-  assert.equal(wrapper.get('[data-history-zoom-toggle]').attributes('aria-expanded'), 'true')
   assert.equal(popup.findAll('[data-history-zoom-index]').length, 12)
   assert.equal(popup.findAll('[data-history-minute]').length, 5)
   assert.match(popup.get(`[data-history-minute="${MINUTE}"]`).text(), /全部成功.*3 次请求/)
@@ -118,7 +117,6 @@ test('hovering the history band opens a transient popover and follows five-minut
 
   await sendPointer(band.element.parentElement, 'pointerleave', 400, 'mouse', document.body)
   assert.equal(popup.isVisible(), false)
-  assert.equal(wrapper.get('[data-history-zoom-toggle]').attributes('aria-expanded'), 'false')
   await sendPointer(band.element, 'pointerenter', 297)
   document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await nextTick()
@@ -146,7 +144,7 @@ test('history popup lives through keyboard and touch use, and Escape restores fo
   close.element.focus()
   await close.trigger('keydown', { key: 'Escape' })
   assert.equal(popup.isVisible(), false)
-  assert.equal(document.activeElement, wrapper.get('[data-history-zoom-toggle]').element)
+  assert.equal(document.activeElement, band.element)
 
   band.element.focus()
   await band.trigger('keydown', { key: 'Home' })
@@ -175,7 +173,7 @@ test('summary failure does not discard successful search history', async () => {
   seriesResult = { status: 200, data: seriesAt([{ minute: MINUTE, totalRequests: 2, successRequests: 0, avgLatencyMs: 10 }]) }
   await openPage()
   assert.equal(wrapper.findAll('[data-search-history-cell]').at(-1).attributes('data-history-tier'), 't0')
-  assert.match(wrapper.find('[data-search-history-detail]').text(), /0%.*2 次请求/)
+  assert.match(wrapper.get('[data-status-history-band]').attributes('aria-valuetext'), /0%.*2 次请求/)
   assert.ok(wrapper.find('[role="alert"]').exists())
 })
 
@@ -194,4 +192,24 @@ test('refresh failure keeps the last rendered summary and history snapshot', asy
   assert.equal(wrapper.find('[data-metric="search-success-rate"]').text(), '100%')
   assert.equal(wrapper.findAll('[data-search-history-cell]').at(-1).attributes('data-history-tier'), 't100')
   assert.ok(wrapper.find('[role="alert"]').exists())
+})
+
+test('服务器状态不常驻显示区间摘要或放大历史按钮，色带仍可交互', async () => {
+  summaryResult = summary()
+  seriesResult = { status: 200, data: seriesAt([]) }
+  await openPage()
+  const history = wrapper.get('[data-status-history]')
+  assert.equal(history.find('[data-history-zoom-toggle]').exists(), false)
+  assert.equal(history.find(':scope > [data-status-history-active]').exists(), false)
+  assert.equal(history.find('[data-history-zoom]').exists(), false)
+  const band = inspectableBand()
+  band.element.focus()
+  await nextTick()
+  const popup = history.get('[data-history-zoom]')
+  assert.match(popup.text(), /暂无采样.*覆盖 0\/5 分钟/)
+  popup.get('[data-history-close]').element.focus()
+  await popup.get('[data-history-close]').trigger('keydown', { key: 'Escape' })
+  await nextTick()
+  assert.equal(history.find('[data-history-zoom]').exists(), false)
+  assert.equal(document.activeElement, band.element, '关闭后回到色带，但不重新弹出')
 })

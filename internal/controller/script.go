@@ -554,15 +554,29 @@ func ScriptExchangeScript(c *gin.Context) {
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(content))
 }
 
-// applyScriptDeepThinkingDefault 给脚本下发设置补上客户端的深度思考开关。
-// 客户端只认 cx.new.study.deepThinking === true；缺键等于普通搜题，
-// 而脚本没有本地配置可覆盖，所以缺键时由服务端补 true。
-func applyScriptDeepThinkingDefault(settings map[string]any) {
-	if settings == nil {
-		return
+const scriptDeepThinkingKey = "cx.new.study.deepThinking"
+
+func scriptDeepThinkingDisabled(settings map[string]any) bool {
+	isDisabled := func(value any) bool { return value == false || value == "false" }
+	// The canonical setting wins. Without it, preserve an explicit opt-out
+	// under any spelling the Web editor already recognizes.
+	if value, present := settings[scriptDeepThinkingKey]; present {
+		return isDisabled(value)
 	}
-	if _, present := settings["cx.new.study.deepThinking"]; !present {
-		settings["cx.new.study.deepThinking"] = true
+	for key, value := range settings {
+		alias := strings.TrimPrefix(strings.ToLower(key), "common.settings.windows-")
+		alias = strings.ReplaceAll(strings.ReplaceAll(alias, "-", ""), "_", "")
+		if alias == "deepthinking" && isDisabled(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// 补齐客户端使用的布尔开关；旧脚本缺键仍默认开启。
+func applyScriptDeepThinkingDefault(settings map[string]any) {
+	if settings != nil {
+		settings[scriptDeepThinkingKey] = !scriptDeepThinkingDisabled(settings)
 	}
 }
 

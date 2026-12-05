@@ -25,30 +25,7 @@
           <div class="summary-label">账号角色</div>
           <div data-profile-private class="summary-value">{{ roleText(currentUser.role) }}</div>
         </a-card>
-        <a-card :bordered="false" class="summary-card balance-card"
-          @pointerenter="onBalancePointerEnter" @pointerleave="onBalancePointerLeave"
-        >
-          <button type="button" class="balance-trigger" :aria-expanded="balanceDetailsOpen"
-            :aria-controls="fieldId('balance-details')" :aria-labelledby="fieldId('balance-label')"
-            :aria-describedby="fieldId('balance-value') + ' ' + fieldId('balance-hint')"
-            @focus="onBalanceFocus" @blur="closeBalanceDetails" @click="toggleBalanceDetails"
-          >
-            <span :id="fieldId('balance-label')" class="summary-label">账户余额合计</span>
-            <span :id="fieldId('balance-value')" data-profile-private class="summary-value" aria-live="polite">{{ balanceDisplay.total }}</span>
-            <span :id="fieldId('balance-hint')" class="summary-hint">充值本金与赠送余额合计</span>
-            <span class="balance-chevron" aria-hidden="true">{{ balanceDetailsOpen ? '▴' : '▾' }}</span>
-          </button>
-          <dl v-show="balanceDetailsOpen" :id="fieldId('balance-details')" ref="balanceDetails" class="balance-details"
-            :class="{ 'balance-details--overlay': !balanceDetailsPinned, 'balance-details--below': !balanceDetailsPinned && balancePreviewBelow }"
-          >
-            <dt>充值本金（可退款）</dt>
-            <dd data-profile-private>{{ balanceDisplay.principal }}</dd>
-            <dt>赠送余额（不可退款）</dt>
-            <dd data-profile-private>{{ balanceDisplay.gift }}</dd>
-            <dt>脚本指令冻结余额</dt>
-            <dd data-profile-private>{{ balanceDisplay.scriptEscrow }}</dd>
-          </dl>
-        </a-card>
+        <BalanceSummaryCard ref="balanceCard" :display="balanceDisplay" show-script-escrow />
         <a-card :bordered="false" class="summary-card">
           <div class="summary-label">上次登录</div>
           <div data-profile-private class="summary-value summary-value--small">{{ formatDateTime(currentUser.lastLoginAt) }}</div>
@@ -336,6 +313,7 @@ import { buildRegisterSourceLabel } from '@/utils/userPortalHelpers.mjs'
 import { buildDeviceLimitHint, buildDeviceLimitText } from '@/utils/userLevelHelpers.mjs'
 import { getMyUserLevel } from '@/api/UserLevelApi'
 import AccountCard from './AccountCard.vue'
+import BalanceSummaryCard from '@/components/BalanceSummaryCard.vue'
 import { buildProfileBalanceDisplay } from '@/utils/profileBalance.mjs'
 import { captureCurrentUserLease, getCurrentUserLogoutEpoch, getStoredCurrentUser, setStoredCurrentUser, useCurrentUserDisplay } from '@/utils/currentUser.js'
 import { currentUserIdentity } from '@/utils/currentUserScope'
@@ -405,82 +383,9 @@ export default defineComponent({
     const currentUser = computed(() => profileUser.value || {})
     const profileReady = ref(false), profileError = ref('')
     const loading = ref(false), updatingPhone = ref(false), updatingProfile = ref(false)
-    const balanceDetailsOpen = ref(false), balanceDetailsPinned = ref(false), balanceDetails = ref(null)
-    const balancePreviewBelow = ref(false)
+    const balanceCard = ref(null)
     const balanceDisplay = computed(() => buildProfileBalanceDisplay(currentUser.value,
       loading.value ? 'loading' : profileError.value ? 'failed' : profileReady.value ? 'ready' : 'loading'))
-    let balanceMouseInside = false
-    let balanceEscapeDocument = null
-    const onBalanceEscape = event => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
-      const root = profileRoot.value
-      const target = event.target
-      if (!root || (target !== root.ownerDocument.body && !root.contains(target))) return
-      // A dialog may render inside Profile. Let it handle its own dismissal.
-      if (target?.closest?.('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return
-      closeBalanceDetails()
-    }
-    const closeBalanceDetails = () => {
-      balanceDetailsPinned.value = false
-      balanceDetailsOpen.value = false
-      balancePreviewBelow.value = false
-      balanceEscapeDocument?.removeEventListener('keydown', onBalanceEscape)
-      balanceEscapeDocument = null
-    }
-    const placeBalancePreview = () => {
-      const details = balanceDetails.value
-      if (!balanceDetailsOpen.value || balanceDetailsPinned.value || !details) return
-      const card = details.closest('.balance-card')?.getBoundingClientRect()
-      if (!card) return
-      const viewport = window.visualViewport
-      const top = viewport?.offsetTop ?? 0
-      const bottom = top + (viewport?.height ?? window.innerHeight)
-      const height = details.getBoundingClientRect().height
-      const gap = Number.parseFloat(window.getComputedStyle(details).getPropertyValue('--balance-overlay-gap')) || 0
-      const above = card.top - top
-      const below = bottom - card.bottom
-      balancePreviewBelow.value = above < height + gap && below > above
-    }
-    const openBalanceDetails = () => {
-      if (balanceDetailsOpen.value) return
-      balanceDetailsOpen.value = true
-      // Hover can open the details without bringing focus to the trigger.
-      balanceEscapeDocument = profileRoot.value?.ownerDocument
-      balanceEscapeDocument?.addEventListener('keydown', onBalanceEscape)
-      nextTick(placeBalancePreview)
-    }
-    const revealPinnedBalanceDetails = () => {
-      if (!balanceDetailsPinned.value || !balanceDetails.value) return
-      // Only explicit expansion may scroll; a floating preview leaves the page in place.
-      const viewport = window.visualViewport
-      const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight)
-      const rect = balanceDetails.value.getBoundingClientRect()
-      if (rect.bottom > bottom) window.scrollBy({ top: Math.ceil(rect.bottom - bottom), behavior: 'instant' })
-    }
-    const onBalancePointerEnter = event => {
-      if (event.pointerType !== 'mouse') return
-      balanceMouseInside = true
-      openBalanceDetails()
-    }
-    const onBalancePointerLeave = event => {
-      if (event.pointerType !== 'mouse') return
-      balanceMouseInside = false
-      if (!balanceDetailsPinned.value) closeBalanceDetails()
-    }
-    const onBalanceFocus = event => { if (event.currentTarget.matches(':focus-visible')) openBalanceDetails() }
-    const toggleBalanceDetails = event => {
-      const mouseClick = event.pointerType === 'mouse' ||
-        (!event.pointerType && event.detail > 0 && balanceMouseInside)
-      balanceDetailsPinned.value = !balanceDetailsPinned.value
-      if (balanceDetailsPinned.value) {
-        openBalanceDetails()
-        nextTick(revealPinnedBalanceDetails)
-      } else if (!mouseClick || !balanceMouseInside) {
-        closeBalanceDetails()
-      } else {
-        nextTick(placeBalancePreview)
-      }
-    }
     const sendingPhoneCode = ref(false), unbindingWechat = ref(false), wechatQrLoading = ref(false)
     const wechatQrCodeImageData = ref(''), wechatLoginToken = ref('')
     const wechatStatusText = ref('请使用微信扫码完成绑定')
@@ -666,8 +571,7 @@ export default defineComponent({
         })
         scrubInputs('input:not([type="radio"]):not([type="checkbox"]), textarea')
         profileRoot.value?.querySelectorAll('[data-profile-private]').forEach(node => { node.textContent = '' })
-        balanceMouseInside = false
-        closeBalanceDetails()
+        balanceCard.value?.reset()
         profileUser.value = null; profileReady.value = false; profileDraftDirty = false
         profileError.value = '账号上下文已变化，请刷新个人信息后继续操作'
         clearLocationMap(ipLocations); clearLocationMap(phoneLocations)
@@ -1237,13 +1141,12 @@ export default defineComponent({
       sendPhoneChangeCode, submitPhoneChange, submitProfile, startWechatBind, handleWechatBindSubModeChange,
       submitWechatCodeBind, unbindWechat, loadProfile, normalizeSMSCodeInput, normalizeWechatCodeInput,
       registerSourceText: buildRegisterSourceLabel, formatDateTime,
-      balanceDisplay, balanceDetails, balanceDetailsOpen, balanceDetailsPinned, balancePreviewBelow, onBalancePointerEnter, onBalancePointerLeave,
-      onBalanceFocus, closeBalanceDetails, toggleBalanceDetails,
+      balanceCard, balanceDisplay,
       deviceLimitText, deviceLimitHint,
       ipLocations, phoneLocations, normalizeLocationKey, formatValueWithLocation, roleText, statusText,
     }
   },
-  components: { AccountCard, ClosureGuide, MainlandPhoneInput, RequestFailureAlert, WebAgreementReview },
+  components: { AccountCard, BalanceSummaryCard, ClosureGuide, MainlandPhoneInput, RequestFailureAlert, WebAgreementReview },
 })
 </script>
 
@@ -1286,78 +1189,6 @@ export default defineComponent({
   color: var(--console-text, #172b27);
   font-size: 21px;
   font-weight: 700;
-  overflow-wrap: anywhere;
-}
-
-.balance-card { position: relative; }
-.balance-card :deep(.ant-card-body) { justify-content: flex-start; }
-.balance-trigger {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  width: 100%;
-  margin: 0;
-  padding: 0 16px 0 0;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-.balance-trigger:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 4px;
-  border-radius: 4px;
-}
-.balance-trigger .summary-value { max-width: 100%; }
-.balance-chevron {
-  position: absolute;
-  inset-inline-end: 0;
-  inset-block-start: 0;
-  color: var(--console-muted, #62766e);
-}
-.balance-details {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 10px;
-  margin: 12px 0 0;
-  padding: 10px;
-  border: 1px solid var(--console-border, #dce5e1);
-  border-radius: 8px;
-  background: var(--console-surface-secondary, #f8faf9);
-  font-size: 12px;
-}
-.balance-details--overlay {
-  --balance-overlay-gap: 8px;
-  position: absolute;
-  z-index: 10;
-  inset-block-end: calc(100% + var(--balance-overlay-gap));
-  inset-inline: 0;
-  margin: 0;
-  background: var(--console-surface, #fff);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, .12);
-}
-.balance-details--overlay::before {
-  /* Bridge the gap so the preview stays open while the pointer moves into it. */
-  content: '';
-  position: absolute;
-  inset-block-start: 100%;
-  inset-inline: 0;
-  block-size: var(--balance-overlay-gap);
-}
-.balance-details--below {
-  inset-block-start: calc(100% + var(--balance-overlay-gap));
-  inset-block-end: auto;
-}
-.balance-details--below::before {
-  inset-block-start: auto;
-  inset-block-end: 100%;
-}
-.balance-details dd {
-  max-width: 100%;
-  margin: 0;
-  text-align: end;
-  font-weight: 600;
   overflow-wrap: anywhere;
 }
 

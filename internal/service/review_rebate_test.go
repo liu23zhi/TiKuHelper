@@ -1193,8 +1193,8 @@ func TestReviewRebateProgramView(t *testing.T) {
 	if view.Usage.PendingCount != 1 || view.Usage.ClaimedCount != 0 || view.Usage.RemainingClaims != 1 {
 		t.Fatalf("pending claims must not consume quota: %+v", view.Usage)
 	}
-	if view.CanClaim || view.Stores[0].CanClaim || !view.BlockedByPending {
-		t.Fatalf("a pending claim in the store must block resubmission: %+v", view)
+	if view.CanClaim || view.Stores[0].CanClaim || !view.BlockedByPending || view.PendingClaimID != claim.ID {
+		t.Fatalf("the pending claim in the store must target the reminder and block resubmission: %+v", view)
 	}
 	if _, err := DecideReviewRebateClaimWithDB(db, admin, claim.ID, true, "ok"); err != nil {
 		t.Fatalf("approve: %v", err)
@@ -1206,7 +1206,7 @@ func TestReviewRebateProgramView(t *testing.T) {
 	if view.Usage.ClaimedCount != 1 || view.Usage.ApprovedAmount != 1 {
 		t.Fatalf("approved claim must consume quota: %+v", view.Usage)
 	}
-	if view.CanClaim || view.Stores[0].CanClaim || view.Usage.RemainingClaims != 0 {
+	if view.CanClaim || view.Stores[0].CanClaim || view.Usage.RemainingClaims != 0 || view.PendingClaimID != 0 {
 		t.Fatalf("same-store entitlement must be consumed: %+v", view)
 	}
 	if view.Usage.RemainingAmount != 4.04 {

@@ -18,7 +18,7 @@
         :aria-valuenow="selected"
         :aria-valuetext="active.detail"
         :aria-controls="zoomId"
-        @focus="openExplicitly"
+        @focus="openOnFocus"
         @keydown="moveSelection"
         @pointerenter="inspectPointer"
         @pointermove="inspectPointer"
@@ -98,8 +98,9 @@
     <div v-if="view.axis.length" class="search-history__axis">
       <span v-for="label in view.axis" :key="label">{{ label }}</span>
     </div>
-    <p class="search-history__detail" data-search-history-detail data-status-history-active aria-live="polite">{{ active.detail }}</p>
+    <p v-if="scope === 'admin'" class="search-history__detail" data-search-history-detail data-status-history-active aria-live="polite">{{ active.detail }}</p>
     <button
+      v-if="scope === 'admin'"
       ref="toggle"
       class="search-history__action"
       type="button"
@@ -142,6 +143,7 @@ export default {
     const explicit = ref(false)
     const opened = computed(() => hovered.value || explicit.value)
     let hoverDismissed = false
+    let restoringFocus = false
     const band = ref(null)
     const toggle = ref(null)
     const zoom = ref(null)
@@ -156,13 +158,19 @@ export default {
     })
     const shift = delta => { selected.value = Math.max(0, Math.min(lastIndex, selected.value + delta)) }
     const openExplicitly = () => { explicit.value = true }
+    const openOnFocus = () => { if (!restoringFocus) openExplicitly() }
     const closeZoom = () => {
       if (!opened.value) return
       const returnFocus = zoom.value?.contains(zoom.value.ownerDocument.activeElement)
       hoverDismissed ||= hovered.value
       hovered.value = false
       explicit.value = false
-      if (returnFocus) void nextTick(() => toggle.value?.focus())
+      if (returnFocus) void nextTick(() => {
+        restoringFocus = true
+        const focusTarget = toggle.value || band.value
+        focusTarget?.focus({ preventScroll: true })
+        restoringFocus = false
+      })
     }
     const toggleZoom = () => {
       if (opened.value) closeZoom()
@@ -237,7 +245,7 @@ export default {
     return {
       titleId: id, zoomId: id + '-zoom', zoomTitleId: id + '-zoom-title',
       view, active, selected, lastIndex, zoomCells, opened, band, toggle, zoom, zoomSurface, placement, zoomRoom, shift,
-      openExplicitly, toggleZoom, keepForKeyboard, moveSelection, inspectPointer, leaveHover, openAtPosition, closeZoom,
+      openOnFocus, toggleZoom, keepForKeyboard, moveSelection, inspectPointer, leaveHover, openAtPosition, closeZoom,
       count: formatStatusCount, bytes: formatStatusBytes,
     }
   },

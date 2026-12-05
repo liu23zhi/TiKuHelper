@@ -286,6 +286,11 @@
             <ScriptShortcutInput :id="fieldId('answerKey')" field="answerKey" :model-value="form.answerKey" :disabled="saving || initialInteractionState === 'loading'"
               required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'answerKey')" />
           </a-form-item>
+          <a-form-item v-if="form.answerMode === 'manual'" data-script-manual-answer-count label="一次答几题" :html-for="fieldId('manualAnswerCount')" required>
+            <a-input-number :id="fieldId('manualAnswerCount')" :value="form.manualAnswerCount" :min="1"
+              :disabled="saving || initialInteractionState === 'loading'" :onUpdate:value="editorEntry.bind(setInteractionField, 'manualAnswerCount')" />
+            <p class="hint">按一次答题键处理指定题数；1–4 题同时搜题，超过 4 题时每批最多并发 4 题。</p>
+          </a-form-item>
           <a-form-item label="自毁按键" :html-for="fieldId('exitKey')">
             <ScriptShortcutInput :id="fieldId('exitKey')" field="exitKey" :model-value="form.exitKey" :disabled="saving || initialInteractionState === 'loading'"
               clearable :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'exitKey')" />
@@ -716,21 +721,23 @@ const canBuyActivationCode = computed(() => modalOpen.value && !editing.value &&
   && !saving.value && !activationBusy.value && !purchasedCode.value && !form.entitlementId
   && (purchaseUncertain.value || activationPrice.value?.enabled === true))
 
-const emptyForm = () => ({ id: undefined, name: '', versionId: undefined, enabled: true, parameterSnapshot: {}, interactionChanged: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
+const emptyForm = () => ({ id: undefined, name: '', versionId: undefined, enabled: true, parameterSnapshot: {}, interactionChanged: false, manualAnswerCountEdited: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
 const form = reactive(emptyForm())
 const initialInteractionState = ref('')
 const adminInteraction = ref(scriptInteractionFromParameters())
 const adminInteractionSaved = shallowRef(null)
 const adminInteractionBusy = ref(false)
 const adminInteractionError = ref('')
-const interactionFields = Object.keys(scriptInteractionFromParameters()).filter(name => name !== 'deepThinking')
+const interactionFields = ['answerMode', 'answerKey', 'exitKey', 'panelMode', 'panelKey']
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))
 const managedInteraction = computed(() => !editing.value || form.interactionChanged ||
   (isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true)))
 const parameters = computed(() => {
   const snapshot = managedInteraction.value && form.answerMode
-    ? buildScriptInteractionParameters(form.parameterSnapshot, form) : form.parameterSnapshot
+    ? buildScriptInteractionParameters(form.parameterSnapshot, form, {
+        preserveLegacyManualAnswerCount: Boolean(editing.value) && !form.manualAnswerCountEdited,
+      }) : form.parameterSnapshot
   return isAdministrator.value ? buildScriptDebugParameters(snapshot, form.debugMode) : snapshot
 })
 const parameterPreview = computed(() => JSON.stringify(parameters.value, null, 2))
@@ -754,9 +761,11 @@ function resetForm(record) {
   if (record) {
     const normalized = normalizeScriptRecord(record)
     for (const name of Object.keys(fields)) if (Object.hasOwn(normalized, name)) fields[name] = normalized[name]
-    Object.assign(fields, scriptInteractionFromParameters(fields.parameterSnapshot))
-    fields.debugMode = fields.parameterSnapshot?.['script.ui.debugMode'] === true
     fields.billingMode = ['escrow', 'activation_code'].includes(normalized.billingMode) ? normalized.billingMode : 'legacy'
+    Object.assign(fields, scriptInteractionFromParameters(fields.parameterSnapshot, {
+      defaultManualAnswerCount: fields.billingMode === 'legacy' ? 4 : 1,
+    }))
+    fields.debugMode = fields.parameterSnapshot?.['script.ui.debugMode'] === true
     if (!fields.runDurationMinutes) fields.runDurationMinutes = 150
   }
   Object.assign(form, fields)
@@ -766,9 +775,9 @@ function resetForm(record) {
 function isInteractionFieldValue(name, value) {
   if (name === 'answerMode') return ['auto', 'manual'].includes(value)
   if (name === 'panelMode') return ['always', 'hold', 'never'].includes(value)
-  // 深度思考只存在于单条脚本的参数里，管理员默认值接口仍是五字段；
-  // 旧响应缺这个字段时按 false 处理，不能让整包默认值被判为无效。
-  if (name === 'deepThinking') return value === undefined || typeof value === 'boolean'
+  // 以下两个字段只存在于单条脚本参数；管理员默认值保持五字段。
+  if (name === 'deepThinking') return typeof value === 'boolean'
+  if (name === 'manualAnswerCount') return value === null || typeof value === 'number'
   return ['answerKey', 'exitKey', 'panelKey'].includes(name) && typeof value === 'string'
 }
 
@@ -776,6 +785,7 @@ function setInteractionField(name, value) {
   if (!editorEntry.value.isCurrent() || saving.value || initialInteractionState.value === 'loading' ||
       !isInteractionFieldValue(name, value)) return
   if (name === 'answerMode') initialInteractionState.value = ''
+  if (name === 'manualAnswerCount' && value !== form.manualAnswerCount) form.manualAnswerCountEdited = true
   form[name] = value
   form.interactionChanged = true
 }
@@ -793,7 +803,10 @@ function responseInteractionDefaults(response) {
   const data = response?.data
   if (response?.status !== 200 || !isInteractionFieldValue('answerMode', data?.answerMode)) return null
   // Also accept the former mode-only response while the web app and API are being upgraded.
-  if (Object.keys(data).length === 1) return { ...scriptInteractionFromParameters(), answerMode: data.answerMode }
+  if (Object.keys(data).length === 1) {
+    const fallback = { ...scriptInteractionFromParameters(), answerMode: data.answerMode }
+    return Object.fromEntries(interactionFields.map(name => [name, fallback[name]]))
+  }
   if (!interactionFields.every(name => isInteractionFieldValue(name, data[name]))) return null
   return Object.fromEntries(interactionFields.map(name => [name, data[name]]))
 }

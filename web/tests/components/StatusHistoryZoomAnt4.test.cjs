@@ -64,9 +64,9 @@ test('public timeline uses provider asOf and only search points; keyboard expose
   const history = wrapper.get('[data-status-history]')
   assert.equal(history.attributes('data-history-scope'), 'search')
   assert.equal(history.findAll('[data-status-history-cell]').length, 288)
-  assert.match(history.get('[data-status-history-active]').text(), /13:00.*13:04.*66\.7%.*3 次请求/)
+  assert.match(band().attributes('aria-valuetext'), /13:00.*13:04.*66\.7%.*3 次请求/)
   await band().trigger('focus')
-  assert.equal(toggle().attributes('aria-expanded'), 'true')
+  assert.equal(zoom().isVisible(), true)
   assert.doesNotMatch(wrapper.text(), /认证失败|额度失败|超时失败|堆分配|进程采样/)
   const minute = n => zoom().get('[data-history-minute="' + n + '"]').text()
   assert.match(minute(29929260), /部分失败/)
@@ -74,7 +74,7 @@ test('public timeline uses provider asOf and only search points; keyboard expose
   assert.match(minute(29929262), /已采样无请求/)
   assert.match(minute(29929263), /全部成功.*1 次请求/)
   await band().trigger('keydown', { key: 'Home' })
-  assert.match(history.get('[data-status-history-active]').text(), /1 次请求/)
+  assert.match(band().attributes('aria-valuetext'), /1 次请求/)
   await band().trigger('keydown', { key: 'End' })
   await band().trigger('keydown', { key: 'Escape' })
   assert.equal(wrapper.find('[data-history-zoom]').exists(), false)
@@ -83,17 +83,17 @@ test('public timeline uses provider asOf and only search points; keyboard expose
 
 test('restart and stale/rollback requests stay unknown without manufacturing idle', async () => {
   await open(Public, { summary: 'restart-summary', series: 'restart-series' })
-  assert.match(wrapper.get('[data-status-history-active]').text(), /暂无采样/)
+  assert.match(band().attributes('aria-valuetext'), /暂无采样/)
   assert.match(wrapper.get('[data-history-restart]').text(), /重启.*清零/)
   wrapper.unmount()
   router.options.history.destroy()
   await open(Public, { summary: 'restart-summary', series: 'rewind-unknown-public-series' })
   // The two contradictory generations must not establish a history together.
-  assert.match(wrapper.get('[data-status-history-active]').text(), /暂无可确认时窗/)
+  assert.match(band().attributes('aria-valuetext'), /暂无可确认时窗/)
   wrapper.unmount()
   router.options.history.destroy()
   await open(Public, { summary: { ...fixtures['mixed-summary'], ...fixtures['rewind-unknown-public-series'] }, series: 'rewind-unknown-public-series' })
-  await toggle().trigger('click')
+  await band().trigger('click')
   assert.match(zoom().get('[data-history-minute="29927000"]').text(), /暂无采样/)
   keys.series = 'rewind-catchup-public-series'
   await wrapper.get('[data-action="refresh-service-status"]').trigger('click')
@@ -145,7 +145,7 @@ test('summary from before a same-generation rewind cannot fill the series snapsh
   await open(Public, { summary: staleSummary, series: 'rewind-unknown-public-series' })
   assert.equal(wrapper.get('[data-metric="search-total-requests"]').text(), '1', 'never mix the pre-rewind summary with the series clock')
   assert.equal(wrapper.get('[data-metric="search-success-rate"]').text(), '100%')
-  assert.match(wrapper.get('[data-status-history-active]').text(), /23:16.*23:20.*1 次请求/)
+  assert.match(band().attributes('aria-valuetext'), /23:16.*23:20.*1 次请求/)
   keys.series = 'rewind-catchup-public-series'
   await wrapper.get('[data-action="refresh-service-status"]').trigger('click')
   await settle()
@@ -158,7 +158,7 @@ test('a legacy server with no asOf never renders timed health from browser now',
   const summary = { ...fixtures['mixed-summary'], asOf: undefined }
   await open(Public, { summary, series })
   assert.equal(wrapper.get('[data-status-tone]').attributes('data-status-tone'), 'muted')
-  assert.match(wrapper.get('[data-status-history-active]').text(), /暂无可确认时窗.*暂无采样/)
+  assert.match(band().attributes('aria-valuetext'), /暂无可确认时窗.*暂无采样/)
   assert.equal(wrapper.get('[data-search-history-updated]').text(), '服务端时窗截至 —')
   assert.ok(wrapper.findAll('[data-status-history-cell]').every(cell => cell.attributes('data-history-tier') === 'unknown'))
 })
@@ -169,7 +169,7 @@ test('historic samples cannot make a current five-minute gap look idle', async (
   historic.endpoints.search = { totalRequests: 0, successRequests: 0, avgLatencyMs: 0, samples: 3 }
   await open(Public, { summary: 'mixed-summary', series: historic })
   assert.equal(wrapper.get('[data-endpoint-state]').attributes('data-endpoint-state'), 'unsampled')
-  assert.match(wrapper.get('[data-status-history-active]').text(), /暂无采样/)
+  assert.match(band().attributes('aria-valuetext'), /暂无采样/)
   const idle = structuredClone(historic)
   idle.searchPoints.push({ minute: 29929262, totalRequests: 0, successRequests: 0, avgLatencyMs: 0 })
   keys.series = idle
@@ -186,11 +186,11 @@ async function refreshPublic(next) {
   await settle()
 }
 const overviewTotal = () => wrapper.get('[data-metric="search-total-requests"]').text()
-const historyDetail = () => wrapper.get('[data-status-history-active]').text()
+const historyDetail = () => band().attributes('aria-valuetext')
 
 test('a confirmed restart clears the old generation when series is unavailable or invalid', async () => {
   await open(Public, mixed)
-  await toggle().trigger('click')
+  await band().trigger('click')
   assert.equal(overviewTotal(), '3')
   await refreshPublic({ summary: 'restart-summary', series: null })
   assert.equal(overviewTotal(), '--')

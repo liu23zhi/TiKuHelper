@@ -359,6 +359,30 @@ func MyReviewRebateClaims(c *gin.Context) {
 	})
 }
 
+// RemindReviewRebateClaim sends an in-app ticket message for the member's own pending claim.
+func RemindReviewRebateClaim(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	claimID, ok := parseReviewRebateID(c)
+	if !ok {
+		return
+	}
+	db, err := requireReviewRebateDB()
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	result, err := service.RemindReviewRebateClaimWithDB(db.WithContext(c.Request.Context()), operator.ID, claimID)
+	if err != nil {
+		writeReviewRebateError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
+}
+
 // AdminReviewRebatePrograms 返回全部活动（管理员）。
 func AdminReviewRebatePrograms(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")

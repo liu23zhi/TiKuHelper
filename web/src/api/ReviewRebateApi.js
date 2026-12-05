@@ -6,6 +6,7 @@ import request from '../utils/request'
 //   GET    /api/user/review-rebate/program                 当前活动、开放商店与本人的领取状态
 //   POST   /api/user/review-rebate/claims                  multipart 提交截图（字段名 file）
 //   GET    /api/user/review-rebate/claims                  我的提交列表
+//   POST   /api/user/review-rebate/claims/:id/reminder     为本人待审核提交发送站内工单催审
 //   GET    /api/admin/review-rebate/programs               活动列表（{data:[...]}，与规则表一致）
 //   PUT    /api/admin/review-rebate/programs/:id           改活动配置
 //   GET    /api/admin/review-rebate/rules[/:id]            规则表读取
@@ -60,6 +61,12 @@ export function getReviewRebateAvailability(signal) {
 
 export function getMyReviewRebateClaims() {
   return request({ errorFeedback: 'local', url: `${userBase}/claims`, method: 'get' })
+}
+
+export function remindReviewRebateClaim(id) {
+  const value = Number(id)
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 2147483647) throw new Error('提交记录参数错误')
+  return request({ errorFeedback: 'local', url: `${userBase}/claims/${value}/reminder`, method: 'post', retryPolicy: 'single' })
 }
 
 export function getReviewRebateVerification(id) {

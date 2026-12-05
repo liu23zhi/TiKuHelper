@@ -80,7 +80,7 @@ func AIFallback(c *gin.Context) {
 		Type:             input.Type,
 		Options:          input.Options,
 		SkipCache:        input.SkipCache,
-		DeepThinking:     input.DeepThinking || billingCtx.ScriptBilling.managed(),
+		DeepThinking:     billingCtx.ScriptBilling.resolveDeepThinking(input.DeepThinking),
 		QuestionEvidence: input.QuestionEvidence,
 		RequestID:        requestID,
 	}

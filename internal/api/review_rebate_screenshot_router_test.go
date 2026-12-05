@@ -190,4 +190,58 @@ func TestReviewRebateScreenshotProductionRoute(t *testing.T) {
 	if out.Code != http.StatusNotFound || bytes.Equal(out.Body.Bytes(), pngBytes.Bytes()) {
 		t.Errorf("missing screenshot: got %d, want 404 without image bytes", out.Code)
 	}
+
+	t.Run("claim owner sends one in-app ticket reminder", func(t *testing.T) {
+		const path = "/api/user/review-rebate/claims/42/reminder"
+		post := func(path string, actor *entity.User) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			if actor != nil {
+				req.AddCookie(&http.Cookie{Name: "tiku_token", Value: util.GenerateJwtForUser(actor.ID, actor.Password)})
+			}
+			out := httptest.NewRecorder()
+			router.ServeHTTP(out, req)
+			return out
+		}
+		check := func(path string, actor *entity.User, want int) *httptest.ResponseRecorder {
+			t.Helper()
+			out := post(path, actor)
+			if out.Code != want {
+				t.Fatalf("POST %s got HTTP %d, want %d: %s", path, out.Code, want, out.Body.String())
+			}
+			return out
+		}
+		check(path, nil, http.StatusUnauthorized)
+		check(path, &admin, http.StatusNotFound)
+		check("/api/user/review-rebate/claims/unknown/reminder", &member, http.StatusBadRequest)
+		read := func(out *httptest.ResponseRecorder, wantSent bool) int64 {
+			t.Helper()
+			var receipt struct {
+				TicketID int64 `json:"ticketId"`
+				Sent     bool  `json:"sent"`
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &receipt); err != nil || receipt.TicketID <= 0 || receipt.Sent != wantSent {
+				t.Fatalf("unexpected reminder receipt: %s (%v)", out.Body.String(), err)
+			}
+			return receipt.TicketID
+		}
+		id := read(check(path, &member, http.StatusOK), true)
+		if again := read(check(path, &member, http.StatusOK), false); again != id {
+			t.Fatalf("repeated reminder issued another ticket: %d -> %d", id, again)
+		}
+		detailPath := fmt.Sprintf("/api/tickets/%d", id)
+		ticket := get(detailPath, &member)
+		if ticket.Code != http.StatusOK || strings.Count(ticket.Body.String(), "用户已发起催审") != 1 {
+			t.Fatalf("ticket detail must contain one reminder, got %d: %s", ticket.Code, ticket.Body.String())
+		}
+		var sent int64
+		if err := mgr.GetDB().Model(&entity.TicketNotification{}).Where("ticket_id = ?", id).Count(&sent).Error; err != nil || sent != 0 {
+			t.Fatalf("in-app reminder unexpectedly enqueued an external notification (got %d, err=%v)", sent, err)
+		}
+		if err := mgr.GetDB().Model(&claim).Update("status", entity.ReviewRebateStatusRejected).Error; err != nil {
+			t.Fatal(err)
+		}
+		check(path, &member, http.StatusConflict)
+	})
+
 }

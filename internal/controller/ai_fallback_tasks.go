@@ -295,7 +295,7 @@ func CreateAIFallbackTask(c *gin.Context) {
 		Type:             input.Type,
 		Options:          input.Options,
 		SkipCache:        input.SkipCache,
-		DeepThinking:     input.DeepThinking || billingCtx.ScriptBilling.managed(),
+		DeepThinking:     billingCtx.ScriptBilling.resolveDeepThinking(input.DeepThinking),
 		QuestionEvidence: input.QuestionEvidence,
 		RequestID:        requestID,
 	}
@@ -328,8 +328,9 @@ func CreateAIFallbackTask(c *gin.Context) {
 		}
 		// Validate the lease/funds again at worker start, but use the
 		// administrator multiplier captured for the already admitted task.
-		currentBillingCtx.ScriptBilling = billingCtx.ScriptBilling
+		currentBillingCtx.ScriptBilling.multiplierMicros = billingCtx.ScriptBilling.multiplierMicros
 		currentBillingCtx.ClientIP = billingCtx.ClientIP
+		req.DeepThinking = currentBillingCtx.ScriptBilling.resolveDeepThinking(input.DeepThinking)
 
 		// 缓存命中：与搜题一致 —— 不再调用 AI、不再计费。
 		// 只有显式 skipCache:true 才跳过读取；跳过读仍会把新结果写回（刷新语义）。

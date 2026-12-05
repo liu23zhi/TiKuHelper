@@ -17,10 +17,7 @@
     </ConsolePageHeading>
 
     <ConsoleSummaryGrid>
-      <div class="summary-card"><a-statistic title="账户余额合计" prefix="¥" :value="currentUserTotalBalance" :precision="6" /><p>充值本金与赠送余额合计</p></div>
-      <!-- 本金与赠金是两个独立金额，合计仅用于展示可用余额。 -->
-      <div class="summary-card"><a-statistic title="充值本金（可退款）" prefix="¥" :value="currentUserBalance" :precision="6" /><p>来自充值的本金，按退款规则计算可退金额。</p></div>
-      <div class="summary-card"><a-statistic title="赠送余额（不可退款）" prefix="¥" :value="currentUserGiftBalance" :precision="6" /><p>赠送金额可用于消费，但不能申请退款。</p></div>
+      <BalanceSummaryCard ref="balanceCard" :display="balanceDisplay" />
       <div class="summary-card"><a-statistic title="账单总数" :value="summary.total" /></div>
       <div class="summary-card"><a-statistic title="当前页条数" :value="summary.currentPageCount" /></div>
       <div class="summary-card"><a-statistic title="当前页消费金额" prefix="¥" :value="summary.totalAmount" :precision="6" /></div>
@@ -490,6 +487,8 @@ import {
   normalizeBillingKeyword,
   resetBillingFilters,
 } from '@/utils/billingFilters.mjs'
+import BalanceSummaryCard from '@/components/BalanceSummaryCard.vue'
+import { buildProfileBalanceDisplay } from '@/utils/profileBalance.mjs'
 import { getMyUserLevel, getUserLevels } from '@/api/UserLevelApi'
 
 
@@ -502,7 +501,7 @@ function normalizeMinRechargeAmount(value) {
 
 export default defineComponent({
   name: 'UserUsagePage',
-  components: { OverflowTableText, BillingDetailDialog, SafePaymentIcon, RequestFailureAlert },
+  components: { BalanceSummaryCard, OverflowTableText, BillingDetailDialog, SafePaymentIcon, RequestFailureAlert },
   setup() {
     const rechargeAmountId = 'user-usage-' + useId() + '-recharge-amount'
     // ── 等级提升 Tab（123 号 T-26）───────────────────────────────
@@ -630,6 +629,9 @@ export default defineComponent({
     const paymentMethodLoading = ref(false)
     const currentUserLoading = ref(false)
     const balanceRefreshError = ref('')
+    const balanceCard = ref(null)
+    const balanceDisplay = computed(() => buildProfileBalanceDisplay(currentUser.value,
+      currentUser.value ? 'ready' : balanceRefreshError.value ? 'failed' : 'loading'))
     const billingLoadError = ref('')
     const billingHasLoaded = ref(false)
     const paymentMethodsError = ref('')
@@ -692,6 +694,7 @@ export default defineComponent({
     let refreshSequence = 0
     const { captureDataOwner, canLoadForCurrentUser } = useCurrentUserRequestScope(currentUser, {
       clear() {
+        balanceCard.value?.reset()
         clearBalanceFailure()
         clearOrderFailure()
         billingDetailOpen.value = false
@@ -891,6 +894,7 @@ export default defineComponent({
       isSubjectExpanded: (id) => subjectExpansion.isExpanded(id, 'subject'),
       toggleSubject: (id) => subjectExpansion.toggle(id, 'subject'),
       summary,
+      balanceCard, balanceDisplay,
       currentUserBalance,
       currentUserTotalBalance,
       currentUserGiftBalance,

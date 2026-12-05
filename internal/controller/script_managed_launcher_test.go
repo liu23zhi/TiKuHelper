@@ -14,6 +14,7 @@ func TestManagedScriptProfileKeepsSilentDefaultsAndInjectedInteraction(t *testin
 		"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket",
 		"common.settings.windows-answer-mode":                  "manual",
 		"common.settings.windows-answer-key":                   "Ctrl+Alt+A",
+		"common.settings.windows-manual-answer-count":          6,
 		"common.settings.windows-panel-enabled":                true,
 	}
 	config, err := json.Marshal(buildManagedScriptConfig(settings))
@@ -48,6 +49,7 @@ func TestManagedScriptProfileKeepsSilentDefaultsAndInjectedInteraction(t *testin
 	if injected["common.settings.tiku-adapter.script-activation-token"] != "synthetic-activation-ticket" ||
 		injected["common.settings.windows-answer-mode"] != "manual" ||
 		injected["common.settings.windows-answer-key"] != "Ctrl+Alt+A" ||
+		injected["common.settings.windows-manual-answer-count"] != float64(6) ||
 		injected["common.settings.windows-panel-enabled"] != true {
 		t.Fatalf("script settings were not preserved in the managed bootstrap: %#v", injected)
 	}
@@ -101,6 +103,27 @@ func TestScriptSettingsEnableDeepThinkingByDefault(t *testing.T) {
 	managed := buildManagedScriptConfig(settings)["settings"].(map[string]any)
 	if managed["cx.new.study.deepThinking"] != true {
 		t.Fatalf("managed bootstrap must carry deep thinking, got %#v", managed["cx.new.study.deepThinking"])
+	}
+}
+
+func TestScriptDeepThinkingLegacyAliasesRespectCanonicalSetting(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		settings map[string]any
+		want     bool
+	}{
+		{"hyphenated alias", map[string]any{"deep-thinking": false}, false},
+		{"underscored alias", map[string]any{"DEEP_THINKING": "false"}, false},
+		{"prefixed alias", map[string]any{"common.settings.windows-deep_thinking": false}, false},
+		{"canonical wins", map[string]any{"deep-thinking": false, "cx.new.study.deepThinking": true}, true},
+		{"legacy conflict conservatively stays off", map[string]any{"deepThinking": true, "deep-thinking": false}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			applyScriptDeepThinkingDefault(test.settings)
+			if got := test.settings["cx.new.study.deepThinking"]; got != test.want {
+				t.Fatalf("bootstrap deepThinking=%#v want %t", got, test.want)
+			}
+		})
 	}
 }
 

@@ -38,8 +38,10 @@ type ReviewRebateProgramView struct {
 	// 为什么必须下发而不是让前端自己从 claims 列表推断：用户端列表是分页的，
 	// 第一页里没有那条在途记录时前端就会判定「可以提交」，于是点下去拿到 409 ——
 	// 界面与后端结论打架。后端是唯一知道完整事实的一方，由它给结论。
-	BlockedByPending bool                    `json:"blockedByPending"`
-	Stores           []ReviewRebateStoreView `json:"stores"`
+	BlockedByPending bool `json:"blockedByPending"`
+	// PendingClaimID targets the selected store’s own pending submission, even if absent from the claims page.
+	PendingClaimID int32                   `json:"pendingClaimId,omitempty"`
+	Stores         []ReviewRebateStoreView `json:"stores"`
 }
 
 type ReviewRebateStoreView struct {
@@ -108,7 +110,7 @@ func GetReviewRebateStoreProgramViewWithDB(db *gorm.DB, userID int32, source str
 	stores := make([]ReviewRebateStoreView, 0, len(programs))
 	var usage ReviewRebateUsage
 	canClaim := false
-	blockedByPending := false
+	var pendingClaimID int32
 	for _, candidate := range programs {
 		currentUsage, err := GetReviewRebateUsageWithDB(db, candidate.ID, userID)
 		if err != nil {
@@ -117,14 +119,14 @@ func GetReviewRebateStoreProgramViewWithDB(db *gorm.DB, userID int32, source str
 		// 在途提交优先于额度：只要这个商店有一条还没被明确拒绝的提交，
 		// 无论剩余额度多少都不能再提交（2026-12-06 用户定，与
 		// CreateReviewRebateClaimWithDB 的闸同源）。
-		openClaim, err := reviewRebateStoreOpenClaimWithDB(db, userID, candidate.Source)
+		openClaimID, err := reviewRebateStoreOpenClaimIDWithDB(db, userID, candidate.Source)
 		if err != nil {
 			return ReviewRebateProgramView{}, err
 		}
-		available := currentUsage.RemainingClaims > 0 && currentUsage.RemainingAmount > 0 && !openClaim
+		available := currentUsage.RemainingClaims > 0 && currentUsage.RemainingAmount > 0 && openClaimID == 0
 		stores = append(stores, ReviewRebateStoreView{Source: candidate.Source, Name: candidate.Name, StoreURL: candidate.StoreURL, CanClaim: available})
 		if candidate.Source == source || (wantsDefault && program.ID == 0) {
-			program, usage, canClaim, blockedByPending = candidate, currentUsage, available, openClaim
+			program, usage, canClaim, pendingClaimID = candidate, currentUsage, available, openClaimID
 		}
 	}
 	if program.ID == 0 {
@@ -143,7 +145,8 @@ func GetReviewRebateStoreProgramViewWithDB(db *gorm.DB, userID int32, source str
 		Usage:              usage,
 		AuthorshipVerified: false,
 		CanClaim:           canClaim,
-		BlockedByPending:   blockedByPending,
+		BlockedByPending:   pendingClaimID != 0,
+		PendingClaimID:     pendingClaimID,
 		Stores:             stores,
 	}
 	return view, nil
@@ -163,24 +166,20 @@ var reviewRebateOpenClaimStatuses = []string{
 	entity.ReviewRebateStatusBelowThreshold,
 }
 
-// reviewRebateStoreOpenClaimWithDB 判断该用户在这个商店是否已有「在途」的提交。
-func reviewRebateStoreOpenClaimWithDB(db *gorm.DB, userID int32, source string) (bool, error) {
+// reviewRebateStoreOpenClaimIDWithDB finds the member's pending submission for a store.
+func reviewRebateStoreOpenClaimIDWithDB(db *gorm.DB, userID int32, source string) (int32, error) {
 	if db == nil || userID <= 0 || strings.TrimSpace(source) == "" {
-		return false, nil
+		return 0, nil
 	}
 	var row entity.ReviewRebateClaim
 	err := reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).Select("id").
 		Where("user_id = ? AND source = ?", userID, source).
 		Where("status IN ?", reviewRebateOpenClaimStatuses).
-		Take(&row).Error
-	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		return false, nil
-	case err != nil:
-		return false, err
-	default:
-		return true, nil
+		Order("id DESC").Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, nil
 	}
+	return row.ID, err
 }
 
 // GetReviewRebateUsageWithDB aggregates awards and claim progress across all

@@ -1297,6 +1297,67 @@ test('script interaction settings can clear a historical shortcut without changi
   assert.deepEqual(result.preserved, { enabled: false, count: 4 })
 })
 
+test('script interaction settings save a manual question limit and explicit deep-thinking off', async () => {
+  const { state, page } = await open(normal, 'self')
+  holdWrites = true
+  state.openCreate()
+  await settle()
+  const editor = scriptEditor(page)
+  assert.equal(document.querySelector('[data-script-manual-answer-count]'), null)
+  document.querySelector('[data-script-answer-mode] [value="manual"]').click()
+  await settle()
+  const count = document.querySelector('[data-script-manual-answer-count] input')
+  assert.ok(count, 'manual mode exposes the question limit')
+  assert.equal(count.value, '1')
+  count.value = '6'
+  count.dispatchEvent(new Event('input', { bubbles: true }))
+  recordInteractionKey(document.querySelector('[data-script-shortcut="answerKey"]'), 'F7')
+  document.querySelector('[data-script-deep-thinking]').click()
+  state.setFormField('name', '每次六题的脚本')
+  await settle()
+  editor.vm.$emit('ok')
+  assert.equal(writes[0].payload.parameters['common.settings.windows-manual-answer-count'], 6)
+  assert.equal(writes[0].payload.parameters['cx.new.study.deepThinking'], false)
+  writes[0].resolve(okay({}))
+  await settle()
+})
+
+test('script interaction settings preserve old manual counts when only the panel is edited', async () => {
+  listFixture = [
+    { ...row('旧式默认', normal.id), id: 21, presetParams: {
+      'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'F7',
+      deepThinking: true, 'deep_thinking': false,
+    } },
+    { ...row('旧版设置', normal.id), id: 22, presetParams: {
+      'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'F7',
+      'common.settings.windows-answer-threads': '2',
+    } },
+    { ...row('托管运行默认', normal.id), id: 23, billingMode: 'escrow', presetParams: {
+      'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'F7',
+    } },
+    { ...row('已选题数', normal.id), id: 24, presetParams: {
+      'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'F7',
+      'common.settings.windows-manual-answer-count': 6,
+      'cx.new.study.deepThinking': true, 'deep-thinking': false,
+    } },
+  ]
+  const { state, page } = await open(normal, 'self')
+  for (const [index, expectedCount, expectedDeep] of [[0, 4, false], [1, 2, true], [2, 1, true], [3, 6, true]]) {
+    state.openEdit(state.rows[index])
+    await settle()
+    assert.equal(document.querySelector('[data-script-manual-answer-count] input').value, String(expectedCount))
+    assert.equal(document.querySelector('[data-script-deep-thinking]').getAttribute('aria-checked'), String(expectedDeep))
+    document.querySelector('[data-script-panel-mode] [value="never"]').click()
+    await settle()
+    scriptEditor(page).vm.$emit('ok')
+    await settle()
+    const params = updates[index].parameters
+    assert.equal(params['script.ui.panelMode'], 'never')
+    assert.equal(params['common.settings.windows-manual-answer-count'], index === 3 ? 6 : undefined)
+    assert.equal(params['common.settings.windows-answer-threads'], index === 1 ? '2' : undefined)
+  }
+})
+
 
 test('script interaction settings preview follows the admin role even in the self view', async () => {
   const { state, page } = await open(admin, 'self')
@@ -1371,6 +1432,7 @@ test('script interaction settings save full admin defaults and apply them to new
   scriptEditor(userPage).vm.$emit('ok')
   assert.deepEqual(writes[0].payload.parameters, {
     'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'Ctrl+K',
+    'common.settings.windows-manual-answer-count': 1,
     // hold 与 always 都要挂面板：hold 只是默认隐藏，由显示面板按键控制可见性。
     'common.settings.windows-panel-enabled': true, 'script.ui.panelMode': 'hold',
     'script.ui.exitShortcut': 'F8', 'script.ui.panelShortcut': 'F9',

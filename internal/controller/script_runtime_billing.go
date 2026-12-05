@@ -16,12 +16,19 @@ import (
 )
 
 type searchScriptBillingPolicy struct {
-	mode             string
-	multiplierMicros int64
+	mode                 string
+	multiplierMicros     int64
+	deepThinkingDisabled bool
 }
 
 func (p searchScriptBillingPolicy) managed() bool {
 	return p.mode == entity.ScriptBillingModeEscrow || p.mode == entity.ScriptBillingModeActivation
+}
+
+func (p searchScriptBillingPolicy) resolveDeepThinking(requested bool) bool {
+	// An authenticated script owner's explicit opt-out wins over both the
+	// managed default and a stale or mismatched client setting.
+	return !p.deepThinkingDisabled && (requested || p.managed())
 }
 
 // checkResolvedScriptSpendingAdmission is used only at NEW execution
@@ -51,6 +58,10 @@ func checkResolvedScriptSpendingAdmission(db *gorm.DB, user entity.User, token e
 		return policy, script, err
 	}
 	policy.mode = script.BillingMode
+	var settings map[string]any
+	if json.Unmarshal([]byte(script.Parameters), &settings) == nil {
+		policy.deepThinkingDisabled = scriptDeepThinkingDisabled(settings)
+	}
 	if policy.mode == "" {
 		return policy, script, checkSearchSpendingAdmission(user, token)
 	}

@@ -164,7 +164,22 @@
               关闭态下禁用是因为本来就没有可提交的内容。
             -->
             <a-button :disabled="!enabled || submitting" @click="resetForm">清空</a-button>
+            <a-button
+              v-if="canRemind"
+              html-type="button"
+              :loading="reminderSending"
+              :disabled="loading || reminderSending || Boolean(reminderReceipt)"
+              data-remind-button
+              @click="sendReminder"
+            >{{ reminderReceipt ? '已催审' : '催审' }}</a-button>
           </a-space>
+          <p v-if="reminderReceipt" class="hint" role="status">
+            {{ reminderReceipt.sent ? '已在工单发送催审。' : '这条提交已催审，无需重复发送。' }}
+            <router-link :to="{ name: 'tickets', params: { id: reminderReceipt.ticketId } }" data-reminder-ticket>
+              查看工单 #{{ reminderReceipt.ticketId }}
+            </router-link>
+          </p>
+          <p v-if="reminderError" class="form-error reminder-error" role="alert">{{ reminderError }}</p>
         </a-form>
 
         <a-alert
@@ -238,6 +253,7 @@ import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import {
   getReviewRebateProgram,
   getMyReviewRebateClaims,
+  remindReviewRebateClaim,
   submitReviewRebateClaim,
 } from '@/api/ReviewRebateApi'
 import { getCurrentUserLogoutEpoch, useCurrentUserDisplay } from '@/utils/currentUser'
@@ -305,6 +321,10 @@ export default {
     // blockedByPending：当前商店已有一条「未被明确拒绝」的提交在审核中。
     // 由后端 body.blockedByPending 下发（前端无法从分页列表可靠推断）。
     const blockedByPending = ref(false)
+    const pendingClaimId = ref(0)
+    const reminderSending = ref(false)
+    const reminderFailure = shallowRef(null)
+    const reminderReceipts = shallowRef({})
     const selectedSource = ref('')
     const usage = ref({})
     const enabled = ref(false)
@@ -333,6 +353,7 @@ export default {
     let programVersion = 0
     let claimsVersion = 0
     let submitVersion = 0
+    let reminderVersion = 0
     const mountedLogoutEpoch = getCurrentUserLogoutEpoch()
     let observedLogout = mountedLogoutEpoch
 
@@ -382,6 +403,9 @@ export default {
     // entryDisabled：关闭态、「提交中」、「达上限」三者之一即禁用。
     // 关闭态**优先**：它是最根本的原因，不该被「已上限」之类的文案盖住。
     const switchingSource = computed(() => Boolean(selectedSource.value && selectedSource.value !== program.value.source))
+    const canRemind = computed(() => enabled.value && blockedByPending.value && !switchingSource.value && pendingClaimId.value > 0)
+    const reminderReceipt = computed(() => canRemind.value ? reminderReceipts.value[pendingClaimId.value] : null)
+    const reminderError = computed(() => canRemind.value && reminderFailure.value?.claimId === pendingClaimId.value ? reminderFailure.value.message : '')
     const entryDisabled = computed(() => !enabled.value || submitting.value || limitReached.value || blockedByPending.value || switchingSource.value)
     const entryDescription = computed(() => (enabled.value
       ? '必填 1 张截图（PNG / JPEG，≤ 5 MB）。同一商店同时只能提交一条，审核结束（被拒绝）后才能再次提交。'
@@ -459,6 +483,7 @@ export default {
           stores.value = []
           canClaim.value = null
           blockedByPending.value = false
+          pendingClaimId.value = 0
           enabled.value = false
           loaded.value = true
           return true
@@ -475,6 +500,7 @@ export default {
         stores.value = Array.isArray(body.stores) ? body.stores : []
         canClaim.value = typeof body.canClaim === 'boolean' ? body.canClaim : null
         blockedByPending.value = body.blockedByPending === true
+        pendingClaimId.value = Number.isSafeInteger(body.pendingClaimId) && body.pendingClaimId > 0 ? body.pendingClaimId : 0
         usage.value = body.usage && typeof body.usage === 'object'
           ? body.usage
           : (programBody.usage && typeof programBody.usage === 'object' ? programBody.usage : {})
@@ -616,11 +642,38 @@ export default {
       if (reloadAfter && owns()) await loadAll(owns)
     }
 
+    const sendReminder = async () => {
+      if (!canLoad() || !canRemind.value || loadingAll.value || reminderSending.value || reminderReceipt.value) return
+      const claimId = pendingClaimId.value
+      const version = ++reminderVersion
+      const owns = () => canLoad() && version === reminderVersion
+      reminderFailure.value = null
+      reminderSending.value = true
+      try {
+        const res = await remindReviewRebateClaim(claimId)
+        if (!owns()) return
+        const ticketId = res?.data?.ticketId
+        if (res?.status === 200 && Number.isSafeInteger(ticketId) && ticketId > 0) {
+          reminderReceipts.value = { ...reminderReceipts.value, [claimId]: { ticketId, sent: res.data.sent === true } }
+        } else {
+          const message = [404, 409].includes(res?.status)
+            ? '这条提交已不在待审核状态，请刷新后查看最新结果。'
+            : '催审发送失败，请稍后重试。'
+          reminderFailure.value = { claimId, message }
+        }
+      } catch {
+        if (owns()) reminderFailure.value = { claimId, message: '催审发送失败，请稍后重试。' }
+      } finally {
+        if (owns()) reminderSending.value = false
+      }
+    }
+
     const retire = () => {
-      programVersion += 1; claimsVersion += 1; submitVersion += 1
+      programVersion += 1; claimsVersion += 1; submitVersion += 1; reminderVersion += 1
       activeRefresh = undefined
       program.value = {}; usage.value = {}; enabled.value = false; loaded.value = false
       stores.value = []; canClaim.value = null; blockedByPending.value = false; selectedSource.value = ''
+      pendingClaimId.value = 0; reminderSending.value = false; reminderFailure.value = null; reminderReceipts.value = {}
       claims.value = []; claimsLoaded.value = false; loadingClaims.value = false
       form.file = null; formError.value = ''
       submitWarning.value = ''; submitting.value = false; loadingAll.value = false
@@ -655,6 +708,7 @@ export default {
       claimsFailure, claimsFailureContextKey, isCurrentClaimsFailure,
       submitFailure, submitFailureContextKey, isCurrentSubmitFailure,
       maxClaimsText, claimUsage, limitReached, blockedByPending,
+      canRemind, reminderSending, reminderReceipt, reminderError, sendReminder,
       programReadable, closedReason, closedTitle, entryDisabled, entryDescription,
       claimColumns, formatSize, formatDateTime, claimStatusLabel, claimStatusColor,
       loadAll, loadClaims, selectFile, resetForm, submit,
@@ -673,5 +727,6 @@ export default {
 .summary-value { margin-top: 8px; color: var(--console-text); font-size: clamp(20px, 2.6vw, 28px); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; }
 .form-error { margin: 0 0 16px; color: var(--console-danger, #c13e41); font-size: 13px; }
+.reminder-error { margin: 8px 0 0; }
 .time-cell { font-variant-numeric: tabular-nums; }
 </style>

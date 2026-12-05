@@ -59,6 +59,14 @@ func TestReviewRebateManualReviewUsesTicketOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	scoreClaim(first)
+	existing, err := RemindReviewRebateClaimWithDB(db, user.ID, first.ID)
+	if err != nil || !existing.Sent || existing.TicketID != tickets[0].ID {
+		t.Fatalf("reminder must reuse the manually created ticket; got %+v, err=%v", existing, err)
+	}
+	var reopened entity.Ticket
+	if err := db.Take(&reopened, existing.TicketID).Error; err != nil || reopened.Status != entity.TicketStatusOpen || reopened.ClosedAt != nil {
+		t.Fatalf("reminder must bring the pending claim's ticket back into the queue; got %+v, err=%v", reopened, err)
+	}
 	// 2026-12-06 用户定：同一商店仍有一条待审核提交时不许再提交。
 	// 本用例要造「第二条提交」，所以先把第一条明确拒绝（这是唯一的放行状态）。
 	admin := seedReviewRebateUser(t, db, 33, "private-fixture-admin", "admin")
@@ -66,12 +74,21 @@ func TestReviewRebateManualReviewUsesTicketOutbox(t *testing.T) {
 		t.Fatalf("reject first claim: %v", err)
 	}
 	second := createClaim("ticket-second")
+	early, err := RemindReviewRebateClaimWithDB(db, user.ID, second.ID)
+	if err != nil || !early.Sent || early.TicketID <= 0 || early.TicketID == existing.TicketID {
+		t.Fatalf("a new submission must use its own ticket; got %+v, err=%v", early, err)
+	}
+	var premature int64
+	if err := db.Model(&entity.TicketNotification{}).Where("ticket_id = ?", early.TicketID).Count(&premature).Error; err != nil || premature != 0 {
+		t.Fatalf("the reminder must not enqueue external delivery; got %d, err=%v", premature, err)
+	}
+	scoreClaim(second)
 	scoreClaim(second)
 	var outbox []entity.TicketNotification
 	if err := db.Order("id").Find(&outbox).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(outbox) != 2 || outbox[0].TicketID == outbox[1].TicketID {
+	if len(outbox) != 2 || outbox[0].TicketID != existing.TicketID || outbox[1].TicketID != early.TicketID {
 		t.Fatalf("want one outbox entry per claim even after closure and retry; got %+v", outbox)
 	}
 	for _, row := range outbox {

@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/logger"
@@ -55,6 +57,84 @@ func reviewRebateTicketEvent(config TicketWecomConfig) string {
 	return ticketEventReviewRebateManual + generation
 }
 
+const reviewRebateReminderBody = "用户已发起催审，请尽快处理这条评价返现提交。"
+
+type ReviewRebateReminderResult struct {
+	TicketID int64 `json:"ticketId"`
+	Sent     bool  `json:"sent"`
+}
+
+func reviewRebateManualTicketSubject(claimID int32) string {
+	return fmt.Sprintf("评价返现待人工复核 #%d", claimID)
+}
+
+// Ordinary ticket replies cannot impersonate this system-authored receipt.
+func reviewRebateTicketHasReminder(messages []entity.TicketMessage) bool {
+	return slices.ContainsFunc(messages, func(message entity.TicketMessage) bool {
+		return message.AuthorRole == entity.TicketAuthorRoleSystem && message.Body == reviewRebateReminderBody
+	})
+}
+
+// RemindReviewRebateClaimWithDB writes at most one in-app reminder per claim.
+// The same claim lock serializes this with admin decisions and automatic ticket creation.
+func RemindReviewRebateClaimWithDB(db *gorm.DB, userID, claimID int32) (ReviewRebateReminderResult, error) {
+	var result ReviewRebateReminderResult
+	if userID <= 0 || claimID <= 0 {
+		return result, ErrReviewRebateClaimNotFound
+	}
+	if !ReviewRebateSchemaAvailable(db) {
+		return result, ErrReviewRebateSchemaUnavailable
+	}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var claim entity.ReviewRebateClaim
+		err := reviewRebateSession(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND user_id = ?", claimID, userID).Take(&claim).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrReviewRebateClaimNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(reviewRebateOpenClaimStatuses, claim.Status) {
+			return ErrReviewRebateClaimState
+		}
+		linked, err := createSystemTicketWithDB(tx, CreateSystemTicketInput{
+			UserID: claim.UserID, Category: entity.TicketCategoryReviewRebate,
+			Subject: reviewRebateManualTicketSubject(claim.ID),
+			Body:    "本次评价返现正在审核，请在站内查看当前处理状态。",
+			Context: map[string]interface{}{"claimId": claim.ID, "store": claim.Source},
+		}, true)
+		if err != nil {
+			return err
+		}
+		result.TicketID = linked.Ticket.Ticket.ID
+		// Repeat clicks do not bump the ticket again.
+		if reviewRebateTicketHasReminder(linked.Ticket.Messages) {
+			return nil
+		}
+		now := time.Now()
+		if err := tx.Create(&entity.TicketMessage{
+			TicketID: result.TicketID, UserID: claim.UserID, AuthorName: ticketSystemAuthorName,
+			Body: reviewRebateReminderBody, AuthorRole: entity.TicketAuthorRoleSystem, CreatedAt: now,
+		}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&entity.Ticket{}).Where("id = ?", result.TicketID).Updates(map[string]interface{}{
+			"status": entity.TicketStatusOpen, "last_message_at": now, "updated_at": now, "closed_at": nil,
+		}).Error; err != nil {
+			return err
+		}
+		result.Sent = true
+		// This action is in-app only. External delivery remains controlled by the
+		// existing, separately approved manual-review event.
+		return nil
+	})
+	if err != nil {
+		return ReviewRebateReminderResult{}, err
+	}
+	return result, nil
+}
+
 // Stage the internal intent with the score where possible. This namespace and
 // status are distinct from the old, never-migrated standalone notification rows.
 func stageReviewRebateTicket(tx *gorm.DB, claimID int32, reason string) (entity.ReviewRebateNotification, error) {
@@ -96,23 +176,40 @@ func fulfillReviewRebateTicketIntent(db *gorm.DB, intent entity.ReviewRebateNoti
 		if err == nil && reviewRebateTicketStateMatches(claim, intent.Reason) {
 			result, err := createSystemTicketWithDB(tx, CreateSystemTicketInput{
 				UserID: claim.UserID, Category: entity.TicketCategoryReviewRebate,
-				Subject: fmt.Sprintf("评价返现待人工复核 #%d", claim.ID),
+				Subject: reviewRebateManualTicketSubject(claim.ID),
 				Body:    "本次评价返现需人工复核，请在站内查看当前处理状态。",
 				Context: map[string]interface{}{"claimId": claim.ID, "store": claim.Source, "reason": intent.Reason},
 			}, true)
 			if err != nil {
 				return err
 			}
-			if result.Created {
-				payload := ReviewRebateManualReviewMessage(claim.ID, claim.Source, intent.Reason, intent.CreatedAt)
-				if err := enqueueTicketNotificationPayloadInTx(tx, result.Ticket.Ticket.ID, intent.Kind, payload); err != nil {
-					return err
-				}
+			if err := ensureReviewRebateManualTicketEvent(tx, result, claim, intent); err != nil {
+				return err
 			}
 		}
 		return reviewRebateSession(tx).Model(&entity.ReviewRebateNotification{}).
 			Where("id = ? AND status = ?", intent.ID, reviewTicketIntentPending).UpdateColumn("status", reviewTicketIntentDone).Error
 	})
+}
+
+// A reminder may have opened the same ticket before scoring; in that case the
+// separately approved automatic review event can still be enqueued once.
+func ensureReviewRebateManualTicketEvent(tx *gorm.DB, result SystemTicketResult, claim entity.ReviewRebateClaim, intent entity.ReviewRebateNotification) error {
+	ticketID := result.Ticket.Ticket.ID
+	if !result.Created {
+		if !reviewRebateTicketHasReminder(result.Ticket.Messages) {
+			return nil
+		}
+		var previous int64
+		eventPattern := strings.ReplaceAll(ticketEventReviewRebateManual, "_", "!_") + "%"
+		if err := tx.Model(&entity.TicketNotification{}).
+			Where("ticket_id = ? AND event_type LIKE ? ESCAPE '!'", ticketID, eventPattern).
+			Count(&previous).Error; err != nil || previous > 0 {
+			return err
+		}
+	}
+	payload := ReviewRebateManualReviewMessage(claim.ID, claim.Source, intent.Reason, intent.CreatedAt)
+	return enqueueTicketNotificationPayloadInTx(tx, ticketID, intent.Kind, payload)
 }
 
 // Drain committed internal intents before consulting outbound channel settings.

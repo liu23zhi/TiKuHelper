@@ -144,3 +144,43 @@ test('U06C principal switch clears prior failure and resets only that principal 
   assert.equal(s.posts,0)
  })
 })
+
+test('个人使用的余额合计默认收起，悬浮浮层、显式固定及触摸收起与个人中心一致', async () => {
+  await run({ users: [{ status: 200, data: { ...user, balance: '828.887641', giftBalance: '0.000001' } }] }, async (w, s) => {
+    const trigger = w.findAll('button[aria-labelledby]').find(item => {
+      return document.getElementById(item.attributes('aria-labelledby'))?.textContent === '账户余额合计'
+    })
+    assert.ok(trigger, '余额合计必须是可操作的折叠卡片')
+    assert.match(trigger.text(), /¥ 828\.887642/)
+    const details = w.get('#' + trigger.attributes('aria-controls'))
+    const card = trigger.element.closest('.ant-card')
+    assert.ok(card, '使用个人中心相同的卡片样式')
+    const pointer = async (type, pointerType) => {
+      const event = new Event(type)
+      Object.defineProperty(event, 'pointerType', { value: pointerType })
+      card.dispatchEvent(event)
+      await nextTick()
+    }
+    const expectOpen = open => {
+      assert.equal(trigger.attributes('aria-expanded'), String(open))
+      assert.equal(details.isVisible(), open)
+    }
+    expectOpen(false)
+    assert.equal(w.text().match(/充值本金（可退款）/g)?.length, 1, '不再重复常驻展示本金卡片')
+    await pointer('pointerenter', 'mouse')
+    expectOpen(true)
+    assert.ok(details.classes('balance-details--overlay'))
+    assert.deepEqual(details.findAll('dd').map(row => row.text()), ['¥ 828.887641', '¥ 0.000001'])
+    await pointer('pointerleave', 'mouse')
+    expectOpen(false)
+    await pointer('pointerenter', 'touch')
+    expectOpen(false)
+    await trigger.trigger('click')
+    expectOpen(true)
+    assert.ok(!details.classes('balance-details--overlay'))
+    await trigger.trigger('click')
+    expectOpen(false)
+    assert.deepEqual(s.calls, { users: 1, bills: 1, payments: 1 })
+    assert.equal(s.posts, 0)
+  })
+})
