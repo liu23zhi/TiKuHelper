@@ -102,7 +102,7 @@ func TestReviewRebateHTTPProgramContract(t *testing.T) {
 		t.Fatalf("program view: %d %s", recorder.Code, recorder.Body.String())
 	}
 	body := decodeJSONObject(t, recorder.Body.Bytes())
-	assertJSONKeys(t, "program view", body, "program", "usage", "authorshipVerified", "canClaim", "stores")
+	assertJSONKeys(t, "program view", body, "program", "usage", "authorshipVerified", "canClaim", "blockedByPending", "stores")
 
 	program := body["program"].(map[string]any)
 	assertJSONKeys(t, "program", program,

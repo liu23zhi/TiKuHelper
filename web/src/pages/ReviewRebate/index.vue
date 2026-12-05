@@ -1,6 +1,6 @@
 <template>
   <div class="console-page review-rebate-page">
-    <ConsolePageHeading title="评价返现" description="提交商店评价截图，审核通过后发放赠金。">
+    <ConsolePageHeading title="评价返现" description="提交商店评价截图，审核通过后发放赠金；同一商店同时只能有一条待审核提交，被拒绝后才能再次提交。">
       <template #actions>
         <a-button :loading="loading" :disabled="loading" @click="loadAll">刷新</a-button>
       </template>
@@ -136,21 +136,16 @@
               <span v-else>支持 PNG / JPEG，单张不超过 5 MB；服务端会再解码校验一次。</span>
             </div>
           </a-form-item>
-          <a-form-item label="评价链接（可选）" :html-for="fieldId('reviewUrl')">
-            <a-input
-              :id="fieldId('reviewUrl')"
-              :value="form.reviewUrl"
-              type="url"
-              allow-clear
-              placeholder="https://…"
-              :disabled="entryDisabled"
-              @update:value="updateReviewUrl"
-            />
-            <div class="hint">留空也可以提交，只是核对会慢一些。</div>
-          </a-form-item>
+
+          <!--
+            2026-12-06 用户定：删除「评价链接（可选）」输入。该字段本来就是可选项，
+            留着只会让人以为不填不能提交，实际核对也不依赖它。
+            后端仍接受 claimedReviewUrl（老客户端兼容），只是本页不再发送。
+          -->
 
           <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-          <p v-if="limitReached && enabled" class="form-error" role="alert">已达到每账号的领取上限，暂时无法继续提交。</p>
+          <p v-if="blockedByPending && enabled" class="form-error" role="alert">该商店已有一条提交正在审核，请等待审核结果；被明确拒绝后才能重新提交。</p>
+          <p v-else-if="limitReached && enabled" class="form-error" role="alert">已达到每账号的领取上限，暂时无法继续提交。</p>
 
           <a-space wrap>
             <a-button
@@ -307,6 +302,9 @@ export default {
       return storeUrl ? [{ source: program.value?.source || 'edge', storeUrl }] : []
     })
     const canClaim = ref(null)
+    // blockedByPending：当前商店已有一条「未被明确拒绝」的提交在审核中。
+    // 由后端 body.blockedByPending 下发（前端无法从分页列表可靠推断）。
+    const blockedByPending = ref(false)
     const selectedSource = ref('')
     const usage = ref({})
     const enabled = ref(false)
@@ -315,7 +313,7 @@ export default {
     const claimsLoaded = ref(false)
     const claims = ref([])
 
-    const form = shallowReactive({ file: null, reviewUrl: '' })
+    const form = shallowReactive({ file: null })
     const submitting = ref(false)
     const formError = ref('')
     const submitWarning = ref('')
@@ -384,9 +382,9 @@ export default {
     // entryDisabled：关闭态、「提交中」、「达上限」三者之一即禁用。
     // 关闭态**优先**：它是最根本的原因，不该被「已上限」之类的文案盖住。
     const switchingSource = computed(() => Boolean(selectedSource.value && selectedSource.value !== program.value.source))
-    const entryDisabled = computed(() => !enabled.value || submitting.value || limitReached.value || switchingSource.value)
+    const entryDisabled = computed(() => !enabled.value || submitting.value || limitReached.value || blockedByPending.value || switchingSource.value)
     const entryDescription = computed(() => (enabled.value
-      ? '必填 1 张截图（PNG / JPEG，≤ 5 MB）。评价链接可选，填写后有助于核对。'
+      ? '必填 1 张截图（PNG / JPEG，≤ 5 MB）。同一商店同时只能提交一条，审核结束（被拒绝）后才能再次提交。'
       : '当前不可提交。开放后本区域即为提交入口，无需重新进入本页。'))
 
     const claimColumns = [
@@ -460,6 +458,7 @@ export default {
           usage.value = {}
           stores.value = []
           canClaim.value = null
+          blockedByPending.value = false
           enabled.value = false
           loaded.value = true
           return true
@@ -475,6 +474,7 @@ export default {
         program.value = programBody
         stores.value = Array.isArray(body.stores) ? body.stores : []
         canClaim.value = typeof body.canClaim === 'boolean' ? body.canClaim : null
+        blockedByPending.value = body.blockedByPending === true
         usage.value = body.usage && typeof body.usage === 'object'
           ? body.usage
           : (programBody.usage && typeof programBody.usage === 'object' ? programBody.usage : {})
@@ -540,12 +540,6 @@ export default {
       return task
     }
 
-    function updateReviewUrl(value) {
-      if (submitting.value) return
-      form.reviewUrl = String(value ?? '')
-      formError.value = ''
-    }
-
     function selectFile(file) {
       if (!canLoad() || entryDisabled.value) return false
       formError.value = ''
@@ -567,7 +561,6 @@ export default {
     // 清空表单内容本身不加锁：提交成功后要在 submitting 仍为 true 时复位。
     function clearForm() {
       form.file = null
-      form.reviewUrl = ''
       formError.value = ''
       submitWarning.value = ''
       clearSubmitFailure()
@@ -588,8 +581,6 @@ export default {
     const submit = async () => {
       if (!canLoad() || entryDisabled.value) return
       if (!form.file) { formError.value = '请先选择评价截图'; return }
-      const link = form.reviewUrl.trim()
-      if (link && !/^https?:\/\//i.test(link)) { formError.value = '评价链接必须以 http:// 或 https:// 开头'; return }
       const ticket = ++submitVersion
       const owns = () => canLoad() && ticket === submitVersion
       clearSubmitFailure()
@@ -600,7 +591,7 @@ export default {
       submitting.value = true
       let reloadAfter = false
       try {
-        const res = await submitReviewRebateClaim(form.file, link, program.value.source)
+        const res = await submitReviewRebateClaim(form.file, '', program.value.source)
         if (!ownsFailure()) return
         if (res?.status === 200 || res?.status === 201) {
           clearForm()
@@ -610,7 +601,7 @@ export default {
         } else if (res?.status === 400) {
           formError.value = res?.message || res?.data?.message || '提交内容不符合要求，请核对后重试'
         } else if (res?.status === 409) {
-          submitWarning.value = res?.message || '该评价可能已提交过，请先在下方的列表核对，勿重复提交。'
+          submitWarning.value = res?.message || '该商店已有一条提交在审核中，或被判定为重复，请先在下方列表核对，勿重复提交。'
           reloadAfter = true
         } else {
           submitFailureOwner = ownsFailure
@@ -629,9 +620,9 @@ export default {
       programVersion += 1; claimsVersion += 1; submitVersion += 1
       activeRefresh = undefined
       program.value = {}; usage.value = {}; enabled.value = false; loaded.value = false
-      stores.value = []; canClaim.value = null; selectedSource.value = ''
+      stores.value = []; canClaim.value = null; blockedByPending.value = false; selectedSource.value = ''
       claims.value = []; claimsLoaded.value = false; loadingClaims.value = false
-      form.file = null; form.reviewUrl = ''; formError.value = ''
+      form.file = null; formError.value = ''
       submitWarning.value = ''; submitting.value = false; loadingAll.value = false
       clearProgramFailure(); clearClaimsFailure(); clearSubmitFailure()
     }
@@ -663,10 +654,10 @@ export default {
       programFailure, programFailureContextKey, isCurrentProgramFailure,
       claimsFailure, claimsFailureContextKey, isCurrentClaimsFailure,
       submitFailure, submitFailureContextKey, isCurrentSubmitFailure,
-      maxClaimsText, claimUsage, limitReached,
+      maxClaimsText, claimUsage, limitReached, blockedByPending,
       programReadable, closedReason, closedTitle, entryDisabled, entryDescription,
       claimColumns, formatSize, formatDateTime, claimStatusLabel, claimStatusColor,
-      loadAll, loadClaims, updateReviewUrl, selectFile, resetForm, submit,
+      loadAll, loadClaims, selectFile, resetForm, submit,
       sumTableColumnWidths,
     }
   },

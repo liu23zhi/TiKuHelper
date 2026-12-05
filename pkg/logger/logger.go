@@ -77,6 +77,10 @@ var (
 	ansiPattern            = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 	logTimestampPattern    = regexp.MustCompile(`(\d{4})/(\d{2})/(\d{2})[ -]+(\d{2}):(\d{2}):(\d{2})`)
 	logBatchArchivePattern = regexp.MustCompile(`^\d{8}_\d{6}(?:_\d{2})?\.zip$`)
+	// reviewRebateLegacyLogPattern 匹配评价返现追踪通道在 2026-11-30 改名前的**明文**文件：
+	// Tiku-review-rebate-thinking.txt 与轮转出的 Tiku-review-rebate-thinking01.txt。
+	// 不含 .gz —— 轮转归档要解压才能追加，且它们仍由 pruneLogFiles/ByAge 管理。
+	reviewRebateLegacyLogPattern = regexp.MustCompile(`^Tiku-review-rebate-thinking(\d*)\.txt$`)
 )
 
 type loggerState struct {
@@ -207,6 +211,15 @@ func setupLoggerWithRetention(dir string, maxBytes int64, maxTotalBytes int64, m
 		return fmt.Errorf("open Tiku-review-rebate log: %w", err)
 	}
 	s.reviewRebate = reviewRebateFile
+	// 改名前的历史文件必须在这里收拢：留着它只会让人打开一个永远不更新的空文件。
+	// 用户 2026-12-06 报的正是「Tiku-review-rebate-thinking.txt 没有详细日志」——
+	// 那个文件从 2026-11-30 改成 Tiku-review-rebate 之后就没有任何写入方了。
+	// 处理口径：有内容并入当前文件后删旧文件，空的直接删；失败只报 stderr，不阻断启动。
+	migrated, removedLegacy, migrateErr := migrateLegacyReviewRebateLog(dir, s.reviewRebate)
+	if migrateErr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "收拢历史评价返现日志失败 directory=%s error=%v\n", dir, migrateErr)
+	}
+	writeReviewRebateChannelBanner(s.reviewRebate, migrated, removedLegacy)
 	s.sensitiveImage, err = openRotatingFile(dir, "Tiku-sensitive-image", maxBytes)
 	if err != nil {
 		for _, opened := range s.files {
@@ -591,6 +604,118 @@ func dedicatedFileOf(s *loggerState, field string) *rotatingFile {
 // ⚠️ 新增本文件时必须同时改 isManagedLogFile 与 isManagedLogArchive 两处白名单。
 func ReviewRebateTrace(text string, secrets ...string) {
 	writeDedicatedFileUnredacted("reviewRebate", "Tiku-review-rebate", "[REVIEW-REBATE]", text)
+}
+
+// migrateLegacyReviewRebateLog 在启动时收拢改名前的评价返现追踪文件。
+//
+// 背景（2026-11-30 改名，2026-12-06 用户报问题）：通道基名从
+// Tiku-review-rebate-thinking 改成 Tiku-review-rebate 之后，旧文件再没有任何
+// 写入方，却仍然留在日志目录里。运维打开它看到 0 字节，结论必然是「详细日志
+// 没生效」，而真实原因是「这个文件已经废弃」—— 用户本轮报的就是这个现象。
+//
+// 处理口径：
+//   - 有内容 → 原样并入当前文件（历史记录不丢），然后删掉旧文件；
+//   - 空文件 → 直接删（没有任何信息可丢）；
+//   - .gz 归档不动：要解压才能追加，且它们仍由 pruneLogFiles/ByAge 管理。
+//
+// 顺序固定（先写轮转出的 NNN.txt、再写基名文件）：「最早的在最前」必须可复现，
+// 否则同一份目录两次启动会得到两种历史顺序。
+func migrateLegacyReviewRebateLog(dir string, target *rotatingFile) (migrated, removedEmpty int, err error) {
+	if target == nil {
+		return 0, 0, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0, err
+	}
+	type legacyFile struct {
+		path string
+		seq  int
+	}
+	files := make([]legacyFile, 0, 2)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		match := reviewRebateLegacyLogPattern.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		// 基名文件是**当前**那一份，永远排在已轮转的 NNN.txt 之后。
+		seq := int(^uint(0) >> 1)
+		if match[1] != "" {
+			if parsed, convErr := strconv.Atoi(match[1]); convErr == nil {
+				seq = parsed
+			}
+		}
+		files = append(files, legacyFile{path: filepath.Join(dir, entry.Name()), seq: seq})
+	}
+	if len(files) == 0 {
+		return 0, 0, nil
+	}
+	sort.SliceStable(files, func(i, j int) bool { return files[i].seq < files[j].seq })
+	var firstErr error
+	for _, file := range files {
+		content, readErr := os.ReadFile(file.path)
+		if readErr != nil {
+			if firstErr == nil {
+				firstErr = readErr
+			}
+			continue
+		}
+		empty := strings.TrimSpace(string(content)) == ""
+		if !empty {
+			if writeErr := target.write(withTrailingNewline(content)); writeErr != nil {
+				// 写入失败就不删源文件：宁可留一份重复，也不能丢掉唯一的历史记录。
+				if firstErr == nil {
+					firstErr = writeErr
+				}
+				continue
+			}
+			migrated++
+		}
+		if removeErr := os.Remove(file.path); removeErr != nil && !os.IsNotExist(removeErr) {
+			if firstErr == nil {
+				firstErr = removeErr
+			}
+			continue
+		}
+		if empty {
+			removedEmpty++
+		}
+	}
+	return migrated, removedEmpty, firstErr
+}
+
+// withTrailingNewline 保证并入的内容以换行结尾，避免与下一条记录粘成一行。
+func withTrailingNewline(content []byte) []byte {
+	if len(content) == 0 || content[len(content)-1] == '\n' {
+		return content
+	}
+	return append(content, '\n')
+}
+
+// writeReviewRebateChannelBanner 在每次启动时往评价返现追踪通道写一行「通道就绪」。
+//
+// 为什么必须有这一行：文件为空有两种完全不同的原因 —— 「通道坏了」和
+// 「还没打过分」。两者在磁盘上长得一模一样。有了 banner，判据就变成确定的：
+// 没有 banner = 通道没起来（或 log-dir 配错）；有 banner 没有后续行 =
+// 通道正常，只是这个进程还没发生打分。
+//
+// 刻意**不写成 JSON**：本通道的读法是「一行一条 JSON Lines」，service 侧的
+// trace 解析器按 `{` 取行（review_rebate_scorer_test.go 的
+// readReviewRebateTraceRecords 就是这套口径）。banner 不含 `{`，
+// 因此不会被当成一条打分记录污染统计。
+func writeReviewRebateChannelBanner(target *rotatingFile, migrated, removedLegacy int) {
+	if target == nil {
+		return
+	}
+	line := fmt.Sprintf(
+		"[REVIEW-REBATE] %s | trace channel ready: file=Tiku-review-rebate.txt limit_bytes=%d legacy_migrated=%d legacy_removed=%d; 本进程尚未发生打分时，文件里只有这一行\n",
+		time.Now().In(ShanghaiLocation()).Format("2006/01/02 - 15:04:05"),
+		target.maxBytes, migrated, removedLegacy,
+	)
+	_ = target.write([]byte(line))
 }
 
 // SensitiveImageTrace writes structured, redacted image-detection diagnostics.

@@ -29,6 +29,12 @@ var (
 	ErrReviewRebateRuleNotFound = errors.New("评价返现规则不存在")
 	// ErrReviewRebateDuplicate 同一账号同一评价（canonical_claim_id）重复提交。
 	ErrReviewRebateDuplicate = errors.New("该评价已提交过，请勿重复提交")
+	// ErrReviewRebateStorePending 同一应用商店已有未结案的提交。
+	//
+	// 与 ErrReviewRebateDuplicate 的区别：后者是「这条评价已经交过了」，
+	// 前者是「这个商店还有一条在审核，请等结果」。两者都是 409，但用户看到
+	// 的下一步动作不同（换张截图没用 vs 等审核），所以必须分开。
+	ErrReviewRebateStorePending = errors.New("该商店已有提交正在审核中，请等待审核结果")
 	// ErrReviewRebateLimitReached 超过每账号次数或金额上限。
 	ErrReviewRebateLimitReached = errors.New("已达评价返现领取上限")
 	// ErrReviewRebateClaimState 当前状态不允许该操作（例如已批准的再拒）。
