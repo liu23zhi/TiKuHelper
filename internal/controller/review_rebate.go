@@ -1058,6 +1058,11 @@ func writeReviewRebateError(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrReviewRebateDuplicate):
 		status = http.StatusConflict
 		message = err.Error()
+	case errors.Is(err, service.ErrReviewRebateStorePending):
+		// 同一商店已有在途提交（2026-12-06 用户定）：409 + 明确文案，
+		// 让用户知道下一步是「等审核」，不是「换张图再试」。
+		status = http.StatusConflict
+		message = err.Error()
 	case errors.Is(err, service.ErrReviewRebateLimitReached):
 		status = http.StatusConflict
 		message = err.Error()

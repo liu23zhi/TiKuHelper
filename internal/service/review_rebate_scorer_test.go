@@ -604,7 +604,7 @@ func TestReviewRebateJSONContractKeys(t *testing.T) {
 	}
 	viewKeys := decodeReviewRebateJSON(t, view)
 	assertReviewRebateKeys(t, "program view", viewKeys,
-		"program", "usage", "authorshipVerified", "canClaim", "stores")
+		"program", "usage", "authorshipVerified", "canClaim", "blockedByPending", "stores")
 	assertReviewRebateKeys(t, "program summary", mapAt(t, viewKeys, "program"),
 		"id", "source", "enabled", "name", "storeUrl", "maxClaimsPerUser", "tutorialVersionId")
 	assertReviewRebateKeys(t, "usage", mapAt(t, viewKeys, "usage"),
@@ -1125,5 +1125,98 @@ func TestReviewRebateTraceIsNotRedacted(t *testing.T) {
 		if !strings.Contains(trace, must) {
 			t.Fatalf("trace must keep %q so operators can locate the user: %s", must, trace)
 		}
+	}
+}
+
+// 2026-12-06：未配置模型时走占位打分器（stub），它同样产出管理员看到的分数。
+// 旧实现只在 agent 路径写 trace，于是「AI 没配」的部署里 Tiku-review-rebate.txt
+// 永远是空的 —— 这正是用户报的「没有详细日志」的另一半原因。
+func TestReviewRebateStubScoringWritesTrace(t *testing.T) {
+	t.Chdir(t.TempDir())
+	oldLogDir := *logger.LogDir
+	*logger.LogDir = t.TempDir()
+	if err := logger.SetupGinLog(); err != nil {
+		t.Fatalf("setup logger: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = logger.Close()
+		*logger.LogDir = oldLogDir
+	})
+	logDir := *logger.LogDir
+
+	db := newReviewRebateScorerTestDB(t)
+	setReviewRebateSwitch(t, db, true)
+	user := seedReviewRebateUser(t, db, 86, "rr-stub-trace", "user")
+	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)
+	rule := seedReviewRebateRule(t, db, entity.ReviewRebateRule{
+		ProgramID: program.ID, MinStars: 1, MaxStars: 5, MinContentScore: 1, MaxContentScore: 10,
+		Amount: 0.5, Priority: 10, Enabled: true,
+	})
+	// 必须用**合法十六进制**的摘要：占位打分器按 hex 解码派生分数，
+	// 非 hex 摘要会走「无法判定」分支（stars=0 → outcome=no_evidence）。
+	digest := reviewRebateFixtureDigest("ab")
+	claim, err := CreateReviewRebateClaimWithDB(db, ReviewRebateClaimCreateInput{
+		ProgramID:        program.ID,
+		UserID:           user.ID,
+		ScreenshotPath:   writeReviewRebateTestScreenshot(t, user.ID, digest),
+		ScreenshotSHA256: digest,
+	})
+	if err != nil {
+		t.Fatalf("create claim: %v", err)
+	}
+
+	resetReviewRebateAttemptCounters()
+	if _, err := ScoreReviewRebateClaimWithDB(db, claim.ID, DefaultReviewRebateScorer); err != nil {
+		t.Fatalf("stub score: %v", err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatalf("close logger: %v", err)
+	}
+
+	records := readReviewRebateTraceRecords(t, logDir)
+	if len(records) != 1 {
+		t.Fatalf("stub scoring must write exactly one trace record, got %d: %v", len(records), records)
+	}
+	record := records[0]
+	if got, _ := record["scorer"].(string); got != ReviewRebateScorerKindStub {
+		t.Fatalf("scorer = %q, want stub", got)
+	}
+	if got, _ := record["outcome"].(string); got != "stub_score" {
+		t.Fatalf("outcome = %q, want stub_score", got)
+	}
+	if got, _ := record["claimId"].(float64); int32(got) != claim.ID {
+		t.Fatalf("claimId = %v, want %d", record["claimId"], claim.ID)
+	}
+	if got, _ := record["userId"].(float64); int32(got) != user.ID {
+		t.Fatalf("userId = %v, want %d", record["userId"], user.ID)
+	}
+	if got, _ := record["userName"].(string); got != user.Username {
+		t.Fatalf("userName = %q, want %q", got, user.Username)
+	}
+	if got, _ := record["matchedRuleId"].(float64); int32(got) != rule.ID {
+		t.Fatalf("matchedRuleId = %v, want %d", record["matchedRuleId"], rule.ID)
+	}
+	if got, _ := record["awardAmount"].(float64); got != 0.5 {
+		t.Fatalf("awardAmount = %v, want 0.5", got)
+	}
+	if got, _ := record["attempt"].(float64); got != 1 {
+		t.Fatalf("attempt = %v, want 1 for the first scoring", got)
+	}
+	// 占位打分器没有提示词：绝不能回退成真实的 Agent 提示词全文，
+	// 否则这条记录看起来像「模型被问过」，比缺字段更难排查。
+	prompt, _ := record["systemPrompt"].(string)
+	if strings.Contains(prompt, "你绝对不做的事") {
+		t.Fatalf("stub trace must not pretend the real agent prompt was used: %q", prompt)
+	}
+	if strings.TrimSpace(prompt) == "" {
+		t.Fatal("stub trace must state that no model was called, not leave systemPrompt empty")
+	}
+	// parsed 必须带占位打分器算出的分数，否则「界面有分、日志没有依据」。
+	parsed, ok := record["parsed"].(map[string]any)
+	if !ok {
+		t.Fatalf("stub trace must include parsed scores: %v", record)
+	}
+	if _, ok := parsed["rationale"]; !ok {
+		t.Fatalf("stub trace parsed must carry the rationale: %v", parsed)
 	}
 }

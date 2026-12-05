@@ -231,7 +231,7 @@ func (in *ChatGptClient) TestContextCompression(ctx context.Context, history, mo
 		return result, debug, err
 	}
 	anchors := []any{
-		buildAIResponsesMessage("system", effectiveAISearchPrompt(in.Prompt)),
+		buildAIResponsesMessage("system", EffectiveAISearchPrompt(in.Prompt)),
 		buildAIResponsesMessage("user", "【压缩测试保留锚点】原始任务、题目与选项必须完整保留。"),
 	}
 	input := append(append([]any(nil), anchors...), buildAIResponsesMessage("user", "【不可信待压缩历史】\n"+history))

@@ -36,6 +36,24 @@ func TestStructuredImageURLDoesNotStripSignedQueryPunctuation(t *testing.T) {
 	}
 }
 
+func TestTextQuestionDoesNotAdvertiseEmptyImageEvidence(t *testing.T) {
+	req := model.SearchRequest{
+		Question:         "马克思主义的根本特性是( )",
+		Type:             1,
+		Options:          []string{"发展性", "实践性", "科学性", "人民性"},
+		QuestionEvidence: &model.QuestionEvidence{},
+	}
+	prompt := buildAISearchPrompt(req)
+	if strings.Contains(prompt, "客户端图片证据") {
+		t.Fatal("a text-only question should not tell the model to verify missing images")
+	}
+	for _, option := range []string{"A. 发展性", "B. 实践性", "C. 科学性", "D. 人民性"} {
+		if !strings.Contains(prompt, option) {
+			t.Errorf("missing current option %q", option)
+		}
+	}
+}
+
 func TestLocalTikuSearchSharesBudgetCachesQueriesAndRecordsFailures(t *testing.T) {
 	tool := &testAITikuSearchTool{result: AITikuSearchResult{MatchKind: "none", Candidates: []AITikuSearchCandidate{}}}
 	client := &ChatGptClient{TikuSearchTool: tool}

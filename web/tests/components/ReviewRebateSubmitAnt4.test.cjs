@@ -14,6 +14,7 @@ const calls = []
 let claims
 let postStatus
 let stores
+let blockedByPending
 let page
 let history
 const base = '/api/user/review-rebate'
@@ -35,6 +36,8 @@ axios.defaults.adapter = async config => {
         data.stores = stores
         data.canClaim = selected.canClaim
       }
+      // 后端下发的「同商店已有在途提交」标记（2026-12-06 新增）。
+      data.blockedByPending = blockedByPending
       break
     case `get ${base}/claims`:
       data = { data: claims, total: claims.length, page: 1, pageSize: 20 }
@@ -82,16 +85,17 @@ afterEach(() => {
   claims = []
   postStatus = 201
   stores = []
+  blockedByPending = false
 })
 claims = []
 postStatus = 201
 stores = []
+blockedByPending = false
 
 test('Ant4 submit sends the selected screenshot in multipart and refreshes the activity and claims', async () => {
   globalThis.FormData = window.FormData
   await open()
   const file = await selectScreenshot()
-  await page.get('input[type="url"]').setValue('https://example.com/review/41')
   const submit = page.get('[data-submit-button]')
   assert.equal(submit.element.disabled, false)
   submit.element.click()
@@ -100,12 +104,12 @@ test('Ant4 submit sends the selected screenshot in multipart and refreshes the a
   const submitCall = calls.find(call => call.operation === `post ${base}/claims`)
   assert.ok(submitCall, 'the native submit button must reach the claims API through Ant Form')
   assert.equal(submitCall.data.get('file'), file)
-  assert.equal(submitCall.data.get('claimedReviewUrl'), 'https://example.com/review/41')
+  // 2026-12-06 用户定：删除「评价链接（可选）」输入，页面不再发送 claimedReviewUrl。
+  assert.equal(submitCall.data.get('claimedReviewUrl'), null)
   assert.deepEqual(calls.map(call => call.operation), [
     `get ${base}/program`, `get ${base}/claims`, `post ${base}/claims`, `get ${base}/program`, `get ${base}/claims`,
   ])
   assert.match(page.text(), /已提交/)
-  assert.equal(page.get('input[type="url"]').element.value, '')
   assert.equal(submit.element.disabled, true)
 })
 
@@ -116,9 +120,15 @@ test('duplicate submission retains its warning and refreshes the prior claim', a
   await selectScreenshot()
   page.get('[data-submit-button]').element.click()
   await flushPromises()
-  assert.match(page.text(), /该评价可能已提交过/)
+  assert.match(page.text(), /该商店已有一条提交在审核中/)
   assert.match(page.text(), /41/)
   assert.equal(calls.filter(call => call.operation === `get ${base}/claims`).length, 2)
+})
+
+test('the page no longer renders the optional review link field', async () => {
+  await open()
+  assert.equal(page.find('input[type="url"]').exists(), false)
+  assert.doesNotMatch(page.text(), /评价链接/)
 })
 
 test('the screenshot picker uses a visible button and a hidden file input', async () => {
@@ -156,3 +166,18 @@ test('switching stores uses the selected store eligibility and sends its source'
   assert.equal(calls.find(call => call.operation === `post ${base}/claims`)?.data.get('source'), 'chrome')
   assert.deepEqual(calls.filter(call => call.operation === `get ${base}/program`).map(call => call.source), ['active', 'chrome', 'chrome'])
 })
+
+// 2026-12-06 用户定：同一应用商店提交后若仍在待审核，不允许再次提交；
+// 必须等到明确的拒绝状态。后端用 blockedByPending 下发这个结论，
+// 前端要把入口禁用并说明原因（而不是让用户点了才拿 409）。
+test('a pending submission in the same store disables the entry and explains why', async () => {
+  globalThis.FormData = window.FormData
+  blockedByPending = true
+  await open()
+  await selectScreenshot()
+  const submit = page.get('[data-submit-button]')
+  assert.equal(submit.element.disabled, true)
+  assert.match(page.text(), /该商店已有一条提交正在审核/)
+  assert.doesNotMatch(page.text(), /已达到每账号的领取上限/)
+})
+

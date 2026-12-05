@@ -61,6 +61,11 @@ func TestAISearchWebReadToolUsesBudgetAndRecordsUsage(t *testing.T) {
 			return
 		}
 		if modelCalls == 2 {
+			input := payload["input"].([]any)
+			budget := input[len(input)-1].(map[string]any)["content"].(string)
+			if !strings.Contains(budget, "优先用 web_read 核验已有相关原文") {
+				t.Errorf("with one tool turn remaining, guide the model toward relevant source text: %s", budget)
+			}
 			writeAIWebReadToolStream(w, "read-1", "https://example.com/article")
 			return
 		}
@@ -82,5 +87,14 @@ func TestAISearchWebReadToolUsesBudgetAndRecordsUsage(t *testing.T) {
 	}
 	if modelCalls != 3 || !reflect.DeepEqual(tool.queries, []string{"2+2"}) || len(tool.urls) != 1 || len(usage.WebReadCalls) != 1 || usage.WebReadCalls[0].Status != "success" || usage.WebReadCalls[0].TaskID != "web-task-1" {
 		t.Fatalf("calls=%d urls=%v webReads=%+v", modelCalls, tool.urls, usage.WebReadCalls)
+	}
+	var readBudgets []int
+	for _, trace := range usage.Trace {
+		if trace.Stage == "模型响应" {
+			readBudgets = append(readBudgets, trace.RemainingWebReads)
+		}
+	}
+	if !reflect.DeepEqual(readBudgets, []int{1, 1, 0}) {
+		t.Errorf("reported model web-read budgets = %v, want [1 1 0]", readBudgets)
 	}
 }

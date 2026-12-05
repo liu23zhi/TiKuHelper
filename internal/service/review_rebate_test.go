@@ -216,6 +216,15 @@ func TestReviewRebateDisabledRejectsSubmitAndRules(t *testing.T) {
 
 func boolPointer(value bool) *bool { return &value }
 
+// 同一商店同一时间只能有一条在途提交（2026-12-06 用户定）。
+//
+// 原用例造出**两条并存的待审提交**，再证明第二条批准时撞 store 上限。
+// 新口径下两条并存在第一步就不允许，所以这里改成：
+//   - 第一条待审时，第二条提交换截图也必须被拒（ErrReviewRebateStorePending）；
+//   - 第一条批准后，第三条仍然被拒（这次是 ErrReviewRebateLimitReached）。
+//
+// 后一条断言保留了原来那条用例的价值：真正决定「不能领两次」的是 award 行，
+// 而不是提交闸 —— 提交闸只是让用户在提交时就得到明确答复。
 func TestReviewRebatePendingClaimsCannotBothReceiveGift(t *testing.T) {
 	db := newReviewRebateTestDB(t)
 	setReviewRebateSwitch(t, db, true)
@@ -223,24 +232,32 @@ func TestReviewRebatePendingClaimsCannotBothReceiveGift(t *testing.T) {
 	admin := seedReviewRebateUser(t, db, 702, "rr-once-admin", "admin")
 	program := seedReviewRebateProgram(t, db, true, 3, 5, 0.6)
 	seedReviewRebateRule(t, db, entity.ReviewRebateRule{ProgramID: program.ID, Amount: 1, Enabled: true})
-	claims := make([]entity.ReviewRebateClaim, 0, 2)
-	for _, digest := range []string{"71", "72"} {
-		claim, err := CreateReviewRebateClaimWithDB(db, ReviewRebateClaimCreateInput{
-			ProgramID: program.ID, UserID: user.ID, ScreenshotSHA256: reviewRebateFixtureDigest(digest),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := ScoreReviewRebateClaimWithDB(db, claim.ID, nil); err != nil {
-			t.Fatal(err)
-		}
-		claims = append(claims, claim)
+	first, err := CreateReviewRebateClaimWithDB(db, ReviewRebateClaimCreateInput{
+		ProgramID: program.ID, UserID: user.ID, ScreenshotSHA256: reviewRebateFixtureDigest("71"),
+	})
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
 	}
-	if _, err := DecideReviewRebateClaimWithDB(db, admin, claims[0].ID, true, ""); err != nil {
-		t.Fatal(err)
+	if _, err := ScoreReviewRebateClaimWithDB(db, first.ID, nil); err != nil {
+		t.Fatalf("score first: %v", err)
 	}
-	if _, err := DecideReviewRebateClaimWithDB(db, admin, claims[1].ID, true, ""); !errors.Is(err, ErrReviewRebateLimitReached) {
-		t.Fatalf("second approval must hit the store limit, got %v", err)
+	// 待审期间换一张截图再交 → 被商店级闸挡住。
+	if _, err := CreateReviewRebateClaimWithDB(db, ReviewRebateClaimCreateInput{
+		ProgramID: program.ID, UserID: user.ID, ScreenshotSHA256: reviewRebateFixtureDigest("72"),
+	}); !errors.Is(err, ErrReviewRebateStorePending) {
+		t.Fatalf("a pending claim in the store must block another submission, got %v", err)
+	}
+	if err := func() error {
+		_, err := DecideReviewRebateClaimWithDB(db, admin, first.ID, true, "")
+		return err
+	}(); err != nil {
+		t.Fatalf("approve first: %v", err)
+	}
+	// 已批准后仍不能再交：这一次是 award 行拦（额度上限）。
+	if _, err := CreateReviewRebateClaimWithDB(db, ReviewRebateClaimCreateInput{
+		ProgramID: program.ID, UserID: user.ID, ScreenshotSHA256: reviewRebateFixtureDigest("73"),
+	}); !errors.Is(err, ErrReviewRebateLimitReached) {
+		t.Fatalf("a second award attempt must hit the store limit, got %v", err)
 	}
 }
 
@@ -770,6 +787,7 @@ func TestReviewRebateDuplicateClaimRejected(t *testing.T) {
 	db := newReviewRebateTestDB(t)
 	setReviewRebateSwitch(t, db, true)
 	user := seedReviewRebateUser(t, db, 71, "rr-dup-user", "user")
+	admin := seedReviewRebateUser(t, db, 72, "rr-dup-admin", "admin")
 	program := seedReviewRebateProgram(t, db, true, 3, 5.04, 0.6)
 	digest := reviewRebateFixtureDigest("99")
 	input := ReviewRebateClaimCreateInput{
@@ -779,10 +797,11 @@ func TestReviewRebateDuplicateClaimRejected(t *testing.T) {
 		ClaimedStars:     5,
 		ClaimedReviewURL: "https://example.invalid/review/1",
 	}
-	if _, err := CreateReviewRebateClaimWithDB(db, input); err != nil {
+	first, err := CreateReviewRebateClaimWithDB(db, input)
+	if err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
-	// 完全相同的内容 → duplicate。
+	// 完全相同的内容 → duplicate（同一评价）。
 	if _, err := CreateReviewRebateClaimWithDB(db, input); !errors.Is(err, ErrReviewRebateDuplicate) {
 		t.Fatalf("identical claim must be duplicate, got %v", err)
 	}
@@ -792,11 +811,19 @@ func TestReviewRebateDuplicateClaimRejected(t *testing.T) {
 	if _, err := CreateReviewRebateClaimWithDB(db, normalized); !errors.Is(err, ErrReviewRebateDuplicate) {
 		t.Fatalf("normalized claim must be duplicate, got %v", err)
 	}
-	// 换一张截图 → 新单（唯一键不同）。
+	// 2026-12-06 用户定：上一单仍在待审核时，**换一张截图也不许再提交**
+	// （原实现会造出第二条待审记录；现在的口径是等到明确的拒绝状态）。
 	other := input
 	other.ScreenshotSHA256 = reviewRebateFixtureDigest("98")
+	if _, err := CreateReviewRebateClaimWithDB(db, other); !errors.Is(err, ErrReviewRebateStorePending) {
+		t.Fatalf("a pending claim in the store must block a new screenshot, got %v", err)
+	}
+	// 明确拒绝之后，换一张截图就是一条新的合法提交。
+	if _, err := DecideReviewRebateClaimWithDB(db, admin, first.ID, false, "截图不完整"); err != nil {
+		t.Fatalf("reject first: %v", err)
+	}
 	if _, err := CreateReviewRebateClaimWithDB(db, other); err != nil {
-		t.Fatalf("different screenshot must be a new claim, got %v", err)
+		t.Fatalf("a rejected claim must allow a new submission, got %v", err)
 	}
 	var count int64
 	if err := db.Model(&entity.ReviewRebateClaim{}).Where("user_id = ?", user.ID).Count(&count).Error; err != nil {
@@ -1160,8 +1187,14 @@ func TestReviewRebateProgramView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("program view after submit: %v", err)
 	}
-	if !view.CanClaim || view.Usage.PendingCount != 1 || view.Usage.ClaimedCount != 0 || view.Usage.RemainingClaims != 1 {
+	// 待审核不消耗额度（RemainingClaims 仍为 1、ClaimedCount 仍为 0），
+	// 但**必须挡住再次提交**（2026-12-06 用户定：同商店待审核不允许再提交）。
+	// 这两条是不同的事实，必须分别断言 —— 只断言额度会被「入口还能点」蒙过去。
+	if view.Usage.PendingCount != 1 || view.Usage.ClaimedCount != 0 || view.Usage.RemainingClaims != 1 {
 		t.Fatalf("pending claims must not consume quota: %+v", view.Usage)
+	}
+	if view.CanClaim || view.Stores[0].CanClaim || !view.BlockedByPending {
+		t.Fatalf("a pending claim in the store must block resubmission: %+v", view)
 	}
 	if _, err := DecideReviewRebateClaimWithDB(db, admin, claim.ID, true, "ok"); err != nil {
 		t.Fatalf("approve: %v", err)

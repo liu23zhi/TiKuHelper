@@ -207,14 +207,6 @@ func defaultAISearchPrompt() string {
 	return internalsearch.DefaultAISearchPrompt()
 }
 
-func effectiveAISearchPrompt(prompt string) string {
-	trimmed := strings.TrimSpace(prompt)
-	if trimmed == "" {
-		return defaultAISearchPrompt()
-	}
-	return trimmed
-}
-
 // InspectAISearchModelPricingWithDB 检查「默认模型 + 模型列表」里哪些模型没有配置价格。
 // 结果用于管理页提示，以及调用方在账单里看到 0 元时的排查依据。
 func InspectAISearchModelPricingWithDB(db *gorm.DB) (AISearchModelPricingStatus, error) {
@@ -358,6 +350,10 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 	}
 	config.ManualModels = manualModelsJSON
 	config.Prompt = strings.TrimSpace(input.Prompt)
+	if internalsearch.EffectiveAISearchPrompt(config.Prompt) == defaultAISearchPrompt() {
+		// The settings form submits the displayed built-in text when other fields change.
+		config.Prompt = ""
+	}
 	config.Remark = strings.TrimSpace(input.Remark)
 	config.Temperature = 0
 	config.TopP = 0
@@ -470,7 +466,7 @@ func BuildAISearchRequestConfigWithDB(db *gorm.DB, query url.Values, allowDefaul
 			resolved.Config.BackupModel = ""
 		}
 	}
-	resolved.Config.Prompt = effectiveAISearchPrompt(defaultConfig.Prompt)
+	resolved.Config.Prompt = internalsearch.EffectiveAISearchPrompt(defaultConfig.Prompt)
 	resolved.Config.Temperature = 0
 	resolved.Config.TopP = 0
 	resolved.UsedDefaultAccount = usedDefault
@@ -537,7 +533,7 @@ func buildAISearchConfigView(db *gorm.DB, config entity.AISearchConfig) (AISearc
 		Model:                            config.Model,
 		BackupModel:                      config.BackupModel,
 		ManualModels:                     manualModels,
-		Prompt:                           effectiveAISearchPrompt(config.Prompt),
+		Prompt:                           internalsearch.EffectiveAISearchPrompt(config.Prompt),
 		Remark:                           config.Remark,
 		Temperature:                      0,
 		TopP:                             0,

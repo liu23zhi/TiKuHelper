@@ -1077,3 +1077,94 @@ func TestPruneLogFilesThrottleIsBounded(t *testing.T) {
 			wantSeconds, pruneLogFilesThrottle)
 	}
 }
+
+// 2026-12-06 用户报「Tiku-review-rebate-thinking.txt 没有详细日志」。
+//
+// 真因是双重的：① 该文件从 2026-11-30 改基名之后就没有写入方，是一个永远 0 字节
+// 的残骸，点开它当然什么都没有；② 就算点对文件，未配置模型时占位打分器也不写
+// trace。这里钉住 ① 的两件事：空的历史文件必须被清掉，当前文件必须有「通道就绪」
+// banner —— 没有 banner 才能说明是通道没起来。
+func TestReviewRebateLegacyEmptyLogIsRetiredAndBannerWritten(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "Tiku-review-rebate-thinking.txt")
+	if err := os.WriteFile(legacy, nil, 0o644); err != nil {
+		t.Fatalf("seed legacy empty file: %v", err)
+	}
+	if err := setupLogger(dir, 1024*1024); err != nil {
+		t.Fatalf("setup logger: %v", err)
+	}
+	t.Cleanup(func() { _ = closeLogger() })
+
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("0-byte legacy file must be retired, stat err=%v", err)
+	}
+	content := readLoggerFile(t, dir, "Tiku-review-rebate.txt")
+	if !strings.Contains(content, "trace channel ready") {
+		t.Fatalf("current trace file must carry a channel-ready banner: %q", content)
+	}
+	if !strings.Contains(content, "[REVIEW-REBATE]") {
+		t.Fatalf("banner must use the channel tag: %q", content)
+	}
+	// banner 必须是**纯文本行**：service 层的 trace 解析器按 `{` 取行，
+	// banner 一旦带 JSON 花括号就会被当成一条打分记录，污染「记录数」断言。
+	for _, line := range strings.Split(content, "\n") {
+		if strings.Contains(line, "trace channel ready") && strings.Contains(line, "{") {
+			t.Fatalf("banner must not contain JSON braces: %q", line)
+		}
+	}
+}
+
+// migrateLegacyReviewRebateLog 的两条分支：有内容并入、空的删除；顺序必须可复现。
+func TestMigrateLegacyReviewRebateLogMovesContentInOrder(t *testing.T) {
+	dir := t.TempDir()
+	older := "[REVIEW-REBATE] 2026/11/20 - 10:00:00 | {\"claimId\":9}\n"
+	newer := "[REVIEW-REBATE] 2026/11/21 - 10:00:00 | {\"claimId\":10}\n"
+	if err := os.WriteFile(filepath.Join(dir, "Tiku-review-rebate-thinking02.txt"), []byte(newer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Tiku-review-rebate-thinking01.txt"), []byte(older), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Tiku-review-rebate-thinking.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	target, err := openRotatingFile(dir, "Tiku-review-rebate", 1024*1024)
+	if err != nil {
+		t.Fatalf("open target: %v", err)
+	}
+	migrated, removed, err := migrateLegacyReviewRebateLog(dir, target)
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if err := target.close(); err != nil {
+		t.Fatalf("close target: %v", err)
+	}
+	if migrated != 2 || removed != 1 {
+		t.Fatalf("migrated=%d removed=%d, want migrated=2 removed=1", migrated, removed)
+	}
+	for _, name := range []string{"Tiku-review-rebate-thinking.txt", "Tiku-review-rebate-thinking01.txt", "Tiku-review-rebate-thinking02.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("legacy file %s must be removed, stat err=%v", name, err)
+		}
+	}
+	content := readLoggerFile(t, dir, "Tiku-review-rebate.txt")
+	if !strings.Contains(content, `"claimId":9`) || !strings.Contains(content, `"claimId":10`) {
+		t.Fatalf("legacy records must be migrated: %q", content)
+	}
+	// 轮转出的 01 比 02 老：并入顺序必须是 01 在 02 之前（否则两次启动结果不同）。
+	if strings.Index(content, `"claimId":9`) > strings.Index(content, `"claimId":10`) {
+		t.Fatalf("migrated records must keep chronological order: %q", content)
+	}
+	// .gz 归档不属于迁移范围（要解压才能追加），必须原样留着交给 prune。
+	gz := filepath.Join(dir, "Tiku-review-rebate-thinking01.txt.gz")
+	if err := os.WriteFile(gz, []byte("placeholder"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := migrateLegacyReviewRebateLog(dir, target); err != nil {
+		t.Fatalf("migrate with gz: %v", err)
+	}
+	if _, err := os.Stat(gz); err != nil {
+		t.Fatalf(".gz archive must be left for prune, stat err=%v", err)
+	}
+}

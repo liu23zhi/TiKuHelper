@@ -59,6 +59,12 @@ func TestReviewRebateManualReviewUsesTicketOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	scoreClaim(first)
+	// 2026-12-06 用户定：同一商店仍有一条待审核提交时不许再提交。
+	// 本用例要造「第二条提交」，所以先把第一条明确拒绝（这是唯一的放行状态）。
+	admin := seedReviewRebateUser(t, db, 33, "private-fixture-admin", "admin")
+	if _, err := DecideReviewRebateClaimWithDB(db, admin, first.ID, false, "fixture rejection"); err != nil {
+		t.Fatalf("reject first claim: %v", err)
+	}
 	second := createClaim("ticket-second")
 	scoreClaim(second)
 	var outbox []entity.TicketNotification

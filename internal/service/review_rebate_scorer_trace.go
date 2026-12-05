@@ -41,6 +41,13 @@ import (
 // 用户名属于**平台内部标识**，且这份文件只在服务器上、不对外、不上传。
 // 手机号 / 微信 OpenID 仍然不进（它们是外部身份标识，与排查打分无关）。
 
+// reviewRebateStubTraceSystemPrompt 是占位打分器记录里的 systemPrompt 占位说明。
+//
+// 为什么不能留空：traceReviewRebateScoring 对空 systemPrompt 会回退成**真实**的
+// Agent 提示词全文，于是一条「未调用模型」的 stub 记录看起来像模型真的被问过 ——
+// 假数据比缺字段更难排查，所以这里写一句明确的否定说明。
+const reviewRebateStubTraceSystemPrompt = "（未调用模型：占位打分器按截图摘要派生分数，无提示词）"
+
 // reviewRebateTraceContext 携带一次打分的**过程信息**，供成功路径在
 // 写库之后补写 trace 时使用。
 //

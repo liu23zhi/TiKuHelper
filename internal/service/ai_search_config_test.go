@@ -274,7 +274,7 @@ func TestGetAISearchConfigWithDBReturnsDefaultPromptAndFixedSamplingParams(t *te
 		BaseURL:     "https://api.openai.com/v1",
 		APIKey:      "sk-test",
 		Model:       "gpt-4o-mini",
-		Prompt:      "   ",
+		Prompt:      expectedAISearchDefaultPrompt(),
 		Temperature: 0.9,
 		TopP:        0.6,
 	})
@@ -284,6 +284,9 @@ func TestGetAISearchConfigWithDBReturnsDefaultPromptAndFixedSamplingParams(t *te
 
 	if view.Prompt != expectedAISearchDefaultPrompt() {
 		t.Fatalf("expected default prompt, got %q", view.Prompt)
+	}
+	if record, exists, err := getAISearchConfigRecord(db); err != nil || !exists || record.Prompt != "" {
+		t.Fatalf("saving the displayed default should keep tracking the built-in prompt: exists=%t err=%v", exists, err)
 	}
 	if view.Temperature != 0 {
 		t.Fatalf("expected temperature=0, got %v", view.Temperature)

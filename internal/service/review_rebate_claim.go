@@ -33,7 +33,13 @@ type ReviewRebateProgramView struct {
 	Usage              ReviewRebateUsage          `json:"usage"`
 	AuthorshipVerified bool                       `json:"authorshipVerified"`
 	CanClaim           bool                       `json:"canClaim"`
-	Stores             []ReviewRebateStoreView    `json:"stores"`
+	// BlockedByPending 表示这个商店已有一条「未被明确拒绝」的提交正在审核。
+	//
+	// 为什么必须下发而不是让前端自己从 claims 列表推断：用户端列表是分页的，
+	// 第一页里没有那条在途记录时前端就会判定「可以提交」，于是点下去拿到 409 ——
+	// 界面与后端结论打架。后端是唯一知道完整事实的一方，由它给结论。
+	BlockedByPending bool                    `json:"blockedByPending"`
+	Stores           []ReviewRebateStoreView `json:"stores"`
 }
 
 type ReviewRebateStoreView struct {
@@ -102,15 +108,23 @@ func GetReviewRebateStoreProgramViewWithDB(db *gorm.DB, userID int32, source str
 	stores := make([]ReviewRebateStoreView, 0, len(programs))
 	var usage ReviewRebateUsage
 	canClaim := false
+	blockedByPending := false
 	for _, candidate := range programs {
 		currentUsage, err := GetReviewRebateUsageWithDB(db, candidate.ID, userID)
 		if err != nil {
 			return ReviewRebateProgramView{}, err
 		}
-		available := currentUsage.RemainingClaims > 0 && currentUsage.RemainingAmount > 0
+		// 在途提交优先于额度：只要这个商店有一条还没被明确拒绝的提交，
+		// 无论剩余额度多少都不能再提交（2026-12-06 用户定，与
+		// CreateReviewRebateClaimWithDB 的闸同源）。
+		openClaim, err := reviewRebateStoreOpenClaimWithDB(db, userID, candidate.Source)
+		if err != nil {
+			return ReviewRebateProgramView{}, err
+		}
+		available := currentUsage.RemainingClaims > 0 && currentUsage.RemainingAmount > 0 && !openClaim
 		stores = append(stores, ReviewRebateStoreView{Source: candidate.Source, Name: candidate.Name, StoreURL: candidate.StoreURL, CanClaim: available})
 		if candidate.Source == source || (wantsDefault && program.ID == 0) {
-			program, usage, canClaim = candidate, currentUsage, available
+			program, usage, canClaim, blockedByPending = candidate, currentUsage, available, openClaim
 		}
 	}
 	if program.ID == 0 {
@@ -129,9 +143,44 @@ func GetReviewRebateStoreProgramViewWithDB(db *gorm.DB, userID int32, source str
 		Usage:              usage,
 		AuthorshipVerified: false,
 		CanClaim:           canClaim,
+		BlockedByPending:   blockedByPending,
 		Stores:             stores,
 	}
 	return view, nil
+}
+
+// reviewRebateOpenClaimStatuses 是「在途、占用商店提交位」的提交状态集合。
+//
+// 唯一的事实来源：CreateReviewRebateClaimWithDB 的闸与用户端视图的
+// blockedByPending **必须**用同一份集合，否则会出现「详情页说不能提交、
+// 但点下去成功」或反之。approved / clawed_back 不在这里 —— 它们由
+// review_rebate_awards 的存在性拦（见 checkReviewRebateStoreAward）。
+var reviewRebateOpenClaimStatuses = []string{
+	entity.ReviewRebateStatusSubmitted,
+	entity.ReviewRebateStatusScraping,
+	entity.ReviewRebateStatusScored,
+	entity.ReviewRebateStatusPendingReview,
+	entity.ReviewRebateStatusBelowThreshold,
+}
+
+// reviewRebateStoreOpenClaimWithDB 判断该用户在这个商店是否已有「在途」的提交。
+func reviewRebateStoreOpenClaimWithDB(db *gorm.DB, userID int32, source string) (bool, error) {
+	if db == nil || userID <= 0 || strings.TrimSpace(source) == "" {
+		return false, nil
+	}
+	var row entity.ReviewRebateClaim
+	err := reviewRebateSession(db).Model(&entity.ReviewRebateClaim{}).Select("id").
+		Where("user_id = ? AND source = ?", userID, source).
+		Where("status IN ?", reviewRebateOpenClaimStatuses).
+		Take(&row).Error
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return false, nil
+	case err != nil:
+		return false, err
+	default:
+		return true, nil
+	}
 }
 
 // GetReviewRebateUsageWithDB aggregates awards and claim progress across all
@@ -293,6 +342,11 @@ func CreateReviewRebateClaimWithDB(db *gorm.DB, input ReviewRebateClaimCreateInp
 		storeProgram := reviewRebateStoreProgram(program, storeIDs)
 		canonical := BuildReviewRebateCanonicalClaimID(stars, digest, input.ClaimedReviewURL)
 
+		// 第一道：同一条评价（canonical）是否已经交过。
+		//
+		// 放在商店级闸之前，是为了让「同一张图再交一次」得到准确的答复
+		// （该评价已提交过），而不是笼统的「商店有在审提交」——
+		// 用户换不换图，下一步动作不一样。
 		var previous entity.ReviewRebateClaim
 		err = reviewRebateSession(tx).Select("id", "status").
 			Where("program_id = ? AND user_id = ?", input.ProgramID, input.UserID).
@@ -305,6 +359,35 @@ func CreateReviewRebateClaimWithDB(db *gorm.DB, input ReviewRebateClaimCreateInp
 			// A resubmission keeps its own row, linked by the rejected claim ID in the deduplication key.
 			canonical = fmt.Sprintf("%s:%d", canonical, previous.ID)
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		// 第二道：同一商店同时只允许一条「在途」提交（2026-12-06 用户定）。
+		//
+		// 原实现只按 canonical_claim_id（星数 + 截图摘要 + 链接）判重：换一张截图、
+		// 换一个自填星数、或只在链接上改一个字符，就是另一个 canonical ——
+		// 于是「待审核中还能反复提交」，同一商店会堆出多条待审记录。
+		//
+		// 用户要的口径：同一应用商店提交之后，只要还处于待审核，就不许再提交，
+		// 必须等到**明确的拒绝**才能重新提交。
+		//
+		// 为什么按 source（商店）而不是 program_id：商店才是用户感知的维度。
+		// 活动换版会新增 program 行，按 program_id 判重就能绕过这条闸
+		// （review_rebate_test.go 的 QuotaSurvivesProgramVersionUpgrade 钉的是同一口径）。
+		//
+		// 为什么只拦「在途」状态、不拦 approved / clawed_back：那两种状态由
+		// review_rebate_awards 的 (user, source) 行拦（checkReviewRebateStoreAward
+		// 直接返回 limit_reached）。两处各管一段、错误码也不一样（重复 vs 上限），
+		// 合在一起反而会让「已达上限」被错报成「重复提交」。
+		var open entity.ReviewRebateClaim
+		err = reviewRebateSession(tx).Select("id", "status").
+			Where("user_id = ? AND source = ?", input.UserID, program.Source).
+			Where("status IN ?", reviewRebateOpenClaimStatuses).
+			Take(&open).Error
+		switch {
+		case err == nil:
+			return ErrReviewRebateStorePending
+		case !errors.Is(err, gorm.ErrRecordNotFound):
 			return err
 		}
 
@@ -557,7 +640,9 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 			}
 		}
 	}()
+	scoreStartedAt := time.Now()
 	score, err := scorer.Score(snapshot)
+	scoreDurationMs := time.Since(scoreStartedAt).Milliseconds()
 	if err != nil {
 		return entity.ReviewRebateClaim{}, err
 	}
@@ -703,9 +788,11 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 	// 成功路径的 trace 在这里写：此刻事务已提交，scored 是回读的落库行，
 	// matchedRuleId / awardAmount 是**本次**算出来的真实值。
 	//
-	// 只有 agent 打分器有过程信息可写（占位打分器不发报告）；
-	// 非 agent 实现（测试注入的假打分器）没有 lastTrace，不写 trace 是对的 ——
-	// 伪造一条「没有提示词、没有耗时」的 ok 记录只会污染日志。
+	// agent 打分器带 lastTrace（提示词 + 原始输出 + 耗时），成功路径用它写完整 trace。
+	// 占位打分器（未配置模型）没有提示词，但下面单独补一条 stub 记录 ——
+	// 否则「界面有分数、日志一条没有」。测试注入的假打分器（Scorer 为空）
+	// 仍然不写：伪造一条没有任何依据的记录只会污染日志。
+	traced := false
 	if tracer, ok := scorer.(interface {
 		reviewRebateTraceFor() (reviewRebateTraceContext, bool)
 	}); ok {
@@ -718,7 +805,34 @@ func scoreReviewRebateClaimWithDB(db *gorm.DB, id int32, scorer ReviewRebateScor
 				outcome = "no_evidence"
 			}
 			finalizeReviewRebateScoringTraceWithOutcome(ctx, scored, score, outcome)
+			traced = true
 		}
+	}
+	// 占位打分器（未配置模型）没有 lastTrace，但它照样产出了管理员看到的
+	// stars / contentScore / confidence —— 不写 trace 的话，界面有分数、
+	// Tiku-review-rebate.txt 里一条都没有。这正是用户 2026-12-06 报的
+	// 「没有详细日志」的另一半原因（另一半是遗留文件名，见 logger 的说明）。
+	if !traced && strings.TrimSpace(score.Scorer) == ReviewRebateScorerKindStub {
+		outcome := "stub_score"
+		if noEvidence {
+			outcome = "no_evidence"
+		}
+		traceReviewRebateScoring(reviewRebateTraceRecord{
+			Claim:     scored,
+			UserName:  reviewRebateTraceUserName(db, scored.UserID),
+			Scorer:    ReviewRebateScorerKindStub,
+			Attempt:   nextReviewRebateScoreAttempt(snapshot),
+			StartedAt: scoreStartedAt,
+			// 明确写成「未调用模型」，而不是留空 —— 留空会让
+			// traceReviewRebateScoring 回退成真实的 Agent 提示词全文，
+			// 那条 stub 记录看起来就像是模型被问过（假数据比缺字段更难排查）。
+			SystemPrompt:  reviewRebateStubTraceSystemPrompt,
+			DurationMs:    scoreDurationMs,
+			MatchedRuleID: scored.MatchedRuleID,
+			AwardAmount:   scored.AwardAmount,
+			Parsed:        &score,
+			Outcome:       outcome,
+		})
 	}
 	reviewRebateApplyAutoDecision(db, scored, score, autoAction, autoRejectReason, autoRuleID)
 	return scored, nil
