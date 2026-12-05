@@ -31,6 +31,73 @@ func newManagedScriptFixture(t *testing.T, balance float64) (*gorm.DB, entity.Us
 	return db, owner, admin, version
 }
 
+func TestManagedScriptPublishesByUploadOrderAndKeepsIssuedDownload(t *testing.T) {
+	db, owner, admin, oldest := newManagedScriptFixture(t, 100)
+	first, err := UploadScriptVersionWithDB(db, admin, "2.0", "first.exe", []byte("MZfirst"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+		Name: "release fixture", VersionID: first.ID, BaseDomain: "lease.example",
+		BillingMode: entity.ScriptBillingModeEscrow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange := func(want entity.ScriptVersion) ScriptExchangeResult {
+		t.Helper()
+		grant, err := IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, scriptLauncherCapability(script.UserScript), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Version != want.Version || result.ExecutableSHA256 != want.SHA256 {
+			t.Fatalf("launcher got label %q and hash %s, want label %q and hash %s",
+				result.Version, result.ExecutableSHA256, want.Version, want.SHA256)
+		}
+		return result
+	}
+	checkDownload := func(ticket ScriptExchangeResult, want entity.ScriptVersion) {
+		t.Helper()
+		actual, err := DownloadScriptVersionByActivationTokenWithDB(db, script.ShortCode, ticket.ActivationToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if actual.ID != want.ID || actual.SHA256 != want.SHA256 || string(actual.Data) != string(want.Data) {
+			t.Fatalf("download got release %d and hash %s, want release %d and hash %s",
+				actual.ID, actual.SHA256, want.ID, want.SHA256)
+		}
+	}
+	oldTicket := exchange(first)
+	checkDownload(oldTicket, first)
+
+	second, err := UploadScriptVersionWithDB(db, admin, "1.0", "second.exe", []byte("MZsecond"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored entity.UserScript
+	if err := db.First(&stored, script.ID).Error; err != nil || stored.VersionID != second.ID {
+		t.Fatalf("existing script bound to release %d, want %d, err=%v", stored.VersionID, second.ID, err)
+	}
+	checkDownload(oldTicket, first)
+	checkDownload(exchange(second), second)
+
+	versions, err := ListScriptVersionsWithDB(db)
+	if err != nil || len(versions) != 3 {
+		t.Fatalf("got %d version rows, want 3, err=%v", len(versions), err)
+	}
+	for i, want := range []entity.ScriptVersion{second, first, oldest} {
+		actual := versions[i]
+		if actual.ID != want.ID || actual.Version != want.Version || actual.IsCurrent != (i == 0) || !actual.NativeLeaseProtocol {
+			t.Fatalf("version row %d = %+v, want release %d (%s), current=%t", i, actual, want.ID, want.Version, i == 0)
+		}
+	}
+	t.Log("upload 2.0 → 1.0: new launcher downloaded 1.0; already issued ticket kept the original 2.0 bytes; history ordered newest first")
+}
+
 func TestManagedEscrowScriptCreateAndRelaunchShareAtomicState(t *testing.T) {
 	db, owner, _, version := newManagedScriptFixture(t, 79.999999)
 	input := CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "lease.example",

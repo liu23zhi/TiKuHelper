@@ -68,7 +68,7 @@
 
     <!-- 诉求 ③：管理员的动作是「上传新版本 EXE」，不是「新建脚本」。
          这个面板就是管理视图的主操作，标题与提示都按这个语义写死。 -->
-    <ConsolePanel v-if="isAdmin" title="管理员上传 EXE" description="上传后自动发布为最新版本；已有脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
+    <ConsolePanel v-if="isAdmin" title="管理员上传 EXE" description="上传后自动发布为最新版本；已有托管脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
       <a-space wrap>
         <a-input :id="fieldId('uploadVersion')" :value="uploadVersion" :onUpdate:value="pageEntry.bind(setUploadVersion)" aria-label="EXE 版本号" placeholder="版本号，例如 1.0.0" style="width: 180px" :disabled="uploading" />
         <a-upload :show-upload-list="false" accept=".exe,application/vnd.microsoft.portable-executable" :custom-request="pageEntry.bind(handleUpload)" :disabled="uploadGate.disabled">
@@ -76,12 +76,19 @@
             <UploadOutlined />上传 EXE
           </a-button>
         </a-upload>
-        <span v-if="lastUploadKey" class="upload-result">最近上传版本：<code>{{ lastUploadKey }}</code></span>
       </a-space>
+      <div class="upload-history" role="status">
+        <a-space v-if="versionReadState === 'ready'" wrap>
+          <span class="upload-result">当前版本：<code>{{ currentNativeVersion?.version || '暂无' }}</code></span>
+          <span class="upload-result">上次版本：<code>{{ previousNativeVersions[0]?.version || '暂无' }}</code></span>
+          <span class="upload-result">上上次版本：<code>{{ previousNativeVersions[1]?.version || '暂无' }}</code></span>
+        </a-space>
+        <p v-else class="hint">{{ versionReadState === 'error' ? 'EXE 版本读取失败，请刷新重试。' : '正在读取 EXE 版本…' }}</p>
+      </div>
       <!-- 诉求 ①：去掉「确认该原生 C 版本已验证新版租约」勾选框后，版本号是唯一必填项。
            缺什么必须写清（不是「请填写完整」）；这条提示同时充当 disabled 的原因说明。 -->
       <p class="hint" role="status" aria-live="polite">
-        <strong>必填：版本号</strong>（最多 64 个字符，不能含斜杠）。它决定新版本在版本列表里的标识，上传后所有未删除脚本会原子切换到该版本。
+        <strong>必填：版本号</strong>（最多 64 个字符，不能含斜杠）。版本号只作标记；脚本使用最后一次成功上传的 EXE，不按版本号大小排序。
       </p>
       <p v-if="uploadGate.message" class="hint upload-gate" role="status" aria-live="polite">{{ uploadGate.message }}</p>
       <p class="hint">{{ scriptAdminAction.hint }}</p>
@@ -610,6 +617,8 @@ const loading = ref(false)
 const uploading = ref(false)
 const uploadVersion = ref('')
 const versions = ref([])
+const versionReadState = ref('loading')
+let versionReadTicket = 0
 const saving = ref(false)
 const saveError = ref('')
 const modalOpen = ref(false)
@@ -627,7 +636,6 @@ const skipBindingCheck = ref(false)
 // （用户在「我的脚本」里创建自己的脚本时被绑定门槛拦住）。
 // 用错会表现为「按钮在别的视图里有、在自己要用的视图里消失」。
 const showSkipBindingButton = computed(() => shouldShowSkipBindingButton({ isAdmin: isAdminUser(currentUser.value) }))
-const lastUploadKey = ref('')
 const summary = reactive({ total: 0, enabled: 0, reserved: 0, escrowBalance: null })
 const domainText = ref('')
 const deniedDomainText = ref('')
@@ -653,7 +661,10 @@ const activationBusy = computed(() => purchasingCode.value || redeemingCode.valu
 // 诉求 ①：`nativeLeaseConfirmed` 已删除 —— 那个确认框是「上传按钮无效」的根因之一
 // （按钮 disabled 依赖一个用户不知道要勾的框）。现在 gate 只看真正的必填项。
 const uploadGate = computed(() => describeScriptUploadGate({ uploading: uploading.value, version: uploadVersion.value }))
-const currentNativeVersion = computed(() => versions.value.find((item) => item.nativeLeaseProtocol === true && item.isCurrent === true))
+// 版本接口按发布记录 ID 倒序返回；旧协议版本不计入托管 EXE 的历史。
+const nativeVersions = computed(() => versions.value.filter((item) => item.nativeLeaseProtocol === true))
+const currentNativeVersion = computed(() => nativeVersions.value.find((item) => item.isCurrent === true))
+const previousNativeVersions = computed(() => nativeVersions.value.filter((item) => item.isCurrent === false).slice(0, 2))
 // 诉求 ⑤：用户可选的格式来自管理员配置，且只保留能解析的新语法条目。
 const domainFormatOptions = computed(() => domainFormats.value.filter(Boolean))
 const authorizationDomainFormats = computed(() => domainFormatOptions.value.length ? domainFormatOptions.value : [{ raw: `${window.location.host}/*`, host: window.location.host, kind: 'path', slot: 'suffix' }])
@@ -951,12 +962,15 @@ async function handleUpload({ file, onSuccess, onError }) {
     if (!owns()) return
     if (response?.status !== 200) throw new Error('上传 EXE 失败，请刷新核对版本。')
     const data = response.data || {}
-    const uploaded = { ...data, filename: data.filename || file.name }
-    if (!uploaded.id) throw new Error('上传成功但服务端没有返回版本信息')
-    versions.value = [uploaded, ...versions.value.filter((item) => item.id !== uploaded.id)]
-    lastUploadKey.value = uploaded.version || uploaded.filename || ''
-    // 诉求 ③：上传 ≠ 新建脚本。旧实现在这里 `openCreate()`，把两件事混成一个，
-    // 管理员以为「上传完就多了一条脚本」。现在只刷新版本列表，不打开任何弹窗。
+    if (!data.id) throw new Error('上传成功但服务端没有返回版本信息')
+    // 新建弹窗可立即使用已确认的版本，但不让迟到的上传响应覆盖更晚的发布。
+    if (data.id > (currentNativeVersion.value?.id || 0)) {
+      const published = { ...data, filename: data.filename || file.name }
+      versions.value = [published, ...versions.value.filter((item) => item.id !== published.id).map((item) =>
+        item.nativeLeaseProtocol === true && item.isCurrent ? { ...item, isCurrent: false } : item)]
+    }
+    // 发布历史仍以服务端的当前版和发布顺序为准。
+    void loadVersions()
     onSuccess?.(data)
     message.success('EXE 上传成功，已发布为最新版本')
   } catch {
@@ -1402,19 +1416,25 @@ function formatDateTime(value) {
 
 async function loadVersions() {
   if (!canAct()) return
-  const owns = captureOwner()
+  const owns = captureOwner(), ticket = ++versionReadTicket
+  const current = () => owns() && ticket === versionReadTicket
+  versionReadState.value = 'loading'
   try {
     const response = await getScriptVersions()
-    if (!owns()) return
-    if (response?.status !== 200) { message.warning('EXE 版本未读取成功，请刷新页面。'); return }
-    versions.value = Array.isArray(response.data) ? response.data : (response.data?.items || [])
+    if (!current()) return
+    const items = Array.isArray(response?.data) ? response.data : response?.data?.items
+    if (response?.status !== 200 || !Array.isArray(items)) throw new Error('EXE 版本读取失败')
+    versions.value = items
+    versionReadState.value = 'ready'
     if (modalOpen.value && !editing.value && !form.versionId && currentNativeVersion.value?.id) {
       const unchanged = !draft.hasUnsavedChanges.value
       form.versionId = currentNativeVersion.value.id
       if (unchanged) draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
     }
   } catch {
-    if (owns()) message.warning('EXE 版本未读取成功，请刷新页面。')
+    if (!current()) return
+    versionReadState.value = 'error'
+    if (!isAdmin.value) message.warning('EXE 版本未读取成功，请刷新页面。')
   }
 }
 
@@ -1594,7 +1614,7 @@ async function saveActivationPrice() {
     if (owns() && revision === priceRevision) message.error('保存结果未确认，请刷新核对。')
   } finally { if (owns() && revision === priceRevision) savingPrice.value = false }
 }
-function refreshScripts() { void loadBillingSettings(); void loadAdminInteraction(); return loadScripts() }
+function refreshScripts() { void loadVersions(); void loadBillingSettings(); void loadAdminInteraction(); return loadScripts() }
 function startReads() {
   if (!canAct()) return
   void loadVersions(); void loadDomainSettings(); void loadDomainFormats(); void loadBillingSettings(); void loadAdminInteraction(); void loadScripts()
@@ -1611,7 +1631,7 @@ function retireScope() {
   adminInteraction.value = scriptInteractionFromParameters(); adminInteractionSaved.value = null
   adminInteractionBusy.value = false; adminInteractionError.value = ''
   reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]
-  lastUploadKey.value = ''; uploadVersion.value = ''; uploading.value = false
+  versionReadState.value = 'loading'; uploadVersion.value = ''; uploading.value = false
   escrowPolicy.value = null; activationPrice.value = null; policyError.value = ''; priceForm.value = ''
   Object.assign(policyForm, { target: '', minimum: '', multiplier: '' }); savingPolicy.value = false; savingPrice.value = false
   void nextTick().then(() => nextTick()).then(() => {
@@ -1637,6 +1657,7 @@ onBeforeUnmount(() => { alive = false; mounted = false; retireScope() })
 .script-page-heading { margin-block-end: 8px; }
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.upload-history { margin-block-start: 8px; }
 .upload-result { max-width: 100%; overflow-wrap: anywhere; }
 .domain-settings-actions { margin-top: 12px; }
 .denied-domain-field { margin-top: 20px; }

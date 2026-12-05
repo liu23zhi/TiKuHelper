@@ -14,6 +14,7 @@ const normal = { id: 222, role: 'user', username: 'fixture_user' }
 const ownerCommand = 'powershell -EncodedCommand ZgA='
 const row = (name, ownerId) => ({ id: 7, ownerId, name, scheme: 'https', baseDomain: 'fixture.example.test', shortCode: 'a', versionId: 5, command: ownerCommand })
 const okay = data => ({ status: 200, data })
+const nativeRelease = (id, version, isCurrent = false) => ({ id, version, nativeLeaseProtocol: true, isCurrent })
 const answerModeWrites = []
 const reads = [], writes = [], purchases = [], redemptions = [], updates = [], policyWrites = [], deletes = [], shortWrites = [], mounts = []
 const accountReads = []
@@ -24,6 +25,8 @@ let answerModeFixture = 'auto', interactionDefaultsFixture
 let domainFormatsFixture = ['*.example.test']
 let reservedPrefixesFixture
 let listFixture = [row('现有脚本', 111)]
+let versionsFixture = [nativeRelease(5, 'synthetic', true)]
+let nextVersionRead, uploadVersionFixture
 
 const apiPath = path.resolve(__dirname, '../../src/api/TikuComponentApi.js')
 const api = new Module(apiPath); api.loaded = true
@@ -37,7 +40,13 @@ api.exports = {
     if (!holdReads) return Promise.resolve(okay(listFixture))
     return new Promise(resolve => reads.push({ params, resolve }))
   },
-  getScriptVersions: async () => okay([{ id: 5, version: 'synthetic', nativeLeaseProtocol: true, isCurrent: true }]),
+  async getScriptVersions() {
+    if (!nextVersionRead) return okay(versionsFixture)
+    const read = nextVersionRead
+    nextVersionRead = undefined
+    return read()
+  },
+  uploadScriptVersion: (...args) => uploadVersionFixture(...args),
   getScriptInteractionDefaults: async () => interactionDefaultsFixture ? okay(interactionDefaultsFixture) : answerModeFixture ? okay({ answerMode: answerModeFixture }) : { status: 503 },
   updateScriptInteractionDefaults: async payload => {
     answerModeWrites.push(payload)
@@ -106,6 +115,8 @@ afterEach(async () => {
   reads.length = writes.length = purchases.length = redemptions.length = updates.length = policyWrites.length = deletes.length = shortWrites.length = 0; holdReads = holdWrites = false; activationPriceFixture = 12.345678
   accountReads.length = 0; holdAccountReads = false; escrowBalanceFixture = undefined
   listFixture = [row('现有脚本', 111)]
+  versionsFixture = [nativeRelease(5, 'synthetic', true)]
+  nextVersionRead = uploadVersionFixture = undefined
   allowFullNeverExpire = true; allowShortNeverExpire = false
   domainFormatsFixture = ['*.example.test']
   reservedPrefixesFixture = undefined
@@ -117,6 +128,78 @@ const activeLease = id => ({ status: 409, data: { code: 'SCRIPT_ACTIVE_LEASE_CON
 const escrowRow = () => ({ ...row('冻结金脚本', 111), billingMode: 'escrow' })
 const refreshScriptPage = page => page.findAll('.script-page-heading button').find(button =>
   button.text().replace(/\s/g, '') === '刷新').trigger('click')
+
+const versionLabels = page => page.findAll('.upload-result').map(node => node.text())
+
+test('EXE version history shows latest success and two previous native uploads, including a lower label', async t => {
+  const legacy = { id: 9, version: 'legacy', nativeLeaseProtocol: false, isCurrent: true }
+  versionsFixture = [legacy, nativeRelease(8, '2.0', true), nativeRelease(7, '3.0'), nativeRelease(6, '4.0')]
+  const { page, state, router, wrapper } = await open(admin, 'admin')
+  const before = ['当前版本：2.0', '上次版本：3.0', '上上次版本：4.0']
+  t.diagnostic('初次打开：' + JSON.stringify(versionLabels(page)))
+  assert.deepEqual(versionLabels(page), before)
+
+  const oldVersions = versionsFixture
+  let resolveStaleRead
+  nextVersionRead = () => new Promise(resolve => { resolveStaleRead = resolve })
+  await refreshScriptPage(page)
+  assert.equal(typeof resolveStaleRead, 'function')
+
+  const file = new window.File(['MZ fixture'], 'fixture.exe')
+  let uploadAccepted = false
+  let resolvePublishedRead
+  nextVersionRead = () => new Promise(resolve => { resolvePublishedRead = resolve })
+  uploadVersionFixture = async (sentFile, version, native) => {
+    assert.equal(sentFile, file)
+    assert.equal(version, '1.0')
+    assert.equal(native, true)
+    const uploaded = nativeRelease(10, version, true)
+    versionsFixture = [uploaded, legacy, nativeRelease(8, '2.0'), nativeRelease(7, '3.0'), nativeRelease(6, '4.0')]
+    return okay(uploaded)
+  }
+  await page.get('input[aria-label="EXE 版本号"]').setValue('1.0')
+  await state.handleUpload({ file, onSuccess: () => { uploadAccepted = true } })
+  await settle()
+  assert.ok(uploadAccepted)
+  assert.equal(typeof resolvePublishedRead, 'function')
+  assert.match(page.text(), /正在读取 EXE 版本/)
+  state.openCreate()
+  await settle()
+  assert.ok(state.modalOpen)
+  assert.equal(state.form.versionId, 10, 'new scripts use the confirmed release before history returns')
+  state.retireEditor()
+  resolvePublishedRead(okay(versionsFixture))
+  await settle()
+  const after = ['当前版本：1.0', '上次版本：2.0', '上上次版本：3.0']
+  t.diagnostic('上传 1.0 后：' + JSON.stringify(versionLabels(page)))
+  assert.deepEqual(versionLabels(page), after)
+
+  resolveStaleRead(okay(oldVersions))
+  await settle()
+  assert.deepEqual(versionLabels(page), after, 'an older read cannot replace the post-upload history')
+
+  await router.push('/other')
+  await router.push('/adapter/scripts')
+  await settle()
+  const reopened = wrapper.findComponent(PAGE)
+  t.diagnostic('重新打开：' + JSON.stringify(versionLabels(reopened)))
+  assert.deepEqual(versionLabels(reopened), after)
+})
+
+test('EXE version history distinguishes missing releases from a read failure', async () => {
+  versionsFixture = [nativeRelease(5, '2.0', true)]
+  const { page } = await open(admin, 'admin')
+  assert.deepEqual(versionLabels(page), ['当前版本：2.0', '上次版本：暂无', '上上次版本：暂无'])
+  nextVersionRead = () => ({ status: 503 })
+  await refreshScriptPage(page)
+  await settle()
+  assert.deepEqual(versionLabels(page), [])
+  assert.match(page.text(), /EXE 版本读取失败，请刷新重试/)
+  versionsFixture = []
+  await refreshScriptPage(page)
+  await settle()
+  assert.deepEqual(versionLabels(page), ['当前版本：暂无', '上次版本：暂无', '上上次版本：暂无'])
+})
 
 test('admin script management always reads all scripts and has no scope switch', async () => {
   holdReads = holdAccountReads = true
