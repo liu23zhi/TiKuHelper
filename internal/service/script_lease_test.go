@@ -119,8 +119,8 @@ func TestScriptLeaseSingleOwnerHeartbeatAndReplay(t *testing.T) {
 	if _, err := HeartbeatScriptRunSessionWithDB(db, "different-script", auth, a, ip); !errors.Is(err, ErrScriptTokenInvalid) {
 		t.Fatalf("heartbeat scoped to wrong script: %v", err)
 	}
-	expires, err := HeartbeatScriptRunSessionWithDB(db, item.ShortCode, auth, a, ip)
-	if err != nil || !expires.Equal(first.ExpiresAt) {
+	state, err := HeartbeatScriptRunSessionWithDB(db, item.ShortCode, auth, a, ip)
+	if err != nil || !state.ExpiresAt.Equal(first.ExpiresAt) {
 		t.Fatalf("heartbeat failed or extended hard expiry: %v", err)
 	}
 	if err := db.Model(&entity.ScriptRunSession{}).Where("script_id = ?", item.ID).

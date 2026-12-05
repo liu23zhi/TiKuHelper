@@ -879,6 +879,14 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	}); err != nil {
 		logger.FatalLog(fmt.Errorf("prepare script run session revoke reason schema fail: %w", err))
 	}
+	// 远程自毁指令标记（2026-12-06）：撤销应答路径靠它区分「管理员撤销」与
+	// 「带自毁指示的销毁」。缺列会让客户端只失效不自删 —— 功能静默不生效，
+	// 与撤销原因列同一处置：Fatal，不带病上线。
+	if err := runStartupMigration("ensureScriptRunSessionDestroyRequestSchema", func() error {
+		return ensureScriptRunSessionDestroyRequestSchema(db)
+	}); err != nil {
+		logger.FatalLog(fmt.Errorf("prepare script run session destroy request schema fail: %w", err))
+	}
 
 	// 邀请码与充值返佣：建 referral_invites / referral_rebates 表，并给 users 补归因两列。
 	// 结构性失败 FATAL（要让人看见）；标记写失败只记日志，下次启动幂等重跑。

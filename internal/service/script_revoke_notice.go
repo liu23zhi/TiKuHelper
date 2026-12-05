@@ -88,6 +88,16 @@ func BuildScriptRevokeNotice(in ScriptRevokeNoticeInput) ScriptRevokeNotice {
 			Reason:  in.RevokedReason,
 			Message: "本次答题令牌已被管理员撤销。",
 		}
+	case entity.ScriptRevokeReasonRemoteDestruct:
+		// 远程自毁是你自己（或管理员）下的指令，不是异常 —— 但它删掉了
+		// 客户端，需要说明「为什么会没了」并提示重新启动的路径。
+		// 刻意用 info 而不是 warning：warning 专属「需要你去排查客户端」
+		// 的异常形态，这里没有任何东西需要排查。
+		return ScriptRevokeNotice{
+			Level:   ScriptNoticeInfo,
+			Reason:  in.RevokedReason,
+			Message: "远程自毁指令已下达：客户端将在下一次心跳时删除自身痕迹并退出。",
+		}
 	default:
 		// 历史遗留行或本端未识别的新值：如实说「已撤销」，不猜原因。
 		return ScriptRevokeNotice{

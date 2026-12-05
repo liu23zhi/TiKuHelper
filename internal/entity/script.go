@@ -25,6 +25,18 @@ const (
 	// ScriptRevokeReasonAdminRevoked 表示管理员强制撤销。
 	// 与 user_closed 分开是因为用户需要知道「不是我自己关的」。
 	ScriptRevokeReasonAdminRevoked = "admin_revoked"
+	// ScriptRevokeReasonRemoteDestruct 表示脚本所有者（或全站管理员）下达了
+	// 远程自毁指令：客户端应删除自身痕迹并退出。它不是超时也不是普通关闭，
+	// 通知区需要把它与 heartbeat_timeout / user_closed 区分开。
+	ScriptRevokeReasonRemoteDestruct = "remote_destruct"
+
+	// ScriptDestructScopeScript 只销毁一条脚本 URL 激活的客户端。
+	ScriptDestructScopeScript = "script"
+	// ScriptDestructScopeAccount 销毁当前账号名下全部脚本的客户端
+	// （「我的脚本」页的一键销毁）。只有脚本所有者与管理员可用。
+	ScriptDestructScopeAccount = "account"
+	// ScriptDestructScopeAll 销毁全站全部脚本的客户端（仅管理员）。
+	ScriptDestructScopeAll = "all"
 )
 
 // ScriptVersion is an administrator-uploaded, reusable executable release.
@@ -156,11 +168,19 @@ type ScriptRunSession struct {
 	//   user_closed       → 用户自己关闭脚本。**不报警**。
 	//   client_ended      → 持有效回执的客户端正常归还这一条租约。**不报警**。
 	//   admin_revoked     → 管理员强制撤销。**要提示**，但措辞与前者不同。
+	//   remote_destruct   → 脚本所有者/管理员下了远程自毁指令；客户端在下一
+	//                       次心跳收到销毁指示，删除自身痕迹并退出。
 	//
 	// ⚠️ 「到期」不是撤销，不得写本列。到寿是正常结束，每次都报警会让
 	// 通知区变成噪音，真有异常时用户已经学会忽略它了。
-	RevokedReason string    `gorm:"column:revoked_reason;type:varchar(32);not null;default:''" json:"revokedReason,omitempty"`
-	CreatedAt     time.Time `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
+	RevokedReason string `gorm:"column:revoked_reason;type:varchar(32);not null;default:''" json:"revokedReason,omitempty"`
+	// DestroyRequestedAt 记录远程自毁指令的下达时刻，与 RevokedReason=
+	// remote_destruct 同一条 UPDATE 写入。撤销让会话立即失效，原客户端
+	// 下一次心跳走「已被撤销」应答路径，服务端凭这一列把「销毁自己」的
+	// 指令带回给持原令牌的客户端。不加唯一约束：同一脚本「启动后销毁」
+	// 反复发生会产生多行带指令的历史会话，这是预期行为。
+	DestroyRequestedAt *time.Time `gorm:"column:destroy_requested_at" json:"destroyRequestedAt,omitempty"`
+	CreatedAt          time.Time  `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
 }
 
 func (*ScriptRunSession) TableName() string { return TableNameScriptRunSession }

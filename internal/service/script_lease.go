@@ -146,18 +146,25 @@ func claimScriptLeaseSlot(tx *gorm.DB, scriptID int32, now time.Time) error {
 	return nil // The unique index is the final guard if another writer raced.
 }
 
-func HeartbeatScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, identity, clientIP string) (time.Time, error) {
+func HeartbeatScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, identity, clientIP string) (ScriptHeartbeatState, error) {
 	_, session, err := ResolveScriptRunSessionWithDB(db, authorization, identity, clientIP)
 	if err != nil {
-		return time.Time{}, err
+		// 会话已失效时仍可能带「远程自毁」指令：这是销毁指令的唯一带内
+		// 通道，客户端每分钟一次的心跳在撤销后还能拿到这一份应答。
+		// 鉴别（token_hash + identity_hash）在 remoteDestructHeartbeatAck
+		// 内完成；不是自毁指令则维持原有的失效错误。
+		if state, ok := remoteDestructHeartbeatAck(db, authorization, identity); ok {
+			return state, nil
+		}
+		return ScriptHeartbeatState{}, err
 	}
 	if session.LeaseSlot == nil {
-		return time.Time{}, ErrScriptTokenInvalid
+		return ScriptHeartbeatState{}, ErrScriptTokenInvalid
 	}
 	var script entity.UserScript
 	if err := db.Select("id").Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL",
 		session.ScriptID, strings.TrimSpace(shortCode), true).First(&script).Error; err != nil {
-		return time.Time{}, ErrScriptTokenInvalid
+		return ScriptHeartbeatState{}, ErrScriptTokenInvalid
 	}
 	now := time.Now()
 	updated := db.Model(&entity.ScriptRunSession{}).
@@ -165,7 +172,7 @@ func HeartbeatScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, iden
 			session.ID, session.ScriptID, now, now.Add(-ScriptHeartbeatTimeout)).
 		UpdateColumn("last_heartbeat_at", gorm.Expr("CASE WHEN last_heartbeat_at < ? THEN ? ELSE last_heartbeat_at END", now, now))
 	if updated.Error != nil {
-		return time.Time{}, updated.Error
+		return ScriptHeartbeatState{}, updated.Error
 	}
 	if updated.RowsAffected != 1 {
 		// A concurrent heartbeat at the same DB timestamp may already have
@@ -173,8 +180,8 @@ func HeartbeatScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, iden
 		var current entity.ScriptRunSession
 		if err := db.Where("id = ? AND lease_slot = ?", session.ID, session.ScriptID).First(&current).Error; err != nil ||
 			!ScriptRunSessionUsableAt(current, now) {
-			return time.Time{}, ErrScriptTokenInvalid
+			return ScriptHeartbeatState{}, ErrScriptTokenInvalid
 		}
 	}
-	return session.ExpiresAt, nil
+	return ScriptHeartbeatState{ExpiresAt: session.ExpiresAt}, nil
 }

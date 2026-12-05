@@ -888,6 +888,24 @@ export function deleteScript(data) {
   })
 }
 
+// 远程自毁（2026-12-06）：销毁「使用该脚本 URL 激活的客户端」。
+// 注意语义：服务端只下发指令，删除发生在客户端下一次心跳 —— 回执里的
+// destroyed 是「被下达指令的客户端数」，不是「已删除数」。
+export function destroyScriptClients(id) {
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `/api/scripts/${id}/destroy-clients`, method: 'post' })
+}
+
+// 一键销毁：scope 必须显式给出 —— 这是删别人机器上痕迹的操作，
+// 后端同样拒绝缺省值；'account' = 本账号脚本的客户端（「我的脚本」），
+// 'all' = 全站（「脚本管理」，仅管理员，后端校验角色）。
+export function destroyAllScriptClients(scope) {
+  const value = String(scope || '')
+  if (value !== 'account' && value !== 'all') {
+    throw new TypeError('一键销毁范围必须是 account 或 all。')
+  }
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: '/api/scripts/destroy-clients', method: 'post', data: { scope: value } })
+}
+
 export function getScriptVersions() {
   return request({
     errorFeedback: 'local',

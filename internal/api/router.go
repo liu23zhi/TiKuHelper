@@ -196,6 +196,11 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.DELETE("/scripts/:id", controller.Auth, controller.DeleteScript)
 	apiRouter.POST("/scripts/:id/exchange-token", controller.Auth, controller.IssueScriptExchangeToken)
 	apiRouter.POST("/scripts/:id/token", controller.Auth, controller.IssueScriptExchangeToken)
+	// 远程自毁（2026-12-06）：单脚本按钮 + 一键范围销毁。
+	// 静态段 destroy-clients 与 :id 同层注册 —— gin≥1.7 已支持静态/参数路由共存；
+	// 范围端点要求显式 body scope（account=本账号 / all=全站仅管理员），不设默认值。
+	apiRouter.POST("/scripts/destroy-clients", controller.Auth, controller.DestroyAllScriptClients)
+	apiRouter.POST("/scripts/:id/destroy-clients", controller.Auth, controller.DestroyScriptClients)
 	apiRouter.POST("/script-command/:shortCode/exchange", controller.ExchangeScriptToken)
 	apiRouter.POST("/script-launch/resolve", controller.ResolveScriptLaunch)
 	apiRouter.POST("/script-launch/inspect", controller.InspectScriptLaunch)
