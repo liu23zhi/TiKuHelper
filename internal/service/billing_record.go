@@ -103,6 +103,8 @@ type BillingRecordListItem struct {
 	CacheHitRate        *float64                 `gorm:"-" json:"cacheHitRate"`
 	FeeDetails          []BillingRecordFeeDetail `gorm:"-" json:"feeDetails"`
 	AccessTokenName     string                   `json:"accessTokenName"`
+	AccessTokenID       int32                    `json:"-"`
+	AccessTokenScriptID int32                    `json:"-"`
 	CreatedAt           time.Time                `json:"createdAt"`
 	// ClientIP 是这笔账单的来源 IP，前端据此展示归属地（形如 `1.2.3.4 （广东深圳）`）。
 	//
@@ -730,6 +732,10 @@ func decorateBillingRecord(record BillingRecordListItem) BillingRecordListItem {
 		record.ProviderLabel = "本地题库检索"
 	case "script_answer":
 		record.ProviderLabel = "脚本答题"
+		if record.Type == normalSearchBillingRecordType && record.Amount == 0 &&
+			ExtractBillingSnapshotField(record.UnitPriceSnapshot, "script_mode") == entity.ScriptBillingModeActivation {
+			record.ProviderLabel = "脚本答题（一次性激活码 0X）"
+		}
 	case "script":
 		record.ProviderLabel = "脚本管理"
 	case "ai_ocr":
@@ -1144,6 +1150,9 @@ func ListBillingRecordsWithDB(db *gorm.DB, operator entity.User, query BillingRe
 	if err != nil {
 		return BillingRecordListResult{}, err
 	}
+	if err := attachBillingScriptTokenNames(db, pageRows); err != nil {
+		return BillingRecordListResult{}, err
+	}
 
 	// 只有关键词筛选需要用户名/令牌 JOIN；普通汇总仅访问账单覆盖索引。
 	summary, err := loadBillingRecordSummary(db, operator, query)
@@ -1249,13 +1258,48 @@ func loadBillingRecordSummary(db *gorm.DB, operator entity.User, filter BillingR
 func findBillingRecordPage(baseQuery *gorm.DB, page, pageSize int) ([]BillingRecordListItem, error) {
 	rows := make([]BillingRecordListItem, 0)
 	if err := baseQuery.
-		Select("billing_records.id, billing_records.user_id, COALESCE(billing_users.username, '') AS username, billing_records.type, billing_records.provider, billing_records.model_name, billing_records.amount, billing_records.balance_before, billing_records.balance_after, billing_records.operator_id, billing_records.operator_username, billing_records.adjustment_mode, billing_records.hidden_from_statement, billing_records.created_at, billing_records.client_ip, billing_records.unit_price_snapshot, billing_records.question_text, billing_records.request_id, billing_records.search_mode, billing_records.remark, billing_records.input_tokens, billing_records.cached_input_tokens, access_tokens.name AS access_token_name").
+		Select("billing_records.id, billing_records.user_id, COALESCE(billing_users.username, '') AS username, billing_records.type, billing_records.provider, billing_records.model_name, billing_records.amount, billing_records.balance_before, billing_records.balance_after, billing_records.operator_id, billing_records.operator_username, billing_records.adjustment_mode, billing_records.hidden_from_statement, billing_records.created_at, billing_records.client_ip, billing_records.unit_price_snapshot, billing_records.question_text, billing_records.request_id, billing_records.search_mode, billing_records.remark, billing_records.input_tokens, billing_records.cached_input_tokens, access_tokens.name AS access_token_name, billing_records.access_token_id, CASE WHEN access_tokens.user_id = billing_records.user_id THEN access_tokens.script_id ELSE 0 END AS access_token_script_id").
 		Order("billing_records.id desc").
 		Limit(pageSize).Offset((page - 1) * pageSize).
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
+}
+
+func attachBillingScriptTokenNames(db *gorm.DB, rows []BillingRecordListItem) error {
+	var ids []int32
+	seen := make(map[int32]bool)
+	for _, row := range rows {
+		if id := row.AccessTokenScriptID; id > 0 && !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	// Keep the lookup bounded to the page. Deleted scripts still label earlier
+	// statements; only a matching account and dedicated token may use a name.
+	var scripts []struct {
+		ID, UserID, AccessTokenID int32
+		Name                      string
+	}
+	if err := db.Model(&entity.UserScript{}).Select("id", "user_id", "access_token_id", "name").
+		Where("id IN ?", ids).Scan(&scripts).Error; err != nil {
+		return err
+	}
+	names := make(map[[3]int32]string, len(scripts))
+	for _, script := range scripts {
+		names[[3]int32{script.ID, script.UserID, script.AccessTokenID}] = strings.TrimSpace(script.Name)
+	}
+	for i := range rows {
+		row := &rows[i]
+		if name := names[[3]int32{row.AccessTokenScriptID, row.UserID, row.AccessTokenID}]; name != "" {
+			row.AccessTokenName = "脚本：" + name
+		}
+	}
+	return nil
 }
 
 // sumBillingExpenseAmount 累加「支出」金额；充值入账与新用户赠送属于收入，不计入消费。

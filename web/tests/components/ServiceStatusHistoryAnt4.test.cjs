@@ -45,6 +45,17 @@ async function openPage() {
   wrapper = mount(require(path.join(web, 'src/pages/ServiceStatus/index.vue')), { attachTo: document.body, global: { plugins: [Antd, router] } })
   await settle()
 }
+async function sendPointer(element, type, clientX, pointerType = 'mouse', relatedTarget = null) {
+  const event = new MouseEvent(type, { clientX, relatedTarget, bubbles: type === 'pointermove' })
+  Object.defineProperty(event, 'pointerType', { value: pointerType })
+  element.dispatchEvent(event)
+  await nextTick()
+}
+function inspectableBand() {
+  const band = wrapper.get('[data-status-history-band]')
+  band.element.getBoundingClientRect = () => ({ left: 10, width: 288, top: 180, bottom: 204 })
+  return band
+}
 afterEach(async () => {
   if (wrapper?.exists()) wrapper.unmount()
   Antd.Modal.destroyAll()
@@ -74,6 +85,76 @@ test('status page renders a search-only 24-hour band and supports keyboard inspe
   await band.trigger('keydown', { key: 'End' })
   assert.match(wrapper.find('[data-search-history-detail]').text(), /100%.*3 次请求/)
   assert.ok(!wrapper.text().includes('99 次请求'), 'must never mix site-wide series into search history')
+})
+
+test('hovering the history band opens a transient popover and follows five-minute cells', async () => {
+  summaryResult = summary()
+  seriesResult = { status: 200, data: seriesAt([
+    { minute: MINUTE - 5, totalRequests: 2, successRequests: 0, avgLatencyMs: 9 },
+    { minute: MINUTE, totalRequests: 3, successRequests: 3, avgLatencyMs: 12 },
+  ]) }
+  await openPage()
+  const band = inspectableBand()
+  band.element.getBoundingClientRect = () => ({ left: 10, width: 288, top: 580, bottom: 604 })
+  assert.equal(wrapper.find('[data-history-zoom]').exists(), false)
+
+  await sendPointer(band.element, 'pointerenter', 297)
+  const popup = wrapper.get('[data-history-zoom]')
+  assert.equal(popup.isVisible(), true)
+  assert.equal(popup.attributes('data-placement'), 'above', 'initial placement prioritizes room for the enlarged history')
+  assert.equal(band.attributes('aria-valuenow'), '287')
+  assert.equal(wrapper.get('[data-history-zoom-toggle]').attributes('aria-expanded'), 'true')
+  assert.equal(popup.findAll('[data-history-zoom-index]').length, 12)
+  assert.equal(popup.findAll('[data-history-minute]').length, 5)
+  assert.match(popup.get(`[data-history-minute="${MINUTE}"]`).text(), /全部成功.*3 次请求/)
+
+  await sendPointer(band.element, 'pointermove', 296)
+  assert.equal(band.attributes('aria-valuenow'), '286')
+  assert.match(popup.get(`[data-history-minute="${MINUTE - 5}"]`).text(), /全部失败.*2 次请求/)
+  await sendPointer(band.element, 'pointerleave', 296, 'mouse', popup.element)
+  assert.equal(popup.isVisible(), true)
+  await popup.get('[data-history-next]').trigger('click')
+  assert.equal(band.attributes('aria-valuenow'), '287')
+
+  await sendPointer(band.element.parentElement, 'pointerleave', 400, 'mouse', document.body)
+  assert.equal(popup.isVisible(), false)
+  assert.equal(wrapper.get('[data-history-zoom-toggle]').attributes('aria-expanded'), 'false')
+  await sendPointer(band.element, 'pointerenter', 297)
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await nextTick()
+  assert.equal(popup.isVisible(), false, 'Escape dismisses hover even when the history widget does not own focus')
+  await sendPointer(band.element, 'pointermove', 296)
+  assert.equal(popup.isVisible(), false, 'moving within the dismissed band does not immediately reopen it')
+  await sendPointer(band.element.parentElement, 'pointerleave', 400, 'mouse', document.body)
+  await sendPointer(band.element, 'pointerenter', 297)
+  assert.equal(popup.isVisible(), true)
+  assert.deepEqual(calls.sort(), ['series', 'summary'], 'the popover reads the currently loaded samples only')
+})
+
+test('history popup lives through keyboard and touch use, and Escape restores focus', async () => {
+  summaryResult = summary()
+  seriesResult = { status: 200, data: seriesAt([{ minute: MINUTE, totalRequests: 3, successRequests: 3, avgLatencyMs: 12 }]) }
+  await openPage()
+  const band = inspectableBand()
+  await sendPointer(band.element, 'pointerenter', 297, 'touch')
+  assert.equal(wrapper.find('[data-history-zoom]').exists(), false)
+  await band.trigger('click', { clientX: 297 })
+  const popup = wrapper.get('[data-history-zoom]')
+  await sendPointer(band.element.parentElement, 'pointerleave', 400, 'touch', document.body)
+  assert.equal(popup.isVisible(), true)
+  const close = popup.get('[data-history-close]')
+  close.element.focus()
+  await close.trigger('keydown', { key: 'Escape' })
+  assert.equal(popup.isVisible(), false)
+  assert.equal(document.activeElement, wrapper.get('[data-history-zoom-toggle]').element)
+
+  band.element.focus()
+  await band.trigger('keydown', { key: 'Home' })
+  assert.equal(popup.isVisible(), true)
+  assert.equal(band.attributes('aria-valuenow'), '0')
+  assert.match(popup.text(), /暂无采样/)
+  await sendPointer(band.element.parentElement, 'pointerleave', 400, 'mouse', document.body)
+  assert.equal(popup.isVisible(), true)
 })
 
 test('series failure or an older response preserves the summary and shows unavailable gray history', async () => {

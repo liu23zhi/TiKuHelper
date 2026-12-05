@@ -358,6 +358,7 @@ export function buildBillingRecordAmountText(record) {
   const amount = Number(record?.amount || 0)
   // 金额统一最多 6 位小数，保证小额 AI 扣费（如 0.000062）不会被显示成 0。
   const formatted = formatMoneyValue(Number.isFinite(amount) ? amount : 0)
+  if (amount === 0 && record?.provider === 'script_answer') return `¥ ${formatted}`
   const direction = String(record?.direction || '').trim()
   if (direction === 'income') {
     return `+¥ ${formatted}`
@@ -542,7 +543,7 @@ export function buildBillingDetailViewModel(record, options = {}) {
     items: buildBillingRecordFeeDetails(record).map((item, index) => ({
       key: `${index}:${item.provider}:${item.callIndex || ''}`,
       title: buildBillingRecordFeeItemTitle(item),
-      amount: buildBillingRecordAmountText({ amount: item.amount, direction }),
+      amount: buildBillingRecordAmountText({ amount: item.amount, direction, provider: item.provider }),
       metadata: buildBillingRecordFeeItemMeta(item, { showAIModelMeta: admin }),
     })),
     metadata,
@@ -575,7 +576,7 @@ export function buildBillingRecordFeeDetailHtml(record, options = {}) {
         <div class="billing-fee-item-head">
           <span class="billing-fee-provider">${escapeHtmlText(buildBillingRecordFeeItemTitle(item))}</span>
           <strong class="billing-fee-amount billing-fee-amount--${direction === 'income' ? 'income' : 'expense'}">
-            ${escapeHtmlText(buildBillingRecordAmountText({ amount: item.amount, direction }))}
+            ${escapeHtmlText(buildBillingRecordAmountText({ amount: item.amount, direction, provider: item.provider }))}
           </strong>
         </div>
         ${metaHtml}
@@ -586,6 +587,7 @@ export function buildBillingRecordFeeDetailHtml(record, options = {}) {
   const totalText = buildBillingRecordAmountText({
     amount: Number.isFinite(totalAmount) ? totalAmount : 0,
     direction,
+    provider: record?.provider,
   })
   const metadata = []
   if (String(record?.operatorUsername || '').trim()) {

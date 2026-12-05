@@ -123,8 +123,28 @@ func TestScriptActivationCodeKeepsOnlyTheFirstClientAfterRecordedSearch(t *testi
 			}
 			search(secondID, "second-device-search", http.StatusUnauthorized)
 			search(firstID, "continued-search", http.StatusOK)
+			search(firstID, "continued-search", http.StatusOK)
 			if providerCalls != 2 {
 				t.Fatalf("only the original client should execute searches, calls=%d", providerCalls)
+			}
+			statement, err := service.ListBillingRecordsWithDB(db, owner, service.BillingRecordListQuery{Type: searchBillingRecordTypeNormal}, 1, 10)
+			if err != nil || statement.Total != 2 || len(statement.Data) != 2 {
+				t.Fatalf("two executed successful 0X searches must be visible exactly once, statement=%+v err=%v", statement, err)
+			}
+			for _, row := range statement.Data {
+				var persisted entity.BillingRecord
+				if err := db.First(&persisted, row.ID).Error; err != nil || persisted.AccessTokenID != script.AccessTokenID ||
+					row.Amount != 0 || !row.ShowInStatement || row.QuestionText != "fixture" {
+					t.Fatalf("not a visible zero-rate record for this script: %+v", row)
+				}
+			}
+			var storedOwner entity.User
+			var token entity.AccessToken
+			if err := db.First(&storedOwner, owner.ID).Error; err != nil || storedOwner.Balance != 0 || storedOwner.GiftBalance != 0 {
+				t.Fatalf("0X searches changed the post-purchase wallet: balance=%v gift=%v err=%v", storedOwner.Balance, storedOwner.GiftBalance, err)
+			}
+			if err := db.First(&token, script.AccessTokenID).Error; err != nil || token.TotalAmountUsed != 0 {
+				t.Fatalf("0X searches changed the script's used quota: used=%v err=%v", token.TotalAmountUsed, err)
 			}
 		},
 	)
