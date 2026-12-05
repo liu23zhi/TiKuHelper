@@ -847,6 +847,9 @@ func writeScriptError(c *gin.Context, err error, fallback string) {
 		} else {
 			status, message = http.StatusNotFound, service.ErrScriptNotFound.Error()
 		}
+	case errors.Is(err, service.ErrScriptVersionConflict):
+		c.JSON(http.StatusConflict, gin.H{"code": "SCRIPT_VERSION_CONFLICT", "message": service.ErrScriptVersionConflict.Error()})
+		return
 	case errors.Is(err, service.ErrScriptShortAddressInUse):
 		status, message = http.StatusConflict, err.Error()
 	case errors.Is(err, service.ErrScriptShortDurationInvalid), errors.Is(err, service.ErrScriptFullNeverExpireDisabled), errors.Is(err, service.ErrScriptShortAddressInvalid), errors.Is(err, service.ErrScriptReservedPrefix), errors.Is(err, service.ErrScriptAuthorizationLimitInvalid), errors.Is(err, service.ErrScriptAuthorizationWindowInvalid):

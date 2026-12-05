@@ -102,6 +102,8 @@
         <strong>必填：版本号</strong>（最多 64 个字符，不能含斜杠）。数字短版本会自动补成三段，例如 6.0 → 6.0.0。版本号只作标记；脚本使用最后一次成功上传的 EXE，不按版本号大小排序。
       </p>
       <p v-if="uploadGate.message" class="hint upload-gate" role="status" aria-live="polite">{{ uploadGate.message }}</p>
+      <p v-if="uploadError" class="form-error" role="alert" data-script-upload-error>{{ uploadError }}</p>
+      <p class="hint">可重新启用同版本号、内容相同的历史 EXE，原上传记录保留。</p>
       <p class="hint">{{ scriptAdminAction.hint }}</p>
       <a-collapse class="exe-upload-records" ghost>
         <a-collapse-panel key="exe-upload-records" header="上传记录">
@@ -648,6 +650,7 @@ const revokeNotices = computed(() => collectScriptRevokeNotices(rows.value))
 const loading = ref(false)
 const uploading = ref(false)
 const uploadVersion = ref('')
+const uploadError = ref('')
 const versions = ref([])
 const versionReadState = ref('loading')
 let versionReadTicket = 0
@@ -892,7 +895,12 @@ function setFormField(name, value) {
   }
   form[name] = value
 }
-function setUploadVersion(value) { if (isAdmin.value && !uploading.value) uploadVersion.value = value }
+function setUploadVersion(value) {
+  if (isAdmin.value && !uploading.value && value !== uploadVersion.value) {
+    uploadVersion.value = value
+    uploadError.value = ''
+  }
+}
 function completeUploadVersion() { setUploadVersion(completeScriptVersionLabel(uploadVersion.value)) }
 function setDomainText(value) { if (isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
 function setDeniedDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; deniedDomainText.value = value } }
@@ -1014,27 +1022,40 @@ async function handleUpload({ file, onSuccess, onError }) {
   // 诉求 ①：「确认该原生 C 版本已验证新版租约」勾选框已删除，这里不再有任何
   // nativeLeaseConfirmed 前置判断。上传仍按原生租约协议发布（nativeLeaseProtocol=true），
   // 因为本仓只发布原生 C EXE —— 那个事实由**服务端与版本列表**表达，不需要用户勾选确认。
+  const beforeUpload = versions.value
+  uploadError.value = ''
   uploading.value = true
   try {
     const response = await uploadScriptVersion(file, version, true)
     if (!owns()) return
-    if (response?.status !== 200) throw new Error('上传 EXE 失败，请刷新核对版本。')
+    if (response?.status !== 200) throw response
     const data = response.data || {}
-    if (!data.id) throw new Error('上传成功但服务端没有返回版本信息')
-    // 新建弹窗可立即使用已确认的版本，但不让迟到的上传响应覆盖更晚的发布。
-    if (data.id > (currentNativeVersion.value?.id || 0)) {
-      const published = { ...data, filename: data.filename || file.name }
-      versions.value = [published, ...versions.value.filter((item) => item.id !== published.id).map((item) =>
-        item.nativeLeaseProtocol === true && item.isCurrent ? { ...item, isCurrent: false } : item)]
+    if (!data.id || data.nativeLeaseProtocol !== true || data.isCurrent !== true) {
+      throw new Error('上传成功但服务端没有返回当前托管版本')
     }
-    // 发布历史仍以服务端的当前版和发布顺序为准。
+    // An existing release can be made current without getting a new ID.
+    // Do not overwrite a version list already refreshed during this upload.
+    if (versions.value === beforeUpload) {
+      const known = beforeUpload.find(item => item.id === data.id)
+      const published = { ...known, ...data, filename: data.filename || known?.filename || file.name }
+      versions.value = [published, ...beforeUpload.filter(item => item.id !== data.id).map(item =>
+        item.nativeLeaseProtocol === true && item.isCurrent ? { ...item, isCurrent: false } : item)]
+        .sort((a, b) => b.id - a.id)
+      syncCreateVersion()
+    }
+    // A fresh no-store read is authoritative, even when another admin publishes concurrently.
     void loadVersions()
     onSuccess?.(data)
-    message.success('EXE 上传成功，已发布为最新版本')
-  } catch {
+    message.success('EXE 已发布为当前版本')
+  } catch (failure) {
     if (owns()) {
-      const error = new Error('上传 EXE 结果未确认，请刷新版本后再试。')
-      onError?.(error); message.error(error.message)
+      if (scriptErrorCode(failure) === 'SCRIPT_VERSION_CONFLICT') {
+        uploadError.value = '该版本号已被其他 EXE 或兼容协议占用，请选择原 EXE 或使用其他版本号。'
+        onError?.(new Error(uploadError.value))
+      } else {
+        const error = new Error('上传 EXE 结果未确认，请刷新版本后再试。')
+        onError?.(error); message.error(error.message)
+      }
     }
   } finally { if (owns()) uploading.value = false }
 }
@@ -1472,6 +1493,16 @@ function formatDateTime(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false })
 }
 
+function syncCreateVersion() {
+  // Keep the version for an already issued create intent so its idempotent receipt stays recoverable.
+  const id = currentNativeVersion.value?.id
+  if (id && modalOpen.value && !editing.value && !saving.value && !retry && form.versionId !== id) {
+    const unchanged = !draft.hasUnsavedChanges.value
+    form.versionId = id
+    if (unchanged) draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
+  }
+}
+
 async function loadVersions() {
   if (!canAct()) return
   const owns = captureOwner(), ticket = ++versionReadTicket
@@ -1484,11 +1515,7 @@ async function loadVersions() {
     if (response?.status !== 200 || !Array.isArray(items)) throw new Error('EXE 版本读取失败')
     versions.value = items
     versionReadState.value = 'ready'
-    if (modalOpen.value && !editing.value && !form.versionId && currentNativeVersion.value?.id) {
-      const unchanged = !draft.hasUnsavedChanges.value
-      form.versionId = currentNativeVersion.value.id
-      if (unchanged) draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
-    }
+    syncCreateVersion()
   } catch {
     if (!current()) return
     versionReadState.value = 'error'
@@ -1689,7 +1716,7 @@ function retireScope() {
   adminInteraction.value = scriptInteractionFromParameters(); adminInteractionSaved.value = null
   adminInteractionBusy.value = false; adminInteractionError.value = ''
   reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]
-  versionReadState.value = 'loading'; uploadVersion.value = ''; uploading.value = false
+  versionReadState.value = 'loading'; uploadVersion.value = ''; uploadError.value = ''; uploading.value = false
   escrowPolicy.value = null; activationPrice.value = null; policyError.value = ''; priceForm.value = ''
   Object.assign(policyForm, { target: '', minimum: '', multiplier: '' }); savingPolicy.value = false; savingPrice.value = false
   void nextTick().then(() => nextTick()).then(() => {
