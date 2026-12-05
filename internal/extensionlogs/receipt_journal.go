@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,6 +33,19 @@ var (
 	ErrReceiptCapacity = errors.New("receipt journal capacity exhausted")
 	ErrReceiptPath     = errors.New("receipt journal requires its own private storage path")
 )
+
+// A canonical-journal failure shared by both retention and projection.
+// Preserve ErrReceiptPath for callers while naming the failed check in logs.
+type receiptStorageError struct {
+	target string
+	reason string
+}
+
+func (e *receiptStorageError) Error() string {
+	return fmt.Sprintf("%s: %q: %s", ErrReceiptPath, e.target, e.reason)
+}
+
+func (*receiptStorageError) Unwrap() error { return ErrReceiptPath }
 
 // ReceiptJournal is a disconnected, default-off prototype. It does not share
 // v1 policy, auth, files, retention, cursors, routes or background tasks. The
@@ -133,7 +147,7 @@ func NewReceiptJournal(logRoot string, opts ReceiptOptions) *ReceiptJournal {
 // and its ancestors are trusted and must not be replaced concurrently.
 func (j *ReceiptJournal) path(create bool) (string, error) {
 	if j.root == "" {
-		return "", ErrReceiptPath
+		return "", &receiptStorageError{"logs root", "no storage directory configured"}
 	}
 	root, err := filepath.Abs(j.root)
 	if err != nil {
@@ -154,8 +168,15 @@ func (j *ReceiptJournal) path(create bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !fi.IsDir() || fi.Mode().Perm()&0022 != 0 || (i == 2 && fi.Mode().Perm()&0077 != 0) {
-			return "", ErrReceiptPath
+		if !fi.IsDir() {
+			return "", &receiptStorageError{dir, "expected a real directory, not a symlink or other file type"}
+		}
+		mode := fi.Mode().Perm()
+		if i == 2 && mode&0077 != 0 {
+			return "", &receiptStorageError{dir, fmt.Sprintf("mode %04o; expected owner-only permissions (e.g. 0700)", mode)}
+		}
+		if mode&0022 != 0 {
+			return "", &receiptStorageError{dir, fmt.Sprintf("mode %04o allows group/other writes; expected no group/other write bits", mode)}
 		}
 	}
 	path := filepath.Join(root, "client", folder, receiptFilename)
@@ -174,8 +195,11 @@ func (j *ReceiptJournal) path(create bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 {
-		return "", ErrReceiptPath
+	if !fi.Mode().IsRegular() {
+		return "", &receiptStorageError{path, "expected a regular file, not a symlink or other file type"}
+	}
+	if mode := fi.Mode().Perm(); mode&0077 != 0 {
+		return "", &receiptStorageError{path, fmt.Sprintf("mode %04o; expected owner-only permissions (e.g. 0600)", mode)}
 	}
 	return path, nil
 }
@@ -254,8 +278,11 @@ func checkReceiptDB(ctx context.Context, q receiptQuery) (bool, error) {
 			return false, err
 		}
 	}
-	if mode != "delete" || !((appID == 0 && version == 0) || (appID == receiptAppID && (version == 2 || version == receiptSchemaVersion))) {
-		return false, ErrReceiptPath
+	if mode != "delete" {
+		return false, &receiptStorageError{receiptFilename, fmt.Sprintf("SQLite journal_mode=%q; expected delete", mode)}
+	}
+	if !((appID == 0 && version == 0) || (appID == receiptAppID && (version == 2 || version == receiptSchemaVersion))) {
+		return false, &receiptStorageError{receiptFilename, fmt.Sprintf("unrecognized SQLite application_id=%d and user_version=%d", appID, version)}
 	}
 	return appID == receiptAppID, nil
 }
@@ -284,7 +311,7 @@ func initReceiptDB(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	if objects != 0 {
-		return ErrReceiptPath
+		return &receiptStorageError{receiptFilename, "unmarked SQLite file already contains tables or other schema objects"}
 	}
 	if _, err := tx.ExecContext(ctx, receiptSchema+retiredReceiptSchema); err != nil {
 		return err

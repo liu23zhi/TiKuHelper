@@ -517,6 +517,14 @@ func (s *Store) sweepReceipts() error {
 		clear(s.pending)
 	}
 	retained := s.sweepReceiptBudget(p, now, true)
+	// Projection requires the same canonical journal. Do not probe that
+	// storage again or log the same rejection twice; other failures can
+	// still leave an independently repairable projection.
+	var storageErr *receiptStorageError
+	if errors.As(retained, &storageErr) {
+		s.projectionDirty = true
+		return retained
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	projected := s.syncReceiptProjection(ctx, p, now, nil)

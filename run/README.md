@@ -16,6 +16,23 @@ Nginx 始终向后端透传原始 Host，不直接回复图片，也无需重载
 
 容器内 `/app/data` 是持久化目录：数据库须落在其中，否则重启即丢。只挂载这一个目录即可，不影响程序文件。
 
+## 扩展诊断日志存储
+
+部署示例将宿主机的 `run/logs/` 挂载为容器的 `/app/logs/`。首次部署若该目录不存在，先以部署账号执行 `mkdir -m 0750 logs`，确认容器实际运行账号可以写入。已存在的挂载不应由程序自动更改权限。独立运行 Go 时，扩展诊断默认使用工作目录下的 `logs/`，不随 Gin 日志的 `-log-dir` 移动。
+
+若清理报告 `receipt journal requires its own private storage path`，先确认实际挂载与服务账号。可在 Compose 目录只读查看：
+
+```bash
+docker compose exec -T tikuhelper sh -c '
+  pwd; id
+  for p in logs logs/client logs/client/.diagnostic-receipts logs/client/.diagnostic-receipts/journal.sqlite; do
+    if [ -e "$p" ] || [ -L "$p" ]; then stat -c "%a %u:%g %F %n" "$p"; fi
+  done
+'
+```
+
+`logs` 和 `logs/client` 必须是真实目录，不能允许组或其他用户写入；`.diagnostic-receipts` 及其 `journal.sqlite` 需为属主私有（通常为 `0700` 和 `0600`）。只在确认路径、所属账号与数据来源，并备份后，修复被点名的目录或文件。不要递归修改日志权限，不要跟随符号链接修复，也不要删除或重置回执库。若错误指向 SQLite 的 `application_id`、`user_version` 或 `journal_mode`，应先确认是否误挂载、误换库或被外部工具改动，不要让程序接管不明数据库。修复后后台清理会重新尝试。
+
 首次登录：内置账号为 `admin`，首次建库使用 `TIKU_ADMIN_PASSWORD`，留空时使用 `123456`。用库中实际密码即可网页登录；默认密码提示仅写终端日志。重启与升级不会重置既有密码。
 
 ## 用子域名作为脚本短地址
