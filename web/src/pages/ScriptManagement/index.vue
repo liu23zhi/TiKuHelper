@@ -29,6 +29,12 @@
           <ScriptShortcutInput :id="fieldId('adminAnswerKey')" field="adminAnswerKey" :model-value="adminInteraction.answerKey" :disabled="adminInteractionBusy"
             required :onUpdate:modelValue="pageEntry.bind(setAdminInteractionField, 'answerKey')" />
         </a-form-item>
+        <a-form-item v-if="adminInteraction.answerMode === 'manual'" data-script-admin-manual-answer-count
+          label="默认一次答几题" :html-for="fieldId('adminManualAnswerCount')" required>
+          <a-input-number :id="fieldId('adminManualAnswerCount')" :value="adminInteraction.manualAnswerCount"
+            :min="1" :max="Number.MAX_SAFE_INTEGER" :onUpdate:value="pageEntry.bind(setAdminInteractionField, 'manualAnswerCount')" />
+          <p class="hint">1–4 题同时搜题，超过 4 题时每批最多并发 4 题。</p>
+        </a-form-item>
         <a-form-item label="默认自毁按键" :html-for="fieldId('adminExitKey')">
           <ScriptShortcutInput :id="fieldId('adminExitKey')" field="adminExitKey" :model-value="adminInteraction.exitKey" :disabled="adminInteractionBusy || !adminInteractionSaved"
             clearable :onUpdate:modelValue="pageEntry.bind(setAdminInteractionField, 'exitKey')" />
@@ -46,6 +52,11 @@
           <ScriptShortcutInput :id="fieldId('adminPanelKey')" field="adminPanelKey" :model-value="adminInteraction.panelKey" :disabled="adminInteractionBusy"
             required :onUpdate:modelValue="pageEntry.bind(setAdminInteractionField, 'panelKey')" />
           <p class="hint">旧客户端不支持按住显示，会保持隐藏。</p>
+        </a-form-item>
+        <a-form-item label="默认开启深度思考" :html-for="fieldId('adminDeepThinking')">
+          <a-switch :id="fieldId('adminDeepThinking')" data-script-admin-deep-thinking
+            :checked="adminInteraction.deepThinking" :onUpdate:checked="pageEntry.bind(setAdminInteractionField, 'deepThinking')" />
+          <p class="hint">只设置新建脚本的开关初始值。关闭后走普通搜题。</p>
         </a-form-item>
       </a-form>
       <p v-if="adminInteractionError" role="alert" class="hint">{{ adminInteractionError }}</p>
@@ -314,7 +325,7 @@
             <a-switch :id="fieldId('deepThinking')" data-script-deep-thinking :checked="form.deepThinking === true"
               :disabled="saving || initialInteractionState === 'loading'"
               :onUpdate:checked="editorEntry.bind(setInteractionField, 'deepThinking')" />
-            <p class="hint">默认开启：脚本搜题请求会带 deepThinking，模型进行多轮推理与联网搜索，等待更久、费用更高。关闭后走普通搜题。</p>
+            <p class="hint">开启时：脚本搜题请求会带 deepThinking，模型进行多轮推理与联网搜索，等待更久、费用更高。关闭后走普通搜题。</p>
           </a-form-item>
           <a-form-item v-if="isAdministrator" label="调试模式" :html-for="fieldId('debugMode')">
             <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
@@ -519,7 +530,7 @@ import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
-import { buildScriptDebugParameters, buildScriptInteractionParameters, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
+import { buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 defineOptions({ name: 'ScriptManagement' })
@@ -728,7 +739,8 @@ const adminInteraction = ref(scriptInteractionFromParameters())
 const adminInteractionSaved = shallowRef(null)
 const adminInteractionBusy = ref(false)
 const adminInteractionError = ref('')
-const interactionFields = ['answerMode', 'answerKey', 'exitKey', 'panelMode', 'panelKey']
+const baseInteractionFields = ['answerMode', 'answerKey', 'exitKey', 'panelMode', 'panelKey']
+const interactionFields = [...baseInteractionFields, 'manualAnswerCount', 'deepThinking']
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))
 const managedInteraction = computed(() => !editing.value || form.interactionChanged ||
@@ -775,7 +787,6 @@ function resetForm(record) {
 function isInteractionFieldValue(name, value) {
   if (name === 'answerMode') return ['auto', 'manual'].includes(value)
   if (name === 'panelMode') return ['always', 'hold', 'never'].includes(value)
-  // 以下两个字段只存在于单条脚本参数；管理员默认值保持五字段。
   if (name === 'deepThinking') return typeof value === 'boolean'
   if (name === 'manualAnswerCount') return value === null || typeof value === 'number'
   return ['answerKey', 'exitKey', 'panelKey'].includes(name) && typeof value === 'string'
@@ -802,13 +813,15 @@ function copyParameterPreview() {
 function responseInteractionDefaults(response) {
   const data = response?.data
   if (response?.status !== 200 || !isInteractionFieldValue('answerMode', data?.answerMode)) return null
-  // Also accept the former mode-only response while the web app and API are being upgraded.
-  if (Object.keys(data).length === 1) {
-    const fallback = { ...scriptInteractionFromParameters(), answerMode: data.answerMode }
-    return Object.fromEntries(interactionFields.map(name => [name, fallback[name]]))
-  }
-  if (!interactionFields.every(name => isInteractionFieldValue(name, data[name]))) return null
-  return Object.fromEntries(interactionFields.map(name => [name, data[name]]))
+  const fallback = scriptInteractionFromParameters()
+  // Both older response formats lack the new defaults; keep the existing 1 / on behavior.
+  if (Object.keys(data).length === 1) return { ...fallback, answerMode: data.answerMode }
+  if (!baseInteractionFields.every(name => isInteractionFieldValue(name, data[name]))) return null
+  const hasCount = Object.hasOwn(data, 'manualAnswerCount')
+  const hasDeepThinking = Object.hasOwn(data, 'deepThinking')
+  if (hasCount !== hasDeepThinking ||
+      (hasCount && (!isManualAnswerCount(data.manualAnswerCount) || typeof data.deepThinking !== 'boolean'))) return null
+  return Object.fromEntries(interactionFields.map(name => [name, Object.hasOwn(data, name) ? data[name] : fallback[name]]))
 }
 
 async function loadInitialInteraction() {
@@ -833,19 +846,21 @@ async function loadInitialInteraction() {
 
 function setAdminInteractionField(name, value) {
   if (!isAdmin.value || !adminInteractionSaved.value || adminInteractionBusy.value || !isInteractionFieldValue(name, value)) return
+  if (name === 'answerMode' && value === 'auto' && !isManualAnswerCount(adminInteraction.value.manualAnswerCount)) {
+    adminInteraction.value.manualAnswerCount = adminInteractionSaved.value.manualAnswerCount
+  }
   adminInteraction.value[name] = value
   adminInteractionError.value = ''
 }
 
 async function transferAdminInteraction(write) {
   if (!canAct() || !isAdmin.value || adminInteractionBusy.value || (write && !adminInteractionDirty.value)) return
-  // 管理员默认值接口只接受 mode/answerKey/exitKey/panelMode/panelKey 五个字段；
-  // 深度思考是单条脚本参数，不能塞进这个 payload（服务端会按未知字段拒绝）。
   const payload = write
     ? Object.fromEntries(interactionFields.map(name => [name, adminInteraction.value[name]]))
     : null
   if (write) {
-    adminInteractionError.value = validateScriptInteraction(payload)
+    adminInteractionError.value = isManualAnswerCount(payload.manualAnswerCount)
+      ? validateScriptInteraction(payload) : '默认一次答几题必须填写正整数。'
     if (adminInteractionError.value) return
   }
   const owns = captureOwner()

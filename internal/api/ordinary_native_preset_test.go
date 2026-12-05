@@ -176,17 +176,25 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 	const key = "script_interaction_defaults_v1"
 	const manual = `{"answerMode":"manual"}`
 	const automatic = `{"answerMode":"auto"}`
-	const manualLegacy = `{"answerMode":"manual","answerKey":"","exitKey":"","panelMode":"always","panelKey":""}`
-	const initial = `{"answerMode":"auto","answerKey":"","exitKey":"","panelMode":"always","panelKey":""}`
+	const manualLegacy = `{"answerMode":"manual","answerKey":"","exitKey":"","panelMode":"always","panelKey":"","manualAnswerCount":1,"deepThinking":true}`
+	const initial = `{"answerMode":"auto","answerKey":"","exitKey":"","panelMode":"always","panelKey":"","manualAnswerCount":1,"deepThinking":true}`
 	const input = `{"panelMode":"hold","exitKey":"f24","answerKey":"shift+ctrl+x","answerMode":"manual","panelKey":"Alt+up"}`
-	const configured = `{"answerMode":"manual","answerKey":"Ctrl+Shift+X","exitKey":"F24","panelMode":"hold","panelKey":"Alt+ArrowUp"}`
-	const hidden = `{"answerMode":"auto","answerKey":"","exitKey":"","panelMode":"never","panelKey":""}`
+	const configured = `{"answerMode":"manual","answerKey":"Ctrl+Shift+X","exitKey":"F24","panelMode":"hold","panelKey":"Alt+ArrowUp","manualAnswerCount":1,"deepThinking":true}`
+	const full = `{"answerMode":"manual","answerKey":"Ctrl+Shift+X","exitKey":"F24","panelMode":"hold","panelKey":"Alt+ArrowUp","manualAnswerCount":6,"deepThinking":false}`
+	const hidden = `{"answerMode":"auto","answerKey":"","exitKey":"","panelMode":"never","panelKey":"","manualAnswerCount":9007199254740991,"deepThinking":false}`
 
+	saved := entity.UserScript{
+		UserID: member.ID, Name: "existing defaults fixture", ShortCode: "defaults-fixture",
+		Parameters: `{"common.settings.windows-manual-answer-count":3,"cx.new.study.deepThinking":true}`,
+	}
+	if err := db.Create(&saved).Error; err != nil {
+		t.Fatal(err)
+	}
 	request("GET", getDefaults, "", own, nil, 401)
-	request("PUT", putDefaults, input, own, nil, 401)
+	request("PUT", putDefaults, full, own, nil, 401)
 	assertPreset(initial, request("GET", getDefaults, "", own, &member, 200))
-	request("PUT", putDefaults, input, own, &member, 403)
-	request("PUT", putDefaults, input, "cross-site", &admin, 403)
+	request("PUT", putDefaults, full, own, &member, 403)
+	request("PUT", putDefaults, full, "cross-site", &admin, 403)
 	assertPreset(initial, request("GET", getDefaults, "", own, &member, 200))
 
 	// Existing settings can contain the old raw mode rather than a JSON object.
@@ -194,8 +202,14 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPreset(manualLegacy, request("GET", getDefaults, "", own, &member, 200))
+	if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": key}).Update("value", input).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertPreset(configured, request("GET", getDefaults, "", own, &member, 200))
 	assertPreset(configured, request("PUT", putDefaults, input, own, &admin, 200))
 	assertPreset(configured, request("GET", getDefaults, "", own, &member, 200))
+	assertPreset(full, request("PUT", putDefaults, full, own, &admin, 200))
+	assertPreset(full, request("GET", getDefaults, "", own, &member, 200))
 	for _, invalid := range []string{
 		`{}`, `[]`, `null`, `{"answerMode":null}`, `{"answerMode":true}`,
 		`{"answerMode":"MANUAL"}`, `{"answerMode":" manual "}`, `{"AnswerMode":"manual"}`,
@@ -215,20 +229,43 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 		strings.Replace(configured, `"exitKey":"F24"`, `"exitKey":"Ctrl+Shift+W"`, 1),
 		strings.Replace(configured, `"exitKey":"F24"`, `"exitKey":"Alt+ArrowUp"`, 1),
 		strings.Replace(configured, `"answerKey":"Ctrl+Shift+X"`, `"answerKey":""`, 1),
+		strings.Replace(full, `,"manualAnswerCount":6`, "", 1),
+		strings.Replace(full, `,"deepThinking":false`, "", 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":6,"manualAnswerCount":1`, 1),
+		strings.Replace(full, `"deepThinking":false`, `"deepThinking":false,"deepThinking":true`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"ManualAnswerCount":6`, 1),
+		strings.Replace(full, `"deepThinking":false`, `"DeepThinking":false`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":0`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":-1`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":6.0`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":6e0`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":9007199254740992`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":"6"`, 1),
+		strings.Replace(full, `"manualAnswerCount":6`, `"manualAnswerCount":null`, 1),
+		strings.Replace(full, `"deepThinking":false`, `"deepThinking":"false"`, 1),
+		strings.Replace(full, `"deepThinking":false`, `"deepThinking":null`, 1),
 	} {
 		request("PUT", putDefaults, invalid, own, &admin, 400)
 	}
 	request("PUT", putDefaults, strings.Repeat(" ", 8192)+manual, own, &admin, 413)
-	assertPreset(configured, request("GET", getDefaults, "", own, &member, 200))
+	assertPreset(full, request("GET", getDefaults, "", own, &member, 200))
 	assertPreset(updated, request("GET", getPath, "", own, &member, 200))
 	assertPreset(hidden, request("PUT", putDefaults, hidden, own, &admin, 200))
 	assertPreset(hidden, request("GET", getDefaults, "", own, &member, 200))
 	assertPreset(manualLegacy, request("PUT", putDefaults, manual, own, &admin, 200))
 	assertPreset(initial, request("PUT", putDefaults, automatic, own, &admin, 200))
 	assertPreset(initial, request("GET", getDefaults, "", own, &member, 200))
+	var legacySetting entity.SystemSetting
+	if err := db.Where(map[string]any{"key": key}).Take(&legacySetting).Error; err != nil || legacySetting.Value != "auto" {
+		t.Fatalf("mode-only PUT no longer writes a plain mode: %q (%v)", legacySetting.Value, err)
+	}
 	var count int64
 	if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": key}).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("expected a single independent default setting, got %d (%v)", count, err)
+	}
+	var stillSaved entity.UserScript
+	if err := db.First(&stillSaved, saved.ID).Error; err != nil || stillSaved.Parameters != saved.Parameters || !stillSaved.UpdatedAt.Equal(saved.UpdatedAt) {
+		t.Fatalf("new-script defaults rewrote an existing script: parameters=%s err=%v", stillSaved.Parameters, err)
 	}
 
 	// Expanded presets use the existing permissions and storage, without filling

@@ -1393,6 +1393,8 @@ test('script interaction settings save full admin defaults and apply them to new
   const shortcut = name => document.querySelector(`[data-script-shortcut="${name}"]`)
   const save = () => page.get('[data-script-admin-answer-save]').element.click()
   assert.equal(shortcut('adminAnswerKey'), null)
+  assert.equal(page.find('[data-script-admin-manual-answer-count]').exists(), false)
+  assert.equal(page.get('[data-script-admin-deep-thinking]').attributes('aria-checked'), 'true')
   assert.equal(shortcut('adminPanelKey'), null)
   assert.ok(shortcut('adminExitKey'), 'admin can set the optional exit shortcut')
   choose('answer', 'manual')
@@ -1402,6 +1404,10 @@ test('script interaction settings save full admin defaults and apply them to new
   choose('panel', 'hold')
   await settle()
   assert.ok(shortcut('adminAnswerKey')?.required)
+  const count = page.get('[data-script-admin-manual-answer-count] input')
+  assert.equal(count.element.value, '1')
+  await count.setValue('6')
+  await page.get('[data-script-admin-deep-thinking]').trigger('click')
   assert.ok(shortcut('adminPanelKey')?.required)
   save()
   await settle()
@@ -1414,10 +1420,16 @@ test('script interaction settings save full admin defaults and apply them to new
   await settle()
   assert.deepEqual(answerModeWrites, [], 'duplicate active shortcuts must not be saved')
   recordInteractionKey(shortcut('adminPanelKey'), 'F9')
+  await count.setValue('')
   await settle()
   save()
   await settle()
-  assert.deepEqual(answerModeWrites, [{ answerMode: 'manual', answerKey: 'Ctrl+K', exitKey: 'F8', panelMode: 'hold', panelKey: 'F9' }])
+  assert.deepEqual(answerModeWrites, [], 'a cleared question count must not reach the server')
+  assert.match(page.text(), /默认一次答几题必须填写正整数/)
+  await count.setValue('6')
+  save()
+  await settle()
+  assert.deepEqual(answerModeWrites, [{ answerMode: 'manual', answerKey: 'Ctrl+K', exitKey: 'F8', panelMode: 'hold', panelKey: 'F9', manualAnswerCount: 6, deepThinking: false }])
   assert.deepEqual(writes, [])
   assert.deepEqual(updates, [])
 
@@ -1431,18 +1443,19 @@ test('script interaction settings save full admin defaults and apply them to new
   assert.equal(shortcut('answerKey').value, 'Ctrl+K')
   assert.equal(shortcut('exitKey').value, 'F8')
   assert.equal(shortcut('panelKey').value, 'F9')
+  assert.equal(document.querySelector('[data-script-manual-answer-count] input').value, '6')
+  assert.equal(document.querySelector('[data-script-deep-thinking]').getAttribute('aria-checked'), 'false')
   assert.equal(userPage.find('[data-script-admin-answer-save]').exists(), false)
   assert.equal(document.querySelector('[data-script-parameter-preview]'), null)
   state.setFormField('name', '继承管理员默认值的新脚本')
   scriptEditor(userPage).vm.$emit('ok')
   assert.deepEqual(writes[0].payload.parameters, {
     'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'Ctrl+K',
-    'common.settings.windows-manual-answer-count': 1,
+    'common.settings.windows-manual-answer-count': 6,
     // hold 与 always 都要挂面板：hold 只是默认隐藏，由显示面板按键控制可见性。
     'common.settings.windows-panel-enabled': true, 'script.ui.panelMode': 'hold',
     'script.ui.exitShortcut': 'F8', 'script.ui.panelShortcut': 'F9',
-    // 托管脚本默认开启深度思考。
-    'cx.new.study.deepThinking': true,
+    'cx.new.study.deepThinking': false,
   })
   writes[0].resolve(okay({}))
   await settle()
@@ -1456,6 +1469,43 @@ test('script interaction settings save full admin defaults and apply them to new
   await settle()
   assert.equal(updates.length, 1)
   assert.equal(Object.hasOwn(updates[0], 'parameters'), false, 'an unrelated edit does not rewrite the stored settings')
+})
+
+test('script interaction settings keep an auto preset count for manual mode and allow overrides only for this script', async () => {
+  interactionDefaultsFixture = {
+    answerMode: 'auto', answerKey: '', exitKey: '', panelMode: 'always', panelKey: '',
+    manualAnswerCount: 8, deepThinking: false,
+  }
+  const { state, page } = await open(normal, 'self')
+  holdWrites = true
+  state.openCreate()
+  await settle()
+  assert.equal(document.querySelector('[data-script-manual-answer-count]'), null)
+  assert.equal(document.querySelector('[data-script-deep-thinking]').getAttribute('aria-checked'), 'false')
+  document.querySelector('[data-script-answer-mode] [value="manual"]').click()
+  await settle()
+  const count = document.querySelector('[data-script-manual-answer-count] input')
+  assert.equal(count.value, '8')
+  count.value = '3'
+  count.dispatchEvent(new Event('input', { bubbles: true }))
+  recordInteractionKey(document.querySelector('[data-script-shortcut="answerKey"]'), 'F7')
+  document.querySelector('[data-script-deep-thinking]').click()
+  state.setFormField('name', '覆盖管理员预置')
+  await settle()
+  scriptEditor(page).vm.$emit('ok')
+  assert.equal(writes[0].payload.parameters['common.settings.windows-manual-answer-count'], 3)
+  assert.equal(writes[0].payload.parameters['cx.new.study.deepThinking'], true)
+  assert.deepEqual(answerModeWrites, [])
+  writes[0].resolve(okay({}))
+  await settle()
+  state.openCreate()
+  await settle()
+  state.setFormField('name', '自动答题不下发题数')
+  scriptEditor(page).vm.$emit('ok')
+  assert.equal(Object.hasOwn(writes[1].payload.parameters, 'common.settings.windows-manual-answer-count'), false)
+  assert.equal(writes[1].payload.parameters['cx.new.study.deepThinking'], false)
+  writes[1].resolve(okay({}))
+  await settle()
 })
 
 test('script interaction settings let a user explicitly choose if the read fails', async () => {

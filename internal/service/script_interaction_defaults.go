@@ -17,6 +17,7 @@ import (
 const (
 	ScriptInteractionDefaultsMaxBody = 1024
 	scriptInteractionDefaultsKey     = "script_interaction_defaults_v1"
+	scriptManualAnswerCountMax       = 1<<53 - 1 // JavaScript Number.MAX_SAFE_INTEGER.
 )
 
 var (
@@ -26,11 +27,17 @@ var (
 
 // ScriptInteractionDefaults is a set of initial form values, not launch settings.
 type ScriptInteractionDefaults struct {
-	AnswerMode string `json:"answerMode"`
-	AnswerKey  string `json:"answerKey"`
-	ExitKey    string `json:"exitKey"`
-	PanelMode  string `json:"panelMode"`
-	PanelKey   string `json:"panelKey"`
+	AnswerMode        string `json:"answerMode"`
+	AnswerKey         string `json:"answerKey"`
+	ExitKey           string `json:"exitKey"`
+	PanelMode         string `json:"panelMode"`
+	PanelKey          string `json:"panelKey"`
+	ManualAnswerCount int64  `json:"manualAnswerCount"`
+	DeepThinking      bool   `json:"deepThinking"`
+}
+
+func scriptInteractionDefaultsForMode(mode string) ScriptInteractionDefaults {
+	return ScriptInteractionDefaults{AnswerMode: mode, PanelMode: "always", ManualAnswerCount: 1, DeepThinking: true}
 }
 
 func GetScriptInteractionDefaults(db *gorm.DB) (ScriptInteractionDefaults, error) {
@@ -39,10 +46,10 @@ func GetScriptInteractionDefaults(db *gorm.DB) (ScriptInteractionDefaults, error
 		return ScriptInteractionDefaults{}, err
 	}
 	if !exists {
-		return ScriptInteractionDefaults{AnswerMode: "auto", PanelMode: "always"}, nil
+		return scriptInteractionDefaultsForMode("auto"), nil
 	}
 	if row.Value == "auto" || row.Value == "manual" {
-		return ScriptInteractionDefaults{AnswerMode: row.Value, PanelMode: "always"}, nil
+		return scriptInteractionDefaultsForMode(row.Value), nil
 	}
 	defaults, _, err := parseScriptInteractionDefaults([]byte(row.Value))
 	return defaults, err
@@ -72,17 +79,20 @@ func SaveScriptInteractionDefaults(db *gorm.DB, raw []byte) (ScriptInteractionDe
 }
 
 func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, bool, error) {
-	// Decode exact string members; do not accept duplicates, unknown fields,
+	// Decode exact member types; do not accept duplicates, unknown fields,
 	// nulls, case variants of field names, partial bundles, or trailing JSON.
-	var defaults ScriptInteractionDefaults
-	fields := map[string]*string{
-		"answerMode": &defaults.AnswerMode,
-		"answerKey":  &defaults.AnswerKey,
-		"exitKey":    &defaults.ExitKey,
-		"panelMode":  &defaults.PanelMode,
-		"panelKey":   &defaults.PanelKey,
+	defaults := scriptInteractionDefaultsForMode("")
+	fields := map[string]any{
+		"answerMode":        &defaults.AnswerMode,
+		"answerKey":         &defaults.AnswerKey,
+		"exitKey":           &defaults.ExitKey,
+		"panelMode":         &defaults.PanelMode,
+		"panelKey":          &defaults.PanelKey,
+		"manualAnswerCount": &defaults.ManualAnswerCount,
+		"deepThinking":      &defaults.DeepThinking,
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
 		return defaults, false, ErrInvalidScriptInteractionDefaults
 	}
@@ -94,11 +104,9 @@ func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, bool
 			return defaults, false, ErrInvalidScriptInteractionDefaults
 		}
 		value, err := decoder.Token()
-		s, ok := value.(string)
-		if err != nil || !ok {
+		if err != nil || !setScriptInteractionDefaultField(dest, value) {
 			return defaults, false, ErrInvalidScriptInteractionDefaults
 		}
-		*dest = s
 		delete(fields, name)
 	}
 	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
@@ -110,11 +118,14 @@ func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, bool
 	if defaults.AnswerMode != "auto" && defaults.AnswerMode != "manual" {
 		return defaults, false, fmt.Errorf("%w：答题模式只能是 auto 或 manual", ErrInvalidScriptInteractionDefaults)
 	}
-	if len(fields) == 4 {
-		defaults.PanelMode = "always"
+	if len(fields) == 6 {
 		return defaults, true, nil
 	}
-	if len(fields) != 0 || (defaults.PanelMode != "always" && defaults.PanelMode != "hold" && defaults.PanelMode != "never") {
+	_, missingCount := fields["manualAnswerCount"]
+	_, missingThinking := fields["deepThinking"]
+	legacyBundle := len(fields) == 2 && missingCount && missingThinking
+	if (len(fields) != 0 && !legacyBundle) ||
+		(defaults.PanelMode != "always" && defaults.PanelMode != "hold" && defaults.PanelMode != "never") {
 		return defaults, false, ErrInvalidScriptInteractionDefaults
 	}
 	used := make(map[string]string, 3)
@@ -147,6 +158,29 @@ func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, bool
 		}
 	}
 	return defaults, false, nil
+}
+
+func setScriptInteractionDefaultField(dst, value any) bool {
+	switch dest := dst.(type) {
+	case *string:
+		if v, ok := value.(string); ok {
+			*dest = v
+			return true
+		}
+	case *bool:
+		if v, ok := value.(bool); ok {
+			*dest = v
+			return true
+		}
+	case *int64:
+		if v, ok := value.(json.Number); ok {
+			if count, err := v.Int64(); err == nil && count > 0 && count <= scriptManualAnswerCountMax {
+				*dest = count
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Keep the accepted keys and modifier order aligned with the web recorder
