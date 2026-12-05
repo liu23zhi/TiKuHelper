@@ -98,6 +98,19 @@ func TestScriptRevokeNotice(t *testing.T) {
 			},
 		},
 		{
+			name: "远程自毁：提示但报警级别必须是 info（这是指令不是异常）",
+			in: ScriptRevokeNoticeInput{
+				RevokedAt:     &revokedAt,
+				RevokedReason: entity.ScriptRevokeReasonRemoteDestruct,
+				ExpiresAt:     now.Add(time.Hour),
+				Now:           now,
+			},
+			want: ScriptRevokeNotice{
+				Level:  ScriptNoticeInfo,
+				Reason: entity.ScriptRevokeReasonRemoteDestruct,
+			},
+		},
+		{
 			name: "历史遗留（撤销但无原因）：显示已撤销，不猜原因",
 			in: ScriptRevokeNoticeInput{
 				RevokedAt:     &revokedAt,

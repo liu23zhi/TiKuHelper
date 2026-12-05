@@ -1,5 +1,9 @@
 /web/dist/
 /tiku.db
+# 跑 `go test ./internal/api` 会在该目录生成运行时库与日志（管理器按相对路径
+# 落盘），它们是测试产物不是源文件；根目录同名规则管不到这一层。
+/internal/api/tiku.db
+/internal/api/logs/
 /.idea
 /web/node_modules
 /web/.idea

@@ -10,6 +10,14 @@
         <div class="section-actions">
           <a-button data-script-activation-purchases :onClick="pageEntry.bind(openPurchases)">激活码记录</a-button>
           <a-button :loading="loading" :onClick="pageEntry.bind(refreshScripts)">刷新</a-button>
+          <!-- 一键销毁（2026-12-06）：范围严格按入口视图走 —— 「我的脚本」= 本账号
+               脚本的客户端（scope=account），「脚本管理」= 全站（scope=all，仅管理员，
+               后端校验角色）。销毁指令经客户端心跳送达，客户端收到后删除自身痕迹并退出。 -->
+          <a-popconfirm :title="isAdmin ? '销毁全站全部在线客户端？' : '销毁你名下全部脚本的在线客户端？'"
+            :description="isAdmin ? '所有用户正在运行的脚本客户端都会收到自毁指令，删除自身痕迹后退出。' : '你所有脚本正在运行的客户端都会收到自毁指令，删除自身痕迹后退出。'"
+            ok-text="全部销毁" cancel-text="取消" :disabled="destroying" :onConfirm="pageEntry.bind(handleDestroyAllClients)">
+            <a-button data-script-destroy-all danger :loading="destroying">{{ isAdmin ? '一键销毁全站客户端' : '一键销毁我的客户端' }}</a-button>
+          </a-popconfirm>
           <a-button type="primary" :onClick="pageEntry.bind(openCreate)">新建脚本指令</a-button>
         </div>
       </template>
@@ -248,6 +256,12 @@
             <span v-else-if="column.key === 'updatedAt'">{{ formatDateTime(record.updatedAt) }}</span>
             <a-space v-else-if="column.key === 'operation'" wrap>
               <a-button type="link" style="padding: 0" :disabled="isEscrowClosing(record)" :onClick="pageEntry.bind(openEdit, record)">编辑</a-button>
+              <!-- 远程自毁（2026-12-06 用户需求）：「销毁使用该脚本url激活的客户端」。
+                   用户原话的语义是销毁该脚本 URL 的全部在线客户端 —— 服务端按脚本
+                   下发指令，客户端在下一次心跳收到后删除自身痕迹并退出。 -->
+              <a-popconfirm title="销毁使用该脚本激活的客户端？" description="在线客户端将在下一次心跳时删除自身痕迹并退出，无法撤销。" ok-text="销毁客户端" cancel-text="取消" :disabled="destroying" :onConfirm="pageEntry.bind(handleDestroyClients, record)">
+                <a-button type="link" danger style="padding: 0" data-script-destroy-row :disabled="destroying || saving || deleting">销毁客户端</a-button>
+              </a-popconfirm>
               <a-popconfirm title="删除此脚本？" :description="record.billingMode === 'escrow' ? '删除后停止受理新请求，已受理请求结算完成后返还剩余冻结金。' : '删除成功后无法继续启动；一次性资格不会重新发放。'" ok-text="删除" cancel-text="取消" :onConfirm="pageEntry.bind(handleDelete, record)">
                 <a-button type="link" danger style="padding: 0" :disabled="deleting || saving || !!activeCloseConfirmation || isEscrowClosing(record)">删除</a-button>
               </a-popconfirm>
@@ -519,7 +533,7 @@ import { message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
-import { createScript, deleteScript, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
+import { createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
 import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
@@ -570,6 +584,9 @@ const { currentUser } = useCurrentUserDisplay()
 const fieldPrefix = 'script-' + useId(), fieldId = field => fieldPrefix + '-' + field
 const pageSurface = ref(null), modalSurface = ref(null), frameKey = ref(0), editorKey = ref(0), draining = ref(false)
 const deleting = ref(false), listReady = ref(false), readError = ref('')
+// 远程自毁：单脚本按钮与一键销毁共用一个忙碌位 —— 它们都会改写会话状态，
+// 并发触发只会让回执计数互相污染。
+const destroying = ref(false)
 const activeCloseConfirmation = shallowRef(null)
 const shortAuthorizationRecord = ref(null), shortAuthorizationBusy = ref(false), shortAuthorizationSurface = ref(null)
 const shortAuthorizationMode = ref('short')
@@ -763,7 +780,9 @@ const columns = computed(() => [
   { title: '预置参数', key: 'preset', dataIndex: 'preset', width: 100 },
   { title: '答题计费', key: 'billing', dataIndex: 'billing', width: 180 },
   { title: '更新时间', key: 'updatedAt', dataIndex: 'updatedAt', width: 150 },
-  { title: '操作', key: 'operation', dataIndex: 'operation', width: 130 },
+  // 宽度 200 是给三个按钮（编辑 / 销毁客户端 / 删除）留位：130 会让最长的
+  // 「销毁客户端」折行，操作列在窄屏下更易错点。
+  { title: '操作', key: 'operation', dataIndex: 'operation', width: 200 },
 ])
 const tableScrollX = computed(() => sumTableColumnWidths(columns.value))
 
@@ -1275,6 +1294,39 @@ function handleDelete(record) {
   return submitScriptClose(record, captureOwner())
 }
 
+// 远程自毁（2026-12-06 用户需求）：「销毁使用该脚本url激活的客户端」与
+// 「一键销毁所有客户端」。回执语义：destroyed = 被下达指令的在线客户端数，
+// 删除发生在客户端下一次心跳 —— 文案不承诺立刻删完（服务端看不到客户端）。
+async function submitDestroy(request, owns) {
+  destroying.value = true
+  try {
+    const response = await request
+    if (!owns()) return
+    if (response?.status === 200) {
+      const count = Number(response?.data?.destroyed) || 0
+      if (count > 0) message.success(`已向 ${count} 个在线客户端下达自毁指令，客户端将在下一次心跳时删除自身痕迹并退出。`)
+      else message.info('当前没有需要销毁的在线客户端。')
+      await loadScripts()
+    }
+  } catch (error) {
+    // 销毁指令下发的失败走 toast：这种操作没有「本地兜底」可做，
+    // 让 request 层（errorFeedback: 'local'）的提示自然冒出即可。
+  } finally { if (owns()) destroying.value = false }
+}
+
+function handleDestroyClients(record) {
+  if (!canAct() || !rows.value.includes(record) || destroying.value || saving.value || deleting.value || isEscrowClosing(record)) return
+  return submitDestroy(destroyScriptClients(record.id), captureOwner())
+}
+
+function handleDestroyAllClients() {
+  if (!canAct() || destroying.value || saving.value || deleting.value) return
+  // 范围按入口视图：isAdmin 是「脚本管理」视图（全站），否则「我的脚本」
+  //（本账号）。角色判定留在后端 —— 前端只决定调用哪个范围。
+  const scope = isAdmin.value ? 'all' : 'account'
+  return submitDestroy(destroyAllScriptClients(scope), captureOwner())
+}
+
 function cancelActiveScriptClose() {
   activeCloseConfirmation.value = null
 }
@@ -1683,7 +1735,7 @@ function retireScope() {
   hidePrivate(pageSurface.value); retireEditor(); cancelActiveScriptClose(); purchasesOpen.value = false
   closeShortAuthorization(true); rows.value = []; versions.value = []
   Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
-  readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false
+  readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
   domainFormats.value = []
   adminInteraction.value = scriptInteractionFromParameters(); adminInteractionSaved.value = null

@@ -1,0 +1,187 @@
+package service
+
+import (
+	"crypto/subtle"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/itihey/tikuAdapter/internal/entity"
+	"gorm.io/gorm"
+)
+
+var ErrScriptDestructScopeInvalid = errors.New("远程销毁范围无效")
+
+// HashForTest 暴露脚本令牌哈希给跨包测试使用（router 层夹具需要植入
+// token_hash 一致的兑换票据）。产品代码不得调用。
+func HashForTest(value string) string { return hashScriptSecret(value) }
+
+// ScriptRemoteDestructReasonLiteral 是心跳应答 destroyReason 字段的字面值。
+// 与客户端约定「remote_destruct」这一字符串的唯一定义点是 entity 常量，
+// controller 经由 service 转出，避免第二处手写字面量造成漂移。
+const ScriptRemoteDestructReasonLiteral = entity.ScriptRevokeReasonRemoteDestruct
+
+// ScriptRemoteDestructMessage 是随销毁指令下发给客户端的执行说明。
+// 文案由服务端统一给出 —— 客户端是执行者，不由它自拟措辞。
+const ScriptRemoteDestructMessage = "服务器已下达远程销毁指令：请删除本程序全部运行痕迹并退出。"
+
+// ScriptDestructResult 是一次远程自毁指令的执行回执。
+//
+// Destroyed 是「被下达销毁指令的运行中会话数」，不是「已确认删除的客户端数」：
+// 销毁的实际执行在客户端下一次心跳收到指令后发生，服务端无法观察到删除完成。
+// 前端文案必须按「已向 N 个在线客户端下达自毁指令」表述，不能承诺立刻删完。
+type ScriptDestructResult struct {
+	Scope     string `json:"scope"`
+	Destroyed int64  `json:"destroyed"`
+}
+
+// ScriptHeartbeatState 是心跳应答的完整状态。DestroyRequested 只在
+// 该会话被远程自毁指令撤销（revoked_reason=remote_destruct）时为真。
+type ScriptHeartbeatState struct {
+	ExpiresAt        time.Time `json:"expiresAt"`
+	DestroyRequested bool      `json:"destroy"`
+}
+
+// requestScriptClientDestructionWithDB 对一组脚本下发自毁指令。
+//
+// scriptIDs 为 nil 表示「全部脚本」（全站销毁）；空切片同样视为无对象。
+//
+// # 指令是「撤销 + 标记」，不是删除
+//
+// 一条 UPDATE 同时写四列：revoked_at（立即失效）、revoked_reason=
+// remote_destruct（通知区显示「远程自毁」而不是猜原因）、lease_slot=NULL
+// （释放独占槽，下一个客户端可以启动）、destroy_requested_at（撤销应答
+// 路径据此把「销毁自己」带回给原客户端）。
+//
+// # 只打「正在使用」的会话
+//
+// WHERE 限定 lease_slot IS NOT NULL（托管在线）且 revoked_at IS NULL（未撤销）
+// 且未到硬期限。已撤销的保留原原因（它可能是心跳超时，那是更重要的异常
+// 信号）；到寿的正常结束不追溯。三条件与 claimScriptLeaseSlot 抢占判定
+// 的口径一致，避免两处口径漂移。
+//
+// # 返回 0 也是成功
+//
+// 「没有在线客户端」不是错误 —— 按钮的含义是「让用这个 URL 激活的客户端
+// 自毁」，没有客户端就没有要销毁的对象。前端按 Destroyed=0 提示即可。
+func requestScriptClientDestructionWithDB(db *gorm.DB, scriptIDs []int32, now time.Time) (int64, error) {
+	if db == nil || len(scriptIDs) == 0 {
+		return 0, nil
+	}
+	result := db.Model(&entity.ScriptRunSession{}).
+		Where("script_id IN ? AND lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ?",
+			scriptIDs, now).
+		Updates(map[string]any{
+			"revoked_at":           now,
+			"revoked_reason":       entity.ScriptRevokeReasonRemoteDestruct,
+			"lease_slot":           nil,
+			"destroy_requested_at": now,
+		})
+	return result.RowsAffected, result.Error
+}
+
+// RequestScriptClientDestructionWithDB 按范围销毁脚本客户端。
+//
+// scope 取 entity.ScriptDestructScope*：
+//   - script：只销毁 scriptID 对应脚本的客户端。脚本所有者可对自己的脚本调用，
+//     管理员可对任何人的脚本调用（与 CloseUserScript 的权限口径一致）。
+//   - account：销毁操作者名下（管理员在「我的脚本」= 自己名下）全部脚本。
+//   - all：销毁全站全部脚本的客户端。仅管理员。
+func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scriptID int32, scope string) (ScriptDestructResult, error) {
+	scope = strings.ToLower(strings.TrimSpace(scope))
+	if scope == "" {
+		scope = entity.ScriptDestructScopeScript
+	}
+	empty := ScriptDestructResult{Scope: scope}
+	if db == nil || operator.ID <= 0 {
+		return empty, ErrScriptNotFound
+	}
+	admin := isAdminUser(operator)
+	now := time.Now()
+	switch scope {
+	case entity.ScriptDestructScopeAll:
+		if !admin {
+			return empty, ErrScriptForbidden
+		}
+		// 全站范围先收集脚本 ID 再销毁：与 account 范围共享同一条带 IN 的
+		// UPDATE，避免「带子查询的 UPDATE」在 SQLite/MySQL 上行为分叉。
+		var ids []int32
+		if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.UserScript{}).Pluck("id", &ids).Error; err != nil {
+			return empty, err
+		}
+		destroyed, err := requestScriptClientDestructionWithDB(db, ids, now)
+		empty.Destroyed = destroyed
+		return empty, err
+	case entity.ScriptDestructScopeAccount:
+		var ids []int32
+		if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.UserScript{}).
+			Where("user_id = ? AND deleted_at IS NULL", operator.ID).Pluck("id", &ids).Error; err != nil {
+			return empty, err
+		}
+		destroyed, err := requestScriptClientDestructionWithDB(db, ids, now)
+		empty.Destroyed = destroyed
+		return empty, err
+	case entity.ScriptDestructScopeScript:
+		if scriptID <= 0 {
+			return empty, ErrScriptNotFound
+		}
+		query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.UserScript{}).Where("id = ?", scriptID)
+		if !admin {
+			query = query.Where("user_id = ?", operator.ID)
+		}
+		var id int32
+		if err := query.Pluck("id", &id).Error; err != nil {
+			return empty, err
+		}
+		if id == 0 {
+			// 管理员也要如实报「脚本不存在」，而不是静默 0 —— 全站销毁
+			// 不会走到这个分支，这里是单脚本按钮，打错 ID 就是错误。
+			return empty, ErrScriptNotFound
+		}
+		destroyed, err := requestScriptClientDestructionWithDB(db, []int32{id}, now)
+		empty.Destroyed = destroyed
+		return empty, err
+	default:
+		return empty, ErrScriptDestructScopeInvalid
+	}
+}
+
+// remoteDestructHeartbeatAck 在会话被撤销后仍向**原持令牌客户端**传达
+// 「请自毁」的指令。
+//
+// # 为什么撤销了还要应答
+//
+// 常规路径（resolveScriptSession）把已撤销会话一律判 401「已过期或撤销」，
+// 这对 admin_revoked 是对的（客户端只需停止），但 remote_destruct 的
+// 本体就是「让客户端删除自己」—— 必须有一条带内通道把指令送达。
+// 心跳是客户端每分钟必经之路，撤销后的一次心跳就是这个通道。
+//
+// # 鉴别强度与常规路径一致
+//
+// 必须同时给出正确的 Bearer 令牌（按 token_hash 查行）与匹配的身份码
+// （identity_hash 常数时间比较）。只有「持有这对凭据的原客户端」能拿到
+// 销毁指令；猜令牌的攻击者拿到的也只是 401。指令不凭空生效 —— 它只在
+// 服务端确实下过（destroy_requested_at 非空且 revoked_reason 相符）时
+// 返回。
+func remoteDestructHeartbeatAck(db *gorm.DB, authorization, identity string) (ScriptHeartbeatState, bool) {
+	tokenValue, err := parseBasicToken(authorization)
+	if err != nil {
+		return ScriptHeartbeatState{}, false
+	}
+	identity = strings.TrimSpace(identity)
+	if identity == "" || len(identity) > 256 || db == nil {
+		return ScriptHeartbeatState{}, false
+	}
+	var session entity.ScriptRunSession
+	if err := db.Session(&gorm.Session{NewDB: true}).
+		Where("token_hash = ?", hashScriptSecret(tokenValue)).First(&session).Error; err != nil {
+		return ScriptHeartbeatState{}, false
+	}
+	if subtle.ConstantTimeCompare([]byte(session.IdentityHash), []byte(hashScriptSecret(identity))) != 1 {
+		return ScriptHeartbeatState{}, false
+	}
+	if session.DestroyRequestedAt == nil || session.RevokedReason != entity.ScriptRevokeReasonRemoteDestruct {
+		return ScriptHeartbeatState{}, false
+	}
+	return ScriptHeartbeatState{ExpiresAt: session.ExpiresAt, DestroyRequested: true}, true
+}

@@ -308,6 +308,68 @@ func DeleteScript(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"state": "closed", "message": "脚本已关闭", "refundedMicros": result.RefundedMicros})
 }
 
+// DestroyScriptClients 下发「销毁使用该脚本 URL 激活的所有客户端」指令
+// （2026-12-06 用户需求）。行内权限口径与删除脚本一致：所有者本人或管理员。
+func DestroyScriptClients(c *gin.Context) {
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 32)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "脚本参数错误"})
+		return
+	}
+	result, err := service.RequestScriptClientDestructionWithDB(scriptDB(), operator, int32(id), entity.ScriptDestructScopeScript)
+	if err != nil {
+		writeScriptError(c, err, "下发客户端销毁指令失败")
+		return
+	}
+	c.JSON(http.StatusOK, scriptDestructResponse(result))
+}
+
+// DestroyAllScriptClients 一键销毁：scope=account 销毁当前账号脚本的客户端
+// （「我的脚本」页），scope=all 销毁全站脚本的客户端（「脚本管理」页，仅管理员）。
+//
+// ⚠️ 范围必须显式给出：这是删别人机器上痕迹的操作，空请求体默认成
+// 「全站」是不可接受的意外爆炸半径。
+func DestroyAllScriptClients(c *gin.Context) {
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Scope string `json:"scope"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "销毁范围参数错误"})
+		return
+	}
+	scope := strings.TrimSpace(body.Scope)
+	if scope != entity.ScriptDestructScopeAccount && scope != entity.ScriptDestructScopeAll {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "销毁范围必须是 account 或 all"})
+		return
+	}
+	result, err := service.RequestScriptClientDestructionWithDB(scriptDB(), operator, 0, scope)
+	if err != nil {
+		writeScriptError(c, err, "下发客户端销毁指令失败")
+		return
+	}
+	c.JSON(http.StatusOK, scriptDestructResponse(result))
+}
+
+// scriptDestructResponse 统一销毁回执文案：
+// 服务端只下发指令，删除发生在客户端下一次心跳 —— 文案不得承诺「已删除」。
+func scriptDestructResponse(result service.ScriptDestructResult) gin.H {
+	if result.Destroyed > 0 {
+		return gin.H{
+			"scope": result.Scope, "destroyed": result.Destroyed,
+			"message": fmt.Sprintf("已向 %d 个在线客户端下达自毁指令；客户端将在下一次心跳时删除自身痕迹并退出。", result.Destroyed),
+		}
+	}
+	return gin.H{"scope": result.Scope, "destroyed": 0, "message": "当前没有需要销毁的在线客户端。"}
+}
+
 func UpdateScript(c *gin.Context) {
 	operator, ok := currentOperator(c)
 	if !ok {
@@ -454,13 +516,25 @@ func ActivateScriptRunSession(c *gin.Context) {
 
 func HeartbeatScriptRunSession(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	expiresAt, err := service.HeartbeatScriptRunSessionWithDB(scriptDB(), c.Param("shortCode"),
+	state, err := service.HeartbeatScriptRunSessionWithDB(scriptDB(), c.Param("shortCode"),
 		c.GetHeader("Authorization"), c.GetHeader("X-Script-Identity"), c.ClientIP())
 	if err != nil {
 		writeScriptError(c, err, "脚本会话心跳失败")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"expiresAt": expiresAt})
+	// destroy=true 只出现在「会话被远程自毁指令撤销后的一次应答」里：
+	// 这是销毁指令的唯一带内通道；其余心跳仍是纯粹的租约续期。
+	if state.DestroyRequested {
+		c.JSON(http.StatusOK, gin.H{
+			"expiresAt": state.ExpiresAt,
+			"destroy":   true,
+			// 文案服务端给全（客户端只是执行者，不该自拟措辞）。
+			"destroyReason": service.ScriptRemoteDestructReasonLiteral,
+			"message":       service.ScriptRemoteDestructMessage,
+		})
+		return
+	}
+	c.JSON(http.StatusOK, state)
 }
 
 // ScriptBootstrap returns a PowerShell 2 compatible launcher with a newly
@@ -873,6 +947,8 @@ func writeScriptError(c *gin.Context, err error, fallback string) {
 	case errors.Is(err, service.ErrScriptSourceUnavailable):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "SCRIPT_SOURCE_UNAVAILABLE", "message": err.Error()})
 		return
+	case errors.Is(err, service.ErrScriptDestructScopeInvalid):
+		status, message = http.StatusBadRequest, err.Error()
 	case errors.Is(err, service.ErrScriptForbidden):
 		status, message = http.StatusForbidden, err.Error()
 	case errors.Is(err, service.ErrScriptLauncherHTTPSRequired):

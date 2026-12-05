@@ -26,6 +26,7 @@ const KNOWN_REASON_HINTS = new Map([
   ['heartbeat_timeout', '客户端心跳中断'],
   ['user_closed', '你手动关闭了脚本'],
   ['admin_revoked', '管理员撤销'],
+  ['remote_destruct', '远程自毁指令'],
 ]);
 
 /**
