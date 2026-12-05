@@ -23,7 +23,8 @@ api.exports = {
  }])),
 }
 require.cache[apiPath] = api
-require('../helpers/token-level-read.cjs').install(web)
+const tokenLevel = require('../helpers/token-level-read.cjs')
+tokenLevel.install(web)
 const PAGE = require(path.join(web, 'src/pages/AccessTokenManagement/index.vue'))
 async function settle() { await nextTick(); await flushPromises(); await nextTick(); await flushPromises() }
 async function page(account = admin, realDialog = false, withRoutes = false) {
@@ -65,6 +66,28 @@ test('scope switch clears exposed rows immediately and refuses a late all-token 
  await settle(); assert.equal(w.vm.tableLoading, true, 'old scope finally cannot release current read')
  assert.equal(w.vm.dataSource.length, 0, 'old all-token rows cannot publish into mine')
  mine.resolve(ok([row(902)])); await settle(); assert.equal(w.vm.dataSource[0].id, 902); assert.equal(w.vm.tableLoading, false); assert.equal(w.vm.isTokenVisible(17), false)
+})
+test('My Tokens omits the device summary and its read but the management entry retains both', async t => {
+ let levelReads = 0
+ t.mock.method(tokenLevel.levelApi, 'getMyUserLevel', async () => {
+  levelReads += 1
+  return ok({ data: { deviceLimit: 0 } })
+ })
+ const w = await page(admin, false, true)
+ const titles = () => w.findAll('.summary-card .ant-statistic-title').map(node => node.text())
+ const ownTitles = ['令牌总数', '启用令牌', '已禁用令牌', '累计已消费']
+ assert.equal(w.get('h1').text(), '我的令牌')
+ t.diagnostic(JSON.stringify({ titles: titles(), levelReads }))
+ assert.deepEqual(titles(), ownTitles)
+ assert.equal(levelReads, 0)
+ await w.fixtureRouter.push('/token-admin'); await settle()
+ assert.equal(w.get('h1').text(), '令牌管理')
+ assert.deepEqual(titles(), [...ownTitles, '可用设备数量'])
+ assert.match(w.get('.device-limit-hint').text(), /不限制可用设备数量/)
+ assert.equal(levelReads, 1)
+ await w.fixtureRouter.push('/my-tokens'); await settle()
+ assert.deepEqual(titles(), ownTitles)
+ assert.equal(levelReads, 1)
 })
 for (const outcome of ['success', 'failure']) test('old create ' + outcome + ' cannot close a retargeted draft or release a newer submit', async () => {
  const w = await page(); create(w); w.vm.handleSubmit(); assert.equal(mutations.length, 1)

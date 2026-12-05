@@ -151,7 +151,10 @@
     <ConsoleSummaryGrid v-if="listReady">
       <a-card :bordered="false" class="summary-card"><a-statistic title="脚本数" :value="summary.total" /></a-card>
       <a-card :bordered="false" class="summary-card"><a-statistic title="启用脚本" :value="summary.enabled" /></a-card>
-      <a-card :bordered="false" class="summary-card"><a-statistic title="旧版预扣额" prefix="¥" :value="summary.reserved" :precision="6" /></a-card>
+      <a-card :bordered="false" class="summary-card">
+        <a-statistic v-if="isAdmin" title="旧版预扣额" prefix="¥" :value="summary.reserved" :precision="6" />
+        <a-statistic v-else title="当前冻结金额" :prefix="summary.escrowBalance === null ? undefined : '¥'" :value="summary.escrowBalance ?? '—'" :precision="6" />
+      </a-card>
     </ConsoleSummaryGrid>
 
     <ConsolePanel title="脚本指令" :description="scopeDescription">
@@ -477,7 +480,7 @@ import { message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
-import { createScript, deleteScript, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
+import { createScript, deleteScript, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
 import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
@@ -625,7 +628,7 @@ const skipBindingCheck = ref(false)
 // 用错会表现为「按钮在别的视图里有、在自己要用的视图里消失」。
 const showSkipBindingButton = computed(() => shouldShowSkipBindingButton({ isAdmin: isAdminUser(currentUser.value) }))
 const lastUploadKey = ref('')
-const summary = reactive({ total: 0, enabled: 0, reserved: 0 })
+const summary = reactive({ total: 0, enabled: 0, reserved: 0, escrowBalance: null })
 const domainText = ref('')
 const deniedDomainText = ref('')
 const domainReady = ref(false)
@@ -886,12 +889,26 @@ function extractSummary(response, dataRows) {
   summary.reserved = Number(source.reserved ?? source.reservedAmount ?? dataRows.reduce((sum, row) => sum + row.reservedFee, 0)) || 0
 }
 
+async function loadFrozenAmount(ownerId, current) {
+  try {
+    const response = await getCurrentUser({ errorFeedback: 'local' })
+    if (!current() || response?.status !== 200 || String(response.data?.id) !== ownerId) return
+    const amount = response.data.scriptEscrowBalance
+    // Keep the authoritative six-place string; converting it to Number can lose micros.
+    if (typeof amount === 'string' && /^\d+\.\d{6}$/.test(amount)) summary.escrowBalance = amount
+  } catch {
+    // Optional display only; the script list is independently usable.
+  }
+}
+
 async function loadScripts() {
   if (!canAct()) return
   const owns = captureOwner(), ticket = ++readTicket
   const scope = buildScriptListParams(isAdmin.value)
   const current = () => owns() && ticket === readTicket
   loading.value = true; readError.value = ''
+  summary.escrowBalance = null
+  if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
   try {
     const response = await getScripts(scope)
     if (!current()) return
@@ -1581,7 +1598,7 @@ function retireScope() {
   readTicket += 1; domainRevision += 1; billingReadTicket += 1; policyRevision += 1; priceRevision += 1; retry = null; draining.value = true
   hidePrivate(pageSurface.value); retireEditor(); cancelActiveScriptClose(); purchasesOpen.value = false
   closeShortAuthorization(true); rows.value = []; versions.value = []
-  Object.assign(summary, { total: 0, enabled: 0, reserved: 0 })
+  Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
   domainFormats.value = []

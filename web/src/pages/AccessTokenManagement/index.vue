@@ -25,14 +25,14 @@
         <a-card :bordered="false" class="summary-card">
           <a-statistic title="累计已消费" prefix="¥" :value="summary.totalAmountUsed" :precision="6" />
         </a-card>
-        <!-- 可用设备数量（123 号 T-24）。
+        <!-- 仅「令牌管理」保留可用设备数量（123 号 T-24）。
              ⚠️ 只显示**上限**，没有「已用设备数」—— 后者数据当前不存在：
              ① user_levels.device_limit 全仓业务消费点 0 处（entity/user_level.go:46
                 自称「契约占位」）；
              ② account_device_bindings 表尚未建。
              所以不要补 0 / "已用 0 台" 之类的假数据（63 号 U-03 红线）。
              数据源是已存在的 GET /api/user/level。 -->
-        <a-card :bordered="false" class="summary-card">
+        <a-card v-if="isAdmin" :bordered="false" class="summary-card">
           <a-statistic title="可用设备数量" :value="deviceLimitText" />
           <p class="device-limit-hint">{{ deviceLimitHint }}</p>
         </a-card>
@@ -846,9 +846,9 @@ const formState = ref({
         if (res?.status === 200) {
           this.clearListFailure()
           this.dataSource = Array.isArray(res?.data) ? res.data : []
-          // 令牌列表读到之后顺带读一次等级上限（T-24）。
+          // 仅在「令牌管理」读等级上限（T-24）；个人入口没有该卡片。
           // 单独一条请求、单独吞错：设备上限读失败绝不能影响令牌列表本身。
-          void this.loadDeviceLimit(owns)
+          if (this.isAdmin && ownsRead()) void this.loadDeviceLimit(() => ownsRead() && this.isAdmin)
         } else {
           this.clearListFailure()
           this.listFailure = ensureRequestFailure(res)
