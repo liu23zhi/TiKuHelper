@@ -10,7 +10,7 @@ const user = require(path.join(web, 'src/utils/currentUser.js'))
 const PAGE = process.env.TIKU_USERLIST_TARGET || path.join(web, 'src/pages/UserList/index.vue')
 const ADMIN = { id: 7301, username: 'synthetic-admin-a', role: 'admin', balance: 1.234567 }
 const OTHER = { id: 7302, username: 'synthetic-admin-b', role: 'admin' }
-const ROW = { id: 71, username: 'synthetic-row', nickname: '原始行', role: 'user', status: 'enabled', balance: 1.234567, phone: '', wechatId: '' }
+const ROW = { id: 71, username: 'synthetic-row', nickname: '原始行', role: 'user', status: 'enabled', balance: 1.234567, giftBalance: 0, scriptEscrowBalance: '0.000000', phone: '', wechatId: '' }
 const ok = data => ({ status: 200, data })
 const list = (name = '原始行', page = 1, pageSize = 10, total = 1) => ok({ data: [{ ...ROW, nickname: name }], page, pageSize, total })
 let wrappers = [], calls = [], pending = [], defer = new Set()

@@ -1341,11 +1341,25 @@ func UserList(c *gin.Context) {
 			return err
 		}
 		offset := (page - 1) * pageSize
-		return query.Select("users.*, CASE WHEN "+bannedSQL+" THEN 1 ELSE 0 END AS effective_banned", bannedArgs...).
-			Order("users.id asc").Limit(pageSize).Offset(offset).Find(&users).Error
+		if err := query.Select("users.*, CASE WHEN "+bannedSQL+" THEN 1 ELSE 0 END AS effective_banned", bannedArgs...).
+			Order("users.id asc").Limit(pageSize).Offset(offset).Find(&users).Error; err != nil {
+			return err
+		}
+		ownerIDs := make([]int32, len(users))
+		for i := range users {
+			ownerIDs[i] = users[i].ID
+		}
+		// An unavailable escrow read must not turn into a confirmed zero or
+		// prevent the administrator from reading the rest of the account row.
+		if balances, err := service.GetUserScriptEscrowBalancesWithDB(tx, ownerIDs); err == nil {
+			for i := range users {
+				users[i].ScriptEscrowBalance = balances[users[i].ID]
+			}
+		}
+		return nil
 	}
-	// Count and rows must see the same restrictions if a ban changes during
-	// pagination. MariaDB may default to READ COMMITTED; SQLite has snapshot reads.
+	// Count and rows share the ban snapshot, and wallet and escrow must not
+	// straddle a transfer. MariaDB may default to READ COMMITTED; SQLite has snapshot reads.
 	var err error
 	if db.Dialector.Name() == "mysql" {
 		err = db.Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -1372,7 +1386,8 @@ func UserList(c *gin.Context) {
 
 type userListRow struct {
 	entity.User
-	Banned bool `gorm:"column:effective_banned" json:"banned"`
+	Banned              bool   `gorm:"column:effective_banned" json:"banned"`
+	ScriptEscrowBalance string `gorm:"-" json:"scriptEscrowBalance,omitempty"`
 }
 
 // userListEffectiveStatus changes only the displayed status. An independent

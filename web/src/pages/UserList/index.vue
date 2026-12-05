@@ -21,7 +21,7 @@
           <a-statistic title="当前页启用账号" :value="summary.enabledCount" />
         </a-card>
         <a-card :bordered="false" class="summary-card">
-          <a-statistic title="当前页余额合计" prefix="¥" :value="summary.totalBalance" :precision="6" />
+          <a-statistic title="当前页充值本金合计" prefix="¥" :value="summary.totalBalance" :precision="6" />
         </a-card>
     </ConsoleSummaryGrid>
 
@@ -122,7 +122,7 @@
             <a-badge :status="statusBadge(record.status)" :text="statusText(record.status)" />
             <a-badge v-if="record.banned && record.status !== 'banned'" status="error" text="已封禁" />
           </a-space>
-          <span v-else-if="column.key === 'balance'">¥ {{ formatBalance(record.balance) }}</span>
+          <AdminUserBalance v-else-if="column.key === 'balance'" :account="record" />
           <span v-else-if="column.key === 'phone'" class="location-value">{{ formatValueWithLocation(record.phone, phoneLocations[normalizeLocationKey(record.phone)]) || '-' }}</span>
           <a-tag v-else-if="column.key === 'wechat'" :color="record.wechatId ? 'green' : 'default'">
             {{ record.wechatId ? '已绑定' : '未绑定' }}
@@ -174,7 +174,7 @@
             </a-space>
           </header>
           <dl class="mobile-user-card__meta">
-            <div><dt>余额</dt><dd>¥ {{ formatBalance(record.balance) }}</dd></div>
+            <div><dt>余额</dt><dd><AdminUserBalance :account="record" /></dd></div>
             <div><dt>角色</dt><dd>{{ roleText(record.role) }}</dd></div>
             <div><dt>状态</dt><dd>{{ statusText(record.status) }}<template v-if="record.banned && record.status !== 'banned'"> · 已封禁</template></dd></div>
             <div><dt>手机号</dt><dd>{{ record.phone || '-' }}</dd></div>
@@ -238,7 +238,7 @@
 
     <a-modal
       v-model:open="visible"
-      :wrap-props="{ 'aria-modal': !balanceVisible }"
+      :wrap-props="{ 'aria-modal': !balanceVisible && !escrowEditor }"
       :title="modalTitle"
       @ok="onSubmit"
       :afterClose="afterEditorClose"
@@ -351,7 +351,17 @@
         </a-form-item>
         <a-form-item v-if="isEditing" label="当前余额" :html-for="fieldId('editor-current-balance')">
           <a-input :id="fieldId('editor-current-balance')" :value="formatBalance(formState.balance)" readonly prefix="¥" />
-          <a-button class="balance-adjust-button" @click="openBalanceModal">修改余额</a-button>
+          <div class="form-hint">上方为普通余额（充值本金）。</div>
+          <dl class="editor-wallet-summary">
+            <dt>赠送余额</dt><dd>{{ editorWallet.gift }}</dd>
+            <dt>脚本冻结余额</dt><dd>{{ editorWallet.frozen }}</dd>
+            <dt>余额合计</dt><dd>{{ editorWallet.total }}</dd>
+          </dl>
+          <a-space wrap class="balance-adjust-button">
+            <a-button @click="openBalanceModal('principal')">修改余额</a-button>
+            <a-button @click="openBalanceModal('gift')">修改赠送余额</a-button>
+            <a-button @click="openEscrowEditor">修改冻结余额</a-button>
+          </a-space>
         </a-form-item>
         <a-form-item v-if="isEditing" label="手机号" :html-for="fieldId('editor-phone')">
           <MainlandPhoneInput v-model:value="formState.phone" :id="fieldId('editor-phone')" />
@@ -451,7 +461,7 @@
           <a-input :id="fieldId('balance-target-user')" :value="`${formState.username}（ID: ${formState.id}）`" readonly />
         </a-form-item>
         <a-form-item label="当前余额" :html-for="fieldId('balance-current-balance')">
-          <a-input :id="fieldId('balance-current-balance')" :value="formatBalance(formState.balance)" readonly prefix="¥" />
+          <a-input :id="fieldId('balance-current-balance')" :value="currentWalletAmount" readonly prefix="¥" />
           <div class="form-hint">可退本金（充值余额）。赠送金额单独记账，可消费但不可退款。</div>
         </a-form-item>
         <a-form-item label="钱包类型" required :html-for="fieldId('balance-bucket')">
@@ -479,6 +489,12 @@
         </a-form-item>
       </a-form>
     </a-modal>
+
+    <AdminScriptEscrowEditor
+      v-if="escrowEditor"
+      :user-id="escrowEditor.userId" :username="escrowEditor.username" :is-current="escrowEditor.isCurrent"
+      @close="escrowEditor = null" @transferred="handleEscrowTransferred"
+    />
 
     <a-modal
       v-model:open="resetPasswordVisible"
@@ -632,6 +648,9 @@ import UserPortrait from '@/pages/UserPortrait/index.vue';
 import DeviceAdmin from '@/pages/DeviceAdmin/index.vue';
 import EffectiveLedgerEditor from '@/components/EffectiveLedgerEditor.vue';
 import UserAccountSummary from '@/components/UserAccountSummary.vue';
+import AdminUserBalance from '@/components/AdminUserBalance.vue';
+import AdminScriptEscrowEditor from '@/components/AdminScriptEscrowEditor.vue';
+import { buildAdminUserBalance } from '@/utils/adminUserBalance.mjs';
 import {
   submitImportTask, submitExportTask, listAsyncTasks, fetchImportTemplate,
   describeTask, taskDownloadUrl as asyncTaskDownloadUrl,
@@ -1383,7 +1402,7 @@ function resetWechatResolveState() {
 
 export default defineComponent({
   name: 'UserList',
-  components: { EffectiveLedgerEditor, MainlandPhoneInput, TableColumnSettings, RequestFailureAlert, DownloadOutlined, UploadOutlined, UserPortrait, DeviceAdmin, UserAccountSummary },
+  components: { EffectiveLedgerEditor, MainlandPhoneInput, TableColumnSettings, RequestFailureAlert, DownloadOutlined, UploadOutlined, UserPortrait, DeviceAdmin, UserAccountSummary, AdminUserBalance, AdminScriptEscrowEditor },
   setup() {
     // Stable UI-only IDs keep labels unique across dialogs and sibling UserList instances.
     const fieldIdPrefix = `user-list-${useId()}`
@@ -1400,6 +1419,13 @@ export default defineComponent({
       userPortraitVisible, userPortraitLoading, userPortrait, userPortraitTarget, userPortraitTitle, userPortraitFailure, userPortraitFailureContext, isCurrentUserPortraitFailure, userPortraitTiles, userPortraitBreakdowns,
       portraitBreakdownColumns, userTasks, userTasksLoading, userTransferLoading, userTemplateLoading, userTransferNotice, userTransferError, userTaskColumns,
     } = userListContext
+    const escrowEditor = shallowRef(null)
+    const editorWallet = computed(() => buildAdminUserBalance(formState.value))
+    const currentWalletAmount = computed(() => {
+      const value = balanceForm.bucket === 'gift' ? formState.value.giftBalance : formState.value.balance
+      return hasBalanceReadback(value) ? formatMoneyValue(value) : '—'
+    })
+    watch([visible, () => formState.value.id], () => { escrowEditor.value = null }, { flush: 'sync' })
 
     // 用户列表改为服务端分页后，这里的统计只覆盖「当前页」，
     // 因此标题里明确标注范围，避免被误读成全站合计。
@@ -1748,7 +1774,10 @@ export default defineComponent({
       if (logout !== observedBalanceLogoutEpoch) { userListContext.retireBalanceDraft(); userListContext.clearUsernameError() }
       observedBalanceLogoutEpoch = logout
     }, { flush: 'sync' })
-    watch(() => instance.proxy.$route?.fullPath, () => userListContext.retireBalanceDraft(), { flush: 'sync' })
+    watch(() => instance.proxy.$route?.fullPath, () => {
+      userListContext.retireBalanceDraft()
+      escrowEditor.value = null
+    }, { flush: 'sync' })
     const reconcileUserBalance = computed(() => {
       const failure = userListContext.balanceFailure.value, context = userListContext.balanceFailureContextKey.value
       const owns = userListContext.captureBalanceDraftOwner()
@@ -1777,9 +1806,12 @@ export default defineComponent({
             return
           }
           const row = res.data.data.find(item => item && String(item.id) === String(target))
-          if (row && hasBalanceReadback(row.balance)) {
+          const activeBalance = balanceForm.bucket === 'gift' ? row?.giftBalance : row?.balance
+          if (row && hasBalanceReadback(activeBalance)) {
             formState.value.balance = row.balance
-            userListContext.balanceReconciliation.value = `已只读刷新当前账户余额：¥ ${formatMoneyValue(row.balance)}。这不是本次调整的入账凭据，仍须核对账单明细或操作日志。`
+            formState.value.giftBalance = row.giftBalance
+            formState.value.scriptEscrowBalance = row.scriptEscrowBalance
+            userListContext.balanceReconciliation.value = `已只读刷新当前账户余额：¥ ${formatMoneyValue(activeBalance)}。这不是本次调整的入账凭据，仍须核对账单明细或操作日志。`
           } else {
             userListContext.balanceReconciliation.value = '当前筛选和分页未返回目标用户的有效余额，尚未完成账户核对；不会据此确认本次调整成功。'
           }
@@ -1943,6 +1975,9 @@ export default defineComponent({
       balanceVisible,
       balanceSubmitting,
       balanceForm,
+      escrowEditor,
+      editorWallet,
+      currentWalletAmount,
       resetPasswordLoading,
       wechatFailure: userListContext.wechatFailure,
       wechatFailureContextKey: userListContext.wechatFailureContextKey,
@@ -2269,6 +2304,8 @@ export default defineComponent({
         perms: record.perms || '',
         role: record.role || 'user',
         balance: record.balance ?? '',
+        giftBalance: record.giftBalance,
+        scriptEscrowBalance: record.scriptEscrowBalance,
         registerSource: record.registerSource || 'admin',
         phone: normalizePhonePaste(record.phone) || record.phone || '',
         phoneBoundAt: record.phoneBoundAt || '',
@@ -2645,7 +2682,7 @@ export default defineComponent({
       // 明文只应存活在「管理员正在看这个弹窗」的那段时间里。
       ctx.resetBindingReveals()
     },
-    openBalanceModal() {
+    openBalanceModal(bucket = 'principal') {
       const owner = this.userListContext.owner.capture()
       if (!owner.isAlive()) return
       owner.invalidateDialog('balance')
@@ -2654,9 +2691,31 @@ export default defineComponent({
 
       this.userListContext.balanceForm.mode = 'increase'
       this.userListContext.balanceForm.amount = null
-      this.userListContext.balanceForm.bucket = 'principal'
+      this.userListContext.balanceForm.bucket = bucket === 'gift' ? 'gift' : 'principal'
       this.userListContext.balanceForm.showInStatement = true
       this.userListContext.balanceVisible.value = true
+    },
+    openEscrowEditor() {
+      const ctx = this.userListContext, owns = ctx.owner.capture('editor').isAlive
+      const userId = Number(ctx.formState.value.id)
+      if (!owns() || !ctx.visible.value || !ctx.isEditing.value || !Number.isSafeInteger(userId) || userId <= 0) return
+      this.escrowEditor = {
+        userId, username: ctx.formState.value.username,
+        isCurrent: () => owns() && ctx.visible.value && Number(ctx.formState.value.id) === userId,
+      }
+    },
+    async handleEscrowTransferred() {
+      const entry = this.escrowEditor
+      if (!entry?.isCurrent()) return
+      this.escrowEditor = null
+      const refreshed = await this.handleUserList()
+      if (!entry.isCurrent()) return
+      const ctx = this.userListContext
+      const row = refreshed && ctx.dataSource.value.find(item => Number(item.id) === entry.userId)
+      ctx.formState.value.balance = row ? row.balance : null
+      ctx.formState.value.scriptEscrowBalance = row ? row.scriptEscrowBalance : null
+      if (row && hasBalanceReadback(row.giftBalance)) ctx.formState.value.giftBalance = row.giftBalance
+      message.success(row ? '已划转脚本冻结余额。' : '已划转，请刷新用户列表核对余额。')
     },
     async submitBalanceAdjustment() {
       const owns = this.userListContext.captureBalanceDialogOwner()
@@ -2686,14 +2745,16 @@ export default defineComponent({
           this.handleUserList()
           return
         }
-        if (res?.status !== 200 || !hasBalanceReadback(res?.data?.balance)) {
+        const adjusted = payload.bucket === 'gift' ? res?.data?.giftBalance : res?.data?.balance
+        if (res?.status !== 200 || !hasBalanceReadback(adjusted)) {
           if (ownsDraft()) {
             this.userListContext.showBalanceFailure(res, ownsDraft)
             message.error(balanceAdjustmentFailureMessage(res))
           }
           return
         }
-        this.userListContext.formState.value.balance = res.data.balance
+        if (hasBalanceReadback(res.data.balance)) this.userListContext.formState.value.balance = res.data.balance
+        if (hasBalanceReadback(res.data.giftBalance)) this.userListContext.formState.value.giftBalance = res.data.giftBalance
         this.userListContext.balanceVisible.value = false
         message.success('余额修改成功，已记录日志与账单明细')
         this.handleUserList()
@@ -2776,6 +2837,7 @@ export default defineComponent({
           // 归属地单独批量拉取（失败静默）：列表接口本身不依赖它。
           this.userListContext.clearLocations()
           this.userListContext.enrichColumns(this.userListContext.dataSource.value, isCurrent)
+          return true
         } else {
           if (failureContext === this.userListContext.listFailureContextKey.value) this.userListContext.listFailure.value = ensureRequestFailure(res)
         }
@@ -3083,6 +3145,19 @@ export default defineComponent({
 <style scoped>
 .balance-adjust-button {
   margin-top: 8px;
+}
+
+.editor-wallet-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  gap: 4px 12px;
+  margin: 8px 0 0;
+}
+
+.editor-wallet-summary dd {
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
 }
 
 /*

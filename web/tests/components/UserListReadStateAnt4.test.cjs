@@ -43,7 +43,7 @@ const otherReads = []
 const portraitReads = []
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const ok = (rows, payload = { page: 1, pageSize: 10 }, total = rows.length) => ({ status: 200, data: { data: rows, total, page: payload.page, pageSize: payload.pageSize } })
-const row = name => ({ id: 371, username: name, nickname: '合成用户', role: 'user', status: 'enabled', balance: -1.234567, phone: '', wechatId: '', registerSource: 'admin', createdAt: '2026-10-29T00:00:00Z' })
+const row = name => ({ id: 371, username: name, nickname: '合成用户', role: 'user', status: 'enabled', balance: -1.234567, giftBalance: 0, scriptEscrowBalance: '0.000000', phone: '', wechatId: '', registerSource: 'admin', createdAt: '2026-10-29T00:00:00Z' })
 function deny(kind) { forbidden.push(kind); throw new Error('FORBIDDEN_USERLIST_READ_ACTION_' + kind) }
 function denyIO(kind) { network.push(kind); throw new Error('FORBIDDEN_REAL_USERLIST_READ_IO_' + kind) }
 function getUserList(payload) {

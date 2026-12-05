@@ -319,7 +319,7 @@ func ReleaseNeverRunScriptEscrowInTx(tx *gorm.DB, scriptID, ownerID int32) (Scri
 	}
 	fresh := tx.Session(&gorm.Session{NewDB: true})
 	var script entity.UserScript
-	err := fresh.Select("id", "billing_mode", "deleted_at").Clauses(clause.Locking{Strength: "UPDATE"}).
+	err := fresh.Select("id", "user_id", "billing_mode", "escrow_work_tracked", "deleted_at").Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("id = ? AND user_id = ?", scriptID, ownerID).Take(&script).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ScriptEscrowMovement{}, ErrScriptEscrowMissing
@@ -349,45 +349,18 @@ func ReleaseNeverRunScriptEscrowInTx(tx *gorm.DB, scriptID, ownerID int32) (Scri
 	if err != nil {
 		return ScriptEscrowMovement{}, err
 	}
-	var entries []entity.ScriptEscrowEntry
-	if err := fresh.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("script_id = ?", scriptID).Order("id ASC").Limit(3).Find(&entries).Error; err != nil {
+	previous, err := verifyNeverRunScriptEscrowJournal(tx, script, row)
+	if err != nil {
 		return ScriptEscrowMovement{}, err
 	}
-	if len(entries) == 0 || len(entries) > 2 {
-		return ScriptEscrowMovement{}, ErrScriptEscrowClosePending
-	}
-	freeze := entries[0]
-	if freeze.UserID != ownerID || freeze.Kind != scriptEscrowFreeze || freeze.OperationHash != hashScriptSecret(scriptEscrowFreeze) ||
-		freeze.AmountMicros <= 0 || freeze.AmountMicros > maxScriptEscrowMicros ||
-		freeze.EscrowBeforeMicros != 0 || freeze.EscrowAfterMicros != freeze.AmountMicros ||
-		freeze.WalletAfterMicros < 0 || freeze.WalletAfterMicros > maxScriptEscrowMicros ||
-		freeze.WalletBeforeMicros < 0 || freeze.WalletBeforeMicros > maxScriptEscrowMicros ||
-		freeze.WalletBeforeMicros-freeze.WalletAfterMicros != freeze.AmountMicros {
-		return ScriptEscrowMovement{}, ErrScriptEscrowClosePending
-	}
-	operationHash := hashScriptSecret(scriptEscrowRelease)
-	if len(entries) == 2 {
-		released := entries[1]
-		if row.AvailableMicros != 0 || row.Revision != 2 ||
-			released.UserID != ownerID || released.Kind != scriptEscrowRelease || released.OperationHash != operationHash ||
-			released.AmountMicros != freeze.AmountMicros || released.EscrowBeforeMicros != released.AmountMicros ||
-			released.EscrowAfterMicros != 0 || released.WalletBeforeMicros < -maxScriptEscrowMicros ||
-			released.WalletBeforeMicros > maxScriptEscrowMicros || released.WalletAfterMicros < -maxScriptEscrowMicros ||
-			released.WalletAfterMicros > maxScriptEscrowMicros ||
-			released.WalletAfterMicros-released.WalletBeforeMicros != released.AmountMicros {
-			return ScriptEscrowMovement{}, ErrScriptEscrowClosePending
-		}
-		return movementFromEscrowEntry(released, true), nil
-	}
-	if row.Revision != 1 || row.AvailableMicros != freeze.EscrowAfterMicros {
-		return ScriptEscrowMovement{}, ErrScriptEscrowClosePending
+	if previous != nil {
+		return movementFromEscrowEntry(*previous, true), nil
 	}
 	if wallet.micros > maxScriptEscrowMicros-row.AvailableMicros {
 		return ScriptEscrowMovement{}, ErrScriptEscrowInvalid
 	}
 	return storeScriptEscrowMovement(tx, row, wallet, entity.ScriptEscrowEntry{
-		OperationHash: operationHash, Kind: scriptEscrowRelease, AmountMicros: row.AvailableMicros,
+		OperationHash: hashScriptSecret(scriptEscrowRelease), Kind: scriptEscrowRelease, AmountMicros: row.AvailableMicros,
 		EscrowBeforeMicros: row.AvailableMicros, EscrowAfterMicros: 0,
 		WalletAfterMicros: wallet.micros + row.AvailableMicros,
 	}, true)

@@ -414,6 +414,8 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/user", controller.Auth, controller.CreateUser)    // 创建用户
 	apiRouter.PUT("/user/:id", controller.Auth, controller.UpdateUser) // 更新用户
 	apiRouter.POST("/user/:id/balance", controller.Auth, middleware.RequireAdmin, controller.UpdateUserBalance)
+	apiRouter.GET("/user/:id/script-escrows", controller.Auth, middleware.RequireAdmin, controller.AdminUserScriptEscrows)
+	apiRouter.POST("/user/:id/script-escrows/:scriptId/transfer", controller.Auth, middleware.RequireAdmin, middleware.BodyLimit(2048), controller.AdminTransferUserScriptEscrow)
 	apiRouter.PUT("/user/:id/reset-password", controller.Auth, controller.ResetUserPassword) // 重置密码
 	apiRouter.DELETE("/user/:id", controller.Auth, controller.DeleteUser)                    // 删除用户（归档，task_doc/76 §3.2）
 

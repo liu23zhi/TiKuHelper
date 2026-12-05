@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// 「赠送记录」四类来源的聚合（task_doc/70 需求 1 / 75 号 Q75-1：聚合四类，仅管理员可见）。
+// 「赠送记录」聚合四类赠送来源和管理员赠金调整，仅管理员可见。
 //
 // # 为什么聚合落在 billing_records 上，而不是把四张源表 UNION 起来
 //
@@ -39,9 +39,8 @@ import (
 // 代价（必须认）：
 //   - 历史行如果某个来源当时**没写账单**（迁移前的老数据），这里看不到；
 //   - 冲回/追缴（referral_rebate_reversal / registration_bonus_clawback /
-//     registration_bonus_revoked）不在这四类里，不进「赠送记录」——它们属于负向调整，
-//     在「账单明细」页可见。这个边界刻意写死：赠送记录只回答「送了什么」，
-//     把冲回混进来会让「合计」看起来比用户实际拿到的手感金额更少。
+//     registration_bonus_revoked）不在这里，仍单独显示在「账单明细」。
+//     管理员的赠金调整是独立来源，按真实增减计入合计，不归入任何赠送项目。
 const (
 	// GiftRecordSourceRegistrationBonus 注册赠送。
 	GiftRecordSourceRegistrationBonus = registrationBonusBillingRecordType
@@ -51,18 +50,22 @@ const (
 	GiftRecordSourceReferralRebate = ReferralRebateBillingRecordType
 	// GiftRecordSourceRechargePromotion 充值阶梯赠送。
 	GiftRecordSourceRechargePromotion = rechargePromotionBillingRecordType
+	// GiftRecordSourceAdminAdjustment 从既有余额调整流水投影，不是新的账单类型。
+	GiftRecordSourceAdminAdjustment = "admin_gift_adjustment"
 )
 
 // ErrGiftRecordSourceInvalid 来源筛选值不合法。
 var ErrGiftRecordSourceInvalid = errors.New("赠送来源筛选值无效")
 
-// giftRecordSourceOrder 是来源的固定展示顺序（汇总表与筛选下拉共用）。
-var giftRecordSourceOrder = []string{
+var giftRecordGrantSources = []string{
 	GiftRecordSourceRegistrationBonus,
 	GiftRecordSourceReviewRebate,
 	GiftRecordSourceReferralRebate,
 	GiftRecordSourceRechargePromotion,
 }
+
+// giftRecordSourceOrder 是来源的固定展示顺序（汇总表与筛选下拉共用）。
+var giftRecordSourceOrder = append(giftRecordGrantSources, GiftRecordSourceAdminAdjustment)
 
 // giftRecordSourceLabels 是来源的中文名。
 //
@@ -72,14 +75,37 @@ var giftRecordSourceLabels = map[string]string{
 	GiftRecordSourceReviewRebate:      "评价返现",
 	GiftRecordSourceReferralRebate:    "邀请返佣",
 	GiftRecordSourceRechargePromotion: "充值赠金",
+	GiftRecordSourceAdminAdjustment:   "管理员调整",
 }
+
+// Current and historic admin adjustments use the canonical wallet snapshot
+// written by AdjustUserBalanceInTx. The bill stores the absolute actual
+// movement, so use the before/after values only to recover its sign. Do not
+// infer the sign from override mode or the unchanged principal fields.
+const (
+	adminGiftSnapshotPrefix = "'walletBucket=gift giftBalanceBefore='"
+	adminGiftAfterMarker    = "' giftBalanceAfter='"
+	adminGiftSnapshot       = "billing_records.unit_price_snapshot"
+	adminGiftAfterPosition  = "INSTR(" + adminGiftSnapshot + ", " + adminGiftAfterMarker + ")"
+	adminGiftBeforeSQL      = "CAST(SUBSTR(" + adminGiftSnapshot + ", LENGTH(" + adminGiftSnapshotPrefix + ") + 1, " +
+		adminGiftAfterPosition + " - LENGTH(" + adminGiftSnapshotPrefix + ") - 1) AS DECIMAL(18,6))"
+	adminGiftAfterSQL = "CAST(SUBSTR(" + adminGiftSnapshot + ", " + adminGiftAfterPosition +
+		" + LENGTH(" + adminGiftAfterMarker + ")) AS DECIMAL(18,6))"
+	adminGiftRecordCondition = "billing_records.type = '" + balanceAdjustmentBillingRecordType + "' AND billing_records.provider = 'admin'" +
+		" AND billing_records.amount > 0 AND SUBSTR(" + adminGiftSnapshot + ", 1, LENGTH(" + adminGiftSnapshotPrefix + ")) = " + adminGiftSnapshotPrefix +
+		" AND " + adminGiftAfterPosition + " > LENGTH(" + adminGiftSnapshotPrefix + ") + 1 AND " + adminGiftBeforeSQL + " <> " + adminGiftAfterSQL
+	giftRecordSourceSQL = "CASE WHEN billing_records.type = '" + balanceAdjustmentBillingRecordType + "' THEN '" +
+		GiftRecordSourceAdminAdjustment + "' ELSE billing_records.type END"
+	giftRecordAmountSQL = "CASE WHEN billing_records.type = '" + balanceAdjustmentBillingRecordType +
+		"' AND " + adminGiftAfterSQL + " < " + adminGiftBeforeSQL + " THEN -billing_records.amount ELSE billing_records.amount END"
+)
 
 // GiftRecordListQuery 是赠送记录的筛选条件。
 //
 // 用户与时间范围是「管理员对账」的刚需：按人查「这个月到底送了多少」、
 // 按时间段查「某次活动发了多少」。来源筛选是 Q75-1 的直接要求。
 type GiftRecordListQuery struct {
-	// Source 精确匹配四类之一（空 = 全部）。
+	// Source 精确匹配来源（空 = 全部）。
 	Source string
 	// UserID 精确匹配受益人（0 = 不限）。
 	UserID int32
@@ -150,7 +176,7 @@ type GiftRecordListResult struct {
 	Summary  GiftRecordSummary `json:"summary"`
 }
 
-// GiftRecordSourceOptions 返回四类来源（标识 + 中文名），供前端渲染筛选与图例。
+// GiftRecordSourceOptions 返回来源（标识 + 中文名），供前端渲染筛选与图例。
 func GiftRecordSourceOptions() []GiftRecordSourceSummary {
 	options := make([]GiftRecordSourceSummary, 0, len(giftRecordSourceOrder))
 	for _, source := range giftRecordSourceOrder {
@@ -172,7 +198,7 @@ func normalizeGiftRecordSource(value string) (string, error) {
 	return trimmed, nil
 }
 
-// ListGiftRecordsWithDB 返回「赠送记录」列表（管理员，四类来源聚合）。
+// ListGiftRecordsWithDB 返回「赠送记录」列表（管理员）。
 func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pageSize int) (GiftRecordListResult, error) {
 	if page < 1 {
 		page = 1
@@ -195,9 +221,13 @@ func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pa
 
 	// JOIN 放进基础查询构造器：Count / 汇总 / 取数三处必须共用同一套条件。
 	base := db.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
-		Joins("LEFT JOIN users AS gift_users ON gift_users.id = billing_records.user_id").
-		Where("billing_records.type IN ?", giftRecordSourceOrder)
-	if source != "" {
+		Joins("LEFT JOIN users AS gift_users ON gift_users.id = billing_records.user_id")
+	switch source {
+	case "":
+		base = base.Where("(billing_records.type IN ? OR ("+adminGiftRecordCondition+"))", giftRecordGrantSources)
+	case GiftRecordSourceAdminAdjustment:
+		base = base.Where(adminGiftRecordCondition)
+	default:
 		base = base.Where("billing_records.type = ?", source)
 	}
 	if filter.UserID > 0 {
@@ -221,12 +251,12 @@ func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pa
 	}
 	var aggregates []giftAggregateRow
 	if err := base.Session(&gorm.Session{}).
-		Select("billing_records.type AS source, COALESCE(SUM(billing_records.amount), 0) AS total, COUNT(*) AS row_count").
-		Group("billing_records.type").
+		Select(giftRecordSourceSQL + " AS source, COALESCE(SUM(" + giftRecordAmountSQL + "), 0) AS total, COUNT(*) AS row_count").
+		Group("source").
 		Scan(&aggregates).Error; err != nil {
 		return GiftRecordListResult{}, err
 	}
-	// 汇总按固定顺序输出，并且**四个来源都出现**（没有记录的补 0）：
+	// 汇总按固定顺序输出，所有来源都出现（没有记录的补 0）：
 	// 缺项会让前端图例/合计在不同筛选下抖动，也会把「某类一条都没有」
 	// 和「这类不存在」混成同一种表现。
 	counts := make(map[string]giftAggregateRow, len(aggregates))
@@ -246,7 +276,7 @@ func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pa
 	}
 
 	if err := base.Session(&gorm.Session{}).
-		Select("billing_records.id, billing_records.user_id, billing_records.type AS source, billing_records.amount, " +
+		Select("billing_records.id, billing_records.user_id, " + giftRecordSourceSQL + " AS source, " + giftRecordAmountSQL + " AS amount, " +
 			"billing_records.balance_before, billing_records.balance_after, billing_records.unit_price_snapshot, " +
 			"billing_records.request_id, billing_records.remark, billing_records.related_order_id, billing_records.created_at, " +
 			"COALESCE(gift_users.username, '') AS username").
@@ -262,7 +292,7 @@ func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pa
 		item := &result.Data[index]
 		item.SourceLabel = giftRecordSourceLabels[item.Source]
 		if item.SourceLabel == "" {
-			// 四类之外不会进来（WHERE 已经限死），留兜底只为不显示空白标签。
+			// 未知来源不会进来（WHERE 已经限死），留兜底只为不显示空白标签。
 			item.SourceLabel = item.Source
 		}
 		item.Amount = util.RoundMoney(item.Amount)

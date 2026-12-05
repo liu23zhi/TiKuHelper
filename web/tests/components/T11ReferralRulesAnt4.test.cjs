@@ -14,11 +14,13 @@ const emptyRules = () => ({ enabled: false, rules: [] })
 const emptyPage = () => ({ data: [], total: 0, page: 1, pageSize: 20 })
 let policy = emptyRules()
 let rebates = []
+let giftPage = emptyPage()
+let giftSources = []
 const calls = [], mounts = []
 axios.defaults.adapter = config => {
   const { method, url } = config
   const data = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
-  calls.push({ method, url, data })
+  calls.push({ method, url, data, params: config.params })
   let body
   if (url === ruleURL) {
     if (method === 'put') policy = structuredClone(data)
@@ -26,9 +28,9 @@ axios.defaults.adapter = config => {
   } else if (url === '/api/admin/referral-rebates') {
     body = { ...emptyPage(), data: rebates, total: rebates.length, summary: { pendingAmount: 4, settledAmount: 6 } }
   } else if (url === '/api/admin/gift-records') {
-    body = emptyPage()
+    body = giftPage
   } else if (url === '/api/admin/gift-records/sources') {
-    body = []
+    body = { data: giftSources }
   } else if (url === '/api/user/referral') {
     body = { enabled: false, code: 'REFCODE8', rate: 0.25123, invitedCount: 1, pendingAmount: 6 }
   } else {
@@ -67,6 +69,8 @@ afterEach(async () => {
   calls.length = 0
   policy = emptyRules()
   rebates = []
+  giftPage = emptyPage()
+  giftSources = []
 })
 
 test('gift records administer an explicitly ordered list; 0%, unbounded and decimal inputs persist exactly', async () => {
@@ -124,6 +128,28 @@ test('ordinary accounts cannot see, read or write rule settings', async () => {
   const wrapper = await open(Rebates, { ...admin, role: 'user' })
   assert.equal(wrapper.find('[data-auto-rebate-rules]').exists(), false)
   assert.ok(calls.every(call => call.url !== ruleURL))
+})
+
+test('gift records show signed administrator adjustments and filter by their own source', async () => {
+  const source = 'admin_gift_adjustment'
+  giftSources = [{ source, label: '管理员调整' }]
+  giftPage = {
+    ...emptyPage(), total: 1,
+    data: [{ id: 410, username: 'fixture-gift-account', userId: 27, source, sourceLabel: '管理员调整', amount: -2.125, giftBalanceBefore: 5, giftBalanceAfter: 2.875 }],
+    summary: { totalAmount: -2.125, bySource: [{ source, label: '管理员调整', amount: -2.125 }] },
+  }
+  const wrapper = await open(Rebates)
+  const row = wrapper.get('tr[data-row-key="410"]')
+  assert.match(row.text(), /管理员调整/)
+  assert.equal(row.get('.money-cell').text(), '¥ -2.125')
+  assert.match(row.text(), /¥ 5 → ¥ 2.875/)
+  assert.ok(wrapper.findAll('.gift-summary .summary-value').every(value => value.text() === '¥ -2.125'))
+  const sourceSelect = wrapper.findAllComponents(Antd.Select).find(select => select.props('options')?.some(option => option.value === source))
+  assert.ok(sourceSelect, 'the source from the API appears in the filter')
+  sourceSelect.vm.$emit('update:value', source)
+  sourceSelect.vm.$emit('change', source)
+  await settle()
+  assert.equal(calls.filter(call => call.url === '/api/admin/gift-records').at(-1).params.source, source)
 })
 
 test('partially refunded rebate details distinguish retained amount and the fully reversed history', async () => {

@@ -249,11 +249,11 @@ func writeManualReferralRebateError(c *gin.Context, err error) {
 	c.JSON(status, gin.H{"message": message})
 }
 
-// GiftRecordList 返回「赠送记录」：四类赠送来源的聚合账本（管理员）。
+// GiftRecordList 返回「赠送记录」：赠送来源和管理员赠金调整的聚合账本。
 //
 // 只读、不改任何钱包。四类的入账规则各不相同（注册赠送/评价返现先抵欠款、
 // 邀请返佣直接进赠金、充值赠金按阶梯），但**都会写一条 billing_records**，
-// 所以聚合落在账单表上而不是四张源表 UNION（理由见 service/gift_record_aggregate.go）。
+// 管理员赠金调整也从原账单提取实际增减，不写第二条流水。
 func GiftRecordList(c *gin.Context) {
 	if !requireAdmin(c) {
 		return
@@ -302,7 +302,7 @@ func GiftRecordList(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// GiftRecordSourceList 返回四类赠送来源的标识与中文名。
+// GiftRecordSourceList 返回全部来源的标识与中文名。
 //
 // 前端不该自己维护一份来源文案 —— 两处各写一份必然改一处漏一处。
 func GiftRecordSourceList(c *gin.Context) {

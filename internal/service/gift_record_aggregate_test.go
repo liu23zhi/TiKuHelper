@@ -71,9 +71,9 @@ func TestGiftRecordsAggregatesFourSources(t *testing.T) {
 	if result.Summary.TotalAmount != wantTotal {
 		t.Fatalf("summary total must be %v, got %v", wantTotal, result.Summary.TotalAmount)
 	}
-	// 汇总必须**四类都出现**（没记录的补 0），否则前端图例会随筛选抖动。
-	if len(result.Summary.BySource) != 4 {
-		t.Fatalf("summary must list all four sources, got %d", len(result.Summary.BySource))
+	// 汇总包括没有记录的管理员调整来源，并补 0。
+	if len(result.Summary.BySource) != 5 {
+		t.Fatalf("summary must list all five sources, got %d", len(result.Summary.BySource))
 	}
 	amountBySource := make(map[string]float64, 4)
 	for _, item := range result.Summary.BySource {
@@ -102,7 +102,7 @@ func TestGiftRecordsAggregatesFourSources(t *testing.T) {
 	}
 }
 
-// TestGiftRecordsExcludesNonGiftTypes 聚合只含四类赠送，负向调整（冲回/追缴）不得混入。
+// TestGiftRecordsExcludesNonGiftTypes 原有冲回/追缴及无关账单不得混入。
 //
 // 边界刻意写死：把冲回混进「赠送记录」会让合计看起来比用户实际拿到的手感金额更少。
 // 冲回在「账单明细」页可见，不在本页。
@@ -126,6 +126,82 @@ func TestGiftRecordsExcludesNonGiftTypes(t *testing.T) {
 	}
 	if result.Summary.TotalAmount != 30 {
 		t.Fatalf("summary must only count gifts (30), got %v", result.Summary.TotalAmount)
+	}
+}
+
+func TestGiftRecordsProjectsSignedAdministratorAdjustments(t *testing.T) {
+	db, admin, user := newBalanceAdjustmentTestDB(t)
+	other := seedBillingRecordUser(t, db, 3, "user")
+	hidden := false
+	for _, op := range []struct {
+		userID       int32
+		bucket, mode string
+		amount       float64
+		show         *bool
+	}{
+		{user.ID, "principal", "increase", 33, nil},
+		{user.ID, "gift", "increase", 10, nil},
+		{user.ID, "gift", "decrease", 2.125, nil},
+		{user.ID, "gift", "override", 5, nil},
+		{user.ID, "gift", "override", 7.1, &hidden},
+		{user.ID, "gift", "override", 7.1, nil},
+		{user.ID, "gift", "decrease", 100, nil},
+		{other.ID, "gift", "increase", 25, nil},
+	} {
+		if _, err := AdjustUserBalanceWithDB(db, admin, op.userID, UserBalanceAdjustmentInput{
+			Bucket: op.bucket, Mode: op.mode, Amount: op.amount, ShowInStatement: op.show,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedGiftRecordBilling(t, db, user.ID, "review_rebate", 3, time.Now().Add(-time.Hour))
+	const source = "admin_gift_adjustment"
+	want := []float64{-7.1, 2.1, -2.875, -2.125, 10}
+	for _, page := range []int{1, 2} {
+		result, err := ListGiftRecordsWithDB(db, GiftRecordListQuery{Source: source, UserID: user.ID}, page, 3)
+		if err != nil || result.Total != 5 || result.Summary.TotalAmount != 0 {
+			t.Fatalf("admin gift filter page %d must return five movements net 0, got %+v (%v)", page, result, err)
+		}
+		offset := (page - 1) * 3
+		if len(result.Data) != min(3, len(want)-offset) {
+			t.Fatalf("unexpected page count %d", len(result.Data))
+		}
+		for i, row := range result.Data {
+			if row.Source != source || row.SourceLabel != "管理员调整" || row.Amount != want[offset+i] ||
+				row.UserID != user.ID || row.GiftBalanceBefore == nil || row.GiftBalanceAfter == nil {
+				t.Fatalf("wrong administrative adjustment: %+v", row)
+			}
+			var bill entity.BillingRecord
+			if err := db.First(&bill, row.ID).Error; err != nil || bill.Type != "balance_adjustment" {
+				t.Fatalf("gift projection must reuse existing bill: %+v (%v)", bill, err)
+			}
+		}
+	}
+	otherPage, err := ListGiftRecordsWithDB(db, GiftRecordListQuery{Source: source, UserID: other.ID}, 1, 3)
+	if err != nil || otherPage.Total != 1 || otherPage.Summary.TotalAmount != 25 {
+		t.Fatalf("user isolation in administrative gift view: %+v (%v)", otherPage, err)
+	}
+	all, err := ListGiftRecordsWithDB(db, GiftRecordListQuery{UserID: user.ID}, 1, 20)
+	if err != nil || all.Total != 6 || all.Summary.TotalAmount != 3 {
+		t.Fatalf("all sources must include signed adjustments and preserve existing grants: %+v (%v)", all, err)
+	}
+	// The -2.125 gift decrease leaves principal unchanged, but is still
+	// an expense in the existing personal billing statement (not consumption).
+	statement, err := ListBillingRecordsWithDB(db, user, BillingRecordListQuery{Type: "balance_adjustment"}, 1, 20)
+	if err != nil || statement.Summary.TotalAmount != 0 || statement.Summary.CurrentPageAmount != 0 {
+		t.Fatalf("balance adjustments cannot become consumption: %+v (%v)", statement.Summary, err)
+	}
+	count := 0
+	for _, row := range statement.Data {
+		if row.Amount == 2.125 || row.Amount == 2.875 || row.Amount == 7.1 {
+			count++
+			if row.Direction != "expense" {
+				t.Fatalf("gift decrease misclassified in personal statement: %+v", row)
+			}
+		}
+	}
+	if count != 3 {
+		t.Fatalf("expected all three visible gift decreases, got %d", count)
 	}
 }
 
@@ -239,8 +315,8 @@ func TestGiftRecordsFilterBySourceAndUser(t *testing.T) {
 			bySource.Total, bySource.Summary.TotalAmount)
 	}
 	// 过滤后的汇总里，未命中的来源必须补 0，而不是消失。
-	if len(bySource.Summary.BySource) != 4 {
-		t.Fatalf("summary must still list four sources, got %d", len(bySource.Summary.BySource))
+	if len(bySource.Summary.BySource) != 5 {
+		t.Fatalf("summary must still list all five sources, got %d", len(bySource.Summary.BySource))
 	}
 
 	byUser, err := ListGiftRecordsWithDB(db, GiftRecordListQuery{UserID: alice.ID}, 1, 20)
@@ -297,17 +373,18 @@ func TestGiftRecordSourceConstantsMatchBillingTypes(t *testing.T) {
 	}
 }
 
-// TestGiftRecordSourceOptionsCoverFour 来源下拉必须是四类且顺序固定。
-func TestGiftRecordSourceOptionsCoverFour(t *testing.T) {
+// TestGiftRecordSourceOptionsExposeAdjustments 来源下拉保留四类既有赠送，最后加管理员调整。
+func TestGiftRecordSourceOptionsExposeAdjustments(t *testing.T) {
 	options := GiftRecordSourceOptions()
-	if len(options) != 4 {
-		t.Fatalf("must expose 4 sources, got %d", len(options))
+	if len(options) != 5 {
+		t.Fatalf("must expose 5 sources, got %d", len(options))
 	}
 	want := []string{
 		GiftRecordSourceRegistrationBonus,
 		GiftRecordSourceReviewRebate,
 		GiftRecordSourceReferralRebate,
 		GiftRecordSourceRechargePromotion,
+		GiftRecordSourceAdminAdjustment,
 	}
 	for index, option := range options {
 		if option.Source != want[index] {

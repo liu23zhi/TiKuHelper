@@ -1,6 +1,6 @@
 <template>
   <div class="console-page referral-rebates-page">
-    <ConsolePageHeading title="赠送记录" description="四类赠送来源的聚合账本：注册赠送、评价返现、邀请返佣、充值赠金。管理自动返佣规则，也可手动补录返佣（创建即入账，进赠送余额）。">
+    <ConsolePageHeading title="赠送记录" description="查看注册赠送、评价返现、邀请返佣、充值赠金和管理员赠金调整。管理自动返佣规则，也可手动补录返佣（创建即入账）。">
       <template #actions>
         <a-button :loading="loading" :disabled="!canManage() || loading || settling" @click="load">刷新</a-button>
       </template>
@@ -150,7 +150,7 @@
         <a-alert v-if="manualSuccess" type="success" show-icon :message="manualSuccess" class="status-alert" />
       </ConsolePanel>
 
-      <!-- B2：赠送记录 —— 四类来源聚合（注册赠送 / 评价返现 / 邀请返佣 / 充值赠金）。 -->
+      <!-- B2：赠送来源与管理员赠金调整，共用实际流水。 -->
       <ConsolePanel title="赠送记录" :description="giftScopeDescription">
         <a-form layout="inline" class="filter-form" :model="giftFilters" @finish="reloadGiftRecords">
           <a-form-item label="来源" :html-for="fieldId('giftSource')">
@@ -212,11 +212,11 @@
         <ConsoleSummaryGrid class="gift-summary">
           <div v-for="item in giftSummaryBySource" :key="item.source">
             <div class="summary-label">{{ item.label }}</div>
-            <div class="summary-value">{{ moneyText(item.amount) }}</div>
+            <div class="summary-value">{{ signedGiftMoneyText(item.amount) }}</div>
           </div>
           <div>
-            <div class="summary-label">合计</div>
-            <div class="summary-value">{{ moneyText(giftSummaryTotal) }}</div>
+            <div class="summary-label">合计（含调整）</div>
+            <div class="summary-value">{{ signedGiftMoneyText(giftSummaryTotal) }}</div>
           </div>
         </ConsoleSummaryGrid>
 
@@ -249,7 +249,7 @@
               <span v-if="column.key === 'id'">{{ record.id ?? '-' }}</span>
               <span v-else-if="column.key === 'username'">{{ buildUserName(record.username, record.userId) }}</span>
               <a-tag v-else-if="column.key === 'source'" color="blue">{{ record.sourceLabel || record.source }}</a-tag>
-              <span v-else-if="column.key === 'amount'" class="money-cell">{{ moneyText(record.amount) }}</span>
+              <span v-else-if="column.key === 'amount'" class="money-cell">{{ signedGiftMoneyText(record.amount) }}</span>
               <span v-else-if="column.key === 'debtOffset'">{{ record.debtOffset ? moneyText(record.debtOffset) : '—' }}</span>
               <span v-else-if="column.key === 'giftBalance'">{{ formatGiftBalance(record) }}</span>
               <span v-else-if="column.key === 'remark'" class="remark-cell">{{ record.remark || '—' }}</span>
@@ -331,10 +331,14 @@ import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 const STATUS_LABELS = { pending: '待结算', settled: '已结算', reversed: '已冲回' }
 const STATUS_COLORS = { pending: 'gold', settled: 'green', reversed: 'default' }
 
-function readNonnegativeNumber(value) {
+function readFiniteNumber(value) {
   if (!['number', 'string'].includes(typeof value) || String(value).trim() === '') return null
   const number = Number(value)
-  return Number.isFinite(number) && number >= 0 ? number : null
+  return Number.isFinite(number) ? number : null
+}
+function readNonnegativeNumber(value) {
+  const number = readFiniteNumber(value)
+  return number !== null && number >= 0 ? number : null
 }
 function readPositiveInt(value) {
   const number = readNonnegativeNumber(value)
@@ -496,14 +500,14 @@ export default {
       }
     }
 
-    // ---- B2：赠送记录（四类来源聚合）----
+    // ---- B2：赠送来源与管理员赠金调整 ----
     const emptyGiftFilters = () => ({ source: undefined, userId: '', createdFrom: '', createdTo: '' })
     const giftRows = ref([])
     const giftFilters = reactive(emptyGiftFilters())
     const giftLoading = ref(false)
     const giftHasLoaded = ref(false)
     const giftSummaryTotal = ref(null)
-    // giftSummaryBySource 保序：后端已按固定四类顺序返回（含补 0 的项），
+    // giftSummaryBySource 保序：后端已按固定来源顺序返回（含补 0 的项），
     // 前端不再排序或过滤，避免「筛选后某一类消失」让图例抖动。
     const giftSummaryBySource = ref([])
     const giftFilterError = ref('')
@@ -539,7 +543,7 @@ export default {
         scope.createdFrom && `起始：${scope.createdFrom}`,
         scope.createdTo && `结束：${scope.createdTo}`,
       ].filter(Boolean)
-      return parts.length ? `当前筛选：${parts.join('；')}。` : '当前范围：全部赠送记录（四类来源合计）。'
+      return parts.length ? `当前筛选：${parts.join('；')}。` : '当前范围：全部赠送及管理员调整；减少赠金以负数显示。'
     })
 
     const giftEmptyText = computed(() => (giftLoadFailure.value
@@ -608,7 +612,7 @@ export default {
         }
         giftRows.value = items.filter(item => item && typeof item === 'object').map(item => ({ ...item }))
         giftPagination.total = count
-        giftSummaryTotal.value = readNonnegativeNumber(body?.summary?.totalAmount)
+        giftSummaryTotal.value = readFiniteNumber(body?.summary?.totalAmount)
         const bySource = body?.summary?.bySource
         giftSummaryBySource.value = Array.isArray(bySource)
           ? bySource.filter(item => item && typeof item === 'object').map(item => ({ ...item }))
@@ -697,6 +701,9 @@ export default {
     function moneyText(value) {
       const amount = readNonnegativeNumber(value)
       return amount === null ? '--' : `¥ ${formatMoneyValue(amount)}`
+    }
+    function signedGiftMoneyText(value) {
+      return readFiniteNumber(value) === null ? '--' : `¥ ${formatMoneyValue(value)}`
     }
     // 金额差用整数微元计算。接口若提供十进制字符串，保留其原始精度。
     function readRebateMicros(value) {
@@ -928,7 +935,7 @@ export default {
       mounted = true
       if (canManage()) {
         void load()
-        // 赠送记录是独立数据集（四类来源聚合），与返佣明细分开读：
+        // 赠送记录是独立数据集，与返佣明细分开读：
         // 混在一个请求里会让任一接口失败时两个列表一起空白。
         void loadGiftRecords()
         void loadGiftSourceOptions()
@@ -953,11 +960,11 @@ export default {
       sumTableColumnWidths,
       // B1：手动补录
       manualForm, manualSubmitting, manualError, manualSuccess, setManualField, submitManual,
-      // B2：赠送记录（四类聚合）
+      // B2：赠送来源与管理员调整
       giftRows, giftFilters, giftLoading, giftHasLoaded, giftSummaryBySource, giftSummaryTotal,
       giftFilterError, giftLoadFailure, giftFailureContextKey, giftFailureMessage,
       giftPagination, giftSourceOptions, giftColumns, giftScopeDescription, giftEmptyText,
-      formatGiftBalance, setGiftFilter, loadGiftRecords, reloadGiftRecords, resetGiftFilters,
+      formatGiftBalance, signedGiftMoneyText, setGiftFilter, loadGiftRecords, reloadGiftRecords, resetGiftFilters,
       onGiftTableChange, isCurrentGiftFailure,
     }
   },

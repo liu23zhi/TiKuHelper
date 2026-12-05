@@ -208,7 +208,7 @@
             </div>
             <div v-else-if="column.key === 'billing'">
               <span>{{ scriptBillingText(record) }}</span>
-              <p v-if="record.billingMode === 'escrow' && record.escrowAvailableMicros != null && displayMicros(record.escrowAvailableMicros) !== ''" class="table-hint">当前冻结余额 ¥{{ displayMicros(record.escrowAvailableMicros) }}</p>
+              <p v-if="record.billingMode === 'escrow' && scriptEscrowBalanceText(record)" class="table-hint">当前冻结余额 ¥{{ scriptEscrowBalanceText(record) }}</p>
             </div>
             <span v-else-if="column.key === 'preset'">{{ Object.keys(record.presetParams || {}).length }} 个</span>
             <span v-else-if="column.key === 'updatedAt'">{{ formatDateTime(record.updatedAt) }}</span>
@@ -1509,6 +1509,12 @@ function decimalMicros(value) {
   const micros = Number(parts[1]) * 1000000 + Number((parts[2] ?? '').padEnd(6, '0'))
   return Number.isSafeInteger(micros) ? micros : null
 }
+function scriptEscrowBalanceText(record) {
+  return typeof record.escrowBalance === 'string' && /^\d+\.\d{6}$/.test(record.escrowBalance)
+    ? record.escrowBalance
+    : displayMicros(record.escrowAvailableMicros)
+}
+
 function displayMicros(value) {
   const micros = Number(value)
   if (!Number.isSafeInteger(micros) || micros < 0) return ''

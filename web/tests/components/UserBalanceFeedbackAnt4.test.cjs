@@ -52,6 +52,16 @@ api.exports = {
   ...Object.fromEntries(['addUser', 'updateUser', 'resetUserPassword', 'delUser', 'createWechatLoginQRCode', 'resolveAdminWechatIDByScan', 'resolveAdminWechatIDByCode'].map(name => [name, () => deny('UNEXPECTED_API_' + name)])),
 }
 require.cache[apiPath] = api
+const escrowApiPath = path.join(web, 'src/api/UserEscrowAdminApi.js')
+const escrowApi = new Module(escrowApiPath); escrowApi.loaded = true
+escrowApi.exports = {
+  getAdminUserScriptEscrows(userId) {
+    calls.push({ name: 'escrowRead', payload: userId, completed: true })
+    return Promise.resolve(ok({ items: [{ scriptId: 701, name: '脚本 A', balance: '5.100001', revision: 3, modifiable: true }] }))
+  },
+  transferAdminUserScriptEscrow: (userId, scriptId, payload, key) => deferred('escrowWrite', { userId, scriptId, ...payload, key }),
+}
+require.cache[escrowApiPath] = escrowApi
 for (const kind of ['success', 'warning', 'error']) {
   const native = Antd.message[kind].bind(Antd.message)
   Antd.message[kind] = (...args) => { notices.push({ kind, text: String(args[0]?.content || args[0] || '') }); return native(...args) }
@@ -182,6 +192,61 @@ function retire(w, reason) {
 function snapshot(w) {
   return JSON.stringify({ rows: w.vm.dataSource, balance: w.vm.formState.balance, draft: w.vm.balanceForm, target: w.vm.formState.id, visible: w.vm.balanceVisible, busy: w.vm.balanceSubmitting, reconciling: w.vm.balanceReconciling, failure: w.vm.balanceFailure, reconciliation: w.vm.balanceReconciliation, listFailure: w.vm.listFailure })
 }
+
+test('admin user total opens a breakdown and the gift editor targets the gift wallet', async t => {
+  readRows = [{ ...ROW, giftBalance: 2.1, scriptEscrowBalance: '5.100001' }]
+  const w = await page()
+  const total = w.element.querySelector('tbody [data-admin-balance-total]')
+  t.diagnostic(JSON.stringify({ hasBalancePopup: !!total, rowText: w.get('tbody').text() }))
+  assert.ok(total, 'the total is a focusable balance disclosure')
+  assert.equal(compact(total.textContent), '¥8.434568')
+  total.focus(); await settle()
+  const breakdown = await until(() => document.querySelector('[data-admin-balance-breakdown]'), 'actual balance popup')
+  for (const value of ['普通余额', '¥1.234567', '赠送余额', '¥2.1', '脚本冻结余额', '¥5.100001']) {
+    assert.ok(compact(breakdown.textContent).includes(value), value)
+  }
+  button(w.element, '编辑').click(); await settle()
+  button(modal('编辑用户'), '修改赠送余额').click(); await settle()
+  const dialog = modal('修改用户余额')
+  assert.equal(w.vm.balanceForm.bucket, 'gift')
+  assert.equal(dialog.querySelector('input[id$="-balance-current-balance"]').value, '2.1')
+  await type(dialog, 'input[placeholder="请输入金额，最多 6 位小数"]', '0.000062')
+  const write = await issue()
+  assert.equal(write.payload.bucket, 'gift')
+  assert.equal(write.payload.amount, 0.000062)
+  write.resolve(ok({ balance: ROW.balance, giftBalance: 2.100062 })); await settle()
+  assert.equal(w.vm.formState.giftBalance, 2.100062)
+})
+
+test('frozen balance transfer requires a chosen script and keeps the amount precise', async () => {
+  readRows = [{ ...ROW, giftBalance: 2.1, scriptEscrowBalance: '5.100001' }]
+  const w = await page()
+  button(w.element, '编辑').click(); await settle()
+  button(modal('编辑用户'), '修改冻结余额').click(); await settle()
+  const dialog = modal('调整脚本冻结余额')
+  assert.equal(calls.find(call => call.name === 'escrowRead').payload, ROW.id)
+  const confirm = button(dialog.querySelector('.ant-modal-footer'), '确认划转')
+  assert.equal(confirm.disabled, true)
+  const script = dialog.querySelector('[data-admin-escrow-script]')
+  assert.equal(script.value, '', 'never choose a financial target implicitly')
+  script.value = '701'
+  script.dispatchEvent(new Event('change', { bubbles: true }))
+  await type(dialog, '[data-admin-escrow-amount]', '0.000001')
+  await type(dialog, '[data-admin-escrow-reason]', '合成划转原因')
+  confirm.click(); await settle()
+  const write = calls.find(call => call.name === 'escrowWrite')
+  assert.ok(write, 'the explicit confirmation issues one transfer')
+  assert.deepEqual({ ...write.payload, key: !!write.payload.key }, {
+    userId: ROW.id, scriptId: 701, direction: 'freeze', amount: '0.000001', revision: 3, reason: '合成划转原因', key: true,
+  })
+  readRows = [{ ...readRows[0], balance: 1.234566, scriptEscrowBalance: '5.100002' }]
+  write.resolve(ok({ scriptId: 701, balance: '5.100002', revision: 4 }))
+  await settle()
+  assert.equal(w.vm.formState.scriptEscrowBalance, '5.100002')
+  assert.equal(w.vm.formState.balance, 1.234566)
+  assert.equal(writeCount(), 0, 'the transfer is never written as a wallet adjustment')
+})
+
 afterEach(async () => {
   for (const w of wrappers) if (w.exists()) w.unmount()
   for (const call of calls) if (!call.completed && call.resolve) call.resolve(call.name === 'get' ? list() : ok({ balance: 1.234567 }))

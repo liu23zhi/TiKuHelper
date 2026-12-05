@@ -141,6 +141,7 @@ type ScriptListItem struct {
 	ShortAuthorization    *ScriptShortAuthorizationView `gorm:"-" json:"shortAuthorization,omitempty"`
 	LauncherAuthorization *ScriptShortAuthorizationView `gorm:"-" json:"launcherAuthorization,omitempty"`
 	EscrowAvailableMicros *int64                        `json:"escrowAvailableMicros,omitempty"`
+	EscrowBalance         string                        `json:"escrowBalance,omitempty"`
 	RunConsumedAt         *time.Time                    `gorm:"-" json:"runConsumedAt,omitempty"`
 	// RevokeNotice 是「我的脚本」通知区的一条提示；nil = 无需提示。
 	//
@@ -560,6 +561,7 @@ func attachScriptEscrowBalanceWithDB(db *gorm.DB, item *ScriptListItem) error {
 		return err
 	}
 	item.EscrowAvailableMicros = &escrow.AvailableMicros
+	item.EscrowBalance = formatScriptEscrowMicros(escrow.AvailableMicros)
 	return nil
 }
 
@@ -597,6 +599,7 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 		result[i] = decorateScriptItem(result[i])
 		if balance, ok := escrowByID[result[i].ID]; ok && balance.UserID == result[i].UserID {
 			result[i].EscrowAvailableMicros = &balance.AvailableMicros
+			result[i].EscrowBalance = formatScriptEscrowMicros(balance.AvailableMicros)
 		}
 		if result[i].UserID != operator.ID {
 			result[i].Command, result[i].Instruction, result[i].CompatibilityCommand = "", "", ""

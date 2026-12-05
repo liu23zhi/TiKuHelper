@@ -712,8 +712,18 @@ func decorateBillingRecord(record BillingRecordListItem) BillingRecordListItem {
 	record.Type = normalizeBillingRecordType(record.Type)
 	record.TypeLabel = buildBillingRecordTypeLabel(record.Type)
 	record.Direction = buildBillingRecordDirection(record.Type)
-	if record.Type == balanceAdjustmentBillingRecordType && record.BalanceAfter >= record.BalanceBefore {
-		record.Direction = "income"
+	if record.Type == balanceAdjustmentBillingRecordType {
+		before, after := record.BalanceBefore, record.BalanceAfter
+		if ExtractBillingSnapshotField(record.UnitPriceSnapshot, "walletBucket") == WalletBucketGift {
+			giftBefore := giftSnapshotAmount(record.UnitPriceSnapshot, "giftBalanceBefore")
+			giftAfter := giftSnapshotAmount(record.UnitPriceSnapshot, "giftBalanceAfter")
+			if giftBefore != nil && giftAfter != nil {
+				before, after = *giftBefore, *giftAfter
+			}
+		}
+		if after >= before {
+			record.Direction = "income"
+		}
 	}
 	record.ShowInStatement = !record.HiddenFromStatement
 	record.DirectionLabel = buildBillingRecordDirectionLabel(record.Direction)

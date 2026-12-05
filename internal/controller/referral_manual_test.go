@@ -212,9 +212,9 @@ func TestGiftRecordListEndpointRequiresAdminAndMapsSource(t *testing.T) {
 	if listed.Total != 2 || listed.Summary.TotalAmount != 50 {
 		t.Fatalf("expected 2 rows / 50, got total=%d amount=%v", listed.Total, listed.Summary.TotalAmount)
 	}
-	// 四类必须都在汇总里（补 0），前端图例才不会抖。
-	if len(listed.Summary.BySource) != 4 {
-		t.Fatalf("summary must list four sources, got %d", len(listed.Summary.BySource))
+	// 所有来源必须都在汇总里（补 0），前端图例才不会抖。
+	if len(listed.Summary.BySource) != 5 {
+		t.Fatalf("summary must list five sources, got %d", len(listed.Summary.BySource))
 	}
 
 	// 来源筛选生效。
@@ -247,7 +247,7 @@ func TestGiftRecordListEndpointRequiresAdminAndMapsSource(t *testing.T) {
 		t.Fatalf("inverted range must be 400, got %d", out.Code)
 	}
 
-	// 来源下拉：四类 + 中文名。
+	// 来源下拉：四类赠送、管理员调整及对应中文名。
 	out = send("/admin/gift-records/sources")
 	if out.Code != http.StatusOK {
 		t.Fatalf("sources must be 200, got %d", out.Code)
@@ -258,8 +258,8 @@ func TestGiftRecordListEndpointRequiresAdminAndMapsSource(t *testing.T) {
 	if err := json.Unmarshal(out.Body.Bytes(), &sourcePayload); err != nil {
 		t.Fatalf("decode sources: %v", err)
 	}
-	if len(sourcePayload.Data) != 4 {
-		t.Fatalf("sources must expose 4 entries, got %d", len(sourcePayload.Data))
+	if len(sourcePayload.Data) != 5 {
+		t.Fatalf("sources must expose 5 entries, got %d", len(sourcePayload.Data))
 	}
 	for _, option := range sourcePayload.Data {
 		if option.Label == "" {
