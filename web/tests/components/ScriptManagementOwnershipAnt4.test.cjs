@@ -186,6 +186,82 @@ test('EXE version history shows latest success and two previous native uploads, 
   assert.deepEqual(versionLabels(reopened), after)
 })
 
+test('EXE reactivation publishes a historical ID before the authoritative refresh without moving its upload record', async () => {
+  const active = nativeRelease(9, '7.0.0', true)
+  const historic = { ...nativeRelease(5, '6.0'), uploaderUsername: 'original-uploader' }
+  versionsFixture = [active, historic]
+  const { page, state } = await open(admin, 'admin')
+  let finishRead
+  nextVersionRead = () => new Promise(resolve => { finishRead = resolve })
+  uploadVersionFixture = async (_file, label) => {
+    assert.equal(label, '6.0.0')
+    versionsFixture = [{ ...active, isCurrent: false }, { ...historic, isCurrent: true }]
+    return okay(nativeRelease(5, '6.0', true))
+  }
+  await page.get('input[aria-label="EXE 版本号"]').setValue('6.0')
+  await state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
+  assert.equal(typeof finishRead, 'function')
+  state.openCreate()
+  await settle()
+  assert.equal(state.form.versionId, 5, 'an older release ID can now be current')
+  assert.deepEqual(state.versions.map(row => row.id), [9, 5], 'upload history remains sorted by original uploads')
+  assert.equal(state.versions[1].uploaderUsername, 'original-uploader')
+  state.retireEditor()
+  finishRead(okay(versionsFixture))
+  await settle()
+  assert.deepEqual(versionLabels(page), ['当前版本：6.0', '上次版本：7.0.0', '上上次版本：暂无'])
+})
+
+test('EXE reactivation does not overwrite an authoritative refresh observed during the upload', async () => {
+  const old = nativeRelease(5, '6.0.0')
+  const active = nativeRelease(9, '7.0.0', true)
+  const newer = nativeRelease(12, '8.0.0', true)
+  versionsFixture = [active, old]
+  const { page, state } = await open(admin, 'admin')
+  let finishUpload
+  uploadVersionFixture = () => new Promise(resolve => { finishUpload = resolve })
+  await page.get('input[aria-label="EXE 版本号"]').setValue('6.0')
+  const upload = state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
+  state.openCreate()
+  await settle()
+  assert.equal(state.form.versionId, 9)
+  versionsFixture = [newer, { ...active, isCurrent: false }, old]
+  await refreshScriptPage(page)
+  await settle()
+  assert.equal(state.form.versionId, 12, 'the open editor follows the latest confirmed current release')
+  let finishRead
+  nextVersionRead = () => new Promise(resolve => { finishRead = resolve })
+  finishUpload(okay({ ...old, isCurrent: true }))
+  await upload
+  assert.equal(state.currentNativeVersion.id, 12, 'late POST receipt does not replace a newer confirmed list')
+  finishRead(okay(versionsFixture))
+  await settle()
+  assert.equal(state.form.versionId, 12)
+})
+
+test('EXE upload conflict explains the occupied label without changing the current release', async () => {
+  versionsFixture = [nativeRelease(9, '7.0.0', true), nativeRelease(5, '6.0.0')]
+  const { page, state } = await open(admin, 'admin')
+  const input = page.get('input[aria-label="EXE 版本号"]')
+  const response = { status: 409, data: { code: 'SCRIPT_VERSION_CONFLICT', message: 'INTERNAL_FIXTURE_TEXT' } }
+  const file = new window.File(['MZ fixture'], 'fixture.exe')
+  for (const [label, reject] of [['6.0', false], ['6', true]]) {
+    await input.setValue(label)
+    uploadVersionFixture = async () => {
+      if (reject) throw { response }
+      return response
+    }
+    await state.handleUpload({ file })
+    await settle()
+    assert.match(page.find('[data-script-upload-error]').text(), /版本号已被其他 EXE 或兼容协议占用/)
+    assert.doesNotMatch(page.text(), /INTERNAL_FIXTURE_TEXT/)
+    assert.deepEqual(versionLabels(page), ['当前版本：7.0.0', '上次版本：6.0.0', '上上次版本：暂无'])
+  }
+  await input.setValue('5.0')
+  await settle()
+  assert.equal(page.find('[data-script-upload-error]').exists(), false)
+})
+
 test('EXE version history distinguishes missing releases from a read failure', async () => {
   versionsFixture = [nativeRelease(5, '2.0', true)]
   const { page } = await open(admin, 'admin')

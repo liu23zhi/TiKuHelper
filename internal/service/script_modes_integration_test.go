@@ -83,7 +83,19 @@ func TestManagedScriptPublishesByUploadOrderAndKeepsIssuedDownload(t *testing.T)
 		t.Fatalf("existing script bound to release %d, want %d, err=%v", stored.VersionID, second.ID, err)
 	}
 	checkDownload(oldTicket, first)
-	checkDownload(exchange(second), second)
+	secondTicket := exchange(second)
+	checkDownload(secondTicket, second)
+
+	republished, err := UploadScriptVersionWithDB(db, admin, "2", "renamed.exe", first.Data, true)
+	if err != nil || republished.ID != first.ID || republished.Filename != first.Filename {
+		t.Fatalf("identical historical package could not be selected: release=%+v err=%v", republished, err)
+	}
+	if err := db.First(&stored, script.ID).Error; err != nil || stored.VersionID != first.ID {
+		t.Fatalf("existing script bound to release %d, want %d, err=%v", stored.VersionID, first.ID, err)
+	}
+	checkDownload(oldTicket, first)
+	checkDownload(secondTicket, second)
+	checkDownload(exchange(first), first)
 
 	versions, err := ListScriptVersionsWithDB(db)
 	if err != nil || len(versions) != 3 {
@@ -91,11 +103,11 @@ func TestManagedScriptPublishesByUploadOrderAndKeepsIssuedDownload(t *testing.T)
 	}
 	for i, want := range []entity.ScriptVersion{second, first, oldest} {
 		actual := versions[i]
-		if actual.ID != want.ID || actual.Version != want.Version || actual.IsCurrent != (i == 0) || !actual.NativeLeaseProtocol {
-			t.Fatalf("version row %d = %+v, want release %d (%s), current=%t", i, actual, want.ID, want.Version, i == 0)
+		if actual.ID != want.ID || actual.Version != want.Version || actual.IsCurrent != (want.ID == first.ID) || !actual.NativeLeaseProtocol {
+			t.Fatalf("version row %d = %+v, want release %d (%s), current=%t", i, actual, want.ID, want.Version, want.ID == first.ID)
 		}
 	}
-	t.Log("upload 2.0 → 1.0: new launcher downloaded 1.0; already issued ticket kept the original 2.0 bytes; history ordered newest first")
+	t.Log("upload 2.0 → 1.0 made 1.0 current; reselecting 2.0 reused the original release and preserved existing tickets and history")
 }
 
 func TestManagedEscrowScriptCreateAndRelaunchShareAtomicState(t *testing.T) {

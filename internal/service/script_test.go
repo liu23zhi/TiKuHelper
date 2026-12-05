@@ -243,8 +243,8 @@ func TestUploadScriptVersionEquivalentNumericLabelsConflictWithoutSwitchingCurre
 		t.Fatal(err)
 	}
 	for _, equivalent := range []string{"6.0.0", "6"} {
-		if _, err := UploadScriptVersionWithDB(db, admin, equivalent, "duplicate.exe", []byte("MZduplicate"), true); err == nil {
-			t.Errorf("equivalent label %q bypassed the existing unique version constraint", equivalent)
+		if _, err := UploadScriptVersionWithDB(db, admin, equivalent, "duplicate.exe", []byte("MZduplicate"), true); !errors.Is(err, ErrScriptVersionConflict) {
+			t.Errorf("equivalent label %q with different bytes must return the version conflict: %v", equivalent, err)
 		}
 	}
 	rows, err := ListScriptVersionsWithDB(db)

@@ -37,6 +37,7 @@ const (
 	ScriptRunSessionTTL                = 150 * time.Minute
 	ScriptVersionMaxBytes        int64 = 64 << 20
 	scriptCreateOperation              = "script-create"
+	scriptVersionPublishLockKey        = "script_version_publish_lock_v1"
 	scriptNameMaxCharacters            = 128 // entity.UserScript.Name is varchar(128).
 )
 
@@ -51,6 +52,7 @@ var (
 	ErrScriptLauncherHTTPSRequired    = errors.New("当前站点无法生成 HTTPS 脚本地址，请通过 HTTPS 打开控制台后重试")
 	ErrScriptVersionRequired          = errors.New("脚本版本不能为空")
 	ErrScriptVersionInvalid           = errors.New("脚本版本无效")
+	ErrScriptVersionConflict          = errors.New("该版本号已有不同的 EXE 或兼容协议，请使用其他版本号。")
 	ErrScriptNativeVersionRequired    = errors.New("请先发布已验证支持新版脚本租约的原生 C 客户端")
 	ErrScriptBalanceInsufficient      = errors.New("余额不足，创建脚本需要预扣 ¥10")
 	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用或等待令牌过期")
@@ -228,6 +230,64 @@ func completeNumericScriptVersion(version string) string {
 	return version
 }
 
+// Old installations stored abbreviated numbers exactly as entered. Look up
+// only spellings that are now normalized to the incoming canonical label.
+func historicalScriptVersionLabels(version string) []string {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	minor := parts[0] + "." + parts[1]
+	if completeNumericScriptVersion(minor) != version {
+		return nil
+	}
+	labels := []string{minor}
+	if completeNumericScriptVersion(parts[0]) == version {
+		labels = append(labels, parts[0])
+	}
+	return labels
+}
+
+// Only metadata is needed to identify an immutable artifact. A canonical row
+// takes precedence over any earlier abbreviated rows with a different file.
+func findScriptVersionForUpload(tx *gorm.DB, upload entity.ScriptVersion) (entity.ScriptVersion, error) {
+	matches := func(row entity.ScriptVersion) bool {
+		return row.NativeLeaseProtocol == upload.NativeLeaseProtocol && row.SizeBytes == upload.SizeBytes &&
+			strings.EqualFold(row.SHA256, upload.SHA256)
+	}
+	query := func() *gorm.DB {
+		return tx.Omit("Data").Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var exact entity.ScriptVersion
+	chosen := query().Where("version = ?", upload.Version).Limit(1).Find(&exact)
+	if chosen.Error != nil {
+		return entity.ScriptVersion{}, chosen.Error
+	}
+	if chosen.RowsAffected == 1 {
+		if matches(exact) {
+			return exact, nil
+		}
+		return entity.ScriptVersion{}, ErrScriptVersionConflict
+	}
+	aliases := historicalScriptVersionLabels(upload.Version)
+	if len(aliases) == 0 {
+		return entity.ScriptVersion{}, nil
+	}
+	var historical []entity.ScriptVersion
+	if err := query().Where("version IN ?", aliases).Order("id DESC").Find(&historical).Error; err != nil {
+		return entity.ScriptVersion{}, err
+	}
+	for _, row := range historical {
+		if matches(row) {
+			return row, nil
+		}
+	}
+	if len(historical) > 0 {
+		return entity.ScriptVersion{}, ErrScriptVersionConflict
+	}
+	return entity.ScriptVersion{}, nil
+}
+
 func UploadScriptVersionWithDB(db *gorm.DB, admin entity.User, version, filename string, data []byte, nativeLease ...bool) (entity.ScriptVersion, error) {
 	if !isAdminUser(admin) {
 		return entity.ScriptVersion{}, ErrScriptForbidden
@@ -245,17 +305,51 @@ func UploadScriptVersionWithDB(db *gorm.DB, admin entity.User, version, filename
 	}
 	sum := sha256.Sum256(data)
 	native := len(nativeLease) == 1 && nativeLease[0]
-	result := entity.ScriptVersion{Version: version, Filename: safeScriptFilename(filename), SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(data)), Data: append([]byte(nil), data...), IsCurrent: true, NativeLeaseProtocol: native, CreatedBy: admin.ID}
+	upload := entity.ScriptVersion{Version: version, Filename: safeScriptFilename(filename), SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(data)), IsCurrent: true, NativeLeaseProtocol: native, CreatedBy: admin.ID}
+	var result entity.ScriptVersion
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&entity.ScriptVersion{}).Where("is_current = ? AND native_lease_protocol = ?", true, native).Update("is_current", false).Error; err != nil {
+		// Serialize every publisher before looking up versions, including first
+		// publication and simultaneous requests in the two compatibility lanes.
+		// The no-op upsert locks one existing-table key in a stable order across
+		// app instances; it never overwrites a version or a real setting.
+		lock := entity.SystemSetting{Key: scriptVersionPublishLockKey}
+		if err := tx.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"key"}),
+		}).Create(&lock).Error; err != nil {
 			return err
 		}
-		if err := tx.Create(&result).Error; err != nil {
+		reuse, err := findScriptVersionForUpload(tx, upload)
+		if err != nil {
 			return err
+		}
+		current := tx.Model(&entity.ScriptVersion{}).Where("is_current = ? AND native_lease_protocol = ?", true, native)
+		if reuse.ID != 0 {
+			current = current.Where("id <> ?", reuse.ID)
+		}
+		if err := current.UpdateColumn("is_current", false).Error; err != nil {
+			return err
+		}
+		if reuse.ID == 0 {
+			result = upload
+			result.Data = append([]byte(nil), data...)
+			if err := tx.Create(&result).Error; err != nil {
+				return err
+			}
+		} else {
+			// Make the original record current without changing its bytes,
+			// filename, publisher or binding for already-issued tickets.
+			if !reuse.IsCurrent {
+				if err := tx.Model(&entity.ScriptVersion{}).Where("id = ?", reuse.ID).UpdateColumn("is_current", true).Error; err != nil {
+					return err
+				}
+			}
+			result = reuse
+			result.IsCurrent = true
+			result.Data = append([]byte(nil), data...)
 		}
 		// Only advance the compatible lane. Uploading a frozen/legacy binary
 		// cannot silently replace the native runtime for managed scripts.
-		target := tx.Model(&entity.UserScript{}).Where("deleted_at IS NULL")
+		target := tx.Model(&entity.UserScript{}).Where("deleted_at IS NULL AND version_id <> ?", result.ID)
 		if native {
 			target = target.Where("billing_mode IN ?", []string{entity.ScriptBillingModeEscrow, entity.ScriptBillingModeActivation})
 		} else {
