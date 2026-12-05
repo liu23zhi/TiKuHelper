@@ -201,6 +201,56 @@ test('EXE version history distinguishes missing releases from a read failure', a
   assert.deepEqual(versionLabels(page), ['当前版本：暂无', '上次版本：暂无', '上上次版本：暂无'])
 })
 
+test('EXE upload records show only version, time and uploader in the administrator view', async t => {
+  const uploadTime = '2026-12-06T01:15:30Z'
+  const priorTime = '2026-12-05T11:05:00Z'
+  const uploadRow = (id, version, date, createdBy, uploaderUsername, current) => ({
+    ...nativeRelease(id, version, current), createdAt: date, createdBy, uploaderUsername,
+    sha256: 'not-a-displayed-column', filename: 'not-a-displayed-file.exe',
+  })
+  const old = uploadRow(7, '2.0', priorTime, 89, undefined, true)
+  versionsFixture = [old, { ...uploadRow(6, 'legacy', priorTime, 99, 'legacy_admin'), nativeLeaseProtocol: false }]
+  const { page, state } = await open(admin, 'admin')
+  const panel = page.find('.exe-upload-records')
+  t.diagnostic('上传记录入口：' + (panel.exists() ? '可见' : '未显示'))
+  assert.ok(panel.exists(), 'administrator upload records entry is present')
+  await panel.get('[role="button"]').trigger('click')
+  await settle()
+  const expectedColumns = ['版本号', '上传时间', '上传用户']
+  const columns = () => panel.findAll('thead th').map(node => node.text())
+  const records = () => panel.findAll('tbody tr[data-row-key]').map(tr => tr.findAll('td').map(td => td.text()))
+  const format = time => new Date(time).toLocaleString('zh-CN', { hour12: false })
+  assert.deepEqual(columns(), expectedColumns)
+  assert.deepEqual(records(), [['2.0', format(priorTime), '用户 ID：89']])
+
+  uploadVersionFixture = async () => {
+    const uploaded = uploadRow(8, '1.0', uploadTime, 111, 'fixture_admin', true)
+    versionsFixture = [uploaded, { ...old, isCurrent: false }]
+    return okay(uploaded)
+  }
+  await page.get('input[aria-label="EXE 版本号"]').setValue('1.0')
+  await state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
+  await settle()
+  const after = [['1.0', format(uploadTime), 'fixture_admin'], ['2.0', format(priorTime), '用户 ID：89']]
+  t.diagnostic('列：' + JSON.stringify(columns()))
+  t.diagnostic('上传后：' + JSON.stringify(records()))
+  assert.deepEqual(records(), after)
+  await refreshScriptPage(page)
+  await settle()
+  assert.deepEqual(records(), after)
+
+  versionsFixture = []
+  await refreshScriptPage(page)
+  await settle()
+  assert.match(panel.text(), /暂无上传记录/)
+  assert.deepEqual(records(), [])
+
+  for (const account of [admin, normal]) {
+    const { page: personalPage } = await open(account, 'self')
+    assert.equal(personalPage.find('.exe-upload-records').exists(), false)
+  }
+})
+
 test('admin script management always reads all scripts and has no scope switch', async () => {
   holdReads = holdAccountReads = true
   const { page } = await open()

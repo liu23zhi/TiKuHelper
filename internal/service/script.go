@@ -183,9 +183,31 @@ type ScriptExchangeResult struct {
 	NotifyOnDenied      bool           `json:"-"`
 }
 
+const scriptVersionListColumns = "sv.id, sv.version, sv.filename, sv.sha256, sv.size_bytes, sv.is_current, sv.native_lease_protocol, sv.created_by, sv.created_at"
+
+func scriptVersionListQuery(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).Table(entity.TableNameScriptVersion + " AS sv").Order("sv.id DESC")
+}
+
 func ListScriptVersionsWithDB(db *gorm.DB) ([]entity.ScriptVersion, error) {
-	var versions []entity.ScriptVersion
-	err := db.Session(&gorm.Session{NewDB: true}).Select("id", "version", "filename", "sha256", "size_bytes", "is_current", "native_lease_protocol", "created_by", "created_at").Order("id desc").Find(&versions).Error
+	versions := make([]entity.ScriptVersion, 0)
+	err := scriptVersionListQuery(db).Select(scriptVersionListColumns).Find(&versions).Error
+	return versions, err
+}
+
+type ScriptVersionUploadRecord struct {
+	entity.ScriptVersion
+	UploaderUsername string `json:"uploaderUsername,omitempty"`
+}
+
+// ListScriptVersionUploadsWithDB enriches the admin list without dropping releases
+// whose uploader no longer has a visible user record.
+func ListScriptVersionUploadsWithDB(db *gorm.DB) ([]ScriptVersionUploadRecord, error) {
+	versions := make([]ScriptVersionUploadRecord, 0)
+	err := scriptVersionListQuery(db).
+		Select(scriptVersionListColumns + ", COALESCE(uploader.username, '') AS uploader_username").
+		Joins("LEFT JOIN " + entity.TableNameUser + " AS uploader ON uploader.id = sv.created_by AND uploader.deleted_at IS NULL").
+		Find(&versions).Error
 	return versions, err
 }
 

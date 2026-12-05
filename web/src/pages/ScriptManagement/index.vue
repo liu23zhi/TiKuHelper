@@ -92,6 +92,22 @@
       </p>
       <p v-if="uploadGate.message" class="hint upload-gate" role="status" aria-live="polite">{{ uploadGate.message }}</p>
       <p class="hint">{{ scriptAdminAction.hint }}</p>
+      <a-collapse class="exe-upload-records" ghost>
+        <a-collapse-panel key="exe-upload-records" header="上传记录">
+          <a-table
+            v-if="versionReadState !== 'error'"
+            :columns="uploadRecordColumns"
+            :data-source="versionReadState === 'ready' ? uploadRecordRows : []"
+            :loading="versionReadState === 'loading'"
+            :pagination="{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }"
+            :locale="{ emptyText: '暂无上传记录' }"
+            row-key="id"
+            table-layout="fixed"
+            size="small"
+          />
+          <p v-else class="hint">上传记录读取失败，请刷新重试。</p>
+        </a-collapse-panel>
+      </a-collapse>
     </ConsolePanel>
 
     <!-- 诉求 ④：域名语法重写为 `*.a.com`（泛域名）/ `a.com/*`（路径通配，可指定端口），旧格式全部舍弃。
@@ -665,6 +681,17 @@ const uploadGate = computed(() => describeScriptUploadGate({ uploading: uploadin
 const nativeVersions = computed(() => versions.value.filter((item) => item.nativeLeaseProtocol === true))
 const currentNativeVersion = computed(() => nativeVersions.value.find((item) => item.isCurrent === true))
 const previousNativeVersions = computed(() => nativeVersions.value.filter((item) => item.isCurrent === false).slice(0, 2))
+const uploadRecordColumns = [
+  { title: '版本号', dataIndex: 'version' },
+  { title: '上传时间', dataIndex: 'uploadedAt' },
+  { title: '上传用户', dataIndex: 'uploader' },
+]
+const uploadRecordRows = computed(() => nativeVersions.value.map((release) => ({
+  id: release.id,
+  version: release.version,
+  uploadedAt: formatDateTime(release.createdAt),
+  uploader: release.uploaderUsername || (release.createdBy ? `用户 ID：${release.createdBy}` : '—'),
+})))
 // 诉求 ⑤：用户可选的格式来自管理员配置，且只保留能解析的新语法条目。
 const domainFormatOptions = computed(() => domainFormats.value.filter(Boolean))
 const authorizationDomainFormats = computed(() => domainFormatOptions.value.length ? domainFormatOptions.value : [{ raw: `${window.location.host}/*`, host: window.location.host, kind: 'path', slot: 'suffix' }])
@@ -1658,6 +1685,8 @@ onBeforeUnmount(() => { alive = false; mounted = false; retireScope() })
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .upload-history { margin-block-start: 8px; }
+.exe-upload-records { margin-block-start: 8px; }
+.exe-upload-records :deep(.ant-table-cell) { overflow-wrap: anywhere; }
 .upload-result { max-width: 100%; overflow-wrap: anywhere; }
 .domain-settings-actions { margin-top: 12px; }
 .denied-domain-field { margin-top: 20px; }

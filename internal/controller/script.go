@@ -62,16 +62,21 @@ func ScriptProxyHTTPS(proxies []string) gin.HandlerFunc {
 }
 
 func ScriptVersionList(c *gin.Context) {
-	if _, ok := currentOperator(c); !ok {
+	c.Header("Cache-Control", "no-store")
+	operator, ok := currentOperator(c)
+	if !ok {
 		return
 	}
-	items, err := service.ListScriptVersionsWithDB(scriptDB())
+	var items any
+	var err error
+	if isAdminUser(&operator) {
+		items, err = service.ListScriptVersionUploadsWithDB(scriptDB())
+	} else {
+		items, err = service.ListScriptVersionsWithDB(scriptDB())
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本版本失败"})
 		return
-	}
-	if items == nil {
-		items = []entity.ScriptVersion{}
 	}
 	c.JSON(http.StatusOK, items)
 }
