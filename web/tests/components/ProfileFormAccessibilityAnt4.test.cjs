@@ -386,8 +386,24 @@ test('Profile balance preview prefers above but flips below if the viewport top 
   assert.ok(details.classList.contains('balance-details--below'), 'near the viewport top the preview flips below')
 })
 
+test('Profile balance hover shows script escrow last without adding it to the headline', async t => {
+  me = { ...ORDINARY, balance: 80, giftBalance: 16, scriptEscrowBalance: '12.345678' }
+  const { first } = await open()
+  const balance = balanceControls(first.element)
+  balancePointer(balance.trigger.closest('.ant-card'), 'pointerenter', 'mouse'); await settle()
+  assert.equal(visible(balance.details), true)
+  const rows = [...balance.details.children].map(element => compact(element.textContent))
+  t.diagnostic(JSON.stringify({ total: balance.total(), rows }))
+  assert.equal(balance.total(), '¥ 96')
+  assert.deepEqual(rows, ['充值本金（可退款）', '¥ 80', '赠送余额（不可退款）', '¥ 16', '脚本指令冻结余额', '¥ 12.345678'])
+  assert.ok(balance.details.lastElementChild.hasAttribute('data-profile-private'))
+  me = { ...me, scriptEscrowBalance: '0.000000' }
+  button(first.element, '刷新').click(); await settle()
+  assert.equal(balance.values().at(-1), '¥ 0')
+})
+
 test('Profile balance is closed by default; named, independent controls handle hover, keyboard dismissal and repeated tap', async () => {
-  me = { ...ORDINARY, balance: 96, giftBalance: 0 }
+  me = { ...ORDINARY, balance: 96, giftBalance: 0, scriptEscrowBalance: '0.000000' }
   const { host, first } = await open({ many: true })
   const second = await addSecond(host)
   const a = balanceControls(first.element), b = balanceControls(second.element)
@@ -402,8 +418,8 @@ test('Profile balance is closed by default; named, independent controls handle h
   assert.equal(a.trigger.getAttribute('aria-expanded'), 'true')
   assert.equal(visible(a.details), true)
   assert.equal(visible(b.details), false)
-  assert.deepEqual(a.values(), ['¥ 96', '¥ 0'])
-  assert.equal(compact(a.details.textContent), '充值本金（可退款）¥ 96赠送余额（不可退款）¥ 0')
+  assert.deepEqual(a.values(), ['¥ 96', '¥ 0', '¥ 0'])
+  assert.equal(compact(a.details.textContent), '充值本金（可退款）¥ 96赠送余额（不可退款）¥ 0脚本指令冻结余额¥ 0')
   balancePointer(card, 'pointerleave', 'mouse'); await settle()
   assert.equal(visible(a.details), false)
   const refresh = button(first.element, '刷新')
@@ -452,10 +468,10 @@ test('Profile balance distinguishes loading, request failure, missing buckets, i
   const balance = balanceControls(first.element)
   assert.equal(balance.total(), '余额加载中…')
   balance.trigger.focus(); await settle()
-  assert.deepEqual(balance.values(), ['余额加载中…', '余额加载中…'])
+  assert.deepEqual(balance.values(), ['余额加载中…', '余额加载中…', '余额加载中…'])
   pendingMe.shift()({ message: 'SYNTHETIC_PRIVATE_RAW' }, 422); await settle()
   assert.equal(balance.total(), '余额加载失败')
-  assert.deepEqual(balance.values(), ['余额加载失败', '余额加载失败'])
+  assert.deepEqual(balance.values(), ['余额加载失败', '余额加载失败', '余额加载失败'])
   assert.equal(first.element.textContent.includes('SYNTHETIC_PRIVATE_RAW'), false)
   const refresh = button(first.element, '刷新')
   const read = async (snapshot) => {
@@ -465,18 +481,18 @@ test('Profile balance distinguishes loading, request failure, missing buckets, i
   }
   await read({ ...ORDINARY, balance: '999999999999.000001', giftBalance: '0.000001' })
   assert.equal(balance.total(), '¥ 999999999999.000002')
-  assert.deepEqual(balance.values(), ['¥ 999999999999.000001', '¥ 0.000001'])
+  assert.deepEqual(balance.values(), ['¥ 999999999999.000001', '¥ 0.000001', '余额数据缺失'])
   assert.equal(first.vm.currentUser.balance, '999999999999.000001')
   assert.equal(first.vm.currentUser.giftBalance, '0.000001')
   await read({ ...ORDINARY, balance: -0.000001 })
   assert.equal(balance.total(), '余额数据缺失')
-  assert.deepEqual(balance.values(), ['¥ -0.000001', '余额数据缺失'])
+  assert.deepEqual(balance.values(), ['¥ -0.000001', '余额数据缺失', '余额数据缺失'])
   await read({ ...ORDINARY, balance: 'invalid', giftBalance: 0 })
   assert.equal(balance.total(), '余额数据异常')
-  assert.deepEqual(balance.values(), ['余额数据异常', '¥ 0'])
+  assert.deepEqual(balance.values(), ['余额数据异常', '¥ 0', '余额数据缺失'])
   await read({ ...ORDINARY, balance: -0.000001, giftBalance: 0.000001 })
   assert.equal(balance.total(), '¥ 0')
-  assert.deepEqual(balance.values(), ['¥ -0.000001', '¥ 0.000001'])
+  assert.deepEqual(balance.values(), ['¥ -0.000001', '¥ 0.000001', '余额数据缺失'])
 })
 
 test('T13 card baseline: four named regions stay visible through the common read without sharing one card', async () => {

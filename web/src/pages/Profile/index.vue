@@ -46,6 +46,8 @@
             <dd data-profile-private>{{ balanceDisplay.principal }}</dd>
             <dt>赠送余额（不可退款）</dt>
             <dd data-profile-private>{{ balanceDisplay.gift }}</dd>
+            <dt>脚本指令冻结余额</dt>
+            <dd data-profile-private>{{ balanceDisplay.scriptEscrow }}</dd>
           </dl>
         </a-card>
         <a-card :bordered="false" class="summary-card">

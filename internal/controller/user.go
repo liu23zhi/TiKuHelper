@@ -396,13 +396,18 @@ func UserInfo(c *gin.Context) {
 
 	// 普通用户也需要知道当前生效的充值下限，避免管理员调整后页面仍按旧默认值提交。
 	// 读取失败时使用服务层默认值，不影响用户信息接口本身。
-	minimum := service.GetMinRechargeAmountWithDB(withDatabasePriority(dao.User.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow))
+	db := withDatabasePriority(dao.User.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+	minimum := service.GetMinRechargeAmountWithDB(db)
 	response := struct {
 		*entity.User
-		MinRechargeAmount float64    `json:"minRechargeAmount"`
-		BanReason         string     `json:"banReason,omitempty"`
-		BanExpiresAt      *time.Time `json:"banExpiresAt,omitempty"`
+		MinRechargeAmount   float64    `json:"minRechargeAmount"`
+		ScriptEscrowBalance string     `json:"scriptEscrowBalance,omitempty"`
+		BanReason           string     `json:"banReason,omitempty"`
+		BanExpiresAt        *time.Time `json:"banExpiresAt,omitempty"`
 	}{User: user, MinRechargeAmount: minimum}
+	// An unavailable escrow read is not a confirmed zero and must not block
+	// the rest of the user's profile.
+	response.ScriptEscrowBalance, _ = service.GetUserScriptEscrowBalanceWithDB(db, user.ID)
 	if ban := currentUserBanNotice(c, user); ban != nil {
 		response.BanReason = ban.Reason
 		response.BanExpiresAt = ban.ExpiresAt
