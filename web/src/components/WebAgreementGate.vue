@@ -30,9 +30,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, provide, readonly, ref, shallowRef, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { isWebAgreementRelease, requestWebAgreement } from '../api/WebAgreementApi'
+import { isWebAgreementRelease, readWebAgreementAccountConsent, requestWebAgreement, webAgreementAccountConsentKey } from '../api/WebAgreementApi'
 import { clearStoredCurrentUser, useCurrentUserDisplay } from '../utils/currentUser'
 import { currentUserIdentity } from '../utils/currentUserScope'
 
@@ -47,6 +47,8 @@ const ownerKey = computed(() => scope.value === 'account' ? 'account:' + identit
 const phase = ref('loading')
 const agreement = ref(null)
 const confirmedUserId = ref(null)
+const accountConsent = shallowRef(null)
+provide(webAgreementAccountConsentKey, readonly(accountConsent))
 const feedback = ref('')
 const dialog = ref(null)
 const titleId = 'web-agreement-title-' + useId()
@@ -89,6 +91,7 @@ function check(message = '') {
   phase.value = 'loading'
   agreement.value = null
   confirmedUserId.value = null
+  accountConsent.value = null
   feedback.value = message
   if (scope.value === 'account' && !identity.value) {
     phase.value = 'session-changed'
@@ -113,6 +116,7 @@ function check(message = '') {
         return
       }
       confirmedUserId.value = data.userId
+      accountConsent.value = readWebAgreementAccountConsent(data)
     }
     agreement.value = data.agreement
     phase.value = data.agreement === null || data.accepted ? 'clear' : 'consent'
@@ -141,6 +145,7 @@ function agree() {
       saveFailed()
       return
     }
+    if (scope.value === 'account') accountConsent.value = readWebAgreementAccountConsent(data)
     phase.value = 'clear'
   }, saveFailed)
 }
@@ -166,6 +171,7 @@ function trapTab(event) {
 
 watch(ownerKey, () => {
   cancelRequest()
+  accountConsent.value = null
   if (scope.value) check()
 }, { immediate: true, flush: 'sync' })
 watch([dialog, phase], ([element, next]) => {

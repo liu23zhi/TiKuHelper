@@ -7,7 +7,6 @@
   >
     <ConsolePageHeading title="个人中心" description="查看账号状态，更新个人资料与登录绑定信息。">
       <template #actions>
-        <WebAgreementReview />
         <a-button @click="renderHandlers.loadProfile" :loading="loading">刷新</a-button>
       </template>
     </ConsolePageHeading>
@@ -67,6 +66,8 @@
           <div class="summary-hint">{{ deviceLimitHint }}</div>
         </a-card>
     </ConsoleSummaryGrid>
+
+    <WebAgreementReview v-if="profileReady" :heading-id="fieldId('agreement-heading')" :user-id="Number(currentUser.id)" />
 
     <section class="account-settings" :aria-labelledby="fieldId('settings-heading')">
       <header class="account-settings-heading">

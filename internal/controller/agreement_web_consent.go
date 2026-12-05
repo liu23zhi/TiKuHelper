@@ -66,12 +66,12 @@ func handleWebAgreement(c *gin.Context, userID int32) {
 	}
 
 	if c.Request.Method == http.MethodGet {
-		release, acceptedAt, err := store.WebAgreementStatus(principal, now)
+		release, receipt, err := store.WebAgreementStatus(principal, now)
 		if err != nil {
 			agreementFail(c, op, err)
 			return
 		}
-		out := gin.H{"agreement": nil, "accepted": acceptedAt != nil}
+		out := gin.H{"agreement": nil, "accepted": receipt != nil}
 		if release.ID != 0 {
 			out["agreement"] = gin.H{"version": release.Version, "summary": release.Summary, "body": release.Body,
 				"publishedAt": release.PublishedAt, "content_hash": service.AgreementContentHash(release.Body)}
@@ -79,8 +79,11 @@ func handleWebAgreement(c *gin.Context, userID int32) {
 		if userID > 0 {
 			out["userId"] = userID
 		}
-		if acceptedAt != nil {
-			out["acceptedAt"] = *acceptedAt
+		if receipt != nil {
+			out["acceptedAt"] = receipt.AcceptedAt
+			if userID > 0 && receipt.AcceptedIP != nil {
+				out["acceptedIp"] = *receipt.AcceptedIP
+			}
 		}
 		c.JSON(http.StatusOK, out)
 		return
@@ -118,8 +121,10 @@ func handleWebAgreement(c *gin.Context, userID int32) {
 		in = accountInput.document
 	}
 
-	freshCookie := ""
-	if userID == 0 {
+	freshCookie, sourceIP := "", ""
+	if userID > 0 {
+		sourceIP = agreementSource(c)
+	} else {
 		source := agreementSource(c)
 		if source == "" {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"operation": op, "code": "source_unavailable"})
@@ -140,7 +145,7 @@ func handleWebAgreement(c *gin.Context, userID int32) {
 			principal.BrowserDigest, principal.BrowserExpires = util.WebAgreementBrowserProof(freshCookie, now)
 		}
 	}
-	receipt, err := store.AcceptWebAgreement(principal, in.Version, in.Hash, now)
+	receipt, err := store.AcceptWebAgreement(principal, in.Version, in.Hash, now, sourceIP)
 	if err != nil {
 		agreementFail(c, op, err)
 		return
@@ -153,6 +158,9 @@ func handleWebAgreement(c *gin.Context, userID int32) {
 	out := gin.H{"accepted": true, "version": in.Version, "content_hash": receipt.ContentHash, "acceptedAt": receipt.AcceptedAt}
 	if userID > 0 {
 		out["userId"] = userID
+		if receipt.AcceptedIP != nil {
+			out["acceptedIp"] = *receipt.AcceptedIP
+		}
 	}
 	c.JSON(http.StatusOK, out)
 }
