@@ -13,9 +13,16 @@
 
 const EXE_SUFFIX = '.exe'
 
+/** Numeric shorthand expands to three segments; descriptive and existing full labels are unchanged. */
+export function completeScriptVersionLabel(value) {
+  const label = String(value ?? '').trim()
+  if (!/^[0-9]+(?:\.[0-9]+)?$/.test(label)) return label
+  return label + (label.includes('.') ? '.0' : '.0.0')
+}
+
 /** 版本号规则（与后端 UploadScriptVersionWithDB 的校验对齐：非空、≤64、不含 \ / 与控制字符）。 */
 export function validateScriptVersionLabel(value) {
-  const text = String(value ?? '').trim()
+  const text = completeScriptVersionLabel(value)
   if (!text) return '请填写 EXE 版本号'
   if (text.length > 64) return '版本号不能超过 64 个字符'
   if (text.includes('\\') || text.includes('/')) return '版本号不能包含斜杠或反斜杠'

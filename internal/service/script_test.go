@@ -195,6 +195,64 @@ func TestUploadScriptVersionRejectsNonExecutableAndKeepsCurrentVersion(t *testin
 	}
 }
 
+func TestUploadScriptVersionCompletesNumericLabels(t *testing.T) {
+	db := newScriptTestDB(t)
+	admin := entity.User{Username: "version-admin", Role: "admin"}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{" 5 ", "5.0.0"},
+		{" 6.0 ", "6.0.0"},
+		{"7.1.2", "7.1.2"},
+		{"8.1-rc1", "8.1-rc1"},
+		{"v9.0", "v9.0"},
+		{"10.0.1.0", "10.0.1.0"},
+		{strings.Repeat("1", 60), strings.Repeat("1", 60) + ".0.0"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			release, err := UploadScriptVersionWithDB(db, admin, tc.input, "fixture.exe", []byte("MZfixture"), true)
+			if err != nil || release.Version != tc.want {
+				t.Fatalf("uploaded label = %q, want %q, err=%v", release.Version, tc.want, err)
+			}
+			var stored entity.ScriptVersion
+			if err := db.First(&stored, release.ID).Error; err != nil || stored.Version != tc.want || !stored.IsCurrent {
+				t.Fatalf("stored label = %q current=%t, want %q current=true, err=%v", stored.Version, stored.IsCurrent, tc.want, err)
+			}
+		})
+	}
+	if _, err := UploadScriptVersionWithDB(db, admin, strings.Repeat("1", 61), "fixture.exe", []byte("MZfixture"), true); !errors.Is(err, ErrScriptVersionInvalid) {
+		t.Fatalf("expected the completed label to respect the 64-byte limit, got %v", err)
+	}
+}
+
+func TestUploadScriptVersionEquivalentNumericLabelsConflictWithoutSwitchingCurrent(t *testing.T) {
+	db := newScriptTestDB(t)
+	admin := entity.User{Username: "version-admin", Role: "admin"}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UploadScriptVersionWithDB(db, admin, "6.0", "first.exe", []byte("MZfirst"), true); err != nil {
+		t.Fatal(err)
+	}
+	current, err := UploadScriptVersionWithDB(db, admin, "6.1.0", "current.exe", []byte("MZcurrent"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, equivalent := range []string{"6.0.0", "6"} {
+		if _, err := UploadScriptVersionWithDB(db, admin, equivalent, "duplicate.exe", []byte("MZduplicate"), true); err == nil {
+			t.Errorf("equivalent label %q bypassed the existing unique version constraint", equivalent)
+		}
+	}
+	rows, err := ListScriptVersionsWithDB(db)
+	if err != nil || len(rows) != 2 || rows[0].ID != current.ID || !rows[0].IsCurrent || rows[1].IsCurrent {
+		t.Fatalf("failed duplicate uploads must not insert a release or change the current version: %+v, err=%v", rows, err)
+	}
+}
+
 func TestScriptExchangeTicketKeepsVersionAcrossUpload(t *testing.T) {
 	db := newScriptTestDB(t)
 	admin := entity.User{Username: "admin", Role: "admin", Balance: 100}

@@ -70,7 +70,7 @@
          这个面板就是管理视图的主操作，标题与提示都按这个语义写死。 -->
     <ConsolePanel v-if="isAdmin" title="管理员上传 EXE" description="上传后自动发布为最新版本；已有托管脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
       <a-space wrap>
-        <a-input :id="fieldId('uploadVersion')" :value="uploadVersion" :onUpdate:value="pageEntry.bind(setUploadVersion)" aria-label="EXE 版本号" placeholder="版本号，例如 1.0.0" style="width: 180px" :disabled="uploading" />
+        <a-input :id="fieldId('uploadVersion')" :value="uploadVersion" :onUpdate:value="pageEntry.bind(setUploadVersion)" :onBlur="pageEntry.bind(completeUploadVersion)" aria-label="EXE 版本号" placeholder="版本号，例如 1.0.0" style="width: 180px" :disabled="uploading" />
         <a-upload :show-upload-list="false" accept=".exe,application/vnd.microsoft.portable-executable" :custom-request="pageEntry.bind(handleUpload)" :disabled="uploadGate.disabled">
           <a-button type="primary" :loading="uploading" :disabled="uploadGate.disabled">
             <UploadOutlined />上传 EXE
@@ -88,7 +88,7 @@
       <!-- 诉求 ①：去掉「确认该原生 C 版本已验证新版租约」勾选框后，版本号是唯一必填项。
            缺什么必须写清（不是「请填写完整」）；这条提示同时充当 disabled 的原因说明。 -->
       <p class="hint" role="status" aria-live="polite">
-        <strong>必填：版本号</strong>（最多 64 个字符，不能含斜杠）。版本号只作标记；脚本使用最后一次成功上传的 EXE，不按版本号大小排序。
+        <strong>必填：版本号</strong>（最多 64 个字符，不能含斜杠）。数字短版本会自动补成三段，例如 6.0 → 6.0.0。版本号只作标记；脚本使用最后一次成功上传的 EXE，不按版本号大小排序。
       </p>
       <p v-if="uploadGate.message" class="hint upload-gate" role="status" aria-live="polite">{{ uploadGate.message }}</p>
       <p class="hint">{{ scriptAdminAction.hint }}</p>
@@ -514,7 +514,7 @@ import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scrip
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
 import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
-import { describeScriptAdminAction, describeScriptUploadGate } from '@/utils/scriptUploadGate.mjs'
+import { completeScriptVersionLabel, describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile, validateScriptVersionLabel } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
@@ -878,6 +878,7 @@ function setFormField(name, value) {
   form[name] = value
 }
 function setUploadVersion(value) { if (isAdmin.value && !uploading.value) uploadVersion.value = value }
+function completeUploadVersion() { setUploadVersion(completeScriptVersionLabel(uploadVersion.value)) }
 function setDomainText(value) { if (isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
 function setDeniedDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; deniedDomainText.value = value } }
 function setExpiryPolicy(kind, value) {
@@ -981,24 +982,26 @@ async function loadScripts() {
 async function handleUpload({ file, onSuccess, onError }) {
   if (!canAct() || !isAdmin.value || uploading.value) return
   const owns = captureOwner()
-  if (!String(file?.name || '').toLowerCase().endsWith('.exe')) {
-    const error = new Error('只允许上传 .exe 文件')
-    onError?.(error)
-    message.error(error.message)
+  const fileError = validateScriptUploadFile(file)
+  if (fileError) {
+    onError?.(new Error(fileError))
+    message.error(fileError)
     return
   }
-  if (!String(uploadVersion.value || '').trim()) {
-    const error = new Error('请先填写 EXE 版本号')
-    onError?.(error)
-    message.warning(error.message)
+  const version = completeScriptVersionLabel(uploadVersion.value)
+  const versionError = validateScriptVersionLabel(version)
+  if (versionError) {
+    onError?.(new Error(versionError))
+    message.warning(versionError)
     return
   }
+  setUploadVersion(version)
   // 诉求 ①：「确认该原生 C 版本已验证新版租约」勾选框已删除，这里不再有任何
   // nativeLeaseConfirmed 前置判断。上传仍按原生租约协议发布（nativeLeaseProtocol=true），
   // 因为本仓只发布原生 C EXE —— 那个事实由**服务端与版本列表**表达，不需要用户勾选确认。
   uploading.value = true
   try {
-    const response = await uploadScriptVersion(file, uploadVersion.value, true)
+    const response = await uploadScriptVersion(file, version, true)
     if (!owns()) return
     if (response?.status !== 200) throw new Error('上传 EXE 失败，请刷新核对版本。')
     const data = response.data || {}

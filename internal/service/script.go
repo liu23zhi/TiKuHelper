@@ -211,11 +211,28 @@ func ListScriptVersionUploadsWithDB(db *gorm.DB) ([]ScriptVersionUploadRecord, e
 	return versions, err
 }
 
+// completeNumericScriptVersion pads shorthand labels without reinterpreting
+// existing release tags or changing the spelling of a numeric component.
+func completeNumericScriptVersion(version string) string {
+	const digits = "0123456789"
+	major, minor, hasMinor := strings.Cut(version, ".")
+	if major == "" || strings.Trim(major, digits) != "" {
+		return version
+	}
+	if !hasMinor {
+		return version + ".0.0"
+	}
+	if minor != "" && strings.Trim(minor, digits) == "" {
+		return version + ".0"
+	}
+	return version
+}
+
 func UploadScriptVersionWithDB(db *gorm.DB, admin entity.User, version, filename string, data []byte, nativeLease ...bool) (entity.ScriptVersion, error) {
 	if !isAdminUser(admin) {
 		return entity.ScriptVersion{}, ErrScriptForbidden
 	}
-	version = strings.TrimSpace(version)
+	version = completeNumericScriptVersion(strings.TrimSpace(version))
 	filename = strings.TrimSpace(filename)
 	if version == "" {
 		return entity.ScriptVersion{}, ErrScriptVersionRequired

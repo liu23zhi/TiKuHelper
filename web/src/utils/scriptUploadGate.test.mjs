@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  completeScriptVersionLabel,
   describeScriptAdminAction,
   describeScriptUploadGate,
   validateScriptUploadFile,
@@ -26,6 +27,14 @@ test('去掉勾选后：只填版本号即可提交（不再有任何租约勾�
   assert.equal(withLegacyFlag.disabled, false, '租约勾选不得再参与 gate')
 })
 
+test('数字版本自动补足，完整版本和历史描述性标签不变', () => {
+  for (const [input, expected] of [
+    ['6', '6.0.0'], [' 6.0 ', '6.0.0'], ['6.0.4', '6.0.4'],
+    ['06.01', '06.01.0'], ['6.0.4.2', '6.0.4.2'],
+    ['release-v6.0', 'release-v6.0'], ['6.0-beta', '6.0-beta'], ['', ''],
+  ]) assert.equal(completeScriptVersionLabel(input), expected)
+})
+
 test('缺版本号时按钮 disabled，且文案指出缺的是版本号', () => {
   for (const version of ['', '   ', undefined, null]) {
     const gate = describeScriptUploadGate({ version })
@@ -41,6 +50,7 @@ test('版本号格式校验给出具体原因，不是「请填写完整」', ()
   assert.match(validateScriptVersionLabel('1\\0'), /斜杠/)
   assert.equal(validateScriptVersionLabel('1.0.0'), '')
   assert.equal(validateScriptVersionLabel('  v2  '), '')
+  assert.match(validateScriptVersionLabel('1'.repeat(61)), /64/, 'the limit applies after adding .0.0')
 })
 
 test('上传中不可重复提交，且文案说明正在上传', () => {

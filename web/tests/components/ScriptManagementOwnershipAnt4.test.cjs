@@ -151,7 +151,7 @@ test('EXE version history shows latest success and two previous native uploads, 
   nextVersionRead = () => new Promise(resolve => { resolvePublishedRead = resolve })
   uploadVersionFixture = async (sentFile, version, native) => {
     assert.equal(sentFile, file)
-    assert.equal(version, '1.0')
+    assert.equal(version, '1.0.0')
     assert.equal(native, true)
     const uploaded = nativeRelease(10, version, true)
     versionsFixture = [uploaded, legacy, nativeRelease(8, '2.0'), nativeRelease(7, '3.0'), nativeRelease(6, '4.0')]
@@ -170,8 +170,8 @@ test('EXE version history shows latest success and two previous native uploads, 
   state.retireEditor()
   resolvePublishedRead(okay(versionsFixture))
   await settle()
-  const after = ['当前版本：1.0', '上次版本：2.0', '上上次版本：3.0']
-  t.diagnostic('上传 1.0 后：' + JSON.stringify(versionLabels(page)))
+  const after = ['当前版本：1.0.0', '上次版本：2.0', '上上次版本：3.0']
+  t.diagnostic('上传 1.0.0 后：' + JSON.stringify(versionLabels(page)))
   assert.deepEqual(versionLabels(page), after)
 
   resolveStaleRead(okay(oldVersions))
@@ -223,15 +223,20 @@ test('EXE upload records show only version, time and uploader in the administrat
   assert.deepEqual(columns(), expectedColumns)
   assert.deepEqual(records(), [['2.0', format(priorTime), '用户 ID：89']])
 
-  uploadVersionFixture = async () => {
-    const uploaded = uploadRow(8, '1.0', uploadTime, 111, 'fixture_admin', true)
+  uploadVersionFixture = async (_file, version) => {
+    assert.equal(version, '6.0.0')
+    const uploaded = uploadRow(8, version, uploadTime, 111, 'fixture_admin', true)
     versionsFixture = [uploaded, { ...old, isCurrent: false }]
     return okay(uploaded)
   }
-  await page.get('input[aria-label="EXE 版本号"]').setValue('1.0')
+  const input = page.get('input[aria-label="EXE 版本号"]')
+  await input.setValue('6.0')
+  assert.equal(input.element.value, '6.0', 'typing keeps the partial value')
+  await input.trigger('blur')
+  assert.equal(input.element.value, '6.0.0', 'leaving the field completes the version')
   await state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
   await settle()
-  const after = [['1.0', format(uploadTime), 'fixture_admin'], ['2.0', format(priorTime), '用户 ID：89']]
+  const after = [['6.0.0', format(uploadTime), 'fixture_admin'], ['2.0', format(priorTime), '用户 ID：89']]
   t.diagnostic('列：' + JSON.stringify(columns()))
   t.diagnostic('上传后：' + JSON.stringify(records()))
   assert.deepEqual(records(), after)
