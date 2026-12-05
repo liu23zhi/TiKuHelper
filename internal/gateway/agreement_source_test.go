@@ -116,6 +116,23 @@ func TestRetentionPolicyWriteHasScopedAuditForwarding(t *testing.T) {
 	}
 }
 
+func TestWebAccountConsentUsesScopedGatewaySource(t *testing.T) {
+	config, err := embeddedTemplate("tiku-adapter.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalized := strings.Join(strings.Fields(string(config)), " ")
+	for _, want := range []string{
+		`~^0:POST:/api/user/agreement$ $realip_remote_addr;`,
+		`~^1:POST:/api/user/agreement$ $tiku_status_edge_ip;`,
+		`~^POST:/api/user/agreement$ "by=_tiku_agreement_gateway";`,
+	} {
+		if !strings.Contains(normalized, want) {
+			t.Errorf("gateway account consent source missing %s", want)
+		}
+	}
+}
+
 func TestDiagnosticStatusGatewaySourceNeverFallsBackToEdgeAddress(t *testing.T) {
 	config, err := embeddedTemplate("tiku-adapter.conf")
 	if err != nil {

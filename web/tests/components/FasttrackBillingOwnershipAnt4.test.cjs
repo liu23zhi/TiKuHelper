@@ -9,12 +9,12 @@ const adminA = { id: 91, role: 'admin', username: 'fixture-admin-a', balance: 1.
 const adminB = { id: 92, role: 'admin', username: 'fixture-admin-b', balance: 2.345678 }
 const record = () => ({ id: 8091, subject: 'SYNTHETIC_OWNER_BILLING', type: 'normal_search', direction: 'expense', amount: 0.123456, showInStatement: false })
 const ok = data => ({ status: 200, data })
-let pendingSaves = [], pendingOrders = [], pendingQR = [], orderMode = 'hold', wrapper
+let pendingSaves = [], pendingOrders = [], pendingQR = [], orderMode = 'hold', billingFixture, billingParams, wrapper
 const originalQR = QRCode.toDataURL
 const apiPath = path.join(root, 'src/api/TikuComponentApi.js'), api = new Module(apiPath); api.loaded = true
 api.exports = {
  getCurrentUser: () => Promise.resolve(ok(user.getStoredCurrentUser())),
- getBillingRecords: () => Promise.resolve(ok({ data: [record()], total: 1, page: 1, pageSize: 10 })),
+ getBillingRecords: params => { billingParams = params; return Promise.resolve(ok({ data: [billingFixture || record()], total: 1, page: 1, pageSize: 10 })) },
  getPaymentMethods: () => Promise.resolve(ok([{ id: 91, enabled: true, name: 'fixture-only', epayType: 'fixture', iconSvg: '' }])),
  getIpLocations: () => Promise.resolve(ok({})), getMyLocations: () => Promise.resolve(ok({})),
  updateBillingStatementVisibility: (id, show) => new Promise((resolve, reject) => pendingSaves.push({ id, show, resolve, reject })),
@@ -33,8 +33,21 @@ async function mountAs(component) {
 }
 afterEach(async () => {
  wrapper?.unmount(); wrapper = undefined; QRCode.toDataURL = originalQR
- pendingSaves = []; pendingOrders = []; pendingQR = []; orderMode = 'hold'
+ pendingSaves = []; pendingOrders = []; pendingQR = []; orderMode = 'hold'; billingFixture = billingParams = undefined
  await settle(); Antd.message.destroy(); Antd.Modal.destroyAll(); document.body.innerHTML = ''; user.clearStoredCurrentUser()
+})
+test('personal statement shows zero-rate script usage and its dedicated token label', async t => {
+ billingFixture = { ...record(), showInStatement: true, amount: 0, provider: 'script_answer', accessTokenName: '脚本：a',
+  detail: '脚本答题（一次性激活码 0X）', referenceNo: 'fixture-0x-request' }
+ await mountAs(Usage)
+ const row = wrapper.get('.personal-billing-table tr[data-row-key="8091"]')
+ const cells = row.findAll('td').map(cell => cell.text().replace(/\s+/g, ' ').trim())
+ t.diagnostic(JSON.stringify(cells))
+ assert.equal(billingParams.scope, 'self')
+ for (const expected of ['¥ 0', '脚本：a', '脚本答题（一次性激活码 0X）', 'fixture-0x-request']) {
+  assert.ok(cells.includes(expected), 'statement shows ' + expected)
+ }
+ assert.equal(wrapper.vm.currentUser.balance, adminA.balance)
 })
 test('late old-admin visibility success cannot repaint a new owner dialog or release its active save', async () => {
  await mountAs(Billing)

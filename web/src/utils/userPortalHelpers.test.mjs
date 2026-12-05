@@ -432,6 +432,21 @@ test('billing OCR fee metadata keeps the image URL and recognized character coun
   assert.match(html, /-¥ 0/)
 })
 
+test('zero-rate script billing uses an unsigned zero for the statement and its fee details', () => {
+  const record = {
+    type: 'normal_search',
+    provider: 'script_answer',
+    direction: 'expense',
+    amount: 0,
+    feeDetails: [{ provider: 'script_answer', providerLabel: '脚本答题', amount: 0 }],
+  }
+  assert.equal(buildBillingRecordAmountText(record), '¥ 0')
+  const detail = userPortalHelpers.buildBillingDetailViewModel(record)
+  assert.equal(detail.amount, '¥ 0')
+  assert.equal(detail.items[0].amount, '¥ 0')
+  assert.doesNotMatch(buildBillingRecordFeeDetailHtml(record), /-¥ 0/)
+})
+
 test('billing record fee details render friendly AI search and model call labels', () => {
   const record = {
     direction: 'expense',

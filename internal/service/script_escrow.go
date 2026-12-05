@@ -14,6 +14,7 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlog "gorm.io/gorm/logger"
 )
 
 const (
@@ -118,6 +119,31 @@ type ScriptEscrowMovement struct {
 
 func ScriptEscrowYuan(micros int64) float64 {
 	return float64(micros) / float64(ScriptEscrowMicrosPerYuan)
+}
+
+// GetUserScriptEscrowBalanceWithDB returns the owner's remaining script escrow
+// in exact yuan. Closing or disabled scripts still hold funds until release
+// zeros their canonical escrow row; legacy script reservations are not in it.
+func GetUserScriptEscrowBalanceWithDB(db *gorm.DB, ownerID int32) (string, error) {
+	if db == nil || ownerID <= 0 {
+		return "", ErrScriptEscrowInvalid
+	}
+	var balances []int64
+	if err := db.Session(&gorm.Session{NewDB: true, Logger: gormlog.Discard}).Model(&entity.ScriptEscrow{}).
+		Where("user_id = ? AND available_micros <> 0", ownerID).Pluck("available_micros", &balances).Error; err != nil {
+		return "", err
+	}
+	// A user may own multiple escrows; their sum can exceed an int64 even
+	// though each row is valid on its own.
+	var total, amount, remainder big.Int
+	for _, micros := range balances {
+		if micros < 0 || micros > maxScriptEscrowMicros {
+			return "", ErrScriptEscrowInvalid
+		}
+		total.Add(&total, amount.SetInt64(micros))
+	}
+	total.QuoRem(&total, big.NewInt(ScriptEscrowMicrosPerYuan), &remainder)
+	return fmt.Sprintf("%s.%06d", total.String(), remainder.Int64()), nil
 }
 
 func movementFromEscrowEntry(row entity.ScriptEscrowEntry, replayed bool) ScriptEscrowMovement {

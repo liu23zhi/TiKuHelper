@@ -822,6 +822,63 @@ func TestListBillingRecordsWithDBIncludesProviderLabelAndAccessTokenName(t *test
 	}
 }
 
+func TestBillingRecordShowsOwnedScriptNameForDedicatedToken(t *testing.T) {
+	db := newBillingRecordTestDB(t)
+	if err := db.AutoMigrate(&entity.UserScript{}); err != nil {
+		t.Fatal(err)
+	}
+	owner := seedBillingRecordUser(t, db, 2, "user")
+	other := seedBillingRecordUser(t, db, 3, "admin")
+	dedicated := seedBillingAccessToken(t, db, owner.ID, "script:71")
+	ordinary := seedBillingAccessToken(t, db, owner.ID, "script:72")
+	mismatched := seedBillingAccessToken(t, db, owner.ID, "script:73")
+	for _, token := range []struct{ id, scriptID int32 }{{dedicated.ID, 71}, {mismatched.ID, 73}} {
+		if err := db.Model(&entity.AccessToken{}).Where("id = ?", token.id).Update("script_id", token.scriptID).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted := time.Now().UTC()
+	for _, script := range []entity.UserScript{
+		{ID: 71, UserID: owner.ID, AccessTokenID: dedicated.ID, Name: "a", ShortCode: "fixture71", DeletedAt: &deleted},
+		{ID: 72, UserID: owner.ID, AccessTokenID: ordinary.ID, Name: "not-a-dedicated-token", ShortCode: "fixture72"},
+		{ID: 73, UserID: owner.ID, AccessTokenID: -1, Name: "wrong-token", ShortCode: "fixture73"},
+	} {
+		if err := db.Create(&script).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []entity.BillingRecord{
+		{UserID: owner.ID, AccessTokenID: dedicated.ID, Type: "normal_search", Provider: "script_answer", Amount: 0, RequestID: "zero-script", UnitPriceSnapshot: "script_mode=activation_code multiplier=0"},
+		{UserID: owner.ID, AccessTokenID: ordinary.ID, Type: "normal_search", Provider: "icodef", Amount: 1, RequestID: "ordinary"},
+		{UserID: owner.ID, AccessTokenID: mismatched.ID, Type: "normal_search", Provider: "icodef", Amount: 1, RequestID: "mismatched"},
+		{UserID: other.ID, AccessTokenID: dedicated.ID, Type: "normal_search", Provider: "icodef", Amount: 1, RequestID: "cross-owner"},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		operator entity.User
+		want     map[string]string
+	}{
+		{owner, map[string]string{"zero-script": "脚本：a", "ordinary": "script:72", "mismatched": "script:73"}},
+		{other, map[string]string{"zero-script": "脚本：a", "ordinary": "script:72", "mismatched": "script:73", "cross-owner": "script:71"}},
+	} {
+		result, err := ListBillingRecordsWithDB(db, tc.operator, BillingRecordListQuery{}, 1, 10)
+		if err != nil || len(result.Data) != len(tc.want) {
+			t.Fatalf("billing rows for %s: %#v, %v", tc.operator.Role, result.Data, err)
+		}
+		for _, item := range result.Data {
+			if expected := tc.want[item.ReferenceNo]; expected == "" || item.AccessTokenName != expected {
+				t.Fatalf("token label for %q: got %q, want %q", item.ReferenceNo, item.AccessTokenName, expected)
+			}
+			if item.ReferenceNo == "zero-script" && (item.Amount != 0 || item.Detail != "脚本答题（一次性激活码 0X）") {
+				t.Fatalf("zero-rate script usage not identified in statement: %+v", item)
+			}
+		}
+	}
+}
+
 func TestBillingSearchModeLabelsIncludeNativeAndMCPRoutes(t *testing.T) {
 	if got := buildBillingSearchModeLabel("normal"); got != "普通搜索" {
 		t.Fatalf("unexpected normal label: %q", got)

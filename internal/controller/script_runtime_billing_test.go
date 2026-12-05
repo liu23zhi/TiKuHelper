@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/service"
@@ -295,5 +296,115 @@ func TestScriptRuntimeActivationRecordsExecutedToolWithoutPricedLine(t *testing.
 	if err := db.Take(&usage).Error; err != nil || usage.CostMicros != 0 ||
 		usage.CostLinesJSON != "[]" || usage.UsageJSON != `{"ocrCalls":1}` {
 		t.Fatalf("executed tool must be counted even without a billable line: %+v, %v", usage, err)
+	}
+}
+
+func useScriptRuntimeBillingDAO(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	savedQuery, savedLog, savedTiku, savedUser := *dao.Q, dao.Log, dao.Tiku, dao.User
+	dao.SetDefault(db)
+	t.Cleanup(func() { *dao.Q, dao.Log, dao.Tiku, dao.User = savedQuery, savedLog, savedTiku, savedUser })
+}
+
+func TestScriptRuntimeActivationFallbackShowsOnlySuccessfulExecutionAtZero(t *testing.T) {
+	db, user, token, session := newScriptRuntimeBillingFixture(t, entity.ScriptBillingModeActivation, -0.000001)
+	useScriptRuntimeBillingDAO(t, db)
+	if err := db.Model(&user).Update("gift_balance", 1.25).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetAISearchPricePerCallWithDB(db, 0.123456); err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := loadAIFallbackBillingContextWithDB(db, user.ID, token.ID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const successID, failureID = "fixture-free-ai-success", "fixture-free-ai-failure"
+	req := model.SearchRequest{Question: "fixture AI question", DeepThinking: true}
+	usage := search.AISearchUsage{SearchCalls: []search.AISearchCallUsage{{Status: "executed"}}}
+	result := service.AIFallbackResult{Success: true, Result: &service.AIFallbackAnswer{Answers: []string{"A"}}, Usage: usage}
+	// A prior version could already have settled this execution privately.
+	// Its exact retry payload has no user-facing statement metadata.
+	const oldUsage, oldCostLines = `{"searchCalls":1}`, `[{"provider":"ai_search","costMicros":123456}]`
+	if err := db.Create(&entity.ScriptSubsidizedUsage{
+		ScriptID: token.ScriptID, RequestID: successID, UserID: user.ID, AccessTokenID: token.ID,
+		CostMicros: 123456, CostLinesJSON: oldCostLines, UsageJSON: oldUsage,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := persistAIFallbackBilling(ctx, successID, req, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := persistAIFallbackBilling(ctx, failureID, req, service.AIFallbackResult{Usage: usage}); err != nil {
+		t.Fatal(err)
+	}
+	statement, err := service.ListBillingRecordsWithDB(db, user, service.BillingRecordListQuery{}, 1, 10)
+	if err != nil || statement.Total != 1 || len(statement.Data) != 1 || statement.Summary.TotalAmount != 0 {
+		t.Fatalf("the successful answer alone must show as one zero-rate statement record: %+v, %v", statement, err)
+	}
+	row := statement.Data[0]
+	var persisted entity.BillingRecord
+	if err := db.First(&persisted, row.ID).Error; err != nil || persisted.AccessTokenID != token.ID ||
+		row.RequestID != successID || row.Amount != 0 ||
+		row.QuestionText != req.Question || row.InputTokens != 0 || strings.Contains(row.UnitPriceSnapshot, "0.123456") {
+		t.Fatalf("public statement used incorrect attribution or exposed private cost data: %+v", row)
+	}
+	var internalRows []entity.ScriptSubsidizedUsage
+	if err := db.Where("script_id = ?", token.ScriptID).Find(&internalRows).Error; err != nil || len(internalRows) != 2 {
+		t.Fatalf("private executed-cost rows must remain independent and idempotent: len=%d err=%v", len(internalRows), err)
+	}
+	for _, private := range internalRows {
+		if private.CostMicros != 123456 || private.CostLinesJSON != oldCostLines || private.UsageJSON != oldUsage {
+			t.Fatalf("private accounting lost real provider cost or retained the question: %+v", private)
+		}
+	}
+	for _, item := range []any{&user, &token} {
+		if err := db.Take(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if user.Balance != -0.000001 || user.GiftBalance != 1.25 || token.TotalAmountUsed != 0 {
+		t.Fatalf("0X fallback changed wallet or token usage: wallet=%v, gift=%v, token=%v", user.Balance, user.GiftBalance, token.TotalAmountUsed)
+	}
+}
+
+func TestScriptRuntimeActivationLocalAnswerWithoutPriceIsVisible(t *testing.T) {
+	db, user, token, session := newScriptRuntimeBillingFixture(t, entity.ScriptBillingModeActivation, 0)
+	useScriptRuntimeBillingDAO(t, db)
+	if err := db.AutoMigrate(&entity.Log{}); err != nil {
+		t.Fatal(err)
+	}
+	policy, _, err := checkResolvedScriptSpendingAdmission(db, user, token, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := model.SearchRequest{Question: "fixture local answer"}
+	resolved := resolvedSearchRequestContext{
+		UserID: user.ID, AccessTokenID: token.ID, ScriptID: token.ScriptID, ScriptBilling: policy,
+		SearchMode: searchModeNormal, ScriptHadNormalAnswer: true, RequestID: "fixture-free-local",
+	}
+	// The provider already returned a usable answer, but the fixture has no
+	// local price configuration. Do not invent a price line or erase the 0X receipt.
+	if err, _, _ := persistCompletedSearchBilling(resolved, searchBillingProviderLocal, false, req,
+		[][]string{{"A"}}, true, search.AISearchUsage{}, true, "192.0.2.17", searchAuditMetadata{}); err != nil {
+		t.Fatal(err)
+	}
+	statement, err := service.ListBillingRecordsWithDB(db, user, service.BillingRecordListQuery{}, 1, 10)
+	if err != nil || statement.Total != 1 || len(statement.Data) != 1 ||
+		statement.Data[0].Amount != 0 || statement.Data[0].RequestID != resolved.RequestID {
+		t.Fatalf("successful local answer lacking a price line did not get a zero-rate record: %+v, %v", statement, err)
+	}
+	var private entity.ScriptSubsidizedUsage
+	if err := db.Where("request_id = ?", resolved.RequestID).Take(&private).Error; err != nil {
+		t.Fatal(err)
+	}
+	if private.CostLinesJSON != "[]" || private.UsageJSON != `{"costUnavailable":true}` {
+		t.Fatalf("missing internal price was represented as a known cost: %+v", private)
+	}
+	totals, err := service.ComputeUserLevelTotalsWithDB(db, user.ID)
+	if err != nil || totals.ConsumptionTotal != 0 || totals.HistoricalConsumption != 0 {
+		t.Fatalf("the zero-rate record changed effective charges: %+v, %v", totals, err)
 	}
 }

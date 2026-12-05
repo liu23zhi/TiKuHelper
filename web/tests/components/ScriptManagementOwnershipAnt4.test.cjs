@@ -16,7 +16,9 @@ const row = (name, ownerId) => ({ id: 7, ownerId, name, scheme: 'https', baseDom
 const okay = data => ({ status: 200, data })
 const answerModeWrites = []
 const reads = [], writes = [], purchases = [], redemptions = [], updates = [], policyWrites = [], deletes = [], shortWrites = [], mounts = []
+const accountReads = []
 let holdReads = false, holdWrites = false, activationPriceFixture = 12.345678
+let holdAccountReads = false, escrowBalanceFixture
 let allowFullNeverExpire = true, allowShortNeverExpire = false
 let answerModeFixture = 'auto', interactionDefaultsFixture
 let domainFormatsFixture = ['*.example.test']
@@ -26,6 +28,11 @@ let listFixture = [row('现有脚本', 111)]
 const apiPath = path.resolve(__dirname, '../../src/api/TikuComponentApi.js')
 const api = new Module(apiPath); api.loaded = true
 api.exports = {
+  getCurrentUser(options) {
+    const account = { id: user.getStoredCurrentUser().id, scriptEscrowBalance: escrowBalanceFixture }
+    if (!holdAccountReads) return Promise.resolve(okay(account))
+    return new Promise(resolve => accountReads.push({ options, resolve }))
+  },
   getScripts(params) {
     if (!holdReads) return Promise.resolve(okay(listFixture))
     return new Promise(resolve => reads.push({ params, resolve }))
@@ -97,6 +104,7 @@ afterEach(async () => {
   user.clearStoredCurrentUser()
   document.body.replaceChildren()
   reads.length = writes.length = purchases.length = redemptions.length = updates.length = policyWrites.length = deletes.length = shortWrites.length = 0; holdReads = holdWrites = false; activationPriceFixture = 12.345678
+  accountReads.length = 0; holdAccountReads = false; escrowBalanceFixture = undefined
   listFixture = [row('现有脚本', 111)]
   allowFullNeverExpire = true; allowShortNeverExpire = false
   domainFormatsFixture = ['*.example.test']
@@ -107,14 +115,18 @@ afterEach(async () => {
 
 const activeLease = id => ({ status: 409, data: { code: 'SCRIPT_ACTIVE_LEASE_CONFIRM_REQUIRED', activeRunSessionId: id } })
 const escrowRow = () => ({ ...row('冻结金脚本', 111), billingMode: 'escrow' })
+const refreshScriptPage = page => page.findAll('.script-page-heading button').find(button =>
+  button.text().replace(/\s/g, '') === '刷新').trigger('click')
 
 test('admin script management always reads all scripts and has no scope switch', async () => {
-  holdReads = true
+  holdReads = holdAccountReads = true
   const { page } = await open()
   assert.deepEqual(reads[0].params, { scope: 'all' })
   assert.doesNotMatch(page.text(), /只看我的脚本|显示全部脚本/)
   reads[0].resolve(okay(listFixture))
   await settle()
+  assert.equal(accountReads.length, 0)
+  assert.ok(page.findAll('.summary-card .ant-statistic-title').some(title => title.text() === '旧版预扣额'))
 })
 
 test('administrator using the ordinary script view still reads only own scripts', async () => {
@@ -124,6 +136,42 @@ test('administrator using the ordinary script view still reads only own scripts'
   assert.doesNotMatch(page.text(), /管理员上传 EXE|脚本计费政策/)
   reads[0].resolve(okay(listFixture))
   await settle()
+})
+
+test('My Scripts shows the exact current frozen amount instead of legacy precharge', async t => {
+  escrowBalanceFixture = '9999999999999.999990'
+  listFixture = [{ ...row('旧版脚本', admin.id), reservedFee: 10 }]
+  const { page } = await open(admin, 'self')
+  const cards = () => Object.fromEntries(page.findAll('.summary-card').map(card => [
+    card.get('.ant-statistic-title').text(), card.get('.ant-statistic-content').text().replace(/\s/g, ''),
+  ]))
+  t.diagnostic(JSON.stringify(cards()))
+  assert.equal(cards()['当前冻结金额'], '¥9,999,999,999,999.999990')
+  assert.equal(Object.hasOwn(cards(), '旧版预扣额'), false)
+  escrowBalanceFixture = '0.000000'
+  await refreshScriptPage(page); await settle()
+  assert.equal(cards()['当前冻结金额'], '¥0.000000')
+  escrowBalanceFixture = undefined
+  await refreshScriptPage(page); await settle()
+  assert.equal(cards()['当前冻结金额'], '—')
+})
+
+test('My Scripts rejects an obsolete or wrong-owner frozen amount without blocking the list', async () => {
+  holdAccountReads = true
+  const { page } = await open(normal, 'self')
+  const card = () => page.findAll('.summary-card').find(node => node.get('.ant-statistic-title').text() === '当前冻结金额')
+  assert.equal(card().get('.ant-statistic-content').text(), '—')
+  assert.deepEqual(accountReads[0].options, { errorFeedback: 'local' })
+  await refreshScriptPage(page); await settle()
+  const [old, current] = accountReads.splice(0)
+  current.resolve(okay({ id: normal.id, scriptEscrowBalance: '1.000001' }))
+  old.resolve(okay({ id: normal.id, scriptEscrowBalance: '9.000000' }))
+  await settle()
+  assert.equal(card().get('.ant-statistic-content').text().replace(/\s/g, ''), '¥1.000001')
+  await refreshScriptPage(page); await settle()
+  accountReads.shift().resolve(okay({ id: admin.id, scriptEscrowBalance: '123456.000000' }))
+  await settle()
+  assert.equal(card().get('.ant-statistic-content').text(), '—')
 })
 
 test('own command is visible in the script list and purchases have an independent entry', async () => {

@@ -59,8 +59,10 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 		// Classify this one existing audit write, not its read route or the
 		// agreement credential and site-admission boundary (agreementRoute).
 		policyAuditWrite := c.Request.Method == http.MethodPut && path == "/api/admin/extension-logs/settings"
+		// Web account consent uses the source only for the receipt, not admission.
+		webAccountConsentWrite := c.Request.Method == http.MethodPost && path == WebAgreementAccountPath
 		statusRoute := middleware.DiagnosticStatusTransportPath(path)
-		if (!agreementRoute(path) && !policyAuditWrite && !(path == WebAgreementBrowserPath && c.Request.Method == http.MethodPost)) ||
+		if (!agreementRoute(path) && !policyAuditWrite && !webAccountConsentWrite && !(path == WebAgreementBrowserPath && c.Request.Method == http.MethodPost)) ||
 			(statusRoute && c.Request.Method != http.MethodPost && c.Request.Method != http.MethodOptions) {
 			c.Next()
 			return
@@ -85,7 +87,7 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 			permitted = permitted && peer.IsLoopback() && len(marks) == 1 && marks[0] == agreementGatewayMark
 		}
 		if permitted {
-			if statusRoute {
+			if statusRoute || webAccountConsentWrite {
 				// On these routes a proxy peer cannot substitute for its unverified client.
 				source = ""
 			}

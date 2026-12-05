@@ -7,7 +7,6 @@
   >
     <ConsolePageHeading title="个人中心" description="查看账号状态，更新个人资料与登录绑定信息。">
       <template #actions>
-        <WebAgreementReview />
         <a-button @click="renderHandlers.loadProfile" :loading="loading">刷新</a-button>
       </template>
     </ConsolePageHeading>
@@ -46,6 +45,8 @@
             <dd data-profile-private>{{ balanceDisplay.principal }}</dd>
             <dt>赠送余额（不可退款）</dt>
             <dd data-profile-private>{{ balanceDisplay.gift }}</dd>
+            <dt>脚本指令冻结余额</dt>
+            <dd data-profile-private>{{ balanceDisplay.scriptEscrow }}</dd>
           </dl>
         </a-card>
         <a-card :bordered="false" class="summary-card">
@@ -65,6 +66,8 @@
           <div class="summary-hint">{{ deviceLimitHint }}</div>
         </a-card>
     </ConsoleSummaryGrid>
+
+    <WebAgreementReview v-if="profileReady" :heading-id="fieldId('agreement-heading')" :user-id="Number(currentUser.id)" />
 
     <section class="account-settings" :aria-labelledby="fieldId('settings-heading')">
       <header class="account-settings-heading">

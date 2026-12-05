@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +40,14 @@ func validAgreementDigest(hash string) bool {
 	return err == nil
 }
 
-func (s AgreementStore) WebAgreementStatus(p WebAgreementPrincipal, now time.Time) (entity.AgreementRelease, *time.Time, error) {
+func (p WebAgreementPrincipal) scopeReceipt(query *gorm.DB) *gorm.DB {
+	if p.UserID > 0 {
+		return query.Where("user_id = ?", p.UserID)
+	}
+	return query.Where("user_id IS NULL")
+}
+
+func (s AgreementStore) WebAgreementStatus(p WebAgreementPrincipal, now time.Time) (entity.AgreementRelease, *entity.AgreementWebConsent, error) {
 	r, err := s.Current()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return entity.AgreementRelease{}, nil, nil
@@ -52,17 +60,18 @@ func (s AgreementStore) WebAgreementStatus(p WebAgreementPrincipal, now time.Tim
 		return r, nil, nil
 	}
 	var receipt entity.AgreementWebConsent
-	err = s.DB.Where("release_id = ? AND subject = ? AND (expires_at IS NULL OR expires_at > ?)", r.ID, subject, now).Take(&receipt).Error
+	query := p.scopeReceipt(s.DB).Where("release_id = ? AND subject = ? AND (expires_at IS NULL OR expires_at > ?)", r.ID, subject, now)
+	err = query.Take(&receipt).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return r, nil, nil
 	}
 	if err != nil {
 		return r, nil, err
 	}
-	return r, &receipt.AcceptedAt, nil
+	return r, &receipt, nil
 }
 
-func (s AgreementStore) AcceptWebAgreement(p WebAgreementPrincipal, version, hash string, now time.Time) (receipt entity.AgreementWebConsent, err error) {
+func (s AgreementStore) AcceptWebAgreement(p WebAgreementPrincipal, version, hash string, now time.Time, sourceIP string) (receipt entity.AgreementWebConsent, err error) {
 	subject := p.subject(now)
 	if subject == "" || !agreementVersion.MatchString(version) || !validAgreementDigest(hash) {
 		return receipt, ErrAgreementInput
@@ -88,6 +97,10 @@ func (s AgreementStore) AcceptWebAgreement(p WebAgreementPrincipal, version, has
 		receipt = entity.AgreementWebConsent{ReleaseID: release.ID, Subject: subject, ContentHash: hash, AcceptedAt: now}
 		if p.UserID > 0 {
 			receipt.UserID = &p.UserID
+			if ip, err := netip.ParseAddr(sourceIP); err == nil && ip.Zone() == "" {
+				acceptedIP := ip.Unmap().String()
+				receipt.AcceptedIP = &acceptedIP
+			}
 		} else {
 			receipt.ExpiresAt = &p.BrowserExpires
 		}
@@ -96,8 +109,15 @@ func (s AgreementStore) AcceptWebAgreement(p WebAgreementPrincipal, version, has
 		}
 		// A locking read sees the row that won a concurrent MySQL upsert
 		// even when REPEATABLE READ's earlier snapshot predates its insert.
-		return tx.Clauses(clause.Locking{Strength: "SHARE"}).
-			Where("release_id = ? AND subject = ?", release.ID, subject).Take(&receipt).Error
+		// Read into a fresh destination, especially if the first receipt has
+		// no IP but the ignored retry had one.
+		var stored entity.AgreementWebConsent
+		if err := p.scopeReceipt(tx.Clauses(clause.Locking{Strength: "SHARE"})).
+			Where("release_id = ? AND subject = ?", release.ID, subject).Take(&stored).Error; err != nil {
+			return err
+		}
+		receipt = stored
+		return nil
 	})
 	return
 }

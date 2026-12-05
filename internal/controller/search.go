@@ -108,6 +108,8 @@ type searchBillingContext struct {
 	ScriptID             int32
 	ScriptBilling        searchScriptBillingPolicy
 	ScriptExecutionUsage scriptInternalExecutionUsage
+	activationAnswered   bool
+	activationQuestion   string
 	escrowWorkTracked    bool
 	escrowWorkUncertain  bool
 	RequestID            string
@@ -602,7 +604,8 @@ func executeSearch(c *gin.Context) {
 		// An executed model/summary can consume tokens even when no final answer
 		// survives. Preserve actual usage; normal providers still require an answer,
 		// and a request with no executed usage creates no model charge.
-		billingErr, warning, writtenLogID := persistCompletedSearchBilling(resolved, useQuery, aiEnabled, req, result, aiUsage, usedLocalSearch, c.ClientIP(), audit)
+		deliveredAnswer := resp.Error == nil && len(resp.Answer.BestAnswer) > 0
+		billingErr, warning, writtenLogID := persistCompletedSearchBilling(resolved, useQuery, aiEnabled, req, result, deliveredAnswer, aiUsage, usedLocalSearch, c.ClientIP(), audit)
 		auditLogID = writtenLogID
 		if billingErr != nil {
 			sensitiveCheck.attachLogID(auditLogID)
@@ -1242,17 +1245,18 @@ func reportCompletedSearchBilling(resolved resolvedSearchRequestContext, useQuer
 //
 // 第三个返回值是审计行主键，供敏感词打标旁路精确回写；它为 0 只表示
 // 「审计行没写成功」，与计费结果无关，调用方不得据此改变答题行为。
-func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQuery string, aiEnabled bool, req model.SearchRequest, result [][]string, aiUsage search.AISearchUsage, usedLocalSearch bool, clientIP string, audit searchAuditMetadata) (error, string, int32) {
+func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQuery string, aiEnabled bool, req model.SearchRequest, result [][]string, deliveredAnswer bool, aiUsage search.AISearchUsage, usedLocalSearch bool, clientIP string, audit searchAuditMetadata) (error, string, int32) {
 	ctx := buildCompletedSearchBillingContext(resolved, useQuery, aiEnabled, result, hasAISearchUsage(aiUsage), usedLocalSearch)
 	ctx.ClientIP = strings.TrimSpace(clientIP)
 	ctx.DeepThinking = req.DeepThinking
 	ctx.AIRoute = strings.TrimSpace(aiUsage.Route)
 	ctx.captureScriptExecutionUsage(aiUsage)
+	ctx.captureActivationAnswer(deliveredAnswer, req.Question)
 	// Provider timeouts or malformed responses may not reveal the complete
 	// upstream outcome. Do not treat absent usage in those cases as proof
 	// of zero cost. Known charges may still settle without clearing the hold.
 	ctx.escrowWorkUncertain = len(audit.Failures) > 0
-	if !ctx.Billable && (!ctx.escrowWorkTracked || ctx.escrowWorkUncertain) {
+	if !ctx.Billable && !ctx.activationAnswered && (!ctx.escrowWorkTracked || ctx.escrowWorkUncertain) {
 		return nil, "", writeCompletedSearchAuditLog(resolved, useQuery, result, "", clientIP, audit)
 	}
 
@@ -1271,7 +1275,7 @@ func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQue
 	}
 	if err != nil {
 		logger.SysError(fmt.Sprintf("搜索计费落账失败：%s requestId=%s", err.Error(), resolved.RequestID))
-		if ctx.ScriptBilling.mode != entity.ScriptBillingModeActivation || !ctx.ScriptExecutionUsage.present() {
+		if ctx.ScriptBilling.mode != entity.ScriptBillingModeActivation || !ctx.hasActivationExecution() {
 			return nil, warning, writeCompletedSearchAuditLog(resolved, useQuery, result, "billing_charge_resolve_failed", clientIP, audit)
 		}
 		// Preserve executed usage even if a standard price cannot be read.
@@ -1279,7 +1283,7 @@ func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQue
 		charges = nil
 	}
 	applyAIStagedBillingToSearchAudit(&audit, aiUsage.Trace, charges)
-	if len(charges) == 0 && !ctx.ScriptExecutionUsage.present() && (!ctx.escrowWorkTracked || ctx.escrowWorkUncertain) {
+	if len(charges) == 0 && !ctx.hasActivationExecution() && (!ctx.escrowWorkTracked || ctx.escrowWorkUncertain) {
 		return nil, warning, writeCompletedSearchAuditLog(resolved, useQuery, result, "billing_zero_amount", clientIP, audit)
 	}
 
@@ -1975,7 +1979,7 @@ func billingSearchMode(deepThinking bool, routes ...string) string {
 
 func persistSearchBillingRecordsWithDB(db *gorm.DB, ctx searchBillingContext, charges []searchBillingCharge) (err error) {
 	finished := false
-	if len(charges) > 0 || ctx.ScriptExecutionUsage.present() {
+	if len(charges) > 0 || ctx.hasActivationExecution() {
 		collector := diagnostics.Default
 		defer func() { collector.ObserveBilling(finished && err == nil) }()
 	}
@@ -2021,7 +2025,7 @@ func persistSearchBillingRecordsWithDB(db *gorm.DB, ctx searchBillingContext, ch
 		if ctx.ScriptBilling.mode == entity.ScriptBillingModeActivation {
 			totalCharged = 0
 		}
-		if len(charges) == 0 && !ctx.ScriptExecutionUsage.present() {
+		if len(charges) == 0 && !ctx.hasActivationExecution() {
 			return completeSettledEscrowExecution(tx, ctx)
 		}
 		// Recheck authoritative rows inside the same transaction as every bill.
@@ -2045,9 +2049,15 @@ func persistSearchBillingRecordsWithDB(db *gorm.DB, ctx searchBillingContext, ch
 			}
 		}
 		if ctx.ScriptBilling.mode == entity.ScriptBillingModeActivation {
-			// Real model/tool execution stays auditable, but a redeemed free
-			// run never writes a user charge, wallet debit or Key usage.
-			return persistScriptSubsidizedUsageInTx(tx, ctx, charges)
+			// Record actual provider cost privately. A delivered answer also
+			// yields one zero-rate statement entry; neither moves money or quota.
+			if err := persistScriptSubsidizedUsageInTx(tx, ctx, charges); err != nil {
+				return err
+			}
+			if ctx.activationAnswered {
+				return persistScriptActivationStatementInTx(tx, ctx, user.Balance)
+			}
+			return nil
 		}
 		var escrowLeftMicros, walletMicros int64
 		if ctx.ScriptBilling.mode == entity.ScriptBillingModeEscrow {

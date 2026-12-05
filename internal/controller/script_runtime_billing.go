@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -139,8 +140,10 @@ type scriptInternalExecutionUsage struct {
 	CostUnavailable   bool  `json:"costUnavailable,omitempty"`
 }
 
-func (u scriptInternalExecutionUsage) present() bool {
-	return u != (scriptInternalExecutionUsage{})
+func (ctx searchBillingContext) hasActivationExecution() bool {
+	// The answer marker makes unpriced successes settle, but is not part
+	// of the private JSON used to match retries across versions.
+	return ctx.activationAnswered || ctx.ScriptExecutionUsage != (scriptInternalExecutionUsage{})
 }
 
 func (ctx *searchBillingContext) captureScriptExecutionUsage(usage search.AISearchUsage) {
@@ -154,6 +157,45 @@ func (ctx *searchBillingContext) captureScriptExecutionUsage(usage search.AISear
 		WebReadCalls: len(usage.WebReadCalls), OCRCalls: len(usage.OCRCalls),
 		TikuSearchCalls: len(usage.TikuSearchCalls),
 	}
+}
+
+func (ctx *searchBillingContext) captureActivationAnswer(delivered bool, question string) {
+	if !delivered || ctx.ScriptBilling.mode != entity.ScriptBillingModeActivation {
+		return
+	}
+	ctx.activationAnswered = true
+	// The statement question is a VARCHAR(512); oversized provider prompts
+	// must not make an otherwise free, successful settlement fail.
+	runes := []rune(strings.TrimSpace(question))
+	ctx.activationQuestion = strings.TrimSpace(string(runes[:min(len(runes), 512)]))
+}
+
+func persistScriptActivationStatementInTx(tx *gorm.DB, ctx searchBillingContext, balance float64) error {
+	visible := searchBillingCharge{
+		Provider: "script_answer",
+		Snapshot: "provider=script_answer script_mode=activation_code multiplier=0 unitPrice=0 amount=0 question=" +
+			url.QueryEscape(ctx.activationQuestion),
+	}
+	// Settlement already locks the owned Key and wallet. The usual matching
+	// check makes the one public row idempotent under the same transaction.
+	if exists, err := searchBillingRetryBatchAlreadyPersisted(tx, ctx, []searchBillingCharge{visible}); exists || err != nil {
+		return err
+	}
+	return tx.Create(&entity.BillingRecord{
+		UserID:             ctx.UserID,
+		AccessTokenID:      ctx.AccessTokenID,
+		Type:               searchBillingRecordTypeNormal,
+		UsedDefaultAccount: ctx.UsedDefaultAccount,
+		Provider:           visible.Provider,
+		UnitPriceSnapshot:  visible.Snapshot,
+		QuestionText:       ctx.activationQuestion,
+		BalanceBefore:      balance,
+		BalanceAfter:       balance,
+		RequestID:          ctx.RequestID,
+		SearchMode:         billingSearchMode(ctx.DeepThinking, ctx.AIRoute),
+		ClientIP:           strings.TrimSpace(ctx.ClientIP),
+		Remark:             "一次性激活码脚本搜题（0 倍率）",
+	}).Error
 }
 
 func persistScriptSubsidizedUsageInTx(tx *gorm.DB, ctx searchBillingContext, charges []searchBillingCharge) error {

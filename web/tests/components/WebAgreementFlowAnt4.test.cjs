@@ -34,8 +34,9 @@ const browser = '/api/agreements/web-consent'
 const account = '/api/user/agreement'
 const release = { version: 'v1.0', summary: '协议摘要', body: '已发布正文 <em>只当文本</em>', content_hash: 'a'.repeat(64), publishedAt: '2026-12-04T13:10:00Z' }
 const amended = { ...release, version: 'v1.1', body: '新的正式协议', content_hash: 'b'.repeat(64) }
+const acceptedAt = '2026-12-04T13:11:00Z'
 const accepted = (agreement, userId) => ({
-  accepted: true, version: agreement.version, content_hash: agreement.content_hash, acceptedAt: '2026-12-04T13:11:00Z',
+  accepted: true, version: agreement.version, content_hash: agreement.content_hash, acceptedAt,
   ...(userId ? { userId } : {}),
 })
 const response = (status, body) => ({ status, ok: status >= 200 && status < 300, json: async () => body })
@@ -96,6 +97,7 @@ async function open(path = '/login') {
 }
 const accept = wrapper => wrapper.get('button[data-web-agreement-accept]')
 const modal = wrapper => wrapper.get('[role="dialog"][data-web-agreement]')
+const consentCard = wrapper => wrapper.get('[data-section="agreement-consent"]')
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   window.localStorage.clear()
@@ -191,7 +193,7 @@ test('browser assent does not attest the account, and changing account retires p
   const pending = deferred()
   const calls = respond(({ path, method, data }) => {
     if (path === browser) return response(200, { agreement: release, accepted: true })
-    if (method === 'POST') return data.userId === userA.id ? pending.promise : response(200, accepted(release, userB.id))
+    if (method === 'POST') return data.userId === userA.id ? pending.promise : response(200, { ...accepted(release, userB.id), acceptedIp: '2001:db8::56' })
     return response(200, { agreement: release, accepted: false, userId: user.getStoredCurrentUser().id })
   })
   const { wrapper, router } = await open('/register')
@@ -214,6 +216,9 @@ test('browser assent does not attest the account, and changing account retires p
   await settle()
   assert.deepEqual(calls.at(-1).data, { version: 'v1.0', content_hash: 'a'.repeat(64), userId: userB.id })
   assert.equal(wrapper.findComponent(Profile).exists(), true)
+  const card = consentCard(wrapper)
+  assert.equal(card.get('time').attributes('datetime'), acceptedAt)
+  assert.match(card.text(), /2001:db8::56/)
 })
 
 test('no published version does not gate registration or write a receipt; profile viewer distinguishes it from errors', async () => {
@@ -231,7 +236,10 @@ test('no published version does not gate registration or write a receipt; profil
   await router.push('/profile')
   await settle()
   assert.equal(wrapper.get('h1').text(), '个人中心')
-  const trigger = wrapper.get('button[data-profile-agreement]')
+  const card = consentCard(wrapper)
+  assert.match(card.text(), /尚未发布正式协议/)
+  assert.equal(card.find('time').exists(), false)
+  const trigger = card.get('button[data-profile-agreement]')
   assert.match(trigger.text(), /查看用户协议/)
   failsRead = true
   await trigger.trigger('click')
@@ -248,20 +256,60 @@ test('no published version does not gate registration or write a receipt; profil
   ])
 })
 
-test('already accepted users can read current published terms without a second assent or discarding current profile edits', async () => {
+test('Profile consent card displays the receipt and owns the read-only agreement button', async t => {
   user.setStoredCurrentUser(userA)
-  const calls = respond(() => response(200, { agreement: release, accepted: true, userId: userA.id }))
+  const calls = respond(() => response(200, { agreement: release, ...accepted(release, userA.id), acceptedIp: '198.51.100.42' }))
   const { wrapper } = await open('/profile')
   assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  const profileTrigger = wrapper.get('button[data-profile-agreement]')
+  t.diagnostic(JSON.stringify({
+    cardExists: wrapper.find('[data-section="agreement-consent"]').exists(),
+    buttonInsideCard: !!profileTrigger.element.closest('[data-section="agreement-consent"]'),
+    cardText: wrapper.find('[data-section="agreement-consent"]').exists() ? consentCard(wrapper).text() : '',
+  }))
+  const card = consentCard(wrapper)
+  assert.equal(card.get('h2').text(), '用户协议同意')
+  assert.equal(profileTrigger.element, card.get('button[data-profile-agreement]').element)
+  assert.equal(wrapper.findAll('button[data-profile-agreement]').length, 1)
+  assert.match(card.text(), /v1\.0/)
+  assert.equal(card.get('time').attributes('datetime'), acceptedAt)
+  assert.match(card.text(), /198\.51\.100\.42/)
+  assert.doesNotMatch(window.localStorage.getItem('adapter_current_user'), /198\.51\.100\.42/)
   const nickname = wrapper.get('input[placeholder="可选，最多255个字符"]')
   await nickname.setValue('未保存的名字')
-  await wrapper.get('button[data-profile-agreement]').trigger('click')
+  await profileTrigger.trigger('click')
   await settle()
   const review = document.querySelector('[data-web-agreement-review]')
   assert.equal(review.querySelector('pre').textContent, release.body)
   assert.equal(review.querySelector('em, [data-web-agreement-accept]'), null)
   assert.equal(nickname.element.value, '未保存的名字')
   assert.deepEqual(calls.map(c => [c.path, c.method]), [[account, 'GET'], [account, 'GET']])
+})
+
+test('Profile discards an old account receipt and preserves a legacy timestamp without inventing an IP', async () => {
+  user.setStoredCurrentUser(userA)
+  const openedReview = deferred()
+  let aReads = 0
+  const calls = respond(() => {
+    const id = user.getStoredCurrentUser().id
+    if (id === userB.id) return response(200, { agreement: release, ...accepted(release, id) })
+    if (++aReads > 1) return openedReview.promise
+    return response(200, { agreement: release, ...accepted(release, id), acceptedIp: '198.51.100.42' })
+  })
+  const { wrapper } = await open('/profile')
+  await consentCard(wrapper).get('button[data-profile-agreement]').trigger('click')
+  const retired = calls.at(-1).signal
+  user.setStoredCurrentUser(userB)
+  await settle()
+  assert.equal(retired.aborted, true)
+  openedReview.resolve(response(200, { agreement: release, ...accepted(release, userA.id), acceptedIp: '198.51.100.42' }))
+  await settle()
+  const card = consentCard(wrapper)
+  assert.match(card.text(), /未记录/)
+  assert.equal(card.get('time').attributes('datetime'), acceptedAt)
+  assert.doesNotMatch(document.body.textContent, /198\.51\.100\.42/)
+  assert.equal(document.querySelector('[data-web-agreement-review]'), null)
+  assert.ok(calls.every(call => call.method === 'GET'))
 })
 
 test('an expired account session returns to login without checking a browser receipt', async () => {

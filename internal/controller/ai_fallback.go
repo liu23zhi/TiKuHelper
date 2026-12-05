@@ -408,9 +408,14 @@ func persistAIFallbackBilling(billingCtx searchBillingContext, requestID string,
 func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, requestID string, req model.SearchRequest, result service.AIFallbackResult) (string, service.AIFallbackResult, error) {
 	usage := result.Usage
 	billingCtx.escrowWorkUncertain = aiFallbackEscrowOutcomeUncertain(result)
+	billingCtx.captureScriptExecutionUsage(usage)
+	deliveredAnswer := result.Success && result.Error == nil && result.Result != nil &&
+		(len(result.Result.Answers) > 0 || strings.TrimSpace(result.Result.Answer) != "")
+	billingCtx.captureActivationAnswer(deliveredAnswer, req.Question)
 	// Failed answers do not erase already executed model/summary usage.
 	// The existing atomic settlement retains Key limits and money precision.
-	if !hasAISearchUsage(usage) && (!billingCtx.escrowWorkTracked || billingCtx.escrowWorkUncertain) {
+	if !hasAISearchUsage(usage) && !billingCtx.activationAnswered &&
+		(!billingCtx.escrowWorkTracked || billingCtx.escrowWorkUncertain) {
 		return "", result, nil
 	}
 	db, cancel := escrowSettlementDB(context.Background(), billingCtx.escrowWorkTracked)
@@ -422,7 +427,6 @@ func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, reques
 	billingCtx.RequestID = strings.TrimSpace(requestID)
 	billingCtx.DeepThinking = req.DeepThinking
 	billingCtx.AIRoute = strings.TrimSpace(result.Usage.Route)
-	billingCtx.captureScriptExecutionUsage(usage)
 	resolved := resolvedSearchRequestContext{
 		RequestID: billingCtx.RequestID,
 		AIConfig: service.AISearchRequestConfig{
@@ -434,7 +438,7 @@ func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, reques
 	if hasAIModelUsage(usage) {
 		resolvedCharge, err := resolveCompletedAIBillingCharge(db, resolved, req, usage)
 		if err != nil {
-			if billingCtx.ScriptBilling.mode != entity.ScriptBillingModeActivation || !billingCtx.ScriptExecutionUsage.present() {
+			if billingCtx.ScriptBilling.mode != entity.ScriptBillingModeActivation || !billingCtx.hasActivationExecution() {
 				return "", result, err
 			}
 			logger.SysError(fmt.Sprintf("激活码脚本 AI 兜底价格读取失败 requestId=%s: %s", billingCtx.RequestID, logger.RedactSecrets(err.Error())))
@@ -450,7 +454,7 @@ func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, reques
 		}
 	}
 	charges = appendAIToolBillingCharges(charges, db, req, usage)
-	if len(charges) == 0 && !billingCtx.ScriptExecutionUsage.present() &&
+	if len(charges) == 0 && !billingCtx.hasActivationExecution() &&
 		(!billingCtx.escrowWorkTracked || billingCtx.escrowWorkUncertain) {
 		return warning, result, nil
 	}

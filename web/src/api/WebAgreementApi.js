@@ -17,3 +17,20 @@ export function isWebAgreementRelease(data) {
     typeof data.summary === 'string' &&
     typeof data.content_hash === 'string' && /^[a-f0-9]{64}$/.test(data.content_hash)
 }
+
+// Passed within the authenticated Web gate subtree, never persisted in the
+// shared current-user snapshot. The review can refresh it with its own GET.
+export const webAgreementAccountConsentKey = Symbol('web-agreement-account-consent')
+
+export function readWebAgreementAccountConsent(data) {
+  const userId = data?.userId
+  if (!Number.isSafeInteger(userId) || userId <= 0 || typeof data.accepted !== 'boolean') return null
+  const version = data.agreement?.version ?? data.version
+  const acceptedAt = typeof data.acceptedAt === 'string' && Number.isFinite(Date.parse(data.acceptedAt)) ? data.acceptedAt : ''
+  return {
+    userId, accepted: data.accepted,
+    version: typeof version === 'string' ? version : '',
+    acceptedAt: data.accepted ? acceptedAt : '',
+    acceptedIp: data.accepted && typeof data.acceptedIp === 'string' ? data.acceptedIp.trim() : '',
+  }
+}
