@@ -678,16 +678,37 @@ test('native window controls add, edit and delete dated rows, and switching to f
 })
 
 test('consumed activation scripts show the one-run state without disabling the existing client or exposing usable command actions', async () => {
-  listFixture = [{ ...row('已运行的一次性脚本', 111), billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z', shortAuthorization: { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test)"', expiresAt: null } }]
+  listFixture = [{
+    ...row('一次性脚本', 111), billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z',
+    launcherAuthorization: { status: 'consumed', maxUses: 0, usedCount: 0 },
+    shortAuthorization: { status: 'consumed', maxUses: 1, usedCount: 1, address: 'https://a.example.test', command: ownerCommand }
+  }]
   const { state, page } = await open(admin, 'self')
   const cell = page.find('.command-cell')
-  assert.match(cell.text(), /一次性资格已使用，仅当前客户端可继续本次运行/)
+  const text = cell.text()
+  assert.match(text, /一次性资格已使用（长、短命令共用）；不代表客户端已启动/)
+  assert.equal((text.match(/一次性资格已使用/g) || []).length, 1)
+  assert.match(text, /长命令 · 不可再次启动 · 入口已计 0 次 · 不限次数/)
+  assert.match(text, /短命令 · 不可再次启动 · 入口已计 1 \/ 1 次/)
+  assert.doesNotMatch(text, /当前客户端可继续/)
   assert.doesNotMatch(cell.text(), /powershell/)
   assert.equal(state.rows[0].enabled, true, 'the original client must stay enabled')
   for (const button of cell.findAll('button')) assert.equal(button.element.disabled, true)
   state.openShortAuthorization(state.rows[0], 'full'); await settle()
   assert.equal(document.querySelector('.ant-modal'), null)
   assert.equal(state.mayCopyCommand(state.rows[0]), false)
+})
+
+test('authorization quota help distinguishes server activation from ticket issuance', async () => {
+  const { state } = await open(admin, 'self')
+  for (const mode of ['full', 'short']) {
+    state.openShortAuthorization(state.rows[0], mode); await settle()
+    const text = document.querySelector('.ant-modal').textContent
+    assert.match(text, /服务端成功激活会话时计 1 次/)
+    assert.match(text, /签发、兑换票据和下载不计次/)
+    assert.doesNotMatch(text, /下发启动兑换票计为/)
+    state.closeShortAuthorization(); await settle()
+  }
 })
 
 test('an authorization already open cannot submit after its one-time qualification is consumed', async () => {
@@ -697,6 +718,8 @@ test('an authorization already open cannot submit after its one-time qualificati
   state.rows[0].runConsumedAt = '2026-11-21T09:00:00Z'
   await settle()
   assert.match(document.querySelector('.ant-modal').textContent, /一次性资格已使用/)
+  assert.match(document.querySelector('.ant-modal').textContent, /此状态不代表客户端已启动/)
+  assert.doesNotMatch(document.querySelector('.ant-modal').textContent, /当前客户端可以继续/)
   await state.saveShortAuthorization(true)
   assert.equal(shortWrites.length, 0)
   assert.equal(state.rows[0].enabled, true)
@@ -804,7 +827,7 @@ test('complete command supports its own schedule and use count without enabling 
   await pending; await settle()
   assert.equal(state.rows[0].command, 'powershell -EncodedCommand YQA=')
   assert.equal(state.rows[0].shortAuthorization, undefined)
-  assert.match(document.body.textContent, /待生效|已使用 0 \/ 3 次/)
+  assert.match(document.body.textContent, /待生效|入口已计 0 \/ 3 次/)
 })
 
 test('retiring an account hides short authorization and rejects its late response', async () => {
