@@ -77,12 +77,11 @@ func TestDeleteScriptReleasesGeneratedLongAddress(t *testing.T) {
 }
 
 func TestScriptAddressBackfillReleasesPreUpgradeDeletedScripts(t *testing.T) {
-	for _, alreadyBackfilled := range []bool{false, true} {
-		name := "initial"
-		if alreadyBackfilled {
-			name = "v1-completed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		backfilled, released bool
+	}{{"initial", false, false}, {"v1-backfilled", true, false}, {"v1-release-already-completed", true, true}} {
+		t.Run(test.name, func(t *testing.T) {
 			db, owner, _, original := shortAuthorizationFixture(t)
 			const short = "https://muioi.com/old-address"
 			input := ConfigureScriptShortAuthorizationInput{Enabled: true, Address: short, DurationMinutes: 5}
@@ -94,11 +93,16 @@ func TestScriptAddressBackfillReleasesPreUpgradeDeletedScripts(t *testing.T) {
 			if err := db.Create(&oldToken).Error; err != nil {
 				t.Fatal(err)
 			}
-			if alreadyBackfilled {
+			if test.backfilled {
 				if err := db.Create(&entity.SystemSetting{Key: scriptAddressBackfillKey, Value: "1"}).Error; err != nil {
 					t.Fatal(err)
 				}
 				if err := reserveScriptAddress(db, ticketAddress, scriptAddressShort, original.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.released {
+				if err := db.Create(&entity.SystemSetting{Key: scriptAddressReleaseKey, Value: "1"}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -164,4 +168,40 @@ func TestEscrowShortAddressReleasedOnlyAfterSettlement(t *testing.T) {
 	if err := checkScriptAddressAvailable(db, item.DownloadURL, scriptAddressFull, 0); err != nil {
 		t.Fatalf("settled escrow deletion did not release long address: %v", err)
 	}
+}
+
+// A repeated DELETE on a previously retired older row may repair residual
+// routing state, but must not refund again or invalidate a live replacement.
+func TestDeleteScriptRepairsAnAlreadyDeletedLegacyRow(t *testing.T) {
+	db, owner, _, original := shortAuthorizationFixture(t)
+	const short = "https://muioi.com/late-old-delete"
+	input := ConfigureScriptShortAuthorizationInput{Enabled: true, Address: short, DurationMinutes: 5}
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, original.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	deleted := time.Now().UTC().Truncate(time.Second)
+	if err := db.Model(&original.UserScript).UpdateColumn("deleted_at", deleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := DeleteUserScriptWithDB(db, owner, original.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tombstone entity.UserScript
+	if err := db.First(&tombstone, original.ID).Error; err != nil || tombstone.DeletedAt == nil || !tombstone.DeletedAt.Equal(deleted) {
+		t.Fatalf("previous deletion time was not preserved: %+v %v", tombstone.DeletedAt, err)
+	}
+	var refunds int64
+	if err := db.Model(&entity.BillingRecord{}).Where("type = ? AND user_id = ?", "script_refund", owner.ID).Count(&refunds).Error; err != nil || refunds != 0 {
+		t.Fatalf("repeat DELETE posted a refund: %d %v", refunds, err)
+	}
+	replacement, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "new", VersionID: original.VersionID, BaseDomain: original.BaseDomain})
+	if err != nil || replacement.DownloadURL != original.DownloadURL {
+		t.Fatalf("repeat DELETE did not release the original long address: %q %v", replacement.DownloadURL, err)
+	}
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, replacement.ID, input); err != nil {
+		t.Fatalf("repeat DELETE did not release %s: %v", short, err)
+	}
+	t.Log("repeat DELETE removed the stale long/short reservations without a duplicate refund")
 }

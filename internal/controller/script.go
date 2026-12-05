@@ -644,10 +644,8 @@ func ScriptPublicPath(c *gin.Context) bool {
 	if c.GetBool(platformRootKey) && c.Request.URL.Path == "/" && c.Request.Method == http.MethodGet {
 		return false
 	}
-	for _, prefix := range []string{"/api/", "/adapter-service/"} {
-		if strings.HasPrefix(c.Request.URL.Path, prefix) {
-			return false
-		}
+	if service.IsReservedScriptEntryPath(c.Request.URL.Path) {
+		return false
 	}
 	if c.Request.Method == http.MethodGet {
 		return servePublicScriptBootstrap(c)

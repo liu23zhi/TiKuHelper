@@ -45,6 +45,21 @@ afterEach(async () => {
   user.clearStoredCurrentUser(); message.destroy(); document.body.replaceChildren()
   calls = []; respond = null; defaultPolicy = null; await settle()
 })
+test('diagnostic console describes all clients without changing receipt endpoints', async t => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  respond = c => {
+    assert.equal(c.path, receipts)
+    return status({ entries: [event('extension.ready', { mode: 'native_exam' })], next_cursor: '' })
+  }
+  const w = await open()
+  const heading = w.get('h1').text()
+  t.diagnostic('页面标题：' + heading)
+  assert.equal(heading, '客户端诊断日志')
+  assert.match(w.text(), /查看各账号、设备和每次启动的诊断事件。客户端不上传页面正文、请求内容或凭据。/)
+  assert.match(w.get('thead').text(), /客户端版本/)
+  assert.match(w.get('label[for="extension-log-enabled"]').text(), /启用客户端日志回传/)
+})
+
 test('administrator pages real structured events and refreshes without changing settings', async () => {
   defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
   let reads = 0
@@ -69,7 +84,7 @@ test('real form saves bounded integers, preserves a draft on failure and reports
     assert.equal(c.path, base + '/settings'); assert.equal(c.method, 'put'); assert.deepEqual(c.data, { enabled: false, retention_days: 6, max_gb: 2 })
     return ++saves === 1 ? status({}, 503) : status(c.data)
   }
-  const w = await open(); assert.match(w.text(), /暂无扩展诊断日志/)
+  const w = await open(); assert.match(w.text(), /暂无客户端诊断日志/)
   const days = w.get('#extension-log-retention'), size = w.get('#extension-log-size')
   await days.setValue('0'); assert.ok(by(w, 'save').element.disabled)
   await days.setValue('6'); await size.setValue('2'); await w.get('#extension-log-enabled').setValue(false); await w.get('form[aria-label="回传与保留设置"]').trigger('submit'); await settle()
@@ -84,7 +99,7 @@ test('a failed page is not presented as empty; admin data disappears immediately
   const pending = deferred(); let read = 0
   defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
   respond = () => ++read === 1 ? status({}, 503) : pending.promise
-  const w = await open(); assert.match(w.text(), /日志读取失败/); assert.doesNotMatch(w.text(), /暂无扩展诊断日志/)
+  const w = await open(); assert.match(w.text(), /日志读取失败/); assert.doesNotMatch(w.text(), /暂无客户端诊断日志/)
   await by(w, 'refresh').trigger('click'); await settle()
   user.setStoredCurrentUser({ ...admin, role: 'user' }); await settle()
   assert.equal(w.find('table').exists(), false); assert.equal(w.find('form').exists(), false); assert.match(w.text(), /管理员/)
@@ -95,7 +110,7 @@ test('a failed page is not presented as empty; admin data disappears immediately
 test('menu exposes the lazy admin route only for admins and normal users cannot open it by URL', async () => {
   defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }; respond = () => { throw Error('unrelated read') }
   const menu = await open(admin, true)
-  assert.equal(menu.get('a[href="/extension-logs"]').text(), '扩展诊断日志')
+  assert.equal(menu.get('a[href="/extension-logs"]').text(), '客户端诊断日志')
   assert.equal(actualRouter.resolve('/extension-logs').name, 'extension-logs')
   assert.equal(calls.filter(c => c.path.startsWith(base)).length, 0, 'navigation alone must not fetch logs')
   user.setStoredCurrentUser(member); await settle()

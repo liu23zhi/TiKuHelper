@@ -47,6 +47,11 @@ func CloseUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, co
 			return err
 		}
 		now := time.Now()
+		if script.DeletedAt != nil {
+			if err := releaseDeletedScriptAddressesInTx(tx, script.ID); err != nil {
+				return err
+			}
+		}
 		if script.BillingMode != entity.ScriptBillingModeEscrow {
 			if err := deleteNonEscrowScriptInTx(tx, script, now); err != nil {
 				return err

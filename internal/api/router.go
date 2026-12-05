@@ -71,6 +71,17 @@ func SetAPIRouter(router *gin.Engine) {
 	// 方向与黑名单的 fail-open 相反 —— 拿不到规则时凭空给出豁免是错的。
 	apiRouter.Use(middleware.WhitelistIP())
 
+	// The bare API namespace is a registered platform endpoint, not a
+	// potential script command on shared path-style authorities.
+	apiRouter.GET("", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+	apiRouter.HEAD("", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.Header("Content-Type", "application/json; charset=utf-8")
+		c.Status(http.StatusOK)
+	})
 	apiRouter.GET("/agreements/web-consent", controller.WebBrowserAgreement)
 	apiRouter.POST("/agreements/web-consent", middleware.BodyLimit(1024), controller.WebBrowserAgreement)
 	apiRouter.GET("/user/agreement", controller.Auth, controller.WebAccountAgreement)

@@ -122,6 +122,18 @@ func scriptReservedPrefix(segment string) bool {
 	return scriptReservedPrefixSet[normalized]
 }
 
+// IsReservedScriptEntryPath excludes the system namespaces before the public
+// launcher is dispatched. Real static assets take priority in the web router;
+// the historical missing-resource exception still requires a stored grant.
+func IsReservedScriptEntryPath(path string) bool {
+	cleanPath, err := cleanScriptRequestPath(path)
+	if err != nil {
+		return false
+	}
+	prefix := scriptFirstPathSegment(cleanPath)
+	return scriptReservedPrefix(prefix) && !legacyScriptResourcePrefix(prefix)
+}
+
 // normalizeScriptPrefixSegment 归一化单个路径段；多段/空串一律判为「不是保留前缀」
 // （宁可漏判一个非法输入，也不要让 `a/b` 这种值把两个前缀一起拉黑）。
 func normalizeScriptPrefixSegment(value string) string {

@@ -29,12 +29,17 @@ func BackfillScriptAddressReservationsWithDB(db *gorm.DB) error {
 		return err
 	}
 	_, released, err := getSystemSettingByKey(db, scriptAddressReleaseKey)
-	if err != nil || (done && released) {
+	if err != nil {
 		return err
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
+		// The v1 completion marker only describes rows present at that
+		// startup. An older node can still have soft-deleted a row later.
+		if err := backfillDeletedScriptAddressReleaseInTx(tx); err != nil {
+			return err
+		}
 		if !released {
-			if err := backfillDeletedScriptAddressReleaseInTx(tx); err != nil {
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.SystemSetting{Key: scriptAddressReleaseKey, Value: "1"}).Error; err != nil {
 				return err
 			}
 		}
@@ -86,24 +91,32 @@ func BackfillScriptAddressReservationsWithDB(db *gorm.DB) error {
 }
 
 func backfillDeletedScriptAddressReleaseInTx(tx *gorm.DB) error {
+	// Skip clean tombstones on subsequent startups, but still detect one
+	// whose address fields were cleared without clearing its reservations.
+	owners := tx.Model(&entity.ScriptAddressReservation{}).Select("script_id").Where("script_id > 0")
 	var scripts []entity.UserScript
-	result := tx.Select("id").Where("deleted_at IS NOT NULL").
+	return tx.Select("id").Where("deleted_at IS NOT NULL").
+		Where("(short_code NOT LIKE ? OR launcher_locator IS NOT NULL OR launcher_bearer_enabled = ? OR short_entry_address <> '' OR short_entry_address_key IS NOT NULL OR instruction <> '' OR id IN (?))", "~%", true, owners).
 		FindInBatches(&scripts, 500, func(_ *gorm.DB, _ int) error {
 			for _, script := range scripts {
-				if err := tx.Model(&entity.UserScript{}).Where("id = ?", script.ID).
-					UpdateColumns(deletedScriptAddressUpdates(script.ID)).Error; err != nil {
-					return err
-				}
-				if err := releaseScriptAddressesInTx(tx, script.ID); err != nil {
+				if err := releaseDeletedScriptAddressesInTx(tx, script.ID); err != nil {
 					return err
 				}
 			}
 			return nil
-		})
-	if result.Error != nil {
-		return result.Error
+		}).Error
+}
+
+// Release residual routing data without changing the original deletion
+// timestamp or re-running wallet/lease finalization. Callers have selected an
+// already-deleted script; reservations owned by a replacement are untouched.
+func releaseDeletedScriptAddressesInTx(tx *gorm.DB, scriptID int32) error {
+	fresh := tx.Session(&gorm.Session{NewDB: true})
+	if err := fresh.Model(&entity.UserScript{}).Where("id = ? AND deleted_at IS NOT NULL", scriptID).
+		UpdateColumns(deletedScriptAddressUpdates(scriptID)).Error; err != nil {
+		return err
 	}
-	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.SystemSetting{Key: scriptAddressReleaseKey, Value: "1"}).Error
+	return releaseScriptAddressesInTx(fresh, scriptID)
 }
 
 func deletedScriptAddressUpdates(scriptID int32) map[string]any {

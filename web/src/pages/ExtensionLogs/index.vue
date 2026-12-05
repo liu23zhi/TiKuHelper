@@ -1,11 +1,11 @@
 <template>
   <div class="console-page extension-logs-page">
-    <ConsolePageHeading title="扩展诊断日志" description="查看各账号、设备和每次启动的诊断事件。扩展不上传页面正文、请求内容或凭据。">
+    <ConsolePageHeading title="客户端诊断日志" description="查看各账号、设备和每次启动的诊断事件。客户端不上传页面正文、请求内容或凭据。">
       <template #actions>
         <a-button v-if="authorized" data-action="refresh" :disabled="reading" :loading="reading" :onClick="owned(refresh)">刷新日志</a-button>
       </template>
     </ConsolePageHeading>
-    <p v-if="!authorized" role="status">仅当前有效的管理员账号可查看扩展诊断日志。</p>
+    <p v-if="!authorized" role="status">仅当前有效的管理员账号可查看客户端诊断日志。</p>
     <div v-else :key="generation" class="extension-log-panels">
       <ConsolePanel title="诊断事件" :description="historical ? '旧版记录按服务器接收顺序显示，最新在前。' : '来自历史文件和回执库的日志统一按事件发生时间排序；发生时间和接收时间分别显示为北京时间。'">
         <div class="extension-log-form log-source" aria-label="诊断数据来源">
@@ -48,11 +48,11 @@
         </section>
         <p v-if="listError" role="alert">{{ listError }}</p>
         <p v-if="reading && !rows.length" role="status">正在读取日志…</p>
-        <p v-else-if="hasList && !rows.length && !listError" role="status">暂无扩展诊断日志。</p>
-        <div v-if="rows.length" class="extension-log-table" tabindex="0" aria-label="扩展诊断日志表格，可横向滚动">
+        <p v-else-if="hasList && !rows.length && !listError" role="status">暂无客户端诊断日志。</p>
+        <div v-if="rows.length" class="extension-log-table" tabindex="0" aria-label="客户端诊断日志表格，可横向滚动">
           <table>
-            <caption class="sr-only">{{ historical ? "历史扩展诊断，最新接收的在前" : "统一诊断，按发生时间升序" }}</caption>
-            <thead><tr><th scope="col">接收时间</th><th scope="col">发生时间</th><th scope="col">级别</th><th scope="col">事件</th><th scope="col">用户 ID</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">浏览器 ID</th><th scope="col">启动 ID</th><th scope="col">扩展版本</th><th scope="col">耗时</th><th scope="col">数量</th><th scope="col">定位</th></tr></thead>
+            <caption class="sr-only">{{ historical ? "历史客户端诊断，最新接收的在前" : "统一诊断，按发生时间升序" }}</caption>
+            <thead><tr><th scope="col">接收时间</th><th scope="col">发生时间</th><th scope="col">级别</th><th scope="col">事件</th><th scope="col">用户 ID</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">浏览器 ID</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">耗时</th><th scope="col">数量</th><th scope="col">定位</th></tr></thead>
             <tbody>
               <tr v-for="(entry, index) in rows" :key="index">
                 <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
@@ -74,7 +74,7 @@
         <p v-if="policyReading" role="status">正在读取保留设置…</p>
         <a-button v-else-if="!saved" :onClick="owned(loadPolicy)">重试读取设置</a-button>
         <form v-if="saved" class="extension-log-form" aria-label="回传与保留设置" @submit.prevent="submitPolicy">
-          <label class="upload-toggle" for="extension-log-enabled"><input id="extension-log-enabled" v-model="enabled" type="checkbox" :disabled="saving" />启用扩展日志回传</label>
+          <label class="upload-toggle" for="extension-log-enabled"><input id="extension-log-enabled" v-model="enabled" type="checkbox" :disabled="saving" />启用客户端日志回传</label>
           <p class="hint">默认开启，仅在设备确认当前正式协议后生效；关闭回传不立即删除历史日志。</p>
           <label for="extension-log-retention">保留天数
             <input id="extension-log-retention" v-model.number="days" type="number" min="1" max="7" step="1" required :disabled="saving" />
