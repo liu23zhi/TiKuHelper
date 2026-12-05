@@ -24,55 +24,65 @@ func requireOneReceiptStorageError(t *testing.T, err error, part, cause string) 
 }
 
 func TestReceiptCleanupReportsUnsafePathOnceAndResumesAfterRepair(t *testing.T) {
-	ctx := context.Background()
-	root := newPrivateStoreDir(t)
-	s := New(root)
-	now := time.Date(2026, 12, 6, 1, 11, 34, 0, time.UTC)
-	s.now = func() time.Time { return now }
-	if _, err := s.AppendReceipt(ctx, 31, receiptFixtureMeta(), receiptFixtureBatch(811, receiptFixtureEvent(1, fixtureTime))); err != nil {
-		t.Fatal(err)
-	}
-	client := filepath.Join(root, "client")
-	db, err := s.receiptJournal(Policy{true, 7, 10}).path(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := os.ReadFile(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(client, 0775); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Lstat(client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm() != 0775 {
-		t.Skip("test filesystem does not support setting POSIX modes")
-	}
-	now = now.Add(8 * 24 * time.Hour)
-	requireOneReceiptStorageError(t, s.Sweep(), client, "0775")
-	if fi, err := os.Lstat(client); err != nil || fi.Mode().Perm() != 0775 {
-		t.Fatalf("cleanup must not silently change existing directory permissions: %v %v", fi, err)
-	}
-	if after, err := os.ReadFile(db); err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("unsafe storage must not be changed: %v", err)
-	}
-	if err := os.Chmod(client, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Sweep(); err != nil {
-		t.Fatalf("cleanup after fixture permission repair: %v", err)
-	}
-	dbHandle, err := s.receiptJournal(Policy{true, 7, 10}).open(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dbHandle.Close()
-	var remaining int
-	if err := dbHandle.QueryRow("SELECT count(*) FROM receipt_segments").Scan(&remaining); err != nil || remaining != 0 {
-		t.Fatalf("after the repair an expired receipt should be removed, got %d (%v)", remaining, err)
+	for _, tc := range []struct {
+		name, path, reportedMode string
+		unsafe, repaired         os.FileMode
+	}{
+		{"compose_log_root", ".", "0777", 0777, 0755},
+		{"client_subdirectory", "client", "0775", 0775, 0700},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			root := newPrivateStoreDir(t)
+			s := New(root)
+			now := time.Date(2026, 12, 6, 1, 11, 34, 0, time.UTC)
+			s.now = func() time.Time { return now }
+			if _, err := s.AppendReceipt(ctx, 31, receiptFixtureMeta(), receiptFixtureBatch(811, receiptFixtureEvent(1, fixtureTime))); err != nil {
+				t.Fatal(err)
+			}
+			unsafeDir := filepath.Join(root, tc.path)
+			db, err := s.receiptJournal(Policy{true, 7, 10}).path(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(unsafeDir, tc.unsafe); err != nil {
+				t.Fatal(err)
+			}
+			fi, err := os.Lstat(unsafeDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm() != tc.unsafe {
+				t.Skip("test filesystem does not support setting POSIX modes")
+			}
+			now = now.Add(8 * 24 * time.Hour)
+			requireOneReceiptStorageError(t, s.Sweep(), unsafeDir, tc.reportedMode)
+			if fi, err := os.Lstat(unsafeDir); err != nil || fi.Mode().Perm() != tc.unsafe {
+				t.Fatalf("cleanup must not silently change existing directory permissions: %v %v", fi, err)
+			}
+			if after, err := os.ReadFile(db); err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("unsafe storage must not be changed: %v", err)
+			}
+			if err := os.Chmod(unsafeDir, tc.repaired); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Sweep(); err != nil {
+				t.Fatalf("cleanup after fixture permission repair: %v", err)
+			}
+			dbHandle, err := s.receiptJournal(Policy{true, 7, 10}).open(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dbHandle.Close()
+			var remaining int
+			if err := dbHandle.QueryRow("SELECT count(*) FROM receipt_segments").Scan(&remaining); err != nil || remaining != 0 {
+				t.Fatalf("after the repair an expired receipt should be removed, got %d (%v)", remaining, err)
+			}
+		})
 	}
 }
 

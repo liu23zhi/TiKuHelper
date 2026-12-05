@@ -57,7 +57,12 @@ services:
       # 持久化 SQLite 数据库、上传内容、扩展缓存和系统设置；升级时不要加 -v。
       - ./data:/app/data
       # 应用日志与 Nginx 访问日志分别写入宿主机，便于排障和备份。
-      - ./logs:/app/logs
+      # 先用 prepare-log-storage.sh 创建；不让 Docker 自行创建权限不可控的宿主目录。
+      - type: bind
+        source: ./logs
+        target: /app/logs
+        bind:
+          create_host_path: false
       # 运行配置只读挂载；修改后按 README 说明重启或等待网关热加载。
       - ./config.yaml:/app/config.yaml:ro
       # 代理来源名单只读挂载；TRUSTED_PROXIES_FILE 为空时也会按默认路径主动读取。

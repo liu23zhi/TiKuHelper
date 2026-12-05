@@ -7,7 +7,7 @@
 基础 Nginx 模板编译在镜像内；需要额外 `server` 或片段时放入可选的 `nginx/extra-config/` 目录。本部署文件不读取宿主机的 `${...}` 插值；可选参数直接编辑 `docker-compose.yml` 的空值，再执行：
 
 ```bash
-cd run && docker compose up -d --build
+cd run && ./prepare-log-storage.sh && docker compose up -d --build
 ```
 
 Compose 将 `./nginx/html/` 目录只读挂载到 `/usr/share/nginx/html/`；可选二维码文件路径为 `./nginx/html/Wechat_qc_code.jpg`。二维码与其他普通 API 一样由 Go 校验请求 Host；当前或历史独立脚本 Host 不提供该资源，未被独立脚本占用的 Host 可按普通站规则获取图片。文件缺失、为空或不是可读 JPEG 时返回 404，不影响服务启动，也不会因为缺少单文件挂载源而被 Docker 创建成目录。
@@ -18,7 +18,7 @@ Nginx 始终向后端透传原始 Host，不直接回复图片，也无需重载
 
 ## 扩展诊断日志存储
 
-部署示例将宿主机的 `run/logs/` 挂载为容器的 `/app/logs/`。首次部署若该目录不存在，先以部署账号执行 `mkdir -m 0750 logs`，确认容器实际运行账号可以写入。已存在的挂载不应由程序自动更改权限。独立运行 Go 时，扩展诊断默认使用工作目录下的 `logs/`，不随 Gin 日志的 `-log-dir` 移动。
+部署示例将宿主机的 `run/logs/` 挂载为容器的 `/app/logs/`。启动前执行 `./prepare-log-storage.sh`；部署目录应由可信账号管理，不能允许组或其他用户写入。脚本仅在日志目录不存在时以 `0750` 创建，已有权限不自动修改。Compose 不再自动创建此绑定源。请确认容器实际运行账号可以写入。独立运行 Go 时，扩展诊断默认使用工作目录下的 `logs/`，不随 Gin 日志的 `-log-dir` 移动。
 
 若清理报告 `receipt journal requires its own private storage path`，先确认实际挂载与服务账号。可在 Compose 目录只读查看：
 
@@ -31,7 +31,15 @@ docker compose exec -T tikuhelper sh -c '
 '
 ```
 
-`logs` 和 `logs/client` 必须是真实目录，不能允许组或其他用户写入；`.diagnostic-receipts` 及其 `journal.sqlite` 需为属主私有（通常为 `0700` 和 `0600`）。只在确认路径、所属账号与数据来源，并备份后，修复被点名的目录或文件。不要递归修改日志权限，不要跟随符号链接修复，也不要删除或重置回执库。若错误指向 SQLite 的 `application_id`、`user_version` 或 `journal_mode`，应先确认是否误挂载、误换库或被外部工具改动，不要让程序接管不明数据库。修复后后台清理会重新尝试。
+如果报错点名样例 Compose 的 `/app/logs`（如 `0777`），先确认实际绑定源就是这个部署目录下的 `logs/`、属主及数据来源正确并已备份，再在当前 Compose 目录执行：
+
+```bash
+./prepare-log-storage.sh --repair-existing
+```
+
+该操作只去除 `logs/` 本身的组和其他用户写位，例如 `0777 → 0755`，不递归、不接管属主、不修改已有回执数据库。如果使用自定义绑定源，应在对应主机确认真实路径后修正该目录，不要对镜像内的路径盲目换库。不支持 POSIX 权限的文件系统需将原日志与回执完整备份并迁移到支持权限的存储。
+
+`logs` 和 `logs/client` 必须是真实目录，不能允许组或其他用户写入；`.diagnostic-receipts` 及其 `journal.sqlite` 需为属主私有（通常为 `0700` 和 `0600`）。只在确认路径、所属账号与数据来源，并备份后，修复被点名的目录或文件。不要递归修改日志权限，不要跟随符号链接修复，也不要删除或重置回执库。若错误指向 SQLite 的 `application_id`、`user_version` 或 `journal_mode`，应先确认是否误挂载、误换库或被外部工具改动，不要让程序接管不明数据库。已运行的服务修复挂载源后，后台清理会重新尝试；更新部署时，先执行目录预配，再启动 Compose。
 
 首次登录：内置账号为 `admin`，首次建库使用 `TIKU_ADMIN_PASSWORD`，留空时使用 `123456`。用库中实际密码即可网页登录；默认密码提示仅写终端日志。重启与升级不会重置既有密码。
 
@@ -79,6 +87,6 @@ Compose 中保留这些变量名是为了让服务读取统一配置，但值默
 
 健康检查同时验证活动 Nginx 配置、直连 Go 的 `/readyz` 和经 Nginx 的 `/readyz`，因此数据库或代理不可用会显示 unhealthy。HTTP 健康通过只表示 HTTP 可用，TLS 状态在健康输出中单独显示。任一子进程退出会终止整个容器，由 `restart: unless-stopped` 恢复；正常停止会先排空 Nginx，再结束 Go。
 
-升级前备份 `data/`、`logs/`、`nginx/extra-config/` 和 `nginx/ssl/`，保留原有卷目录。旧版双容器部署升级前停止并移除旧 `nginx` 服务，避免占用 8680/9043：`docker compose up -d --build --remove-orphans`。网关不修改数据库内容。
+升级前备份 `data/`、`logs/`、`nginx/extra-config/` 和 `nginx/ssl/`，保留原有卷目录。旧版双容器部署升级前停止并移除旧 `nginx` 服务，避免占用 8680/9043：`./prepare-log-storage.sh && docker compose up -d --build --remove-orphans`。网关不修改数据库内容。
 
 部署回归可执行 `node --test test/deployment-nginx.test.mjs`；设置 `TIKU_GATEWAY_TEST_IMAGE` 为待测镜像标签后，还会创建独立临时容器验证代理、TLS 与热更新，不使用本目录的数据或现有容器。

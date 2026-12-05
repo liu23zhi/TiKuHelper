@@ -51,6 +51,90 @@ func TestDeleteScriptLetsReplacementReuseLegacyAddressAndShortEntries(t *testing
 	}
 }
 
+func TestShortAuthorizationReclaimsDeletedAddressWithoutRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, host, path string
+		rotate, forgetReservation bool
+	}{
+		{name: "deleted root reservation", address: "https://retired.muioi.com", host: "retired.muioi.com", path: "/"},
+		{name: "historical path reservation", address: "https://muioi.com/historical-path", host: "muioi.com", path: "/historical-path", rotate: true},
+		{name: "legacy unique key only", address: "https://muioi.com/old-path", host: "muioi.com", path: "/old-path", forgetReservation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, owner, _, old := shortAuthorizationFixture(t)
+			replacement, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "replacement", VersionID: old.VersionID, BaseDomain: "second.muioi.com"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := ConfigureScriptShortAuthorizationInput{Enabled: true, Address: tc.address, DurationMinutes: 5}
+			if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, old.ID, input); err != nil {
+				t.Fatal(err)
+			}
+			const originalIdentity = "original-release-fixture"
+			_, started, err := IssueScriptShortExchangeTokenWithDB(db, tc.host, tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			activation, err := ExchangeScriptTokenWithDB(db, started.ShortCode, started.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldRun, err := ActivateScriptRunSessionWithDB(db, started.ShortCode, activation.ActivationToken, originalIdentity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, stale, err := IssueScriptShortExchangeTokenWithDB(db, tc.host, tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.rotate {
+				if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, old.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "https://muioi.com/rotated-short", DurationMinutes: 5}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.forgetReservation {
+				_, _, key := parseScriptReservedAddress(tc.address)
+				if err := db.Where("address_key = ?", key).Delete(&entity.ScriptAddressReservation{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Previous builds could leave routing columns or a historical
+			// reservation after deletion, even after startup backfill ran.
+			deleted := time.Now().UTC().Truncate(time.Second)
+			if err := db.Model(&old.UserScript).UpdateColumn("deleted_at", deleted).Error; err != nil {
+				t.Fatal(err)
+			}
+			view, err := ConfigureScriptShortAuthorizationWithDB(db, owner, replacement.ID, input)
+			if err != nil || view.Address != tc.address {
+				t.Fatalf("already deleted address was not reclaimed at authorization: address=%q error=%v", view.Address, err)
+			}
+			for _, code := range []string{stale.ShortCode, replacement.ShortCode} {
+				if _, err := ExchangeScriptTokenWithDB(db, code, stale.Token); !errors.Is(err, ErrScriptTokenInvalid) {
+					t.Fatalf("deleted script's ticket survived address reuse: %v", err)
+				}
+			}
+			if _, _, err := ResolveScriptRunSessionWithDB(db, "Bearer "+oldRun.Token, originalIdentity); !errors.Is(err, ErrInvalidAccessTokenAuthorization) {
+				t.Fatalf("deleted script's existing run survived address reuse: %v", err)
+			}
+			current, fresh, err := IssueScriptShortExchangeTokenWithDB(db, tc.host, tc.path)
+			if err != nil || current.ID != replacement.ID {
+				t.Fatalf("fresh request did not resolve to replacement: script=%d error=%v", current.ID, err)
+			}
+			if exchanged, err := ExchangeScriptTokenWithDB(db, fresh.ShortCode, fresh.Token); err != nil || exchanged.ScriptID != replacement.ID {
+				t.Fatalf("fresh ticket not bound to replacement: script=%d error=%v", exchanged.ScriptID, err)
+			}
+			var original entity.UserScript
+			if err := db.First(&original, old.ID).Error; err != nil || original.DeletedAt == nil || !original.DeletedAt.Equal(deleted) || original.ShortEntryAddressKey != nil {
+				t.Fatalf("cleanup failed to preserve the tombstone while releasing its address: %v", err)
+			}
+			var refunds int64
+			if err := db.Model(&entity.BillingRecord{}).Where("type = ?", "script_refund").Count(&refunds).Error; err != nil || refunds != 0 {
+				t.Fatalf("address reuse replayed deletion billing: count=%d error=%v", refunds, err)
+			}
+		})
+	}
+}
+
 func TestDeleteScriptReleasesGeneratedLongAddress(t *testing.T) {
 	db, owner, _, replacement := shortAuthorizationFixture(t)
 	original, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{

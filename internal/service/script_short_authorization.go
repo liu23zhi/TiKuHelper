@@ -223,6 +223,9 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 					return err
 				}
 				_, _, key := parseScriptReservedAddress(normalized)
+				if err := releaseDeletedShortAddressInTx(tx, key); err != nil {
+					return err
+				}
 				var prior int64
 				if err := tx.Model(&entity.ScriptAddressReservation{}).Where("address_key = ?", key).Count(&prior).Error; err != nil {
 					return err

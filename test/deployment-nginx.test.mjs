@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile, rename, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, rename, access, chmod, stat, symlink } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
@@ -74,6 +74,8 @@ test('single-container Compose preserves mounts, ports, and graceful shutdown', 
   for (const [source, target] of [['data', '/app/data'], ['logs', '/app/logs'], ['config.yaml', '/app/config.yaml'], ['trusted_proxies.txt', '/app/trusted_proxies.txt'], ['nginx/extra-config', '/app/nginx-extra'], ['nginx/ssl', '/etc/nginx/ssl'], ['nginx/html', '/usr/share/nginx/html'], ['nginx/logs', '/var/log/nginx']]) {
     assert.ok(backend.volumes.some((mount) => mount.target === target && resolve(mount.source) === join(run, source)), target);
   }
+  const logMount = backend.volumes.find(mount => mount.target === '/app/logs');
+  assert.equal(logMount.bind.create_host_path, false, 'Docker must not create the private log root with uncontrolled permissions');
   assert.equal(backend.volumes.some((mount) => mount.target === '/usr/share/nginx/html/Wechat_qc_code.jpg'), false, '二维码必须随 html 目录挂载，避免缺失单文件源被 Docker 创建为目录');
   assert.equal(backend.volumes.some((mount) => mount.target === '/etc/nginx/conf.d'), false);
   assert.deepEqual(backend.healthcheck.test, ['CMD', '/app/container-gateway', '--healthcheck']);
@@ -84,6 +86,52 @@ test('single-container Compose preserves mounts, ports, and graceful shutdown', 
   assert.equal(backend.environment.TRUSTED_PROXIES_FILE, '');
   assert.equal(backend.environment.TZ, 'Asia/Shanghai');
   assert.ok(!Object.keys(backend.environment).some((key) => key.startsWith('EXTENSION_')));
+});
+
+test('diagnostic log preparation creates a safe root and only repairs an existing one explicitly', async (t) => {
+  if (process.platform === 'win32') return t.skip('requires a POSIX filesystem');
+  const directory = await mkdtemp(join(tmpdir(), 'tiku-log-preflight-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const script = join(directory, 'prepare-log-storage.sh');
+  const root = join(directory, 'logs');
+  await writeFile(script, await readFile(join(run, 'prepare-log-storage.sh')));
+  const invoke = (...args) => execute('sh', [script, ...args]);
+  const mode = async path => (await stat(path)).mode & 0o777;
+
+  await chmod(directory, 0o775);
+  if (await mode(directory) !== 0o775) return t.skip('test filesystem does not honor chmod');
+  const unsafeParent = invoke();
+  assert.equal(unsafeParent.status, 1);
+  assert.match(unsafeParent.stderr, /部署目录.*允许组或其他用户写入/);
+  await assert.rejects(access(root));
+  await chmod(directory, 0o700);
+  successful(invoke());
+  assert.equal(await mode(root), 0o750);
+  const existing = join(root, 'existing-receipts-fixture');
+  await writeFile(existing, 'must not change', { mode: 0o600 });
+  await chmod(root, 0o777);
+  if (await mode(root) !== 0o777) return t.skip('test filesystem does not honor chmod');
+  const denied = invoke();
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /0777.*--repair-existing/s);
+  assert.equal(await mode(root), 0o777, 'ordinary preparation must not change existing mount permissions');
+
+  successful(invoke('--repair-existing'));
+  assert.equal(await mode(root), 0o755, 'only group/other write bits are removed');
+  assert.equal(await mode(existing), 0o600);
+  assert.equal(await readFile(existing, 'utf8'), 'must not change');
+  successful(invoke('--repair-existing'));
+  assert.equal(await mode(root), 0o755);
+
+  const outside = join(directory, 'outside');
+  await rename(root, join(directory, 'original'));
+  await mkdir(outside);
+  await chmod(outside, 0o777);
+  await symlink(outside, root, 'dir');
+  const refused = invoke('--repair-existing');
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /符号链接/);
+  assert.equal(await mode(outside), 0o777, 'a symlink target must not be changed');
 });
 
 async function request(port, encrypted = false, headers = {}, path = '/probe', method = 'GET') {

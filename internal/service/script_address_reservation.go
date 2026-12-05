@@ -107,6 +107,34 @@ func backfillDeletedScriptAddressReleaseInTx(tx *gorm.DB) error {
 		}).Error
 }
 
+// An older instance can leave a deleted owner's reservation after the new
+// instance has already run its startup repair. Recover the requested key in
+// the authorization transaction, including legacy rows with only the unique
+// short-entry column left. Unknown/ambiguous reservations aren't proof of a
+// deleted owner and are left to the normal conflict check.
+func releaseDeletedShortAddressInTx(tx *gorm.DB, key string) error {
+	var reservation entity.ScriptAddressReservation
+	if err := tx.Session(&gorm.Session{NewDB: true}).Select("script_id").Where("address_key = ?", key).Find(&reservation).Error; err != nil {
+		return err
+	}
+	query := tx.Session(&gorm.Session{NewDB: true}).Select("id").Where("deleted_at IS NOT NULL")
+	if reservation.ScriptID > 0 {
+		query = query.Where("(short_entry_address_key = ? OR id = ?)", key, reservation.ScriptID)
+	} else {
+		query = query.Where("short_entry_address_key = ?", key)
+	}
+	var deleted []entity.UserScript
+	if err := query.Clauses(clause.Locking{Strength: "UPDATE"}).Order("id").Find(&deleted).Error; err != nil {
+		return err
+	}
+	for _, owner := range deleted {
+		if err := releaseDeletedScriptAddressesInTx(tx, owner.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Release residual routing data without changing the original deletion
 // timestamp or re-running wallet/lease finalization. Callers have selected an
 // already-deleted script; reservations owned by a replacement are untouched.
