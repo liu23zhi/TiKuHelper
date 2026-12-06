@@ -81,6 +81,28 @@ func ScriptVersionList(c *gin.Context) {
 	c.JSON(http.StatusOK, items)
 }
 
+func HideScriptVersionUploads(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+	operator, _ := currentOperator(c)
+	var releaseID *int32
+	if value := c.Param("id"); value != "" {
+		id, err := strconv.ParseInt(value, 10, 32)
+		if err != nil || id <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "上传记录参数错误"})
+			return
+		}
+		parsed := int32(id)
+		releaseID = &parsed
+	}
+	if err := service.HideScriptVersionUploadsWithDB(scriptDB(), operator, releaseID); err != nil {
+		writeScriptError(c, err, "删除上传记录失败")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func ScriptDomainSettings(c *gin.Context) {
 	if !requireAdmin(c) {
 		return
@@ -166,9 +188,9 @@ func UploadScriptVersion(c *gin.Context) {
 	if !ok {
 		return
 	}
-	version := strings.TrimSpace(c.PostForm("version"))
-	if version == "" {
-		version = strings.TrimSpace(c.PostForm("versionName"))
+	version, hasVersion := c.GetPostForm("version")
+	if !hasVersion {
+		version = c.PostForm("versionName")
 	}
 	file, err := c.FormFile("file")
 	if err != nil {
@@ -231,6 +253,7 @@ func CreateScript(c *gin.Context) {
 		return
 	}
 	input.IdempotencyKey = c.GetHeader("Idempotency-Key")
+	input.UseCurrentRelease = true
 	input.LauncherOrigin = &service.ScriptLauncherOrigin{Host: c.Request.Host, HTTPS: c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey)}
 	if input.BillingMode == "" {
 		input.BillingMode = entity.ScriptBillingModeEscrow
@@ -704,10 +727,7 @@ func ScriptBinaryDownload(c *gin.Context) {
 		writeScriptError(c, err, "脚本下载令牌无效")
 		return
 	}
-	c.Header("Content-Disposition", `attachment; filename="`+safeScriptDownloadName(version.Filename)+`"`)
-	c.Header("X-Script-Version", version.Version)
-	c.Header("ETag", `"`+version.SHA256+`"`)
-	c.Data(http.StatusOK, "application/vnd.microsoft.portable-executable", version.Data)
+	serveScriptEXE(c, version)
 }
 
 // ScriptPublicHostMiddleware handles the root of a wildcard host before the
@@ -900,8 +920,16 @@ func DownloadScriptVersion(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
+	serveScriptEXE(c, version)
+}
+
+func serveScriptEXE(c *gin.Context, version entity.ScriptVersion) {
 	c.Header("Content-Disposition", `attachment; filename="`+safeScriptDownloadName(version.Filename)+`"`)
-	c.Header("X-Script-Version", version.Version)
+	// Keep the legacy header for simple labels. Full labels are JSON metadata;
+	// free text must not inject control bytes or exceed proxy header limits.
+	if label := version.Version; len(label) <= 64 && strings.IndexFunc(label, func(r rune) bool { return r < ' ' || r > '~' }) < 0 {
+		c.Header("X-Script-Version", label)
+	}
 	c.Header("ETag", `"`+version.SHA256+`"`)
 	c.Data(http.StatusOK, "application/vnd.microsoft.portable-executable", version.Data)
 }
@@ -916,9 +944,6 @@ func writeScriptError(c *gin.Context, err error, fallback string) {
 		} else {
 			status, message = http.StatusNotFound, service.ErrScriptNotFound.Error()
 		}
-	case errors.Is(err, service.ErrScriptVersionConflict):
-		c.JSON(http.StatusConflict, gin.H{"code": "SCRIPT_VERSION_CONFLICT", "message": service.ErrScriptVersionConflict.Error()})
-		return
 	case errors.Is(err, service.ErrScriptShortAddressInUse):
 		status, message = http.StatusConflict, err.Error()
 	case errors.Is(err, service.ErrScriptShortDurationInvalid), errors.Is(err, service.ErrScriptFullNeverExpireDisabled), errors.Is(err, service.ErrScriptShortAddressInvalid), errors.Is(err, service.ErrScriptReservedPrefix), errors.Is(err, service.ErrScriptAuthorizationLimitInvalid), errors.Is(err, service.ErrScriptAuthorizationWindowInvalid):
@@ -954,7 +979,7 @@ func writeScriptError(c *gin.Context, err error, fallback string) {
 		return
 	case errors.Is(err, service.ErrScriptNotFound), errors.Is(err, service.ErrScriptVersionNotFound):
 		status, message = http.StatusNotFound, err.Error()
-	case errors.Is(err, service.ErrScriptNameRequired), errors.Is(err, service.ErrScriptDomainRequired), errors.Is(err, service.ErrScriptVersionRequired), errors.Is(err, service.ErrScriptVersionInvalid), errors.Is(err, service.ErrScriptTokenRequired), errors.Is(err, service.ErrScriptDomainUnavailable), errors.Is(err, service.ErrScriptDomainFormatLegacy), errors.Is(err, service.ErrScriptDomainFormatInvalid), errors.Is(err, service.ErrScriptDomainSlotInvalid):
+	case errors.Is(err, service.ErrScriptNameRequired), errors.Is(err, service.ErrScriptDomainRequired), errors.Is(err, service.ErrScriptVersionInvalid), errors.Is(err, service.ErrScriptTokenRequired), errors.Is(err, service.ErrScriptDomainUnavailable), errors.Is(err, service.ErrScriptDomainFormatLegacy), errors.Is(err, service.ErrScriptDomainFormatInvalid), errors.Is(err, service.ErrScriptDomainSlotInvalid):
 		status, message = http.StatusBadRequest, err.Error()
 	case errors.Is(err, service.ErrScriptBalanceInsufficient), errors.Is(err, service.ErrScriptTokenBalanceInsufficient), errors.Is(err, service.ErrScriptExchangeAlreadyIssued):
 		status, message = http.StatusPaymentRequired, err.Error()

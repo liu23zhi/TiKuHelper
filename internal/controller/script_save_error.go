@@ -30,9 +30,9 @@ func writeScriptSaveError(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrScriptNameTooLong):
 		status, code, message = http.StatusBadRequest, "SCRIPT_NAME_TOO_LONG", "脚本名称最多 128 个字符。"
 	case errors.Is(err, service.ErrScriptVersionNotFound):
-		status, code, message = http.StatusNotFound, "SCRIPT_VERSION_UNAVAILABLE", "所选 EXE 版本不可用，请刷新后重试。"
-	case errors.Is(err, service.ErrScriptVersionRequired), errors.Is(err, service.ErrScriptVersionInvalid):
-		status, code, message = http.StatusBadRequest, "SCRIPT_VERSION_UNAVAILABLE", "所选 EXE 版本不可用，请刷新后重试。"
+		status, code, message = http.StatusNotFound, "SCRIPT_VERSION_UNAVAILABLE", "当前 EXE 版本不可用，请联系管理员。"
+	case errors.Is(err, service.ErrScriptVersionInvalid):
+		status, code, message = http.StatusBadRequest, "SCRIPT_VERSION_UNAVAILABLE", "当前 EXE 版本不可用，请联系管理员。"
 	case errors.Is(err, service.ErrScriptNativeVersionRequired):
 		status, code, message = http.StatusBadRequest, "SCRIPT_NATIVE_VERSION_REQUIRED", "当前 EXE 版本不支持此脚本，请联系管理员更新。"
 	case errors.Is(err, service.ErrScriptDurationInvalid):

@@ -130,6 +130,8 @@ func SetAPIRouter(router *gin.Engine) {
 	scriptUploadRouter.POST("", controller.Auth, middleware.RequireAdmin, controller.UploadScriptVersion)
 	// 用户脚本：版本由管理员上传，脚本实例按用户隔离；exchange 不把专用 key 放进 URL。
 	apiRouter.GET("/script-versions", controller.Auth, controller.ScriptVersionList)
+	apiRouter.DELETE("/script-versions", controller.Auth, middleware.RequireAdmin, controller.HideScriptVersionUploads)
+	apiRouter.DELETE("/script-versions/:id", controller.Auth, middleware.RequireAdmin, controller.HideScriptVersionUploads)
 	apiRouter.GET("/script-domain-settings", controller.Auth, middleware.RequireAdmin, controller.ScriptDomainSettings)
 	apiRouter.PUT("/script-domain-settings", controller.Auth, middleware.RequireAdmin, controller.UpdateScriptDomainSettings)
 	// 用户侧只读：管理员配置的「域名格式模板」列表，用户只能在其中选择（诉求 ⑤）。

@@ -65,8 +65,8 @@ func TestScriptSaveReturnsActionableErrorsWithoutBackendDetails(t *testing.T) {
 		status                  int
 		code, message           string
 	}{
-		{"missing version", http.MethodPost, "https://console.example.test/api/scripts", `{"name":"fixture","versionId":999999}`,
-			nil, http.StatusNotFound, "SCRIPT_VERSION_UNAVAILABLE", "所选 EXE 版本不可用，请刷新后重试。"},
+		{"missing current release", http.MethodPost, "https://console.example.test/api/scripts", `{"name":"fixture"}`,
+			gorm.ErrRecordNotFound, http.StatusNotFound, "SCRIPT_VERSION_UNAVAILABLE", "当前 EXE 版本不可用，请联系管理员。"},
 		{"denied domain hides rule", http.MethodPost, "https://hidden.internal.example.test/api/scripts", post(""),
 			nil, http.StatusBadRequest, "SCRIPT_DOMAIN_UNAVAILABLE", "脚本域名不可用，请刷新后重新选择，或联系管理员。"},
 		{"HTTPS required", http.MethodPost, "http://console.example.test/api/scripts", post(""),

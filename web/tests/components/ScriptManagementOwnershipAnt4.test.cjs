@@ -26,7 +26,8 @@ let domainFormatsFixture = ['*.example.test']
 let reservedPrefixesFixture
 let listFixture = [row('现有脚本', 111)]
 let versionsFixture = [nativeRelease(5, 'synthetic', true)]
-let nextVersionRead, uploadVersionFixture
+const historyWrites = []
+let nextVersionRead, uploadVersionFixture, historyWriteFixture
 
 const apiPath = path.resolve(__dirname, '../../src/api/TikuComponentApi.js')
 const api = new Module(apiPath); api.loaded = true
@@ -47,6 +48,14 @@ api.exports = {
     return read()
   },
   uploadScriptVersion: (...args) => uploadVersionFixture(...args),
+  deleteScriptUploadRecord: async id => {
+    historyWrites.push(['delete', id])
+    return historyWriteFixture(id)
+  },
+  clearScriptUploadHistory: async () => {
+    historyWrites.push(['clear'])
+    return historyWriteFixture()
+  },
   getScriptInteractionDefaults: async () => interactionDefaultsFixture ? okay(interactionDefaultsFixture) : answerModeFixture ? okay({ answerMode: answerModeFixture }) : { status: 503 },
   updateScriptInteractionDefaults: async payload => {
     answerModeWrites.push(payload)
@@ -116,7 +125,8 @@ afterEach(async () => {
   accountReads.length = 0; holdAccountReads = false; escrowBalanceFixture = undefined
   listFixture = [row('现有脚本', 111)]
   versionsFixture = [nativeRelease(5, 'synthetic', true)]
-  nextVersionRead = uploadVersionFixture = undefined
+  historyWrites.length = 0
+  nextVersionRead = uploadVersionFixture = historyWriteFixture = undefined
   allowFullNeverExpire = true; allowShortNeverExpire = false
   domainFormatsFixture = ['*.example.test']
   reservedPrefixesFixture = undefined
@@ -151,7 +161,7 @@ test('EXE version history shows latest success and two previous native uploads, 
   nextVersionRead = () => new Promise(resolve => { resolvePublishedRead = resolve })
   uploadVersionFixture = async (sentFile, version, native) => {
     assert.equal(sentFile, file)
-    assert.equal(version, '1.0.0')
+    assert.equal(version, '1.0')
     assert.equal(native, true)
     const uploaded = nativeRelease(10, version, true)
     versionsFixture = [uploaded, legacy, nativeRelease(8, '2.0'), nativeRelease(7, '3.0'), nativeRelease(6, '4.0')]
@@ -166,11 +176,11 @@ test('EXE version history shows latest success and two previous native uploads, 
   state.openCreate()
   await settle()
   assert.ok(state.modalOpen)
-  assert.equal(state.form.versionId, 10, 'new scripts use the confirmed release before history returns')
+  assert.doesNotMatch(document.body.querySelector('.ant-modal').textContent, /EXE 版本/)
   state.retireEditor()
   resolvePublishedRead(okay(versionsFixture))
   await settle()
-  const after = ['当前版本：1.0.0', '上次版本：2.0', '上上次版本：3.0']
+  const after = ['当前版本：1.0', '上次版本：2.0', '上上次版本：3.0']
   t.diagnostic('上传 1.0.0 后：' + JSON.stringify(versionLabels(page)))
   assert.deepEqual(versionLabels(page), after)
 
@@ -186,80 +196,49 @@ test('EXE version history shows latest success and two previous native uploads, 
   assert.deepEqual(versionLabels(reopened), after)
 })
 
-test('EXE reactivation publishes a historical ID before the authoritative refresh without moving its upload record', async () => {
-  const active = nativeRelease(9, '7.0.0', true)
-  const historic = { ...nativeRelease(5, '6.0'), uploaderUsername: 'original-uploader' }
-  versionsFixture = [active, historic]
-  const { page, state } = await open(admin, 'admin')
-  let finishRead
-  nextVersionRead = () => new Promise(resolve => { finishRead = resolve })
-  uploadVersionFixture = async (_file, label) => {
-    assert.equal(label, '6.0.0')
-    versionsFixture = [{ ...active, isCurrent: false }, { ...historic, isCurrent: true }]
-    return okay(nativeRelease(5, '6.0', true))
-  }
-  await page.get('input[aria-label="EXE 版本号"]').setValue('6.0')
-  await state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
-  assert.equal(typeof finishRead, 'function')
+test('open create editor submits without pinning an EXE when the release changes', async () => {
+  const active = nativeRelease(9, 'same-label', true)
+  const newer = nativeRelease(12, 'same-label', true)
+  versionsFixture = [active]
+  holdWrites = true
+  const { page, state } = await open(admin, 'self')
   state.openCreate()
   await settle()
-  assert.equal(state.form.versionId, 5, 'an older release ID can now be current')
-  assert.deepEqual(state.versions.map(row => row.id), [9, 5], 'upload history remains sorted by original uploads')
-  assert.equal(state.versions[1].uploaderUsername, 'original-uploader')
-  state.retireEditor()
-  finishRead(okay(versionsFixture))
-  await settle()
-  assert.deepEqual(versionLabels(page), ['当前版本：6.0', '上次版本：7.0.0', '上上次版本：暂无'])
-})
-
-test('EXE reactivation does not overwrite an authoritative refresh observed during the upload', async () => {
-  const old = nativeRelease(5, '6.0.0')
-  const active = nativeRelease(9, '7.0.0', true)
-  const newer = nativeRelease(12, '8.0.0', true)
-  versionsFixture = [active, old]
-  const { page, state } = await open(admin, 'admin')
-  let finishUpload
-  uploadVersionFixture = () => new Promise(resolve => { finishUpload = resolve })
-  await page.get('input[aria-label="EXE 版本号"]').setValue('6.0')
-  const upload = state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
-  state.openCreate()
-  await settle()
-  assert.equal(state.form.versionId, 9)
-  versionsFixture = [newer, { ...active, isCurrent: false }, old]
+  assert.doesNotMatch(document.body.querySelector('.ant-modal').textContent, /EXE 版本/)
+  state.setFormField('name', '并发发布测试')
+  versionsFixture = [newer, { ...active, isCurrent: false }]
   await refreshScriptPage(page)
   await settle()
-  assert.equal(state.form.versionId, 12, 'the open editor follows the latest confirmed current release')
-  let finishRead
-  nextVersionRead = () => new Promise(resolve => { finishRead = resolve })
-  finishUpload(okay({ ...old, isCurrent: true }))
-  await upload
-  assert.equal(state.currentNativeVersion.id, 12, 'late POST receipt does not replace a newer confirmed list')
-  finishRead(okay(versionsFixture))
-  await settle()
-  assert.equal(state.form.versionId, 12)
+  const write = state.handleSubmit()
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].payload.name, '并发发布测试')
+  assert.equal(Object.hasOwn(writes[0].payload, 'versionId'), false)
+  writes[0].resolve(okay({}))
+  await write
+  assert.equal(state.modalOpen, false)
 })
 
-test('EXE upload conflict explains the occupied label without changing the current release', async () => {
-  versionsFixture = [nativeRelease(9, '7.0.0', true), nativeRelease(5, '6.0.0')]
+test('EXE accepts a previously used label and blank labels without altering the input', async () => {
+  versionsFixture = [nativeRelease(9, 'used / label', true)]
   const { page, state } = await open(admin, 'admin')
   const input = page.get('input[aria-label="EXE 版本号"]')
-  const response = { status: 409, data: { code: 'SCRIPT_VERSION_CONFLICT', message: 'INTERNAL_FIXTURE_TEXT' } }
   const file = new window.File(['MZ fixture'], 'fixture.exe')
-  for (const [label, reject] of [['6.0', false], ['6', true]]) {
+  const seen = []
+  uploadVersionFixture = async (_file, label) => {
+    seen.push(label)
+    const uploaded = nativeRelease(9 + seen.length, label, true)
+    versionsFixture = [uploaded, ...versionsFixture.map(item => ({ ...item, isCurrent: false }))]
+    return okay(uploaded)
+  }
+  for (const label of ['used / label', '6.0', '', '长'.repeat(68)]) {
     await input.setValue(label)
-    uploadVersionFixture = async () => {
-      if (reject) throw { response }
-      return response
-    }
+    await input.trigger('blur')
+    assert.equal(input.element.value, label)
     await state.handleUpload({ file })
     await settle()
-    assert.match(page.find('[data-script-upload-error]').text(), /版本号已被其他 EXE 或兼容协议占用/)
-    assert.doesNotMatch(page.text(), /INTERNAL_FIXTURE_TEXT/)
-    assert.deepEqual(versionLabels(page), ['当前版本：7.0.0', '上次版本：6.0.0', '上上次版本：暂无'])
+    if (!label) assert.equal(versionLabels(page)[0], '当前版本：未填写')
   }
-  await input.setValue('5.0')
-  await settle()
-  assert.equal(page.find('[data-script-upload-error]').exists(), false)
+  assert.deepEqual(seen, ['used / label', '6.0', '', '长'.repeat(68)])
 })
 
 test('EXE version history distinguishes missing releases from a read failure', async () => {
@@ -277,7 +256,7 @@ test('EXE version history distinguishes missing releases from a read failure', a
   assert.deepEqual(versionLabels(page), ['当前版本：暂无', '上次版本：暂无', '上上次版本：暂无'])
 })
 
-test('EXE upload records show only version, time and uploader in the administrator view', async t => {
+test('EXE upload records show version, time, uploader and history controls only in the administrator view', async t => {
   const uploadTime = '2026-12-06T01:15:30Z'
   const priorTime = '2026-12-05T11:05:00Z'
   const uploadRow = (id, version, date, createdBy, uploaderUsername, current) => ({
@@ -292,15 +271,15 @@ test('EXE upload records show only version, time and uploader in the administrat
   assert.ok(panel.exists(), 'administrator upload records entry is present')
   await panel.get('[role="button"]').trigger('click')
   await settle()
-  const expectedColumns = ['版本号', '上传时间', '上传用户']
+  const expectedColumns = ['版本号', '上传时间', '上传用户', '操作']
   const columns = () => panel.findAll('thead th').map(node => node.text())
   const records = () => panel.findAll('tbody tr[data-row-key]').map(tr => tr.findAll('td').map(td => td.text()))
   const format = time => new Date(time).toLocaleString('zh-CN', { hour12: false })
   assert.deepEqual(columns(), expectedColumns)
-  assert.deepEqual(records(), [['2.0', format(priorTime), '用户 ID：89']])
+  assert.deepEqual(records(), [['2.0', format(priorTime), '用户 ID：89', '删除']])
 
   uploadVersionFixture = async (_file, version) => {
-    assert.equal(version, '6.0.0')
+    assert.equal(version, '6.0')
     const uploaded = uploadRow(8, version, uploadTime, 111, 'fixture_admin', true)
     versionsFixture = [uploaded, { ...old, isCurrent: false }]
     return okay(uploaded)
@@ -309,10 +288,10 @@ test('EXE upload records show only version, time and uploader in the administrat
   await input.setValue('6.0')
   assert.equal(input.element.value, '6.0', 'typing keeps the partial value')
   await input.trigger('blur')
-  assert.equal(input.element.value, '6.0.0', 'leaving the field completes the version')
+  assert.equal(input.element.value, '6.0', 'leaving the field preserves the label')
   await state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
   await settle()
-  const after = [['6.0.0', format(uploadTime), 'fixture_admin'], ['2.0', format(priorTime), '用户 ID：89']]
+  const after = [['6.0', format(uploadTime), 'fixture_admin', '删除'], ['2.0', format(priorTime), '用户 ID：89', '删除']]
   t.diagnostic('列：' + JSON.stringify(columns()))
   t.diagnostic('上传后：' + JSON.stringify(records()))
   assert.deepEqual(records(), after)
@@ -330,6 +309,41 @@ test('EXE upload records show only version, time and uploader in the administrat
     const { page: personalPage } = await open(account, 'self')
     assert.equal(personalPage.find('.exe-upload-records').exists(), false)
   }
+})
+
+test('history confirmation deletes by record ID and clears history without changing the published EXE', async () => {
+  const active = nativeRelease(9, 'same', true)
+  const old = nativeRelease(8, 'same')
+  versionsFixture = [active, old]
+  historyWriteFixture = async id => {
+    versionsFixture = id === 8 ? [active] : [{ ...active, uploadHistoryHidden: true }]
+    return { status: 204 }
+  }
+  const { page } = await open(admin, 'admin')
+  const panel = page.get('.exe-upload-records')
+  await panel.get('[role="button"]').trigger('click')
+  await settle()
+
+  async function triggerHistoryAction(trigger) {
+    assert.equal(trigger.element.disabled, false)
+    await trigger.trigger('click')
+    await new Promise(resolve => setTimeout(resolve, 120))
+    await settle()
+    const confirm = Array.from(document.body.querySelectorAll('.ant-popconfirm button')).find(button =>
+      button.textContent.replace(/\s/g, '') === '确认')
+    assert.ok(confirm, 'the confirmation dialog offers a confirm button')
+    confirm.click()
+    await settle()
+  }
+
+  await triggerHistoryAction(panel.get('tr[data-row-key="8"] button'))
+  assert.deepEqual(historyWrites, [['delete', 8]])
+  assert.equal(panel.find('tr[data-row-key="8"]').exists(), false)
+  assert.equal(panel.find('tr[data-row-key="9"]').exists(), true)
+  await triggerHistoryAction(panel.get('[data-script-upload-history-clear]'))
+  assert.deepEqual(historyWrites, [['delete', 8], ['clear']])
+  assert.match(panel.text(), /暂无上传记录/)
+  assert.equal(versionLabels(page)[0], '当前版本：same')
 })
 
 test('admin script management always reads all scripts and has no scope switch', async () => {

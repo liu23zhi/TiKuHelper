@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"path/filepath"
 	"testing"
 
@@ -11,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestScriptVersionConcurrentPublishResolvesEquivalentLabels(t *testing.T) {
+func TestScriptVersionConcurrentPublishAcceptsSameLabel(t *testing.T) {
 	dsn := util.SQLiteProductionDSN(filepath.Join(t.TempDir(), "releases.db"))
 	open := func() *gorm.DB {
 		t.Helper()
@@ -42,7 +41,7 @@ func TestScriptVersionConcurrentPublishResolvesEquivalentLabels(t *testing.T) {
 		for i, db := range []*gorm.DB{first, second} {
 			go func() {
 				<-start
-				label := []string{"6.0", "6.0.0"}[i]
+				label := "6.0"
 				row, err := UploadScriptVersionWithDB(db, admin, label, "fixture.exe", []byte([]string{p1, p2}[i]), i == 0 || sameLane)
 				done[i] <- pubResult{row, err}
 			}()
@@ -51,18 +50,24 @@ func TestScriptVersionConcurrentPublishResolvesEquivalentLabels(t *testing.T) {
 		return [2]pubResult{<-done[0], <-done[1]}
 	}
 	firstPublish := concurrent("MZsame", "MZsame", true)
-	if a, b := firstPublish[0], firstPublish[1]; a.err != nil || b.err != nil || a.row.ID <= 0 || a.row.ID != b.row.ID {
-		t.Fatalf("simultaneous identical first uploads must return one release: %+v, %+v", a, b)
+	if a, b := firstPublish[0], firstPublish[1]; a.err != nil || b.err != nil || a.row.ID <= 0 || b.row.ID <= 0 || a.row.ID == b.row.ID {
+		t.Fatalf("simultaneous identical uploads must get distinct releases: %+v, %+v", a, b)
 	}
-	pinned := firstPublish[0].row
-	retries := concurrent("MZdifferent", "MZsame", false)
-	for _, attempt := range retries {
-		if !errors.Is(attempt.err, ErrScriptVersionConflict) {
-			t.Fatalf("different bytes and wrong lane must both be rejected: %+v", attempt)
+	secondPublish := concurrent("MZdifferent", "MZsame", false)
+	for _, attempt := range secondPublish {
+		if attempt.err != nil {
+			t.Fatalf("different bytes and lane must both publish: %+v", attempt)
 		}
 	}
 	var rows []entity.ScriptVersion
-	if err := first.Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].ID != pinned.ID || !rows[0].IsCurrent || rows[0].SHA256 != pinned.SHA256 {
-		t.Fatalf("concurrent conflict mutated or duplicated the original release: %+v, err=%v", rows, err)
+	if err := first.Order("id DESC").Find(&rows).Error; err != nil || len(rows) != 4 {
+		t.Fatalf("want four immutable releases: %+v, err=%v", rows, err)
+	}
+	seen := map[bool]bool{}
+	for _, row := range rows {
+		if row.Version != "6.0" || row.IsCurrent == seen[row.NativeLeaseProtocol] {
+			t.Fatalf("only the latest ID in each lane must be current: %+v", row)
+		}
+		seen[row.NativeLeaseProtocol] = true
 	}
 }

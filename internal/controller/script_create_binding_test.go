@@ -414,3 +414,59 @@ func TestCreateScriptAdminSkipBindingGate(t *testing.T) {
 		}
 	})
 }
+
+func TestCreateScriptUsesCurrentEXEAfterPublishWithOrWithoutStaleVersion(t *testing.T) {
+	db := newSearchControllerTestDB(t)
+	if err := db.AutoMigrate(&entity.IdempotencyRecord{}, &entity.ScriptEscrow{}, &entity.ScriptEscrowEntry{}, &entity.ScriptEscrowWork{}); err != nil {
+		t.Fatal(err)
+	}
+	admin := seedControllerUser(t, db, 0, "current-exe-admin", "admin")
+	owner := seedControllerUser(t, db, 0, "current-exe-owner", "user")
+	if err := db.Model(&owner).Updates(map[string]any{"balance": 250, "phone": "13800000006", "wechat_id": "current-exe-owner"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	publish := func(label string, native bool) entity.ScriptVersion {
+		t.Helper()
+		release, err := service.UploadScriptVersionWithDB(db, admin, label, "fixture.exe", []byte("MZ"+label), native)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	old := publish("old", true)
+	current := publish("current", true)
+	publish("legacy", false)
+	previous := scriptDB
+	scriptDB = func() *gorm.DB { return db }
+	t.Cleanup(func() { scriptDB = previous })
+	router := gin.New()
+	router.POST("/api/scripts", func(c *gin.Context) { c.Set("user", &owner) }, CreateScript)
+	call := func(name, versionField string, want entity.ScriptVersion) service.ScriptListItem {
+		t.Helper()
+		body := fmt.Sprintf(`{"name":%q%s}`, name, versionField)
+		req := httptest.NewRequest(http.MethodPost, "https://fixture.test/api/scripts", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", name)
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		var result service.ScriptListItem
+		if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &result) != nil || result.VersionID != want.ID || result.VersionSHA256 != want.SHA256 {
+			t.Errorf("%s: got %d %s; want HTTP 200 on release %d", name, out.Code, out.Body.String(), want.ID)
+		}
+		return result
+	}
+	first := call("without-selection", "", current)
+	stale := fmt.Sprintf(`,"versionId":%d`, old.ID)
+	compat := call("stale-client", stale, current)
+	current = publish("updated-again", true)
+	if replay := call("without-selection", "", current); replay.ID != first.ID || replay.DownloadURL != first.DownloadURL {
+		t.Fatal("retry created a second script after another publication")
+	}
+	if replay := call("stale-client", stale, current); replay.ID != compat.ID || replay.DownloadURL != compat.DownloadURL {
+		t.Fatal("old-client retry created a second script after another publication")
+	}
+	var count int64
+	if err := db.Model(&entity.ScriptEscrowEntry{}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("want one debit per script, got %d; %v", count, err)
+	}
+}

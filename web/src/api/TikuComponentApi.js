@@ -914,6 +914,14 @@ export function getScriptVersions() {
   })
 }
 
+export function deleteScriptUploadRecord(id) {
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `/api/script-versions/${id}`, method: 'delete' })
+}
+
+export function clearScriptUploadHistory() {
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: '/api/script-versions', method: 'delete' })
+}
+
 export function uploadScriptVersion(file, version, nativeLeaseProtocol = false) {
   const formData = new FormData()
   formData.append('version', String(version || ''))

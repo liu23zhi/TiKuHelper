@@ -86,28 +86,34 @@ func TestManagedScriptPublishesByUploadOrderAndKeepsIssuedDownload(t *testing.T)
 	secondTicket := exchange(second)
 	checkDownload(secondTicket, second)
 
-	republished, err := UploadScriptVersionWithDB(db, admin, "2", "renamed.exe", first.Data, true)
-	if err != nil || republished.ID != first.ID || republished.Filename != first.Filename {
-		t.Fatalf("identical historical package could not be selected: release=%+v err=%v", republished, err)
+	republished, err := UploadScriptVersionWithDB(db, admin, first.Version, "renamed.exe", first.Data, true)
+	if err != nil || republished.ID == first.ID || republished.Filename != "renamed.exe" || republished.SHA256 != first.SHA256 {
+		t.Fatalf("identical bytes and label should create a fresh release: release=%+v err=%v", republished, err)
 	}
-	if err := db.First(&stored, script.ID).Error; err != nil || stored.VersionID != first.ID {
-		t.Fatalf("existing script bound to release %d, want %d, err=%v", stored.VersionID, first.ID, err)
+	if err := db.First(&stored, script.ID).Error; err != nil || stored.VersionID != republished.ID {
+		t.Fatalf("existing script bound to release %d, want %d, err=%v", stored.VersionID, republished.ID, err)
 	}
 	checkDownload(oldTicket, first)
 	checkDownload(secondTicket, second)
-	checkDownload(exchange(first), first)
+	checkDownload(exchange(republished), republished)
 
 	versions, err := ListScriptVersionsWithDB(db)
-	if err != nil || len(versions) != 3 {
-		t.Fatalf("got %d version rows, want 3, err=%v", len(versions), err)
+	if err != nil || len(versions) != 4 {
+		t.Fatalf("got %d version rows, want 4, err=%v", len(versions), err)
 	}
-	for i, want := range []entity.ScriptVersion{second, first, oldest} {
+	for i, want := range []entity.ScriptVersion{republished, second, first, oldest} {
 		actual := versions[i]
-		if actual.ID != want.ID || actual.Version != want.Version || actual.IsCurrent != (want.ID == first.ID) || !actual.NativeLeaseProtocol {
-			t.Fatalf("version row %d = %+v, want release %d (%s), current=%t", i, actual, want.ID, want.Version, want.ID == first.ID)
+		if actual.ID != want.ID || actual.Version != want.Version || actual.IsCurrent != (want.ID == republished.ID) || !actual.NativeLeaseProtocol {
+			t.Fatalf("version row %d = %+v, want release %d (%s), current=%t", i, actual, want.ID, want.Version, want.ID == republished.ID)
 		}
 	}
-	t.Log("upload 2.0 → 1.0 made 1.0 current; reselecting 2.0 reused the original release and preserved existing tickets and history")
+	if err := HideScriptVersionUploadsWithDB(db, admin, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkDownload(oldTicket, first)
+	checkDownload(secondTicket, second)
+	checkDownload(exchange(republished), republished)
+	t.Log("latest upload won by ID; clearing history preserved current release and both pinned downloads")
 }
 
 func TestManagedEscrowScriptCreateAndRelaunchShareAtomicState(t *testing.T) {

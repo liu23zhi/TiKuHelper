@@ -89,32 +89,30 @@
          这个面板就是管理视图的主操作，标题与提示都按这个语义写死。 -->
     <ConsolePanel v-if="isAdmin" title="管理员上传 EXE" description="上传后自动发布为最新版本；已有托管脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
       <a-space wrap>
-        <a-input :id="fieldId('uploadVersion')" :value="uploadVersion" :onUpdate:value="pageEntry.bind(setUploadVersion)" :onBlur="pageEntry.bind(completeUploadVersion)" aria-label="EXE 版本号" placeholder="版本号，例如 1.0.0" style="width: 180px" :disabled="uploading" />
-        <a-upload :show-upload-list="false" accept=".exe,application/vnd.microsoft.portable-executable" :custom-request="pageEntry.bind(handleUpload)" :disabled="uploadGate.disabled">
-          <a-button type="primary" :loading="uploading" :disabled="uploadGate.disabled">
+        <a-input :id="fieldId('uploadVersion')" :value="uploadVersion" :onUpdate:value="pageEntry.bind(setUploadVersion)" aria-label="EXE 版本号" placeholder="版本标签（可选）" style="width: 180px" :disabled="uploading" />
+        <a-upload :show-upload-list="false" accept=".exe,application/vnd.microsoft.portable-executable" :custom-request="pageEntry.bind(handleUpload)" :disabled="uploadGate.disabled || uploadHistoryBusy">
+          <a-button type="primary" :loading="uploading" :disabled="uploadGate.disabled || uploadHistoryBusy">
             <UploadOutlined />上传 EXE
           </a-button>
         </a-upload>
       </a-space>
       <div class="upload-history" role="status">
         <a-space v-if="versionReadState === 'ready'" wrap>
-          <span class="upload-result">当前版本：<code>{{ currentNativeVersion?.version || '暂无' }}</code></span>
-          <span class="upload-result">上次版本：<code>{{ previousNativeVersions[0]?.version || '暂无' }}</code></span>
-          <span class="upload-result">上上次版本：<code>{{ previousNativeVersions[1]?.version || '暂无' }}</code></span>
+          <span class="upload-result">当前版本：<code>{{ currentNativeVersion ? (currentNativeVersion.version || '未填写') : '暂无' }}</code></span>
+          <span class="upload-result">上次版本：<code>{{ previousNativeVersions[0] ? (previousNativeVersions[0].version || '未填写') : '暂无' }}</code></span>
+          <span class="upload-result">上上次版本：<code>{{ previousNativeVersions[1] ? (previousNativeVersions[1].version || '未填写') : '暂无' }}</code></span>
         </a-space>
         <p v-else class="hint">{{ versionReadState === 'error' ? 'EXE 版本读取失败，请刷新重试。' : '正在读取 EXE 版本…' }}</p>
       </div>
-      <!-- 诉求 ①：去掉「确认该原生 C 版本已验证新版租约」勾选框后，版本号是唯一必填项。
-           缺什么必须写清（不是「请填写完整」）；这条提示同时充当 disabled 的原因说明。 -->
-      <p class="hint" role="status" aria-live="polite">
-        <strong>必填：版本号</strong>（最多 64 个字符，不能含斜杠）。数字短版本会自动补成三段，例如 6.0 → 6.0.0。版本号只作标记；脚本使用最后一次成功上传的 EXE，不按版本号大小排序。
-      </p>
+      <p class="hint">版本号仅作标记，可留空或重复使用。脚本使用最后一次成功上传的 EXE，不按版本号排序。</p>
       <p v-if="uploadGate.message" class="hint upload-gate" role="status" aria-live="polite">{{ uploadGate.message }}</p>
       <p v-if="uploadError" class="form-error" role="alert" data-script-upload-error>{{ uploadError }}</p>
-      <p class="hint">可重新启用同版本号、内容相同的历史 EXE，原上传记录保留。</p>
       <p class="hint">{{ scriptAdminAction.hint }}</p>
       <a-collapse class="exe-upload-records" ghost>
         <a-collapse-panel key="exe-upload-records" header="上传记录">
+          <a-popconfirm title="清空上传记录？" description="只清空记录，不影响当前发布的 EXE 或正在进行的下载。" ok-text="确认" cancel-text="取消" :onConfirm="pageEntry.bind(removeUploadHistory, undefined)">
+            <a-button size="small" danger data-script-upload-history-clear :disabled="versionReadState !== 'ready' || !uploadRecordRows.length || uploading || uploadHistoryBusy">清空上传记录</a-button>
+          </a-popconfirm>
           <a-table
             v-if="versionReadState !== 'error'"
             :columns="uploadRecordColumns"
@@ -125,7 +123,13 @@
             row-key="id"
             table-layout="fixed"
             size="small"
-          />
+          >
+            <template #bodyCell="{ column, record }">
+              <a-popconfirm v-if="column.key === 'operation'" title="删除此上传记录？" description="仅删除这条记录，不影响 EXE 下载。" ok-text="确认" cancel-text="取消" :onConfirm="pageEntry.bind(removeUploadHistory, record.id)">
+                <a-button type="link" size="small" danger :disabled="versionReadState !== 'ready' || uploading || uploadHistoryBusy">删除</a-button>
+              </a-popconfirm>
+            </template>
+          </a-table>
           <p v-else class="hint">上传记录读取失败，请刷新重试。</p>
         </a-collapse-panel>
       </a-collapse>
@@ -290,14 +294,6 @@
             </a-select>
           </a-form-item>
         </div>
-        <a-form-item label="EXE 版本" :html-for="fieldId('versionId')" required>
-          <a-select :id="fieldId('versionId')" :value="form.versionId" :onUpdate:value="editorEntry.bind(setFormField, 'versionId')" allow-clear disabled :placeholder="editing ? '跟随当前发布版本' : '请先上传 EXE'">
-            <a-select-option v-for="version in versions" :key="version.id" :value="version.id">
-              {{ version.version }} · {{ version.filename || version.fileName || 'script.exe' }}
-            </a-select-option>
-          </a-select>
-          <div class="hint">此版本由服务端维护。新建脚本使用当前发布版本，管理员上传新 EXE 后会自动切换所有未删除脚本。</div>
-        </a-form-item>
         <ConsolePanel title="脚本交互设置" class="billing-panel">
           <div v-if="initialInteractionState === 'loading'" role="status" class="hint">正在读取管理员预置的交互设置…</div>
           <div v-else-if="initialInteractionState === 'error'" role="status" class="hint">
@@ -537,13 +533,13 @@ import { message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
-import { createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
+import { createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
 import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
 import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
-import { completeScriptVersionLabel, describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile, validateScriptVersionLabel } from '@/utils/scriptUploadGate.mjs'
+import { describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
@@ -672,6 +668,7 @@ const loading = ref(false)
 const uploading = ref(false)
 const uploadVersion = ref('')
 const uploadError = ref('')
+const uploadHistoryBusy = ref(false)
 const versions = ref([])
 const versionReadState = ref('loading')
 let versionReadTicket = 0
@@ -714,9 +711,7 @@ const activationCode = ref(''), purchasedCode = ref(false), purchaseUncertain = 
 const activationFrozenUntil = ref(null), purchasesOpen = ref(false)
 const purchasingCode = ref(false), redeemingCode = ref(false)
 const activationBusy = computed(() => purchasingCode.value || redeemingCode.value)
-// 诉求 ①：`nativeLeaseConfirmed` 已删除 —— 那个确认框是「上传按钮无效」的根因之一
-// （按钮 disabled 依赖一个用户不知道要勾的框）。现在 gate 只看真正的必填项。
-const uploadGate = computed(() => describeScriptUploadGate({ uploading: uploading.value, version: uploadVersion.value }))
+const uploadGate = computed(() => describeScriptUploadGate({ uploading: uploading.value }))
 // 版本接口按发布记录 ID 倒序返回；旧协议版本不计入托管 EXE 的历史。
 const nativeVersions = computed(() => versions.value.filter((item) => item.nativeLeaseProtocol === true))
 const currentNativeVersion = computed(() => nativeVersions.value.find((item) => item.isCurrent === true))
@@ -725,10 +720,11 @@ const uploadRecordColumns = [
   { title: '版本号', dataIndex: 'version' },
   { title: '上传时间', dataIndex: 'uploadedAt' },
   { title: '上传用户', dataIndex: 'uploader' },
+  { title: '操作', key: 'operation' },
 ]
-const uploadRecordRows = computed(() => nativeVersions.value.map((release) => ({
+const uploadRecordRows = computed(() => nativeVersions.value.filter(item => item.uploadHistoryHidden !== true).map(release => ({
   id: release.id,
-  version: release.version,
+  version: release.version || '未填写',
   uploadedAt: formatDateTime(release.createdAt),
   uploader: release.uploaderUsername || (release.createdBy ? `用户 ID：${release.createdBy}` : '—'),
 })))
@@ -756,7 +752,7 @@ const canBuyActivationCode = computed(() => modalOpen.value && !editing.value &&
   && !saving.value && !activationBusy.value && !purchasedCode.value && !form.entitlementId
   && (purchaseUncertain.value || activationPrice.value?.enabled === true))
 
-const emptyForm = () => ({ id: undefined, name: '', versionId: undefined, enabled: true, parameterSnapshot: {}, interactionChanged: false, manualAnswerCountEdited: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
+const emptyForm = () => ({ id: undefined, name: '', enabled: true, parameterSnapshot: {}, interactionChanged: false, manualAnswerCountEdited: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
 const form = reactive(emptyForm())
 const initialInteractionState = ref('')
 const adminInteraction = ref(scriptInteractionFromParameters())
@@ -924,7 +920,6 @@ function setUploadVersion(value) {
     uploadError.value = ''
   }
 }
-function completeUploadVersion() { setUploadVersion(completeScriptVersionLabel(uploadVersion.value)) }
 function setDomainText(value) { if (isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
 function setDeniedDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; deniedDomainText.value = value } }
 function setExpiryPolicy(kind, value) {
@@ -938,10 +933,7 @@ function startEditor(record) {
   if (!canAct() || modalOpen.value || saving.value || deleting.value || activeCloseConfirmation.value || isEscrowClosing(record)) return
   editing.value = Boolean(record)
   resetForm(record)
-  if (!record) {
-    form.answerMode = ''
-    if (currentNativeVersion.value?.id) form.versionId = currentNativeVersion.value.id
-  }
+  if (!record) form.answerMode = ''
   draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
   const key = ++editorKey.value
   editorEntry.value = makeEntry(() => modalOpen.value && key === editorKey.value)
@@ -1060,7 +1052,7 @@ async function loadScripts({ quiet = false } = {}) {
 }
 
 async function handleUpload({ file, onSuccess, onError }) {
-  if (!canAct() || !isAdmin.value || uploading.value) return
+  if (!canAct() || !isAdmin.value || uploading.value || uploadHistoryBusy.value) return
   const owns = captureOwner()
   const fileError = validateScriptUploadFile(file)
   if (fileError) {
@@ -1068,17 +1060,7 @@ async function handleUpload({ file, onSuccess, onError }) {
     message.error(fileError)
     return
   }
-  const version = completeScriptVersionLabel(uploadVersion.value)
-  const versionError = validateScriptVersionLabel(version)
-  if (versionError) {
-    onError?.(new Error(versionError))
-    message.warning(versionError)
-    return
-  }
-  setUploadVersion(version)
-  // 诉求 ①：「确认该原生 C 版本已验证新版租约」勾选框已删除，这里不再有任何
-  // nativeLeaseConfirmed 前置判断。上传仍按原生租约协议发布（nativeLeaseProtocol=true），
-  // 因为本仓只发布原生 C EXE —— 那个事实由**服务端与版本列表**表达，不需要用户勾选确认。
+  const version = uploadVersion.value
   const beforeUpload = versions.value
   uploadError.value = ''
   uploading.value = true
@@ -1098,23 +1080,36 @@ async function handleUpload({ file, onSuccess, onError }) {
       versions.value = [published, ...beforeUpload.filter(item => item.id !== data.id).map(item =>
         item.nativeLeaseProtocol === true && item.isCurrent ? { ...item, isCurrent: false } : item)]
         .sort((a, b) => b.id - a.id)
-      syncCreateVersion()
     }
     // A fresh no-store read is authoritative, even when another admin publishes concurrently.
     void loadVersions()
     onSuccess?.(data)
     message.success('EXE 已发布为当前版本')
-  } catch (failure) {
+  } catch {
     if (owns()) {
-      if (scriptErrorCode(failure) === 'SCRIPT_VERSION_CONFLICT') {
-        uploadError.value = '该版本号已被其他 EXE 或兼容协议占用，请选择原 EXE 或使用其他版本号。'
-        onError?.(new Error(uploadError.value))
-      } else {
-        const error = new Error('上传 EXE 结果未确认，请刷新版本后再试。')
-        onError?.(error); message.error(error.message)
-      }
+      uploadError.value = '上传 EXE 结果未确认，请刷新版本后再试。'
+      onError?.(new Error(uploadError.value))
     }
   } finally { if (owns()) uploading.value = false }
+}
+
+async function removeUploadHistory(id) {
+  if (!canAct() || !isAdmin.value || uploading.value || uploadHistoryBusy.value || versionReadState.value !== 'ready') return
+  if (!uploadRecordRows.value.some(row => id === undefined || row.id === id)) return
+  const owns = captureOwner()
+  uploadHistoryBusy.value = true
+  try {
+    const response = await (id === undefined ? clearScriptUploadHistory() : deleteScriptUploadRecord(id))
+    if (!owns()) return
+    if (response?.status !== 204) throw response
+    message.success(id === undefined ? '上传记录已清空' : '上传记录已删除')
+    await loadVersions()
+  } catch {
+    if (owns()) {
+      message.error('上传记录操作结果未确认，请刷新核对。')
+      await loadVersions()
+    }
+  } finally { if (owns()) uploadHistoryBusy.value = false }
 }
 
 function secureIntentKey(prefix) {
@@ -1300,8 +1295,6 @@ async function handleSubmit() {
     }
   }
   if (!isEditing) {
-    if (!form.versionId) return message.warning('请选择 EXE 版本')
-    payload.versionId = form.versionId
     if (form.domainFormat) payload.domainFormat = form.domainFormat
     payload.billingMode = form.billingMode
     if (form.billingMode === 'activation_code') {
@@ -1584,18 +1577,8 @@ function formatDateTime(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-function syncCreateVersion() {
-  // Keep the version for an already issued create intent so its idempotent receipt stays recoverable.
-  const id = currentNativeVersion.value?.id
-  if (id && modalOpen.value && !editing.value && !saving.value && !retry && form.versionId !== id) {
-    const unchanged = !draft.hasUnsavedChanges.value
-    form.versionId = id
-    if (unchanged) draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
-  }
-}
-
 async function loadVersions() {
-  if (!canAct()) return
+  if (!canAct() || !isAdmin.value) return
   const owns = captureOwner(), ticket = ++versionReadTicket
   const current = () => owns() && ticket === versionReadTicket
   versionReadState.value = 'loading'
@@ -1606,11 +1589,9 @@ async function loadVersions() {
     if (response?.status !== 200 || !Array.isArray(items)) throw new Error('EXE 版本读取失败')
     versions.value = items
     versionReadState.value = 'ready'
-    syncCreateVersion()
   } catch {
     if (!current()) return
     versionReadState.value = 'error'
-    if (!isAdmin.value) message.warning('EXE 版本未读取成功，请刷新页面。')
   }
 }
 
@@ -1808,7 +1789,7 @@ function retireScope() {
   adminInteraction.value = scriptInteractionFromParameters(); adminInteractionSaved.value = null
   adminInteractionBusy.value = false; adminInteractionError.value = ''
   reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]
-  versionReadState.value = 'loading'; uploadVersion.value = ''; uploadError.value = ''; uploading.value = false
+  versionReadState.value = 'loading'; uploadVersion.value = ''; uploadError.value = ''; uploading.value = false; uploadHistoryBusy.value = false
   escrowPolicy.value = null; activationPrice.value = null; policyError.value = ''; priceForm.value = ''
   Object.assign(policyForm, { target: '', minimum: '', multiplier: '' }); savingPolicy.value = false; savingPrice.value = false
   void nextTick().then(() => nextTick()).then(() => {

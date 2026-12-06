@@ -2,20 +2,19 @@ package api
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
-func TestScriptVersionUploadRouteRepublishesIdenticalHistoricalEXE(t *testing.T) {
+func TestScriptVersionUploadAndHistoryRoutesKeepReleasesIndependent(t *testing.T) {
 	if !hostAdmissionChild(t) {
 		return
 	}
@@ -24,17 +23,34 @@ func TestScriptVersionUploadRouteRepublishesIdenticalHistoricalEXE(t *testing.T)
 		t.Fatal("refusing to upload fixture into non-SQLite database")
 	}
 	admin := entity.User{ID: 331, Role: "admin", Status: "enabled", Username: "script-release-admin", Password: "fixture-version", RegisterSource: "system"}
-	archived := entity.User{ID: 332, Role: "admin", Status: "enabled", Username: "script-release-archive", Password: "fixture-version", RegisterSource: "system"}
-	if err := db.Create([]entity.User{admin, archived}).Error; err != nil {
+	member := entity.User{ID: 332, Role: "user", Status: "enabled", Username: "script-release-member", Password: "fixture-version", RegisterSource: "system"}
+	if err := db.Create([]entity.User{admin, member}).Error; err != nil {
 		t.Fatal(err)
 	}
-	const path = "/api/script-versions/upload"
-	upload := func(label, filename, file string, native bool, want int) (entity.ScriptVersion, string) {
+	const versions = "/api/script-versions"
+	request := func(method, path string, user *entity.User, body *bytes.Buffer, contentType string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, body)
+		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if user != nil {
+			req.AddCookie(&http.Cookie{Name: "tiku_token", Value: util.GenerateJwtForUser(user.ID, user.Password)})
+		}
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != want {
+			t.Fatalf("%s %s: got HTTP %d, want %d: %s", method, path, out.Code, want, out.Body.String())
+		}
+		return out
+	}
+	upload := func(label *string, filename, file string, native bool) entity.ScriptVersion {
 		t.Helper()
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
-		if err := writer.WriteField("version", label); err != nil {
-			t.Fatal(err)
+		if label != nil {
+			if err := writer.WriteField("version", *label); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if native {
 			if err := writer.WriteField("nativeLeaseProtocol", "true"); err != nil {
@@ -51,106 +67,87 @@ func TestScriptVersionUploadRouteRepublishesIdenticalHistoricalEXE(t *testing.T)
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(http.MethodPost, path, &body)
-		req.Header.Set("Content-Type", writer.FormDataContentType())
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		req.AddCookie(&http.Cookie{Name: "tiku_token", Value: util.GenerateJwtForUser(admin.ID, admin.Password)})
-		out := httptest.NewRecorder()
-		router.ServeHTTP(out, req)
-		if out.Code != want {
-			t.Fatalf("upload %q native=%t: got HTTP %d, want %d: %s", label, native, out.Code, want, out.Body.String())
-		}
-		var release struct {
-			entity.ScriptVersion
-			Code string `json:"code"`
-		}
+		out := request(http.MethodPost, versions+"/upload", &admin, &body, writer.FormDataContentType(), http.StatusOK)
+		var release entity.ScriptVersion
 		if err := json.Unmarshal(out.Body.Bytes(), &release); err != nil {
-			t.Fatalf("decode response: %v", err)
+			t.Fatal(err)
 		}
-		return release.ScriptVersion, release.Code
+		return release
 	}
-
-	// Direct seed simulates a short version uploaded before numeric labels
-	// were normalized, with its original uploader, filename and upload time.
-	const rawEXE = "MZolder-numeric-label"
-	sum := sha256.Sum256([]byte(rawEXE))
-	oldShort := entity.ScriptVersion{Version: "5.0", Filename: "original-5.exe", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(rawEXE)),
-		Data: []byte(rawEXE), NativeLeaseProtocol: true, CreatedBy: archived.ID, CreatedAt: time.Unix(1000, 0).UTC()}
-	if err := db.Create(&oldShort).Error; err != nil {
-		t.Fatal(err)
+	type historyRow struct {
+		entity.ScriptVersion
+		UploadHistoryHidden bool `json:"uploadHistoryHidden"`
 	}
-	legacy, _ := upload("3.0", "legacy.exe", "MZlegacy", false, http.StatusOK)
-	upload("9", "higher.exe", "MZhighest", true, http.StatusOK)
-	lower, _ := upload("6.0", "original-6.exe", "MZlower", true, http.StatusOK)
-	higher, _ := upload("8.0.0", "current.exe", "MZcurrent", true, http.StatusOK)
-	scripts := []entity.UserScript{
-		{UserID: admin.ID, VersionID: higher.ID, Name: "managed", ShortCode: "fixture-managed", BillingMode: entity.ScriptBillingModeEscrow, Enabled: true},
-		{UserID: admin.ID, VersionID: legacy.ID, Name: "legacy", ShortCode: "fixture-legacy", Enabled: true},
-	}
-	if err := db.Create(&scripts).Error; err != nil {
-		t.Fatal(err)
-	}
-	assertCurrent := func(current entity.ScriptVersion) {
+	list := func() []historyRow {
 		t.Helper()
-		var active []entity.ScriptVersion
-		if err := db.Select("id").Where("is_current = ?", true).Order("id").Find(&active).Error; err != nil {
+		out := request(http.MethodGet, versions, &admin, &bytes.Buffer{}, "", http.StatusOK)
+		var rows []historyRow
+		if err := json.Unmarshal(out.Body.Bytes(), &rows); err != nil {
 			t.Fatal(err)
 		}
-		if len(active) != 2 ||
-			!((active[0].ID == legacy.ID && active[1].ID == current.ID) || (active[0].ID == current.ID && active[1].ID == legacy.ID)) {
-			t.Fatalf("unexpected active releases: %+v", active)
-		}
-		var managed, unmanaged entity.UserScript
-		if err := db.First(&managed, scripts[0].ID).Error; err != nil {
-			t.Fatal(err)
-		}
-		if err := db.First(&unmanaged, scripts[1].ID).Error; err != nil {
-			t.Fatal(err)
-		}
-		if managed.VersionID != current.ID || unmanaged.VersionID != legacy.ID {
-			t.Fatalf("unexpected managed=%d legacy=%d release", managed.VersionID, unmanaged.VersionID)
-		}
-		var count int64
-		if err := db.Model(&entity.ScriptVersion{}).Count(&count).Error; err != nil || count != 5 {
-			t.Fatalf("historical reactivation must not append any upload row: count=%d err=%v", count, err)
-		}
+		return rows
 	}
-	republished, _ := upload("6", "renamed.exe", "MZlower", true, http.StatusOK)
-	if republished.ID != lower.ID || republished.Version != "6.0.0" || republished.Filename != lower.Filename || !republished.IsCurrent {
-		t.Fatalf("same package did not reuse immutable historical release: %+v", republished)
+	remove := func(path string, user *entity.User, want int) {
+		t.Helper()
+		request(http.MethodDelete, path, user, &bytes.Buffer{}, "", want)
 	}
-	assertCurrent(lower)
-	reusedShort, _ := upload("5.0.0", "renamed-5.exe", rawEXE, true, http.StatusOK)
-	if reusedShort.ID != oldShort.ID || reusedShort.Version != "5.0" || reusedShort.CreatedBy != archived.ID ||
-		reusedShort.Filename != oldShort.Filename || !reusedShort.CreatedAt.Equal(oldShort.CreatedAt) || !reusedShort.IsCurrent {
-		t.Fatalf("short legacy label did not reuse the historical record: %+v", reusedShort)
+	label := "0.1"
+	nativeOld := upload(&label, "old.exe", "MZold", true)
+	legacy := upload(&label, "legacy.exe", "MZlegacy", false)
+	newNative := upload(&label, "new.exe", "MZnew", true)
+	duplicate := upload(&label, "repeat.exe", "MZnew", true)
+	if nativeOld.ID >= legacy.ID || legacy.ID >= newNative.ID || newNative.ID >= duplicate.ID ||
+		nativeOld.Version != label || legacy.Version != label || newNative.Version != label || duplicate.Version != label ||
+		duplicate.SHA256 != newNative.SHA256 || duplicate.Filename != "repeat.exe" {
+		t.Fatal("same label across files and lanes, including identical bytes, must record separate immutable releases")
 	}
-	t.Logf("reactivated label %s, and legacy label %s, with original upload metadata", republished.Version, reusedShort.Version)
-	if _, code := upload("6.0", "changed.exe", "MZnot-the-same", true, http.StatusConflict); code != "SCRIPT_VERSION_CONFLICT" {
-		t.Fatalf("unexpected file conflict code: %s", code)
+	noLabel := upload(nil, "no-label.exe", "MZblank", true)
+	if noLabel.Version != "" {
+		t.Fatalf("omitting a label should not generate one: %q", noLabel.Version)
 	}
-	if _, code := upload("6.0", "wrong-lane.exe", "MZlower", false, http.StatusConflict); code != "SCRIPT_VERSION_CONFLICT" {
-		t.Fatalf("unexpected compatibility conflict code: %s", code)
+	longLabel := "候选/内部\r\n" + strings.Repeat("新", 128)
+	current := upload(&longLabel, "current.exe", "MZcurrent", true)
+	if current.Version != longLabel {
+		t.Fatalf("label changed: %q", current.Version)
 	}
-	assertCurrent(oldShort)
 
-	// Simulate a catalog where a shorter historical alias and its canonical
-	// spelling already coexist. A different artifact at the shorter label
-	// must not silently win over the canonical version requested by the admin.
-	shadowed := oldShort
-	shadowed.ID, shadowed.Version, shadowed.IsCurrent = 0, "6.0", false
-	if err := db.Create(&shadowed).Error; err != nil {
-		t.Fatal(err)
+	single := fmt.Sprintf("%s/%d", versions, nativeOld.ID)
+	remove(single, nil, http.StatusUnauthorized)
+	remove(single, &member, http.StatusForbidden)
+	remove(versions, &member, http.StatusForbidden)
+	remove(versions+"/no-such-id", &admin, http.StatusBadRequest)
+	if rows := list(); len(rows) != 6 {
+		t.Fatalf("unauthorized operations removed records: %d", len(rows))
 	}
-	if _, code := upload("6.0", "shadowed.exe", rawEXE, true, http.StatusConflict); code != "SCRIPT_VERSION_CONFLICT" {
-		t.Fatalf("unexpected shadowed legacy conflict code: %s", code)
+	remove(single, &admin, http.StatusNoContent)
+	remove(single, &admin, http.StatusNoContent)
+	if rows := list(); len(rows) != 5 || rows[0].ID != current.ID || !rows[0].IsCurrent || rows[0].UploadHistoryHidden {
+		t.Fatalf("single deletion did not affect only that history row: %+v", rows)
 	}
-	var stillCurrent entity.ScriptVersion
-	if err := db.First(&stillCurrent, oldShort.ID).Error; err != nil || !stillCurrent.IsCurrent {
-		t.Fatalf("legacy alias conflict switched the current release: err=%v", err)
+	remove(fmt.Sprintf("%s/%d", versions, current.ID), &admin, http.StatusNoContent)
+	if rows := list(); len(rows) != 5 || rows[0].ID != current.ID || !rows[0].IsCurrent || !rows[0].UploadHistoryHidden {
+		t.Fatalf("deleting current upload history unexpectedly unpublished it: %+v", rows)
 	}
-	var stored entity.ScriptVersion
-	if err := db.First(&stored, higher.ID).Error; err != nil || string(stored.Data) != "MZcurrent" || stored.SHA256 != higher.SHA256 {
-		t.Fatalf("the previously current package was changed: err=%v", err)
+	remove(versions, &admin, http.StatusNoContent)
+	remove(versions, &admin, http.StatusNoContent)
+	if rows := list(); len(rows) != 2 || rows[0].ID != current.ID || rows[1].ID != legacy.ID ||
+		!rows[0].UploadHistoryHidden || !rows[1].UploadHistoryHidden || !rows[0].IsCurrent || !rows[1].IsCurrent {
+		t.Fatalf("clear should leave current rows for both lanes but no upload history: %+v", rows)
 	}
+	for _, release := range []entity.ScriptVersion{nativeOld, current} {
+		path := fmt.Sprintf("%s/%d/download", versions, release.ID)
+		out := request(http.MethodGet, path, &admin, &bytes.Buffer{}, "", http.StatusOK)
+		want := map[int32]string{nativeOld.ID: "MZold", current.ID: "MZcurrent"}[release.ID]
+		if out.Body.String() != want || out.Header().Get("ETag") != fmt.Sprintf("%q", release.SHA256) {
+			t.Fatalf("deleting history changed immutable release %d: %s", release.ID, out.Body.String())
+		}
+		if release.ID == current.ID && out.Header().Get("X-Script-Version") != "" {
+			t.Fatal("multiline label must not be copied into response header")
+		}
+	}
+	fresh := upload(&label, "after-clear.exe", "MZafter", true)
+	if rows := list(); len(rows) != 2 || rows[0].ID != fresh.ID || rows[0].UploadHistoryHidden || !rows[0].IsCurrent {
+		t.Fatalf("new upload after clear did not start a fresh history: %+v", rows)
+	}
+	t.Log("reused 0.1 across EXEs and protocol lanes; single and clear removed only history, not current releases or old downloads")
 }

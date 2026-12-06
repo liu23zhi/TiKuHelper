@@ -50,9 +50,7 @@ var (
 	ErrScriptNameTooLong              = errors.New("脚本名称最多 128 个字符")
 	ErrScriptDomainRequired           = errors.New("脚本域名不能为空")
 	ErrScriptLauncherHTTPSRequired    = errors.New("当前站点无法生成 HTTPS 脚本地址，请通过 HTTPS 打开控制台后重试")
-	ErrScriptVersionRequired          = errors.New("脚本版本不能为空")
 	ErrScriptVersionInvalid           = errors.New("脚本版本无效")
-	ErrScriptVersionConflict          = errors.New("该版本号已有不同的 EXE 或兼容协议，请使用其他版本号。")
 	ErrScriptNativeVersionRequired    = errors.New("请先发布已验证支持新版脚本租约的原生 C 客户端")
 	ErrScriptBalanceInsufficient      = errors.New("余额不足，创建脚本需要预扣 ¥10")
 	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用或等待令牌过期")
@@ -65,11 +63,14 @@ var (
 )
 
 type CreateUserScriptInput struct {
-	IdempotencyKey        string                `json:"-"`
-	Name                  string                `json:"name"`
-	Instruction           string                `json:"instruction"`
-	Command               string                `json:"command"`
-	VersionID             int32                 `json:"versionId"`
+	IdempotencyKey string `json:"-"`
+	Name           string `json:"name"`
+	Instruction    string `json:"instruction"`
+	Command        string `json:"command"`
+	VersionID      int32  `json:"versionId"`
+	// UseCurrentRelease is set by the HTTP boundary. Keep VersionID in the
+	// fingerprint to replay receipts written for older clients.
+	UseCurrentRelease     bool                  `json:"-"`
 	Parameters            map[string]any        `json:"parameters"`
 	Description           string                `json:"description"`
 	BaseDomain            string                `json:"baseDomain"`
@@ -191,7 +192,8 @@ type ScriptExchangeResult struct {
 const scriptVersionListColumns = "sv.id, sv.version, sv.filename, sv.sha256, sv.size_bytes, sv.is_current, sv.native_lease_protocol, sv.created_by, sv.created_at"
 
 func scriptVersionListQuery(db *gorm.DB) *gorm.DB {
-	return db.Session(&gorm.Session{NewDB: true}).Table(entity.TableNameScriptVersion + " AS sv").Order("sv.id DESC")
+	return db.Session(&gorm.Session{NewDB: true}).Table(entity.TableNameScriptVersion+" AS sv").
+		Where("(sv.is_current = ? OR sv.upload_history_hidden_at IS NULL)", true).Order("sv.id DESC")
 }
 
 func ListScriptVersionsWithDB(db *gorm.DB) ([]entity.ScriptVersion, error) {
@@ -202,7 +204,8 @@ func ListScriptVersionsWithDB(db *gorm.DB) ([]entity.ScriptVersion, error) {
 
 type ScriptVersionUploadRecord struct {
 	entity.ScriptVersion
-	UploaderUsername string `json:"uploaderUsername,omitempty"`
+	UploaderUsername    string `json:"uploaderUsername,omitempty"`
+	UploadHistoryHidden bool   `json:"uploadHistoryHidden,omitempty"`
 }
 
 // ListScriptVersionUploadsWithDB enriches the admin list without dropping releases
@@ -210,145 +213,74 @@ type ScriptVersionUploadRecord struct {
 func ListScriptVersionUploadsWithDB(db *gorm.DB) ([]ScriptVersionUploadRecord, error) {
 	versions := make([]ScriptVersionUploadRecord, 0)
 	err := scriptVersionListQuery(db).
-		Select(scriptVersionListColumns + ", COALESCE(uploader.username, '') AS uploader_username").
+		Select(scriptVersionListColumns + ", COALESCE(uploader.username, '') AS uploader_username, (sv.upload_history_hidden_at IS NOT NULL) AS upload_history_hidden").
 		Joins("LEFT JOIN " + entity.TableNameUser + " AS uploader ON uploader.id = sv.created_by AND uploader.deleted_at IS NULL").
 		Find(&versions).Error
 	return versions, err
 }
 
-// completeNumericScriptVersion pads shorthand labels without reinterpreting
-// existing release tags or changing the spelling of a numeric component.
-func completeNumericScriptVersion(version string) string {
-	const digits = "0123456789"
-	major, minor, hasMinor := strings.Cut(version, ".")
-	if major == "" || strings.Trim(major, digits) != "" {
-		return version
+// HideScriptVersionUploadsWithDB removes one or all rows from the upload
+// history. Release rows (and their current flags) stay intact so already-issued
+// download tickets can still resolve their immutable EXE by ID.
+func HideScriptVersionUploadsWithDB(db *gorm.DB, admin entity.User, id *int32) error {
+	if !isAdminUser(admin) {
+		return ErrScriptForbidden
 	}
-	if !hasMinor {
-		return version + ".0.0"
+	uploads := db.Session(&gorm.Session{NewDB: true}).Model(&entity.ScriptVersion{}).Where("upload_history_hidden_at IS NULL")
+	if id != nil {
+		uploads = uploads.Where("id = ?", *id)
 	}
-	if minor != "" && strings.Trim(minor, digits) == "" {
-		return version + ".0"
-	}
-	return version
+	return uploads.UpdateColumn("upload_history_hidden_at", time.Now()).Error
 }
 
-// Old installations stored abbreviated numbers exactly as entered. Look up
-// only spellings that are now normalized to the incoming canonical label.
-func historicalScriptVersionLabels(version string) []string {
-	parts := strings.Split(version, ".")
-	if len(parts) != 3 {
-		return nil
-	}
-	minor := parts[0] + "." + parts[1]
-	if completeNumericScriptVersion(minor) != version {
-		return nil
-	}
-	labels := []string{minor}
-	if completeNumericScriptVersion(parts[0]) == version {
-		labels = append(labels, parts[0])
-	}
-	return labels
+// The publishing upsert creates or locks a shared database row, including
+// during first publication. Creation locks the same row without writing to it.
+func lockScriptVersionPublication(tx *gorm.DB) error {
+	lock := entity.SystemSetting{Key: scriptVersionPublishLockKey}
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"key"}),
+	}).Create(&lock).Error
 }
 
-// Only metadata is needed to identify an immutable artifact. A canonical row
-// takes precedence over any earlier abbreviated rows with a different file.
-func findScriptVersionForUpload(tx *gorm.DB, upload entity.ScriptVersion) (entity.ScriptVersion, error) {
-	matches := func(row entity.ScriptVersion) bool {
-		return row.NativeLeaseProtocol == upload.NativeLeaseProtocol && row.SizeBytes == upload.SizeBytes &&
-			strings.EqualFold(row.SHA256, upload.SHA256)
+func lockScriptVersionForCreation(tx *gorm.DB) error {
+	// Production SQLite opens write transactions with BEGIN IMMEDIATE, so a
+	// publisher cannot interleave. MySQL locks the shared row before user rows.
+	if tx.Dialector.Name() == "sqlite" {
+		return nil
 	}
-	query := func() *gorm.DB {
-		return tx.Omit("Data").Clauses(clause.Locking{Strength: "UPDATE"})
-	}
-	var exact entity.ScriptVersion
-	chosen := query().Where("version = ?", upload.Version).Limit(1).Find(&exact)
-	if chosen.Error != nil {
-		return entity.ScriptVersion{}, chosen.Error
-	}
-	if chosen.RowsAffected == 1 {
-		if matches(exact) {
-			return exact, nil
-		}
-		return entity.ScriptVersion{}, ErrScriptVersionConflict
-	}
-	aliases := historicalScriptVersionLabels(upload.Version)
-	if len(aliases) == 0 {
-		return entity.ScriptVersion{}, nil
-	}
-	var historical []entity.ScriptVersion
-	if err := query().Where("version IN ?", aliases).Order("id DESC").Find(&historical).Error; err != nil {
-		return entity.ScriptVersion{}, err
-	}
-	for _, row := range historical {
-		if matches(row) {
-			return row, nil
-		}
-	}
-	if len(historical) > 0 {
-		return entity.ScriptVersion{}, ErrScriptVersionConflict
-	}
-	return entity.ScriptVersion{}, nil
+	var lock entity.SystemSetting
+	// No row is normal before first publication (or on a historical catalog);
+	// the later locking read also protects the selected release in that case.
+	return tx.Select("key").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where(&entity.SystemSetting{Key: scriptVersionPublishLockKey}).Limit(1).Find(&lock).Error
 }
 
 func UploadScriptVersionWithDB(db *gorm.DB, admin entity.User, version, filename string, data []byte, nativeLease ...bool) (entity.ScriptVersion, error) {
 	if !isAdminUser(admin) {
 		return entity.ScriptVersion{}, ErrScriptForbidden
 	}
-	version = completeNumericScriptVersion(strings.TrimSpace(version))
 	filename = strings.TrimSpace(filename)
-	if version == "" {
-		return entity.ScriptVersion{}, ErrScriptVersionRequired
-	}
-	if len(version) > 64 || strings.ContainsAny(version, "\\/\x00") {
-		return entity.ScriptVersion{}, ErrScriptVersionInvalid
-	}
 	if !strings.EqualFold(filepathExt(filename), ".exe") || len(data) < 2 || data[0] != 'M' || data[1] != 'Z' || int64(len(data)) > ScriptVersionMaxBytes {
 		return entity.ScriptVersion{}, ErrScriptVersionInvalid
 	}
 	sum := sha256.Sum256(data)
 	native := len(nativeLease) == 1 && nativeLease[0]
 	upload := entity.ScriptVersion{Version: version, Filename: safeScriptFilename(filename), SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(data)), IsCurrent: true, NativeLeaseProtocol: native, CreatedBy: admin.ID}
-	var result entity.ScriptVersion
+	result := upload
+	result.Data = append([]byte(nil), data...)
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
-		// Serialize every publisher before looking up versions, including first
-		// publication and simultaneous requests in the two compatibility lanes.
-		// The no-op upsert locks one existing-table key in a stable order across
-		// app instances; it never overwrites a version or a real setting.
-		lock := entity.SystemSetting{Key: scriptVersionPublishLockKey}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"key"}),
-		}).Create(&lock).Error; err != nil {
+		if err := lockScriptVersionPublication(tx); err != nil {
 			return err
 		}
-		reuse, err := findScriptVersionForUpload(tx, upload)
-		if err != nil {
+		if err := tx.Model(&entity.ScriptVersion{}).
+			Where("is_current = ? AND native_lease_protocol = ?", true, native).
+			UpdateColumn("is_current", false).Error; err != nil {
 			return err
 		}
-		current := tx.Model(&entity.ScriptVersion{}).Where("is_current = ? AND native_lease_protocol = ?", true, native)
-		if reuse.ID != 0 {
-			current = current.Where("id <> ?", reuse.ID)
-		}
-		if err := current.UpdateColumn("is_current", false).Error; err != nil {
+		// Even identical uploads get their own immutable ID, timestamp and
+		// uploader. The optional label does not identify an artifact or lane.
+		if err := tx.Create(&result).Error; err != nil {
 			return err
-		}
-		if reuse.ID == 0 {
-			result = upload
-			result.Data = append([]byte(nil), data...)
-			if err := tx.Create(&result).Error; err != nil {
-				return err
-			}
-		} else {
-			// Make the original record current without changing its bytes,
-			// filename, publisher or binding for already-issued tickets.
-			if !reuse.IsCurrent {
-				if err := tx.Model(&entity.ScriptVersion{}).Where("id = ?", reuse.ID).UpdateColumn("is_current", true).Error; err != nil {
-					return err
-				}
-			}
-			result = reuse
-			result.IsCurrent = true
-			result.Data = append([]byte(nil), data...)
 		}
 		// Only advance the compatible lane. Uploading a frozen/legacy binary
 		// cannot silently replace the native runtime for managed scripts.
@@ -396,7 +328,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 			return ScriptListItem{}, err
 		}
 	}
-	if input.VersionID <= 0 {
+	if !input.UseCurrentRelease && input.VersionID <= 0 {
 		return ScriptListItem{}, ErrScriptVersionNotFound
 	}
 	if math.IsNaN(input.AnswerPrice) || math.IsInf(input.AnswerPrice, 0) || input.AnswerPrice < 0 {
@@ -443,6 +375,9 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 	}
 	var result ScriptListItem
 	err = db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		if err := lockScriptVersionForCreation(tx); err != nil {
+			return err
+		}
 		var user entity.User
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, operator.ID).Error; err != nil {
 			return err
@@ -481,7 +416,13 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 			claimID = claim.ID
 		}
 		var version entity.ScriptVersion
-		if err := tx.First(&version, input.VersionID).Error; err != nil {
+		releases := tx.Omit("Data").Clauses(clause.Locking{Strength: "UPDATE"})
+		if input.UseCurrentRelease {
+			releases = releases.Where("is_current = ? AND native_lease_protocol = ?", true, mode != "").Order("id DESC")
+		} else {
+			releases = releases.Where("id = ?", input.VersionID)
+		}
+		if err := releases.First(&version).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrScriptVersionNotFound
 			}

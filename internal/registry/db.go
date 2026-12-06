@@ -760,6 +760,9 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	if err := ensureSMSVerificationSchema(db); err != nil {
 		logger.FatalLog(fmt.Errorf("prepare sms verification schema fail: %w", err))
 	}
+	if err := runStartupMigration("migrateScriptVersionSchema", func() error { return migrateScriptVersionSchema(db) }); err != nil {
+		logger.FatalLog(err)
+	}
 
 	accountDomainModels := []any{
 		&entity.SystemSetting{},
@@ -788,7 +791,6 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 		&entity.RefundPayoutQrChallenge{},
 		&entity.AIOCRCache{},
 		&entity.AIOCRCacheSequence{},
-		&entity.ScriptVersion{},
 		&entity.UserScript{},
 		&entity.ScriptAddressReservation{},
 		&entity.ScriptExchangeToken{},
