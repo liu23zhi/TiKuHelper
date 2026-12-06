@@ -124,6 +124,10 @@ func TestManagedScriptCloseConfirmsRevokesThenSettles(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if out := closeScript(""); out.Code != http.StatusOK ||
+		!strings.Contains(out.Body.String(), `"state":"closed"`) || !strings.Contains(out.Body.String(), `"refundedMicros":67660000`) {
+		t.Fatalf("a ready deletion must return the exact refund without waiting for the worker: %d %s", out.Code, out.Body)
+	}
 	for i := 0; i < 2; i++ {
 		if err := service.FinalizeClosingScriptEscrowsWithDB(db, 16); err != nil {
 			t.Fatal(err)

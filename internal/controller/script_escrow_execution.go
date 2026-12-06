@@ -60,7 +60,7 @@ func completeSettledEscrowExecution(tx *gorm.DB, ctx searchBillingContext) error
 }
 
 func aiFallbackEscrowOutcomeUncertain(result service.AIFallbackResult) bool {
-	if result.Success {
+	if result.Success || result.FailedBeforeProviderDispatch() {
 		return false
 	}
 	if result.Error == nil {

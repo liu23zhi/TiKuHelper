@@ -36,6 +36,10 @@ type AIFallbackResult struct {
 	// FailureDetail is retained for private audit snapshots, never the public API.
 	FailureDetail string `json:"-"`
 
+	// This is internal proof from the pre-dispatch branch, not a deduction
+	// from an upstream error or absence of measured usage.
+	failedBeforeProviderDispatch bool
+
 	// UnpricedModel 表示本次回答所用模型没有配置价格（按 0 计费）。
 	// 调用方据此提示管理员去价格表补价，但答案本身照常返回，不阻断流程。
 	UnpricedModel bool `json:"-"`
@@ -43,6 +47,12 @@ type AIFallbackResult struct {
 	// Warnings 是面向调用方的非阻断提示，例如「AI 正在使用未配置价格的模型」。
 	// 正常响应不会带该字段，避免影响既有客户端。
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+// FailedBeforeProviderDispatch reports a local setup failure that never
+// called a model or tool, even if it uses the public upstream-error shape.
+func (r AIFallbackResult) FailedBeforeProviderDispatch() bool {
+	return r.failedBeforeProviderDispatch
 }
 
 type AIFallbackAnswer struct {
@@ -104,6 +114,7 @@ func SearchAIFallbackWithContext(ctx context.Context, db *gorm.DB, req model.Sea
 	if err != nil {
 		result := buildAIFallbackErrorResult(AIFallbackErrorCodeUpstreamError, "AI 配置加载失败")
 		result.FailureDetail = logger.RedactSecrets(err.Error())
+		result.failedBeforeProviderDispatch = true
 		return result
 	}
 	if !IsAISearchConfigUsable(resolved.Config) {

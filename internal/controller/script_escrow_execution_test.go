@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
+	pkgerrors "github.com/itihey/tikuAdapter/pkg/errors"
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"gorm.io/gorm"
 )
@@ -195,6 +197,159 @@ func TestEscrowExecutionAIClaimsAndDistinguishesUncertainResults(t *testing.T) {
 					t.Fatal("provider not reached")
 				}
 			}
+		})
+	}
+}
+
+func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		async      bool
+		configFail bool
+	}{
+		{name: "sync local config failure", configFail: true},
+		{name: "async local config failure", async: true, configFail: true},
+		{name: "dispatched upstream failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// This isolated provider is intentionally loopback; no service
+			// configuration outside this subtest is touched.
+			t.Setenv("TIKU_ALLOW_PRIVATE_OUTBOUND", "true")
+			db, user, token, session := newScriptRuntimeBillingFixture(t, entity.ScriptBillingModeEscrow, 1)
+			if err := db.AutoMigrate(&entity.AISearchConfig{}, &entity.ScriptEscrowWork{}, &entity.ScriptAddressReservation{}, &entity.Log{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&entity.UserScript{}).Where("id = ?", session.ScriptID).Update("escrow_work_tracked", true).Error; err != nil {
+				t.Fatal(err)
+			}
+			const reserved = 80_000_000
+			var requests, configFaults atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				http.Error(w, "synthetic upstream rejected", http.StatusBadRequest)
+			}))
+			t.Cleanup(provider.Close)
+			for _, row := range []any{
+				&entity.ScriptEscrow{ScriptID: session.ScriptID, UserID: user.ID, AvailableMicros: reserved, Revision: 1},
+				&entity.ScriptEscrowEntry{ScriptID: session.ScriptID, UserID: user.ID, Kind: "freeze",
+					OperationHash: strings.Repeat("9", 64), AmountMicros: reserved, EscrowAfterMicros: reserved,
+					WalletBeforeMicros: reserved + 1_000_000, WalletAfterMicros: 1_000_000},
+				&entity.AISearchConfig{Provider: "ai", Enabled: true, BaseURL: provider.URL + "/v1", APIKey: "fixture-key", Model: "fixture-model"},
+				&entity.SystemSetting{Key: service.MaxAISearchRetriesSettingKey, Value: "1"},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			const fault = "synthetic precise AI config database failure"
+			if tc.configFail {
+				if err := db.Callback().Query().Before("gorm:query").Register("fixture:fail-just-ai-config-read", func(tx *gorm.DB) {
+					if tx.Statement.Table == entity.TableNameAISearchConfig {
+						configFaults.Add(1)
+						_ = tx.AddError(errors.New(fault))
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			withEscrowTestPersistenceDB(t, db)
+			oldService, oldStore := runAIFallbackService, defaultAIFallbackTaskStore
+			defaultAIFallbackTaskStore = newAIFallbackTaskStore(time.Minute, time.Now)
+			t.Cleanup(func() { runAIFallbackService, defaultAIFallbackTaskStore = oldService, oldStore })
+			called := make(chan string, 1)
+			runAIFallbackService = func(req model.SearchRequest) service.AIFallbackResult {
+				called <- req.RequestID
+				return service.SearchAIFallbackWithDB(db, req)
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Set("user", &user)
+			c.Set("access_token", &token)
+			c.Set("script_session", session)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/ai-fallback",
+				strings.NewReader(`{"question":"owned synthetic question","type":0,"skipCache":true}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			var failure *service.AIFallbackError
+			if tc.async {
+				CreateAIFallbackTask(c)
+				var created aiFallbackTaskResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || rec.Code != http.StatusAccepted || created.TaskID == "" {
+					t.Fatalf("async admission: HTTP %d %s", rec.Code, rec.Body)
+				}
+				eventuallyAIFallbackTaskStatus(t, defaultAIFallbackTaskStore, created.TaskID, user.ID, aiFallbackTaskStatusFailed)
+				finished, err := defaultAIFallbackTaskStore.get(created.TaskID, user.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				failure = buildAIFallbackTaskResponse(finished).Error
+			} else {
+				AIFallback(c)
+				var result service.AIFallbackResult
+				if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK {
+					t.Fatalf("sync response: HTTP %d %s", rec.Code, rec.Body)
+				}
+				failure = result.Error
+			}
+			if failure == nil || failure.Code != service.AIFallbackErrorCodeUpstreamError || failure.Message != pkgerrors.PublicSearchFailureMessage {
+				t.Fatalf("expected unchanged public upstream error, got %+v", failure)
+			}
+			var requestID string
+			select {
+			case requestID = <-called:
+			default:
+				t.Fatal("fixture did not reach the real AI service")
+			}
+			if tc.configFail && (configFaults.Load() != 1 || requests.Load() != 0) {
+				t.Fatalf("expected only the local configuration failure; config faults=%d provider calls=%d", configFaults.Load(), requests.Load())
+			}
+			if !tc.configFail && requests.Load() == 0 {
+				t.Fatal("negative control must actually reach the loopback mock provider")
+			}
+			work := loadEscrowWork(t, db, session.ScriptID, requestID)
+			if (work.DoneAt != nil) != tc.configFail {
+				t.Fatalf("work done=%v after %d local config faults and %d provider calls", work.DoneAt != nil, configFaults.Load(), requests.Load())
+			}
+			var charges int64
+			if err := db.Model(&entity.BillingRecord{}).Count(&charges).Error; err != nil || charges != 0 {
+				t.Fatalf("failure fixtures should have no committed provider charge: %d (%v)", charges, err)
+			}
+			closeResult, err := service.CloseUserScriptWithDB(db, user, session.ScriptID, session.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.configFail && closeResult.Status != service.ScriptCloseStatusSettling {
+				t.Fatalf("an unverified upstream outcome must block close, got %+v", closeResult)
+			}
+			if tc.configFail && closeResult.Status != service.ScriptCloseStatusSettling &&
+				(closeResult.Status != service.ScriptCloseStatusRefunded || closeResult.RefundedMicros != reserved) {
+				t.Fatalf("expected closing or immediate confirmed full refund, got %+v", closeResult)
+			}
+			for i := 0; i < 2; i++ {
+				if err := service.FinalizeClosingScriptEscrowsWithDB(db, 16); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var escrow entity.ScriptEscrow
+			if err := db.Where("script_id = ?", session.ScriptID).Take(&escrow).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantBalance := int64(reserved)
+			if tc.configFail {
+				wantBalance = 0
+			}
+			if escrow.AvailableMicros != wantBalance {
+				t.Fatalf("after real close sweep escrow=%d, want %d", escrow.AvailableMicros, wantBalance)
+			}
+			var wallet entity.User
+			if err := db.Take(&wallet, user.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if wallet.Balance != 1+service.ScriptEscrowYuan(reserved-wantBalance) {
+				t.Fatalf("close sweep moved wallet by the wrong amount: %v", wallet.Balance)
+			}
+			t.Logf("config faults=%d; provider calls=%d; bills=%d; work done=%t; close=%s; escrow=%d; wallet=%.2f",
+				configFaults.Load(), requests.Load(), charges, work.DoneAt != nil, closeResult.Status, escrow.AvailableMicros, wallet.Balance)
 		})
 	}
 }

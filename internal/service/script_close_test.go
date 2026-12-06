@@ -88,6 +88,10 @@ func TestUsedEscrowCloseConfirmsCurrentLeaseAndWaitsForSettlement(t *testing.T) 
 	if err := FinalizeClosingScriptEscrowsWithDB(db, 32); err != nil {
 		t.Fatal(err)
 	}
+	wonByWorker, err := tryFinalizeClosingScriptEscrowWithDB(db, item.ID, owner.ID)
+	if err != nil || wonByWorker.Status != ScriptCloseStatusRefunded || wonByWorker.RefundedMicros != 66_750_000 {
+		t.Fatalf("the immediate finalizer must reuse the worker's refund receipt: %+v %v", wonByWorker, err)
+	}
 	result, err = CloseUserScriptWithDB(db, owner, item.ID, run.ID)
 	if err != nil || result.Status != ScriptCloseStatusRefunded || result.RefundedMicros != 66_750_000 {
 		t.Fatalf("idempotent close result should reflect remaining refund: %+v %v", result, err)
@@ -117,6 +121,42 @@ func TestUsedEscrowCloseDoesNotInferOldHistoryWasSettled(t *testing.T) {
 	}
 	assertEscrowClosingBalances(t, db, owner.ID, item.ID, 20, 80_000_000, false)
 	assertEscrowCloseList(t, db, owner, item.ID, true, true)
+}
+
+func TestUsedEscrowCloseImmediatelyRefundsOnlyRecordedRemainingBalance(t *testing.T) {
+	db, owner, item, run, grant := activateEscrowCloseFixture(t)
+	const requestID = "synthetic-finished-before-close"
+	if err := BeginScriptEscrowWorkWithDB(db, item.ID, requestID, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if _, err := SettleScriptEscrowMicrosInTx(tx, item.ID, owner.ID, requestID, 13_250_000); err != nil {
+			return err
+		}
+		return CompleteScriptEscrowWorkInTx(tx, item.ID, requestID)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := CloseUserScriptWithDB(db, owner, item.ID, run.ID)
+	if err != nil || first.Status != ScriptCloseStatusRefunded || first.RefundedMicros != 66_750_000 {
+		t.Fatalf("ready close must settle before returning, without waiting for a worker: %+v %v", first, err)
+	}
+	if _, err := HeartbeatScriptRunSessionWithDB(db, item.ShortCode, grant.Token, strings.Repeat("ab", 32), "127.0.0.1"); !errors.Is(err, ErrInvalidAccessTokenAuthorization) {
+		t.Fatalf("immediate settlement must not leave the old lease usable: %v", err)
+	}
+	if err := FinalizeClosingScriptEscrowsWithDB(db, 32); err != nil {
+		t.Fatal(err)
+	}
+	again, err := CloseUserScriptWithDB(db, owner, item.ID, run.ID)
+	if err != nil || again != first {
+		t.Fatalf("delete replay must return the same refund receipt: %+v %v", again, err)
+	}
+	assertEscrowClosingBalances(t, db, owner.ID, item.ID, 86.75, 0, true)
+	var count int64
+	if err := db.Model(&entity.ScriptEscrowEntry{}).
+		Where("script_id = ? AND kind = ?", item.ID, scriptEscrowRelease).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("expected exactly one refund receipt, got %d (%v)", count, err)
+	}
 }
 
 func assertEscrowCloseList(t *testing.T, db *gorm.DB, owner entity.User, scriptID int32, present, needsReconciliation bool) {
@@ -156,11 +196,7 @@ func assertEscrowCloseList(t *testing.T, db *gorm.DB, owner entity.User, scriptI
 }
 
 func TestUsedEscrowRefundFailureRetainsRevocationAndRetryRefundsOnce(t *testing.T) {
-	db, owner, item, run, _ := activateEscrowCloseFixture(t)
-	result, err := CloseUserScriptWithDB(db, owner, item.ID, run.ID)
-	if err != nil || result.Status != ScriptCloseStatusSettling {
-		t.Fatalf("close: %+v %v", result, err)
-	}
+	db, owner, item, run, grant := activateEscrowCloseFixture(t)
 	const callback = "test:escrow-release-failure"
 	injected := errors.New("synthetic release ledger failure")
 	if err := db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
@@ -169,6 +205,13 @@ func TestUsedEscrowRefundFailureRetainsRevocationAndRetryRefundsOnce(t *testing.
 		}
 	}); err != nil {
 		t.Fatal(err)
+	}
+	result, err := CloseUserScriptWithDB(db, owner, item.ID, run.ID)
+	if err != nil || result.Status != ScriptCloseStatusSettling {
+		t.Fatalf("refund failure must not undo the committed close: %+v %v", result, err)
+	}
+	if _, err := HeartbeatScriptRunSessionWithDB(db, item.ShortCode, grant.Token, strings.Repeat("ab", 32), "127.0.0.1"); !errors.Is(err, ErrInvalidAccessTokenAuthorization) {
+		t.Fatalf("refund failure must not leave the revoked lease usable: %v", err)
 	}
 	if err := FinalizeClosingScriptEscrowsWithDB(db, 32); !errors.Is(err, injected) {
 		t.Fatalf("refund failure was not returned: %v", err)

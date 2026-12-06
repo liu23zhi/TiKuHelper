@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -31,6 +32,7 @@ type ScriptCloseResult struct {
 // lease, not a boolean that could also approve a replacement lease.
 func CloseUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, confirmedRunSessionID int64) (ScriptCloseResult, error) {
 	var result ScriptCloseResult
+	var settleOwnerID int32
 	if db == nil || scriptID <= 0 || operator.ID <= 0 || confirmedRunSessionID < 0 {
 		return result, ErrScriptNotFound
 	}
@@ -60,17 +62,9 @@ func CloseUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, co
 			return nil
 		}
 		if script.DeletedAt != nil {
-			var receipt entity.ScriptEscrowEntry
-			err := tx.Where("script_id = ? AND user_id = ? AND operation_hash = ? AND kind = ?",
-				script.ID, script.UserID, hashScriptSecret(scriptEscrowRelease), scriptEscrowRelease).Take(&receipt).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrScriptEscrowClosePending
-			}
-			if err != nil {
-				return err
-			}
-			result = ScriptCloseResult{Status: ScriptCloseStatusRefunded, RefundedMicros: receipt.AmountMicros}
-			return nil
+			var err error
+			result, err = closedScriptEscrowRefundInTx(tx, script)
+			return err
 		}
 		if script.EscrowClosingAt == nil {
 			activeID, err := activeScriptCloseSessionInTx(tx, script, now)
@@ -97,8 +91,10 @@ func CloseUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, co
 		}
 		if hadRun {
 			// Do not couple Key revocation to a later wallet or billing
-			// failure. The worker releases an already closed script in its
-			// own transaction after every admitted request is accounted for.
+			// failure. Settle only after this transaction has committed.
+			if script.EscrowWorkTracked {
+				settleOwnerID = script.UserID
+			}
 			result = ScriptCloseResult{Status: ScriptCloseStatusSettling, NeedsReconciliation: !script.EscrowWorkTracked}
 			return nil
 		}
@@ -108,7 +104,57 @@ func CloseUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, co
 	if err != nil && !errors.Is(err, ErrScriptActiveCloseConfirmationRequired) {
 		return ScriptCloseResult{}, err
 	}
+	if err == nil && settleOwnerID > 0 {
+		// Try the normal finalizer once rather than unnecessarily returning
+		// pending when all admitted work is already accounted for. A lock
+		// wait or wallet failure must not undo revocation or stall DELETE.
+		ctx := context.Background()
+		if db.Statement != nil && db.Statement.Context != nil {
+			ctx = db.Statement.Context
+		}
+		ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+		defer cancel()
+		if settled, settleErr := tryFinalizeClosingScriptEscrowWithDB(db.WithContext(ctx), scriptID, settleOwnerID); settleErr == nil {
+			result = settled
+		}
+	}
 	return result, err
+}
+
+func closedScriptEscrowRefundInTx(tx *gorm.DB, script entity.UserScript) (ScriptCloseResult, error) {
+	receipt, err := currentScriptEscrowReleaseReceipt(tx, script.ID, script.UserID)
+	if err != nil {
+		return ScriptCloseResult{}, err
+	}
+	if receipt == nil {
+		return ScriptCloseResult{}, ErrScriptEscrowClosePending
+	}
+	return ScriptCloseResult{Status: ScriptCloseStatusRefunded, RefundedMicros: receipt.AmountMicros}, nil
+}
+
+func tryFinalizeClosingScriptEscrowWithDB(db *gorm.DB, scriptID, ownerID int32) (ScriptCloseResult, error) {
+	var result ScriptCloseResult
+	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		var script entity.UserScript
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND user_id = ? AND billing_mode = ? AND escrow_closing_at IS NOT NULL",
+				scriptID, ownerID, entity.ScriptBillingModeEscrow).Take(&script).Error; err != nil {
+			return err
+		}
+		var err error
+		if script.DeletedAt != nil {
+			// The worker may have won between the two transactions. Return
+			// that exact refund, not an amount inferred from a tombstone.
+			result, err = closedScriptEscrowRefundInTx(tx, script)
+		} else {
+			result, err = finalizeEscrowScriptInTx(tx, script, time.Now())
+		}
+		return err
+	})
+	if err != nil {
+		return ScriptCloseResult{}, err
+	}
+	return result, nil
 }
 
 func activeScriptCloseSessionInTx(tx *gorm.DB, script entity.UserScript, now time.Time) (int64, error) {

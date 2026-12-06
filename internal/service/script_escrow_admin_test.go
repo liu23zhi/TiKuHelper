@@ -117,8 +117,8 @@ func TestAdminScriptEscrowTransferClosesTrackedUsedScriptAfterLeaseEnds(t *testi
 		t.Fatalf("used script transfer: %+v %v", got, err)
 	}
 	closed, err := CloseUserScriptWithDB(db, owner, item.ID, 0)
-	if err != nil || closed.Status != ScriptCloseStatusSettling || closed.NeedsReconciliation {
-		t.Fatalf("tracked close after transfer: %+v %v", closed, err)
+	if err != nil || closed.Status != ScriptCloseStatusRefunded || closed.RefundedMicros != 75_000_000 || closed.NeedsReconciliation {
+		t.Fatalf("tracked close should immediately refund only the amount remaining after transfer: %+v %v", closed, err)
 	}
 	if err := FinalizeClosingScriptEscrowsWithDB(db, 16); err != nil {
 		t.Fatal(err)
