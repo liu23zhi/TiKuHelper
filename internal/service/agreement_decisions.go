@@ -74,6 +74,22 @@ type effectiveAgreementDecision struct {
 	latest  entity.AgreementDecision
 }
 
+func (d effectiveAgreementDecision) acceptedAt() *time.Time {
+	if !d.state.Accepted {
+		return nil
+	}
+	at := d.initial.AcceptedAt
+	if d.latest.ID != 0 {
+		// A fresh acceptance supersedes the time of the immutable first receipt.
+		at = d.latest.DecidedAt
+	}
+	if at.IsZero() {
+		return nil
+	}
+	utc := at.UTC()
+	return &utc
+}
+
 func readEffectiveAgreementDecision(tx *gorm.DB, r entity.AgreementRelease, deviceID string) (out effectiveAgreementDecision, err error) {
 	out.state = AgreementDecisionState{Version: r.Version, ContentHash: AgreementContentHash(r.Body), DeviceID: deviceID}
 	var hasConsent, hasDecision bool
@@ -88,7 +104,7 @@ func readEffectiveAgreementDecision(tx *gorm.DB, r entity.AgreementRelease, devi
 	return out, nil
 }
 
-func (s AgreementStore) DecisionStatus(c AgreementCredentials) (out AgreementDecisionState, err error) {
+func (s AgreementStore) effectiveDecision(c AgreementCredentials) (out effectiveAgreementDecision, err error) {
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
 		head, e := agreementDecisionHead(tx)
 		if e != nil {
@@ -102,11 +118,15 @@ func (s AgreementStore) DecisionStatus(c AgreementCredentials) (out AgreementDec
 		if e != nil {
 			return e
 		}
-		current, e := readEffectiveAgreementDecision(tx, release, device.ID)
-		out = current.state
+		out, e = readEffectiveAgreementDecision(tx, release, device.ID)
 		return e
 	})
 	return
+}
+
+func (s AgreementStore) DecisionStatus(c AgreementCredentials) (AgreementDecisionState, error) {
+	current, err := s.effectiveDecision(c)
+	return current.state, err
 }
 
 func agreementDecisionReceipt(current AgreementDecisionState, event entity.AgreementDecision) AgreementDecisionState {

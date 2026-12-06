@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
@@ -89,8 +90,14 @@ func TestAgreementDecisionWithdrawOnlyProvenDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Accept(second, ApprovedDiagnosticAgreementVersion); err != nil {
+	otherReceipt, err := s.Accept(second, ApprovedDiagnosticAgreementVersion)
+	if err != nil {
 		t.Fatal(err)
+	}
+	status, err := s.Status(first)
+	if err != nil || status.NeedsAcceptance || status.AcceptedAt == nil ||
+		!status.AcceptedAt.Equal(original.AcceptedAt) || status.AcceptedAt.Location() != time.UTC {
+		t.Fatalf("legacy device acceptance time: %+v %v", status, err)
 	}
 	before, err := s.DecisionStatus(first)
 	if err != nil || !before.Accepted || before.Epoch != 0 || before.DeviceID != dev.ID || before.ContentHash != approvedDiagnosticAgreementHash {
@@ -99,6 +106,9 @@ func TestAgreementDecisionWithdrawOnlyProvenDevice(t *testing.T) {
 	input := decisionAction(before, "withdraw", decisionFirst)
 	wrong := first
 	wrong.Authorization = foreign
+	if denied, err := s.Status(wrong); !errors.Is(err, ErrAgreementProof) || !denied.NeedsAcceptance || denied.AcceptedAt != nil {
+		t.Fatalf("foreign owner can read bound device acceptance time: %+v %v", denied, err)
+	}
 	if _, err = s.ApplyDecision(wrong, input); !errors.Is(err, ErrAgreementProof) {
 		t.Fatalf("foreign owner withdrawal: %v", err)
 	}
@@ -114,12 +124,13 @@ func TestAgreementDecisionWithdrawOnlyProvenDevice(t *testing.T) {
 	if err != nil || replay.Accepted || replay.RequestID != withdrawn.RequestID || replay.Epoch != withdrawn.Epoch || replay.DecidedAt == nil || !replay.DecidedAt.Equal(*withdrawn.DecidedAt) {
 		t.Fatalf("receipt retry not exact: %+v %v", replay, err)
 	}
-	status, err := s.Status(first)
-	if err != nil || !status.NeedsAcceptance {
+	status, err = s.Status(first)
+	if err != nil || !status.NeedsAcceptance || status.AcceptedAt != nil {
 		t.Fatalf("legacy status reflects revoked device: %+v %v", status, err)
 	}
 	status, err = s.Status(second)
-	if err != nil || status.NeedsAcceptance || status.DeviceID != other.ID {
+	if err != nil || status.NeedsAcceptance || status.DeviceID != other.ID ||
+		status.AcceptedAt == nil || !status.AcceptedAt.Equal(otherReceipt.AcceptedAt) {
 		t.Fatalf("same account other device changed: %+v %v", status, err)
 	}
 	if _, err = s.Accept(first, input.Version); !errors.Is(err, ErrAgreementConflict) {
@@ -136,6 +147,11 @@ func TestAgreementDecisionWithdrawOnlyProvenDevice(t *testing.T) {
 	accepted, err := s.ApplyDecision(first, decisionAction(withdrawn, "accept", decisionSecond))
 	if err != nil || !accepted.Accepted || accepted.Epoch != 2 || accepted.RequestID != decisionSecond {
 		t.Fatalf("fresh read can't accept same release: %+v %v", accepted, err)
+	}
+	status, err = s.Status(first)
+	if err != nil || status.NeedsAcceptance || status.AcceptedAt == nil || accepted.DecidedAt == nil ||
+		!status.AcceptedAt.Equal(*accepted.DecidedAt) || status.AcceptedAt.Equal(original.AcceptedAt) {
+		t.Fatalf("reacceptance should return latest persisted decision time: %+v %v", status, err)
 	}
 	if _, err = s.ApplyDecision(first, input); !errors.Is(err, ErrAgreementConflict) {
 		t.Fatalf("delayed withdrawn receipt mutated currently accepted state: %v", err)

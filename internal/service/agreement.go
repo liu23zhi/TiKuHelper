@@ -34,10 +34,11 @@ var (
 type AgreementStore struct{ DB *gorm.DB }
 type AgreementCredentials struct{ Secret, Authorization, Identity, IP string }
 type AgreementStatus struct {
-	Version         string `json:"version"`
-	DeviceID        string `json:"deviceId"`
-	NeedsAcceptance bool   `json:"needsAcceptance"`
-	ContentHash     string `json:"content_hash"`
+	Version         string     `json:"version"`
+	DeviceID        string     `json:"deviceId"`
+	NeedsAcceptance bool       `json:"needsAcceptance"`
+	ContentHash     string     `json:"content_hash"`
+	AcceptedAt      *time.Time `json:"-"` // Only negotiated clients receive this field.
 }
 
 // AgreementContentHash hashes the exact UTF-8 body of a published release.
@@ -262,9 +263,13 @@ func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, lock string) (d ent
 	return
 }
 func (s AgreementStore) Status(c AgreementCredentials) (AgreementStatus, error) {
-	state, err := s.DecisionStatus(c)
+	current, err := s.effectiveDecision(c)
+	if err != nil {
+		return AgreementStatus{NeedsAcceptance: true}, err
+	}
+	state := current.state
 	return AgreementStatus{Version: state.Version, DeviceID: state.DeviceID,
-		NeedsAcceptance: !state.Accepted, ContentHash: state.ContentHash}, err
+		NeedsAcceptance: !state.Accepted, ContentHash: state.ContentHash, AcceptedAt: current.acceptedAt()}, nil
 }
 
 func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt entity.AgreementConsent, err error) {

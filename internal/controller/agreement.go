@@ -21,6 +21,7 @@ import (
 )
 
 const agreementDeviceHeader = "X-Agreement-Device"
+const agreementStatusWithTime = "application/vnd.tikuhelper.agreement-status+json"
 
 var agreementDB = scriptDB
 
@@ -170,6 +171,7 @@ func CurrentAgreement(c *gin.Context) {
 }
 func AgreementDeviceStatus(c *gin.Context) {
 	const op = "status"
+	c.Writer.Header().Add("Vary", "Accept")
 	s, ok := agreementStore(c, op)
 	if !ok || !ordinaryAgreementTransport(c, op) {
 		return
@@ -181,6 +183,15 @@ func AgreementDeviceStatus(c *gin.Context) {
 	st, e := s.Status(agreementProof(c))
 	if e != nil {
 		agreementFail(c, op, e)
+		return
+	}
+	// Native clients require the historical four-field JSON object. Include
+	// the device's effective acceptance time only on explicit negotiation.
+	if values := c.Request.Header.Values("Accept"); len(values) == 1 && values[0] == agreementStatusWithTime {
+		c.JSON(200, struct {
+			service.AgreementStatus
+			AcceptedAt *time.Time `json:"acceptedAt,omitempty"`
+		}{AgreementStatus: st, AcceptedAt: st.AcceptedAt})
 		return
 	}
 	c.JSON(200, st)
