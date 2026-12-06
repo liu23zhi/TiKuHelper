@@ -315,6 +315,10 @@ func DestroyScriptClients(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if hasScriptDestructQuery(c.Request) || hasScriptDestructBody(c.Request) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "单脚本请求不接受查询参数或请求体"})
+		return
+	}
 	id, err := strconv.ParseInt(c.Param("id"), 10, 32)
 	if err != nil || id <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "脚本参数错误"})
@@ -338,14 +342,11 @@ func DestroyAllScriptClients(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var body struct {
-		Scope string `json:"scope"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
+	scope, ok := readScriptDestructScope(c.Request)
+	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "销毁范围参数错误"})
 		return
 	}
-	scope := strings.TrimSpace(body.Scope)
 	if scope != entity.ScriptDestructScopeAccount && scope != entity.ScriptDestructScopeAll {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "销毁范围必须是 account 或 all"})
 		return

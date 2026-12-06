@@ -145,6 +145,9 @@ type ScriptListItem struct {
 	EscrowAvailableMicros *int64                        `json:"escrowAvailableMicros,omitempty"`
 	EscrowBalance         string                        `json:"escrowBalance,omitempty"`
 	RunConsumedAt         *time.Time                    `gorm:"-" json:"runConsumedAt,omitempty"`
+
+	EscrowNeedsReconciliation bool `gorm:"-" json:"escrowNeedsReconciliation,omitempty"`
+
 	// RevokeNotice 是「我的脚本」通知区的一条提示；nil = 无需提示。
 	//
 	// 用指针而不是值：前端要能区分「后端说没事」（字段存在且为空）
@@ -787,6 +790,10 @@ func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 		if !ok {
 			continue
 		}
+		// Just like the close guard, any historical run is enough: its outcome
+		// cannot be inferred when the script predates durable work tracking.
+		items[i].EscrowNeedsReconciliation = items[i].BillingMode == entity.ScriptBillingModeEscrow &&
+			items[i].EscrowClosingAt != nil && !items[i].EscrowWorkTracked
 		notice := BuildScriptRevokeNotice(ScriptRevokeNoticeInput{
 			RevokedAt:     session.RevokedAt,
 			RevokedReason: session.RevokedReason,

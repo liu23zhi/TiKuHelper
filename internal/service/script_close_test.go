@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -56,6 +57,7 @@ func TestUsedEscrowCloseConfirmsCurrentLeaseAndWaitsForSettlement(t *testing.T) 
 	if err != nil || result.Status != ScriptCloseStatusSettling || result.NeedsReconciliation {
 		t.Fatalf("confirmed close should stop immediately without early refund: %+v %v", result, err)
 	}
+	assertEscrowCloseList(t, db, owner, item.ID, true, false)
 	var key entity.AccessToken
 	if err := db.First(&key, item.AccessTokenID).Error; err != nil || key.Status != "disabled" ||
 		key.TokenValue != "" || key.TokenPrefix != "" {
@@ -97,6 +99,7 @@ func TestUsedEscrowCloseConfirmsCurrentLeaseAndWaitsForSettlement(t *testing.T) 
 		t.Fatalf("new charge must not debit a released escrow: %v", err)
 	}
 	assertEscrowClosingBalances(t, db, owner.ID, item.ID, 86.75, 0, true)
+	assertEscrowCloseList(t, db, owner, item.ID, false, false)
 }
 
 func TestUsedEscrowCloseDoesNotInferOldHistoryWasSettled(t *testing.T) {
@@ -104,6 +107,7 @@ func TestUsedEscrowCloseDoesNotInferOldHistoryWasSettled(t *testing.T) {
 	if err := db.Model(&entity.UserScript{}).Where("id = ?", item.ID).Update("escrow_work_tracked", false).Error; err != nil {
 		t.Fatal(err)
 	}
+	assertEscrowCloseList(t, db, owner, item.ID, true, false)
 	result, err := CloseUserScriptWithDB(db, owner, item.ID, run.ID)
 	if err != nil || result.Status != ScriptCloseStatusSettling || !result.NeedsReconciliation {
 		t.Fatalf("untracked history must wait for reconciliation: %+v %v", result, err)
@@ -112,6 +116,43 @@ func TestUsedEscrowCloseDoesNotInferOldHistoryWasSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertEscrowClosingBalances(t, db, owner.ID, item.ID, 20, 80_000_000, false)
+	assertEscrowCloseList(t, db, owner, item.ID, true, true)
+}
+
+func assertEscrowCloseList(t *testing.T, db *gorm.DB, owner entity.User, scriptID int32, present, needsReconciliation bool) {
+	t.Helper()
+	items, err := ListUserScriptsWithDB(db, owner, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.ID != scriptID {
+			continue
+		}
+		if !present {
+			t.Fatal("settled script must no longer appear in the list")
+		}
+		raw, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			NeedsReconciliation *bool `json:"escrowNeedsReconciliation"`
+		}
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if needsReconciliation && (wire.NeedsReconciliation == nil || !*wire.NeedsReconciliation) {
+			t.Fatal("closed legacy script with an untracked run must be flagged for reconciliation")
+		}
+		if !needsReconciliation && wire.NeedsReconciliation != nil {
+			t.Fatal("unflagged rows must omit the reconciliation field")
+		}
+		return
+	}
+	if present {
+		t.Fatal("script must remain in the list until settlement is complete")
+	}
 }
 
 func TestUsedEscrowRefundFailureRetainsRevocationAndRetryRefundsOnce(t *testing.T) {

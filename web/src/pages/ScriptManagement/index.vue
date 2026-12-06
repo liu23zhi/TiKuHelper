@@ -206,6 +206,7 @@
       <a-alert v-else-if="readError" type="error" show-icon :message="readError" class="page-alert" role="alert">
         <template #description><a-button :onClick="pageEntry.bind(loadScripts)">重试加载</a-button></template>
       </a-alert>
+      <p v-if="hasClosingScripts" class="hint" role="status">正在等待已受理请求结算，列表会自动更新。</p>
       <!-- 通知区（2026-11-17 用户需求）。
            「显示因为没有心跳被撤销令牌等信息」——只展示需要用户知道的撤销，
            正常到寿与用户自己关闭都不出现（那时候说什么都是噪音）。
@@ -223,7 +224,8 @@
         <a-table bordered table-layout="fixed" :data-source="rows" :columns="columns" :loading="loading" :pagination="false" row-key="id" :scroll="{ x: tableScrollX }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
-              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? '待结算' : record.enabled ? '启用' : '停用' }}</a-tag></div>
+              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag></div>
+              <p v-if="isEscrowClosing(record) && record.escrowNeedsReconciliation" class="table-hint">历史结算记录不完整，剩余冻结金待人工核对。</p>
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
             </template>
             <span v-else-if="column.key === 'owner'">{{ record.ownerName || '-' }}</span>
@@ -608,6 +610,7 @@ const allowFullNeverExpire = ref(true), allowShortNeverExpire = ref(false)
 const savedExpiryPolicy = ref('true:false')
 const authorizationAllowsForever = computed(() => shortAuthorizationMode.value === 'full' ? allowFullNeverExpire.value : allowShortNeverExpire.value)
 let alive = true, mounted = false, epoch = 0, readTicket = 0, domainRevision = 0, retry = null
+let closingPollTimer
 const principal = () => {
   const user = currentUser.value, id = Number(user?.id)
   return Number.isSafeInteger(id) && id > 0 && !['disabled', '0'].includes(String(user?.status ?? 'enabled'))
@@ -659,6 +662,7 @@ const routeViewMode = computed(() => {
 const isAdministrator = computed(() => isAdminUser(currentUser.value))
 const isAdmin = computed(() => routeViewMode.value !== 'self' && isAdministrator.value)
 const rows = ref([])
+const hasClosingScripts = computed(() => rows.value.some(row => isEscrowClosing(row) && !row.escrowNeedsReconciliation))
 // 通知区数据（2026-11-17）。从 rows 派生而不是独立请求：
 //   1. 撤销状态本来就随列表一起返回（后端 revokeNotice 字段），再查一次会不一致；
 //   2. rows 刷新时通知自动跟着更新，不需要额外维护失效逻辑。
@@ -995,29 +999,63 @@ async function loadFrozenAmount(ownerId, current) {
   }
 }
 
-async function loadScripts() {
+const scriptListBusy = () => loading.value || deleting.value || destroying.value || saving.value
+  || modalOpen.value || Boolean(activeCloseConfirmation.value) || Boolean(shortAuthorizationRecord.value)
+
+function stopClosingPoll() {
+  clearTimeout(closingPollTimer)
+  closingPollTimer = undefined
+}
+
+function scheduleClosingPoll() {
+  stopClosingPoll()
+  if (!mounted || !canAct() || !hasClosingScripts.value || document.visibilityState === 'hidden') return
+  const owns = captureOwner()
+  closingPollTimer = setTimeout(async () => {
+    closingPollTimer = undefined
+    if (!owns() || document.visibilityState === 'hidden') return
+    if (!scriptListBusy()) await loadScripts({ quiet: true })
+    if (owns()) scheduleClosingPoll()
+  }, 5000)
+}
+
+async function loadScripts({ quiet = false } = {}) {
   if (!canAct()) return
   const owns = captureOwner(), ticket = ++readTicket
   const scope = buildScriptListParams(isAdmin.value)
-  const current = () => owns() && ticket === readTicket
-  loading.value = true; readError.value = ''
-  summary.escrowBalance = null
-  if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
+  const current = () => owns() && ticket === readTicket && (!quiet || !scriptListBusy())
+  if (!quiet) {
+    loading.value = true; readError.value = ''
+    summary.escrowBalance = null
+    if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
+  }
   try {
     const response = await getScripts(scope)
     if (!current()) return
-    if (response?.status !== 200) {
-      readError.value = response?.status === 403 ? '无权限查看脚本列表。请核对当前账号。' : '加载脚本列表失败，请重试。'
+    const data = response?.data
+    // A malformed success response (for example from an upstream proxy)
+    // must not be mistaken for an authoritative empty list.
+    if (response?.status !== 200 || !Array.isArray(Array.isArray(data) ? data : data?.items ?? data?.records ?? data?.rows)) {
+      if (!quiet) readError.value = response?.status === 403 ? '无权限查看脚本列表。请核对当前账号。' : '加载脚本列表失败，请重试。'
       return
     }
     const normalized = normalizeScriptRows(response)
-    rows.value = normalized
+    if (quiet) {
+      if (!normalized.every(row => Number.isSafeInteger(Number(row.id)) && Number(row.id) > 0)) return
+      const existing = new Map(rows.value.map(row => [row.id, row]))
+      rows.value = normalized.map(row => {
+        const before = existing.get(row.id)
+        return before && JSON.stringify(before) === JSON.stringify(row) ? before : row
+      })
+      if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
+    } else rows.value = normalized
+    readError.value = ''
     extractSummary(response, normalized)
     listReady.value = true
   } catch {
-    if (current()) readError.value = '加载脚本列表失败，请重试。'
+    if (!quiet && current()) readError.value = '加载脚本列表失败，请重试。'
   } finally {
-    if (current()) loading.value = false
+    if (!quiet && current()) loading.value = false
   }
 }
 
@@ -1370,10 +1408,11 @@ async function submitScriptClose(record, owns, confirmActiveSessionId) {
     if (!owns()) return
     const state = response?.data?.state
     if (record.billingMode === 'escrow' && [200, 202].includes(response?.status) && state === 'settling') {
+      const escrowNeedsReconciliation = response.data.needsReconciliation === true
       rows.value = rows.value.map(item => item.id === record.id
-        ? { ...item, enabled: false, escrowClosingAt: item.escrowClosingAt || true }
+        ? { ...item, enabled: false, escrowClosingAt: item.escrowClosingAt || true, escrowNeedsReconciliation }
         : item)
-      message.info('脚本已停止接单，冻结金待结算。')
+      message.info(escrowNeedsReconciliation ? '脚本已停止接单，历史结算记录待人工核对。' : '脚本已停止接单，冻结金待结算。')
     } else if (response?.status === 200 && (record.billingMode !== 'escrow' || state === 'closed')) {
       message.success(record.billingMode === 'escrow' ? '脚本已关闭，结算完成。' : '脚本已删除')
     } else {
@@ -1758,6 +1797,7 @@ function startReads() {
 }
 function retireScope() {
   const ticket = ++epoch
+  stopClosingPoll()
   readTicket += 1; domainRevision += 1; billingReadTicket += 1; policyRevision += 1; priceRevision += 1; retry = null; draining.value = true
   hidePrivate(pageSurface.value); retireEditor(); cancelActiveScriptClose(); purchasesOpen.value = false
   closeShortAuthorization(true); rows.value = []; versions.value = []
@@ -1785,9 +1825,18 @@ watch(() => [principal(), getCurrentUserLogoutEpoch()], ([next, logout]) => {
   retireScope()
 }, { flush: 'sync' })
 watch(() => route.fullPath, retireScope, { flush: 'sync' })
+watch(hasClosingScripts, scheduleClosingPoll)
 onBeforeRouteLeave(to => to.path === '/login' || !modalOpen.value || (!saving.value && !activationBusy.value && draft.requestRouteLeave(to)))
-onMounted(() => { mounted = true; startReads() })
-onBeforeUnmount(() => { alive = false; mounted = false; retireScope() })
+onMounted(() => {
+  mounted = true
+  document.addEventListener('visibilitychange', scheduleClosingPoll)
+  startReads()
+})
+onBeforeUnmount(() => {
+  alive = false; mounted = false
+  document.removeEventListener('visibilitychange', scheduleClosingPoll)
+  retireScope()
+})
 </script>
 
 <style scoped>

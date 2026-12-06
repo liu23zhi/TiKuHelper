@@ -1002,6 +1002,67 @@ test('changing accounts retires a pending confirmation and cannot reuse its sess
   assert.equal(deletes.length, 1)
 })
 
+test('a closing script disappears only after automatic authoritative list refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  listFixture = [escrowRow()]
+  const { page, state } = await open()
+  const deleting = state.handleDelete(state.rows[0])
+  listFixture = [{ ...escrowRow(), enabled: false, escrowClosingAt: '2026-12-06T00:00:00Z' }]
+  deletes[0].resolve({ status: 202, data: { state: 'settling' } })
+  await deleting; await settle()
+  assert.match(page.text(), /待结算/)
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.match(page.text(), /待结算/, 'a timer does not itself prove settlement')
+  listFixture = []
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.equal(state.rows.length, 0, 'the server list no longer contains the settled script')
+  assert.doesNotMatch(page.text(), /待结算/)
+  assert.equal(deletes.length, 1, 'automatic refresh only reads the list')
+})
+
+test('closing legacy reconciliation is distinct and not repeatedly polled', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  listFixture = [{ ...escrowRow(), enabled: false, escrowClosingAt: '2026-12-06T00:00:00Z',
+    escrowNeedsReconciliation: true }]
+  const { page } = await open()
+  assert.match(page.text(), /待人工核对/)
+  holdReads = true
+  t.mock.timers.tick(15000)
+  await settle()
+  assert.equal(reads.length, 0)
+  assert.doesNotMatch(page.text(), /结算完成|已返还/)
+})
+
+test('a quiet settlement poll ignores malformed success and never crosses accounts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  listFixture = [{ ...escrowRow(), enabled: false, escrowClosingAt: '2026-12-06T00:00:00Z' }]
+  const { state } = await open()
+  holdReads = true
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.deepEqual(reads[0].params, { scope: 'all' })
+  reads[0].resolve(okay({ message: 'unexpected fixture response' }))
+  await settle()
+  assert.equal(state.rows[0].name, '冻结金脚本', 'invalid response must not imply completion')
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.equal(reads.length, 2)
+  user.setStoredCurrentUser(normal)
+  await settle()
+  assert.deepEqual(reads[2].params, { scope: 'self' })
+  reads[2].resolve(okay([row('自己的脚本', normal.id)]))
+  await settle()
+  reads[1].resolve(okay([]))
+  await settle()
+  assert.deepEqual(state.rows.map(record => record.name), ['自己的脚本'])
+  t.mock.timers.tick(10000)
+  await settle()
+  assert.equal(reads.length, 3, 'the previous account’s settlement poll must not continue')
+})
+
+
 test('script identity change clears rows and prevents late all-scope result publication', async () => {
   const { state, page } = await open()
   assert.equal(state.rows[0].name, '现有脚本')
