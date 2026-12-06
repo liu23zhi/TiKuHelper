@@ -134,6 +134,37 @@ test('diagnostic log preparation creates a safe root and only repairs an existin
   assert.equal(await mode(outside), 0o777, 'a symlink target must not be changed');
 });
 
+test('gateway explicitly repairs the diagnostic log bind without touching receipts', async (t) => {
+  const image = process.env.TIKU_GATEWAY_TEST_IMAGE;
+  if (!image) return t.skip('Set TIKU_GATEWAY_TEST_IMAGE to run the image maintenance command');
+  const directory = await mkdtemp(join(tmpdir(), 'tiku-gateway-log-storage-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const logs = join(directory, 'logs');
+  const journal = join(logs, 'client', '.diagnostic-receipts');
+  const db = join(journal, 'journal.sqlite');
+  const bytes = Buffer.from('existing receipt bytes');
+  const mode = async path => (await stat(path)).mode & 0o777;
+  await mkdir(journal, { recursive: true, mode: 0o700 });
+  await writeFile(db, bytes, { mode: 0o600 });
+  await chmod(logs, 0o777);
+  const invoke = (readonly = false) => execute('docker', [
+    'run', '--rm', '--pull', 'never', '--network', 'none',
+    '--mount', `type=bind,src=${logs},dst=/app/logs${readonly ? ',readonly' : ''}`,
+    image, '--repair-log-storage',
+  ]);
+
+  const denied = invoke(true);
+  assert.equal(denied.status, 1, denied.stdout || denied.stderr);
+  assert.match(denied.stderr, /cannot repair diagnostic log storage \/app\/logs/);
+  assert.equal(await mode(logs), 0o777);
+  assert.match(successful(invoke()), /0777 -> 0755/);
+  assert.equal(await mode(logs), 0o755);
+  assert.equal(await mode(journal), 0o700);
+  assert.equal(await mode(db), 0o600);
+  assert.deepEqual(await readFile(db), bytes);
+  assert.match(successful(invoke()), /0755 -> 0755/);
+});
+
 async function request(port, encrypted = false, headers = {}, path = '/probe', method = 'GET') {
   return new Promise((resolveRequest, reject) => {
     const req = (encrypted ? https : http).request({ hostname: '127.0.0.1', port, path, method, headers, rejectUnauthorized: false, timeout: 1500, agent: false }, (res) => {

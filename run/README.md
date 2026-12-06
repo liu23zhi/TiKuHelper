@@ -23,6 +23,8 @@ Nginx 始终向后端透传原始 Host，不直接回复图片，也无需重载
 若清理报告 `receipt journal requires its own private storage path`，先确认实际挂载与服务账号。可在 Compose 目录只读查看：
 
 ```bash
+docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/logs"}}{{printf "%s %s rw=%t\n" .Type .Source .RW}}{{end}}{{end}}' \
+  "$(docker compose ps -q tikuhelper)"
 docker compose exec -T tikuhelper sh -c '
   pwd; id
   for p in logs logs/client logs/client/.diagnostic-receipts logs/client/.diagnostic-receipts/journal.sqlite; do
@@ -31,13 +33,21 @@ docker compose exec -T tikuhelper sh -c '
 '
 ```
 
-如果报错点名样例 Compose 的 `/app/logs`（如 `0777`），先确认实际绑定源就是这个部署目录下的 `logs/`、属主及数据来源正确并已备份，再在当前 Compose 目录执行：
+Docker Desktop 可能显示内部转接路径；请结合 `docker compose config` 核对宿主实际配置。
+
+如果报错点名 `/app/logs`（如 `0777`），先确认这是当前服务实际使用的日志挂载、属主和已有数据可信，并完成备份。更新镜像后，可在部署所用的 Compose 目录中直接修复运行中容器的实际挂载（也适用于自定义宿主路径）：
+
+```bash
+docker compose exec -T tikuhelper /app/container-gateway --repair-log-storage
+```
+
+命令使用容器服务账号，拒绝符号链接；成功时打印修复前后的权限，如 `0777 -> 0755`。不需要重启，后台清理会自动重试。若尚未更新镜像、容器未运行或服务账号无权修改权限，请在宿主机以有权限的账号修复实际绑定源。样例 Compose 确认源是当前部署目录下的 `logs/` 后，可执行：
 
 ```bash
 ./prepare-log-storage.sh --repair-existing
 ```
 
-该操作只去除 `logs/` 本身的组和其他用户写位，例如 `0777 → 0755`，不递归、不接管属主、不修改已有回执数据库。如果使用自定义绑定源，应在对应主机确认真实路径后修正该目录，不要对镜像内的路径盲目换库。不支持 POSIX 权限的文件系统需将原日志与回执完整备份并迁移到支持权限的存储。
+两种方式均只去除日志根目录本身的组和其他用户写位，不递归、不接管属主、不修改已有回执数据库。不要换库；不支持 POSIX 权限的文件系统需将原日志与回执完整备份并迁移到支持权限的存储。
 
 `logs` 和 `logs/client` 必须是真实目录，不能允许组或其他用户写入；`.diagnostic-receipts` 及其 `journal.sqlite` 需为属主私有（通常为 `0700` 和 `0600`）。只在确认路径、所属账号与数据来源，并备份后，修复被点名的目录或文件。不要递归修改日志权限，不要跟随符号链接修复，也不要删除或重置回执库。若错误指向 SQLite 的 `application_id`、`user_version` 或 `journal_mode`，应先确认是否误挂载、误换库或被外部工具改动，不要让程序接管不明数据库。已运行的服务修复挂载源后，后台清理会重新尝试；更新部署时，先执行目录预配，再启动 Compose。
 

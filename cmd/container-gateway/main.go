@@ -32,8 +32,19 @@ func main() {
 
 func run(args []string) error {
 	if len(args) > 0 {
-		if len(args) == 1 && args[0] == "--healthcheck" {
-			return healthcheck()
+		if len(args) == 1 {
+			switch args[0] {
+			case "--healthcheck":
+				return healthcheck()
+			case "--repair-log-storage":
+				const path = "/app/logs"
+				before, after, err := repairLogStorage(path)
+				if err != nil {
+					return fmt.Errorf("cannot repair diagnostic log storage %s: %w; verify the bind mount, ownership and POSIX permissions on the host", path, err)
+				}
+				fmt.Printf("diagnostic log storage %s: %04o -> %04o\n", path, before.Perm(), after.Perm())
+				return nil
+			}
 		}
 		command := exec.Command("/app/tiku-adapter", args...)
 		command.Stdin = os.Stdin
