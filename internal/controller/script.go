@@ -526,13 +526,7 @@ func HeartbeatScriptRunSession(c *gin.Context) {
 	// destroy=true 只出现在「会话被远程自毁指令撤销后的一次应答」里：
 	// 这是销毁指令的唯一带内通道；其余心跳仍是纯粹的租约续期。
 	if state.DestroyRequested {
-		c.JSON(http.StatusOK, gin.H{
-			"expiresAt": state.ExpiresAt,
-			"destroy":   true,
-			// 文案服务端给全（客户端只是执行者，不该自拟措辞）。
-			"destroyReason": service.ScriptRemoteDestructReasonLiteral,
-			"message":       service.ScriptRemoteDestructMessage,
-		})
+		c.JSON(http.StatusOK, newScriptHeartbeatControlEnvelope(state.ExpiresAt))
 		return
 	}
 	c.JSON(http.StatusOK, state)
