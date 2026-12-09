@@ -400,3 +400,65 @@ func TestUnifiedSnapshotRejectsSameSizeSameStampLegacyReplacement(t *testing.T) 
 		t.Fatalf("snapshot observed replacement with same metadata: rows=%d err=%v", len(rows), err)
 	}
 }
+
+func TestUnifiedReadOfInterruptedFirstReceiptKeepsLegacyHistory(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir)
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	const owner = 51
+	meta := receiptFixtureMeta()
+	legacyOwnedRecord(t, s, owner, meta, "settings.saved", now.Add(-time.Hour))
+
+	// This is the real allocator's on-disk state if the first append is
+	// interrupted before SQLite commits its schema and first receipt.
+	j := s.receiptJournal(Policy{true, 7, 10})
+	path, err := j.path(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ReadUnified(ctx, Filter{UserID: owner}, 50, "")
+	if err != nil || len(page.Entries) != 1 || page.Entries[0].Event != "settings.saved" {
+		t.Fatalf("read must preserve legacy rows while the first receipt is uncommitted: %+v, %v", page, err)
+	}
+	rows, err := s.ExportReceipts(ctx, Filter{UserID: owner}, page.Snapshot)
+	if err != nil || !reflect.DeepEqual(rows, page.Entries) {
+		t.Fatalf("same snapshot export = %+v, %v; want %+v", rows, err, page.Entries)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
+		t.Fatalf("reading initialized or rewrote the placeholder: %v, %v", info, err)
+	}
+	if _, err := s.AppendReceipt(ctx, owner, meta, receiptFixtureBatch(913, receiptFixtureEvent(1, "2026-01-02T14:00:00.000Z"))); err != nil {
+		t.Fatal("first valid append must still initialize the journal:", err)
+	}
+	if current, err := s.ReadUnified(ctx, Filter{UserID: owner}, 50, ""); err != nil || len(current.Entries) != 2 {
+		t.Fatalf("next read must see legacy and committed receipt: %+v, %v", current, err)
+	}
+}
+
+func TestUnifiedReadRejectsUnmarkedSQLiteWithOtherSchema(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir)
+	j := s.receiptJournal(Policy{true, 7, 10})
+	db, err := j.open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE unrelated (id INTEGER)"); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadUnified(context.Background(), Filter{}, 50, ""); !errors.Is(err, ErrReceiptPath) {
+		t.Fatalf("unrelated SQLite file should remain a hard error: %v", err)
+	}
+}

@@ -288,7 +288,20 @@ func (j *ReceiptJournal) unifiedReceipts(ctx context.Context, w *unifiedWindow, 
 	if ready, e := checkReceiptDB(ctx, tx); e != nil {
 		return nil, e
 	} else if !ready {
-		return nil, ErrReceiptPath
+		// A first write can leave the exclusively created file before its
+		// schema transaction commits. An unmarked, zero-page SQLite file
+		// has no receipts to merge; never initialize it in a read.
+		var pages int
+		if e := tx.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); e != nil {
+			return nil, e
+		}
+		if pages != 0 {
+			return nil, ErrReceiptPath
+		}
+		if existing {
+			return nil, ErrCursor
+		}
+		return nil, nil
 	}
 	var id string
 	var water int64
