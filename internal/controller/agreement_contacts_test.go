@@ -82,18 +82,28 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 	call("PUT", "/admin/contacts", empty, 403)
 	role = "admin"
 	var flexible entity.AgreementContent
-	if json.Unmarshal([]byte(call("GET", "/admin/template?version=v1.2-retention", "", 200)), &flexible) != nil || flexible.Version != "v1.3-extension" || !strings.Contains(flexible.Body, "无限期保留") {
+	if json.Unmarshal([]byte(call("GET", "/admin/template?version=v1.2-retention", "", 200)), &flexible) != nil || flexible.Version != "v1.0" || !strings.Contains(flexible.Body, "无限期保留") {
 		t.Fatal("configurable template unavailable")
 	}
 	body := call("GET", "/admin/template", "", 200)
 	var tpl entity.AgreementContent
-	if json.Unmarshal([]byte(body), &tpl) != nil || tpl != flexible ||
+	if json.Unmarshal([]byte(body), &tpl) != nil || tpl != flexible || tpl != service.ApprovedDiagnosticAgreementTemplate() ||
+		!strings.Contains(tpl.Body, "\n版本：v1.0\n") ||
 		!service.IsApprovedDiagnosticAgreement(tpl.Version, service.AgreementContentHash(tpl.Body)) ||
 		service.IsApprovedDiagnosticAgreement(tpl.Version, service.AgreementContentHash(tpl.Body+"\n")) ||
 		service.IsApprovedDiagnosticAgreement("unapproved", service.AgreementContentHash(tpl.Body)) {
 		t.Fatal("template's exact version and body hash must bind the T08 authorization gate")
 	}
-	for _, rule := range []string{"故障", "24 小时", "默认按服务端接收时间保留 7 天", "10 GB", "无限期保留", "单独签收", "查询服务器状态", "不能单独关闭", "按设备去重", "长期保留设备 ID 摘要", "设备解绑后退出", "超过统计期后清除具体日期", "30 个北京时间自然日", "首次上报的状态快照不计入", "不保存逐次开关明细", "关闭普通浏览器扩展的学习工具不会撤回协议同意", "不再自动连接题库服务器", "普通多浏览器客户端和考试模式仍可单独选择", "/agreement-support", "received_at", "不用于营销"} {
+	for _, rule := range []string{
+		"故障", "24 小时", "默认按服务端接收时间保留 7 天", "10 GB", "无限期保留", "单独签收", "查询服务器状态", "不能单独关闭",
+		"按设备 ID 去重", "从首次写入历史记录起，服务端就使用密钥", "根据设备 ID 和小时段生成单向去重标识", "不同小时段的标识不同",
+		"历史表不保存原始设备 ID", "不保存与账号、绑定记录、扩展安装或当前状态的关联", "状态快照不计入",
+		"设备解绑时", "扩展安装的关联、最近上报状态及精确接收时间", "退出个人画像和当前状态统计",
+		"30 个北京时间自然日", "清除具体日期", "仅长期保留去重标识和小时段", "重新绑定后", "解绑前的状态不会恢复",
+		"仅适用于扩展开关画像", "不改变设备管理、独立协议签收回执或诊断日志的保存规则", "不能保证绝对匿名",
+		"不保存逐次开关明细", "关闭普通浏览器扩展的学习工具不会撤回协议同意", "不再自动连接题库服务器",
+		"普通多浏览器客户端和考试模式仍可单独选择", "/agreement-support", "received_at", "不用于营销",
+	} {
 		if !strings.Contains(tpl.Body, rule) {
 			t.Fatalf("approved notice is missing %s", rule)
 		}

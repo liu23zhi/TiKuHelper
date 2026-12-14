@@ -70,7 +70,7 @@ func (s AgreementStore) extensionSwitch(c AgreementCredentials, deviceID, admitt
 		if err != nil {
 			return err
 		}
-		if grant.owner != auth.User.ID || grant.version != ApprovedDiagnosticAgreementVersion {
+		if grant.owner != auth.User.ID || !grant.allowsSwitch {
 			return ErrDiagnosticConsent
 		}
 		b, err := d04ActiveBinding(tx, grant.owner, deviceID, auth.AccessToken.ID)
@@ -102,9 +102,13 @@ func (s AgreementStore) extensionSwitch(c AgreementCredentials, deviceID, admitt
 	})
 }
 
+func extensionSwitchDeviceKey(deviceID string) string {
+	return agreementDigest("extension-device:" + deviceID)
+}
+
 func linkExtensionSwitch(tx *gorm.DB, b entity.AccountDeviceBinding, installation string, admission bool) (entity.ExtensionSwitchState, error) {
 	next := entity.ExtensionSwitchState{
-		DeviceKey:         agreementDigest("extension-device:" + b.DeviceID),
+		DeviceKey:         extensionSwitchDeviceKey(b.DeviceID),
 		InstallationKey:   agreementDigest("extension-installation:" + installation),
 		BindingID:         b.ID,
 		BindingGeneration: b.D04Generation,
@@ -185,7 +189,15 @@ func storeExtensionSwitch(tx *gorm.DB, row entity.ExtensionSwitchState, report E
 	}
 	// A real browser switch transition is explicit. A first snapshot, or a
 	// change inferred from another device's current value, is not an opening.
-	stamp := entity.ExtensionSwitchHour{DeviceKey: row.DeviceKey, Hour: now.In(switchZone).Hour(), LastDay: switchDay(now)}
+	secret, err := readSwitchHistoryKey(tx)
+	if err != nil {
+		return err
+	}
+	if secret == nil {
+		return errSwitchHistoryKey
+	}
+	hour := now.In(switchZone).Hour()
+	stamp := entity.ExtensionSwitchHour{DeviceKey: switchHourKey(secret, row.DeviceKey, hour), Hour: hour, LastDay: switchDay(now)}
 	return tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "device_key"}, {Name: "hour"}},
 		DoUpdates: clause.AssignmentColumns([]string{"last_day"}),

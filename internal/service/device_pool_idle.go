@@ -113,13 +113,22 @@ func RunDeviceIdleRevokeOnce(db *gorm.DB, now time.Time) (int64, error) {
 		// 靠它保证「已撤销的行不会被二次写」（重复写会把 revoked_at 往后推，
 		// 变成「明明 10 天前就该解绑，时间却一直变新」）。
 		for days, ids := range idsByDays {
-			result := devicePoolSession(db).Model(&entity.AccountDeviceBinding{}).
-				Where("id IN ? AND revoked_at IS NULL AND last_seen_at < ?", ids, now.Add(-time.Duration(days)*24*time.Hour)).
-				UpdateColumns(map[string]any{"revoked_at": now, "revoked_reason": entity.DeviceBindingRevokeReasonIdleTimeout})
-			if result.Error != nil {
-				return total, result.Error
+			var affected int64
+			err := devicePoolSession(db).Transaction(func(tx *gorm.DB) error {
+				result := tx.Model(&entity.AccountDeviceBinding{}).
+					Where("id IN ? AND revoked_at IS NULL AND last_seen_at < ?", ids, now.Add(-time.Duration(days)*24*time.Hour)).
+					UpdateColumns(map[string]any{"revoked_at": now, "revoked_reason": entity.DeviceBindingRevokeReasonIdleTimeout})
+				if result.Error != nil || result.RowsAffected == 0 {
+					return result.Error
+				}
+				affected = result.RowsAffected
+				// A candidate may have become active after the scan.
+				return detachBindingSwitches(tx, "id IN ? AND revoked_at IS NOT NULL", ids)
+			})
+			if err != nil {
+				return total, err
 			}
-			total += result.RowsAffected
+			total += affected
 		}
 
 		// 终止条件：本批可取到的 id 少于批量 ⇒ 已经没有更多候选行。

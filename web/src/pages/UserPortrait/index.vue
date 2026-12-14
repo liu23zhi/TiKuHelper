@@ -80,7 +80,7 @@
               <a-radio-button value="all" :disabled="!extensionSummary.all">全部历史</a-radio-button>
             </a-radio-group>
             <span v-if="!extensionSummary.all">暂无全部历史数据。</span>
-            <span>时段分布保留已解绑设备的历史开启记录。</span>
+            <span>已解绑设备仅计入脱敏后的历史时段统计。</span>
           </div>
           <div aria-live="polite" aria-atomic="true">
             <p v-if="extensionPeriod?.series" class="extension-peak">

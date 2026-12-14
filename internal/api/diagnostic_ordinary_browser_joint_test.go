@@ -269,7 +269,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		competingToken = newToken(competing, "ordinary-other-fixture")
 	}
 	release := requireBuiltInAgreementRelease(t, db)
-	withSwitch := release.Version == "v1.3-extension" && service.IsApprovedDiagnosticAgreement(release.Version, service.AgreementContentHash(release.Body))
+	releaseHash := service.AgreementContentHash(release.Body)
+	withSwitch := release.Summary == "用户协议与必要运行日志告知" &&
+		((release.Version == "v1.0" && releaseHash == "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2") ||
+			(release.Version == "v1.3-extension" && releaseHash == "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94"))
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	if err := router.SetTrustedProxies(nil); err != nil {

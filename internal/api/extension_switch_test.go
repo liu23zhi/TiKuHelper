@@ -118,6 +118,13 @@ func TestExtensionSwitchRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := util.GenerateJwtForUser(965, "")
+	assertRemoved := func() {
+		t.Helper()
+		var count int64
+		if err := db.Model(&entity.ExtensionSwitchState{}).Where("binding_id = ?", binding.ID).Count(&count).Error; err != nil || count != 0 {
+			t.Fatal("the state and installation link must be deleted together", count, err)
+		}
+	}
 	assertUnlinked := func() {
 		t.Helper()
 		if !strings.Contains(call("GET", user, admin, "", "", 200), `"extensionSwitch":null`) {
@@ -135,14 +142,17 @@ func TestExtensionSwitchRoutes(t *testing.T) {
 		}
 	}
 	call("POST", fmt.Sprintf("/api/admin/devices/%d/unbind", binding.ID), admin, "", "", 200)
+	assertRemoved()
 	assertUnlinked()
 	post(body, 409)
 	call("POST", admission, auth, proof, register, 200)
 	assertUnlinked()
 	post(body, 204)
 	call("POST", fmt.Sprintf("/api/user/devices/%d/remove", binding.ID), owner, "", "", 200)
+	assertRemoved()
 	assertUnlinked()
 	call("DELETE", fmt.Sprintf("/api/user/devices/%d", binding.ID), owner, "", "", 200)
+	assertRemoved()
 	assertUnlinked()
 	call("POST", admission, auth, proof, register, 200)
 	assertUnlinked()

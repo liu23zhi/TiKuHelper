@@ -187,7 +187,7 @@ test('history selector changes only the 24-hour distribution and peaks, not curr
   const bars = () => view.getComponent({ name: 'PortraitChart' }).props('options').series[0].data
   const summary = view.get('.extension-counts').text()
   assert.match(view.text(), /仍绑定/)
-  assert.match(view.text(), /已解绑/)
+  assert.match(view.text(), /已解绑设备仅计入脱敏后的历史时段统计/)
   assert.equal(range('recent').element.checked, true)
   assert.match(view.get('.extension-peak').text(), /06:00–07:00.*2 台/)
   assert.deepEqual(bars(), recent.map(row => row.devices))

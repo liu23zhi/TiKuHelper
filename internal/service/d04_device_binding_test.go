@@ -12,7 +12,12 @@ const d04TestInstance = "d04-owned-runtime-fixture"
 
 func newD04DeviceBindingFixture(t *testing.T) AgreementStore {
 	t.Helper()
-	s := newDecisionFixture(t)
+	return newD04DeviceBindingFixtureWithTemplate(t, ApprovedDiagnosticAgreementTemplate())
+}
+
+func newD04DeviceBindingFixtureWithTemplate(t *testing.T, content entity.AgreementContent) AgreementStore {
+	t.Helper()
+	s := newDecisionFixtureWithTemplate(t, content)
 	if err := s.DB.AutoMigrate(&entity.AccountDeviceBinding{}, &entity.D04DiagnosticDeviceBinding{},
 		&entity.DeviceLifecycleLock{}, &entity.UserLevel{}, &entity.UserBan{}, &entity.UserDeviceBlock{},
 		&entity.BlacklistEntry{}, &entity.Log{}); err != nil {

@@ -45,7 +45,7 @@ func (s AgreementStore) withDiagnosticConsent(c AgreementCredentials, status boo
 }
 
 type diagnosticConsentGrant struct {
-	version      string
+	allowsSwitch bool
 	owner        int32
 	installation string
 	releaseID    int64
@@ -118,5 +118,5 @@ func diagnosticConsentLocked(tx *gorm.DB, c AgreementCredentials, status bool) (
 			return diagnosticConsentGrant{}, ErrDiagnosticConsent
 		}
 	}
-	return diagnosticConsentGrant{version: release.Version, owner: *owner, installation: d.ID, releaseID: head.ReleaseID, epoch: current.state.Epoch}, nil
+	return diagnosticConsentGrant{allowsSwitch: isExtensionSwitchAgreement(release.Version, current.state.ContentHash), owner: *owner, installation: d.ID, releaseID: head.ReleaseID, epoch: current.state.Epoch}, nil
 }

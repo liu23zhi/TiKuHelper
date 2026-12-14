@@ -130,24 +130,31 @@ func PurgeExpiredWebAgreementReceipts(db *gorm.DB, now time.Time) error {
 
 func StartWebAgreementReceiptCleanup(db *gorm.DB) func() {
 	ctx, cancel := context.WithCancel(dbqueue.WithPriority(context.Background(), dbqueue.PriorityLow))
+	sweep := func() {
+		run, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		now := time.Now().UTC()
+		if err := PurgeExpiredWebAgreementReceipts(db.WithContext(run), now); err != nil && ctx.Err() == nil {
+			logger.SysWarn("匿名 Web 协议回执清理失败，下次定时重试")
+		}
+		if err := expireExtensionSwitchDates(db.WithContext(run), now); err != nil && ctx.Err() == nil {
+			logger.SysWarn("扩展开启时段清理失败，将在下次定时清理时重试")
+		}
+	}
+	// Finish the initial privacy cleanup before returning the database.
+	// A deferred startup write could race a subsequent schema preflight.
+	sweep()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for {
-			run, stop := context.WithTimeout(ctx, 5*time.Second)
-			if err := PurgeExpiredWebAgreementReceipts(db.WithContext(run), time.Now().UTC()); err != nil && ctx.Err() == nil {
-				logger.SysWarn("匿名 Web 协议回执清理失败，下次定时重试")
-			}
-			if err := expireExtensionSwitchDates(db.WithContext(run), time.Now().UTC()); err != nil && ctx.Err() == nil {
-				logger.SysWarn("扩展开启时段清理失败，将在下次定时清理时重试")
-			}
-			stop()
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				sweep()
 			}
 		}
 	}()

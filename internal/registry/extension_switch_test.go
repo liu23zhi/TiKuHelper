@@ -114,7 +114,12 @@ func TestMariaDBExtensionSwitchUpgradeAndDedup(t *testing.T) {
 	if _, err := service.UnbindDeviceBindingWithDB(db, state.BindingID, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&entity.ExtensionSwitchHour{}).Where("device_key = ?", state.DeviceKey).UpdateColumn("last_day", 0).Error; err != nil {
+	requireCount(&entity.ExtensionSwitchState{}, 0)
+	var history entity.ExtensionSwitchHour
+	if err := db.First(&history).Error; err != nil || history.DeviceKey == state.DeviceKey {
+		t.Fatal("history reused the live device key", err)
+	}
+	if err := db.Model(&entity.ExtensionSwitchHour{}).Where("device_key = ?", history.DeviceKey).UpdateColumn("last_day", 0).Error; err != nil {
 		t.Fatal(err)
 	}
 	all, err = service.BuildUserPortraitWithDB(db, service.PortraitScope{})

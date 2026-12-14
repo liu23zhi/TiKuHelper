@@ -1111,17 +1111,8 @@ func RevokeDeviceBinding(db *gorm.DB, userID int32, deviceID string, reason stri
 	if !devicePoolSchemaAvailable(db) || !devicePoolRevokedColumnAvailable(db) {
 		return false, ErrDevicePoolSchemaUnavailable
 	}
-	now := time.Now()
-	result := devicePoolSession(db).Model(&entity.AccountDeviceBinding{}).
-		Where("user_id = ? AND device_id = ? AND revoked_at IS NULL", userID, normalized).
-		Updates(map[string]any{
-			"revoked_at":     now,
-			"revoked_reason": reason,
-		})
-	if result.Error != nil {
-		return false, result.Error
-	}
-	return result.RowsAffected > 0, nil
+	affected, err := revokePoolBindings(db, userID, normalized, reason)
+	return affected > 0, err
 }
 
 // RevokeAllDeviceBindings 撤销某台设备在**所有账号**下的绑定（封禁设备时用，137 §2 决定 2）。
@@ -1140,17 +1131,30 @@ func RevokeAllDeviceBindings(db *gorm.DB, deviceID string, reason string) (int64
 	if !devicePoolSchemaAvailable(db) || !devicePoolRevokedColumnAvailable(db) {
 		return 0, ErrDevicePoolSchemaUnavailable
 	}
-	now := time.Now()
-	result := devicePoolSession(db).Model(&entity.AccountDeviceBinding{}).
-		Where("device_id = ? AND revoked_at IS NULL", normalized).
-		Updates(map[string]any{
-			"revoked_at":     now,
-			"revoked_reason": reason,
-		})
-	if result.Error != nil {
-		return 0, result.Error
+	return revokePoolBindings(db, 0, normalized, reason)
+}
+
+func revokePoolBindings(db *gorm.DB, userID int32, deviceID, reason string) (int64, error) {
+	var affected int64
+	err := devicePoolSession(db).Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&entity.AccountDeviceBinding{}).Where("device_id = ? AND revoked_at IS NULL", deviceID)
+		if userID > 0 {
+			q = q.Where("user_id = ?", userID)
+		}
+		result := q.Updates(map[string]any{"revoked_at": time.Now(), "revoked_reason": reason})
+		if result.Error != nil {
+			return result.Error
+		}
+		affected = result.RowsAffected
+		if userID > 0 {
+			return detachBindingSwitches(tx, "user_id = ? AND device_id = ? AND revoked_at IS NOT NULL", userID, deviceID)
+		}
+		return detachExtensionSwitch(tx, "device_key = ?", extensionSwitchDeviceKey(deviceID))
+	})
+	if err != nil {
+		return 0, err
 	}
-	return result.RowsAffected, nil
+	return affected, nil
 }
 
 // devicePoolFailOpenLog 是 fail-open 的统一留痕出口。

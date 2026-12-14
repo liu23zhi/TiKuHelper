@@ -642,7 +642,7 @@ async function openDiagnosticsTemplate() {
     const result = await adminRequest(getDiagnosticAgreementTemplate, owner)
     if (!live()) return
     const { version, summary, body } = result.data || {}
-    if (result.status !== 200 || version !== 'v1.3-extension' || !validContent({ version, summary, body })) {
+    if (result.status !== 200 || version !== 'v1.0' || !validContent({ version, summary, body })) {
       throw new Error('diagnostics template unavailable')
     }
     target.form = { version, summary, body, revision: 0 }

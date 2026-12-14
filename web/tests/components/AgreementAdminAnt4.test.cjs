@@ -651,14 +651,24 @@ test('T06 contact panel is administrator-owned, validates saves and confirms the
   assert.match(w.text(), /公开联系方式已保存/)
 })
 
-test('the single default template loads the extension notice without saving or publishing', async () => {
+test('the default template loads the privacy notice without saving or publishing', async () => {
   respond = c => c.path === base + '/templates/diagnostics-v1' && !c.params &&
-    ok({ version: 'v1.3-extension', summary: '用户协议与必要运行日志告知', body: '普通浏览器扩展的必要诊断不能单独关闭。日志可能无限期保留。' })
+    ok({ version: 'v1.0', summary: '用户协议与必要运行日志告知', body: '普通浏览器扩展的必要诊断不能单独关闭。设备解绑时删除关联，按小时段使用单向去重标识。日志可能无限期保留。' })
   const w = await open()
   assert.doesNotMatch(w.text(), /v1\.0 模板/)
   await click(w, 'diagnostics-template')
-  assert.equal(modal().get('#agreement-version').element.value, 'v1.3-extension')
-  assert.match(modal().get('#agreement-body').element.value, /不能单独关闭.*无限期保留/)
+  assert.equal(modal().get('#agreement-version').element.value, 'v1.0')
+  assert.match(modal().get('#agreement-body').element.value, /不能单独关闭.*设备解绑时删除关联.*单向去重标识.*无限期保留/)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('a legacy extension notice cannot be loaded as a new default draft', async () => {
+  respond = c => c.path === base + '/templates/diagnostics-v1' &&
+    ok({ version: 'v1.3-extension', summary: '用户协议与必要运行日志告知', body: '旧版声明' })
+  const w = await open()
+  await click(w, 'diagnostics-template')
+  assert.match(modal().text(), /未能读取协议模板/)
+  assert.equal(modal().find('#agreement-version').exists(), false)
   assert.deepEqual(mutateCalls(), [])
 })
 

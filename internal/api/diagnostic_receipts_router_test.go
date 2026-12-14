@@ -145,7 +145,9 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	if _, err = os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("unconfirmed upload created logs: %v", err)
 	}
-	check("POST", "/api/agreements/consents", auth, proof, `{"version":"v1.0"}`, 409)
+	check("POST", "/api/agreements/consents", auth, proof, `{"version":"v1.3-extension"}`, 409)
+	// The older v1.0 notice used the same version and a different digest.
+	check("POST", "/api/agreements/decisions", auth, proof, `{"version":"v1.0","content_hash":"bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed","action":"accept","epoch":0,"request_id":"64ef81d0-bda3-4208-bd95-295886c0f819"}`, 409)
 	policy(`{"enabled":false,"transport":"receipt-v1"}`)
 	check("POST", "/api/agreements/consents", auth, proof, `{"version":"`+current.Version+`"}`, 200)
 	policy(`{"enabled":true,"transport":"receipt-v1"}`)

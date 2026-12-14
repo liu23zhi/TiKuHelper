@@ -45,8 +45,9 @@ func legacyDefaultTemplate(t *testing.T, version string) entity.AgreementContent
 func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 	old := legacyDefaultTemplate(t, "v1.0")
 	retention := legacyDefaultTemplate(t, "v1.2-retention")
+	extension := legacyDefaultTemplate(t, "v1.3-extension")
 	template := service.ApprovedDiagnosticAgreementTemplate()
-	if template.Version != "v1.3-extension" || service.AgreementContentHash(template.Body) != "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94" {
+	if template.Version != "v1.0" || service.AgreementContentHash(template.Body) != "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2" {
 		t.Fatalf("wrong default template: %q", template.Version)
 	}
 	custom := entity.AgreementContent{Version: "custom", Summary: "existing", Body: "administrator draft"}
@@ -69,6 +70,11 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 		{name: "unmarked-retention-seed", drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: retention}}},
 		{name: "retention-body-changed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: retention.Version, Summary: retention.Summary, Body: retention.Body + "!"}}}},
 		{name: "retention-summary-changed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: retention.Version, Summary: "自定义", Body: retention.Body}}}},
+		{name: "untouched-extension-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: extension}}, wantDefault: true},
+		{name: "edited-extension-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: extension}}},
+		{name: "unmarked-extension-seed", drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: extension}}},
+		{name: "extension-body-changed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: extension.Version, Summary: extension.Summary, Body: extension.Body + "!"}}}},
+		{name: "extension-summary-changed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: extension.Version, Summary: "自定义", Body: extension.Body}}}},
 		{name: "untouched-current-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: template}}, wantDefault: true},
 		{name: "deleted-legacy-seed", legacy: true},
 		{name: "edited-legacy-draft", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: custom}}},
@@ -222,7 +228,7 @@ func TestDefaultAgreementReleaseInitializationRollsBackOnMarkerFailure(t *testin
 	if err := EnsureDefaultAgreementRelease(db); err != nil {
 		t.Fatal(err)
 	}
-	if release, err := store.Current(); err != nil || release.Version != "v1.3-extension" {
+	if release, err := store.Current(); err != nil || release.Version != "v1.0" || release.Body != service.ApprovedDiagnosticAgreementTemplate().Body {
 		t.Fatalf("bootstrap did not retry after rollback: version=%q err=%v", release.Version, err)
 	}
 }
@@ -293,7 +299,7 @@ func TestMariaDBAgreementReleaseInitialization(t *testing.T) {
 }
 
 func TestDefaultAgreementUpgradePreservesPublishedNoticesAndTheirReceipts(t *testing.T) {
-	for _, version := range []string{"v1.0", "v1.2-retention"} {
+	for _, version := range []string{"v1.0", "v1.2-retention", "v1.3-extension"} {
 		t.Run(version, func(t *testing.T) { testDefaultUpgrade(t, legacyDefaultTemplate(t, version)) })
 	}
 }
@@ -324,15 +330,29 @@ func testDefaultUpgrade(t *testing.T, old entity.AgreementContent) {
 	if err != nil || current.ID != release.ID || current.Version != old.Version || current.Body != old.Body || accepted == nil || accepted.ReleaseID != receipt.ReleaseID || accepted.Subject != receipt.Subject || accepted.ContentHash != receipt.ContentHash {
 		t.Fatalf("existing release or consent changed: %v", err)
 	}
-	next, err := store.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
+	template := service.ApprovedDiagnosticAgreementTemplate()
+	next, err := store.SaveDraft(0, 0, template)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if old.Version == template.Version {
+		if _, err := store.Publish(next.ID, next.Revision); !errors.Is(err, service.ErrAgreementVersionPublished) {
+			t.Fatalf("reused the original v1.0 version number: %v", err)
+		}
+		if _, err := store.AcceptWebAgreement(owner, template.Version, service.AgreementContentHash(template.Body), time.Now().UTC(), "127.0.0.1"); !errors.Is(err, service.ErrAgreementConflict) {
+			t.Fatalf("accepted a different v1.0 body: %v", err)
+		}
+		current, accepted, err = store.WebAgreementStatus(owner, time.Now().UTC())
+		if err != nil || current.ID != release.ID || current.Body != old.Body || accepted == nil || accepted.ContentHash != receipt.ContentHash {
+			t.Fatalf("a conflicting v1.0 draft changed the original publication or receipt: %v", err)
+		}
+		return
 	}
 	if _, err = store.Publish(next.ID, next.Revision); err != nil {
 		t.Fatal(err)
 	}
 	current, accepted, err = store.WebAgreementStatus(owner, time.Now().UTC())
-	if err != nil || current.Version != "v1.3-extension" || accepted != nil {
+	if err != nil || current.Version != "v1.0" || current.Body != template.Body || accepted != nil {
 		t.Fatalf("new terms inherited old consent: %v", err)
 	}
 }

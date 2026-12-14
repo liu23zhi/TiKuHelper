@@ -201,6 +201,10 @@ func ClearDeviceHistory(db *gorm.DB, id int64, ownerID int32, actor DeviceHistor
 		if personal || len(global) != 0 {
 			return ErrDeviceHistoryNotRemoved
 		}
+		// Also remove a pre-upgrade link when hiding a previously revoked row.
+		if err := detachExtensionSwitch(tx, "binding_id = ?", id); err != nil {
+			return err
+		}
 		if row.HistoryHiddenAt != nil {
 			return nil // A duplicate cannot hide any newly visible record.
 		}
@@ -272,6 +276,9 @@ func BlockAccountDevice(db *gorm.DB, id int64, actor DeviceHistoryActor, reason 
 		if result.Error != nil {
 			return result.Error
 		}
+		if err := detachExtensionSwitch(tx, "binding_id = ?", id); err != nil {
+			return err
+		}
 		if !created && result.RowsAffected == 0 {
 			return nil
 		}
@@ -315,7 +322,7 @@ func RemoveAccountDevice(db *gorm.DB, id int64, actor DeviceHistoryActor) (entit
 			RevokedAt: row.RevokedAt, RevokedReason: row.RevokedReason}
 		if row.RevokedAt != nil {
 			already = true
-			return nil
+			return detachExtensionSwitch(tx, "binding_id = ?", id)
 		}
 		now := time.Now()
 		result.RevokedAt, result.RevokedReason = &now, entity.DeviceBindingRevokeReasonUserRemoved
@@ -323,6 +330,9 @@ func RemoveAccountDevice(db *gorm.DB, id int64, actor DeviceHistoryActor) (entit
 			UpdateColumns(map[string]any{"revoked_at": now, "revoked_reason": result.RevokedReason})
 		if update.Error != nil {
 			return update.Error
+		}
+		if err := detachExtensionSwitch(tx, "binding_id = ?", id); err != nil {
+			return err
 		}
 		if update.RowsAffected == 0 {
 			// An existing path such as the idle worker may already have removed
@@ -380,6 +390,9 @@ func UnblockAccountDevice(db *gorm.DB, id int64, actor DeviceHistoryActor) (enti
 				UpdateColumns(map[string]any{"revoked_at": when, "revoked_reason": entity.DeviceBindingRevokeReasonUserBlocked})
 			if update.Error != nil {
 				return update.Error
+			}
+			if err := detachBindingSwitches(tx, "user_id = ? AND device_id = ? AND revoked_at IS NOT NULL", actor.UserID, stored.DeviceID); err != nil {
+				return err
 			}
 		}
 		result := tx.Where("id = ? AND user_id = ?", id, actor.UserID).Delete(&entity.UserDeviceBlock{})

@@ -106,6 +106,10 @@ func ArchiveUserInTxWithRelease(tx *gorm.DB, user entity.User, reason string, op
 		return release, fmt.Errorf("归档用户失败：用户不存在")
 	}
 
+	if err := detachBindingSwitches(tx, "user_id = ?", user.ID); err != nil {
+		return release, err
+	}
+
 	// 用户名释放放在**归档写完之后、同一个事务里**（task_doc/106 Q4）。
 	//
 	// 顺序不能颠倒：释放的判据是「归档行的 deleted_at 非空」，deleted_at 还没写

@@ -9,7 +9,7 @@ import (
 
 func EnsureAgreementSchema(db *gorm.DB) error {
 	if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.AgreementDecision{}, &entity.AgreementWebConsent{}, &entity.D04DiagnosticDeviceBinding{},
-		&entity.ExtensionSwitchState{}, &entity.ExtensionSwitchHour{}); err != nil {
+		&entity.ExtensionSwitchState{}, &entity.ExtensionSwitchHour{}, &entity.ExtensionSwitchHistoryKey{}); err != nil {
 		return err
 	}
 	// On fresh installs the device-pool migration creates the account bindings
@@ -17,7 +17,10 @@ func EnsureAgreementSchema(db *gorm.DB) error {
 	if err := ensureAccountDeviceBindingD04Generation(db); err != nil {
 		return err
 	}
-	return db.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.AgreementHead{ID: 1}).Error
+	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.AgreementHead{ID: 1}).Error; err != nil {
+		return err
+	}
+	return service.InitializeExtensionSwitchPrivacy(db)
 }
 
 const (

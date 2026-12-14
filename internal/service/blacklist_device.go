@@ -376,6 +376,9 @@ func revokeDeviceBindings(tx *gorm.DB, deviceID string, now time.Time, reason st
 	if res.Error != nil {
 		return 0, fmt.Errorf("撤销设备绑定失败：%w", res.Error)
 	}
+	if err := detachExtensionSwitch(tx, "device_key = ?", extensionSwitchDeviceKey(deviceID)); err != nil {
+		return 0, err
+	}
 	return res.RowsAffected, nil
 }
 
@@ -1096,12 +1099,15 @@ func unbindDeviceBinding(db *gorm.DB, id int64, now time.Time, actor *DeviceHist
 			return err
 		}
 		if row.RevokedAt != nil {
-			return nil
+			return detachExtensionSwitch(tx, "binding_id = ?", id)
 		}
 		res := tx.Model(&entity.AccountDeviceBinding{}).Where("id = ? AND revoked_at IS NULL", id).
 			UpdateColumns(map[string]any{"revoked_at": now, "revoked_reason": DeviceBindingRevokedReasonAdminUnbound})
 		if res.Error != nil {
 			return res.Error
+		}
+		if err := detachExtensionSwitch(tx, "binding_id = ?", id); err != nil {
+			return err
 		}
 		if res.RowsAffected != 1 || actor == nil {
 			return nil

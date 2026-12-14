@@ -3,21 +3,24 @@ package service
 import "github.com/itihey/tikuAdapter/internal/entity"
 
 const (
-	ApprovedDiagnosticAgreementVersion = "v1.3-extension"
+	ApprovedDiagnosticAgreementVersion = "v1.0"
 	approvedDiagnosticAgreementSummary = "用户协议与必要运行日志告知"
-	approvedDiagnosticAgreementHash    = "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94"
+	approvedDiagnosticAgreementHash    = "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2"
 
 	// Previous defaults stay bound to their exact published bodies.
-	legacyRetentionVersion  = "v1.2-retention"
-	legacyRetentionHash     = "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567"
-	legacyDiagnosticVersion = "v1.0"
-	legacyDiagnosticHash    = "bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed"
+	legacyExtensionVersion = "v1.3-extension"
+	legacyExtensionHash    = "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94"
+	legacyRetentionVersion = "v1.2-retention"
+	legacyRetentionHash    = "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567"
+	// The original v1.0 and the current factory default share a version.
+	// Only the original digest retains the legacy receipt-only behavior.
+	legacyDiagnosticHash = "bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed"
 )
 
 // This exact body is also pinned by the native exam consent reader.
 const approvedDiagnosticAgreementBody = `用户协议与必要运行日志告知
 
-版本：v1.3-extension
+版本：v1.0
 生效时间：以 TiKuHelper 的正式发布记录为准。
 
 一、确认和更新
@@ -35,9 +38,13 @@ const approvedDiagnosticAgreementBody = `用户协议与必要运行日志告知
 三、扩展学习工具的开关状态
 关闭普通浏览器扩展的学习工具不会撤回协议同意。您仍可查看用户协议，必要的诊断回传也不会因此关闭。为便于核对开关状态，在您签收本版本、访问令牌有效且管理员允许回传时，扩展会向第一方 TiKuHelper 单独上报已登记的扩展设备 ID、学习工具的开启或关闭状态，并标明本次上报是状态快照还是开关变更。撤回同意后停止上报。
 
-开关状态与诊断日志分开保存。服务端用扩展设备 ID 的摘要去重，每台设备只保留最近一次上报的开关状态、服务端接收时间和当前账号关联。设备解绑后退出当前开关状态统计，个人画像不再显示该设备的状态。重新绑定后以新的上报为准。经授权的管理员可在单个用户的画像页面查看关联设备中最近一次上报的状态和接收时间。这不代表实时状态。系统不保存逐次开关明细，不统计个人切换次数。
+开关画像与诊断日志分开保存。当前状态只统计仍在绑定的扩展设备，按设备 ID 去重。每台设备只保留最近一次上报的状态、服务端接收时间及其与账号绑定记录和扩展安装的关联。经授权的管理员可在个人画像中查看当前绑定设备中最近一次上报的状态和接收时间，在总体画像中查看开启和关闭的设备数。上报状态不代表设备实时在线。系统不保存逐次开关明细，不统计个人切换次数。
 
-经授权的管理员还可在总体用户画像中查看按设备去重的开关状态分布，以及近 30 个北京时间自然日和全部历史中各小时段主动开启的设备数。系统按服务端接收时间归入 0 至 23 时的对应时段。同一设备在同一小时段只计算一次，首次上报的状态快照不计入主动开启设备数。为统计近 30 天的分布，系统按设备和小时段记录最近一次主动开启的日期，超过统计期后清除具体日期。为保证全部历史统计不重复计数，系统长期保留设备 ID 摘要与开启过的小时段的对应关系，设备解绑后也保留。此项历史统计不保存账号、具体开启时间或次数。
+总体画像还展示近 30 个自然日和全部历史中各小时段主动开启扩展的设备数。系统按服务端接收时间归入北京时间 0 至 23 时的小时段，状态快照不计入主动开启。从首次写入历史记录起，服务端就使用密钥，根据设备 ID 和小时段生成单向去重标识。同一设备在不同小时段的标识不同。历史表不保存原始设备 ID，也不保存与账号、绑定记录、扩展安装或当前状态的关联。
+
+设备解绑时，系统删除开关画像中该设备与绑定记录和扩展安装的关联、最近上报状态及精确接收时间。该设备随即退出个人画像和当前状态统计。历史记录仅保留去重标识、小时段和近 30 个北京时间自然日内最近一次主动开启的日期。超出这 30 个自然日后清除具体日期，全部历史统计仅长期保留去重标识和小时段。同一设备重新绑定后，同一小时段内的重复开启仍只计一台，解绑前的状态不会恢复，以新上报为准。
+
+上述删除和去重规则仅适用于扩展开关画像，不改变设备管理、独立协议签收回执或诊断日志的保存规则。单向去重标识用于减少数据关联，不能保证绝对匿名。
 
 四、诊断日志字段
 客户端诊断日志只记录运行模式（mode）、客户端版本（version）、运行标识（device_id、launch_id；适用的原生浏览器另有 browser_id）、事件发生时间（time）、级别（level）、固定枚举事件（event），必要时仅附加有范围限制的耗时（duration_ms）或计数（count）。浏览器构建中的事件包括就绪、设置保存、同步成功或失败、网络超时或离线、运行错误。固定事件码不含业务正文。服务端从真实认证补充内部 user_id、接收时间 received_at 和入库序号 seq；运行标识可与账号关联，并非完全匿名。传输只使用防止重复接收所需的技术标识，不作为业务诊断内容展示。
@@ -60,8 +67,9 @@ func ApprovedDiagnosticAgreementTemplate() entity.AgreementContent {
 }
 
 func isLegacyDiagnosticReceipt(version, hash string) bool {
-	return version == legacyDiagnosticVersion && hash == legacyDiagnosticHash ||
-		version == legacyRetentionVersion && hash == legacyRetentionHash
+	return version == ApprovedDiagnosticAgreementVersion && hash == legacyDiagnosticHash ||
+		version == legacyRetentionVersion && hash == legacyRetentionHash ||
+		version == legacyExtensionVersion && hash == legacyExtensionHash
 }
 
 // Only exact, untouched historical defaults qualify for one-time seed replacement.
@@ -72,6 +80,13 @@ func IsLegacyDefaultAgreement(content entity.AgreementContent) bool {
 
 func IsApprovedDiagnosticAgreement(version, contentHash string) bool {
 	return version == ApprovedDiagnosticAgreementVersion && contentHash == approvedDiagnosticAgreementHash
+}
+
+// Both releases cover extension switches. The caller separately checks the
+// current release's summary and consent, so an old receipt cannot sign a new notice.
+func isExtensionSwitchAgreement(version, contentHash string) bool {
+	return IsApprovedDiagnosticAgreement(version, contentHash) ||
+		version == legacyExtensionVersion && contentHash == legacyExtensionHash
 }
 
 // Status reporting requires a separate exact notice and consent.
@@ -91,11 +106,11 @@ func isDiagnosticReceiptAgreement(version, contentHash string) bool {
 
 func isReservedDiagnosticAgreementVersion(version string) bool {
 	return version == ApprovedDiagnosticAgreementVersion || version == approvedDiagnosticStatusAgreementVersion ||
-		version == legacyRetentionVersion || version == legacyDiagnosticVersion
+		version == legacyExtensionVersion || version == legacyRetentionVersion
 }
 
-// Historical v1.0 grants were keyed by version and digest only. Newer notices
-// also require the reviewed summary, including after a default changes.
+// Only the original v1.0 digest was accepted without checking the summary.
 func diagnosticSummaryMatches(release entity.AgreementRelease) bool {
-	return release.Version == legacyDiagnosticVersion || release.Summary == approvedDiagnosticAgreementSummary
+	return release.Summary == approvedDiagnosticAgreementSummary ||
+		release.Version == ApprovedDiagnosticAgreementVersion && AgreementContentHash(release.Body) == legacyDiagnosticHash
 }

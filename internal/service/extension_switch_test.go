@@ -12,8 +12,16 @@ import (
 
 func switchFixture(t *testing.T) AgreementStore {
 	t.Helper()
-	s := newD04DeviceBindingFixture(t)
-	if err := s.DB.AutoMigrate(&entity.ExtensionSwitchState{}, &entity.ExtensionSwitchHour{}); err != nil {
+	return switchFixtureWithTemplate(t, ApprovedDiagnosticAgreementTemplate())
+}
+
+func switchFixtureWithTemplate(t *testing.T, content entity.AgreementContent) AgreementStore {
+	t.Helper()
+	s := newD04DeviceBindingFixtureWithTemplate(t, content)
+	if err := s.DB.AutoMigrate(&entity.ExtensionSwitchState{}, &entity.ExtensionSwitchHour{}, &entity.ExtensionSwitchHistoryKey{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitializeExtensionSwitchPrivacy(s.DB); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -93,6 +101,7 @@ func TestExtensionSwitchBoundDeviceAndAccountHandover(t *testing.T) {
 	if changed, err := RevokeDeviceBinding(s.DB, ownerB, id, entity.DeviceBindingRevokeReasonUserRemoved); err != nil || !changed {
 		t.Fatal("release", err)
 	}
+	d04TestRowCount(t, s.DB, &entity.ExtensionSwitchState{}, 1)
 	if profile(ownerB) != nil {
 		t.Fatal("revoked device retained account linkage")
 	}
@@ -160,7 +169,7 @@ func TestExtensionSwitchBeijingHourRetention(t *testing.T) {
 	}
 	d04TestRowCount(t, s.DB, &entity.ExtensionSwitchHour{}, 4)
 	var expired entity.ExtensionSwitchHour
-	if err := s.DB.Where("device_key = ?", "expired").First(&expired).Error; err != nil || expired.LastDay != 0 {
+	if err := s.DB.Where("last_day = 0").First(&expired).Error; err != nil || expired.LastDay != 0 {
 		t.Fatal("old timestamp retained", err)
 	}
 	stamp("expired", now, true, true)
@@ -233,6 +242,7 @@ func TestExtensionSwitchReleasesExpiredBindingAndRetainsHistory(t *testing.T) {
 	if n, err := RunDeviceIdleRevokeOnce(s.DB, time.Now().Add(DeviceIdleRevokeAfter+time.Hour)); err != nil || n != 1 {
 		t.Fatal("idle release", n, err)
 	}
+	d04TestRowCount(t, s.DB, &entity.ExtensionSwitchState{}, 0)
 	absent()
 	d04TestLegacyAdmit(t, s, c, id)
 	absent()
@@ -241,6 +251,7 @@ func TestExtensionSwitchReleasesExpiredBindingAndRetainsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	absent()
+	d04TestRowCount(t, s.DB, &entity.ExtensionSwitchState{}, 0)
 	const replacement = "replacement-host"
 	d04TestLegacyAdmit(t, s, c, replacement)
 	if err := s.LinkExtensionSwitch(c, replacement, d04TestInstance, policy); err != nil {
@@ -283,7 +294,9 @@ func TestExtensionSwitchBlocksAndArchivePreserveOnlyHourStatistics(t *testing.T)
 					t.Fatal(err)
 				}
 			case "account-archive":
-				if err := s.DB.Delete(&entity.User{}, owner).Error; err != nil {
+				if err := s.DB.Transaction(func(tx *gorm.DB) error {
+					return ArchiveUserInTx(tx, entity.User{ID: owner, Username: "switch-blocked"}, entity.UserArchivedReasonAdminDelete, 123)
+				}); err != nil {
 					t.Fatal(err)
 				}
 			case "all-bindings":
@@ -291,6 +304,7 @@ func TestExtensionSwitchBlocksAndArchivePreserveOnlyHourStatistics(t *testing.T)
 					t.Fatal(n, err)
 				}
 			}
+			d04TestRowCount(t, s.DB, &entity.ExtensionSwitchState{}, 0)
 			if err := s.ReportExtensionSwitch(c, report, policy); err == nil {
 				t.Fatal("accepted report from removed binding")
 			}
