@@ -82,7 +82,7 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 	call("PUT", "/admin/contacts", empty, 403)
 	role = "admin"
 	var flexible entity.AgreementContent
-	if json.Unmarshal([]byte(call("GET", "/admin/template?version=v1.2-retention", "", 200)), &flexible) != nil || flexible.Version != "v1.2-retention" || !strings.Contains(flexible.Body, "无限期保留") {
+	if json.Unmarshal([]byte(call("GET", "/admin/template?version=v1.2-retention", "", 200)), &flexible) != nil || flexible.Version != "v1.3-extension" || !strings.Contains(flexible.Body, "无限期保留") {
 		t.Fatal("configurable template unavailable")
 	}
 	body := call("GET", "/admin/template", "", 200)
@@ -93,7 +93,7 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 		service.IsApprovedDiagnosticAgreement("unapproved", service.AgreementContentHash(tpl.Body)) {
 		t.Fatal("template's exact version and body hash must bind the T08 authorization gate")
 	}
-	for _, rule := range []string{"故障", "24 小时", "默认按服务端接收时间保留 7 天", "10 GB", "无限期保留", "单独签收", "查询服务器状态", "/agreement-support", "received_at", "不用于营销"} {
+	for _, rule := range []string{"故障", "24 小时", "默认按服务端接收时间保留 7 天", "10 GB", "无限期保留", "单独签收", "查询服务器状态", "不能单独关闭", "按设备去重", "长期保留设备 ID 摘要", "设备解绑后退出", "超过统计期后清除具体日期", "30 个北京时间自然日", "首次上报的状态快照不计入", "不保存逐次开关明细", "关闭普通浏览器扩展的学习工具不会撤回协议同意", "不再自动连接题库服务器", "普通多浏览器客户端和考试模式仍可单独选择", "/agreement-support", "received_at", "不用于营销"} {
 		if !strings.Contains(tpl.Body, rule) {
 			t.Fatalf("approved notice is missing %s", rule)
 		}

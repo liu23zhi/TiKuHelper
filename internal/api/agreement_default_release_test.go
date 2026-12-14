@@ -16,9 +16,9 @@ func requireBuiltInAgreementRelease(t *testing.T, db *gorm.DB) entity.AgreementR
 	want := service.ApprovedDiagnosticAgreementTemplate()
 	release, err := (service.AgreementStore{DB: db}).Current()
 	if err != nil || release.ID == 0 || release.Revision != 1 ||
-		release.Version != "v1.2-retention" || release.Version != want.Version || release.Summary != want.Summary || release.Body != want.Body ||
+		release.Version != "v1.3-extension" || release.Version != want.Version || release.Summary != want.Summary || release.Body != want.Body ||
 		release.PublishedAt.IsZero() {
-		t.Fatalf("startup should publish the exact retention notice: id=%d version=%q err=%v", release.ID, release.Version, err)
+		t.Fatalf("startup should publish the exact extension notice: id=%d version=%q err=%v", release.ID, release.Version, err)
 	}
 	return release
 }

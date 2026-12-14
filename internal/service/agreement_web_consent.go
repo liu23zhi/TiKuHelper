@@ -140,6 +140,9 @@ func StartWebAgreementReceiptCleanup(db *gorm.DB) func() {
 			if err := PurgeExpiredWebAgreementReceipts(db.WithContext(run), time.Now().UTC()); err != nil && ctx.Err() == nil {
 				logger.SysWarn("匿名 Web 协议回执清理失败，下次定时重试")
 			}
+			if err := expireExtensionSwitchDates(db.WithContext(run), time.Now().UTC()); err != nil && ctx.Err() == nil {
+				logger.SysWarn("扩展开启时段清理失败，将在下次定时清理时重试")
+			}
 			stop()
 			select {
 			case <-ctx.Done():

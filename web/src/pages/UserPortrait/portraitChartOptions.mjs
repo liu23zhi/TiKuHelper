@@ -66,8 +66,9 @@ export function portraitTooltipOption(palette) {
  *
  * @param {{labels: string[], values: number[], empty: boolean}} series 来自 buildPortraitSeries
  * @param {Record<string,string>} palette
+ * @param {string} name 提示框中的统计口径
  */
-export function buildPortraitHoursOption(series, palette) {
+export function buildPortraitHoursOption(series, palette, name = '次数') {
   if (!series || series.empty) return null
   return {
     tooltip: { trigger: 'axis', ...portraitTooltipOption(palette) },
@@ -92,7 +93,7 @@ export function buildPortraitHoursOption(series, palette) {
     },
     series: [
       {
-        name: '次数',
+        name,
         type: 'bar',
         data: series.values,
         barMaxWidth: 24,

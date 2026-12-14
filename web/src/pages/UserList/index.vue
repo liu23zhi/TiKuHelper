@@ -180,7 +180,10 @@
             <div><dt>手机号</dt><dd>{{ record.phone || '-' }}</dd></div>
             <div><dt>微信</dt><dd>{{ record.wechatId ? '已绑定' : '未绑定' }}</dd></div>
           </dl>
-          <a-button block size="small" @click="openResetPasswordModal(record)">重置密码</a-button>
+          <div class="mobile-user-card__tools">
+            <a-button block size="small" @click="openPortrait(record)">查看画像</a-button>
+            <a-button block size="small" @click="openResetPasswordModal(record)">重置密码</a-button>
+          </div>
         </article>
         <template v-if="!dataSource.length">
           <a-empty v-if="!tabLoading && !listFailure && canManageUsers" description="当前还没有用户记录" />
@@ -3419,6 +3422,12 @@ export default defineComponent({
 
   .mobile-user-card__actions :deep(.ant-btn) {
     padding-inline: 4px;
+  }
+
+  .mobile-user-card__tools {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr));
+    gap: 8px;
   }
 
   .mobile-user-card__meta {

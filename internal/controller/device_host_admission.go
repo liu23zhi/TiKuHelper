@@ -58,6 +58,14 @@ func DeviceHostAdmission(c *gin.Context) {
 			"limit": decision.Limit, "used": decision.Used})
 		return
 	}
+	// The switch association is optional and only follows an actual ordinary
+	// admission. Older clients, old terms and disabled telemetry retain access.
+	h := c.Request.Header
+	if (c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey) && len(h.Values("X-Forwarded-Proto")) == 1) &&
+		len(h.Values(agreementDeviceHeader)) == 1 && len(h.Values("Authorization")) == 1 &&
+		len(h.Values("X-Script-Identity")) == 0 && len(h.Values("X-Script-Token")) == 0 {
+		_ = (service.AgreementStore{DB: db}).LinkExtensionSwitch(agreementProof(c), deviceID, input.ClientInstance, extensionSwitchPolicy)
+	}
 	c.JSON(http.StatusOK, gin.H{"admitted": true, "deviceId": deviceID})
 }
 

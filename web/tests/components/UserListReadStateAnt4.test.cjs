@@ -71,7 +71,7 @@ Module._load = function (request, parent, main) {
     if (path.basename(filename) === 'UserPortraitApi.js') return {
       async getUserPortrait(id) {
         portraitReads.push(id)
-        return { status: 200, data: { scope: 'user', targetUserId: id, base: { userId: id, username: 'portrait-user', registerSource: 'system' } } }
+        return { status: 200, data: { scope: 'user', targetUserId: id, extensionSwitch: { enabled: true, receivedAt: '2026-12-14T06:30:45Z' }, base: { userId: id, username: 'portrait-user', registerSource: 'system' } } }
       },
     }
     return new Proxy({}, { get(_, name) { if (name === '__esModule' || name === 'then') return undefined; return () => deny('OTHER_API_' + String(name)) } })
@@ -212,9 +212,14 @@ test('clicking the real UserList portrait action loads its target in the shared 
   assert.match(dialog.textContent, /合成用户（#371）的画像/)
   assert.match(dialog.textContent, /portrait-user/)
   assert.match(dialog.textContent, /系统初始化创建/)
+  assert.match(dialog.querySelector('[data-extension-latest]').textContent, /已开启.*2026-12-14 14:30:45/)
   dialog.querySelector('.ant-modal-close').click()
   await settle()
   assert.equal(document.querySelector('.user-portrait-page'), null)
+  nativeButton(w, '查看画像').click()
+  await settle()
+  assert.deepEqual(portraitReads, [371, 371])
+  assert.match(document.querySelector('.ant-modal [data-extension-latest]').textContent, /已开启.*2026-12-14 14:30:45/)
 })
 
 scenario('admin original successful empty remains desktop and mobile positive', async result => {

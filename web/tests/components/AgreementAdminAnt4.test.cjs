@@ -651,14 +651,14 @@ test('T06 contact panel is administrator-owned, validates saves and confirms the
   assert.match(w.text(), /公开联系方式已保存/)
 })
 
-test('the single default template loads the retention notice without saving or publishing', async () => {
+test('the single default template loads the extension notice without saving or publishing', async () => {
   respond = c => c.path === base + '/templates/diagnostics-v1' && !c.params &&
-    ok({ version: 'v1.2-retention', summary: '用户协议与必要运行日志告知', body: '日志可能无限期保留。' })
+    ok({ version: 'v1.3-extension', summary: '用户协议与必要运行日志告知', body: '普通浏览器扩展的必要诊断不能单独关闭。日志可能无限期保留。' })
   const w = await open()
   assert.doesNotMatch(w.text(), /v1\.0 模板/)
   await click(w, 'diagnostics-template')
-  assert.equal(modal().get('#agreement-version').element.value, 'v1.2-retention')
-  assert.match(modal().get('#agreement-body').element.value, /无限期保留/)
+  assert.equal(modal().get('#agreement-version').element.value, 'v1.3-extension')
+  assert.match(modal().get('#agreement-body').element.value, /不能单独关闭.*无限期保留/)
   assert.deepEqual(mutateCalls(), [])
 })
 

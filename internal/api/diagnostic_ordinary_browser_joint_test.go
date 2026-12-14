@@ -268,7 +268,8 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if !freshInstall {
 		competingToken = newToken(competing, "ordinary-other-fixture")
 	}
-	requireBuiltInAgreementRelease(t, db)
+	release := requireBuiltInAgreementRelease(t, db)
+	withSwitch := release.Version == "v1.3-extension" && service.IsApprovedDiagnosticAgreement(release.Version, service.AgreementContentHash(release.Body))
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	if err := router.SetTrustedProxies(nil); err != nil {
@@ -309,6 +310,13 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	const batchPath, policyPath, decisionPath = "/api/extension-logs/batches", "/api/extension-logs/receipt-policy", "/api/agreements/decisions"
+	const switchPath = "/api/extension-logs/switch-state"
+	type switchSnapshot struct {
+		Device  string `json:"device_id"`
+		Enabled *bool  `json:"enabled"`
+		Changed *bool  `json:"changed"`
+	}
+	switchReports := make(chan switchSnapshot, 4)
 	allow := map[string]string{
 		"/api/agreements/devices":  "POST",
 		"/api/agreements/current":  "GET",
@@ -318,12 +326,20 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		policyPath:                 "GET",
 		batchPath:                  "POST", admissionPath: "POST",
 	}
+	if withSwitch {
+		allow[switchPath] = "POST"
+	}
 	if doubleConflict || freshInstall || crossTab {
-		delete(allow, policyPath)
+		// A newly admitted host can report its initial toolbar state. The
+		// report must be preceded by an enabled policy and is not a log batch.
+		if !withSwitch {
+			delete(allow, policyPath)
+		}
 		delete(allow, batchPath)
 	}
 	var mu sync.Mutex
 	var admissions []browserAdmission
+	var admittedProof, switchPolicyProof string
 	var logs ordinaryBrowserLogObservation
 	var revoked ordinaryBrowserWithdrawalObservation
 	var retries ordinaryBrowserRetryObservation
@@ -335,9 +351,17 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	denialRelease := make(chan struct{})
 	releaseDenial := sync.OnceFunc(func() { close(denialRelease) })
 	defer releaseDenial()
-	var unexpected int
+	var unexpected, requestsAfterWithdrawal int
 	authority := listener.Addr().String()
 	endpoint := func(w http.ResponseWriter, r *http.Request) {
+		if withdrawal {
+			mu.Lock()
+			if revoked.observeCold {
+				// Include preflights, agreement status/notice and every wake-up.
+				requestsAfterWithdrawal++
+			}
+			mu.Unlock()
+		}
 		methods := allow[r.URL.Path]
 		origin := r.Header.Get("Origin")
 		if r.TLS == nil || r.Host != authority || methods == "" ||
@@ -349,6 +373,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			http.NotFound(w, r)
 			return
 		}
+		switchPost := withSwitch && r.Method == http.MethodPost && r.URL.Path == switchPath
 		admissionOrBatch := r.Method == http.MethodPost && (r.URL.Path == admissionPath || r.URL.Path == batchPath)
 		withdrawalDecision := withdrawal && r.Method == http.MethodPost && r.URL.Path == decisionPath
 		withdrawalPolicy := withdrawal && r.Method == http.MethodGet && r.URL.Path == policyPath
@@ -365,7 +390,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			}
 			mu.Unlock()
 		}
-		if !admissionOrBatch && !withdrawalDecision && !withdrawalPolicy && !denialPolicy {
+		if !switchPost && !admissionOrBatch && !withdrawalDecision && !withdrawalPolicy && !denialPolicy {
 			router.ServeHTTP(w, r)
 			return
 		}
@@ -455,6 +480,25 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		mu.Lock()
 		discard := false
 		switch {
+		case switchPost:
+			var snapshot switchSnapshot
+			d := json.NewDecoder(bytes.NewReader(requestBody))
+			d.DisallowUnknownFields()
+			proof := r.Header.Get("X-Agreement-Device")
+			if d.Decode(&snapshot) != nil || d.Decode(new(any)) != io.EOF || snapshot.Enabled == nil || snapshot.Changed == nil ||
+				len(admissions) == 0 || admissions[len(admissions)-1].Status != http.StatusOK || admissions[len(admissions)-1].Device != snapshot.Device ||
+				r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer "+primaryToken || proof == "" || proof != admittedProof ||
+				(withdrawal && switchPolicyProof != proof) ||
+				view.Code != http.StatusNoContent || view.Body.Len() != 0 {
+				unexpected++
+			} else if withdrawal {
+				switchPolicyProof = ""
+				select {
+				case switchReports <- snapshot:
+				default:
+					unexpected++
+				}
+			}
 		case withdrawalDecision:
 			revoked.observeDecision(requestBody, view.Body.Bytes(), view.Code)
 			// Watch the entire interval after withdrawal, including worker
@@ -462,6 +506,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			revoked.observeCold = revoked.withdrawals > 0
 		case withdrawalPolicy:
 			revoked.observePolicy(view.Body.Bytes(), view.Code)
+			if withSwitch && view.Code == http.StatusOK && view.Body.String() == `{"enabled":true,"transport":"receipt-v1"}` &&
+				r.URL.RawQuery == "mode=extension" && r.Header.Get("Authorization") == "Bearer "+primaryToken {
+				switchPolicyProof = r.Header.Get("X-Agreement-Device")
+			}
 		case denialPolicy:
 			if denial.attempts == 0 && view.Code == http.StatusOK && view.Body.String() == `{"enabled":true,"transport":"receipt-v1"}` {
 				denial.enabledBefore = true
@@ -476,6 +524,13 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 				denial.replyAt = time.Now()
 			}
 		case r.URL.Path == admissionPath:
+			proof := r.Header.Get("X-Agreement-Device")
+			if (withSwitch && (len(proof) != 47 || !strings.HasPrefix(proof, "agd_"))) || (!withSwitch && proof != "") {
+				unexpected++
+			}
+			if view.Code == http.StatusOK {
+				admittedProof = proof
+			}
 			candidate.Status = view.Code
 			if candidate.Status == http.StatusConflict {
 				var receipt struct {
@@ -816,6 +871,24 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		if err != nil {
 			t.Fatal(err)
 		}
+		if withSwitch {
+			for i, next := range []string{"", "DISABLE_LEARNING", "ENABLE_LEARNING"} {
+				if next != "" {
+					if _, err := io.WriteString(input, next+"\n"); err != nil {
+						t.Fatal("could not release toolbar switch")
+					}
+				}
+				select {
+				case report := <-switchReports:
+					if report.Device != replacement || *report.Enabled != (i != 1) || *report.Changed != (i != 0) {
+						t.Fatalf("unexpected switch state at step %d", i)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatalf("missing accepted switch state at step %d", i)
+				}
+			}
+			t.Log("T07_ORDINARY_CHROME_STAGE same admitted device and proof: initial enabled snapshot, disabled, enabled; each followed an enabled policy and returned 204")
+		}
 		if _, err := io.WriteString(input, "WITHDRAW_AGREEMENT\n"); err != nil {
 			t.Fatal("could not release the browser withdrawal confirmation")
 		}
@@ -849,10 +922,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		waited = true
 		mu.Lock()
 		complete := logs.attempts == 1 && len(admissions) == 2 && unexpected == 0 &&
-			revoked.withdrawals == 1 && !revoked.badDecision && revoked.coldDisabled == 0 && !revoked.badColdPolicy
+			revoked.withdrawals == 1 && !revoked.badDecision && revoked.coldDisabled == 0 && !revoked.badColdPolicy && requestsAfterWithdrawal == 0 && len(switchReports) == 0
 		mu.Unlock()
 		if err != nil || !complete {
-			t.Fatal("expected no policy request, batch or registration after withdrawal")
+			t.Fatal("expected zero provider requests after confirmed withdrawal")
 		}
 		server.Close()
 		after, err := snapshotOrdinaryWithdrawal(ctx, primary, packet, before.projection)
@@ -863,7 +936,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			t.Fatal("withdrawal changed receipt SQLite bytes, inode or mtime")
 		}
 		requireOneOrdinarySlot("after cold withdrawal")
-		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; no policy read after withdrawal or cold restart; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged; wire omitted browser_id; each owner kept one slot and no native session")
+		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; zero provider requests after withdrawal or cold restart; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged; wire omitted browser_id; each owner kept one slot and no native session")
 		return
 	}
 	if !lines.Scan() || lines.Text() != "T07_CHROME_AFTER_WORKER_WAKE" {

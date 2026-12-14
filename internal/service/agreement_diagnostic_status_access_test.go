@@ -247,22 +247,74 @@ func TestConfigurableRetentionRequiresFreshExactConsent(t *testing.T) {
 	if _, err := s.Accept(c, "v1.0"); err != nil {
 		t.Fatal(err)
 	}
-	tpl := ApprovedDiagnosticAgreementTemplate()
-	if !isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body)) || isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body+"!")) {
-		t.Fatal("unexpected digest")
-	}
-	decisionFixturePublish(t, s, tpl)
-	cb := func(int32) error { return nil }
-	if err := s.WithDiagnosticConsent(c, cb); !errors.Is(err, ErrDiagnosticConsent) {
-		t.Fatalf("reused old consent %v", err)
-	}
-	if _, err := s.Accept(c, tpl.Version); err != nil {
+	raw, err := os.ReadFile("testdata/diagnostic-v1.2-retention.txt")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.WithDiagnosticConsent(c, cb); err != nil {
+	for _, tpl := range []entity.AgreementContent{
+		{Version: "v1.2-retention", Summary: approvedDiagnosticAgreementSummary, Body: string(raw)},
+		ApprovedDiagnosticAgreementTemplate(),
+	} {
+		if !isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body)) || isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body+"!")) {
+			t.Fatal("unexpected digest")
+		}
+		decisionFixturePublish(t, s, tpl)
+		cb := func(int32) error { return nil }
+		if err := s.WithDiagnosticConsent(c, cb); !errors.Is(err, ErrDiagnosticConsent) {
+			t.Fatalf("reused old consent %v", err)
+		}
+		if _, err := s.Accept(c, tpl.Version); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WithDiagnosticConsent(c, cb); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.WithDiagnosticStatusConsent(c, func(int32, string) error { return nil }); !errors.Is(err, ErrDiagnosticConsent) {
+			t.Fatal("template must not opt into D04", err)
+		}
+	}
+}
+
+func TestExtensionNoticeRequiresExactVersionAndHash(t *testing.T) {
+	const latest = "v1.3-extension"
+	const previous = "v1.2-retention"
+	const hash = "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94"
+	const old = "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567"
+	if !isDiagnosticReceiptAgreement(latest, hash) || !isDiagnosticReceiptAgreement(previous, old) ||
+		isDiagnosticReceiptAgreement(latest, old) || isDiagnosticReceiptAgreement(previous, hash) ||
+		isDiagnosticStatusAgreement(latest, hash) || isDiagnosticStatusAgreement(previous, old) ||
+		isReservedDiagnosticAgreementVersion("v1.3") {
+		t.Fatal("version or hash isolation failed")
+	}
+}
+
+func TestDiagnosticNoticesRejectChangedSummaryAfterDefaultUpgrade(t *testing.T) {
+	previous, err := os.ReadFile("testdata/diagnostic-v1.2-retention.txt")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.WithDiagnosticStatusConsent(c, func(int32, string) error { return nil }); !errors.Is(err, ErrDiagnosticConsent) {
-		t.Fatal("template must not opt into D04", err)
+	for _, tpl := range []entity.AgreementContent{
+		{Version: "v1.2-retention", Summary: approvedDiagnosticAgreementSummary, Body: string(previous)},
+		ApprovedDiagnosticAgreementTemplate(),
+	} {
+		t.Run(tpl.Version, func(t *testing.T) {
+			s := newLegacyDecisionFixture(t)
+			tpl.Summary = "different summary"
+			seedHistoricalStatusRelease(t, s, tpl)
+			_, c := decisionFixtureDevice(t, s, decisionFixtureOwner(t, s.DB, "summary-owner"))
+			if _, err := s.Accept(c, tpl.Version); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.WithDiagnosticConsent(c, func(int32) error {
+				t.Fatal("unexpected diagnostic grant")
+				return nil
+			}); !errors.Is(err, ErrDiagnosticConsent) {
+				t.Fatalf("expected rejection of wrong summary: %v", err)
+			}
+			release, err := s.Current()
+			if err != nil || examDiagnosticConsentRelease(release) {
+				t.Fatalf("invalid summary recognized for exam consent: %v", err)
+			}
+		})
 	}
 }

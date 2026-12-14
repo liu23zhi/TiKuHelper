@@ -163,6 +163,10 @@ type PortraitBase struct {
 // 同一个结构体是刻意的：前端只写一份渲染，不存在「整体页和单用户页口径不一致」
 // 这类只能靠肉眼发现的问题。
 type UserPortrait struct {
+	ExtensionSwitch            *PortraitExtensionSwitch       `json:"extensionSwitch"`
+	ExtensionSwitchTotals      *PortraitExtensionSwitchTotals `json:"extensionSwitchTotals"`
+	ExtensionSwitchUnavailable bool                           `json:"extensionSwitchUnavailable,omitempty"`
+
 	Insights     []PortraitInsight     `json:"insights"`
 	Scope        string                `json:"scope"`
 	TargetUserID int32                 `json:"targetUserId"`
@@ -421,11 +425,12 @@ func BuildUserPortraitWithDB(db *gorm.DB, scope PortraitScope) (UserPortrait, er
 	if err := fillPortraitInventory(db, normalized, &portrait); err != nil {
 		return UserPortrait{}, err
 	}
+	fillExtensionSwitchPortrait(db, &portrait)
 
 	portrait.Notes = append(portrait.Notes,
 		"设备、令牌、充值和退款分布来自当前记录；设备绑定数包含已移除记录，不作为独立设备指纹或风控结论。",
 		"答题正确率无数据源：billing_records 没有正确性字段，本页只统计量与金额。",
-		"时间/区域/类型分布均来自 billing_records：免费额度内的调用不产生账单行，因此是「计费口径」而非「请求口径」。",
+		"计费时间、区域和类型分布来自 billing_records：免费额度内的调用不产生账单行，因此是「计费口径」而非「请求口径」。",
 		"按日趋势统计近 30 个自然日的账单，使用北京时间；仅展示有记录的日期，不补齐空日。账号状态与角色仅统计未归档账号。",
 		fmt.Sprintf("区域分布按「出现次数最多的 %d 个 client_ip」解析，未命中本地归属地库的 IP 单独归入未知地区，不外呼上游。", portraitRegionIPLimit),
 	)

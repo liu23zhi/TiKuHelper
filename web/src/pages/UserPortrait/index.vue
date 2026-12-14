@@ -30,7 +30,7 @@
     />
 
     <template v-if="canViewPortrait && portrait">
-      <a-descriptions v-if="portrait.base" :column="2" bordered size="small" class="portrait-summary">
+      <a-descriptions v-if="userId && portrait.base" :column="{ xs: 1, sm: 2 }" bordered size="small" class="portrait-summary">
         <a-descriptions-item label="用户">#{{ portrait.base.userId }} {{ portrait.base.nickname || portrait.base.username }}</a-descriptions-item>
         <a-descriptions-item label="账号">{{ portrait.base.username }}</a-descriptions-item>
         <a-descriptions-item label="充值本金">¥ {{ formatMoneyValue(portrait.base.balance) }}</a-descriptions-item>
@@ -48,11 +48,57 @@
         <a-descriptions-item label="注册地区">{{ portrait.base.registerRegion || '未记录' }}</a-descriptions-item>
         <a-descriptions-item label="登录地区">{{ portrait.base.lastLoginRegion || '未记录' }}</a-descriptions-item>
       </a-descriptions>
+      <section v-if="userId" data-extension-latest class="console-panel extension-latest" aria-label="当前绑定设备的浏览器扩展">
+        <strong>浏览器扩展</strong>
+        <span>当前绑定设备最近一次上报状态 <a-tag>{{ extensionReport.state }}</a-tag></span>
+        <span>服务端接收时间（北京时间）
+          <time v-if="extensionReport.receivedAt" :datetime="extensionReport.receivedAt">{{ formatShanghaiLogDate(extensionReport.receivedAt) }}</time>
+          <template v-else>—</template>
+        </span>
+      </section>
       <ConsoleSummaryGrid class="portrait-summary">
         <a-card v-for="tile in tiles" :key="tile.key" :bordered="false" class="summary-card">
           <a-statistic :title="tile.title" :value="tile.missing ? PORTRAIT_EMPTY_HINT : tile.value" />
         </a-card>
       </ConsoleSummaryGrid>
+
+      <section v-if="!userId" data-extension-overview class="portrait-section" aria-label="浏览器扩展">
+        <div class="portrait-section__heading">
+          <h2>浏览器扩展</h2>
+          <p>当前数量仅统计仍绑定的扩展设备，每个设备 ID 按最近一次上报的状态计入。<template v-if="extensionSummary && portrait.extensionSwitchTotals.unknown == null">未上报设备数无法统计。</template></p>
+        </div>
+        <template v-if="extensionSummary">
+          <ConsoleSummaryGrid class="extension-counts" aria-label="扩展设备数">
+            <a-card v-for="item in extensionSummary.counts" :key="item.title" :bordered="false">
+              <a-statistic :title="item.title + '设备数'" :value="item.value" />
+            </a-card>
+          </ConsoleSummaryGrid>
+          <div class="extension-period">
+            <a-radio-group v-model:value="extensionRange" name="extension-range" role="radiogroup"
+              aria-label="扩展开启时段统计范围" button-style="solid">
+              <a-radio-button value="recent">近 30 天</a-radio-button>
+              <a-radio-button value="all" :disabled="!extensionSummary.all">全部历史</a-radio-button>
+            </a-radio-group>
+            <span v-if="!extensionSummary.all">暂无全部历史数据。</span>
+            <span>时段分布保留已解绑设备的历史开启记录。</span>
+          </div>
+          <div aria-live="polite" aria-atomic="true">
+            <p v-if="extensionPeriod?.series" class="extension-peak">
+              <template v-if="extensionPeriod.peaks.length === 24">全天 24 个时段并列</template>
+              <template v-else>开启最集中的时段为 <span v-for="(range, index) in extensionPeriod.peaks" :key="range">{{ range }}{{ index + 1 < extensionPeriod.peaks.length ? '、' : '' }}</span></template>，{{ extensionPeriod.peaks.length > 1 ? '各 ' : '' }}{{ displayCell(extensionPeriod.peakCount) }} 台。
+            </p>
+            <p v-else>{{ extensionRange === 'all' ? '全部历史' : '近 30 天' }}{{ extensionPeriod?.empty ? '暂无开启记录。' : '暂无开启时段分布数据。' }}</p>
+          </div>
+          <PortraitChart
+            v-if="extensionPeriod?.series"
+            :title="(extensionRange === 'all' ? '全部历史' : '近 30 个自然日') + '开启时段分布（北京时间）'"
+            hint="仅统计实际开启操作。同一设备在同一时段内只计一次，即使跨天重复开启。"
+            :options="extensionHours"
+            :aria-label="'北京时间从 0 时到 23 时的开启设备数依次为 ' + extensionPeriod.series.values.join('、')"
+          />
+        </template>
+        <p v-else>暂无扩展设备统计数据。</p>
+      </section>
 
       <section class="portrait-section" aria-labelledby="portrait-activity-title">
         <div class="portrait-section__heading">
@@ -123,6 +169,8 @@ import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import PortraitChart from './PortraitChart.vue'
+import { extensionDeviceSummary, latestExtensionReport } from './extensionSwitch.mjs'
+import { formatShanghaiLogDate } from '@/utils/logListHelpers.mjs'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import { buildRegisterSourceLabel } from '@/utils/userPortalHelpers.mjs'
@@ -141,6 +189,7 @@ import {
   PORTRAIT_TYPES_TITLE,
   PORTRAIT_WEEKDAYS_TITLE,
   buildPortraitAllOptions,
+  buildPortraitHoursOption,
   buildPortraitTypesOption,
   readPortraitPalette,
 } from './portraitChartOptions.mjs'
@@ -159,6 +208,7 @@ export default defineComponent({
     const unsubscribeTheme = themeController?.subscribe(state => { themeResolved.value = state.resolved })
 
     const portrait = shallowRef(null)
+    const extensionRange = ref('recent')
     const loading = ref(false)
     const failure = shallowRef(null)
     const failureContextKey = ref(0)
@@ -166,6 +216,7 @@ export default defineComponent({
 
     function clearOwnedData() {
       requestVersion += 1
+      extensionRange.value = 'recent'
       portrait.value = null
       loading.value = false
       failure.value = null
@@ -194,6 +245,10 @@ export default defineComponent({
       money: value => formatMoneyValue(value),
       count: value => Number(value).toLocaleString('zh-CN'),
     }))
+    const extensionReport = computed(() => latestExtensionReport(portrait.value))
+    const extensionSummary = computed(() => extensionDeviceSummary(portrait.value?.extensionSwitchTotals))
+    const extensionPeriod = computed(() => extensionSummary.value?.[extensionRange.value])
+    const extensionHours = computed(() => buildPortraitHoursOption(extensionPeriod.value?.series, palette.value, '开启设备数'))
     const charts = computed(() => buildPortraitCharts(portrait.value || {}))
     const chartOptions = computed(() => buildPortraitAllOptions(charts.value, palette.value))
     const chartList = computed(() => [
@@ -249,11 +304,19 @@ export default defineComponent({
       clearFailure()
       try {
         const target = props.userId
+        if (!Number.isSafeInteger(target) || target < 0 || target > 2147483647 || (props.embedded && target === 0)) {
+          throw new Error('用户参数错误')
+        }
         const response = target > 0 ? await getUserPortrait(target) : await getPortraitOverview()
         if (!isCurrent()) return false
         if (target !== props.userId) return false
-        if (Number(response?.status) === 200 && response.data && typeof response.data === 'object' && response.data.scope === (target > 0 ? 'user' : 'overall')) {
-          portrait.value = response.data
+        const data = response?.data
+        const matchesTarget = target > 0
+          ? data?.targetUserId === target && (!data.base || data.base.userId === target)
+          : !data?.base && (data?.targetUserId ?? 0) === 0
+        if (response?.status === 200 && data && matchesTarget && response.data.scope === (target > 0 ? 'user' : 'overall')) {
+          portrait.value = data
+          if (!extensionSummary.value?.all) extensionRange.value = 'recent'
           return true
         }
         failure.value = ensureRequestFailure(response)
@@ -301,6 +364,12 @@ export default defineComponent({
       failure,
       failureContextKey,
       tiles,
+      extensionReport,
+      extensionSummary,
+      extensionHours,
+      extensionPeriod,
+      extensionRange,
+      formatShanghaiLogDate,
       chartList,
       tableViewList,
       notes,
@@ -327,6 +396,30 @@ export default defineComponent({
   color: var(--text-muted);
 }
 .portrait-summary { margin-bottom: var(--g-auto); }
+.extension-latest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.extension-latest time { font-variant-numeric: tabular-nums; }
+.portrait-section .extension-counts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)); }
+.extension-counts :deep(.ant-statistic-content),
+.extension-peak { overflow-wrap: anywhere; }
+.extension-period {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 16px;
+  color: var(--console-muted);
+  font-size: 13px;
+}
+.extension-period :deep(.ant-radio-button-wrapper) { padding-inline: 12px; }
+.extension-peak { margin: 12px 0 16px; line-height: 1.6; }
+.extension-peak span { display: inline-block; }
 .portrait-section {
   min-width: 0;
   padding: 20px 0;
