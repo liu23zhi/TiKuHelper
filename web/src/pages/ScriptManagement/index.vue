@@ -669,6 +669,7 @@ const uploading = ref(false)
 const uploadVersion = ref('')
 const uploadError = ref('')
 const uploadHistoryBusy = ref(false)
+const removedUploadIds = reactive(new Set())
 const versions = ref([])
 const versionReadState = ref('loading')
 let versionReadTicket = 0
@@ -715,14 +716,15 @@ const uploadGate = computed(() => describeScriptUploadGate({ uploading: uploadin
 // 版本接口按发布记录 ID 倒序返回；旧协议版本不计入托管 EXE 的历史。
 const nativeVersions = computed(() => versions.value.filter((item) => item.nativeLeaseProtocol === true))
 const currentNativeVersion = computed(() => nativeVersions.value.find((item) => item.isCurrent === true))
-const previousNativeVersions = computed(() => nativeVersions.value.filter((item) => item.isCurrent === false).slice(0, 2))
+const visibleUploads = computed(() => nativeVersions.value.filter(item => item.uploadHistoryHidden !== true && !removedUploadIds.has(item.id)))
+const previousNativeVersions = computed(() => visibleUploads.value.filter((item) => item.isCurrent === false).slice(0, 2))
 const uploadRecordColumns = [
   { title: '版本号', dataIndex: 'version' },
   { title: '上传时间', dataIndex: 'uploadedAt' },
   { title: '上传用户', dataIndex: 'uploader' },
   { title: '操作', key: 'operation' },
 ]
-const uploadRecordRows = computed(() => nativeVersions.value.filter(item => item.uploadHistoryHidden !== true).map(release => ({
+const uploadRecordRows = computed(() => visibleUploads.value.map(release => ({
   id: release.id,
   version: release.version || '未填写',
   uploadedAt: formatDateTime(release.createdAt),
@@ -1095,15 +1097,19 @@ async function handleUpload({ file, onSuccess, onError }) {
 
 async function removeUploadHistory(id) {
   if (!canAct() || !isAdmin.value || uploading.value || uploadHistoryBusy.value || versionReadState.value !== 'ready') return
-  if (!uploadRecordRows.value.some(row => id === undefined || row.id === id)) return
+  const targets = uploadRecordRows.value.filter(row => id === undefined || row.id === id)
+  if (!targets.length) return
   const owns = captureOwner()
   uploadHistoryBusy.value = true
   try {
     const response = await (id === undefined ? clearScriptUploadHistory() : deleteScriptUploadRecord(id))
     if (!owns()) return
     if (response?.status !== 204) throw response
+    // 204 已确认这些记录被隐藏。按发布 ID 排除旧查询结果，同名的新上传仍可显示。
+    for (const row of targets) removedUploadIds.add(row.id)
+    versionReadState.value = 'ready'
     message.success(id === undefined ? '上传记录已清空' : '上传记录已删除')
-    await loadVersions()
+    void loadVersions({ quiet: true })
   } catch {
     if (owns()) {
       message.error('上传记录操作结果未确认，请刷新核对。')
@@ -1577,20 +1583,24 @@ function formatDateTime(value) {
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-async function loadVersions() {
+async function loadVersions({ quiet = false } = {}) {
   if (!canAct() || !isAdmin.value) return
   const owns = captureOwner(), ticket = ++versionReadTicket
   const current = () => owns() && ticket === versionReadTicket
-  versionReadState.value = 'loading'
+  if (!quiet) versionReadState.value = 'loading'
   try {
     const response = await getScriptVersions()
     if (!current()) return
     const items = Array.isArray(response?.data) ? response.data : response?.data?.items
-    if (response?.status !== 200 || !Array.isArray(items)) throw new Error('EXE 版本读取失败')
+    if (response?.status !== 200 || !Array.isArray(items)) throw response
     versions.value = items
     versionReadState.value = 'ready'
-  } catch {
+  } catch (error) {
     if (!current()) return
+    if (quiet && error?.status !== 401 && error?.status !== 403) {
+      message.warning('上传记录已更新，暂时无法同步最新 EXE 版本。')
+      return
+    }
     versionReadState.value = 'error'
   }
 }
@@ -1781,7 +1791,7 @@ function retireScope() {
   stopClosingPoll()
   readTicket += 1; domainRevision += 1; billingReadTicket += 1; policyRevision += 1; priceRevision += 1; retry = null; draining.value = true
   hidePrivate(pageSurface.value); retireEditor(); cancelActiveScriptClose(); purchasesOpen.value = false
-  closeShortAuthorization(true); rows.value = []; versions.value = []
+  closeShortAuthorization(true); rows.value = []; versions.value = []; removedUploadIds.clear()
   Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''

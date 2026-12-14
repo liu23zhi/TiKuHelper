@@ -343,7 +343,77 @@ test('history confirmation deletes by record ID and clears history without chang
   await triggerHistoryAction(panel.get('[data-script-upload-history-clear]'))
   assert.deepEqual(historyWrites, [['delete', 8], ['clear']])
   assert.match(panel.text(), /暂无上传记录/)
-  assert.equal(versionLabels(page)[0], '当前版本：same')
+  assert.equal(panel.find('tr[data-row-key]').exists(), false)
+  assert.equal(panel.get('[data-script-upload-history-clear]').element.disabled, true)
+  assert.deepEqual(versionLabels(page), ['当前版本：same', '上次版本：暂无', '上上次版本：暂无'])
+})
+
+test('confirmed clear updates the open panel before the reload and stale results cannot restore cleared uploads', async () => {
+  const active = nativeRelease(9, 'same', true)
+  const before = [active, nativeRelease(8, 'older')]
+  versionsFixture = before
+  const { page, state } = await open(admin, 'admin')
+  const panel = page.get('.exe-upload-records')
+  await panel.get('[role="button"]').trigger('click')
+  await settle()
+  assert.equal(panel.findAll('tr[data-row-key]').length, 2)
+
+  let finishRead
+  nextVersionRead = () => new Promise(resolve => { finishRead = resolve })
+  historyWriteFixture = async () => ({ status: 204 })
+  const clear = state.removeUploadHistory()
+  await settle()
+  assert.equal(typeof finishRead, 'function')
+  assert.match(panel.text(), /暂无上传记录/)
+  assert.equal(panel.get('[data-script-upload-history-clear]').element.disabled, true)
+  assert.deepEqual(versionLabels(page), ['当前版本：same', '上次版本：暂无', '上上次版本：暂无'])
+
+  finishRead(okay(before))
+  await clear
+  await settle()
+  assert.match(panel.text(), /暂无上传记录/)
+  assert.equal(panel.find('tr[data-row-key]').exists(), false)
+  assert.deepEqual(versionLabels(page), ['当前版本：same', '上次版本：暂无', '上上次版本：暂无'])
+
+  uploadVersionFixture = async (_file, label) => {
+    versionsFixture = [nativeRelease(10, label, true)]
+    return okay(versionsFixture[0])
+  }
+  await page.get('input[aria-label="EXE 版本号"]').setValue('same')
+  await state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
+  await settle()
+  assert.equal(panel.get('tr[data-row-key]').attributes('data-row-key'), '10')
+  assert.equal(panel.get('[data-script-upload-history-clear]').element.disabled, false)
+})
+
+test('a failed clear keeps the history, a failed read after a confirmed clear keeps the current EXE', async () => {
+  versionsFixture = [nativeRelease(9, 'active', true), nativeRelease(8, 'previous')]
+  const { page, state } = await open(admin, 'admin')
+  const panel = page.get('.exe-upload-records')
+  await panel.get('[role="button"]').trigger('click')
+  await settle()
+  historyWriteFixture = async () => ({ status: 503 })
+  await state.removeUploadHistory()
+  await settle()
+  assert.equal(panel.findAll('tr[data-row-key]').length, 2)
+  assert.equal(panel.get('[data-script-upload-history-clear]').element.disabled, false)
+
+  historyWriteFixture = async () => ({ status: 204 })
+  nextVersionRead = () => ({ status: 503 })
+  await state.removeUploadHistory()
+  await settle()
+  assert.match(panel.text(), /暂无上传记录/)
+  assert.deepEqual(versionLabels(page), ['当前版本：active', '上次版本：暂无', '上上次版本：暂无'])
+})
+
+test('a background read denied after clearing hides the prior version information', async () => {
+  const { page, state } = await open(admin, 'admin')
+  historyWriteFixture = async () => ({ status: 204 })
+  nextVersionRead = () => ({ status: 403 })
+  await state.removeUploadHistory()
+  await settle()
+  assert.deepEqual(versionLabels(page), [])
+  assert.match(page.text(), /EXE 版本读取失败/)
 })
 
 test('admin script management always reads all scripts and has no scope switch', async () => {
