@@ -74,14 +74,14 @@ func TestExtensionLogPolicyAudit(t *testing.T) {
 			t.Fatalf("stored policy %+v, want %+v, err=%v", p, wantPolicy, err)
 		}
 	}
-	defaultPolicy := extensionlogs.Policy{Enabled: true, RetentionDays: 7, MaxGB: 10}
-	shorter := extensionlogs.Policy{Enabled: false, RetentionDays: 3, MaxGB: 4}
+	defaultPolicy := extensionlogs.Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}
+	shorter := extensionlogs.Policy{Enabled: false, RetentionDays: 3, MaxSize: 4}
 	const change = `{"enabled":false,"retention_days":3,"max_gb":4}`
 	const restore = `{"enabled":true,"retention_days":7,"max_gb":10}`
 
 	t.Run("authorization and validation precede audit and mutation", func(t *testing.T) {
 		call(t, "user", change, 403, defaultPolicy)
-		call(t, "admin", `{"enabled":false,"retention_days":8,"max_gb":4}`, 400, defaultPolicy)
+		call(t, "admin", `{"enabled":false,"retention_days":-1,"max_gb":4}`, 400, defaultPolicy)
 		var n int64
 		if err := db.Model(&entity.Log{}).Count(&n).Error; err != nil || n != 0 {
 			t.Fatalf("unexpected audit writes: %d (%v)", n, err)
@@ -266,7 +266,7 @@ func TestExtensionLogPolicyAuditAfterCleanupFailure(t *testing.T) {
 		t.Fatalf("partial policy application must not report success: %d %s", put.Code, put.Body)
 	}
 	got := call(http.MethodGet, settingPath, "")
-	wantPolicy := extensionlogs.Policy{Enabled: true, RetentionDays: 3, MaxGB: 10}
+	wantPolicy := extensionlogs.Policy{Enabled: true, RetentionDays: 3, MaxSize: 10}
 	var policy extensionlogs.Policy
 	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &policy) != nil || policy != wantPolicy {
 		t.Fatalf("refresh did not show the already-persisted settings: %d %s", got.Code, got.Body)

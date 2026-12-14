@@ -56,7 +56,7 @@ func TestScriptShortAddressConcurrentClaimIsExclusiveAcrossAccounts(t *testing.T
 		if err := db.Create(&claim.owner).Error; err != nil {
 			t.Fatal(err)
 		}
-		item, err := CreateUserScriptWithDB(db, claim.owner, CreateUserScriptInput{Name: claim.owner.Username, VersionID: version.ID, BaseDomain: claim.oldHost})
+		item, err := createSignedScriptFixture(t, db, claim.owner, CreateUserScriptInput{Name: claim.owner.Username, VersionID: version.ID, BaseDomain: claim.oldHost})
 		if err != nil {
 			t.Fatal(err)
 		}

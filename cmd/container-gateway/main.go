@@ -36,6 +36,11 @@ func run(args []string) error {
 			switch args[0] {
 			case "--healthcheck":
 				return healthcheck()
+			case "--repair-diagnostic-storage":
+				if err := repairDiagnosticStorage("/app/logs"); err != nil {
+					return fmt.Errorf("cannot repair diagnostic storage: %w; verify the mount, service UID and original receipt database", err)
+				}
+				return nil
 			case "--repair-log-storage":
 				const path = "/app/logs"
 				before, after, err := repairLogStorage(path)

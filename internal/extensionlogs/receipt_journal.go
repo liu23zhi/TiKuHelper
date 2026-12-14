@@ -62,7 +62,7 @@ type ReceiptJournal struct {
 type ReceiptOptions struct {
 	Enabled               bool
 	MaxEvents, MaxBatches int           // zero means the default, not unlimited
-	MaxAge                time.Duration // enforced against server receipt time; zero for isolated compatibility fixtures
+	MaxAge                time.Duration // enforced against server receipt time; zero disables expiry
 }
 
 type ReceiptEvent struct {
@@ -211,7 +211,7 @@ func (j *ReceiptJournal) open(create bool) (*sql.DB, error) {
 	}
 	pages := int64(32768) // standalone prototype, not the product cap
 	if j.physicalCap > 0 {
-		pages = max(pages, (j.physicalCap+(16<<20))/4096)
+		pages = max(pages, min(4294967294, j.physicalCap/4096+4096))
 	}
 	pragmas := []string{"busy_timeout(2000)", "foreign_keys(ON)", "synchronous(FULL)", "max_page_count(" + strconv.FormatInt(pages, 10) + ")"}
 	if j.physicalCap > 0 && create {

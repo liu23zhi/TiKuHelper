@@ -51,16 +51,6 @@ const (
 	stagingPrefix = ".segment-"
 )
 
-type Policy struct {
-	Enabled       bool `json:"enabled"`
-	RetentionDays int  `json:"retention_days"`
-	MaxGB         int  `json:"max_gb"`
-}
-
-func (p Policy) valid() bool {
-	return p.RetentionDays >= 1 && p.RetentionDays <= 3650 && p.MaxGB >= 1 && p.MaxGB <= 1024
-}
-
 const (
 	ModeExtension = "extension"
 	ModeBrowser   = "native_browser"
@@ -203,17 +193,12 @@ func New(dir string) *Store {
 
 var Default = New("logs")
 
-func cappedDiagnosticPolicy(p Policy) Policy {
-	p.RetentionDays, p.MaxGB = min(p.RetentionDays, 7), min(p.MaxGB, 10)
-	return p
-}
-
 func (s *Store) policy() (Policy, error) {
 	raw, err := os.ReadFile(filepath.Join(s.dir, legacyDir, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return Policy{true, 7, 10}, nil
+		return Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}, nil
 	}
-	p := Policy{Enabled: true} // settings from before the switch was introduced
+	var p Policy
 	if err != nil {
 		return p, err
 	}
@@ -223,13 +208,9 @@ func (s *Store) policy() (Policy, error) {
 	return p, nil
 }
 
-// Policy reads the stored configuration, including pre-T06 values. Product
-// reads and enforcement use EffectivePolicy so old files need no migration.
-func (s *Store) Policy() (Policy, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.policy() }
-func (s *Store) EffectivePolicy() (Policy, error) {
-	p, err := s.Policy()
-	return cappedDiagnosticPolicy(p), err
-}
+// Stored settings and enforced limits use the same units.
+func (s *Store) Policy() (Policy, error)          { s.mu.Lock(); defer s.mu.Unlock(); return s.policy() }
+func (s *Store) EffectivePolicy() (Policy, error) { return s.Policy() }
 func (s *Store) SetPolicy(p Policy) error {
 	if !p.valid() {
 		return ErrPolicy
@@ -461,7 +442,7 @@ func rowAt(f *os.File, pos, lo, hi int64) (Record, int64, error) {
 	return row, from + int64(end) + 1, nil
 }
 func (s *Store) prune(p Policy, now time.Time, incoming int64, force bool) error {
-	cap := int64(p.MaxGB) * s.unitBytes
+	cap := p.budget(s.unitBytes)
 	if incoming > cap {
 		return ErrBatch
 	}
@@ -473,7 +454,7 @@ func (s *Store) prune(p Policy, now time.Time, incoming int64, force bool) error
 		items = append(items, x)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].last < items[j].last })
-	cutoff := now.AddDate(0, 0, -p.RetentionDays)
+	cutoff := p.cutoff(now)
 	for _, x := range items {
 		if x.updated.After(cutoff) && s.total+incoming <= cap {
 			continue
@@ -616,7 +597,7 @@ func (s *Store) Start(owner int32, meta Session) (bool, error) {
 	}
 	now := s.now().UTC()
 	key := meta.key(owner)
-	if x := s.latest[key]; x != nil && x.updated.After(now.AddDate(0, 0, -p.RetentionDays)) {
+	if x := s.latest[key]; x != nil && x.updated.After(p.cutoff(now)) {
 		return false, nil
 	}
 	if now.Before(s.pending[key]) {
@@ -861,7 +842,7 @@ func (s *Store) Read(cursor string, limit int, filter Filter) (Page, error) {
 	if err != nil {
 		return out, err
 	}
-	cut := s.now().UTC().AddDate(0, 0, -cappedDiagnosticPolicy(p).RetentionDays)
+	cut := p.cutoff(s.now().UTC())
 	candidates := make([]*segment, 0)
 	for _, x := range s.files {
 		if x.first < before && filter.matches(x.key) && !x.updated.Before(cut) {

@@ -27,11 +27,9 @@ type DiagnosticReceiptRow struct {
 }
 
 func (s *Store) receiptJournal(p Policy) *ReceiptJournal {
-	// Older on-disk policy values may predate the approved caps.
-	age := time.Duration(min(p.RetentionDays, 7)) * 24 * time.Hour
-	j := NewReceiptJournal(s.dir, ReceiptOptions{Enabled: true, MaxAge: age})
+	j := NewReceiptJournal(s.dir, ReceiptOptions{Enabled: true, MaxAge: p.age()})
 	j.folder = ".diagnostic-receipts"
-	j.physicalCap = int64(min(p.MaxGB, 10)) * s.unitBytes
+	j.physicalCap = p.budget(s.unitBytes)
 	j.now = s.now
 	return j
 }

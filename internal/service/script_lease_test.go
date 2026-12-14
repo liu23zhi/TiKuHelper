@@ -15,6 +15,11 @@ import (
 func newScriptLeaseFixture(t *testing.T) (*gorm.DB, ScriptListItem) {
 	t.Helper()
 	db := newScriptTestDB(t)
+	return db, seedLeaseScript(t, db)
+}
+
+func seedLeaseScript(t *testing.T, db *gorm.DB) ScriptListItem {
+	t.Helper()
 	owner := entity.User{Username: "lease-owner", Role: "user", Balance: 200}
 	admin := entity.User{Username: "lease-admin", Role: "admin"}
 	bindSyntheticScriptOwner(&owner)
@@ -27,11 +32,11 @@ func newScriptLeaseFixture(t *testing.T) (*gorm.DB, ScriptListItem) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "lease", VersionID: version.ID, BaseDomain: "lease.example"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "lease", VersionID: version.ID, BaseDomain: "lease.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return db, item
+	return item
 }
 
 func TestScriptLeaseConcurrentActivationKeepsSingleSlot(t *testing.T) {
@@ -172,5 +177,23 @@ func TestScriptLeaseSourceIsServerCacheOnly(t *testing.T) {
 	}
 	if _, _, err := ResolveScriptRunSessionWithDB(db, grant.Token, identity, "203.0.113.3"); !errors.Is(err, ErrInvalidAccessTokenAuthorization) {
 		t.Fatalf("different region must not be admitted: %v", err)
+	}
+}
+
+func TestUnsignedLegacyScriptCannotStartEvenWithPriorTicket(t *testing.T) {
+	db, item := newScriptLeaseFixture(t)
+	insertLeaseTicket(t, db, item, "prior-ticket")
+	if err := db.Model(&entity.UserScript{}).Where("id=?", item.ID).UpdateColumn("agreement_release_id", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "prior-ticket", strings.Repeat("ab", 32), "127.0.0.1", 10); !errors.Is(err, ErrScriptAgreementRequired) {
+		t.Fatalf("activation of unsigned script: %v", err)
+	}
+	if _, err := IssueScriptExchangeTokenWithDB(db, entity.User{ID: item.UserID}, item.ID, 0); !errors.Is(err, ErrScriptAgreementRequired) {
+		t.Fatalf("exchange of unsigned script: %v", err)
+	}
+	var n int64
+	if err := db.Model(&entity.ScriptRunSession{}).Count(&n).Error; err != nil || n != 0 {
+		t.Fatalf("issued sessions %d, %v", n, err)
 	}
 }

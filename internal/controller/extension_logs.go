@@ -215,7 +215,14 @@ func diagnosticPolicyAuditValue(policy extensionlogs.Policy) string {
 	if policy.Enabled {
 		state = "开启"
 	}
-	return fmt.Sprintf("%s / %d 天 / %d GB", state, policy.RetentionDays, policy.MaxGB)
+	days, capacity := "不限天数", "不限容量"
+	if policy.RetentionDays > 0 {
+		days = fmt.Sprintf("%d 天", policy.RetentionDays)
+	}
+	if policy.MaxSize > 0 {
+		capacity = fmt.Sprintf("%d %s", policy.MaxSize, policy.Unit())
+	}
+	return state + " / " + days + " / " + capacity
 }
 
 func SetExtensionLogPolicy(c *gin.Context) {
@@ -223,23 +230,15 @@ func SetExtensionLogPolicy(c *gin.Context) {
 		return
 	}
 	operator, _ := currentOperator(c)
-	var input struct {
-		Enabled       *bool `json:"enabled"`
-		RetentionDays int   `json:"retention_days"`
-		MaxGB         int   `json:"max_gb"`
-	}
+	var input extensionlogs.PolicyInput
 	if !readLogJSON(c, &input, 4096) {
 		return
 	}
-	if input.Enabled == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "请明确扩展日志回传开关"})
+	policy, err := input.Policy()
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请填写回传开关、非负整数天数和容量，并选择有效单位。"})
 		return
 	}
-	if input.RetentionDays < 1 || input.RetentionDays > 7 || input.MaxGB < 1 || input.MaxGB > 10 {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "请填写 1–7 天、1–10 GB 的完整整数"})
-		return
-	}
-	policy := extensionlogs.Policy{Enabled: *input.Enabled, RetentionDays: input.RetentionDays, MaxGB: input.MaxGB}
 
 	diagnosticPolicyUpdateMu.Lock()
 	defer diagnosticPolicyUpdateMu.Unlock()
@@ -266,8 +265,13 @@ func SetExtensionLogPolicy(c *gin.Context) {
 	// I/O error can follow persistence; pruned payloads cannot be restored by
 	// reapplying the earlier policy.
 	err = extensionLogFiles.SetPolicy(policy)
+	if errors.Is(err, extensionlogs.ErrReceiptCapacity) {
+		// The setting was persisted. Protected proof rows cannot be evicted.
+		c.JSON(http.StatusConflict, gin.H{"code": "diagnostic_capacity", "policy": policy})
+		return
+	}
 	if errors.Is(err, extensionlogs.ErrPolicy) {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "请填写 1–7 天、1–10 GB 的完整整数"})
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请填写非负整数天数和容量，并选择有效单位。"})
 		return
 	}
 	if err != nil {

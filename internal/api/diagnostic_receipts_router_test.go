@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -206,7 +208,10 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 		!strings.Contains(mime.Header().Get("Content-Type"), "application/x-ndjson") {
 		t.Fatal("export differed from paging, leaked fields, or duplicated rows")
 	}
-	check("PUT", admin+"/settings", jwt, "", `{"enabled":false,"retention_days":8,"max_gb":10}`, 400)
+	check("PUT", admin+"/settings", jwt, "", `{"enabled":false,"retention_days":-1,"max_gb":10}`, 400)
+	check("PUT", admin+"/settings", jwt, "", `{"enabled":true,"retention_days":0,"max_size":0,"max_unit":"TB"}`, 200)
+	check("PUT", admin+"/settings", jwt, "", `{"enabled":true,"retention_days":365,"max_size":64,"max_unit":"MB"}`, 200)
+	check("PUT", admin+"/settings", jwt, "", `{"enabled":true,"retention_days":8,"max_gb":20}`, 200)
 	check("PUT", admin+"/settings", jwt, "", `{"enabled":false,"retention_days":7,"max_gb":10}`, 200)
 	policy(`{"enabled":false,"transport":"receipt-v1"}`)
 	check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 403)
@@ -220,6 +225,14 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	}
 	if w := check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 200); w.Body.String() != first {
 		t.Fatal("ambiguous timing or policy toggling changed the existing receipt")
+	}
+	small := check("PUT", admin+"/settings", jwt, "", `{"enabled":true,"retention_days":0,"max_size":1,"max_unit":"KB"}`, 409)
+	if !strings.Contains(small.Body.String(), `"code":"diagnostic_capacity"`) {
+		t.Fatal("tiny limit hid the protected receipt cost")
+	}
+	check("PUT", admin+"/settings", jwt, "", `{"enabled":true,"retention_days":0,"max_gb":0}`, 200)
+	if w := check("POST", base+"/batches", auth, proof, diagnosticFixtureBody, 200); w.Body.String() != first {
+		t.Fatal("quota pressure lost the idempotent proof")
 	}
 	nextDraft, err := s.SaveDraft(0, 0, entity.AgreementContent{Version: "fixture-rotation-2", Summary: "rotation", Body: "rotation is not approved T06 content"})
 	if err != nil {
@@ -322,4 +335,71 @@ func TestDiagnosticUnifiedRoutesPageAndExportSameSnapshot(t *testing.T) {
 		}
 	}
 	t.Logf("actual mixed router dialect=%s: 3 events; pages 2+1 and signed-snapshot export match", db.Dialector.Name())
+}
+
+func TestAdminDiagnosticListRecoversReadableRowsWithoutHidingDamage(t *testing.T) {
+	if !hostAdmissionChild(t) {
+		return
+	}
+	r, db := newHostAdmissionRouter(t)
+	admin := entity.User{ID: 451, Username: "diagnostic-operator", Role: "admin", Status: "enabled", Password: "fixture-only"}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	token := util.GenerateJwtForUser(admin.ID, admin.Password)
+	const route = "/api/admin/extension-logs/receipts"
+	const dir = "logs/client/.diagnostic-receipts"
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := sql.Open("sqlite", dir+"/journal.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = journal.Exec("VACUUM"); err != nil {
+		t.Fatal(err)
+	}
+	if err = journal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	get := func(url string) *httptest.ResponseRecorder {
+		return diagnosticFixtureRequest(r, "GET", url, token, "", "")
+	}
+	if err := os.Chmod(dir+"/journal.sqlite", 0644); err != nil {
+		t.Fatal(err)
+	}
+	if w := get(route + "?limit=50"); w.Code != 503 || !strings.Contains(w.Body.String(), `"reason":"storage"`) {
+		t.Fatalf("unprotected file: %d %s", w.Code, w.Body)
+	}
+	if err := os.Chmod(dir+"/journal.sqlite", 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := get(route + "?limit=50"); w.Code != 200 || !strings.Contains(w.Body.String(), `"entries":[]`) {
+		t.Fatalf("empty header: %d %s", w.Code, w.Body)
+	}
+	store := extensionlogs.New("logs")
+	meta := extensionlogs.Session{Mode: "extension", Version: "1.0", DeviceID: "local", LaunchID: "11111111-1111-4111-8111-111111111111"}
+	if _, err := store.Start(admin.ID, meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(admin.ID, extensionlogs.Batch{Session: meta, Entries: []extensionlogs.Entry{{Time: time.Now(), Event: "sync.success", Level: "info"}}}); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob("logs/client/Browser_extensions/*.jsonl")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("fixture files: %d %v", len(files), err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(files[0], append(raw, []byte("private-malformed-row")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := get(route + "?limit=50"); w.Code != 200 || !strings.Contains(w.Body.String(), "sync.success") || !strings.Contains(w.Body.String(), `"incomplete":true`) || strings.Contains(w.Body.String(), "private-malformed") {
+		t.Fatalf("admin list: %d %s", w.Code, w.Body)
+	}
+	if w := get(route + "/export"); w.Code != 503 {
+		t.Fatalf("exported partial data: %d", w.Code)
+	}
 }

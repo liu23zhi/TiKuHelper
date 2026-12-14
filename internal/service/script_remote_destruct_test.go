@@ -96,7 +96,7 @@ func TestScriptRemoteDestructSparesOtherRevocations(t *testing.T) {
 func TestScriptRemoteDestructScopesAndPermissions(t *testing.T) {
 	db, item, owner, admin := newScriptLeaseFixtureForDestruct(t)
 
-	second, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "second", VersionID: item.VersionID, BaseDomain: "lease.example"})
+	second, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "second", VersionID: item.VersionID, BaseDomain: "lease.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestScriptRemoteDestructScopesAndPermissions(t *testing.T) {
 	if err := db.Create(&stranger).Error; err != nil {
 		t.Fatal(err)
 	}
-	foreign, err := CreateUserScriptWithDB(db, stranger, CreateUserScriptInput{Name: "foreign", VersionID: item.VersionID, BaseDomain: "lease.example"})
+	foreign, err := createSignedScriptFixture(t, db, stranger, CreateUserScriptInput{Name: "foreign", VersionID: item.VersionID, BaseDomain: "lease.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func newScriptLeaseFixtureForDestruct(t *testing.T) (*gorm.DB, ScriptListItem, e
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "destruct", VersionID: version.ID, BaseDomain: "lease.example"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "destruct", VersionID: version.ID, BaseDomain: "lease.example"})
 	if err != nil {
 		t.Fatal(err)
 	}

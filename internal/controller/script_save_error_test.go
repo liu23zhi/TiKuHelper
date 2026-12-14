@@ -44,8 +44,9 @@ func TestScriptSaveReturnsActionableErrorsWithoutBackendDetails(t *testing.T) {
 	router.Use(func(c *gin.Context) { c.Set("user", &user) })
 	router.POST("/api/scripts", CreateScript)
 	router.PUT("/api/scripts/:id", UpdateScript)
+	agreement := scriptAgreementFixture(t, db)
 	post := func(suffix string) string {
-		return fmt.Sprintf(`{"name":"fixture","versionId":%d%s}`, version.ID, suffix)
+		return fmt.Sprintf(`{"name":"fixture","versionId":%d%s}`, version.ID, suffix+agreement)
 	}
 	editPath := fmt.Sprintf("/api/scripts/%d", existing.ID)
 	tooLong := strings.Repeat("题", 129)

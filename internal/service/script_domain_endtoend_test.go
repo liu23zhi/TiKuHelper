@@ -54,7 +54,7 @@ func TestScriptDomainEndToEndWildcardFormatResolves(t *testing.T) {
 	}
 	// 用户按 *.a.com 格式填 slot=x → 具体域名 x.a.com，baseDomain 提交其主机部分时
 	// 由 ValidateScriptDomainWithDB 决定可否创建；这里按 UI 实际提交的**完整域名**建。
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "wild", VersionID: version.ID, BaseDomain: "x.a.com",
 	})
 	if err != nil {
@@ -90,7 +90,7 @@ func TestScriptDomainEndToEndPathFormatResolves(t *testing.T) {
 	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"a.com/*"}}); err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "path", VersionID: version.ID, BaseDomain: "a.com",
 	})
 	if err != nil {
@@ -122,7 +122,7 @@ func TestScriptDomainEndToEndLegacyPathHonorsExplicitPort(t *testing.T) {
 	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{domain + "/*"}}); err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "legacy-port", VersionID: version.ID, BaseDomain: domain})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "legacy-port", VersionID: version.ID, BaseDomain: domain})
 	if err != nil || item.UseWildcardDomain {
 		t.Fatalf("create legacy path with port: wildcard=%v, %v", item.UseWildcardDomain, err)
 	}
@@ -148,14 +148,14 @@ func TestScriptDomainEndToEndMixedFormatsBothResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 泛域名格式下建的脚本
-	wild, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	wild, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "wild", VersionID: version.ID, BaseDomain: "x.b.net",
 	})
 	if err != nil {
 		t.Fatalf("混合配置下按 *.b.net 创建失败：%v", err)
 	}
 	// 路径格式下建的脚本
-	path, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	path, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "path", VersionID: version.ID, BaseDomain: "c.org",
 	})
 	if err != nil {
@@ -185,19 +185,19 @@ func TestScriptDomainEndToEndRejectsUnlistedDomainOnCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	// `a.com` 本身不在 `*.a.com` 的覆盖范围内（Q2）。
-	if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "bare", VersionID: version.ID, BaseDomain: "a.com",
 	}); err == nil {
 		t.Fatal("只有 *.a.com 时，baseDomain=a.com 必须被拒绝（Q2：泛域名不含裸域）")
 	}
 	// 完全无关的域名同样拒绝。
-	if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "other", VersionID: version.ID, BaseDomain: "other.test",
 	}); err == nil {
 		t.Fatal("未列出的域名必须被拒绝")
 	}
 	// 被覆盖的子域可以建。
-	if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "ok", VersionID: version.ID, BaseDomain: "y.a.com",
 	}); err != nil {
 		t.Fatalf("被 *.a.com 覆盖的子域应当可以创建：%v", err)
@@ -210,7 +210,7 @@ func TestScriptEditPreservesLegacyLocatorAndAuthorizations(t *testing.T) {
 	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"*.a.com"}}); err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "old", BaseDomain: "owner.a.com", VersionID: version.ID, Description: "保留说明"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "old", BaseDomain: "owner.a.com", VersionID: version.ID, Description: "保留说明"})
 	if err != nil {
 		t.Fatal(err)
 	}

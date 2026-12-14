@@ -52,7 +52,7 @@ func TestScriptBootstrapUsesConfiguredHTTPSOriginAndHeaderCapability(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "fixture.test"})
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "fixture.test"})
 	if err != nil {
 		t.Fatal(err)
 	}

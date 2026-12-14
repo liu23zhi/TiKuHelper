@@ -351,7 +351,7 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "synthetic WinHTTP consent", BaseDomain: fixtureDomain, VersionID: version.ID, SkipOwnerBindingCheck: true,
 	})
 	if err != nil {

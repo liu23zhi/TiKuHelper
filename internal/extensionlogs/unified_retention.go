@@ -235,9 +235,8 @@ func notifyEarlier(next *time.Time, r, d time.Time) {
 }
 
 func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
-	p = cappedDiagnosticPolicy(p)
 	j := s.receiptJournal(p)
-	budget := int64(p.MaxGB) * s.unitBytes
+	budget := p.budget(s.unitBytes)
 	journal, err := j.physicalSize()
 	if err != nil {
 		return err
@@ -255,8 +254,7 @@ func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
 	if err = j.sweepExpired(ctx); err != nil {
 		return err
 	}
-	age := time.Duration(p.RetentionDays) * 24 * time.Hour
-	cut := now.Add(-age)
+	age, cut := p.age(), p.cutoff(now)
 	root, files, _, err := s.collectLegacyFiles(true)
 	if err != nil {
 		return err
@@ -279,7 +277,7 @@ func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
 		if s.nextSweep.IsZero() || !now.Before(s.nextSweep) {
 			s.nextSweep = oldestLimit
 		}
-		if at := receiptTime.Add(age); !receiptTime.IsZero() && at.Before(s.nextSweep) {
+		if at := receiptTime.Add(age); age > 0 && !receiptTime.IsZero() && at.Before(s.nextSweep) {
 			s.nextSweep = at
 		}
 		return nil
@@ -289,7 +287,7 @@ func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
 		err = f.visitRows(ctx, root, true, func(r Record, _ []byte) error {
 			if !r.ReceivedAt.After(cut) {
 				expired = true
-			} else {
+			} else if age > 0 {
 				notifyEarlier(&next, r.ReceivedAt.Add(age), oldestLimit)
 			}
 			return nil
@@ -308,7 +306,7 @@ func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
 	if err != nil {
 		return err
 	}
-	if !receiptTime.IsZero() {
+	if age > 0 && !receiptTime.IsZero() {
 		notifyEarlier(&next, receiptTime.Add(age), oldestLimit)
 	}
 	if next.IsZero() {

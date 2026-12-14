@@ -42,7 +42,7 @@ func TestScriptShortAddressHTTPRejectsReservedPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "zelly.cn"})
+	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "zelly.cn"})
 	if err != nil {
 		t.Fatal(err)
 	}

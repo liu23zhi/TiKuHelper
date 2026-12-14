@@ -69,6 +69,10 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", locator.ScriptID, shortCode, true).First(&script).Error; err != nil {
 			return ErrScriptTokenInvalid
 		}
+		// Tickets created before the signing requirement cannot start an unsigned script.
+		if !scriptAgreementSigned(script) {
+			return ErrScriptAgreementRequired
+		}
 		var activation entity.ScriptExchangeToken
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND script_id = ? AND token_hash = ? AND purpose = ?", locator.ID, script.ID, ticketHash, "activation").Take(&activation).Error; err != nil {
 			return ErrScriptTokenInvalid
@@ -259,6 +263,9 @@ func resolveScriptSession(db *gorm.DB, authorization, identity string, allowEnde
 	var script entity.UserScript
 	if err := freshDB.Where("id = ? AND user_id = ? AND access_token_id = ? AND enabled = ? AND deleted_at IS NULL", session.ScriptID, session.UserID, session.AccessTokenID, true).First(&script).Error; err != nil {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本已停用或删除")
+	}
+	if !scriptAgreementSigned(script) {
+		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本未签收协议，请重新创建")
 	}
 	if err := validateScriptLauncherDomainWithDB(freshDB, script, session.LaunchAddress); err != nil {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本域名不可用")

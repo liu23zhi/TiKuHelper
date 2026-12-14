@@ -25,7 +25,7 @@ func TestManagedScriptTLSActivationAndHeartbeatWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "tls fixture", BaseDomain: "fixture.invalid", VersionID: version.ID,
 	})
 	if err != nil {

@@ -51,6 +51,8 @@ docker compose exec -T tikuhelper /app/container-gateway --repair-log-storage
 
 `logs` 和 `logs/client` 必须是真实目录，不能允许组或其他用户写入；`.diagnostic-receipts` 及其 `journal.sqlite` 需为属主私有（通常为 `0700` 和 `0600`）。只在确认路径、所属账号与数据来源，并备份后，修复被点名的目录或文件。不要递归修改日志权限，不要跟随符号链接修复，也不要删除或重置回执库。若错误指向 SQLite 的 `application_id`、`user_version` 或 `journal_mode`，应先确认是否误挂载、误换库或被外部工具改动，不要让程序接管不明数据库。已运行的服务修复挂载源后，后台清理会重新尝试；更新部署时，先执行目录预配，再启动 Compose。
 
+诊断子目录或回执库文件权限异常时，另有显式的 `--repair-diagnostic-storage` 命令。仅适用于已核实来源和属主、完成备份且支持 `openat2` 的 Linux 挂载。命令只收紧固定路径权限，详见[排查和验证](../../TikuDoc/plans/2026-12-14-diagnostics-and-script-consent.md#远端-503-排查)。
+
 首次登录：内置账号为 `admin`，首次建库使用 `TIKU_ADMIN_PASSWORD`，留空时使用 `123456`。用库中实际密码即可网页登录；默认密码提示仅写终端日志。重启与升级不会重置既有密码。
 
 ## 用子域名作为脚本短地址

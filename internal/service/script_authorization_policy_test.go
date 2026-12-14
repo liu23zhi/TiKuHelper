@@ -36,7 +36,7 @@ func TestShortAuthorizationGeneratesFreshAddressFromAllowedFormat(t *testing.T) 
 
 func TestShortAuthorizationRetainsAddressesAfterExpiryRevocationAndReplacement(t *testing.T) {
 	db, owner, _, first := shortAuthorizationFixture(t)
-	second, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
+	second, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestShortAuthorizationRetainsAddressesAfterExpiryRevocationAndReplacement(t
 
 func TestShortAuthorizationRetainsHistoricalExchangeAddress(t *testing.T) {
 	db, owner, _, first := shortAuthorizationFixture(t)
-	second, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
+	second, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestShortAuthorizationCannotReuseDisabledLegacyLauncherAddress(t *testing.T
 
 func TestLegacyLauncherCannotMoveToPreviouslyRevokedShortAddress(t *testing.T) {
 	db, owner, _, first := shortAuthorizationFixture(t)
-	second, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
+	second, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestScriptCreateSetsTwentyFourHourLauncherWhenPermanentFullIsForbidden(t *t
 		t.Fatal(err)
 	}
 	before := time.Now()
-	second, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
+	second, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "b.muioi.com"})
 	view := second.LauncherAuthorization
 	if err != nil || view == nil || view.Status != "active" || view.Command == "" || view.ExpiresAt == nil {
 		t.Fatalf("new script lacks a finite full launcher: %+v, %v", view, err)

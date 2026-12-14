@@ -30,7 +30,7 @@ func TestPublicScriptEntriesCountOnlySuccessfulActivation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "start", VersionID: version.ID, DomainFormat: "*.start.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.start.test", HTTPS: true}})
+			script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "start", VersionID: version.ID, DomainFormat: "*.start.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.start.test", HTTPS: true}})
 			if err != nil {
 				t.Fatal(err)
 			}

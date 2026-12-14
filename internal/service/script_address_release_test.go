@@ -24,7 +24,7 @@ func TestDeleteScriptLetsReplacementReuseLegacyAddressAndShortEntries(t *testing
 	if err := DeleteUserScriptWithDB(db, owner, original.ID); err != nil {
 		t.Fatal(err)
 	}
-	replacement, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "replacement", VersionID: original.VersionID, BaseDomain: original.BaseDomain})
+	replacement, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "replacement", VersionID: original.VersionID, BaseDomain: original.BaseDomain})
 	if err != nil || replacement.ID == original.ID || replacement.DownloadURL != original.DownloadURL {
 		t.Fatalf("deleted legacy long address %q not recycled; got %q: %v", original.DownloadURL, replacement.DownloadURL, err)
 	}
@@ -62,7 +62,7 @@ func TestShortAuthorizationReclaimsDeletedAddressWithoutRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, owner, _, old := shortAuthorizationFixture(t)
-			replacement, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "replacement", VersionID: old.VersionID, BaseDomain: "second.muioi.com"})
+			replacement, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "replacement", VersionID: old.VersionID, BaseDomain: "second.muioi.com"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,7 +137,7 @@ func TestShortAuthorizationReclaimsDeletedAddressWithoutRestart(t *testing.T) {
 
 func TestDeleteScriptReleasesGeneratedLongAddress(t *testing.T) {
 	db, owner, _, replacement := shortAuthorizationFixture(t)
-	original, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	original, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "old generated", VersionID: replacement.VersionID,
 		DomainFormat: "muioi.com/*", LauncherOrigin: &ScriptLauncherOrigin{Host: "muioi.com", HTTPS: true},
 	})
@@ -205,7 +205,7 @@ func TestScriptAddressBackfillReleasesPreUpgradeDeletedScripts(t *testing.T) {
 			if err := db.First(&tombstone, original.ID).Error; err != nil || tombstone.DeletedAt == nil || !tombstone.DeletedAt.Equal(deleted) {
 				t.Fatalf("migration must preserve tombstone and deletion timestamp: %v", err)
 			}
-			replacement, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "replacement", VersionID: original.VersionID, BaseDomain: original.BaseDomain})
+			replacement, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "replacement", VersionID: original.VersionID, BaseDomain: original.BaseDomain})
 			if err != nil || replacement.DownloadURL != original.DownloadURL {
 				t.Fatalf("migration did not release legacy long address: %q, %v", replacement.DownloadURL, err)
 			}
@@ -280,7 +280,7 @@ func TestDeleteScriptRepairsAnAlreadyDeletedLegacyRow(t *testing.T) {
 	if err := db.Model(&entity.BillingRecord{}).Where("type = ? AND user_id = ?", "script_refund", owner.ID).Count(&refunds).Error; err != nil || refunds != 0 {
 		t.Fatalf("repeat DELETE posted a refund: %d %v", refunds, err)
 	}
-	replacement, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "new", VersionID: original.VersionID, BaseDomain: original.BaseDomain})
+	replacement, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "new", VersionID: original.VersionID, BaseDomain: original.BaseDomain})
 	if err != nil || replacement.DownloadURL != original.DownloadURL {
 		t.Fatalf("repeat DELETE did not release the original long address: %q %v", replacement.DownloadURL, err)
 	}

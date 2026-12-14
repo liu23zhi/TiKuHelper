@@ -41,7 +41,7 @@ func TestReceiptCleanupReportsUnsafePathOnceAndResumesAfterRepair(t *testing.T) 
 				t.Fatal(err)
 			}
 			unsafeDir := filepath.Join(root, tc.path)
-			db, err := s.receiptJournal(Policy{true, 7, 10}).path(false)
+			db, err := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}).path(false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +73,7 @@ func TestReceiptCleanupReportsUnsafePathOnceAndResumesAfterRepair(t *testing.T) 
 			if err := s.Sweep(); err != nil {
 				t.Fatalf("cleanup after fixture permission repair: %v", err)
 			}
-			dbHandle, err := s.receiptJournal(Policy{true, 7, 10}).open(false)
+			dbHandle, err := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}).open(false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,7 +95,7 @@ func TestReceiptCleanupReportsDatabaseMismatchOnceWithoutAdoptingIt(t *testing.T
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			s := New(newPrivateStoreDir(t))
-			path, err := s.receiptJournal(Policy{true, 7, 10}).path(true)
+			path, err := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}).path(true)
 			if err != nil {
 				t.Fatal(err)
 			}

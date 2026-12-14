@@ -136,7 +136,7 @@ func newScriptCreationBindingFixture(t *testing.T) (*gorm.DB, CreateUserScriptIn
 	if err != nil {
 		t.Fatal(err)
 	}
-	return db, CreateUserScriptInput{Name: "fixture", BaseDomain: "fixture.test", VersionID: version.ID, IdempotencyKey: "create-fixture"}
+	return db, CreateUserScriptInput{Agreement: scriptAcceptanceFixture(t, db), Name: "fixture", BaseDomain: "fixture.test", VersionID: version.ID, IdempotencyKey: "create-fixture"}
 }
 
 func bindSyntheticScriptOwner(owner *entity.User) {
@@ -181,4 +181,18 @@ func assertScriptCreationState(t *testing.T, db *gorm.DB, userID int32, balance 
 			t.Errorf("%T count = %d, want %d; err=%v", table, got, count, err)
 		}
 	}
+}
+
+func TestScriptCreationDeclinesUnsignedInputWithoutDebit(t *testing.T) {
+	db, input := newScriptCreationBindingFixture(t)
+	owner := entity.User{Username: "unsigned", Role: "user", Balance: 50}
+	bindSyntheticScriptOwner(&owner)
+	if err := db.Create(&owner).Error; err != nil {
+		t.Fatal(err)
+	}
+	input.Agreement = nil
+	if _, err := CreateUserScriptWithDB(db, owner, input); !errors.Is(err, ErrScriptAgreementRequired) {
+		t.Fatalf("missing signature returned %v", err)
+	}
+	assertScriptCreationState(t, db, owner.ID, 50, 0)
 }

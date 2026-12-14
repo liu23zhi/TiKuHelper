@@ -29,7 +29,7 @@ func TestResolveScriptLaunchThroughHostBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "resolve", VersionID: version.ID, DomainFormat: "*.resolve.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.resolve.test", HTTPS: true}})
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "resolve", VersionID: version.ID, DomainFormat: "*.resolve.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.resolve.test", HTTPS: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestResolveScriptLaunchShortEntriesAndBusyRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "short", VersionID: version.ID, DomainFormat: "*.resolve.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.resolve.test", HTTPS: true}})
+			item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "short", VersionID: version.ID, DomainFormat: "*.resolve.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.resolve.test", HTTPS: true}})
 			if err != nil {
 				t.Fatal(err)
 			}

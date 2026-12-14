@@ -234,7 +234,8 @@
             </template>
             <span v-else-if="column.key === 'owner'">{{ record.ownerName || '-' }}</span>
             <div v-else-if="column.key === 'command'" class="command-cell">
-              <template v-if="isOwnScript(record)">
+              <span v-if="record.agreementSigned === false" class="table-hint">未签收协议，无法启动。请新建脚本指令并签收。</span>
+              <template v-else-if="isOwnScript(record)">
               <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。</span>
               <span v-else class="table-hint">长命令</span>
               <code v-if="!isScriptRunConsumed(record)">{{ mayCopyCommand(record) ? buildScriptCommand(record) : buildScriptDownloadURL(record) || '暂无地址' }}</code>
@@ -281,7 +282,7 @@
       </ConsoleTableShell>
     </ConsolePanel>
 
-    <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="760px" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
+    <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="760px" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: !editing && !scriptSigned }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
       <div ref="modalSurface" :onInputCapture="editorEntry.guardNative" :onChangeCapture="editorEntry.guardNative" :onClickCapture="editorEntry.guardNative" :onKeydownCapture="editorEntry.guardNative">
       <a-form layout="vertical" :model="form" :disabled="saving">
         <div class="form-grid">
@@ -422,6 +423,18 @@
             <p class="hint">开启后本次创建不校验该账号是否绑定手机号和微信。普通用户看不到此开关，服务端也会按角色拒绝非管理员传入的跳过请求。</p>
           </a-form-item>
         </ConsolePanel>
+        <ConsolePanel v-if="!editing" title="考试模式用户协议" class="preview-panel">
+          <template v-if="scriptAgreement">
+            <strong>{{ scriptAgreement.summary }}（{{ scriptAgreement.version }}）</strong>
+            <pre class="script-agreement-body" tabindex="0" aria-label="用户协议正文">{{ scriptAgreement.body }}</pre>
+            <label><input type="checkbox" data-script-sign :checked="scriptSigned" :disabled="saving"
+              :onChange="editorEntry.bind(setScriptSignature)" /> 我已阅读并同意此版本用户协议，签收后创建本条脚本指令</label>
+          </template>
+          <p v-else-if="agreementLoading" role="status">正在读取当前用户协议…</p>
+          <div v-else role="alert">未能取得已发布的协议，暂时无法新建脚本。
+            <a-button :onClick="editorEntry.bind(loadScriptAgreement)">重试读取</a-button>
+          </div>
+        </ConsolePanel>
         <ConsolePanel title="长命令地址" description="保存后生成随机 HTTPS 长地址，可在列表复制长命令。" class="preview-panel">
           <div class="command-preview"><code>{{ editingAddress || '保存后自动生成 HTTPS 地址' }}</code></div>
         </ConsolePanel>
@@ -533,7 +546,8 @@ import { message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
-import { createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
+import { isWebAgreementRelease } from '@/api/WebAgreementApi'
+import { getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
 import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
@@ -931,6 +945,26 @@ function setExpiryPolicy(kind, value) {
   else allowShortNeverExpire.value = Boolean(value)
 }
 
+const scriptAgreement = shallowRef(null), scriptSigned = ref(false), agreementLoading = ref(false)
+async function loadScriptAgreement() {
+  const owns = editorEntry.value.isCurrent
+  if (!owns() || editing.value || agreementLoading.value) return
+  scriptSigned.value = false
+  scriptAgreement.value = null
+  agreementLoading.value = true
+  try {
+    const { status, data } = await getScriptCreationAgreement()
+    if (owns() && status === 200 && data?.userId === Number(currentUser.value.id) && isWebAgreementRelease(data.agreement)) {
+      scriptAgreement.value = data.agreement
+    }
+  } catch {
+    // Keep the editor and its retry control available.
+  } finally { if (owns()) agreementLoading.value = false }
+}
+function setScriptSignature(event) {
+  if (!saving.value && !editing.value && scriptAgreement.value) scriptSigned.value = event.target.checked
+}
+
 function startEditor(record) {
   if (!canAct() || modalOpen.value || saving.value || deleting.value || activeCloseConfirmation.value || isEscrowClosing(record)) return
   editing.value = Boolean(record)
@@ -940,7 +974,7 @@ function startEditor(record) {
   const key = ++editorKey.value
   editorEntry.value = makeEntry(() => modalOpen.value && key === editorKey.value)
   modalOpen.value = true
-  if (!record) void loadInitialInteraction()
+  if (!record) { void loadInitialInteraction(); void loadScriptAgreement() }
 }
 function openCreate() { startEditor() }
 function openPurchases() { if (canAct()) purchasesOpen.value = true }
@@ -954,6 +988,7 @@ function usePurchasedCode(code) {
 }
 function openEdit(record) { if (rows.value.includes(record)) startEditor(record) }
 function retireEditor() {
+  scriptAgreement.value = null; scriptSigned.value = false; agreementLoading.value = false
   hidePrivate(modalSurface.value)
   activationCode.value = ''; purchasedCode.value = false; purchaseUncertain.value = false; purchaseIntentKey = ''; purchaseIntentQuote = ''
   activationFrozenUntil.value = null
@@ -1301,6 +1336,12 @@ async function handleSubmit() {
     }
   }
   if (!isEditing) {
+    if (!scriptSigned.value || !scriptAgreement.value) {
+      saveError.value = '请先阅读并签收本次新建脚本的用户协议。'
+      return
+    }
+    const { version, content_hash } = scriptAgreement.value
+    payload.agreement = { accepted: true, version, content_hash }
     if (form.domainFormat) payload.domainFormat = form.domainFormat
     payload.billingMode = form.billingMode
     if (form.billingMode === 'activation_code') {
@@ -1313,6 +1354,11 @@ async function handleSubmit() {
     const response = isEditing ? await updateScript(payload) : await createScript(payload, createRetryKey(payload))
     if (!owns()) return
     if (response?.status !== 200) {
+      if (!isEditing && response?.data?.code === 'SCRIPT_AGREEMENT_REQUIRED') {
+        saveError.value = '当前协议已变更或签收无效，请重新阅读并签收。'
+        void loadScriptAgreement()
+        return
+      }
       saveError.value = describeScriptSaveFailure(response, isEditing)
       return
     }
@@ -1366,7 +1412,7 @@ async function submitDestroy(request, owns) {
       else message.info('当前没有需要销毁的在线客户端。')
       await loadScripts()
     }
-  } catch (error) {
+  } catch {
     // 销毁指令下发的失败走 toast：这种操作没有「本地兜底」可做，
     // 让 request 层（errorFeedback: 'local'）的提示自然冒出即可。
   } finally { if (owns()) destroying.value = false }
@@ -1831,6 +1877,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.script-agreement-body { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; padding: 12px; border: 1px solid var(--console-border); }
 .script-page-heading { margin-block-end: 8px; }
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }

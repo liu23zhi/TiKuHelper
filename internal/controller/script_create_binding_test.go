@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,21 @@ import (
 	"github.com/itihey/tikuAdapter/internal/service"
 	"gorm.io/gorm"
 )
+
+func scriptAgreementFixture(t *testing.T, db *gorm.DB) string {
+	t.Helper()
+	if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementRelease{}); err != nil {
+		t.Fatal(err)
+	}
+	release := entity.AgreementRelease{ID: 36, Version: "v-test", Body: "fixture terms"}
+	if err := db.Create(&release).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Save(&entity.AgreementHead{ID: 1, ReleaseID: release.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`,"agreement":{"accepted":true,"version":%q,"content_hash":%q}`, release.Version, service.AgreementContentHash(release.Body))
+}
 
 func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 	cases := []struct {
@@ -68,9 +84,10 @@ func TestCreateScriptGeneratesOnlyAnAuthenticatedLauncher(t *testing.T) {
 					t.Fatalf("GET formats lost the canonical path authority: %d %s", formats.Code, formats.Body.String())
 				}
 			}
+			agreement := scriptAgreementFixture(t, db)
 			create := func(bodySuffix string) service.ScriptListItem {
 				t.Helper()
-				body := fmt.Sprintf(`{"name":"fixture","versionId":%d%s}`, version.ID, bodySuffix)
+				body := fmt.Sprintf(`{"name":"fixture","versionId":%d%s}`, version.ID, bodySuffix+agreement)
 				req := httptest.NewRequest(http.MethodPost, "https://"+tt.host+"/api/scripts", strings.NewReader(body))
 				if tt.rule == "" {
 					req.TLS = nil
@@ -239,7 +256,20 @@ func TestCreateScriptReplaysLegacyReceiptWithoutSecondDebit(t *testing.T) {
 		t.Fatal(err)
 	}
 	wildcard := true
-	legacy, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{IdempotencyKey: "legacy-create", Name: "legacy", VersionID: version.ID, BaseDomain: "fixture.test", Scheme: "https", Description: "原说明", UseWildcardDomain: &wildcard, BillingMode: entity.ScriptBillingModeEscrow})
+	legacyInput := service.CreateUserScriptInput{IdempotencyKey: "legacy-create", Name: "legacy", VersionID: version.ID, BaseDomain: "fixture.test", Scheme: "https", Description: "原说明", UseWildcardDomain: &wildcard, BillingMode: entity.ScriptBillingModeEscrow}
+	legacy, err := createSignedScriptFixture(t, db, owner, legacyInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a pre-upgrade completed claim whose request had no agreement.
+	raw, err := json.Marshal(legacyInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Model(&entity.UserScript{}).Where("id=?", legacy.ID).UpdateColumn("agreement_release_id", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	err = db.Model(&entity.IdempotencyRecord{}).Where("operation = ?", "script-create").UpdateColumn("request_hash", fmt.Sprintf("%x", sha256.Sum256(raw))).Error
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,9 +471,19 @@ func TestCreateScriptUsesCurrentEXEAfterPublishWithOrWithoutStaleVersion(t *test
 	t.Cleanup(func() { scriptDB = previous })
 	router := gin.New()
 	router.POST("/api/scripts", func(c *gin.Context) { c.Set("user", &owner) }, CreateScript)
+	agreement := scriptAgreementFixture(t, db)
+	for _, suffix := range []string{"", strings.Replace(agreement, "true", "false", 1), strings.Replace(agreement, "v-test", "stale", 1), strings.Replace(agreement, service.AgreementContentHash("fixture terms"), strings.Repeat("a", 64), 1)} {
+		req := httptest.NewRequest("POST", "https://fixture.test/api/scripts", strings.NewReader(`{"name":"without-selection"`+suffix+"}"))
+		req.Header.Set("Idempotency-Key", "without-selection")
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != 409 || !strings.Contains(out.Body.String(), "SCRIPT_AGREEMENT_REQUIRED") {
+			t.Fatalf("unsigned/stale create got %d %s", out.Code, out.Body)
+		}
+	}
 	call := func(name, versionField string, want entity.ScriptVersion) service.ScriptListItem {
 		t.Helper()
-		body := fmt.Sprintf(`{"name":%q%s}`, name, versionField)
+		body := fmt.Sprintf(`{"name":%q%s}`, name, versionField+agreement)
 		req := httptest.NewRequest(http.MethodPost, "https://fixture.test/api/scripts", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Idempotency-Key", name)
@@ -456,6 +496,10 @@ func TestCreateScriptUsesCurrentEXEAfterPublishWithOrWithoutStaleVersion(t *test
 		return result
 	}
 	first := call("without-selection", "", current)
+	var signed int64
+	if err := db.Model(&entity.UserScript{}).Where("id = ?", first.ID).Select("agreement_release_id").Scan(&signed).Error; err != nil || signed != 36 {
+		t.Fatalf("wrong creation receipt %d %v", signed, err)
+	}
 	stale := fmt.Sprintf(`,"versionId":%d`, old.ID)
 	compat := call("stale-client", stale, current)
 	current = publish("updated-again", true)
@@ -469,4 +513,26 @@ func TestCreateScriptUsesCurrentEXEAfterPublishWithOrWithoutStaleVersion(t *test
 	if err := db.Model(&entity.ScriptEscrowEntry{}).Count(&count).Error; err != nil || count != 2 {
 		t.Fatalf("want one debit per script, got %d; %v", count, err)
 	}
+}
+
+func createSignedScriptFixture(t *testing.T, db *gorm.DB, owner entity.User, input service.CreateUserScriptInput) (service.ScriptListItem, error) {
+	t.Helper()
+	if !db.Migrator().HasTable(&entity.AgreementHead{}) {
+		if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementRelease{}); err != nil {
+			t.Fatal(err)
+		}
+		release := entity.AgreementRelease{Version: "v-test", Body: "fixture terms"}
+		if err := db.Create(&release).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.AgreementHead{ID: 1, ReleaseID: release.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, err := (service.AgreementStore{DB: db}).Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Agreement = &service.ScriptAgreementAcceptance{Accepted: true, Version: release.Version, ContentHash: service.AgreementContentHash(release.Body)}
+	return service.CreateUserScriptWithDB(db, owner, input)
 }

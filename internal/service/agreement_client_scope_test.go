@@ -9,7 +9,7 @@ import (
 )
 
 func TestAgreementDecisionCannotReuseInstallationAcrossClientKinds(t *testing.T) {
-	db, script := newScriptLeaseFixture(t)
+	db := newScriptTestDB(t)
 	if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementDraft{}, &entity.AgreementRelease{}, &entity.AgreementDevice{}, &entity.AgreementConsent{}, &entity.AgreementDecision{}, &entity.Log{}); err != nil {
 		t.Fatal(err)
 	}
@@ -18,6 +18,7 @@ func TestAgreementDecisionCannotReuseInstallationAcrossClientKinds(t *testing.T)
 	}
 	s := AgreementStore{DB: db}
 	decisionFixturePublish(t, s, ApprovedDiagnosticAgreementTemplate())
+	script := seedLeaseScript(t, db)
 	const ip = "127.0.0.1"
 	const ordinaryKey = "tk_synthetic_agreement_scope"
 	if err := db.Create(&entity.AccessToken{UserID: script.UserID, TokenHash: hashAccessTokenValue(ordinaryKey), Status: "enabled", TotalQuotaLimit: 20}).Error; err != nil {

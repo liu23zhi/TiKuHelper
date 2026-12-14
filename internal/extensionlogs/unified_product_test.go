@@ -169,7 +169,7 @@ func TestUnifiedPressureKeepsReceiptAfterOlderPayloadRemoved(t *testing.T) {
 	}
 	now = start.Add(time.Hour)
 	legacyOwnedRecord(t, s, owner, meta, "settings.saved", start.Add(-3*time.Hour))
-	j := s.receiptJournal(Policy{true, 7, 10})
+	j := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	before, err := j.physicalSize()
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +232,7 @@ func TestUnifiedReadDoesNotRewriteV2AndUpgradePreservesExistingProof(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := s.receiptJournal(Policy{true, 7, 10})
+	j := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	prepare := func(db *sql.DB) {
 		t.Helper()
 		if _, err = db.Exec("DROP TABLE receipt_retired_events; PRAGMA user_version=2"); err != nil {
@@ -308,7 +308,7 @@ func TestUnifiedCleanupRetainsValidRowsAndSweepsBothSourcesDespiteBrokenLegacyLi
 	if err = s.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	j := s.receiptJournal(Policy{true, 7, 10})
+	j := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	d, e := j.open(false)
 	if e != nil {
 		t.Fatal(e)
@@ -416,7 +416,7 @@ func TestUnifiedReadOfInterruptedFirstReceiptKeepsLegacyHistory(t *testing.T) {
 
 	// This is the real allocator's on-disk state if the first append is
 	// interrupted before SQLite commits its schema and first receipt.
-	j := s.receiptJournal(Policy{true, 7, 10})
+	j := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	path, err := j.path(true)
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +446,7 @@ func TestUnifiedReadRejectsUnmarkedSQLiteWithOtherSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(dir)
-	j := s.receiptJournal(Policy{true, 7, 10})
+	j := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	db, err := j.open(true)
 	if err != nil {
 		t.Fatal(err)

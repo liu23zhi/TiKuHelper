@@ -10,7 +10,7 @@ import (
 
 func TestConsumedActivationScriptListClearsStartupWithoutDisablingCurrentRun(t *testing.T) {
 	db, owner, _, version := newManagedScriptFixture(t, 200)
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "once", VersionID: version.ID, LauncherOrigin: &ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "once", VersionID: version.ID, LauncherOrigin: &ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -457,6 +457,9 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		switch {
 		case withdrawalDecision:
 			revoked.observeDecision(requestBody, view.Body.Bytes(), view.Code)
+			// Watch the entire interval after withdrawal, including worker
+			// startup before the first post-restart page becomes ready.
+			revoked.observeCold = revoked.withdrawals > 0
 		case withdrawalPolicy:
 			revoked.observePolicy(view.Body.Bytes(), view.Code)
 		case denialPolicy:
@@ -822,7 +825,6 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		mu.Lock()
 		withdrawn := revoked.withdrawals == 1 && !revoked.badDecision
 		decision := revoked.decision
-		revoked.observeCold = true
 		mu.Unlock()
 		if !withdrawn {
 			t.Fatal("browser did not obtain exactly one matching withdrawal receipt")
@@ -837,7 +839,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			t.Fatal("could not release the cold withdrawn browser's owned target")
 		}
 		if !lines.Scan() || lines.Text() != "T07_CHROME_WITHDRAWAL_COMPLETE" {
-			t.Fatal("cold browser did not prove an owned page reached ready with policy disabled and no outbox")
+			t.Fatal("cold browser did not prove an owned page reached ready without consent or an outbox")
 		}
 		_ = input.Close()
 		if lines.Scan() || lines.Err() != nil {
@@ -847,10 +849,10 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		waited = true
 		mu.Lock()
 		complete := logs.attempts == 1 && len(admissions) == 2 && unexpected == 0 &&
-			revoked.withdrawals == 1 && !revoked.badDecision && revoked.coldDisabled > 0 && !revoked.badColdPolicy
+			revoked.withdrawals == 1 && !revoked.badDecision && revoked.coldDisabled == 0 && !revoked.badColdPolicy
 		mu.Unlock()
 		if err != nil || !complete {
-			t.Fatal("expected explicit cold policy denial, no further batch or registration")
+			t.Fatal("expected no policy request, batch or registration after withdrawal")
 		}
 		server.Close()
 		after, err := snapshotOrdinaryWithdrawal(ctx, primary, packet, before.projection)
@@ -861,7 +863,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			t.Fatal("withdrawal changed receipt SQLite bytes, inode or mtime")
 		}
 		requireOneOrdinarySlot("after cold withdrawal")
-		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; cold ready policy disabled; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged; wire omitted browser_id; each owner kept one slot and no native session")
+		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; no policy read after withdrawal or cold restart; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged; wire omitted browser_id; each owner kept one slot and no native session")
 		return
 	}
 	if !lines.Scan() || lines.Text() != "T07_CHROME_AFTER_WORKER_WAKE" {

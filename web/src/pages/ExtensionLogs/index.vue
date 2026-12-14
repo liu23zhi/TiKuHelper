@@ -11,7 +11,7 @@
         <div class="extension-log-form log-source" aria-label="诊断数据来源">
           <a-button :type="historical ? 'default' : 'primary'" data-action="show-receipts" :disabled="reading || exporting" :onClick="owned(selectSource, false)">全部诊断</a-button>
           <a-button :type="historical ? 'primary' : 'default'" data-action="show-history" :disabled="reading || exporting" :onClick="owned(selectSource, true)">历史日志</a-button>
-          <a-button v-if="!historical" data-action="export" :disabled="reading || exporting" :loading="exporting" :onClick="owned(download)">下载筛选结果</a-button>
+          <a-button v-if="!historical" data-action="export" :disabled="reading || exporting || incomplete" :loading="exporting" :onClick="owned(download)">下载筛选结果</a-button>
           <p v-if="exportError" role="alert">{{ exportError }}</p>
         </div>
         <form class="extension-log-form filter-form" aria-label="日志筛选" @submit.prevent="submitFilters">
@@ -46,9 +46,10 @@
             </li>
           </ul>
         </section>
+        <p v-if="incomplete" role="alert">部分历史日志损坏，已跳过异常行。当前列表仅供查看，修复前暂停导出。</p>
         <p v-if="listError" role="alert">{{ listError }}</p>
         <p v-if="reading && !rows.length" role="status">正在读取日志…</p>
-        <p v-else-if="hasList && !rows.length && !listError" role="status">暂无客户端诊断日志。</p>
+        <p v-else-if="hasList && !rows.length && !listError && !incomplete" role="status">暂无客户端诊断日志。</p>
         <div v-if="rows.length" class="extension-log-table" tabindex="0" aria-label="客户端诊断日志表格，可横向滚动">
           <table>
             <caption class="sr-only">{{ historical ? "历史客户端诊断，最新接收的在前" : "统一诊断，按发生时间升序" }}</caption>
@@ -77,12 +78,19 @@
           <label class="upload-toggle" for="extension-log-enabled"><input id="extension-log-enabled" v-model="enabled" type="checkbox" :disabled="saving" />启用客户端日志回传</label>
           <p class="hint">默认开启，仅在设备确认当前正式协议后生效；关闭回传不立即删除历史日志。</p>
           <label for="extension-log-retention">保留天数
-            <input id="extension-log-retention" v-model.number="days" type="number" min="1" max="7" step="1" required :disabled="saving" />
+            <input id="extension-log-retention" v-model.number="days" type="number" min="0" step="1" required :disabled="saving" />
           </label>
-          <label for="extension-log-size">总容量上限（GB）
-            <input id="extension-log-size" v-model.number="maxGB" type="number" min="1" max="10" step="1" required :disabled="saving" />
+          <label for="extension-log-size">总容量上限
+            <input id="extension-log-size" v-model.number="maxSize" type="number" min="0" step="1" required :disabled="saving" />
           </label>
-          <p class="hint">保留 1–7 天，容量 1–10 GB；1 GB = 10 亿字节。</p>
+          <label for="extension-log-unit">容量单位
+            <select id="extension-log-unit" v-model="unit" :disabled="saving">
+              <option v-for="name in Object.keys(units)" :key="name" :value="name">{{ name }}</option>
+            </select>
+          </label>
+          <p class="hint">天数和容量分别填 0 表示该项不限。两项均为 0 时不按时间或容量清理。每级单位按 1000 换算。</p>
+          <p v-if="!validLimits(days, maxSize, unit)" role="alert" class="hint">请填写可存储的非负整数，天数最长 106751 天，填 0 可不限期。</p>
+          <p v-else-if="!days || days > 7 || !maxSize || maxSize * units[unit] > 1e10" class="hint">延长留存前，请在用户协议管理中核对留存告知和用户授权。不限容量时请监控磁盘空间。</p>
           <a-button type="primary" html-type="submit" data-action="save" :loading="saving" :disabled="!canSave">保存设置</a-button>
         </form>
       </ConsolePanel>
@@ -129,9 +137,9 @@ const { currentUser } = useCurrentUserDisplay()
 const logout = getCurrentUserLogoutEpoch()
 const authorized = computed(() => getCurrentUserLogoutEpoch() === logout && Boolean(currentUserIdentity(currentUser.value)) &&
   isAdminUser(currentUser.value) && String(currentUser.value?.status || 'enabled') === 'enabled')
-const historical = ref(false), exporting = ref(false), exportError = ref('')
+const historical = ref(false), incomplete = ref(false), exporting = ref(false), exportError = ref('')
 const rows = shallowRef([]), cursor = ref(''), snapshot = ref(''), reading = ref(false), hasList = ref(false), listError = ref('')
-const saved = shallowRef(null), enabled = ref(false), days = ref(null), maxGB = ref(null), saving = ref(false), policyReading = ref(false)
+const saved = shallowRef(null), enabled = ref(false), days = ref(null), maxSize = ref(null), unit = ref('GB'), saving = ref(false), policyReading = ref(false)
 const blankFilter = () => ({ user: '', device: '', launch: '', mode: '', browser: '' })
 const draft = reactive(blankFilter()), applied = shallowRef({})
 const deviceStatusUser = computed(() => /^[1-9][0-9]{0,9}$/.test(draft.user) && Number(draft.user) <= 2147483647 ? Number(draft.user) : null)
@@ -145,9 +153,11 @@ const filterError = computed(() => {
 })
 const hasFilter = computed(() => draft.user || draft.device || draft.launch || draft.mode || draft.browser || Object.keys(applied.value).length)
 const policyError = ref(''), policyNotice = ref(''), generation = ref(0)
-const valid = (n, max) => Number.isInteger(n) && n >= 1 && n <= max
-const canSave = computed(() => authorized.value && saved.value && !saving.value && valid(days.value, 7) && valid(maxGB.value, 10) &&
-  (enabled.value !== saved.value.enabled || days.value !== saved.value.retention_days || maxGB.value !== saved.value.max_gb))
+const units = { KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }
+const valid = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max
+const validLimits = (d, n, u) => valid(d, 106751) && Object.hasOwn(units, u) && valid(n, Number.MAX_SAFE_INTEGER) && n * units[u] < 2 ** 63
+const canSave = computed(() => authorized.value && saved.value && !saving.value && validLimits(days.value, maxSize.value, unit.value) &&
+  (enabled.value !== saved.value.enabled || days.value !== saved.value.retention_days || maxSize.value !== saved.value.max_size || unit.value !== saved.value.max_unit))
 function clearDeviceStatus() {
   deviceStatusRequest?.abort()
   deviceStatusRequest = undefined
@@ -160,9 +170,9 @@ function clear() {
   generation.value++
   clearDeviceStatus()
   historical.value = exporting.value = false; exportError.value = ""
-  rows.value = []; cursor.value = ''; snapshot.value = ''; hasList.value = reading.value = false; listError.value = ''
+  incomplete.value = false; rows.value = []; cursor.value = ''; snapshot.value = ''; hasList.value = reading.value = false; listError.value = ''
   Object.assign(draft, blankFilter()); applied.value = {}; enabled.value = false
-  saved.value = days.value = maxGB.value = null; saving.value = policyReading.value = false; policyError.value = policyNotice.value = ''
+  saved.value = days.value = maxSize.value = null; unit.value = 'GB'; saving.value = policyReading.value = false; policyError.value = policyNotice.value = ''
 }
 const scope = useCurrentUserRequestScope(currentUser, { clear, reset() {}, reload: open })
 function capture() {
@@ -217,7 +227,17 @@ async function loadPage(append) {
     const list = historical.value ? listExtensionLogs : listDiagnosticReceipts
     const result = await list(applied.value, append ? cursor.value : '')
     if (!live()) return
+    if (result?.status === 503 && result.data?.code === 'diagnostic_unavailable') {
+      const hints = {
+        storage: '请检查诊断存储目录权限和回执库格式。',
+        policy: '请检查日志保留设置是否完整。',
+        history: '历史日志文件损坏或不完整，请核对服务端日志。',
+      }
+      listError.value = '诊断日志暂时不可用。' + (Object.hasOwn(hints, result.data.reason) ? hints[result.data.reason] : '请检查服务端诊断存储状态。')
+      return
+    }
     if (result?.status !== 200 || !Array.isArray(result.data?.entries)) throw new Error()
+    incomplete.value = result.data.incomplete === true
     rows.value = append ? [...rows.value, ...result.data.entries] : result.data.entries
     cursor.value = result.data.next_cursor || ''; snapshot.value = historical.value ? '' : result.data.snapshot || ''; hasList.value = true
   } catch {
@@ -231,7 +251,7 @@ function applyFilter() {
   applied.value = { ...(draft.user && { user_id: Number(draft.user) }), ...(draft.device && { device_id: draft.device }), ...(draft.launch && { launch_id: draft.launch }),
     ...(draft.mode && { mode: draft.mode }), ...(draft.browser && { browser_id: draft.browser }) }
   // A cursor belongs to its exact filter. Never show an old selection as the new one on error.
-  rows.value = []; cursor.value = ''; snapshot.value = ''; hasList.value = false; refresh()
+  incomplete.value = false; rows.value = []; cursor.value = ''; snapshot.value = ''; hasList.value = false; refresh()
 }
 const submitFilters = computed(() => owned(applyFilter))
 function modeChanged() { if (draft.mode && draft.mode !== 'native_browser') draft.browser = '' }
@@ -242,7 +262,7 @@ function selectSource(history) {
   Object.assign(draft, blankFilter()); applyFilter()
 }
 async function download() {
-  if (!authorized.value || exporting.value || historical.value || !scope.canLoadForCurrentUser()) return
+  if (!authorized.value || exporting.value || incomplete.value || historical.value || !scope.canLoadForCurrentUser()) return
   const live = capture()
   exporting.value = true; exportError.value = ''
   try {
@@ -263,8 +283,12 @@ function locateLaunch(entry) {
   applyFilter()
 }
 function setPolicy(value) {
-  if (typeof value?.enabled !== 'boolean' || !valid(value?.retention_days, 7) || !valid(value?.max_gb, 10)) throw new Error()
-  saved.value = value; enabled.value = value.enabled; days.value = value.retention_days; maxGB.value = value.max_gb
+  const legacy = value && Object.hasOwn(value, 'max_gb')
+  const size = legacy ? value.max_gb : value?.max_size
+  const name = legacy ? 'GB' : value?.max_unit
+  if (typeof value?.enabled !== 'boolean' || !validLimits(value.retention_days, size, name)) throw new Error()
+  saved.value = { ...value, max_size: size, max_unit: name }
+  enabled.value = value.enabled; days.value = value.retention_days; maxSize.value = size; unit.value = name
 }
 async function loadPolicy() {
   if (!authorized.value || !scope.canLoadForCurrentUser() || policyReading.value || saving.value) return
@@ -283,8 +307,14 @@ const submitPolicy = computed(() => owned(async () => {
   const live = capture()
   saving.value = true; policyError.value = policyNotice.value = ''
   try {
-    const result = await saveExtensionLogPolicy({ enabled: enabled.value, retention_days: days.value, max_gb: maxGB.value })
+    const capacity = unit.value === 'GB' ? { max_gb: maxSize.value } : { max_size: maxSize.value, max_unit: unit.value }
+    const result = await saveExtensionLogPolicy({ enabled: enabled.value, retention_days: days.value, ...capacity })
     if (!live()) return
+    if (result?.status === 409 && result.data?.code === 'diagnostic_capacity') {
+      setPolicy(result.data.policy)
+      policyError.value = '设置已保存，但容量不足以保留回执索引。请调大容量或改为 0，否则无法接收新日志。'
+      return
+    }
     if (result?.status !== 200) throw new Error()
     setPolicy(result.data); policyNotice.value = '设置已保存。'
   } catch { if (live()) policyError.value = '无法确认保留设置已完全应用，请刷新页面后核实。' }

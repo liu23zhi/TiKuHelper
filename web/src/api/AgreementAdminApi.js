@@ -18,4 +18,5 @@ export const listAgreementRecords = params => send('get', '/records', { params }
 
 export const getAgreementContacts = () => send('get', '/contacts')
 export const putAgreementContacts = channels => send('put', '/contacts', { data: { channels } })
-export const getDiagnosticAgreementTemplate = () => send('get', '/templates/diagnostics-v1')
+export const getDiagnosticAgreementTemplate = version => send('get', '/templates/diagnostics-v1',
+  version === 'v1.2-retention' ? { params: { version } } : {})

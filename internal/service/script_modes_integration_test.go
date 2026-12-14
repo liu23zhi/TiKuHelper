@@ -37,7 +37,7 @@ func TestManagedScriptPublishesByUploadOrderAndKeepsIssuedDownload(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	script, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "release fixture", VersionID: first.ID, BaseDomain: "lease.example",
 		BillingMode: entity.ScriptBillingModeEscrow,
 	})
@@ -120,7 +120,7 @@ func TestManagedEscrowScriptCreateAndRelaunchShareAtomicState(t *testing.T) {
 	db, owner, _, version := newManagedScriptFixture(t, 79.999999)
 	input := CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "lease.example",
 		BillingMode: entity.ScriptBillingModeEscrow, AutoTopUp: true, RunDurationMinutes: 90}
-	if _, err := CreateUserScriptWithDB(db, owner, input); !errors.Is(err, ErrScriptEscrowInsufficient) {
+	if _, err := createSignedScriptFixture(t, db, owner, input); !errors.Is(err, ErrScriptEscrowInsufficient) {
 		t.Fatalf("insufficient initial wallet: %v", err)
 	}
 	var scripts int64
@@ -130,7 +130,7 @@ func TestManagedEscrowScriptCreateAndRelaunchShareAtomicState(t *testing.T) {
 	if err := db.Model(&owner).Update("balance", 100).Error; err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, input)
+	item, err := createSignedScriptFixture(t, db, owner, input)
 	if err != nil || item.ReservedFee != 0 || !item.AutoTopUp || item.RunDurationMinutes != 90 {
 		t.Fatalf("managed create must not retain legacy money: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestManagedEscrowScriptCreateAndRelaunchShareAtomicState(t *testing.T) {
 
 func TestManagedEscrowUnusedDeleteReleasesOnce(t *testing.T) {
 	db, owner, _, version := newManagedScriptFixture(t, 100)
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "unused fixture", VersionID: version.ID, BaseDomain: "lease.example", BillingMode: entity.ScriptBillingModeEscrow,
 	})
 	if err != nil {
@@ -210,14 +210,14 @@ func TestManagedScriptRejectsLegacyRuntimeBeforeFreezing(t *testing.T) {
 	}
 	input := CreateUserScriptInput{Name: "managed", VersionID: legacy.ID, BaseDomain: "lease.example",
 		BillingMode: entity.ScriptBillingModeEscrow}
-	if _, err := CreateUserScriptWithDB(db, owner, input); !errors.Is(err, ErrScriptNativeVersionRequired) {
+	if _, err := createSignedScriptFixture(t, db, owner, input); !errors.Is(err, ErrScriptNativeVersionRequired) {
 		t.Fatalf("legacy version must not reach the freeze: %v", err)
 	}
 	if err := db.First(&owner, owner.ID).Error; err != nil || owner.Balance != 100 {
 		t.Fatalf("legacy version rejection debited wallet: %v err=%v", owner.Balance, err)
 	}
 	input.VersionID = native.ID
-	item, err := CreateUserScriptWithDB(db, owner, input)
+	item, err := createSignedScriptFixture(t, db, owner, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,11 +245,11 @@ func TestManagedActivationCodeBindsOnlyOneScriptAndOneRun(t *testing.T) {
 	}
 	input := CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "lease.example",
 		BillingMode: entity.ScriptBillingModeActivation, EntitlementID: grant.ID}
-	item, err := CreateUserScriptWithDB(db, owner, input)
+	item, err := createSignedScriptFixture(t, db, owner, input)
 	if err != nil || item.ReservedFee != 0 {
 		t.Fatalf("create at empty wallet must not freeze: %v", err)
 	}
-	if _, err := CreateUserScriptWithDB(db, owner, input); !errors.Is(err, ErrScriptActivationEntitlementUnavailable) {
+	if _, err := createSignedScriptFixture(t, db, owner, input); !errors.Is(err, ErrScriptActivationEntitlementUnavailable) {
 		t.Fatalf("same entitlement created a second script: %v", err)
 	}
 	exchange, err := IssueScriptExchangeTokenWithDB(db, owner, item.ID, 0)

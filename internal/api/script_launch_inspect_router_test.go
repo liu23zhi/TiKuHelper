@@ -83,7 +83,7 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "synthetic private name", VersionID: version.ID, DomainFormat: "*.inspect.test",
 		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.inspect.test", HTTPS: true}, SkipOwnerBindingCheck: true,
 	})
@@ -219,7 +219,7 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	// Put an owned, unused address between three independently configured
 	// windows. The reply must display the next window's UTC expiry, not the
 	// preceding expiry or the final deadline copied to the SQL envelope.
-	paused, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	paused, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "synthetic paused inspection", VersionID: version.ID, DomainFormat: "*.inspect.test",
 		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "paused.inspect.test", HTTPS: true}, SkipOwnerBindingCheck: true,
 	})
@@ -284,7 +284,7 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	// to pending only while that host is still allowed. An unused exchange
 	// ticket differs: it really blocks a new issuance until its own expiry,
 	// so keep showing that reservation even if its host is now denied.
-	alternate, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	alternate, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "synthetic alternate ticket", VersionID: version.ID, DomainFormat: "*.inspect.test",
 		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "alternate.inspect.test", HTTPS: true}, SkipOwnerBindingCheck: true,
 	})

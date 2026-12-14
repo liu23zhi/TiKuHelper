@@ -42,7 +42,7 @@ func TestScriptActivationCodeKeepsOnlyTheFirstClientAfterRecordedSearch(t *testi
 		t.Fatal(err)
 	}
 	const host = "console.test"
-	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "one-run", VersionID: version.ID, BillingMode: entity.ScriptBillingModeActivation,
 		EntitlementID: entitlement.ID, LauncherOrigin: &service.ScriptLauncherOrigin{Host: host, HTTPS: true},
 	})

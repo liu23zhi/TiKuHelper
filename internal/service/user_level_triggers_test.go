@@ -120,7 +120,7 @@ func TestLegacyScriptReservationDoesNotUpgradeUserLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "level reservation", VersionID: version.ID, BaseDomain: "a.com"}); err != nil {
+	if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "level reservation", VersionID: version.ID, BaseDomain: "a.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if saved, err := CurrentUserLevelIDWithDB(db, owner.ID); err != nil || saved != basic.ID {

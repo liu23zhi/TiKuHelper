@@ -33,7 +33,7 @@ func TestScriptHostRoutesAreSeparateFromOrdinarySite(t *testing.T) {
 	}
 	makeEntry := func(name, format, address string) service.ScriptListItem {
 		t.Helper()
-		item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: name, VersionID: version.ID, DomainFormat: format, LauncherOrigin: &service.ScriptLauncherOrigin{Host: "console.independent.test", HTTPS: true}})
+		item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: name, VersionID: version.ID, DomainFormat: format, LauncherOrigin: &service.ScriptLauncherOrigin{Host: "console.independent.test", HTTPS: true}})
 		if err != nil {
 			t.Fatal(err)
 		}

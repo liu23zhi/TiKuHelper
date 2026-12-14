@@ -320,7 +320,7 @@ func TestReceiptProjectionDoesNotFollowLinkedBrowserRoot(t *testing.T) {
 func TestReceiptProjectionDoesNotGrowWithUncountedRealDirectory(t *testing.T) {
 	ctx := context.Background()
 	s := New(t.TempDir())
-	if err := s.SetPolicy(Policy{true, 7, 10}); err != nil {
+	if err := s.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}); err != nil {
 		t.Fatal(err)
 	}
 	exam := receiptFixtureMeta()
@@ -363,7 +363,7 @@ func TestReceiptProjectionDoesNotGrowWithUncountedRealDirectory(t *testing.T) {
 func TestReceiptProjectionObeysAvailableHeadroomWithoutRetiringCanonicalPayload(t *testing.T) {
 	ctx := context.Background()
 	s := New(t.TempDir())
-	if err := s.SetPolicy(Policy{true, 7, 1}); err != nil {
+	if err := s.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	meta := receiptFixtureMeta()
@@ -384,7 +384,7 @@ func TestReceiptProjectionObeysAvailableHeadroomWithoutRetiringCanonicalPayload(
 		}
 		projectionBytes += info.Size()
 	}
-	bytes, err := s.receiptJournal(Policy{true, 7, 1}).physicalSize()
+	bytes, err := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 1}).physicalSize()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +419,7 @@ func TestReceiptProjectionRebuildsAfterPruningExpiredViewWithinOneSweep(t *testi
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
-	if err := s.SetPolicy(Policy{true, 7, 1}); err != nil {
+	if err := s.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	old, live := receiptFixtureMeta(), receiptFixtureMeta()
@@ -460,7 +460,7 @@ func TestReceiptProjectionRebuildsAfterPruningExpiredViewWithinOneSweep(t *testi
 	}
 	cold := New(s.dir)
 	cold.now = s.now
-	shorter := Policy{true, 1, 1}
+	shorter := Policy{Enabled: true, RetentionDays: 1, MaxSize: 1}
 	journal := cold.receiptJournal(shorter)
 	journalBytes, err := journal.physicalSize()
 	if err != nil {
@@ -896,7 +896,7 @@ func TestReceiptProjectionProductionSegmentBoundary(t *testing.T) {
 	cold := New(s.dir)
 	cold.now = s.now
 	rows, _, err := cold.selectUnified(context.Background(), Filter{UserID: owner, Mode: ModeExtension, DeviceID: meta.DeviceID, LaunchID: meta.LaunchID},
-		firstRows+2, "", true)
+		firstRows+2, "", true, nil)
 	if err != nil || len(rows) != firstRows+1 {
 		t.Fatalf("canonical rows without projected files = %d, want %d; err: %v", len(rows), firstRows+1, err)
 	}
@@ -937,7 +937,7 @@ func TestClockRegressionUsesOnlyRetainedReceiveWindow(t *testing.T) {
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
-	p := Policy{Enabled: true, RetentionDays: 7, MaxGB: 10}
+	p := Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}
 	meta := receiptFixtureMeta()
 	meta.Mode, meta.BrowserID = ModeBrowser, "retained-clock-fixture"
 	const owner = 42

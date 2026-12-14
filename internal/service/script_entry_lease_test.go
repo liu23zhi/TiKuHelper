@@ -19,7 +19,7 @@ func TestScriptLeaseLongShortEntriesShareOneClientAndLeaveRejectedTicketUnused(t
 				t.Fatal(err)
 			}
 			input := CreateUserScriptInput{Name: "shared lease", VersionID: version.ID, BillingMode: entity.ScriptBillingModeEscrow, LauncherOrigin: &ScriptLauncherOrigin{Host: "lease.example", HTTPS: true}, DomainFormat: "lease.example/*"}
-			script, err := CreateUserScriptWithDB(db, owner, input)
+			script, err := createSignedScriptFixture(t, db, owner, input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +72,7 @@ func TestScriptLeaseLongShortEntriesShareOneClientAndLeaveRejectedTicketUnused(t
 			}
 			// A different script remains independently usable.
 			input.Name = "independent lease"
-			other, err := CreateUserScriptWithDB(db, owner, input)
+			other, err := createSignedScriptFixture(t, db, owner, input)
 			if err != nil {
 				t.Fatal(err)
 			}

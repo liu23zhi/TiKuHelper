@@ -38,7 +38,7 @@ func TestScriptCreateExchangeAndDeleteRefundAreTransactionalAndIdempotent(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "my script", VersionID: version.ID, BaseDomain: "a.com", Parameters: map[string]any{"course": "math", "retry": 2}})
+	created, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "my script", VersionID: version.ID, BaseDomain: "a.com", Parameters: map[string]any{"course": "math", "retry": 2}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestScriptDeleteWorksWhenBalanceIsInsufficient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "x", VersionID: version.ID, BaseDomain: "a.com"})
+	created, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "x", VersionID: version.ID, BaseDomain: "a.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestScriptRefundIsIncomeAndDoesNotIncreaseExpenseSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "x", VersionID: version.ID, BaseDomain: "a.com"})
+	created, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "x", VersionID: version.ID, BaseDomain: "a.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestScriptExchangeTicketKeepsVersionAcrossUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "answer", VersionID: first.ID, BaseDomain: "a.com"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "answer", VersionID: first.ID, BaseDomain: "a.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestScriptCommandsAllocateShortestCodesAndResolveBothDomainModes(t *testing
 		t.Fatal(err)
 	}
 	wildcard := true
-	first, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "wild", VersionID: version.ID, BaseDomain: "a.com", UseWildcardDomain: &wildcard})
+	first, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "wild", VersionID: version.ID, BaseDomain: "a.com", UseWildcardDomain: &wildcard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestScriptCommandsAllocateShortestCodesAndResolveBothDomainModes(t *testing
 	}
 
 	nonWildcard := false
-	second, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "path", VersionID: version.ID, BaseDomain: "a.com", UseWildcardDomain: &nonWildcard})
+	second, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "path", VersionID: version.ID, BaseDomain: "a.com", UseWildcardDomain: &nonWildcard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestPublicScriptExchangeTokenIsShortLivedAndOneTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "answer", VersionID: version.ID, BaseDomain: "a.com"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "answer", VersionID: version.ID, BaseDomain: "a.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +358,7 @@ func TestScriptExchangeTokenRequiresNineAvailableBalance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "answer", VersionID: version.ID, BaseDomain: "a.com"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "answer", VersionID: version.ID, BaseDomain: "a.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestScriptRunSessionIsIdentityBoundShortLivedAndStoresOnlyHashes(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "answer", VersionID: version.ID, BaseDomain: "a.com"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "answer", VersionID: version.ID, BaseDomain: "a.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func TestScriptExchangeTokenRequiresNineBalanceAndRejectsDuplicateOutstandingGra
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "x", VersionID: version.ID, BaseDomain: "a.com"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "x", VersionID: version.ID, BaseDomain: "a.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,4 +485,31 @@ func TestScriptExchangeTokenRequiresNineBalanceAndRejectsDuplicateOutstandingGra
 	if _, err := IssueScriptExchangeTokenWithDB(db, owner, item.ID, 0); !errors.Is(err, ErrScriptTokenBalanceInsufficient) {
 		t.Fatalf("expected ¥9 balance floor rejection, got %v", err)
 	}
+}
+
+func scriptAcceptanceFixture(t *testing.T, db *gorm.DB) *ScriptAgreementAcceptance {
+	t.Helper()
+	if !db.Migrator().HasTable(&entity.AgreementHead{}) {
+		if err := db.AutoMigrate(&entity.AgreementHead{}, &entity.AgreementRelease{}); err != nil {
+			t.Fatal(err)
+		}
+		release := entity.AgreementRelease{Version: "v-test", Body: "fixture terms"}
+		if err := db.Create(&release).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.AgreementHead{ID: 1, ReleaseID: release.ID}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, err := (AgreementStore{DB: db}).Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &ScriptAgreementAcceptance{Accepted: true, Version: release.Version, ContentHash: AgreementContentHash(release.Body)}
+}
+
+func createSignedScriptFixture(t *testing.T, db *gorm.DB, owner entity.User, input CreateUserScriptInput) (ScriptListItem, error) {
+	t.Helper()
+	input.Agreement = scriptAcceptanceFixture(t, db)
+	return CreateUserScriptWithDB(db, owner, input)
 }

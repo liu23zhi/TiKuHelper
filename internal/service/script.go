@@ -62,12 +62,21 @@ var (
 	ErrScriptEscrowClosePending       = errors.New("冻结金脚本尚需安全结算后关闭")
 )
 
+var ErrScriptAgreementRequired = errors.New("current script agreement required")
+
+type ScriptAgreementAcceptance struct {
+	Accepted    bool   `json:"accepted"`
+	Version     string `json:"version"`
+	ContentHash string `json:"content_hash"`
+}
+
 type CreateUserScriptInput struct {
-	IdempotencyKey string `json:"-"`
-	Name           string `json:"name"`
-	Instruction    string `json:"instruction"`
-	Command        string `json:"command"`
-	VersionID      int32  `json:"versionId"`
+	Agreement      *ScriptAgreementAcceptance `json:"agreement,omitempty"`
+	IdempotencyKey string                     `json:"-"`
+	Name           string                     `json:"name"`
+	Instruction    string                     `json:"instruction"`
+	Command        string                     `json:"command"`
+	VersionID      int32                      `json:"versionId"`
 	// UseCurrentRelease is set by the HTTP boundary. Keep VersionID in the
 	// fingerprint to replay receipts written for older clients.
 	UseCurrentRelease     bool                  `json:"-"`
@@ -134,6 +143,7 @@ type UpdateUserScriptInput struct {
 }
 
 type ScriptListItem struct {
+	AgreementSigned bool `gorm:"-" json:"agreementSigned"`
 	entity.UserScript
 	Username              string                        `json:"username,omitempty"`
 	Version               string                        `json:"version"`
@@ -512,6 +522,13 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		if err := checkScriptAddressAvailable(tx, script.Instruction, scriptAddressFull, 0); err != nil {
 			return err
 		}
+		// Bind this creation to an immutable release, independently of login
+		// consent and binding exemptions. Completed replays return above.
+		releaseID, err := verifyScriptAgreement(tx, input.Agreement)
+		if err != nil {
+			return err
+		}
+		script.AgreementReleaseID = &releaseID
 		if err := tx.Create(&script).Error; err != nil {
 			return err
 		}
@@ -1084,7 +1101,35 @@ func ExchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string) (ScriptExch
 	return result, err
 }
 
+func verifyScriptAgreement(tx *gorm.DB, signature *ScriptAgreementAcceptance) (int64, error) {
+	if signature == nil || !signature.Accepted {
+		return 0, ErrScriptAgreementRequired
+	}
+	head, err := agreementDecisionHead(tx)
+	if err != nil {
+		return 0, err
+	}
+	release, err := agreementDecisionRelease(tx, head)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, ErrScriptAgreementRequired
+	}
+	if err != nil {
+		return 0, err
+	}
+	if release.Version != signature.Version || AgreementContentHash(release.Body) != signature.ContentHash {
+		return 0, ErrScriptAgreementRequired
+	}
+	return release.ID, nil
+}
+
+func scriptAgreementSigned(script entity.UserScript) bool {
+	return script.AgreementReleaseID != nil && *script.AgreementReleaseID > 0
+}
+
 func validateScriptLaunchKeyWithDB(db *gorm.DB, script entity.UserScript, launchAddresses ...string) error {
+	if !scriptAgreementSigned(script) {
+		return ErrScriptAgreementRequired
+	}
 	if err := validateScriptLauncherDomainWithDB(db, script, launchAddresses...); err != nil {
 		return err
 	}
@@ -1277,6 +1322,7 @@ func BuildManagedScriptTextLoader(address, header, credential string) string {
 }
 
 func decorateScriptItem(item ScriptListItem) ScriptListItem {
+	item.AgreementSigned = scriptAgreementSigned(item.UserScript)
 	item.Command = BuildScriptCommand(item.UserScript)
 	item.CompatibilityCommand = BuildScriptCompatibilityCommand(item.UserScript)
 	item.DownloadURL = BuildScriptCommandURL(item.UserScript)

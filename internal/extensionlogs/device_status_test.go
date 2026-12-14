@@ -236,7 +236,7 @@ func TestDeviceStatusUsesOnlyUnexpiredD04SnapshotsAndReceipts(t *testing.T) {
 	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const owner = 91
 	const maskedA = "h:46ac73f6294006998319d6fcb520bb0570fdc3f93f5d82e2d27498d049fc6a92"
 	const maskedB = "h:125cf4ff4bab36ca6869740524f3fbc3d8c91d8fe74b6608e1fbc6f8bdac2df1"

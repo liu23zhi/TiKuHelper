@@ -58,6 +58,8 @@ func (*ScriptVersion) TableName() string { return TableNameScriptVersion }
 
 // UserScript is a user's instruction bound to a specific executable version.
 type UserScript struct {
+	// The creator and signing time are UserID and CreatedAt. Older scripts have no receipt.
+	AgreementReleaseID    *int64  `gorm:"column:agreement_release_id" json:"-"`
 	ID                    int32   `gorm:"primaryKey;autoIncrement" json:"id"`
 	UserID                int32   `gorm:"column:user_id;not null;index" json:"userId"`
 	VersionID             int32   `gorm:"column:version_id;not null;index" json:"versionId"`

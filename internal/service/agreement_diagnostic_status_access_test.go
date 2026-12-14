@@ -231,3 +231,29 @@ func TestDiagnosticStatusRejectsHistoricalV11WithUnreviewedContent(t *testing.T)
 		})
 	}
 }
+
+func TestConfigurableRetentionRequiresFreshExactConsent(t *testing.T) {
+	s := newDecisionFixture(t)
+	_, c := decisionFixtureDevice(t, s, decisionFixtureOwner(t, s.DB, "retention-owner"))
+	if _, err := s.Accept(c, "v1.0"); err != nil {
+		t.Fatal(err)
+	}
+	tpl := ConfigurableDiagnosticTemplate()
+	if !isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body)) || isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body+"!")) {
+		t.Fatal("unexpected digest")
+	}
+	decisionFixturePublish(t, s, tpl)
+	cb := func(int32) error { return nil }
+	if err := s.WithDiagnosticConsent(c, cb); !errors.Is(err, ErrDiagnosticConsent) {
+		t.Fatalf("reused old consent %v", err)
+	}
+	if _, err := s.Accept(c, tpl.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithDiagnosticConsent(c, cb); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WithDiagnosticStatusConsent(c, func(int32, string) error { return nil }); !errors.Is(err, ErrDiagnosticConsent) {
+		t.Fatal("template must not opt into D04", err)
+	}
+}

@@ -57,7 +57,7 @@ func setStatusPolicy(t *testing.T, s *Store, p Policy) {
 // 上报一次 → 能按设备读回，且字段原样保留。
 func TestAppendClientStatusReportRoundTrips(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const owner = 51
 	if err := s.AppendClientStatusReport(owner, "aaaaaaaa-1111-4222-8333-444444444444", ClientStatusReport{
 		QueuedBatches: 3, LastError: "network.timeout",
@@ -87,7 +87,7 @@ func TestAppendClientStatusReportRoundTrips(t *testing.T) {
 // 状态是「当前值」而不是「事件流」，这与回执（事件流）是本质区别。
 func TestAppendClientStatusReportOverwritesSameDevice(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const owner = 52
 	const dev = "bbbbbbbb-1111-4222-8333-555555555555"
 	if err := s.AppendClientStatusReport(owner, dev, ClientStatusReport{QueuedBatches: 5}); err != nil {
@@ -137,7 +137,7 @@ func TestAppendClientStatusReportOverwritesSameDevice(t *testing.T) {
 // 不同 owner 之间互不可见 —— 与回执的 owner 隔离同一条规矩。
 func TestClientStatusReportsAreIsolatedPerOwner(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const dev = "cccccccc-1111-4222-8333-666666666666"
 	if err := s.AppendClientStatusReport(61, dev, ClientStatusReport{QueuedBatches: 2}); err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestClientStatusReportsAreIsolatedPerOwner(t *testing.T) {
 // 读取返回空而非错误，是因为「关闭」是正常状态，不是故障。
 func TestClientStatusReportRespectsDisabledPolicy(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: false, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: false, RetentionDays: 7, MaxSize: 10})
 	const owner = 63
 	if err := s.AppendClientStatusReport(owner, "dddddddd-1111-4222-8333-777777777777", ClientStatusReport{QueuedBatches: 4}); err != nil {
 		t.Fatalf("append while disabled must not error: %v", err)
@@ -188,7 +188,7 @@ func TestClientStatusReportRespectsDisabledPolicy(t *testing.T) {
 // 非法设备 ID 一律拒绝 —— 它会成为磁盘上的文件名，必须防路径穿越。
 func TestAppendClientStatusReportRejectsInvalidDeviceID(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	for _, dev := range []string{"", "  ", "../escape", "a/b", strings.Repeat("x", 200)} {
 		if err := s.AppendClientStatusReport(64, dev, ClientStatusReport{QueuedBatches: 1}); err == nil {
 			t.Fatalf("deviceID %q was accepted, want rejection", dev)
@@ -198,7 +198,7 @@ func TestAppendClientStatusReportRejectsInvalidDeviceID(t *testing.T) {
 
 func TestClientStatusReportsReadOnlyExpiryAndSanitization(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const owner = 73
 	now := s.now()
 	path, err := s.clientStatusPath(owner, true)
@@ -256,7 +256,7 @@ func TestUnmarkedClientStatusDoesNotImplyNone(t *testing.T) {
 // 注入内容的通道，且会绕过协议同意的字段白名单。
 func TestAppendClientStatusReportRejectsArbitraryErrorText(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const dev = "aaaaaaaa-1111-4222-8333-444444444444"
 	bad := []string{
 		"unclassified", "http.503", "upload_failed", "sync.success",
@@ -282,7 +282,7 @@ func TestAppendClientStatusReportRejectsArbitraryErrorText(t *testing.T) {
 // 负数队列长度按 0 处理，不拒绝 —— 一个计数错误不该让客户端彻底失去上报能力。
 func TestAppendClientStatusReportClampsNegativeQueue(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const owner = 72
 	const dev = "bbbbbbbb-1111-4222-8333-555555555555"
 	if err := s.AppendClientStatusReport(owner, dev, ClientStatusReport{QueuedBatches: -9}); err != nil {
@@ -303,7 +303,7 @@ func TestAppendClientStatusReportClampsNegativeQueue(t *testing.T) {
 // 不要求顺序确定（覆盖语义下最后一次赢，但并发时不指定哪次是最后）。
 func TestAppendClientStatusReportConcurrentSameDevice(t *testing.T) {
 	s := newStatusTestStore(t)
-	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	const owner = 65
 	const dev = "eeeeeeee-1111-4222-8333-888888888888"
 	var wg sync.WaitGroup

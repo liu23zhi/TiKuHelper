@@ -49,7 +49,7 @@ func TestProductReceiptsExpireByServerTimeAndInvalidateSnapshot(t *testing.T) {
 	if err = s.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	j := s.receiptJournal(Policy{true, 7, 10})
+	j := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10})
 	db, err := j.open(false)
 	if err != nil {
 		t.Fatal(err)
@@ -67,27 +67,27 @@ func TestProductReceiptsDoNotCreateStorageWhileDisabledOrOnRead(t *testing.T) {
 	if rows, _, err := s.ReadReceipts(ctx, Filter{}, 1, ""); err != nil || len(rows) != 0 {
 		t.Fatal(err)
 	}
-	if err := s.SetPolicy(Policy{false, 7, 10}); err != nil {
+	if err := s.SetPolicy(Policy{Enabled: false, RetentionDays: 7, MaxSize: 10}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AppendReceipt(ctx, 31, receiptFixtureMeta(), receiptFixtureBatch(300, receiptFixtureEvent(1, fixtureTime))); !errors.Is(err, ErrDisabled) {
 		t.Fatal("disabled append did not fail closed", err)
 	}
-	if _, err := s.receiptJournal(Policy{true, 7, 10}).path(false); !os.IsNotExist(err) {
+	if _, err := s.receiptJournal(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}).path(false); !os.IsNotExist(err) {
 		t.Fatal("created journal before a real allowed event", err)
 	}
 }
 
-func TestProductReceiptSequenceIsAssignedByServerAndRetainsOldCap(t *testing.T) {
+func TestProductReceiptSequenceIsAssignedByServerAndHonorsStoredLimits(t *testing.T) {
 	ctx := context.Background()
 	s := New(t.TempDir())
-	if err := s.SetPolicy(Policy{true, 365, 220}); err != nil {
+	if err := s.SetPolicy(Policy{Enabled: true, RetentionDays: 365, MaxSize: 220}); err != nil {
 		t.Fatal(err)
 	}
-	if p, e := s.Policy(); e != nil || p.RetentionDays != 365 || p.MaxGB != 220 {
+	if p, e := s.Policy(); e != nil || p.RetentionDays != 365 || p.MaxSize != 220 {
 		t.Fatalf("stored compatibility settings lost: %+v %v", p, e)
 	}
-	if p, e := s.EffectivePolicy(); e != nil || p.RetentionDays != 7 || p.MaxGB != 10 {
+	if p, e := s.EffectivePolicy(); e != nil || p.RetentionDays != 365 || p.MaxSize != 220 {
 		t.Fatalf("wrong effective caps: %+v %v", p, e)
 	}
 	a, b := receiptFixtureMeta(), receiptFixtureMeta()

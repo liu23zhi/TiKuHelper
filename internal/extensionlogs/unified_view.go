@@ -77,9 +77,10 @@ type unifiedWindow struct {
 	After                           *unifiedKey
 }
 type UnifiedDiagnosticPage struct {
-	Entries  []DiagnosticReceiptRow `json:"entries"`
-	Next     string                 `json:"next_cursor"`
-	Snapshot string                 `json:"snapshot"`
+	Incomplete bool                   `json:"incomplete,omitempty"`
+	Entries    []DiagnosticReceiptRow `json:"entries"`
+	Next       string                 `json:"next_cursor"`
+	Snapshot   string                 `json:"snapshot"`
 }
 
 func normalizedDiagnosticFilter(f Filter) Filter {
@@ -127,14 +128,29 @@ func maskedDiagnosticID(s string) string {
 }
 
 func (s *Store) ReadUnified(ctx context.Context, f Filter, limit int, token string) (UnifiedDiagnosticPage, error) {
+	return s.readUnified(ctx, f, limit, token, false)
+}
+
+// ReadAdminPreview can show classified rows even if a historical JSONL file
+// contains a torn line. Exports and device evidence still require a complete read.
+func (s *Store) ReadAdminPreview(ctx context.Context, f Filter, limit int, token string) (UnifiedDiagnosticPage, error) {
+	return s.readUnified(ctx, f, limit, token, true)
+}
+
+func (s *Store) readUnified(ctx context.Context, f Filter, limit int, token string, preview bool) (UnifiedDiagnosticPage, error) {
 	if limit < 1 || limit > 100 {
 		return UnifiedDiagnosticPage{}, ErrCursor
 	}
-	entries, w, err := s.selectUnified(ctx, f, limit+1, token, false)
+	var incomplete bool
+	var report *bool
+	if preview {
+		report = &incomplete
+	}
+	entries, w, err := s.selectUnified(ctx, f, limit+1, token, false, report)
 	if err != nil {
 		return UnifiedDiagnosticPage{}, err
 	}
-	page := UnifiedDiagnosticPage{Entries: make([]DiagnosticReceiptRow, 0, min(len(entries), limit))}
+	page := UnifiedDiagnosticPage{Incomplete: incomplete, Entries: make([]DiagnosticReceiptRow, 0, min(len(entries), limit))}
 	if len(entries) > limit {
 		last := entries[limit-1].key
 		w.After = &last
@@ -147,13 +163,16 @@ func (s *Store) ReadUnified(ctx context.Context, f Filter, limit int, token stri
 	for _, v := range entries {
 		page.Entries = append(page.Entries, v.row)
 	}
+	if incomplete {
+		return page, nil
+	}
 	w.After = nil
 	page.Snapshot, err = encodeUnified(w)
 	return page, err
 }
 
 func (s *Store) ExportReceipts(ctx context.Context, f Filter, token string) ([]DiagnosticReceiptRow, error) {
-	entries, _, err := s.selectUnified(ctx, f, MaxDiagnosticExport+1, token, true)
+	entries, _, err := s.selectUnified(ctx, f, MaxDiagnosticExport+1, token, true, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +186,7 @@ func (s *Store) ExportReceipts(ctx context.Context, f Filter, token string) ([]D
 	return rows, nil
 }
 
-func (s *Store) selectUnified(ctx context.Context, f Filter, limit int, token string, whole bool) ([]unifiedEntry, unifiedWindow, error) {
+func (s *Store) selectUnified(ctx context.Context, f Filter, limit int, token string, whole bool, incomplete *bool) ([]unifiedEntry, unifiedWindow, error) {
 	var w unifiedWindow
 	if !f.Valid() {
 		return nil, w, ErrCursor
@@ -184,10 +203,8 @@ func (s *Store) selectUnified(ctx context.Context, f Filter, limit int, token st
 	if err != nil {
 		return nil, w, err
 	}
-	p = cappedDiagnosticPolicy(p)
 	now := s.now().UTC()
-	age := time.Duration(p.RetentionDays) * 24 * time.Hour
-	cut := now.Add(-age)
+	age, cut := p.age(), p.cutoff(now)
 	root, files, signature, err := s.legacyFiles()
 	if err != nil {
 		return nil, w, err
@@ -217,7 +234,12 @@ func (s *Store) selectUnified(ctx context.Context, f Filter, limit int, token st
 	legacy := make(unifiedMax, 0, min(limit, 100))
 	for _, file := range files {
 		_, _ = digest.Write([]byte(file.id))
-		err = file.visit(ctx, root, func(r Record, raw []byte) error {
+		err = file.visitRows(ctx, root, incomplete != nil, func(r Record, raw []byte) error {
+			if raw == nil {
+				*incomplete = true
+				_, _ = digest.Write([]byte{0})
+				return nil
+			}
 			_, _ = digest.Write(raw)
 			if !r.ReceivedAt.After(cut) {
 				return nil
@@ -228,7 +250,9 @@ func (s *Store) selectUnified(ctx context.Context, f Filter, limit int, token st
 			if !matchesUnifiedFilter(f, k) {
 				return nil
 			}
-			w.Expires = min(w.Expires, r.ReceivedAt.Add(age).UnixMilli())
+			if age > 0 {
+				w.Expires = min(w.Expires, r.ReceivedAt.Add(age).UnixMilli())
+			}
 			if w.After != nil && compareUnified(k, *w.After) <= 0 {
 				return nil
 			}
@@ -288,14 +312,16 @@ func (j *ReceiptJournal) unifiedReceipts(ctx context.Context, w *unifiedWindow, 
 	if ready, e := checkReceiptDB(ctx, tx); e != nil {
 		return nil, e
 	} else if !ready {
-		// A first write can leave the exclusively created file before its
-		// schema transaction commits. An unmarked, zero-page SQLite file
-		// has no receipts to merge; never initialize it in a read.
-		var pages int
+		// An interrupted first write may leave either a zero-byte file or
+		// just SQLite's header page. Never adopt another application's schema.
+		var pages, objects int
 		if e := tx.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); e != nil {
 			return nil, e
 		}
-		if pages != 0 {
+		if e := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); e != nil {
+			return nil, e
+		}
+		if pages > 1 || objects != 0 {
 			return nil, ErrReceiptPath
 		}
 		if existing {
@@ -320,7 +346,7 @@ func (j *ReceiptJournal) unifiedReceipts(ctx context.Context, w *unifiedWindow, 
 	if e := tx.QueryRowContext(ctx, "SELECT min(received_ms) FROM receipt_segments WHERE id<=? AND received_ms>?", w.Watermark, cut.UnixMilli()).Scan(&oldest); e != nil {
 		return nil, e
 	}
-	if oldest.Valid {
+	if oldest.Valid && w.Days > 0 {
 		w.Expires = min(w.Expires, oldest.Int64+int64(w.Days)*86400000)
 	}
 

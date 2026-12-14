@@ -62,3 +62,10 @@ func TestAgreementStartupPublishesBuiltInV1(t *testing.T) {
 		}
 	}
 }
+
+func createSignedScriptFixture(t *testing.T, db *gorm.DB, owner entity.User, input service.CreateUserScriptInput) (service.ScriptListItem, error) {
+	t.Helper()
+	release := requireBuiltInAgreementRelease(t, db)
+	input.Agreement = &service.ScriptAgreementAcceptance{Accepted: true, Version: release.Version, ContentHash: service.AgreementContentHash(release.Body)}
+	return service.CreateUserScriptWithDB(db, owner, input)
+}

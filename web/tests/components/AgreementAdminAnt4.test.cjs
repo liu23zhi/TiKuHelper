@@ -757,3 +757,13 @@ test('T06 never shows a partial comparison or retains old content on account cha
   assert.doesNotMatch(document.body.textContent, /另一个账号不可见的正文/)
   assert.deepEqual(mutateCalls(), [])
 })
+
+test('configurable retention is available as a separate unpublished template', async () => {
+  respond = c => c.path === base + '/templates/diagnostics-v1' && c.params?.version === 'v1.2-retention' &&
+    ok({ version: 'v1.2-retention', summary: '用户协议与必要运行日志告知', body: '日志可能无限期保留。' })
+  const w = await open()
+  await click(w, 'configurable-template')
+  assert.equal(modal().get('#agreement-version').element.value, 'v1.2-retention')
+  assert.match(modal().get('#agreement-body').element.value, /无限期保留/)
+  assert.deepEqual(mutateCalls(), [])
+})

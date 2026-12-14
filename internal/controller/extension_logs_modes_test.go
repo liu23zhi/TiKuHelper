@@ -33,7 +33,7 @@ func TestDiagnosticHTTPThreeModesReadOnlyAuthAndFilteredFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "log fixture", BaseDomain: "fixture.invalid", VersionID: v.ID})
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "log fixture", BaseDomain: "fixture.invalid", VersionID: v.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

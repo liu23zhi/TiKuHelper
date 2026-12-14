@@ -475,7 +475,6 @@ func projectLegacy(ctx context.Context, w *projectionWriter, root *os.Root, f le
 }
 
 func (s *Store) syncReceiptProjection(ctx context.Context, p Policy, now time.Time, only *sessionKey) error {
-	p = cappedDiagnosticPolicy(p)
 	var root *os.Root
 	var oldFiles []legacyFile
 	var err error
@@ -504,7 +503,7 @@ func (s *Store) syncReceiptProjection(ctx context.Context, p Policy, now time.Ti
 		s.projectionIndex = out.index
 		s.legacyBudgetBytes = legacyBytes(oldFiles)
 	}
-	out.cap = min(projectionMaxBytes, max(0, int64(p.MaxGB)*s.unitBytes-journalBytes-s.legacyBudgetBytes))
+	out.cap = min(projectionMaxBytes, max(0, p.budget(s.unitBytes)-journalBytes-s.legacyBudgetBytes))
 	if out.index.uncounted {
 		// An uncounted real directory can still hold files. Limit safe views
 		// to their known pre-pass bytes until a trustworthy inventory returns.
@@ -531,7 +530,7 @@ func (s *Store) syncReceiptProjection(ctx context.Context, p Policy, now time.Ti
 			return err
 		}
 	}
-	cut := now.Add(-time.Duration(p.RetentionDays) * 24 * time.Hour)
+	cut := p.cutoff(now)
 	rebuild := func() error {
 		w := &projectionWriter{set: out, max: s.segmentBytes}
 		if err := j.projectReceipts(ctx, w, cut, only); err != nil {

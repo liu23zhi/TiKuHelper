@@ -28,7 +28,7 @@ func shortAuthorizationFixture(t *testing.T) (*gorm.DB, entity.User, entity.User
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "short fixture", VersionID: version.ID, BaseDomain: "a.muioi.com"})
+	script, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "short fixture", VersionID: version.ID, BaseDomain: "a.muioi.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestScriptShortAuthorizationReservesAddressAndRechecksCurrentDomainPolicy(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "second", VersionID: version.ID, BaseDomain: "b.muioi.com"})
+	second, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "second", VersionID: version.ID, BaseDomain: "b.muioi.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

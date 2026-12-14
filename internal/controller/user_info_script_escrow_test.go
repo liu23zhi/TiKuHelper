@@ -62,7 +62,7 @@ func TestUserInfoReportsOnlyCurrentOwnedScriptEscrow(t *testing.T) {
 	}
 	create := func(user entity.User, name, mode string) service.ScriptListItem {
 		t.Helper()
-		item, err := service.CreateUserScriptWithDB(db, user, service.CreateUserScriptInput{
+		item, err := createSignedScriptFixture(t, db, user, service.CreateUserScriptInput{
 			Name: name, BaseDomain: name + ".example", Scheme: "https", VersionID: version.ID, BillingMode: mode,
 		})
 		if err != nil {

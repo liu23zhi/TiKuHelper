@@ -2345,7 +2345,8 @@ func TestResolveSearchRequestContextWithDBRequiresSpendingCapacityForReservedScr
 	if err := db.Create(&version).Error; err != nil {
 		t.Fatalf("create script version: %v", err)
 	}
-	script := entity.UserScript{UserID: user.ID, VersionID: version.ID, Name: "script", Instruction: "powershell", Parameters: "{}", BaseDomain: "a.com", Scheme: "https", Enabled: true, BillingEnabled: true, UseTikuPrice: true, ShortCode: "a", AccessKey: "script-key", ReservedFee: 10}
+	signedRelease := int64(1)
+	script := entity.UserScript{AgreementReleaseID: &signedRelease, UserID: user.ID, VersionID: version.ID, Name: "script", Instruction: "powershell", Parameters: "{}", BaseDomain: "a.com", Scheme: "https", Enabled: true, BillingEnabled: true, UseTikuPrice: true, ShortCode: "a", AccessKey: "script-key", ReservedFee: 10}
 	if err := db.Create(&script).Error; err != nil {
 		t.Fatalf("create script: %v", err)
 	}

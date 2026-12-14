@@ -120,7 +120,7 @@ func TestScriptLeaseRoutesIsolateSameTextOrdinaryBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+			item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 				Name: "synthetic " + stop, VersionID: version.ID, BaseDomain: host, SkipOwnerBindingCheck: true,
 				BillingMode: entity.ScriptBillingModeActivation, EntitlementID: entitlement.ID,
 			})
@@ -276,7 +276,7 @@ func TestScriptLeaseEndSelfRevokesExactRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "synthetic", VersionID: version.ID, DomainFormat: "*.lease-end.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "platform.lease-end.test", HTTPS: true}, SkipOwnerBindingCheck: true})
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "synthetic", VersionID: version.ID, DomainFormat: "*.lease-end.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "platform.lease-end.test", HTTPS: true}, SkipOwnerBindingCheck: true})
 	if err != nil {
 		t.Fatal(err)
 	}

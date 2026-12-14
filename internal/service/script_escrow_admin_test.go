@@ -18,7 +18,7 @@ func adminEscrowFixture(t *testing.T) (*gorm.DB, entity.User, entity.User, Scrip
 	if err := db.Model(&owner).Update("gift_balance", "7.100001").Error; err != nil {
 		t.Fatal(err)
 	}
-	script, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	script, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "admin transfer fixture", VersionID: version.ID, BaseDomain: "lease.example", BillingMode: entity.ScriptBillingModeEscrow,
 	})
 	if err != nil {

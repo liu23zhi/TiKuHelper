@@ -29,7 +29,7 @@ func TestManagedScriptCloseConfirmsRevokesThenSettles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "fixture", BaseDomain: "fixture.invalid", VersionID: version.ID, BillingMode: entity.ScriptBillingModeEscrow,
 	})
 	if err != nil {

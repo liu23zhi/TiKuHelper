@@ -13,7 +13,7 @@ import (
 )
 
 func TestAgreementLifecycle(t *testing.T) {
-	db, item := newScriptLeaseFixture(t)
+	db := newScriptTestDB(t)
 	sql, _ := db.DB()
 	sql.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sql.Close() })
@@ -88,6 +88,7 @@ func TestAgreementLifecycle(t *testing.T) {
 	if _, e = s.Accept(device, "v1"); !errors.Is(e, ErrAgreementConflict) {
 		t.Fatalf("stale submit: %v", e)
 	}
+	item := seedLeaseScript(t, db)
 	ordinaryKey := entity.AccessToken{UserID: item.UserID, TokenHash: hashAccessTokenValue("synthetic-agreement-ordinary"), Status: "enabled", TotalQuotaLimit: 20}
 	if e = db.Create(&ordinaryKey).Error; e != nil {
 		t.Fatal(e)

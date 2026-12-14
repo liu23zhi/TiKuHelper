@@ -23,7 +23,7 @@ func seedScriptReleaseGuard(t *testing.T) (*gorm.DB, entity.User, ScriptListItem
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "example.test"})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,19 +134,19 @@ func TestScriptCreateIdempotencyCannotReserveTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := CreateUserScriptInput{Name: "second", VersionID: first.VersionID, BaseDomain: "example.test", IdempotencyKey: "script-fixture-create"}
-	created, err := CreateUserScriptWithDB(db, owner, input)
+	created, err := createSignedScriptFixture(t, db, owner, input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Model(&owner).Update("balance", -1).Error; err != nil {
 		t.Fatal(err)
 	}
-	replayed, err := CreateUserScriptWithDB(db, owner, input)
+	replayed, err := createSignedScriptFixture(t, db, owner, input)
 	if err != nil || created.ID != replayed.ID {
 		t.Fatalf("replay must return same script before new-spend checks: IDs %d/%d err=%v", created.ID, replayed.ID, err)
 	}
 	input.Name = "changed"
-	if _, err := CreateUserScriptWithDB(db, owner, input); !errors.Is(err, ErrIdempotencyConflict) {
+	if _, err := createSignedScriptFixture(t, db, owner, input); !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("conflicting retry must be rejected, got %v", err)
 	}
 	var reservations int64

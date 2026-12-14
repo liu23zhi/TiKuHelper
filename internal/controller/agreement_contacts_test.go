@@ -81,6 +81,10 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 	call("GET", "/admin/contacts", "", 403)
 	call("PUT", "/admin/contacts", empty, 403)
 	role = "admin"
+	var flexible entity.AgreementContent
+	if json.Unmarshal([]byte(call("GET", "/admin/template?version=v1.2-retention", "", 200)), &flexible) != nil || flexible.Version != "v1.2-retention" || !strings.Contains(flexible.Body, "无限期保留") {
+		t.Fatal("configurable template unavailable")
+	}
 	body := call("GET", "/admin/template", "", 200)
 	var tpl entity.AgreementContent
 	if json.Unmarshal([]byte(body), &tpl) != nil ||

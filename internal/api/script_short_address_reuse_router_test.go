@@ -36,7 +36,7 @@ func TestScriptShortAddressRouteReclaimsDeletedOwner(t *testing.T) {
 	}
 	create := func(name string) service.ScriptListItem {
 		t.Helper()
-		item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: name,
+		item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: name,
 			VersionID: version.ID, DomainFormat: host + "/*", SkipOwnerBindingCheck: true,
 			LauncherOrigin: &service.ScriptLauncherOrigin{Host: host, HTTPS: true},
 		})

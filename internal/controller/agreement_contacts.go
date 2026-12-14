@@ -29,6 +29,9 @@ var UpdateAgreementAdminContacts = agreementAdmin("update_public_contacts", logA
 	}
 	return s.SetPublicContacts(input)
 })
-var AgreementDiagnosticTemplate = agreementAdmin("diagnostics_template", logActionSearch, func(_ *gin.Context, _ service.AgreementStore) (any, error) {
+var AgreementDiagnosticTemplate = agreementAdmin("diagnostics_template", logActionSearch, func(c *gin.Context, _ service.AgreementStore) (any, error) {
+	if c.Query("version") == "v1.2-retention" {
+		return service.ConfigurableDiagnosticTemplate(), nil
+	}
 	return service.ApprovedDiagnosticAgreementTemplate(), nil
 })

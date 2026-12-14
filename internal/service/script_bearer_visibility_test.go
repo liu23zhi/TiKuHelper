@@ -15,7 +15,7 @@ func TestScriptBearerAddressIsAbsentFromOtherOwnerAndShortExchangeResponses(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "private URL", VersionID: version.ID, LauncherOrigin: &ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
+	script, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "private URL", VersionID: version.ID, LauncherOrigin: &ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestScriptOneTimeTicketNeverDisclosesFullBearer(t *testing.T) {
 			if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{domainFormat}}); err != nil {
 				t.Fatal(err)
 			}
-			item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "once", VersionID: version.ID, LauncherOrigin: &ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
+			item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "once", VersionID: version.ID, LauncherOrigin: &ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
 			if err != nil {
 				t.Fatal(err)
 			}

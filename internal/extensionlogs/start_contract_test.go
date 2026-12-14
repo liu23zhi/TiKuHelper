@@ -123,13 +123,13 @@ func TestPendingRegistrationsExpireWithoutDuplicateRefreshAndDisableClears(t *te
 	if fresh, err := st.Start(17, s); !fresh || err != nil {
 		t.Fatal(fresh, err)
 	}
-	if err := st.SetPolicy(Policy{false, 7, 10}); err != nil {
+	if err := st.SetPolicy(Policy{Enabled: false, RetentionDays: 7, MaxSize: 10}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Start(17, s); err != ErrDisabled {
 		t.Fatal(err)
 	}
-	if err := st.SetPolicy(Policy{true, 7, 10}); err != nil {
+	if err := st.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Append(17, testBatch(s, now, "extension.ready")); err != ErrLaunch {
@@ -285,7 +285,7 @@ func TestLegacyNativeLogsShareCapacityWithNewLayout(t *testing.T) {
 	st := New(dir)
 	st.now = func() time.Time { return now }
 	st.unitBytes = int64(len(raw) + 100) // Either segment fits individually, but not both together.
-	if err = st.SetPolicy(Policy{true, 7, 1}); err != nil {
+	if err = st.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 1}); err != nil {
 		t.Fatal(err)
 	}
 	filter := Filter{UserID: 17, Mode: ModeBrowser, DeviceID: s.DeviceID, BrowserID: s.BrowserID, LaunchID: launchA}

@@ -24,7 +24,7 @@ func TestEndingPurchasedLeaseDoesNotRestoreEntitlement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "self-end", VersionID: version.ID, BaseDomain: "lease.example", BillingMode: entity.ScriptBillingModeActivation, EntitlementID: entitlement.ID})
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "self-end", VersionID: version.ID, BaseDomain: "lease.example", BillingMode: entity.ScriptBillingModeActivation, EntitlementID: entitlement.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestPaidLeaseExpiryKeepsOrdinaryDevicePoolSeparate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "paid expiry fixture",
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "paid expiry fixture",
 		VersionID: version.ID, BaseDomain: "lease.example", BillingMode: entity.ScriptBillingModeActivation, EntitlementID: entitlement.ID})
 	if err != nil {
 		t.Fatal(err)

@@ -99,7 +99,7 @@ func TestD04SnapshotIdleExpiryAndRestartCleanup(t *testing.T) {
 	// Restart long after the remaining expiry, no writes or admin reads.
 	reopened := New(s.dir)
 	reopened.now = func() time.Time { return sibling.Add(25 * time.Hour) }
-	setStatusPolicy(t, reopened, Policy{Enabled: false, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, reopened, Policy{Enabled: false, RetentionDays: 7, MaxSize: 10})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	fault := make(chan error, 2)
@@ -140,7 +140,7 @@ func TestD04SnapshotValidationAndDisabledPolicyNeverPersist(t *testing.T) {
 	if accepted, err := s.SaveD04StatusSnapshot(198, "../fixture", ClientStatusReport{QueuedBatches: 1}); accepted || !errors.Is(err, ErrClientStatusReport) {
 		t.Fatalf("invalid device accepted: %v %v", accepted, err)
 	}
-	setStatusPolicy(t, s, Policy{Enabled: false, RetentionDays: 7, MaxGB: 10})
+	setStatusPolicy(t, s, Policy{Enabled: false, RetentionDays: 7, MaxSize: 10})
 	if accepted, err := s.SaveD04StatusSnapshot(198, "fixture", ClientStatusReport{QueuedBatches: 0}); accepted || err != nil {
 		t.Fatalf("disabled report: accepted=%v err=%v", accepted, err)
 	}

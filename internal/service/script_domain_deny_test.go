@@ -51,7 +51,7 @@ func TestLocalFallbackCannotCreateLongOrShortScriptEntry(t *testing.T) {
 	}
 	for _, host := range []string{"localhost:9043", "127.0.0.1:9043", "[::1]:9043"} {
 		origin := ScriptLauncherOrigin{Host: host, HTTPS: true}
-		if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "local", VersionID: seed.VersionID, LauncherOrigin: &origin}); !errors.Is(err, ErrScriptDomainDenied) {
+		if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "local", VersionID: seed.VersionID, LauncherOrigin: &origin}); !errors.Is(err, ErrScriptDomainDenied) {
 			t.Errorf("generated local long entry was accepted: %s: %v", host, err)
 		}
 		if _, _, err := validateScriptShortAddressWithDB(db, "https://"+host+"/short", host); !errors.Is(err, ErrScriptDomainDenied) {
@@ -166,7 +166,7 @@ func TestScriptDomainDeniedBlocksGeneratedAndFallbackAddresses(t *testing.T) {
 				t.Fatal(err)
 			}
 			origin := ScriptLauncherOrigin{Host: "a.com:8443", HTTPS: true}
-			item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "generated", VersionID: seed.VersionID, LauncherOrigin: &origin, DomainFormat: format})
+			item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "generated", VersionID: seed.VersionID, LauncherOrigin: &origin, DomainFormat: format})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -182,14 +182,14 @@ func TestScriptDomainDeniedBlocksGeneratedAndFallbackAddresses(t *testing.T) {
 				t.Fatal("short address bypassed deny rule")
 			}
 			if format != "*.a.com" {
-				if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "blocked", VersionID: seed.VersionID, LauncherOrigin: &origin, DomainFormat: format}); err == nil {
+				if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "blocked", VersionID: seed.VersionID, LauncherOrigin: &origin, DomainFormat: format}); err == nil {
 					t.Fatal("new generated/fallback address bypassed deny rule")
 				}
 			}
 			if _, err := scriptDeniedSettings(t, db, `{"deniedDomains":["*.a.com","a.com"]}`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "all-blocked", VersionID: seed.VersionID, LauncherOrigin: &origin, DomainFormat: format}); err == nil {
+			if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "all-blocked", VersionID: seed.VersionID, LauncherOrigin: &origin, DomainFormat: format}); err == nil {
 				t.Fatal("fully denied format was still allocated")
 			}
 			if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, DomainFormat: format, RequestHost: origin.Host, RequestHTTPS: true, DurationMinutes: 5}); err == nil {
@@ -275,7 +275,7 @@ func TestScriptDomainDeniedLegacyCreationAndAddressMoveUseConcreteHost(t *testin
 	if _, err := scriptDeniedSettings(t, db, `{"deniedDomains":["b.example.test"]}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "blocked", VersionID: script.VersionID, BaseDomain: "example.test"}); err == nil {
+	if _, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "blocked", VersionID: script.VersionID, BaseDomain: "example.test"}); err == nil {
 		t.Fatal("legacy creation allocated a denied concrete host")
 	}
 	payload, _ := json.Marshal(map[string]any{"deniedDomains": []string{script.ShortCode + ".blocked.test"}})
@@ -328,7 +328,7 @@ func TestScriptDomainDeniedLegacyRootDoesNotDenyConcreteChild(t *testing.T) {
 			}
 			switch operation {
 			case "create":
-				created, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "allowed child", VersionID: script.VersionID, BaseDomain: "example.test"})
+				created, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "allowed child", VersionID: script.VersionID, BaseDomain: "example.test"})
 				if err != nil {
 					t.Fatalf("exact root deny must allow newly allocated child: %v", err)
 				}

@@ -87,7 +87,7 @@ func testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T, owned
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "synthetic consent", BaseDomain: host, VersionID: version.ID, SkipOwnerBindingCheck: true,
 	})
 	if err != nil {

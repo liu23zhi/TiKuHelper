@@ -28,7 +28,7 @@ func TestScriptShortAuthorizationHTTPUsesExplicitOwnerGrantOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "short-http", VersionID: version.ID, BaseDomain: "a.muioi.com"})
+	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "short-http", VersionID: version.ID, BaseDomain: "a.muioi.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

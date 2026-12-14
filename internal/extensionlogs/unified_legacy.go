@@ -16,6 +16,7 @@ import (
 	"strings"
 )
 
+var ErrLegacyRecord = errors.New("incomplete or invalid diagnostic history record")
 var errLegacyChanged = errors.New("diagnostic segment changed during read")
 
 type legacyFile struct {
@@ -167,7 +168,7 @@ func (f legacyFile) visitRows(ctx context.Context, root *os.Root, repair bool, u
 		// tail before maintenance can discard its original bytes.
 		if e != nil && e != io.EOF {
 			if !repair || e != bufio.ErrBufferFull {
-				return errors.New("incomplete or oversized diagnostic segment record")
+				return ErrLegacyRecord
 			}
 			if err = use(Record{}, nil); err != nil {
 				return err
@@ -189,7 +190,7 @@ func (f legacyFile) visitRows(ctx context.Context, root *os.Root, repair bool, u
 		if json.Unmarshal(line, &r) != nil || r.ReceivedAt.IsZero() || r.Time.IsZero() || r.UserID <= 0 ||
 			r.Seq <= last || !validLegacyPayload(r) || last != 0 && key != r.Session.key(r.UserID) {
 			if !repair {
-				return errors.New("invalid or mixed diagnostic segment record")
+				return ErrLegacyRecord
 			}
 			if e := use(Record{}, nil); e != nil {
 				return e

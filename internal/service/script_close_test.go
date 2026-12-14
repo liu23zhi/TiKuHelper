@@ -14,7 +14,7 @@ import (
 func activateEscrowCloseFixture(t *testing.T) (*gorm.DB, entity.User, ScriptListItem, entity.ScriptRunSession, ScriptRunSessionGrant) {
 	t.Helper()
 	db, owner, _, version := newManagedScriptFixture(t, 100)
-	item, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
 		Name: "close fixture", VersionID: version.ID, BaseDomain: "lease.example", BillingMode: entity.ScriptBillingModeEscrow,
 	})
 	if err != nil {

@@ -1,6 +1,10 @@
 package service
 
-import "github.com/itihey/tikuAdapter/internal/entity"
+import (
+	"strings"
+
+	"github.com/itihey/tikuAdapter/internal/entity"
+)
 
 const ApprovedDiagnosticAgreementVersion = "v1.0"
 
@@ -27,6 +31,22 @@ const approvedDiagnosticAgreementBody = `用户协议与必要运行日志告知
 
 五、联系和反馈
 登录后可在 TiKuHelper 的工单反馈中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
+
+// This template is offered to administrators for review. It is never
+// substituted for the immutable v1.0 release on startup.
+const configurableDiagnosticVersion = "v1.2-retention"
+const configurableDiagnosticHash = "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567"
+
+func ConfigurableDiagnosticTemplate() entity.AgreementContent {
+	tpl := ApprovedDiagnosticAgreementTemplate()
+	tpl.Version = configurableDiagnosticVersion
+	tpl.Body = strings.NewReplacer(
+		"版本：v1.0", "版本："+tpl.Version,
+		"二、诊断日志", "普通浏览器扩展和多浏览器客户端需要先签收当前协议。撤回后将停止搜题、查询服务器状态和诊断回传等联网功能，仍可读取协议并重新签收。创建考试模式脚本指令时需单独签收，服务端记录创建账号、签收版本和时间。签收脚本不代替使用者对诊断回传的选择。\n\n二、诊断日志",
+		"服务端按实际接收时间最多保留 7×24 小时；诊断容量达到 10 GB 时先清理最旧记录。", "管理员可以分别设置诊断日志的保留天数和总容量。默认按服务端接收时间保留 7 天，总容量为 10 GB。任一非零上限达到时，优先清理最早收到的记录。天数为 0 时不按时间清理，容量为 0 时不按容量清理。两项均为 0 时，日志可能无限期保留。",
+	).Replace(tpl.Body)
+	return tpl
+}
 
 var approvedDiagnosticAgreementHash = AgreementContentHash(approvedDiagnosticAgreementBody)
 
@@ -60,9 +80,10 @@ func isDiagnosticStatusAgreement(version, contentHash string) bool {
 // A future release of the exact v1.1 notice retains the existing event receipt
 // permission, but requiring current consent is still the caller's job.
 func isDiagnosticReceiptAgreement(version, contentHash string) bool {
-	return IsApprovedDiagnosticAgreement(version, contentHash) || isDiagnosticStatusAgreement(version, contentHash)
+	return IsApprovedDiagnosticAgreement(version, contentHash) || isDiagnosticStatusAgreement(version, contentHash) ||
+		(version == configurableDiagnosticVersion && contentHash == configurableDiagnosticHash)
 }
 
 func isReservedDiagnosticAgreementVersion(version string) bool {
-	return version == ApprovedDiagnosticAgreementVersion || version == approvedDiagnosticStatusAgreementVersion
+	return version == ApprovedDiagnosticAgreementVersion || version == approvedDiagnosticStatusAgreementVersion || version == configurableDiagnosticVersion
 }

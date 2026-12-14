@@ -937,6 +937,9 @@ func serveScriptEXE(c *gin.Context, version entity.ScriptVersion) {
 func writeScriptError(c *gin.Context, err error, fallback string) {
 	status, message := http.StatusInternalServerError, fallback
 	switch {
+	case errors.Is(err, service.ErrScriptAgreementRequired):
+		c.JSON(http.StatusForbidden, gin.H{"code": "SCRIPT_AGREEMENT_REQUIRED", "message": "此脚本没有签收记录，请重新创建并签收用户协议。"})
+		return
 	case errors.Is(err, service.ErrScriptDomainDenied):
 		value, _ := c.Get("user")
 		if user, ok := value.(*entity.User); ok && user != nil && user.ID > 0 {

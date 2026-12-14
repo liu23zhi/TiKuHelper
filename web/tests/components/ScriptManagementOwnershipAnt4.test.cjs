@@ -41,6 +41,8 @@ api.exports = {
     if (!holdReads) return Promise.resolve(okay(listFixture))
     return new Promise(resolve => reads.push({ params, resolve }))
   },
+  getScriptCreationAgreement: async () => okay({ userId: user.getStoredCurrentUser().id, accepted: true,
+    agreement: { version: 'v-test', summary: '示例条款', content_hash: 'a'.repeat(64), body: '协议测试正文' } }),
   async getScriptVersions() {
     if (!nextVersionRead) return okay(versionsFixture)
     const read = nextVersionRead
@@ -196,6 +198,35 @@ test('EXE version history shows latest success and two previous native uploads, 
   assert.deepEqual(versionLabels(reopened), after)
 })
 
+function signScriptAgreement() {
+  const box = document.querySelector('[data-script-sign]')
+  assert.ok(box && !box.checked && !box.disabled)
+  box.click()
+}
+
+test('creating a script needs explicit current consent on each new editor and resets on conflict', async () => {
+  holdWrites = true
+  const { state } = await open(admin, 'self')
+  state.openCreate()
+  await settle()
+  state.setFormField('name', '签收测试')
+  await state.handleSubmit()
+  assert.equal(writes.length, 0)
+  assert.match(document.body.textContent, /协议测试正文/)
+  signScriptAgreement()
+  const result = state.handleSubmit()
+  assert.deepEqual(writes[0].payload.agreement, { accepted: true, version: 'v-test', content_hash: 'a'.repeat(64) })
+  writes[0].resolve({ status: 409, data: { code: 'SCRIPT_AGREEMENT_REQUIRED' } })
+  await result
+  await settle()
+  assert.equal(document.querySelector('[data-script-sign]').checked, false)
+  assert.equal(state.form.name, '签收测试')
+  state.retireEditor()
+  state.openCreate()
+  await settle()
+  assert.equal(document.querySelector('[data-script-sign]').checked, false)
+})
+
 test('open create editor submits without pinning an EXE when the release changes', async () => {
   const active = nativeRelease(9, 'same-label', true)
   const newer = nativeRelease(12, 'same-label', true)
@@ -206,6 +237,7 @@ test('open create editor submits without pinning an EXE when the release changes
   await settle()
   assert.doesNotMatch(document.body.querySelector('.ant-modal').textContent, /EXE 版本/)
   state.setFormField('name', '并发发布测试')
+  signScriptAgreement()
   versionsFixture = [newer, { ...active, isCurrent: false }]
   await refreshScriptPage(page)
   await settle()
@@ -931,9 +963,10 @@ test('both script views create a launcher without user-supplied address, scheme 
     state.openCreate()
     await settle()
     const modal = document.querySelector('.ant-modal')
-    assert.doesNotMatch(modal.textContent, /添加域名|协议|说明/)
+    assert.doesNotMatch(modal.textContent, /添加域名|域名协议|脚本说明/)
     assert.equal(modal.querySelector('input[placeholder="子域"]'), null)
     state.setFormField('name', '随机地址')
+    signScriptAgreement()
     const operation = state.handleSubmit()
     const write = writes.at(-1)
     assert.ok(write)
@@ -1176,6 +1209,7 @@ test('script save deduplicates clicks and retains the idempotency key only for a
   state.openCreate()
   await settle()
   state.setFormField('name', '合成脚本')
+  signScriptAgreement()
   const editor = scriptEditor(page)
   editor.vm.$emit('ok')
   editor.vm.$emit('ok')
@@ -1206,6 +1240,7 @@ test('script save feedback explains correctable failures without exposing the re
   state.openCreate()
   await settle()
   state.setFormField('name', '待修正的脚本')
+  signScriptAgreement()
   const editor = scriptEditor(page)
   const privateText = 'PRIVATE_BACKEND_FIXTURE /internal/config.sql'
   for (const [status, code, expected] of [
@@ -1240,6 +1275,7 @@ test('script save feedback never renders the HTTPS error response text', async (
   state.openCreate()
   await settle()
   state.setFormField('name', '保留 HTTPS 草稿')
+  signScriptAgreement()
   const pending = state.handleSubmit()
   writes[0].resolve({ status: 400, data: { code: 'SCRIPT_LAUNCHER_HTTPS_REQUIRED', message: 'PRIVATE_HTTPS_DETAIL' } })
   await pending
@@ -1255,6 +1291,7 @@ test('script save feedback is safe for rejected, unknown and ambiguous responses
   state.openCreate()
   await settle()
   state.setFormField('name', '保留草稿')
+  signScriptAgreement()
   const submit = async (method, value, expected) => {
     const pending = state.handleSubmit()
     writes.at(-1)[method](value)
@@ -1371,6 +1408,8 @@ test('redeeming sends code only to redemption; creation uses entitlement and edi
   state.openCreate()
   state.setFormField('billingMode', 'activation_code')
   state.setFormField('name', '一次合成脚本')
+  await settle()
+  signScriptAgreement()
   state.setFormField('runDurationMinutes', 35)
   state.setFormField('notifyOnDenied', true)
   await settle()
@@ -1462,6 +1501,7 @@ test('script interaction settings apply the admin default and validate the visib
   assert.ok(document.querySelector('[data-script-shortcut="exitKey"]'))
   assert.equal(document.querySelector('[data-script-shortcut="panelKey"]'), null)
   state.setFormField('name', '本地设置回归')
+  signScriptAgreement()
   editor.vm.$emit('ok')
   assert.equal(writes.length, 0, 'manual answer requires a shortcut')
   assert.equal(recordInteractionKey(answerKey, 'k', { altKey: true, ctrlKey: true }).defaultPrevented, true)
@@ -1540,6 +1580,7 @@ test('script interaction settings save a manual question limit and explicit deep
   recordInteractionKey(document.querySelector('[data-script-shortcut="answerKey"]'), 'F7')
   document.querySelector('[data-script-deep-thinking]').click()
   state.setFormField('name', '每次六题的脚本')
+  signScriptAgreement()
   await settle()
   editor.vm.$emit('ok')
   assert.equal(writes[0].payload.parameters['common.settings.windows-manual-answer-count'], 6)
@@ -1669,6 +1710,7 @@ test('script interaction settings save full admin defaults and apply them to new
   assert.equal(userPage.find('[data-script-admin-answer-save]').exists(), false)
   assert.equal(document.querySelector('[data-script-parameter-preview]'), null)
   state.setFormField('name', '继承管理员默认值的新脚本')
+  signScriptAgreement()
   scriptEditor(userPage).vm.$emit('ok')
   assert.deepEqual(writes[0].payload.parameters, {
     'common.settings.windows-answer-mode': 'manual', 'common.settings.windows-answer-key': 'Ctrl+K',
@@ -1712,6 +1754,7 @@ test('script interaction settings keep an auto preset count for manual mode and 
   recordInteractionKey(document.querySelector('[data-script-shortcut="answerKey"]'), 'F7')
   document.querySelector('[data-script-deep-thinking]').click()
   state.setFormField('name', '覆盖管理员预置')
+  signScriptAgreement()
   await settle()
   scriptEditor(page).vm.$emit('ok')
   assert.equal(writes[0].payload.parameters['common.settings.windows-manual-answer-count'], 3)
@@ -1722,6 +1765,7 @@ test('script interaction settings keep an auto preset count for manual mode and 
   state.openCreate()
   await settle()
   state.setFormField('name', '自动答题不下发题数')
+  signScriptAgreement()
   scriptEditor(page).vm.$emit('ok')
   assert.equal(Object.hasOwn(writes[1].payload.parameters, 'common.settings.windows-manual-answer-count'), false)
   assert.equal(writes[1].payload.parameters['cx.new.study.deepThinking'], false)
@@ -1738,6 +1782,7 @@ test('script interaction settings let a user explicitly choose if the read fails
   const editor = scriptEditor(page)
   assert.match(document.body.textContent, /未能读取管理员预置/)
   state.setFormField('name', '模式读取失败时的脚本')
+  signScriptAgreement()
   editor.vm.$emit('ok')
   assert.equal(writes.length, 0)
   document.querySelector('[data-script-answer-mode] [value="auto"]').click()

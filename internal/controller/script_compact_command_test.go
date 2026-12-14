@@ -28,7 +28,7 @@ func TestLongLocatorStartsWithoutHeaderAndLegacyHeaderRemainsCompatible(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "compact", VersionID: version.ID, LauncherOrigin: &service.ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "compact", VersionID: version.ID, LauncherOrigin: &service.ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

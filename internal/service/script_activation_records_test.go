@@ -47,7 +47,7 @@ func TestScriptActivationDeleteRestoresOnlyUnredeemedRuntime(t *testing.T) {
 			}
 			input := CreateUserScriptInput{Name: "first binding", VersionID: version.ID, BaseDomain: "lease.example",
 				BillingMode: entity.ScriptBillingModeActivation, EntitlementID: grant.ID}
-			first, err := CreateUserScriptWithDB(db, owner, input)
+			first, err := createSignedScriptFixture(t, db, owner, input)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +133,7 @@ func TestScriptActivationDeleteRestoresOnlyUnredeemedRuntime(t *testing.T) {
 				t.Fatalf("could not claim same code again: id=%d err=%v", again.ID, err)
 			}
 			input.Name = "second binding"
-			second, err := CreateUserScriptWithDB(db, owner, input)
+			second, err := createSignedScriptFixture(t, db, owner, input)
 			if err != nil || second.ID == first.ID {
 				t.Fatalf("could not bind code to replacement: script=%d err=%v", second.ID, err)
 			}
@@ -159,7 +159,7 @@ func TestScriptActivationRecordsProjectLegacyAndRollbackFailedWrite(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := CreateUserScriptWithDB(db, owner, CreateUserScriptInput{Name: "legacy binding", VersionID: version.ID,
+	first, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "legacy binding", VersionID: version.ID,
 		BaseDomain: "lease.example", BillingMode: entity.ScriptBillingModeActivation, EntitlementID: grant.ID})
 	if err != nil {
 		t.Fatal(err)

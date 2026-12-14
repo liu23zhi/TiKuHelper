@@ -92,13 +92,13 @@ func TestExtensionLogsUploadReadAndConfigure(t *testing.T) {
 	}
 	c, raw := call("GET", adm+"/settings", "", "", "admin")
 	var p extensionlogs.Policy
-	if c != 200 || json.Unmarshal([]byte(raw), &p) != nil || p != (extensionlogs.Policy{Enabled: true, RetentionDays: 7, MaxGB: 10}) {
+	if c != 200 || json.Unmarshal([]byte(raw), &p) != nil || p != (extensionlogs.Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}) {
 		t.Fatalf("defaults %d %s", c, raw)
 	}
 	if c, _ = call("PUT", adm+"/settings", `{"enabled":false,"retention_days":5,"max_gb":3}`, "", "user"); c != 403 {
 		t.Fatalf("nonadmin edit %d", c)
 	}
-	if c, _ = call("PUT", adm+"/settings", `{"enabled":false,"retention_days":0,"max_gb":3}`, "", "admin"); c != 400 {
+	if c, _ = call("PUT", adm+"/settings", `{"enabled":false,"retention_days":-1,"max_gb":3}`, "", "admin"); c != 400 {
 		t.Fatalf("invalid policy %d", c)
 	}
 	if c, raw = call("PUT", adm+"/settings", `{"enabled":false,"retention_days":5,"max_gb":3}`, "", "admin"); c != 200 || !strings.Contains(raw, `"max_gb":3`) {

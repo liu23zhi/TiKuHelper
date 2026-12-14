@@ -92,7 +92,7 @@ func (s *Store) AppendClientStatusReport(owner int32, deviceID string, report Cl
 	}
 	// 顺带清掉超过留存期的记录：状态文件是「当前值」，
 	// 一台几个月没出现的设备不该永久占着一行。
-	cut := s.now().UTC().Add(-time.Duration(min(p.RetentionDays, 7)) * 24 * time.Hour)
+	cut := p.cutoff(s.now().UTC())
 	for id, rec := range records {
 		if !rec.ReceivedAt.After(cut) {
 			delete(records, id)
@@ -125,7 +125,7 @@ func (s *Store) ClientStatusReports(owner int32) (map[string]ClientStatusReport,
 	// Apply the TTL to reads even if this owner never writes again. Do not
 	// rewrite historical files, treat unmarked reports as evidence, or
 	// surface unrecognized error strings.
-	cut := s.now().UTC().Add(-time.Duration(min(p.RetentionDays, 7)) * 24 * time.Hour)
+	cut := p.cutoff(s.now().UTC())
 	for id, rec := range records {
 		if rec.EvidenceVersion != clientStatusEvidenceVersion || !validDevice(id) || !rec.ReceivedAt.After(cut) {
 			continue

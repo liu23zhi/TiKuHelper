@@ -86,7 +86,7 @@ test('real form saves bounded integers, preserves a draft on failure and reports
   }
   const w = await open(); assert.match(w.text(), /暂无客户端诊断日志/)
   const days = w.get('#extension-log-retention'), size = w.get('#extension-log-size')
-  await days.setValue('0'); assert.ok(by(w, 'save').element.disabled)
+  await days.setValue('-1'); assert.ok(by(w, 'save').element.disabled)
   await days.setValue('6'); await size.setValue('2'); await w.get('#extension-log-enabled').setValue(false); await w.get('form[aria-label="回传与保留设置"]').trigger('submit'); await settle()
   assert.match(w.text(), /无法确认保留设置已完全应用，请刷新页面后核实。/)
   assert.doesNotMatch(w.text(), /尚未保存|设置已保存/)
@@ -274,4 +274,53 @@ test('stale diagnostic device responses disappear on a filter or privilege chang
   next.resolve(reply); await settle()
   assert.equal(w.find('[data-device-status]').exists(), false)
   assert.ok(!w.text().includes(known))
+})
+
+test('zero limits and decimal storage units survive save and reload, including the legacy GB form', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  respond = c => c.path === receipts ? status({ entries: [] }) : status(c.data)
+  const w = await open()
+  const days = w.get('#extension-log-retention'), size = w.get('#extension-log-size'), unit = w.get('#extension-log-unit')
+  assert.equal(unit.element.value, 'GB')
+  for (const [daysValue, sizeValue, sizeUnit] of [[0,0,'TB'], [0,500,'KB'], [365,12,'MB'], [30,2,'TB']]) {
+    await days.setValue(String(daysValue)); await size.setValue(String(sizeValue)); await unit.setValue(sizeUnit)
+    assert.equal(by(w, 'save').element.disabled, false)
+    await w.get('form[aria-label="回传与保留设置"]').trigger('submit'); await settle()
+    assert.deepEqual(calls.filter(c => c.method === 'put').at(-1).data, { enabled: true, retention_days: daysValue, max_size: sizeValue, max_unit: sizeUnit })
+    assert.equal(unit.element.value, sizeUnit)
+    assert.equal(by(w, 'save').element.disabled, true)
+  }
+  await size.setValue(''); assert.equal(by(w, 'save').element.disabled, true)
+})
+
+test('unavailable receipts identify storage issues without showing internal error text', async () => {
+  defaultPolicy = { enabled: true, retention_days: 0, max_size: 0, max_unit: 'KB' }
+  respond = () => status({ code: 'diagnostic_unavailable', reason: 'storage', message: 'PRIVATE_DIR' }, 503)
+  const w = await open()
+  assert.match(w.text(), /诊断存储/)
+  assert.doesNotMatch(w.text(), /PRIVATE_DIR|暂无客户端诊断日志/)
+})
+
+test('partial preview shows classified events and blocks incomplete exports until a clean refresh', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  respond = () => status({ entries: [event('sync.success')], incomplete: true })
+  const w = await open()
+  assert.match(w.get('tbody').text(), /同步成功/)
+  assert.match(w.text(), /部分历史日志损坏/)
+  assert.equal(by(w, 'export').element.disabled, true)
+  respond = () => status({ entries: [] })
+  await by(w, 'refresh').trigger('click'); await settle()
+  assert.doesNotMatch(w.text(), /部分历史日志损坏/)
+  assert.equal(by(w, 'export').element.disabled, false)
+})
+
+test('a tiny capacity displays the saved limit and explains when the proof index cannot fit', async () => {
+  defaultPolicy = { enabled: true, retention_days: 0, max_gb: 0 }
+  respond = c => c.path === receipts ? status({ entries: [] }) : status({ code: 'diagnostic_capacity', policy: c.data }, 409)
+  const w = await open()
+  await w.get('#extension-log-unit').setValue('KB')
+  await w.get('#extension-log-size').setValue('1')
+  await w.get('form[aria-label="回传与保留设置"]').trigger('submit'); await settle()
+  assert.match(w.text(), /容量不足以保留回执索引/)
+  assert.equal(by(w, 'save').element.disabled, true)
 })

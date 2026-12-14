@@ -24,7 +24,7 @@ func TestFileStoreSessionsPolicyPagingAndExpiry(t *testing.T) {
 	now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 	st.now = func() time.Time { return now }
 	p, e := st.Policy()
-	if e != nil || p != (Policy{true, 7, 10}) {
+	if e != nil || p != (Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}) {
 		t.Fatalf("bad defaults %+v %v", p, e)
 	}
 	a, b := testSession("device-fixture", launchA), testSession("device-fixture", launchB)
@@ -85,7 +85,7 @@ func TestFileStoreSessionsPolicyPagingAndExpiry(t *testing.T) {
 	if _, e = st.Read("", 10, Filter{DeviceID: "../bad"}); e != ErrCursor {
 		t.Fatal(e)
 	}
-	if e = st.SetPolicy(Policy{false, 1, 2}); e != nil {
+	if e = st.SetPolicy(Policy{Enabled: false, RetentionDays: 1, MaxSize: 2}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = st.Start(17, testSession("would-not-open", launchB)); e != ErrDisabled {
@@ -99,7 +99,7 @@ func TestFileStoreSessionsPolicyPagingAndExpiry(t *testing.T) {
 	}
 	st = New(dir)
 	st.now = func() time.Time { return now }
-	if q, e := st.Policy(); e != nil || q != (Policy{false, 1, 2}) {
+	if q, e := st.Policy(); e != nil || q != (Policy{Enabled: false, RetentionDays: 1, MaxSize: 2}) {
 		t.Fatal(q, e)
 	}
 	now = now.Add(25 * time.Hour)
@@ -119,7 +119,7 @@ func TestCapacityAndUnexpectedInput(t *testing.T) {
 	st.segmentBytes = 500
 	now := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	st.now = func() time.Time { return now }
-	if e := st.SetPolicy(Policy{true, 7, 1}); e != nil {
+	if e := st.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 1}); e != nil {
 		t.Fatal(e)
 	}
 	for i := 1; i <= 12; i++ {
@@ -283,7 +283,7 @@ func TestLegacyLogPolicyEnableDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 		p, err := New(dir).Policy()
-		if err != nil || p.Enabled != tc.enabled || p.RetentionDays != 8 || p.MaxGB != 2 {
+		if err != nil || p.Enabled != tc.enabled || p.RetentionDays != 8 || p.MaxSize != 2 {
 			t.Fatal("stored policy enable/default mismatch")
 		}
 	}

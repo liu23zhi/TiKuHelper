@@ -60,10 +60,14 @@ func TestScriptRemoteDestructRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	jwtOwner, jwtAdmin := util.GenerateJwtForUser(owner.ID, password), util.GenerateJwtForUser(admin.ID, password)
+	release, err := (service.AgreementStore{DB: db}).Current()
+	if err != nil {
+		t.Fatal(err)
+	}
 	createScriptWithAuth := func(t *testing.T, token, name string) service.ScriptListItem {
 		t.Helper()
 		req := httptest.NewRequest("POST", "https://console.example/api/scripts", strings.NewReader(fmt.Sprintf(
-			`{"name":%q,"versionId":%d,"baseDomain":"destruct.example"}`, name, version.ID)))
+			`{"name":%q,"versionId":%d,"baseDomain":"destruct.example","agreement":{"accepted":true,"version":%q,"content_hash":%q}}`, name, version.ID, release.Version, service.AgreementContentHash(release.Body))))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

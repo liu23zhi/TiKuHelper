@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
@@ -299,6 +300,22 @@ func diagnosticReceiptFilter(c *gin.Context) (extensionlogs.Filter, bool) {
 	return f, f.Valid()
 }
 
+// Return only stable categories to the administrator. Filesystem paths and
+// SQLite errors can contain private identifiers.
+func adminReceiptReadError(c *gin.Context, err error) {
+	reason := "read"
+	switch {
+	case errors.Is(err, extensionlogs.ErrReceiptPath), errors.Is(err, fs.ErrPermission):
+		reason = "storage"
+	case errors.Is(err, extensionlogs.ErrPolicy):
+		reason = "policy"
+	case errors.Is(err, extensionlogs.ErrLegacyRecord):
+		reason = "history"
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusServiceUnavailable, gin.H{"code": "diagnostic_unavailable", "reason": reason})
+}
+
 func AdminDiagnosticReceiptLogs(c *gin.Context) {
 	f, ok := diagnosticReceiptFilter(c)
 	n, err := strconv.Atoi(c.DefaultQuery("limit", "50"))
@@ -306,13 +323,13 @@ func AdminDiagnosticReceiptLogs(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_filter"})
 		return
 	}
-	page, err := extensionLogFiles.ReadUnified(c.Request.Context(), f, n, c.Query("cursor"))
+	page, err := extensionLogFiles.ReadAdminPreview(c.Request.Context(), f, n, c.Query("cursor"))
 	if errors.Is(err, extensionlogs.ErrCursor) {
 		c.JSON(http.StatusGone, gin.H{"code": "diagnostic_cursor_expired"})
 		return
 	}
 	if err != nil {
-		diagnosticReceiptError(c, err)
+		adminReceiptReadError(c, err)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -335,14 +352,14 @@ func AdminExportDiagnosticReceiptLogs(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		diagnosticReceiptError(c, err)
+		adminReceiptReadError(c, err)
 		return
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	for _, row := range rows {
 		if err = enc.Encode(row); err != nil {
-			diagnosticReceiptError(c, err)
+			adminReceiptReadError(c, err)
 			return
 		}
 	}

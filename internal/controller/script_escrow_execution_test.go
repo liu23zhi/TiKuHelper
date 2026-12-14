@@ -62,7 +62,7 @@ func TestEscrowExecutionSearchClaimsBeforeCallingProvider(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			script, err := service.CreateUserScriptWithDB(db, user, service.CreateUserScriptInput{
+			script, err := createSignedScriptFixture(t, db, user, service.CreateUserScriptInput{
 				Name: "fixture", VersionID: version.ID, BaseDomain: "fixture.test", BillingMode: entity.ScriptBillingModeEscrow,
 			})
 			if err != nil {

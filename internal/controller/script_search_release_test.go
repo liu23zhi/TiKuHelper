@@ -30,7 +30,7 @@ func TestScriptSearchPaidIdempotencyReplayAfterDebtAndHardQuota(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := service.CreateUserScriptWithDB(db, user, service.CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "fixture.test"})
+	script, err := createSignedScriptFixture(t, db, user, service.CreateUserScriptInput{Name: "fixture", VersionID: version.ID, BaseDomain: "fixture.test"})
 	if err != nil {
 		t.Fatal(err)
 	}

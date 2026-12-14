@@ -54,7 +54,7 @@ func TestScriptPathAuthorityKeepsAPIOutsideLauncherRouting(t *testing.T) {
 	}
 	create := func(format string) service.ScriptListItem {
 		t.Helper()
-		item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+		item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
 			Name: format, VersionID: release.ID, DomainFormat: format, SkipOwnerBindingCheck: true,
 			LauncherOrigin: &service.ScriptLauncherOrigin{Host: shared, HTTPS: true},
 		})

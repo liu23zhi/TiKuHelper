@@ -28,7 +28,7 @@ func TestScriptAddressHeadProbeIsReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{Name: "probe", VersionID: version.ID, DomainFormat: "*.probe.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.probe.test", HTTPS: true}})
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "probe", VersionID: version.ID, DomainFormat: "*.probe.test", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "site.probe.test", HTTPS: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
