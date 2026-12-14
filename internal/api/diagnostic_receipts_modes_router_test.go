@@ -138,7 +138,7 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 		return enrolled.DeviceID, enrolled.Credential
 	}
 	_, ordinaryProof := enrollFrom(address)
-	call(http.MethodPost, "/api/agreements/consents", ordinary, ordinaryProof, "", `{"version":"v1.0"}`, http.StatusOK)
+	call(http.MethodPost, "/api/agreements/consents", ordinary, ordinaryProof, "", fmt.Sprintf(`{"version":%q}`, template.Version), http.StatusOK)
 	examDevice, examProof := enrollFrom(address)
 	otherExamDevice, otherExamProof := enrollFrom(address)
 	const receiptBase = "/api/extension-logs"
@@ -204,10 +204,10 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	decision := func(fx fixture, action, requestID string, epoch int64) {
 		t.Helper()
 		digest := service.AgreementContentHash(template.Body)
-		body := fmt.Sprintf(`{"version":"v1.0","content_hash":%q,"epoch":%d,"request_id":%q,"action":%q}`, digest, epoch, requestID, action)
+		body := fmt.Sprintf(`{"version":%q,"content_hash":%q,"epoch":%d,"request_id":%q,"action":%q}`, template.Version, digest, epoch, requestID, action)
 		w := call(http.MethodPost, decisionPath, fx.token, fx.proof, fx.identity, body, http.StatusOK)
 		var got service.AgreementDecisionState
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Version != "v1.0" || got.ContentHash != digest ||
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Version != template.Version || got.ContentHash != digest ||
 			got.DeviceID != fx.device || got.Epoch != epoch+1 || got.RequestID != requestID || got.Accepted != (action == "accept") {
 			t.Fatalf("unexpected explicit decision receipt: %v", err)
 		}
@@ -392,7 +392,7 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	const otherOwner, otherPeer, otherToken = int32(932), "127.0.0.2", "synthetic-t07-ordinary-another-owner"
 	seedHostAccount(t, db, otherOwner, otherToken, 4)
 	_, otherProof := enrollFrom(otherPeer)
-	callFrom(otherPeer, origin, http.MethodPost, "/api/agreements/consents", otherToken, otherProof, "", `{"version":"v1.0"}`, http.StatusOK)
+	callFrom(otherPeer, origin, http.MethodPost, "/api/agreements/consents", otherToken, otherProof, "", fmt.Sprintf(`{"version":%q}`, template.Version), http.StatusOK)
 	raw, _, _, payload := batch(fixtures[0], 1)
 	callFrom(otherPeer, origin, http.MethodPost, receiptBase+"/batches", otherToken, otherProof, "", payload, http.StatusOK)
 	rows, _, err := cold.ReadReceipts(context.Background(), extensionlogs.Filter{UserID: otherOwner, Mode: raw.Mode, DeviceID: raw.DeviceID, LaunchID: raw.LaunchID}, 10, "")

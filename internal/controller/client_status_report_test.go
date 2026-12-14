@@ -230,7 +230,7 @@ func TestUploadClientStatusReportCurrentAgreementDoesNotAuthorizeStatus(t *testi
 	call(false, auth, proof, http.StatusForbidden, `{"code":"https_required","operation":"diagnostic_receipt"}`)
 	call(true, auth, "", http.StatusUnauthorized, `{"code":"proof_required"}`)
 	call(true, auth, proof, http.StatusUnprocessableEntity, `{"code":"consent_required"}`)
-	if _, e = store.Accept(service.AgreementCredentials{Secret: proof, Authorization: auth, IP: "127.0.0.1"}, "v1.0"); e != nil {
+	if _, e = store.Accept(service.AgreementCredentials{Secret: proof, Authorization: auth, IP: "127.0.0.1"}, draft.Version); e != nil {
 		t.Fatal(e)
 	}
 	call(true, "Bearer "+otherToken, proof, http.StatusUnauthorized, `{"code":"proof_required"}`)

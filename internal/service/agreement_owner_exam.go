@@ -57,7 +57,7 @@ func examConsentRows(db *gorm.DB, ownerID *int32) *gorm.DB {
 // A valid exam consent may refer to other terms. These controls are
 // specifically for the notices that can govern diagnostic receipt uploads.
 func examDiagnosticConsentRelease(release entity.AgreementRelease) bool {
-	return ((release.Version != approvedDiagnosticStatusAgreementVersion && release.Version != configurableDiagnosticVersion) || release.Summary == approvedDiagnosticAgreementSummary) &&
+	return ((release.Version != approvedDiagnosticStatusAgreementVersion && release.Version != ApprovedDiagnosticAgreementVersion) || release.Summary == approvedDiagnosticAgreementSummary) &&
 		isDiagnosticReceiptAgreement(release.Version, AgreementContentHash(release.Body))
 }
 

@@ -108,7 +108,7 @@ func TestD04DeviceBindingNeedsAtomicProofAndDoesNotClaimLegacy(t *testing.T) {
 
 	d04TestApplyDecision(t, s, own, "accept", decisionFirst)
 	if _, d, err := AdmitD04DeviceHost(s.DB, own, primary, d04TestInstance); err == nil && d.Allowed {
-		t.Fatal("v1.0 admitted D04")
+		t.Fatal("default event notice admitted D04")
 	}
 	d04TestRowCount(t, s.DB, &entity.AccountDeviceBinding{}, 0)
 	d04TestRowCount(t, s.DB, &entity.D04DiagnosticDeviceBinding{}, 0)

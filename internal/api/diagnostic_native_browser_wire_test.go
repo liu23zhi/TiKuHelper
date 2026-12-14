@@ -72,7 +72,7 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 	const policy = base + "/receipt-policy"
 	seedHostAccount(t, db, owner, key, 4)
 	agreements := service.AgreementStore{DB: db}
-	requireBuiltInAgreementRelease(t, db)
+	release := requireBuiltInAgreementRelease(t, db)
 	_, proof, err := agreements.Enroll()
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 				t.Fatal("real Gin did not refuse native bytes before consent")
 			}
 			empty()
-			if _, err := agreements.Accept(service.AgreementCredentials{Secret: proof, Authorization: "Bearer " + key, IP: "127.0.0.1"}, "v1.0"); err != nil {
+			if _, err := agreements.Accept(service.AgreementCredentials{Secret: proof, Authorization: "Bearer " + key, IP: "127.0.0.1"}, release.Version); err != nil {
 				t.Fatal(err)
 			}
 			if got := call(http.MethodGet, policyPath, nil, http.StatusOK); string(got) != `{"enabled":true,"transport":"receipt-v1"}` {

@@ -83,7 +83,7 @@ func diagnosticConsentLocked(tx *gorm.DB, c AgreementCredentials, status bool) (
 	if err != nil {
 		return diagnosticConsentGrant{}, err
 	}
-	if !current.state.Accepted || ((release.Version == approvedDiagnosticStatusAgreementVersion || release.Version == configurableDiagnosticVersion) && release.Summary != approvedDiagnosticAgreementSummary) {
+	if !current.state.Accepted || ((release.Version == approvedDiagnosticStatusAgreementVersion || release.Version == ApprovedDiagnosticAgreementVersion) && release.Summary != approvedDiagnosticAgreementSummary) {
 		return diagnosticConsentGrant{}, ErrDiagnosticConsent
 	}
 	if status {

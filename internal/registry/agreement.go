@@ -24,7 +24,7 @@ const (
 	defaultAgreementReleaseMarker = "agreement_default_v1_release_initialized"
 )
 
-// EnsureDefaultAgreementRelease publishes the approved v1.0 in an empty
+// EnsureDefaultAgreementRelease publishes the built-in notice in an empty
 // agreement workspace, and also handles the untouched seed from older builds.
 // It does not restore a discarded legacy seed, publish administrator drafts,
 // change release history, or record consent.
@@ -66,6 +66,9 @@ func EnsureDefaultAgreementRelease(db *gorm.DB) error {
 				return err
 			}
 			template := service.ApprovedDiagnosticAgreementTemplate()
+			// Keep the original one-time marker and serialize the seed change and
+			// publication with the same transaction that locked the release head.
+			store := service.AgreementStore{DB: tx.Session(&gorm.Session{DisableNestedTransaction: true})}
 			var seed entity.AgreementDraft
 			switch {
 			case !legacyInitialized && len(drafts) == 0:
@@ -73,14 +76,22 @@ func EnsureDefaultAgreementRelease(db *gorm.DB) error {
 				if err := tx.Create(&seed).Error; err != nil {
 					return err
 				}
-			case legacyInitialized && len(drafts) == 1 &&
-				drafts[0].Revision == 1 && drafts[0].AgreementContent == template:
-				seed = drafts[0]
+			case legacyInitialized && len(drafts) == 1 && drafts[0].Revision == 1:
+				draft := drafts[0]
+				switch {
+				case draft.AgreementContent == template:
+					seed = draft
+				case service.IsLegacyDefaultAgreement(draft.AgreementContent):
+					updated, err := store.SaveDraft(draft.ID, draft.Revision, template)
+					if err != nil {
+						return err
+					}
+					seed = updated
+				}
 			}
 			if seed.ID != 0 {
 				// Publish participates in this transaction; a failure here or
 				// writing the marker rolls back the snapshot and draft removal.
-				store := service.AgreementStore{DB: tx.Session(&gorm.Session{DisableNestedTransaction: true})}
 				if _, err := store.Publish(seed.ID, seed.Revision); err != nil {
 					return err
 				}

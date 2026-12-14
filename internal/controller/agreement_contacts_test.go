@@ -87,13 +87,13 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 	}
 	body := call("GET", "/admin/template", "", 200)
 	var tpl entity.AgreementContent
-	if json.Unmarshal([]byte(body), &tpl) != nil ||
+	if json.Unmarshal([]byte(body), &tpl) != nil || tpl != flexible ||
 		!service.IsApprovedDiagnosticAgreement(tpl.Version, service.AgreementContentHash(tpl.Body)) ||
 		service.IsApprovedDiagnosticAgreement(tpl.Version, service.AgreementContentHash(tpl.Body+"\n")) ||
 		service.IsApprovedDiagnosticAgreement("unapproved", service.AgreementContentHash(tpl.Body)) {
 		t.Fatal("template's exact version and body hash must bind the T08 authorization gate")
 	}
-	for _, rule := range []string{"故障", "24 小时", "7×24 小时", "10 GB", "/agreement-support", "received_at", "不用于营销"} {
+	for _, rule := range []string{"故障", "24 小时", "默认按服务端接收时间保留 7 天", "10 GB", "无限期保留", "单独签收", "查询服务器状态", "/agreement-support", "received_at", "不用于营销"} {
 		if !strings.Contains(tpl.Body, rule) {
 			t.Fatalf("approved notice is missing %s", rule)
 		}

@@ -651,16 +651,16 @@ test('T06 contact panel is administrator-owned, validates saves and confirms the
   assert.match(w.text(), /公开联系方式已保存/)
 })
 
-test('T06 loads the approved body template into a draft preview without publishing or saving it', async () => {
-  respond = c => c.path === base + '/templates/diagnostics-v1' && ok({ version: 'v1.0', summary: '用户协议与必要运行日志告知', body: '已批准的完整正文' })
+test('the single default template loads the retention notice without saving or publishing', async () => {
+  respond = c => c.path === base + '/templates/diagnostics-v1' && !c.params &&
+    ok({ version: 'v1.2-retention', summary: '用户协议与必要运行日志告知', body: '日志可能无限期保留。' })
   const w = await open()
+  assert.doesNotMatch(w.text(), /v1\.0 模板/)
   await click(w, 'diagnostics-template')
-  const d = modal()
-  assert.equal(d.get('#agreement-version').element.value, 'v1.0')
-  assert.equal(d.get('#agreement-body').element.value, '已批准的完整正文')
+  assert.equal(modal().get('#agreement-version').element.value, 'v1.2-retention')
+  assert.match(modal().get('#agreement-body').element.value, /无限期保留/)
   assert.deepEqual(mutateCalls(), [])
 })
-
 
 test('T06 public support opens before login and only renders public text from anonymous reads', async t => {
   const seen = []
@@ -755,15 +755,5 @@ test('T06 never shows a partial comparison or retains old content on account cha
   assert.equal(document.querySelector('[role="dialog"]'), null)
   assert.equal(w.find('[aria-label="已选比较基准"]').exists(), false)
   assert.doesNotMatch(document.body.textContent, /另一个账号不可见的正文/)
-  assert.deepEqual(mutateCalls(), [])
-})
-
-test('configurable retention is available as a separate unpublished template', async () => {
-  respond = c => c.path === base + '/templates/diagnostics-v1' && c.params?.version === 'v1.2-retention' &&
-    ok({ version: 'v1.2-retention', summary: '用户协议与必要运行日志告知', body: '日志可能无限期保留。' })
-  const w = await open()
-  await click(w, 'configurable-template')
-  assert.equal(modal().get('#agreement-version').element.value, 'v1.2-retention')
-  assert.match(modal().get('#agreement-body').element.value, /无限期保留/)
   assert.deepEqual(mutateCalls(), [])
 })

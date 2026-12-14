@@ -66,13 +66,13 @@ func TestDiagnosticReceiptRoutesDoNotTreatOldOrLookalikeAgreementAsConsent(t *te
 		call("POST", base+"/batches", diagnosticFixtureBody, 403)
 	}
 	wantDisabled()
-	// Simulate an older archive whose v1.0 text predates the publication
+	// Simulate an older archive whose notice text predates the publication
 	// check. Only the isolated fixture mutates the immutable snapshot.
 	original := requireBuiltInAgreementRelease(t, db)
 	if err = db.Model(&original).Updates(map[string]any{"summary": "Archive", "body": "private fixture lookalike"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Accept(service.AgreementCredentials{Secret: proof, Authorization: authorization, IP: "127.0.0.1"}, "v1.0"); err != nil {
+	if _, err = s.Accept(service.AgreementCredentials{Secret: proof, Authorization: authorization, IP: "127.0.0.1"}, original.Version); err != nil {
 		t.Fatal(err)
 	}
 	wantDisabled()
@@ -117,7 +117,7 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	if _, err := s.SetPublicContacts(service.AgreementContacts{Channels: []service.AgreementContact{{Kind: "email", Value: "fixture@example.invalid"}}}); err != nil {
 		t.Fatal(err)
 	}
-	requireBuiltInAgreementRelease(t, db)
+	current := requireBuiltInAgreementRelease(t, db)
 	_, proof, err := s.Enroll()
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,9 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 	if _, err = os.Stat("logs/client"); !os.IsNotExist(err) {
 		t.Fatalf("unconfirmed upload created logs: %v", err)
 	}
-	check("POST", "/api/agreements/consents", auth, proof, `{"version":"v1.0"}`, 200)
+	check("POST", "/api/agreements/consents", auth, proof, `{"version":"v1.0"}`, 409)
+	policy(`{"enabled":false,"transport":"receipt-v1"}`)
+	check("POST", "/api/agreements/consents", auth, proof, `{"version":"`+current.Version+`"}`, 200)
 	policy(`{"enabled":true,"transport":"receipt-v1"}`)
 	check("POST", base+"/batches", auth, "", diagnosticFixtureBody, 401)
 	check("POST", base+"/batches", auth, "", ambiguousTime, 401)

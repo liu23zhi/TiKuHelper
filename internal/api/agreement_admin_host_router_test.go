@@ -113,7 +113,7 @@ func TestAgreementAdminReadsOnOrdinaryWebHosts(t *testing.T) {
 				if path == template {
 					var content entity.AgreementContent
 					if err := json.Unmarshal(w.Body.Bytes(), &content); err != nil ||
-						content.Version != "v1.0" || content.Summary == "" ||
+						content.Version != builtIn.Version || content.Body != builtIn.Body || content.Summary != builtIn.Summary ||
 						!service.IsApprovedDiagnosticAgreement(content.Version, service.AgreementContentHash(content.Body)) {
 						t.Error("response did not return the exact approved editable template")
 					}

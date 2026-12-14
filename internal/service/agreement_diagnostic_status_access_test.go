@@ -9,6 +9,15 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 )
 
+func newLegacyDecisionFixture(t *testing.T) AgreementStore {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/diagnostic-v1.0.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newDecisionFixtureWithTemplate(t, entity.AgreementContent{Version: "v1.0", Summary: approvedDiagnosticAgreementSummary, Body: string(raw)})
+}
+
 func statusReviewFixture(t *testing.T) entity.AgreementContent {
 	t.Helper()
 	b, err := os.ReadFile("testdata/d04-v1.1-review.txt")
@@ -31,7 +40,7 @@ func TestExactV11CurrentConsentPreservesReceiptCapability(t *testing.T) {
 		{name: "same version different body", change: true, want: ErrDiagnosticConsent},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newDecisionFixture(t)
+			s := newLegacyDecisionFixture(t)
 			owner := decisionFixtureOwner(t, s.DB, "receipt-fixture")
 			_, c := decisionFixtureDevice(t, s, owner)
 			if _, err := s.Accept(c, "v1.0"); err != nil {
@@ -69,7 +78,7 @@ func TestExactV11CurrentConsentPreservesReceiptCapability(t *testing.T) {
 }
 
 func TestDiagnosticStatusRequiresReviewedCurrentExplicitOwnerDecision(t *testing.T) {
-	s := newDecisionFixture(t)
+	s := newLegacyDecisionFixture(t)
 	owner := decisionFixtureOwner(t, s.DB, "status-owner")
 	foreign := decisionFixtureOwner(t, s.DB, "status-foreign")
 	dev, active := decisionFixtureDevice(t, s, owner)
@@ -133,7 +142,7 @@ func TestDiagnosticStatusRequiresReviewedCurrentExplicitOwnerDecision(t *testing
 }
 
 func TestDiagnosticStatusReservedReleaseIsExactAndContactOptional(t *testing.T) {
-	s := newDecisionFixture(t)
+	s := newLegacyDecisionFixture(t)
 	tpl := statusReviewFixture(t)
 	bad := tpl
 	bad.Body += "。"
@@ -181,7 +190,7 @@ func TestDiagnosticStatusReservedReleaseIsExactAndContactOptional(t *testing.T) 
 		t.Fatalf("active exact v1.1 must permit clearing optional contacts: %v", err)
 	}
 	if IsApprovedDiagnosticAgreement(tpl.Version, AgreementContentHash(tpl.Body)) {
-		t.Fatal("v1.0 predicate broadened")
+		t.Fatal("status notice matched the default notice")
 	}
 }
 
@@ -205,7 +214,7 @@ func seedHistoricalStatusRelease(t *testing.T, s AgreementStore, content entity.
 func TestDiagnosticStatusRejectsHistoricalV11WithUnreviewedContent(t *testing.T) {
 	for _, name := range []string{"body", "title"} {
 		t.Run(name, func(t *testing.T) {
-			s := newDecisionFixture(t)
+			s := newLegacyDecisionFixture(t)
 			draft := statusReviewFixture(t)
 			if name == "body" {
 				draft.Body += "。"
@@ -233,12 +242,12 @@ func TestDiagnosticStatusRejectsHistoricalV11WithUnreviewedContent(t *testing.T)
 }
 
 func TestConfigurableRetentionRequiresFreshExactConsent(t *testing.T) {
-	s := newDecisionFixture(t)
+	s := newLegacyDecisionFixture(t)
 	_, c := decisionFixtureDevice(t, s, decisionFixtureOwner(t, s.DB, "retention-owner"))
 	if _, err := s.Accept(c, "v1.0"); err != nil {
 		t.Fatal(err)
 	}
-	tpl := ConfigurableDiagnosticTemplate()
+	tpl := ApprovedDiagnosticAgreementTemplate()
 	if !isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body)) || isDiagnosticReceiptAgreement(tpl.Version, AgreementContentHash(tpl.Body+"!")) {
 		t.Fatal("unexpected digest")
 	}

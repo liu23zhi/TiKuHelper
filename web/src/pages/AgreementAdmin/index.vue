@@ -32,8 +32,7 @@
       <ConsolePanel title="协议草稿" description="保存草稿不会影响已发布版本或设备；审阅并发布后，草稿会从此列表移除。">
         <template #actions>
           <a-button data-action="refresh-drafts" :disabled="drafts.status === 'loading'" :onClick="owned(loadPage, 'drafts', 0)">刷新草稿</a-button>
-          <a-button data-action="configurable-template" :onClick="owned(openDiagnosticsTemplate, 'v1.2-retention')">载入可配置留存模板 v1.2-retention</a-button>
-          <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入已审定 v1.0 模板</a-button>
+          <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入默认协议模板</a-button>
           <a-button type="primary" data-action="create" :onClick="owned(openDialog, 'create')">新建草稿</a-button>
           <a-button danger data-action="batch-delete" :disabled="!selected.length" :onClick="owned(openDelete, null)">批量删除{{ selected.length ? '（' + selected.length + '）' : '' }}</a-button>
         </template>
@@ -633,17 +632,17 @@ function editPublishDraft(target) {
   closeDialog()
   openDialog('edit', target.id)
 }
-async function openDiagnosticsTemplate(expectedVersion = 'v1.0') {
+async function openDiagnosticsTemplate() {
   if (dialog.value) return
   openDialog('create')
   const target = dialog.value, owner = capture()
   const live = () => owner() && dialog.value === target
   target.loading = true; target.form = null
   try {
-    const result = await adminRequest(() => getDiagnosticAgreementTemplate(expectedVersion), owner)
+    const result = await adminRequest(getDiagnosticAgreementTemplate, owner)
     if (!live()) return
     const { version, summary, body } = result.data || {}
-    if (result.status !== 200 || version !== expectedVersion || !validContent({ version, summary, body })) {
+    if (result.status !== 200 || version !== 'v1.2-retention' || !validContent({ version, summary, body })) {
       throw new Error('diagnostics template unavailable')
     }
     target.form = { version, summary, body, revision: 0 }

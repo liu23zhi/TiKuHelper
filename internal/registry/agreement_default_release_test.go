@@ -2,6 +2,7 @@ package registry
 
 import (
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -32,8 +33,21 @@ func newAgreementBootstrapTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+func legacyDefaultTemplate(t *testing.T) entity.AgreementContent {
+	t.Helper()
+	body, err := os.ReadFile("../service/testdata/diagnostic-v1.0.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entity.AgreementContent{Version: "v1.0", Summary: "用户协议与必要运行日志告知", Body: string(body)}
+}
+
 func TestDefaultAgreementReleaseInitialization(t *testing.T) {
+	old := legacyDefaultTemplate(t)
 	template := service.ApprovedDiagnosticAgreementTemplate()
+	if template.Version != "v1.2-retention" || service.AgreementContentHash(template.Body) != "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567" {
+		t.Fatalf("wrong default template: %q", template.Version)
+	}
 	custom := entity.AgreementContent{Version: "custom", Summary: "existing", Body: "administrator draft"}
 	for _, tc := range []struct {
 		name               string
@@ -44,7 +58,12 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 		historyWithoutHead bool
 	}{
 		{name: "fresh-start", wantDefault: true},
-		{name: "untouched-legacy-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: template}}, wantDefault: true},
+		{name: "untouched-legacy-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: old}}, wantDefault: true},
+		{name: "edited-legacy-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: old}}},
+		{name: "unmarked-legacy-seed", drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: old}}},
+		{name: "same-version-different-body", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: old.Version, Summary: old.Summary, Body: old.Body + "!"}}}},
+		{name: "same-body-different-summary", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: old.Version, Summary: "我的草稿", Body: old.Body}}}},
+		{name: "untouched-current-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: template}}, wantDefault: true},
 		{name: "deleted-legacy-seed", legacy: true},
 		{name: "edited-legacy-draft", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: custom}}},
 		{name: "byte-identical-but-edited-legacy-draft", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: template}}},
@@ -100,7 +119,7 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 			switch {
 			case tc.wantDefault:
 				if err != nil || current.Version != template.Version || current.Summary != template.Summary || current.Body != template.Body || current.PublishedAt.IsZero() {
-					t.Fatalf("current is not the exact published built-in v1.0: version=%q id=%d published=%v, err=%v", current.Version, current.ID, current.PublishedAt, err)
+					t.Fatalf("current is not the exact published default: version=%q id=%d published=%v, err=%v", current.Version, current.ID, current.PublishedAt, err)
 				}
 				if tc.legacy && current.DraftID != wantDrafts[0].ID {
 					t.Fatalf("legacy draft was not used: draft ID %d, want %d", current.DraftID, wantDrafts[0].ID)
@@ -197,7 +216,7 @@ func TestDefaultAgreementReleaseInitializationRollsBackOnMarkerFailure(t *testin
 	if err := EnsureDefaultAgreementRelease(db); err != nil {
 		t.Fatal(err)
 	}
-	if release, err := store.Current(); err != nil || release.Version != "v1.0" {
+	if release, err := store.Current(); err != nil || release.Version != "v1.2-retention" {
 		t.Fatalf("bootstrap did not retry after rollback: version=%q err=%v", release.Version, err)
 	}
 }
@@ -228,7 +247,7 @@ func TestMariaDBAgreementReleaseInitialization(t *testing.T) {
 				if err := db.Create(&entity.SystemSetting{Key: defaultAgreementDraftMarker, Value: "1"}).Error; err != nil {
 					t.Fatal(err)
 				}
-				if err := db.Create(&entity.AgreementDraft{Revision: 1, AgreementContent: template}).Error; err != nil {
+				if err := db.Create(&entity.AgreementDraft{Revision: 1, AgreementContent: legacyDefaultTemplate(t)}).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -264,5 +283,44 @@ func TestMariaDBAgreementReleaseInitialization(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDefaultAgreementUpgradePreservesPublishedV10AndItsReceipts(t *testing.T) {
+	db := newAgreementBootstrapTestDB(t)
+	store := service.AgreementStore{DB: db}
+	old := legacyDefaultTemplate(t)
+	draft, err := store.SaveDraft(0, 0, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := store.Publish(draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := service.WebAgreementPrincipal{UserID: 21}
+	receipt, err := store.AcceptWebAgreement(owner, old.Version, service.AgreementContentHash(old.Body), time.Now().UTC(), "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := EnsureDefaultAgreementRelease(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, accepted, err := store.WebAgreementStatus(owner, time.Now().UTC())
+	if err != nil || current.ID != release.ID || current.Version != old.Version || current.Body != old.Body || accepted == nil || accepted.ReleaseID != receipt.ReleaseID || accepted.Subject != receipt.Subject || accepted.ContentHash != receipt.ContentHash {
+		t.Fatalf("existing release or consent changed: %v", err)
+	}
+	next, err := store.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Publish(next.ID, next.Revision); err != nil {
+		t.Fatal(err)
+	}
+	current, accepted, err = store.WebAgreementStatus(owner, time.Now().UTC())
+	if err != nil || current.Version != "v1.2-retention" || accepted != nil {
+		t.Fatalf("new terms inherited old consent: %v", err)
 	}
 }

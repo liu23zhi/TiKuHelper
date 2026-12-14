@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -80,6 +81,7 @@ type nativeExamPipeRelay struct {
 	input           io.Writer
 	token, identity string
 	proof, deviceID string
+	notice          entity.AgreementContent
 }
 
 type nativeExamPipeBatch struct {
@@ -96,6 +98,7 @@ func newNativeExamPipeRelay(t *testing.T, ctx context.Context, origin string, ro
 	lines.Buffer(make([]byte, 4096), nativeExamPipeLimit)
 	return &nativeExamPipeRelay{
 		t: t, ctx: ctx, origin: origin, lines: lines, input: input, token: token, identity: identity,
+		notice: service.ApprovedDiagnosticAgreementTemplate(),
 		client: &http.Client{Transport: transport, Timeout: 5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
@@ -204,7 +207,7 @@ func (r *nativeExamPipeRelay) run(ids ownedExamWireIDs, beforeAccept, ownerWithd
 	r.request("STATUS", false)
 	r.respond(http.StatusOK, r.call(http.MethodGet, "/api/agreements/decisions", nil, http.StatusOK, true))
 	r.request("NOTICE", false)
-	r.respond(http.StatusOK, r.call(http.MethodGet, "/api/agreements/current?version=v1.0", nil, http.StatusOK, true))
+	r.respond(http.StatusOK, r.call(http.MethodGet, "/api/agreements/current?version="+url.QueryEscape(r.notice.Version), nil, http.StatusOK, true))
 	r.marker("T07_NOTICE_REVIEWED")
 	r.policy(false) // real provider independently confirms reading has not conferred consent
 	beforeAccept()
@@ -217,8 +220,8 @@ func (r *nativeExamPipeRelay) run(ids ownedExamWireIDs, beforeAccept, ownerWithd
 		RequestID   string `json:"request_id"`
 		Action      string `json:"action"`
 	}
-	if err := json.Unmarshal(decision, &accept); err != nil || accept.Action != "accept" || accept.Version != "v1.0" ||
-		accept.Epoch != 0 || len(accept.ContentHash) != 64 || accept.RequestID != "86666666-6666-4666-8666-666666666666" {
+	if err := json.Unmarshal(decision, &accept); err != nil || accept.Action != "accept" || accept.Version != r.notice.Version ||
+		accept.Epoch != 0 || accept.ContentHash != service.AgreementContentHash(r.notice.Body) || accept.RequestID != "86666666-6666-4666-8666-666666666666" {
 		r.t.Fatal("native decision did not represent the separate fixed accept action")
 	}
 	r.respond(http.StatusOK, r.call(http.MethodPost, "/api/agreements/decisions", decision, http.StatusOK, true))
@@ -286,13 +289,14 @@ func (r *nativeExamPipeRelay) runD16Visible(beforeAccept func(), afterFirst func
 	r.request("STATUS", false)
 	status := r.call(http.MethodGet, decisionPath, nil, http.StatusOK, true)
 	var pending service.AgreementDecisionState
-	if !decode(status, &pending) || pending.DeviceID != r.deviceID || pending.Version != "v1.0" ||
+	if !decode(status, &pending) || pending.DeviceID != r.deviceID || pending.Version != r.notice.Version ||
+		pending.ContentHash != service.AgreementContentHash(r.notice.Body) ||
 		pending.Accepted || pending.Epoch != 0 || pending.DecidedAt != nil || pending.RequestID != "" {
 		r.t.Fatal("visible diagnostic did not begin from a fresh unaccepted installation")
 	}
 	r.respond(http.StatusOK, status)
 	r.request("NOTICE", false)
-	notice := r.call(http.MethodGet, "/api/agreements/current?version=v1.0", nil, http.StatusOK, true)
+	notice := r.call(http.MethodGet, "/api/agreements/current?version="+url.QueryEscape(r.notice.Version), nil, http.StatusOK, true)
 	var review struct {
 		Type            string     `json:"type"`
 		Version         string     `json:"version"`

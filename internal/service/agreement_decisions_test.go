@@ -12,6 +12,11 @@ import (
 
 func newDecisionFixture(t *testing.T) AgreementStore {
 	t.Helper()
+	return newDecisionFixtureWithTemplate(t, ApprovedDiagnosticAgreementTemplate())
+}
+
+func newDecisionFixtureWithTemplate(t *testing.T, content entity.AgreementContent) AgreementStore {
+	t.Helper()
 	db := newScriptTestDB(t)
 	sql, err := db.DB()
 	if err != nil {
@@ -29,7 +34,7 @@ func newDecisionFixture(t *testing.T) AgreementStore {
 	if _, err = s.SetPublicContacts(AgreementContacts{Channels: []AgreementContact{{Kind: "email", Value: "fixture@example.invalid"}}}); err != nil {
 		t.Fatal(err)
 	}
-	decisionFixturePublish(t, s, ApprovedDiagnosticAgreementTemplate())
+	decisionFixturePublish(t, s, content)
 	return s
 }
 

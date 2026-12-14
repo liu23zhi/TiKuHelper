@@ -89,7 +89,7 @@ func TestWebAgreementConsentSeparatesBrowserAccountAndDevice(t *testing.T) {
 		if view.Agreement == nil || view.Agreement.Version != initial.Version ||
 			view.Agreement.Body != initial.Body || view.Agreement.Hash != service.AgreementContentHash(initial.Body) ||
 			view.UserID != userID || view.Accepted || !view.AcceptedAt.IsZero() || view.AcceptedIP != nil {
-			t.Fatalf("first visit must show the exact built-in v1.0 without assuming consent (user=%d)", userID)
+			t.Fatalf("first visit must show the exact built-in notice without assuming consent (user=%d)", userID)
 		}
 	}
 	wantInitial(get(anonymousPath), 0)
@@ -219,5 +219,5 @@ func TestWebAgreementConsentSeparatesBrowserAccountAndDevice(t *testing.T) {
 		count("agreement_web_consents", "user_id = ?", a) != 3 {
 		t.Fatal("expiry must remove only browser receipts")
 	}
-	t.Log("startup v1.0 offered without consent; pre-login receipt=1; saved browser accepted; first account independent and recorded once; other account=false; banned appeal prerequisites preserved; stale=409; device/diagnostic rows=0; expiry purges only browser receipt")
+	t.Log("startup notice offered without consent; pre-login receipt=1; saved browser accepted; first account independent and recorded once; other account=false; banned appeal prerequisites preserved; stale=409; device/diagnostic rows=0; expiry purges only browser receipt")
 }
