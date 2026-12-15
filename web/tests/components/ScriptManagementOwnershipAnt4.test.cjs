@@ -1565,13 +1565,30 @@ test('script interaction settings apply the admin default and validate the visib
   await settle()
   const panelKey = document.querySelector('[data-script-shortcut="panelKey"]')
   assert.ok(panelKey.required)
+  const hint = document.getElementById(panelKey.getAttribute('aria-describedby'))
+  assert.match(hint.textContent, /先按修饰键.*主键.*按住整组键.*松开任一键/)
+  panelKey.click()
+  panelKey.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }))
+  panelKey.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', ctrlKey: true, shiftKey: true }))
+  await settle()
+  assert.match(hint.textContent, /Ctrl \+ Shift.*继续按主键/)
+  panelKey.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', ctrlKey: true }))
+  await settle()
+  assert.match(hint.textContent, /已按住 Ctrl，/)
+  assert.equal(panelKey.value, '')
+  recordInteractionKey(panelKey, 'AltGraph', { code: 'AltRight', altKey: true })
+  await settle()
+  assert.match(hint.textContent, /AltGr.*左 Alt/)
+  assert.equal(panelKey.value, '')
   editor.vm.$emit('ok')
   assert.equal(writes.length, 0, 'hold mode requires a shortcut')
   recordInteractionKey(panelKey, 'k', { altKey: true, ctrlKey: true })
   await settle()
   editor.vm.$emit('ok')
   assert.equal(writes.length, 0, 'duplicate shortcuts cannot be saved')
-  recordInteractionKey(panelKey, 'F9')
+  recordInteractionKey(panelKey, 'A', { code: 'KeyA', ctrlKey: true, shiftKey: true })
+  await settle()
+  assert.equal(panelKey.value, 'Ctrl+Shift+A')
   document.querySelector('[data-script-answer-mode] [value="auto"]').click()
   await settle()
   assert.equal(document.querySelector('[data-script-shortcut="answerKey"]'), null)
@@ -1583,7 +1600,7 @@ test('script interaction settings apply the admin default and validate the visib
     // 按住显示也要让客户端先挂上面板（可见性由显示面板按键决定），否则按键无效。
     'common.settings.windows-panel-enabled': true,
     'script.ui.panelMode': 'hold',
-    'script.ui.panelShortcut': 'F9',
+    'script.ui.panelShortcut': 'Ctrl+Shift+A',
     // 托管脚本默认开启深度思考，未改动开关时按开启下发。
     'cx.new.study.deepThinking': true,
   })

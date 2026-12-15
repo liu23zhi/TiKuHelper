@@ -58,8 +58,7 @@
         </a-form-item>
         <a-form-item v-if="adminInteraction.panelMode === 'hold'" label="默认显示面板按键" :html-for="fieldId('adminPanelKey')" required>
           <ScriptShortcutInput :id="fieldId('adminPanelKey')" field="adminPanelKey" :model-value="adminInteraction.panelKey" :disabled="adminInteractionBusy"
-            required :onUpdate:modelValue="pageEntry.bind(setAdminInteractionField, 'panelKey')" />
-          <p class="hint">旧客户端不支持按住显示，会保持隐藏。</p>
+            :hint="panelShortcutHint" required :onUpdate:modelValue="pageEntry.bind(setAdminInteractionField, 'panelKey')" />
         </a-form-item>
         <a-form-item label="默认开启深度思考" :html-for="fieldId('adminDeepThinking')">
           <a-switch :id="fieldId('adminDeepThinking')" data-script-admin-deep-thinking
@@ -333,8 +332,7 @@
           </a-form-item>
           <a-form-item v-if="form.panelMode === 'hold'" label="显示面板按键" :html-for="fieldId('panelKey')" required>
             <ScriptShortcutInput :id="fieldId('panelKey')" field="panelKey" :model-value="form.panelKey" :disabled="saving || initialInteractionState === 'loading'"
-              required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
-            <p class="hint">旧客户端不支持按住显示，会保持隐藏。按住显示、松开及失焦隐藏仍需客户端支持。</p>
+              :hint="panelShortcutHint" required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
           </a-form-item>
           <a-form-item label="深度思考" :html-for="fieldId('deepThinking')">
             <a-switch :id="fieldId('deepThinking')" data-script-deep-thinking :checked="form.deepThinking === true"
@@ -781,6 +779,7 @@ const adminInteractionSaved = shallowRef(null)
 const adminInteractionBusy = ref(false)
 const adminInteractionError = ref('')
 const baseInteractionFields = ['answerMode', 'answerKey', 'exitKey', 'panelMode', 'panelKey']
+const panelShortcutHint = '录制组合键时先按修饰键，再按主键。使用时按住整组键显示面板，松开任一键即收起。'
 const interactionFields = [...baseInteractionFields, 'manualAnswerCount', 'deepThinking']
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))

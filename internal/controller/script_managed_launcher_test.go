@@ -73,6 +73,10 @@ func TestManagedScriptPanelModeControlsMounting(t *testing.T) {
 		if tc.mode != "" {
 			settings["script.ui.panelMode"] = tc.mode
 		}
+		if tc.mode == "hold" {
+			settings["script.ui.panelShortcut"] = "Ctrl+Shift+A"
+			settings["common.settings.windows-panel-enabled"] = false
+		}
 		config := buildManagedScriptConfig(settings)
 		if config["panel"] != tc.want {
 			t.Fatalf("panelMode=%q produced panel=%#v, want %#v", tc.mode, config["panel"], tc.want)
@@ -82,6 +86,9 @@ func TestManagedScriptPanelModeControlsMounting(t *testing.T) {
 			if got := config["settings"].(map[string]any)["common.settings.windows-panel-enabled"]; got != tc.want {
 				t.Fatalf("panelMode=%q left windows-panel-enabled=%#v, want %#v", tc.mode, got, tc.want)
 			}
+		}
+		if tc.mode == "hold" && config["settings"].(map[string]any)["script.ui.panelShortcut"] != "Ctrl+Shift+A" {
+			t.Fatal("managed launch settings lost the panel key combination")
 		}
 	}
 }
