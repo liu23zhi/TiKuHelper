@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/registry"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
 
@@ -173,5 +175,95 @@ func TestAgreementRecordFilters(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("GET changed agreement consents")
+	}
+}
+
+func TestAgreementRecordFailuresKeepTheAuditMandatory(t *testing.T) {
+	dsn := util.SQLiteProductionDSN(filepath.Join(t.TempDir(), "records.db"))
+	open := func() *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = pool.Close() })
+		return db
+	}
+	db := open()
+	if err := registry.EnsureAgreementSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.Log{}); err != nil {
+		t.Fatal(err)
+	}
+	s := service.AgreementStore{DB: db}
+	draft, err := s.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Publish(draft.ID, draft.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Enroll(); err != nil {
+		t.Fatal(err)
+	}
+	previousDB := agreementDB
+	agreementDB = func() *gorm.DB { return db }
+	t.Cleanup(func() { agreementDB = previousDB })
+	router := gin.New()
+	role := "admin"
+	router.Use(func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: 23, Username: "private-fixture", Role: role})
+		c.Next()
+	})
+	router.GET("/api/admin/agreements/records", AgreementAuditRecords)
+	call := func(want int, reason string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "https://fixture.invalid/api/admin/agreements/records?limit=26&offset=0", nil))
+		if w.Code != want {
+			t.Fatalf("status %d want %d", w.Code, want)
+		}
+		if reason != "" {
+			expected := map[string]string{"operation": "records", "code": "unavailable", "reason": reason}
+			var result map[string]string
+			if w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &result) != nil || !reflect.DeepEqual(result, expected) {
+				t.Fatalf("unexpected error fields for %q", reason)
+			}
+		}
+	}
+
+	// The same immediate BEGIN used in production must surface a busy writer
+	// as an unavailable transaction, not a successful empty page.
+	if err := db.Exec("PRAGMA busy_timeout=30").Error; err != nil {
+		t.Fatal(err)
+	}
+	blocking := open().Begin()
+	if blocking.Error != nil {
+		t.Fatal(blocking.Error)
+	}
+	func() {
+		defer blocking.Rollback()
+		call(503, "database")
+	}()
+	call(200, "")
+	if err := db.Exec("CREATE TRIGGER deny_audit BEFORE INSERT ON logs BEGIN SELECT RAISE(ABORT, 'private-fixture'); END").Error; err != nil {
+		t.Fatal(err)
+	}
+	call(503, "audit")
+	if err := db.Migrator().DropTable(&entity.AgreementDecision{}); err != nil {
+		t.Fatal(err)
+	}
+	call(503, "query")
+	role = "user"
+	call(403, "")
+	var count int64
+	if err := db.Model(&entity.Log{}).Where("module = ? AND user_id = ?", "agreement", 23).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("expected one successful, audited read: count=%d err=%v", count, err)
 	}
 }

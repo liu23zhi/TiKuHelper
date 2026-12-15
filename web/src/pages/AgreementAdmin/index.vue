@@ -303,6 +303,18 @@ const drafts = reactive(newList()), releases = reactive(newList()), records = re
 const lists = { drafts, releases, records }
 const reads = { drafts: listAgreementDrafts, releases: listAgreementReleases, records: listAgreementRecords }
 const readNames = { drafts: '草稿', releases: '发布版本', records: '同意记录' }
+function readFailure(type, result) {
+  const fallback = readNames[type] + '读取失败，请刷新重试。'
+  if (type !== 'records' || result?.status !== 503 || result.data?.operation !== 'records') return fallback
+  if (result.data.code === 'source_unavailable') return '无法确认请求来源，请检查反向代理的来源地址配置。'
+  if (result.data.code !== 'unavailable') return fallback
+  switch (result.data.reason) {
+    case 'query': return '同意记录查询失败，请检查业务数据库中的协议记录和服务端日志。'
+    case 'audit': return '管理员审计写入失败，暂时无法显示同意记录。请检查业务数据库的写入权限和可用空间。'
+    case 'database': return '业务数据库暂时不可用，请检查数据库连接和事务状态后刷新记录。'
+    default: return '同意记录读取失败，请检查业务数据库查询和管理员审计写入。'
+  }
+}
 const currentRelease = shallowRef(null), headLoaded = ref(false)
 const compareBase = shallowRef(null)
 const selected = ref([]), notice = ref(''), dialog = shallowRef(null), generation = ref(0)
@@ -517,7 +529,7 @@ async function loadPage(type, offset) {
     }
     if (result?.status !== 200 || !Array.isArray(result.data)) {
       list.status = 'error'
-      list.message = readNames[type] + '读取失败，请刷新重试。'
+      list.message = readFailure(type, result)
       return
     }
     if (type === 'releases') {
@@ -531,7 +543,7 @@ async function loadPage(type, offset) {
   } catch {
     if (live()) {
       list.status = 'error'
-      list.message = readNames[type] + '读取失败，请刷新重试。'
+      list.message = readFailure(type)
     }
   }
 }

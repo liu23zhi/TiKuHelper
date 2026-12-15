@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,10 +15,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"golang.org/x/time/rate"
 	"gorm.io/gorm"
+	gormlog "gorm.io/gorm/logger"
 )
 
 const agreementDeviceHeader = "X-Agreement-Device"
@@ -49,6 +53,31 @@ func (b *agreementEnrollmentBudget) allow(ip string) bool {
 var enrollmentBudget = newAgreementEnrollmentBudget()
 
 func agreementFail(c *gin.Context, op string, err error) {
+	agreementFailureAt(c, op, "database", err)
+}
+
+// Drivers can include row values and filenames in their error strings.
+// Report only the failing stage and a stable category or numeric driver code.
+func agreementRecordFailureKind(err error) string {
+	var maria *mysql.MySQLError
+	var sqlite interface{ Code() int }
+	switch {
+	case errors.As(err, &maria):
+		return fmt.Sprintf("mysql_%d", maria.Number)
+	case errors.As(err, &sqlite):
+		return fmt.Sprintf("sqlite_%d", sqlite.Code())
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case strings.Contains(err.Error(), "sql: Scan error"):
+		return "scan"
+	default:
+		return "other"
+	}
+}
+
+func agreementFailureAt(c *gin.Context, op, stage string, err error) {
 	code, status := "unavailable", 503
 	switch {
 	case errors.Is(err, service.ErrAgreementProof):
@@ -63,6 +92,12 @@ func agreementFail(c *gin.Context, op string, err error) {
 		code, status = "version_conflict", 409
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		code, status = "not_found", 404
+	}
+	if op == "records" && status == http.StatusServiceUnavailable {
+		logger.SysError(fmt.Sprintf("agreement_records_unavailable reason=%s cause=%s requestId=%s",
+			stage, agreementRecordFailureKind(err), c.GetString("transport_request_id")))
+		c.JSON(status, gin.H{"operation": op, "code": code, "reason": stage})
+		return
 	}
 	c.JSON(status, gin.H{"operation": op, "code": code})
 }
@@ -231,10 +266,16 @@ func agreementAdmin(name string, action int32, op agreementAdminOp) gin.HandlerF
 		}
 		user, _ := currentOperator(c)
 		var out any
+		failureStage := "database"
+		if name == "records" {
+			// Suppress the raw SQL trace, not the mandatory transactional audit.
+			s.DB = s.DB.Session(&gorm.Session{Logger: gormlog.Discard})
+		}
 		e := s.DB.Transaction(func(tx *gorm.DB) error {
 			var err error
 			out, err = op(c, service.AgreementStore{DB: tx})
 			if err != nil {
+				failureStage = "query"
 				return err
 			}
 			target := c.Param("id")
@@ -248,10 +289,14 @@ func agreementAdmin(name string, action int32, op agreementAdminOp) gin.HandlerF
 			if ids, ok := out.([]int64); ok {
 				target = fmt.Sprint(ids)
 			}
-			return service.WriteAccountAuditWithDB(tx, service.AccountAuditEvent{Module: "agreement", Action: action, UserID: user.ID, Username: user.Username, Description: fmt.Sprintf("协议 %s %s", name, target), ClientIP: agreementSource(c), CorrelationID: c.GetString("transport_request_id")})
+			err = service.WriteAccountAuditWithDB(tx, service.AccountAuditEvent{Module: "agreement", Action: action, UserID: user.ID, Username: user.Username, Description: fmt.Sprintf("协议 %s %s", name, target), ClientIP: agreementSource(c), CorrelationID: c.GetString("transport_request_id")})
+			if err != nil {
+				failureStage = "audit"
+			}
+			return err
 		})
 		if e != nil {
-			agreementFail(c, name, e)
+			agreementFailureAt(c, name, failureStage, e)
 			return
 		}
 		c.JSON(200, out)

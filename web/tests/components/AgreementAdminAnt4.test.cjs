@@ -557,6 +557,26 @@ test('T06 inverted or equal time bounds and non-literal IPs never issue consent 
   }
 })
 
+test('record failures distinguish database, query, audit and proxy errors without disclosing backend details', async () => {
+  let data
+  respond = c => c.path === base + '/records' && (data ? { status: 503, data } : ok([consent]))
+  const w = await open()
+  for (const [reason, message] of [
+    ['query', /同意记录查询失败/], ['audit', /管理员审计写入失败/],
+    ['database', /数据库连接和事务/], [undefined, /数据库查询和管理员审计/],
+    ['private_info', /数据库查询和管理员审计/], ['source', /请求来源/],
+  ]) {
+    data = { operation: 'records', code: reason === 'source' ? 'source_unavailable' : 'unavailable', reason, message: 'private_info' }
+    await click(w, 'refresh-records')
+    assert.match(w.text(), message)
+    assert.doesNotMatch(w.text(), /private_info|fixture-private-device|没有符合条件的同意记录/)
+  }
+  data = null
+  await click(w, 'refresh-records')
+  assert.match(w.text(), /fixture-private-device/)
+  assert.doesNotMatch(w.text(), /请求来源/)
+})
+
 test('records distinguish empty/current-not-published/version-not-found from failure and do not leak late rows after demotion', async () => {
   let mode = 'not_published'
   const late = deferred()

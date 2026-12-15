@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,10 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 		return rows
 	}
 	store := service.AgreementStore{DB: db}
+	const firstPage = "limit=26&offset=0"
+	if rows := list(firstPage); len(rows) != 0 {
+		t.Fatalf("freshly published agreement has %d unexpected records", len(rows))
+	}
 	publish := func(version string) entity.AgreementRelease {
 		t.Helper()
 		draft, err := store.SaveDraft(0, 0, entity.AgreementContent{Version: version, Summary: "fixture", Body: "fixture body " + version})
@@ -187,5 +192,58 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 	}
 	if rows := list("version=" + one.Version); len(rows) != 2 || rows[0].ClientKind != "web_account" {
 		t.Fatalf("expired browser receipt must not appear before scheduled cleanup: %+v", rows)
+	}
+
+	// The administrator's default query must combine actual web and device
+	// receipts, including a NULL pending row and a populated decision clock.
+	// Its SQL audit is independent of the client diagnostic journal directory.
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("logs", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod("logs", 0777); err != nil {
+		t.Fatal(err)
+	}
+	hash = service.AgreementContentHash(two.Body)
+	accountPost = fmt.Sprintf(`{"version":%q,"content_hash":%q,"userId":%d}`, two.Version, hash, ownerID)
+	accountAt = readAcceptedAt(do(http.MethodPost, controller.WebAgreementAccountPath, accountPost, http.StatusOK, owner))
+	device, proof, err := store.Enroll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials := service.AgreementCredentials{Secret: proof, IP: "2001:db8::22"}
+	var acceptedAt time.Time
+	for i, action := range []string{"accept", "withdraw", "accept"} {
+		epoch := int64(i)
+		decision, err := store.ApplyDecision(credentials, service.AgreementDecisionInput{
+			Version: two.Version, ContentHash: hash, Epoch: &epoch, Action: action,
+			RequestID: fmt.Sprintf("c77ffeed-186d-4a99-b15f-7365da58c90%d", i),
+		})
+		if err != nil || decision.DecidedAt == nil {
+			t.Fatalf("device decision %q: %v", action, err)
+		}
+		if i == 0 {
+			acceptedAt = *decision.DecidedAt
+		}
+		rows := list(firstPage)
+		if len(rows) != 3 || rows[0].ClientKind != "web_account" || rows[0].AcceptedAt == nil || !rows[0].AcceptedAt.Equal(accountAt) {
+			t.Fatal("default page did not include the web login receipt")
+		}
+		byID := make(map[string]service.AgreementRecord)
+		for _, row := range rows[1:] {
+			byID[row.DeviceID] = row
+		}
+		got, pending := byID[device.ID], byID[pendingDevice]
+		if pending.DecisionState != "pending" || pending.AcceptedAt != nil || pending.WithdrawnAt != nil || pending.IP != nil ||
+			got.AcceptedAt == nil || !got.AcceptedAt.Equal(acceptedAt) || got.IP == nil || *got.IP != credentials.IP || got.UserID != nil {
+			t.Fatal("pending and anonymous device receipts were mixed")
+		}
+		if action == "withdraw" {
+			if got.Accepted || got.DecisionState != "withdrawn" || got.WithdrawnAt == nil || !got.WithdrawnAt.Equal(*decision.DecidedAt) {
+				t.Fatal("lost device withdrawal")
+			}
+		} else if !got.Accepted || got.DecisionState != "accepted" || got.WithdrawnAt != nil {
+			t.Fatal("wrong effective device acceptance")
+		}
 	}
 }
