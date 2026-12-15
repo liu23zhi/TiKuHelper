@@ -1,13 +1,13 @@
 import {computed, ref, shallowReactive} from 'vue'
 import {message} from 'ant-design-vue'
 import {getQuestions} from '@/api/TikuComponentApi'
-import {buildQuestionBulkActionIds, buildQuestionSelectionSummary, normalizeQuestionTypeFilter} from '@/utils/topicOverviewHelpers.mjs'
+import {buildQuestionBulkActionIds, buildQuestionSelectionSummary} from '@/utils/topicOverviewHelpers.mjs'
 
 // Page-local selection/cache responsibility. The parent retains its request
 // authority and lifecycle; invoke after creating questionEntry and before its
 // retirement/watch registration. Creating this lane performs no request.
 export function useQuestionSelection({
-  data, page, typeValue, searchValue, questionEntry,
+  data, page, appliedFilters, questionEntry,
   captureQuestionOwner, questionRequestOwner,
 }) {
   const selectedRowKeys = ref([])
@@ -36,20 +36,10 @@ export function useQuestionSelection({
   }
 
 
-  const buildQuestionQuery = (pageNo, pageSize) => ({
-    type: normalizeQuestionTypeFilter(typeValue.value),
-    pageSize,
-    pageNo,
-    question: searchValue.value.question || '',
-    courseName: searchValue.value.courseName || '',
-    source: parseInt(searchValue.value.source) || 0,
-    extra: searchValue.value.extra || '',
-    onlyShowEmptyAnswer: searchValue.value.onlyShowEmptyAnswer || false
-  })
   const loadAllFilteredQuestions = async (isCurrent) => {
     if (!isCurrent()) return null
     const batchSize = 100
-    const query = buildQuestionQuery(0, batchSize)
+    const query = { ...appliedFilters.value, pageNo: 0, pageSize: batchSize }
     const first = await getQuestions(query)
     if (!isCurrent()) return null
     if (first?.status !== 200) {

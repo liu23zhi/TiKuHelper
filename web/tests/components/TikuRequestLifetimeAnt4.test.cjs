@@ -79,6 +79,34 @@ async function fixture(run) {
     assert.deepEqual(writes, [], 'synthetic read-only fixture made zero mutation calls')
   }
 }
+test('refresh, pagination and all-pages selection share the applied filter until the draft is submitted', () => fixture(async w => {
+  const current = await search(w, '已应用的范围')
+  complete(current, [row(201, '第一页面题目')], 20); await settle()
+  assert.match(w.find('.filter-scope-hint').text(), /点击搜索后更新/)
+  await w.find('input[placeholder="搜索问题"]').setValue('未应用的草稿')
+  assert.match(w.find('.filter-scope-hint').text(), /筛选改动尚未应用/)
+  const n = pending.length
+  await click(button(w, '刷新'))
+  assert.equal(pending.length, n + 1)
+  assert.equal(pending.at(-1).query.question, '已应用的范围')
+  complete(pending.at(-1), [row(201, '第一页面题目')], 20); await settle()
+  await click(w.get('.ant-pagination-item-2').element)
+  assert.equal(pending.at(-1).query.pageNo, 1)
+  assert.equal(pending.at(-1).query.question, '已应用的范围')
+  complete(pending.at(-1), [row(202, '第二页面题目')], 20); await settle()
+  await click(button(w, '全选所有页'))
+  assert.equal(pending.at(-1).query.question, '已应用的范围', 'bulk scope matches displayed results')
+  complete(pending.at(-1), [row(201, '第一页面题目'), row(202, '第二页面题目')]); await settle()
+  assert.deepEqual([...w.vm.selectedRowKeys], [201, 202])
+  await click(button(w, '搜索'))
+  assert.equal(pending.at(-1).query.question, '未应用的草稿')
+  assert.equal(pending.at(-1).query.pageNo, 0)
+  assert.deepEqual([...w.vm.selectedRowKeys], [], 'applying a new filter clears the former bulk scope')
+  assert.doesNotMatch(w.find('tbody').text(), /第二页面题目/u)
+  assert.deepEqual(bulkButtons(w), [true, true])
+  complete(pending.at(-1), [], 0); await settle()
+}))
+
 test('TL01 older filter response cannot overwrite the newer rendered rows or total', () => fixture(async w => {
   const old = await search(w, '旧筛选')
   const current = await search(w, '新筛选')

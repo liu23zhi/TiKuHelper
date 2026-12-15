@@ -193,11 +193,13 @@ test('Tiku page refresh preserves current filters and page and clears loading af
     // Execute that source, with its real captured owner, rather than inventing
     // a removed Options-API method or weakening the permission checks.
     const readsSource = await readFile(path.join(__dirname, '..', 'pages', 'TikuComponent', 'useQuestionReads.mjs'), 'utf8');
-    const useReads = vm.runInNewContext(readsSource.replace(/^import .*$/gm, '').replace('export function useQuestionReads', 'function useQuestionReads') + '\nuseQuestionReads', {
+    const { useQuestionReads, questionFilter } = vm.runInNewContext(readsSource.replace(/^import .*$/gm, '').replace(/^export /gm, '') + '\n({ useQuestionReads, questionFilter })', {
       ...scope, ref: value => ({ value }), shallowRef: value => ({ value }),
       requestQuestions: scope.getQuestions,
     });
-    const reads = useReads({ ...scope, courses: { value: [] }, questionRequestOwner, captureQuestionOwner,
+    const appliedFilters = { value: questionFilter(scope.typeValue.value, scope.searchValue.value) };
+    scope.searchValue.value.question = '未应用的草稿';
+    const reads = useQuestionReads({ ...scope, appliedFilters, courses: { value: [] }, questionRequestOwner, captureQuestionOwner,
       questionEntry: { value: { isCurrent: captureQuestionOwner() } } });
     Object.defineProperty(context, 'listFailure', { get: () => reads.listFailure.value });
     Object.defineProperty(context, 'listFailureContext', { get: () => reads.listFailureContext.value });
@@ -210,7 +212,7 @@ test('Tiku page refresh preserves current filters and page and clears loading af
     assert.equal(params.pageSize, 20);
     assert.equal(params.extra, '课程');
     assert.equal(params.onlyShowEmptyAnswer, true);
-    assert.equal(apiCalls, 1, 'refresh issues the original single GET with unchanged filters');
+    assert.equal(apiCalls, 1, 'refresh issues one read using the applied filters');
     const expectedFailure = failure === 'network' ? new Error('offline') : failure === 'http' ? { status: 503, message: 'offline' } : null;
     if (failure === 'network') request.reject(expectedFailure);
     else if (failure === 'http') request.resolve(expectedFailure);

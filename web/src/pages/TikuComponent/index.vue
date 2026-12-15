@@ -12,37 +12,48 @@
       </a-space>
       </template>
     </ConsolePageHeading>
-    <ConsoleSummaryGrid>
-      <a-card :bordered="false" class="summary-card"><a-statistic title="筛选结果题数" :value="page.total || 0" /></a-card>
-      <a-card :bordered="false" class="summary-card"><a-statistic title="当前页答案覆盖率" :value="answerCoverage" suffix="%" /></a-card>
+    <ConsoleSummaryGrid class="question-overview">
+      <a-card :bordered="false" class="summary-card">
+        <FileTextOutlined class="metric-icon" aria-hidden="true" />
+        <a-statistic title="筛选结果题数" :value="metricsReady ? page.total : '—'" />
+      </a-card>
+      <a-card :bordered="false" class="summary-card">
+        <CheckCircleOutlined class="metric-icon" aria-hidden="true" />
+        <a-statistic title="当前页答案覆盖率" :value="metricsReady && data.length ? answerCoverage : '—'"
+          :suffix="metricsReady && data.length ? '%' : ''" />
+      </a-card>
     </ConsoleSummaryGrid>
     <a-alert v-if="!canUseQuestions()" type="warning" show-icon
              message="当前身份无题库管理权限，请使用管理员账号登录。" />
 
     <section class="console-panel filter-panel" :aria-labelledby="fieldId('filter-title')">
-      <div class="section-heading filter-heading"><h2 :id="fieldId('filter-title')">筛选题目</h2></div>
-      <a-form layout="inline" class="filter-form" :onFinish="questionEntry.bind(onSearch)">
+      <div class="section-heading filter-heading">
+        <h2 :id="fieldId('filter-title')">筛选题目</h2>
+        <a-button type="link" :disabled="!canUseQuestions()" :onClick="questionEntry.bind(resetFilters)">重置筛选</a-button>
+      </div>
+      <a-form layout="vertical" class="filter-form" :onSubmit="questionEntry.bind(onSearch)">
         <a-form-item label="题型" :html-for="fieldId('filter-type')">
-          <a-select :id="fieldId('filter-type')" :disabled="!canUseQuestions()" :value="typeValue" v-on="{ 'update:value': questionEntry.bind(value => typeValue = value) }" show-search allow-clear placeholder="请选择" :options="typeList"
-                    :onChange="questionEntry.bind(onFilterChange)" />
+          <a-select :id="fieldId('filter-type')" :disabled="!canUseQuestions()" :value="typeValue" v-on="{ 'update:value': questionEntry.bind(value => typeValue = value) }" show-search allow-clear placeholder="全部题型" :options="typeList" />
         </a-form-item>
         <a-form-item label="题干" :html-for="fieldId('filter-question')">
-          <a-input :id="fieldId('filter-question')" :disabled="!canUseQuestions()" :value="searchValue.question" v-on="{ 'update:value': questionEntry.bind(value => searchValue.question = value) }" placeholder="搜索问题" :onPressEnter="questionEntry.bind(onSearch)" />
+          <a-input :id="fieldId('filter-question')" :disabled="!canUseQuestions()" :value="searchValue.question" v-on="{ 'update:value': questionEntry.bind(value => searchValue.question = value) }" placeholder="搜索问题" />
         </a-form-item>
         <a-form-item label="课程" :html-for="fieldId('filter-course')">
-          <a-select :id="fieldId('filter-course')" :disabled="!canUseQuestions()" :value="searchValue.courseName" v-on="{ 'update:value': questionEntry.bind(value => searchValue.courseName = value) }" show-search allow-clear placeholder="全部课程" :options="courses" :onChange="questionEntry.bind(onFilterChange)" />
+          <a-select :id="fieldId('filter-course')" :disabled="!canUseQuestions()" :value="searchValue.courseName" v-on="{ 'update:value': questionEntry.bind(value => searchValue.courseName = value) }" show-search allow-clear placeholder="全部课程" :options="courses" />
         </a-form-item>
         <a-form-item label="来源" :html-for="fieldId('filter-source')">
-          <a-select :id="fieldId('filter-source')" :disabled="!canUseQuestions()" :value="searchValue.source" v-on="{ 'update:value': questionEntry.bind(value => searchValue.source = value) }" allow-clear placeholder="全部来源" :options="sourceOptions" :onChange="questionEntry.bind(onFilterChange)" />
+          <a-select :id="fieldId('filter-source')" :disabled="!canUseQuestions()" :value="searchValue.source" v-on="{ 'update:value': questionEntry.bind(value => searchValue.source = value) }" allow-clear placeholder="全部来源" :options="sourceOptions" />
         </a-form-item>
-        <a-form-item label="答案状态：仅看无答案" :html-for="fieldId('filter-empty-answer')">
+        <a-form-item class="empty-answer-filter" label="答案状态：仅看无答案" :html-for="fieldId('filter-empty-answer')">
           <a-checkbox :id="fieldId('filter-empty-answer')" :disabled="!canUseQuestions()" :checked="searchValue.onlyShowEmptyAnswer" v-on="{ 'update:checked': questionEntry.bind(value => searchValue.onlyShowEmptyAnswer = value) }" />
         </a-form-item>
-        <a-form-item>
-          <a-space><a-button type="primary" :disabled="!canUseQuestions()" :onClick="questionEntry.bind(onSearch)" :onKeyup="questionEntry.bind(event => event.key === 'Enter' && onSearch())"><SearchOutlined />搜索</a-button>
-            <a-button :disabled="!canUseQuestions()" :onClick="questionEntry.bind(resetFilters)">重置筛选</a-button></a-space>
+        <a-form-item class="search-action">
+          <a-button type="primary" html-type="submit" :disabled="!canUseQuestions()" :aria-describedby="fieldId('filter-scope')"><SearchOutlined />搜索</a-button>
         </a-form-item>
       </a-form>
+      <p v-if="canUseQuestions()" :id="fieldId('filter-scope')" class="filter-scope-hint" :class="{ pending: filtersPending }" aria-live="polite">
+        {{ filtersPending ? '筛选改动尚未应用。翻页、刷新和全选仍使用上次搜索条件。' : '点击搜索后更新列表和跨页选择范围。' }}
+      </p>
     </section>
 
     <a-layout class="tiku-layout">
@@ -50,9 +61,9 @@
       <a-card :bordered="false" class="console-card console-panel tiku-table-card" :bodyStyle="style">
           <template #title>
             <div class="section-heading table-heading">
-              <div>
+              <div class="question-result-heading">
                 <h2>题目列表</h2>
-                <p class="section-description">共 {{ page.total }} 道题目</p>
+                <p v-if="metricsReady" class="section-description">共 {{ page.total }} 道题目</p>
               </div>
             </div>
           </template>
@@ -67,7 +78,7 @@
           >
             <template #message>
               <div class="selection-alert-content">
-                <span>{{ selectionSummary }}</span>
+                <span aria-live="polite">{{ selectionSummary }}</span>
                 <a-button
                   type="link"
                   size="small"
@@ -109,7 +120,7 @@
             <a-button danger :disabled="!canUseQuestions() || !selectedRowKeys.length" :onClick="questionEntry.bind(handleDeleteSelected)">批量删除</a-button>
           </div>
           </div>
-          <ConsoleTableShell label="题库管理">
+          <ConsoleTableShell label="题库管理" class="question-results">
           <a-table :columns="visibleColumns" :data-source="data" :pagination="false" :row-key="record => record.id" table-layout="fixed"
                    :loading="tabLoading" :scroll="{ x: tableScrollX }" :row-selection="rowSelection">
             <template #bodyCell="{ column, record }">
@@ -269,6 +280,8 @@ import {
   delQuestions,
 } from '@/api/TikuComponentApi'
 import {
+  CheckCircleOutlined,
+  FileTextOutlined,
   FormOutlined,
   DownloadOutlined,
   SearchOutlined,
@@ -278,7 +291,7 @@ import OptionBox from '../../components/OptionBox/index.vue'
 import AnswerBox from '../../components/AnswerBox/index.vue'
 import {useQuestionDetail} from './useQuestionDetail.mjs'
 import {useQuestionSelection} from './useQuestionSelection.mjs'
-import {useQuestionReads} from './useQuestionReads.mjs'
+import {questionFilter, useQuestionReads} from './useQuestionReads.mjs'
 import {useQuestionEditor, questionEditorMethods} from './useQuestionEditor.mjs'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import QuestionTransferPanel from './QuestionTransferPanel.vue'
@@ -301,7 +314,7 @@ import {
 } from '@/utils/topicOverviewHelpers.mjs';
 
 const style = {
-  padding: "24px"
+  padding: 'clamp(12px, 2vw, 20px)'
 }
 export default defineComponent({
   name: 'TikuComponent',
@@ -323,6 +336,17 @@ export default defineComponent({
     const bulkCourseVisible = ref(false)
     const bulkCourseName = ref('')
     const searchValue = ref({})
+    const appliedFilters = shallowRef(questionFilter(null, {}))
+    const filterDraft = computed(() => questionFilter(typeValue.value, searchValue.value))
+    const filtersPending = computed(() => Object.keys(filterDraft.value).some(key =>
+      filterDraft.value[key] !== appliedFilters.value[key]))
+    const applyFilters = () => {
+      if (filtersPending.value) {
+        appliedFilters.value = filterDraft.value
+        data.value = []
+        page.value.total = 0
+      }
+    }
     const quesType = ref(questionType)
     const sourceOptions = [
       { value: 1, label: '人工导入' },
@@ -368,7 +392,7 @@ export default defineComponent({
       hasCurrentPageSelection, selectAllLoading, handleSelectCurrentPage,
       handleClearCurrentPage, handleSelectAll, handleClearSelection,
     } = useQuestionSelection({
-      data, page, typeValue, searchValue, questionEntry,
+      data, page, appliedFilters, questionEntry,
       captureQuestionOwner, questionRequestOwner,
     })
     const bulkCourseOwner = shallowRef(null)
@@ -377,9 +401,10 @@ export default defineComponent({
       getCourses, fetchData, listFailure, listFailureContext,
       isCurrentListFailure,
     } = useQuestionReads({
-      data, courses, tabLoading, page, typeValue, searchValue,
+      data, courses, tabLoading, page, appliedFilters,
       questionRequestOwner, captureQuestionOwner, questionEntry, rememberQuestionRows,
     })
+    const metricsReady = computed(() => canUseQuestions() && !tabLoading.value && !listFailure.value)
     const { isExpanded, toggle: toggleExpanded, columnWidth } = useTableExpansion(data)
     const columns = computed(() => [
       { title: 'ID', dataIndex: 'id', key: 'id', width: 90 },
@@ -389,7 +414,10 @@ export default defineComponent({
       { title: '数据来源', dataIndex: 'source_name', key: 'source_name', width: 160 },
       { title: '拓展参数', dataIndex: 'extra', key: 'extra', width: columnWidth('extra') },
       { title: '操作', key: 'action', fixed: 'right', width: 250 },
-    ].map(column => ({ ...column, align: 'center' })))
+    ].map(column => ({
+      ...column, align: 'center',
+      customCell: () => ({ 'data-field': column.key, 'data-label': column.title }),
+    })))
     const columnPriorityKeys = ['id', 'type', 'question', 'answer', 'action']
     const { visibleColumns, selectedKeys: selectedColumnKeys, columnOptions, scopeKey: columnScopeKey,
       setSelectedKeys: setSelectedColumnKeys, resetColumns } = useTableColumnPreferences({
@@ -447,6 +475,7 @@ export default defineComponent({
       formData.value = {}
       searchValue.value = {}
       typeValue.value = null
+      appliedFilters.value = questionFilter(null, {})
       answer.value = []
       fileList.value = []
       questionUploads.clear()
@@ -496,7 +525,8 @@ export default defineComponent({
       questionDialogOwner, questionSubmitLoading, bulkCourseOwner, questionUploads,
       showQuestionPrompt, resetSelectionState, rememberQuestionRows,
       getCourses, fetchData,
-      answerCoverage,
+      applyFilters, filtersPending,
+      answerCoverage, metricsReady,
       sourceOptions,
       listFailure, listFailureContext, isCurrentListFailure,
       questionWriteFailure, questionWriteFailureContext, questionWriteFailureMessage,
@@ -551,6 +581,8 @@ export default defineComponent({
   },
   components: {
     ADrawer: Drawer,
+    CheckCircleOutlined,
+    FileTextOutlined,
     UploadOutlined,
     OptionBox,
     AnswerBox,
@@ -571,12 +603,6 @@ export default defineComponent({
     guardedRetryListFailure(failure, contextKey) {
       if (this.isCurrentListFailure(failure, contextKey)) this.fetchData()
     },
-    async onFilterChange() {
-      if (!this.questionEntry.isCurrent()) return
-      this.page.pageNo = 1
-      this.resetSelectionState()
-      await this.fetchData()
-    },
     ...questionEditorMethods,
     typeObjects(types) {
       return Object.entries(types).map(([key, value]) => ({ value: parseInt(key), label: value }))
@@ -588,15 +614,14 @@ export default defineComponent({
       if (!this.questionEntry.isCurrent()) return
       this.page.pageNo = 1
       this.resetSelectionState()
+      this.applyFilters()
       this.fetchData()
     },
     resetFilters() {
       if (!this.questionEntry.isCurrent()) return
       this.searchValue = {}
       this.typeValue = null
-      this.page.pageNo = 1
-      this.resetSelectionState()
-      this.fetchData()
+      this.onSearch()
     },
     onShowSizeChange(current, pageSize) {
       if (!this.questionEntry.isCurrent()) return
@@ -808,14 +833,41 @@ export default defineComponent({
 }
 
 .tiku-page-actions { justify-content: flex-end; }
-.filter-heading { margin-bottom: 16px; }
+.question-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.question-overview :deep(.ant-card-body) {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 20px;
+}
+.metric-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: var(--console-radius);
+  font-size: 21px;
+  color: var(--console-primary);
+  background: var(--console-selected);
+}
+.question-result-heading { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.question-result-heading .section-description { margin: 0; font-weight: normal; }
+.filter-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
 .filter-heading h2 { margin: 0; font-size: 16px; color: var(--console-text); }
+.filter-heading :deep(.ant-btn), .selection-alert-content :deep(.ant-btn) { box-shadow: none; }
+.filter-scope-hint { margin: 12px 0 0; color: var(--console-muted); font-size: 13px; }
+.filter-scope-hint.pending { color: var(--console-primary); font-weight: 500; }
 
-.filter-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 16px; }
+.tiku-page .filter-form { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 16px; }
 .filter-form :deep(.ant-form-item) { min-width: 0; margin: 0; }
 .filter-form :deep(.ant-form-item-control) { min-width: 0; }
 .filter-form :deep(.ant-input),
 .filter-form :deep(.ant-select) { width: 100%; max-width: 100%; }
+.filter-form :deep(.empty-answer-filter) { grid-column: span 2; }
+.filter-form :deep(.empty-answer-filter .ant-form-item-row) { flex-flow: row nowrap; align-items: center; gap: 8px; }
+.filter-form :deep(.empty-answer-filter .ant-form-item-label) { flex: none; padding: 0; }
+.filter-form :deep(.empty-answer-filter .ant-form-item-control) { flex: none; width: auto; }
+.filter-form :deep(.search-action) { grid-column: -2; text-align: right; }
 
 .tiku-layout,
 .tiku-layout :deep(.ant-layout-content) {
@@ -864,10 +916,24 @@ export default defineComponent({
 .question-detail-raw summary { cursor: pointer; padding-block: 4px; }
 .question-detail-raw pre { margin-top: 8px; }
 
-@media (max-width: 640px) {
-  .filter-form { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 960px) {
+  .tiku-page .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .filter-form :deep(.empty-answer-filter) { grid-column: 1; }
+}
+@media (max-width: 768px) {
+  .tiku-page-actions { justify-content: flex-start; }
+  .question-overview { gap: 10px; }
+  .question-overview :deep(.ant-card-body) { padding: 12px; }
+  .question-overview :deep(.ant-statistic-title) { font-size: 13px; }
+  .question-overview :deep(.ant-statistic-content) { font-size: 21px; }
+  .question-overview .metric-icon { display: none; }
+  .filter-form :deep(.empty-answer-filter) { grid-column: 1 / -1; }
+  .filter-form :deep(.search-action) { grid-column: 1 / -1; }
+  .filter-form :deep(.search-action .ant-btn) { width: 100%; }
   .selection-alert { flex-basis: 100%; }
-  .selection-alert-content { gap: 4px; }
+  .selection-alert-content { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .selection-alert-content > span { grid-column: 1 / -1; font-weight: 600; }
+  .selection-alert-content :deep(.ant-btn) { padding-inline: 0; text-align: left; }
   .bulk-action-buttons { width: 100%; }
   .filter-form,
   .filter-form :deep(.ant-form-item),
@@ -876,5 +942,55 @@ export default defineComponent({
     width: 100%;
   }
 
+  /* The same cells, selection model and action buttons are used on small
+     screens. Field labels travel with the chosen columns and their order. */
+  .question-results :deep(.ant-table-content > table) {
+    display: block;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .question-results :deep(colgroup) { display: none; }
+  .question-results :deep(thead),
+  .question-results :deep(tbody) { display: block; }
+  .question-results :deep(thead tr) { display: flex; align-items: center; }
+  .question-results :deep(th:not(.ant-table-selection-column)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    padding: 0;
+  }
+  .question-results :deep(th.ant-table-selection-column) { width: 100%; padding: 8px 10px; }
+  .question-results :deep(th .ant-table-selection) { display: flex; flex-flow: row nowrap; align-items: center; justify-content: flex-start; gap: 8px; }
+  .question-results :deep(th .ant-table-selection::after) { content: '本页题目'; }
+  .question-results :deep(.ant-table-row) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    margin-top: 10px;
+    padding: 10px;
+    border: 1px solid var(--console-border);
+    border-radius: var(--console-radius);
+  }
+  .question-results :deep(.ant-table-row-selected) { border-color: var(--console-primary); }
+  .question-results :deep(.ant-table-row > td) {
+    width: auto;
+    min-width: 0;
+    padding: 6px 4px;
+    text-align: left !important;
+    border: 0;
+  }
+  .question-results :deep(td[data-field="id"]::before) { content: '#'; }
+  .question-results :deep(td[data-field]:not([data-field="id"],[data-field="type"])) { grid-column: 1 / -1; }
+  .question-results :deep(td[data-field]:not([data-field="id"],[data-field="type"],[data-field="action"])::before) {
+    content: attr(data-label);
+    display: block;
+    color: var(--console-muted);
+    font-size: 12px;
+  }
+  .question-results :deep(.overflow-table-text) { text-align: left; }
+  .row-actions { justify-content: flex-start; }
+  .row-actions :deep(.ant-btn) { flex: 1; padding-inline: 6px; }
 }
 </style>

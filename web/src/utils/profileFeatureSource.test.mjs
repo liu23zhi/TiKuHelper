@@ -144,5 +144,6 @@ test('Topic overview hides course table column while preserving approved local b
   assert.match(content, /allow-clear/)
   assert.match(content, /useQuestionReads/)
   const reads = await readSource(path.join('pages', 'TikuComponent', 'useQuestionReads.mjs'))
-  assert.match(reads, /type: normalizeQuestionTypeFilter\(typeValue\.value\)/)
+  assert.match(reads, /type: normalizeQuestionTypeFilter\(type\)/)
+  assert.match(reads, /requestQuestions\(\{\s*\.\.\.appliedFilters\.value/)
 })

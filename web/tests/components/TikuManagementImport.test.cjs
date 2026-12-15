@@ -19,10 +19,11 @@ test('题库管理的筛选字段透传到已有查询接口', () => {
   const reads = read('src/pages/TikuComponent/useQuestionReads.mjs')
   const selection = read('src/pages/TikuComponent/useQuestionSelection.mjs')
   for (const label of ['题型', '题干', '课程', '来源', '答案状态']) assert.ok(page.includes(label), `缺少${label}筛选`)
-  assert.match(reads, /courseName:\s*searchValue\.value\.courseName/)
-  assert.match(selection, /courseName:\s*searchValue\.value\.courseName/)
-  assert.match(reads, /source:\s*parseInt\(searchValue\.value\.source\)/)
-  assert.match(reads, /onlyShowEmptyAnswer:\s*searchValue\.value\.onlyShowEmptyAnswer/)
+  assert.match(reads, /courseName:\s*draft\.courseName/)
+  assert.match(reads, /source:\s*parseInt\(draft\.source\)/)
+  assert.match(reads, /onlyShowEmptyAnswer:\s*Boolean\(draft\.onlyShowEmptyAnswer\)/)
+  assert.match(reads, /\.\.\.appliedFilters\.value/)
+  assert.match(selection, /\.\.\.appliedFilters\.value/)
 })
 
 test('题库管理使用单一上传入口，预览分页后确认异步导入', () => {

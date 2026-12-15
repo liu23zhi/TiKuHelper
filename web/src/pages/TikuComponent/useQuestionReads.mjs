@@ -4,10 +4,21 @@ import {getCourses as requestCourses, getQuestions as requestQuestions} from '@/
 import {ensureRequestFailure} from '@/utils/requestFailureView.mjs'
 import {normalizeQuestionTypeFilter} from '@/utils/topicOverviewHelpers.mjs'
 
+export function questionFilter(type, draft) {
+  return {
+    type: normalizeQuestionTypeFilter(type),
+    question: draft.question || '',
+    courseName: draft.courseName || '',
+    source: parseInt(draft.source) || 0,
+    extra: draft.extra || '',
+    onlyShowEmptyAnswer: Boolean(draft.onlyShowEmptyAnswer),
+  }
+}
+
 // Page-local read publication. The parent still owns the actor epoch, retirement
 // and mounted reload order; construction neither reads nor starts a watcher.
 export function useQuestionReads({
-  data, courses, tabLoading, page, typeValue, searchValue,
+  data, courses, tabLoading, page, appliedFilters,
   questionRequestOwner, captureQuestionOwner, questionEntry, rememberQuestionRows,
 }) {
   const listFailure = shallowRef(null)
@@ -46,14 +57,9 @@ export function useQuestionReads({
     tabLoading.value = true
     try {
       const res = await requestQuestions({
-        type: normalizeQuestionTypeFilter(typeValue.value),
+        ...appliedFilters.value,
         pageSize: page.value.pageSize,
         pageNo: page.value.pageNo - 1,
-        question: searchValue.value.question || '',
-        courseName: searchValue.value.courseName || '',
-        source: parseInt(searchValue.value.source) || 0,
-        extra: searchValue.value.extra || '',
-        onlyShowEmptyAnswer: searchValue.value.onlyShowEmptyAnswer || false,
       })
       if (!isCurrent()) return
       if (res?.status !== 200) {
