@@ -12,9 +12,7 @@ package controller
 //	                  （本仓 t60 踩过：RequireAdmin 的 behavior 断言被 handler 内
 //	                  二次校验救活了）。
 //
-//	C2-3 count 0..8 TestDeviceSessionsRejectsOutOfRangeCount
-//	                —— 闭区间 0..8；0 合法（exe 全关）、8 合法（HOME_MAX_SESSIONS）、
-//	                   -1/9/100 ⇒ 400。变异「去掉上界校验」→ 9/100 两条红。
+//	C2-3 会话数必须在数据库非负 INT 范围内，旧版及超过 8 的上报均有效。
 //
 //	404 不泄露存在性 TestDeviceSessionsReturns404ForForeignAndUnknown
 //	                —— 不存在 / 不是你的 / 已撤销 三者**同码同文案**。
@@ -216,19 +214,14 @@ func TestDeviceSessionsReturns204AndPersistsCount(t *testing.T) {
 	}
 }
 
-// ────────────────── C2-3 校验：count 闭区间 0..8 ──────────────────
-
-// TestDeviceSessionsRejectsOutOfRangeCount 覆盖 0..8 的闭区间。
-//
-// 0 与 8 都必须合法：0 是「exe 全部会话关闭」（R7 的回落），8 是 HOME_MAX_SESSIONS。
-// 把 0 当非法会让 exe 永远回落不到 1 个槽位（每个 exe 永久占住上限）。
+// 空闲、旧版最大值、超过旧版上限及数据库边界均须按原值写入。
 func TestDeviceSessionsRejectsOutOfRangeCount(t *testing.T) {
 	db := newDeviceSessionsTestDB(t)
 	user := seedDeviceSessionsUser(t, db, "sessions-range")
 	seedDeviceSessionsBinding(t, db, user.ID, "range-device", false)
 	router := deviceSessionsRouter(user)
 
-	for _, bad := range []int{-1, 9, 100} {
+	for _, bad := range []int64{-1, 2147483648, 9223372036854775807} {
 		recorder := postDeviceSession(t, router, map[string]any{
 			"deviceId": "range-device",
 			"count":    bad,
@@ -237,21 +230,20 @@ func TestDeviceSessionsRejectsOutOfRangeCount(t *testing.T) {
 			t.Fatalf("count=%d 必须被拒（400），实际 %d（body=%s）",
 				bad, recorder.Code, recorder.Body.String())
 		}
-		if !strings.Contains(recorder.Body.String(), `"max":8`) &&
-			!strings.Contains(recorder.Body.String(), `"max": 8`) {
-			t.Fatalf("400 响应必须回带上界 8（否则调用方只能猜边界），实际 body=%s",
-				recorder.Body.String())
+		var result struct{ Max int64 }
+		if json.Unmarshal(recorder.Body.Bytes(), &result) != nil || result.Max != 2147483647 {
+			t.Fatalf("400 应说明存储边界，实际 body=%s", recorder.Body)
 		}
 	}
 
 	// 边界两端合法。
-	for _, ok := range []int{0, 8} {
+	for _, ok := range []int{0, 8, 9, 100, 2147483647} {
 		recorder := postDeviceSession(t, router, map[string]any{
 			"deviceId": "range-device",
 			"count":    ok,
 		})
 		if recorder.Code != http.StatusNoContent {
-			t.Fatalf("count=%d 必须合法（闭区间 0..8），实际 %d（body=%s）",
+			t.Fatalf("count=%d 必须合法，实际 %d（body=%s）",
 				ok, recorder.Code, recorder.Body.String())
 		}
 		count, _ := readSessionCountDirect(t, db, user.ID, "range-device")
@@ -260,11 +252,20 @@ func TestDeviceSessionsRejectsOutOfRangeCount(t *testing.T) {
 		}
 	}
 
-	// 缺 count 字段也是 400（指针区分钟「没传」与「传了 0」）。
+	for _, invalid := range []any{nil, 12.5, "9", uint64(1) << 63, true} {
+		recorder := postDeviceSession(t, router, map[string]any{"deviceId": "range-device", "count": invalid})
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("非法 count %v 应被拒绝，实际 %d", invalid, recorder.Code)
+		}
+	}
 	recorder := postDeviceSession(t, router, map[string]any{"deviceId": "range-device"})
 	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("缺 count 必须 400（否则会被当成「上报 0 个会话」静默生效），实际 %d", recorder.Code)
+		t.Fatalf("缺 count 必须 400，实际 %d", recorder.Code)
 	}
+	if got, _ := readSessionCountDirect(t, db, user.ID, "range-device"); got != 2147483647 {
+		t.Fatalf("无效输入改变了已上报会话数 %d", got)
+	}
+
 }
 
 // ──────────────── 404 不泄露存在性：三态同一响应 ────────────────

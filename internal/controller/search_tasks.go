@@ -87,7 +87,7 @@ type searchTaskResponse struct {
 type searchDeviceAccessResponse struct {
 	Allowed bool   `json:"allowed"`
 	Limit   int32  `json:"limit"`
-	Used    int    `json:"used"`
+	Used    int64  `json:"used"`
 	Reason  string `json:"reason"`
 }
 
@@ -349,7 +349,7 @@ func GetSearchTaskHealth(c *gin.Context) {
 	response := buildSearchTaskResponse(defaultSearchTaskStore.healthProbeForActor(userID, scriptRunActorScope(c)))
 	if value, ok := c.Get(middleware.DeviceAccessProbeContextKey); ok {
 		if decision, ok := value.(service.DevicePoolDecision); ok && decision.Allowed &&
-			decision.Reason == service.DevicePoolReasonAlreadyRegistered && decision.Limit > 0 && decision.Used > int(decision.Limit) {
+			decision.Reason == service.DevicePoolReasonAlreadyRegistered && decision.Limit > 0 && decision.Used > int64(decision.Limit) {
 			response.DeviceAccess = &searchDeviceAccessResponse{
 				Allowed: true, Limit: decision.Limit, Used: decision.Used, Reason: decision.Reason,
 			}

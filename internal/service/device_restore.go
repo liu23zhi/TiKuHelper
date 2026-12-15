@@ -223,7 +223,7 @@ func restoreSelectedDeviceBinding(tx *gorm.DB, binding entity.AccountDeviceBindi
 	if err != nil {
 		return "", "", err
 	}
-	if limit > 0 && used >= int(limit) {
+	if limit > 0 && used >= int64(limit) {
 		return "removed", "quota_full", nil
 	}
 

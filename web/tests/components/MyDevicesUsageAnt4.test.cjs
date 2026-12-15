@@ -193,6 +193,8 @@ test('the grouped settings show slots separately from history and keep both orig
   const card = usage.element.closest('.console-panel')
   assert.ok(card.contains(wrapper.get('[data-device-limit]').element))
   assert.ok(card.contains(wrapper.get('[data-device-expiry-state]').element))
+  assert.match(card.textContent, /多浏览器模式按活跃会话数/)
+  assert.match(card.textContent, /超出上限时.*暂停搜题/)
   assert.equal(usedSlots(), '2 个')
   assert.equal(quotaReads.length, 1)
   const config = quotaReads[0]
@@ -219,6 +221,9 @@ test('the grouped settings show slots separately from history and keep both orig
 
 for (const [name, status, data, expected] of [
   ['ready zero', 200, { schemaReady: true, used: 0 }, '0 个'],
+  ['reported sessions beyond the configured limit', 200, { schemaReady: true, used: 12, limit: 6 }, '12 个'],
+  ['combined counts above signed 32-bit', 200, { schemaReady: true, used: 4294967294 }, '4294967294 个'],
+  ['unsafe integer', 200, { schemaReady: true, used: Number.MAX_SAFE_INTEGER + 1 }, '暂不可用'],
   ['not migrated', 200, { schemaReady: false, used: 0 }, '暂不可用'],
   ['invalid or absent server count', 200, { schemaReady: true, available: 4 }, '暂不可用'],
   ['service failure with zero-shaped data', 503, { schemaReady: true, used: 0 }, '暂不可用'],

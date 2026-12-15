@@ -76,7 +76,7 @@ func setDeviceSlotSessionCount(t *testing.T, db *gorm.DB, userID int32, deviceID
 	}
 }
 
-func mustCountDevices(t *testing.T, db *gorm.DB, userID int32) int {
+func mustCountDevices(t *testing.T, db *gorm.DB, userID int32) int64 {
 	t.Helper()
 	used, err := CountDevices(db, userID)
 	if err != nil {
@@ -417,8 +417,47 @@ func TestNativeHostReportedSessionsUseThreeThenOneSlot(t *testing.T) {
 		if err := ReportDeviceSessionCount(db, userID, "bound-host", c.reported, now); err != nil {
 			t.Fatal(err)
 		}
-		if got := mustCountDevices(t, db, userID); got != c.want {
+		if got := mustCountDevices(t, db, userID); got != int64(c.want) {
 			t.Fatalf("after report %d: %d slots, expected %d", c.reported, got, c.want)
 		}
+	}
+}
+
+func TestDeviceSlotsLargeHeartbeatAndExpiry(t *testing.T) {
+	db := newDevicePoolTestDB(t)
+	const userID = 42101
+	level := seedDevicePoolLevel(t, db, 1, 10)
+	seedDevicePoolUser(t, db, userID, level)
+	seedDeviceSlotBinding(t, db, userID, "multi", 0, false)
+	seedDeviceSlotBinding(t, db, userID, "ordinary", 0, false)
+	now := time.Now()
+	for _, step := range []struct {
+		count       int
+		when        time.Time
+		used        int64
+		host, fresh bool
+	}{
+		{8, now, 9, true, true},
+		{9, now, 10, true, false},
+		{10, now, 11, false, false},
+		{2147483647, now, 2147483648, false, false},
+		{2147483647, now.Add(-4 * time.Minute), 2, true, true},
+		{0, now, 2, true, true},
+	} {
+		if err := ReportDeviceSessionCount(db, userID, "multi", step.count, step.when); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustCountDevices(t, db, userID); got != step.used {
+			t.Fatalf("count %d got %d want %d", step.count, got, step.used)
+		}
+		for device, allowed := range map[string]bool{"multi": step.host, "ordinary": true, "new": step.fresh} {
+			got := InspectDeviceAccessWithDB(db, userID, device)
+			if got.Used != step.used || got.Allowed != allowed || !got.Enforced || (!allowed && got.Reason != "limit-exceeded") {
+				t.Fatalf("usage %d device %s: %+v", step.used, device, got)
+			}
+		}
+	}
+	if got := AddDeviceSlots(9223372036854775806, 2147483647); got != 9223372036854775807 {
+		t.Fatalf("quota sum overflowed: %d", got)
 	}
 }

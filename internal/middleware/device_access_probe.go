@@ -55,7 +55,7 @@ func DeviceAccessProbeWith(db *gorm.DB) gin.HandlerFunc {
 			deviceLimitReject(c, decision)
 			return
 		}
-		if decision.Reason == service.DevicePoolReasonAlreadyRegistered && decision.Limit > 0 && decision.Used > int(decision.Limit) {
+		if decision.Reason == service.DevicePoolReasonAlreadyRegistered && decision.Limit > 0 && decision.Used > int64(decision.Limit) {
 			c.Set(DeviceAccessProbeContextKey, decision)
 		}
 		c.Next()

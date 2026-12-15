@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"maps"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -156,8 +157,8 @@ type DevicePoolDecision struct {
 	Reason string `json:"reason"`
 	// Limit 是生效的上限：0=不限，<0=禁止，>0=具体台数。
 	Limit int32 `json:"limit"`
-	// Used 是已绑定（未撤销）设备数；DevicePoolUsedUnknown(-1) 表示本次没有统计。
-	Used int `json:"used"`
+	// Used 是有效设备及其活跃会话占用的总名额。DevicePoolUsedUnknown(-1) 表示未统计。
+	Used int64 `json:"used"`
 	// Enforced 表示本次**真的做了上限比较**。
 	//
 	// false 的四种情况：不限档（0）、没配上限（无等级）、fail-open、黑名单直拒。
@@ -240,7 +241,7 @@ func devicePoolSession(db *gorm.DB) *gorm.DB {
 	return db.Session(&gorm.Session{NewDB: true})
 }
 
-// devicePoolSchemaAvailable 判断绑定表是否可用。
+// DevicePoolSchemaAvailable 判断绑定表是否可用。
 //
 // 除了 HasTable，还核 device_id 列：半建成的表（表在、列缺）在查询时会报
 // `no such column`，那属于基础设施故障，应当走 fail-open 而不是把错误抛给登录链路。
@@ -248,7 +249,7 @@ func devicePoolSession(db *gorm.DB) *gorm.DB {
 // ⚠️ revoked_at 列**不在**这里的判据里：它是本批次新增的列，老库在迁移跑完前
 // 确实没有它。查询侧用 devicePoolRevokedColumnAvailable 单独判断，
 // 这样「表在但列还没补」时不会整条链路 fail-open（那会让刚上的限制直接失效）。
-func devicePoolSchemaAvailable(db *gorm.DB) bool {
+func DevicePoolSchemaAvailable(db *gorm.DB) bool {
 	if db == nil {
 		return false
 	}
@@ -266,7 +267,7 @@ func devicePoolSchemaAvailable(db *gorm.DB) bool {
 // 未就绪时的语义：**所有行都视为未撤销**（等价于「没有撤销功能」），
 // 这与迁移前的旧行为一致，不会因为部署顺序（先上代码后跑迁移）而误伤。
 func devicePoolRevokedColumnAvailable(db *gorm.DB) bool {
-	if db == nil || !devicePoolSchemaAvailable(db) {
+	if db == nil || !DevicePoolSchemaAvailable(db) {
 		return false
 	}
 	return db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "revoked_at")
@@ -318,7 +319,7 @@ func devicePoolActiveScope(db *gorm.DB) (string, []any) {
 // GROUP BY 时是**聚合函数**，`MAX(1, session_count)` 在 MySQL 上是聚合函数调用
 // 语法错误。写成 `CASE WHEN session_count < 1 THEN 1 ELSE session_count END`
 // 两库都能过，但那只是把口径分散到 SQL 字符串里，将来改口径要改两地方言分支。
-// 逐行取回 + Go 侧累加让「一个式子」只有一处实现（devicePoolSlotWeight）。
+// 逐行取回 + Go 侧累加让「一个式子」只有一处实现（AddDeviceSlots）。
 //
 // 会话按读时心跳判断（141 §5.4）：只回收超时的临时浏览器槽，不撤销宿主绑定。
 // 代价是一次返回 N 行而不是一个标量。设备行数量级是「个位数~几十」，可接受。
@@ -336,16 +337,30 @@ func devicePoolActiveScope(db *gorm.DB) (string, []any) {
 //
 // 表未就绪时返回 ErrDevicePoolSchemaUnavailable（调用方 CanUseDevice 会把它
 // 当成 fail-open；显式查询的调用方则应把它视为「暂时算不出来」）。
-func CountDevices(db *gorm.DB, userID int32) (int, error) {
+func CountDevices(db *gorm.DB, userID int32) (int64, error) {
 	return countDeviceSlots(db, userID, false)
 }
 
-func countDeviceSlots(db *gorm.DB, userID int32, lockRows bool) (int, error) {
+func countDeviceSlots(db *gorm.DB, userID int32, lockRows bool) (int64, error) {
+	usage, err := readDeviceSlotUsage(db, userID, "", lockRows)
+	return usage.used, err
+}
+
+type deviceSlotUsage struct {
+	used      int64
+	bindingID int64
+	sessions  int32
+}
+
+// 业务准入从同一次查询取得总占用和请求设备的会话数。心跳可在任意两次
+// 查询间变化，不能把旧总数与刚更新的单机状态拼在一起判定。
+func readDeviceSlotUsage(db *gorm.DB, userID int32, deviceID string, lockRows bool) (deviceSlotUsage, error) {
+	var usage deviceSlotUsage
 	if db == nil || userID <= 0 {
-		return 0, nil
+		return usage, nil
 	}
-	if !devicePoolSchemaAvailable(db) {
-		return 0, ErrDevicePoolSchemaUnavailable
+	if !DevicePoolSchemaAvailable(db) {
+		return usage, ErrDevicePoolSchemaUnavailable
 	}
 	query := devicePoolSession(db).Model(&entity.AccountDeviceBinding{}).Where("user_id = ?", userID)
 	query = ActiveOrdinaryDeviceBindings(db, query)
@@ -359,20 +374,28 @@ func countDeviceSlots(db *gorm.DB, userID int32, lockRows bool) (int, error) {
 			columns = append(columns, "session_reported_at")
 		}
 	}
+	if deviceID == "" {
+		query = query.Select(columns)
+	} else {
+		// 由数据库按与既有绑定查询相同的列排序规则匹配。
+		query = query.Select(strings.Join(columns, ", ")+", CASE WHEN device_id = ? THEN 1 ELSE 0 END AS requested", deviceID)
+	}
 	var rows []devicePoolSessionCountRow
-	if err := query.Select(columns).Find(&rows).Error; err != nil {
-		return 0, err
+	if err := query.Find(&rows).Error; err != nil {
+		return usage, err
 	}
 	now := time.Now()
-	total := 0
 	for _, row := range rows {
 		var count int32
 		if row.SessionCount != nil {
 			count = DeviceSessionCountForQuota(*row.SessionCount, row.SessionReportedAt, row.LastSeenAt, now)
 		}
-		total += devicePoolSlotWeight(count)
+		usage.used = AddDeviceSlots(usage.used, count)
+		if row.Requested && (usage.bindingID == 0 || row.ID < usage.bindingID) {
+			usage.bindingID, usage.sessions = row.ID, count
+		}
 	}
-	return total, nil
+	return usage, nil
 }
 
 // DeviceSessionCountForQuota is the read-time count shared by the quota total
@@ -392,7 +415,8 @@ func DeviceSessionCountForQuota(stored int32, reportedAt, lastSeenAt *time.Time,
 
 // devicePoolSessionCountRow 是计数口径的一次取行。
 type devicePoolSessionCountRow struct {
-	ID int64 `gorm:"column:id"`
+	ID        int64 `gorm:"column:id"`
+	Requested bool  `gorm:"column:requested"`
 	// SessionCount 用指针：老库/手建表可能允许 NULL，而 NULL 在此处的语义
 	// 与 0 相同（都是「没有活跃会话」）。直接扫进 int32 会在 NULL 上报错 ——
 	// 那样计数失败会让 CanUseDevice fail-open，等于设备上限整体静默失效。
@@ -408,16 +432,14 @@ type devicePoolSessionCountRow struct {
 // 把「普通浏览器占 1」调成 0，那会让设备上限对普通浏览器彻底失效。
 const DevicePoolMinSlotWeight = 1
 
-// devicePoolSlotWeight 是核心公式的**单行实现**：max(1, sessionCount)。
-//
-// 全仓「一台设备占几个槽位」只有这一处判断（CountDevices 调它）。
-// 负数按 1 处理：脏数据（手工改库/未来字段语义变化）不该让某台设备贡献 0 或
-// 负槽位 —— 那会让 used 变小，表现为「槽位凭空多出来」。
-func devicePoolSlotWeight(sessionCount int32) int {
-	if sessionCount < DevicePoolMinSlotWeight {
-		return DevicePoolMinSlotWeight
+// AddDeviceSlots 按每台有效设备至少一个名额累加。单台会话列是 int32，
+// 多台合计可能超过它。极端总数也不能回绕成负值导致业务误放行。
+func AddDeviceSlots(used int64, sessions int32) int64 {
+	slots := max(int64(sessions), DevicePoolMinSlotWeight)
+	if used > math.MaxInt64-slots {
+		return math.MaxInt64
 	}
-	return int(sessionCount)
+	return used + slots
 }
 
 // devicePoolSessionCountColumnAvailable 判断 session_count 列是否已就绪（141 §3.1 新增列）。
@@ -425,7 +447,7 @@ func devicePoolSlotWeight(sessionCount int32) int {
 // 未就绪时的语义见 CountDevices 的说明：等价于每行 max(1, 0)。
 // 与 devicePoolRevokedColumnAvailable 同一纪律 —— 逐列判，不因为缺一列就整体 fail-open。
 func devicePoolSessionCountColumnAvailable(db *gorm.DB) bool {
-	if db == nil || !devicePoolSchemaAvailable(db) {
+	if db == nil || !DevicePoolSchemaAvailable(db) {
 		return false
 	}
 	return db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "session_count")
@@ -443,7 +465,7 @@ func CountAllDevices(db *gorm.DB, userID int32) (int, error) {
 	if db == nil || userID <= 0 {
 		return 0, nil
 	}
-	if !devicePoolSchemaAvailable(db) {
+	if !DevicePoolSchemaAvailable(db) {
 		return 0, ErrDevicePoolSchemaUnavailable
 	}
 	var count int64
@@ -631,8 +653,8 @@ func effectiveDeviceLimit(db *gorm.DB, userID int32, lockLevel bool) (limit int3
 //
 // **文案是产品需求，不是细节**：用户被拒后必须知道去哪自救。
 // 因此它放在 service 层作为唯一来源，HTTP 层直接取用而不是自己拼。
-func BuildDevicePoolLimitExceededMessage(limit int32, used int) string {
-	return "设备数已满（" + strconv.Itoa(used) + "/" + strconv.Itoa(int(limit)) +
+func BuildDevicePoolLimitExceededMessage(limit int32, used int64) string {
+	return "设备数已满（" + strconv.FormatInt(used, 10) + "/" + strconv.Itoa(int(limit)) +
 		"），请到「我的设备」移除不用的设备"
 }
 
@@ -648,7 +670,7 @@ func BuildDevicePoolLimitExceededMessage(limit int32, used int) string {
 //     level_missing                              → 放行（no-limit-configured）
 //     == 0（不限）                                → 放行 + 调用方登记（unlimited）
 //     < 0（禁止档）                               → 拒绝（forbidden）
-//  5. 已绑定且 revoked_at IS NULL                   → 刷新 last_seen_at，放行
+//  5. 已绑定多会话设备造成超额时拒绝该设备的业务，否则已绑定设备刷新活跃时间并放行。
 //  6. 已用台数 < 上限                               → 放行（within-limit）
 //  7. 已满                                          → 拒绝 + 文案（limit-exceeded）
 //
@@ -665,13 +687,13 @@ func CanUseDevice(db *gorm.DB, userID int32, deviceID string) DevicePoolDecision
 // CanUseDeviceWithClientIP 在设备通过准入时同步刷新最近来源 IP。
 // 已有设备的请求热路径只需一次 UPDATE；未采到合法 IP 时保留原地址。
 func CanUseDeviceWithClientIP(db *gorm.DB, userID int32, deviceID string, clientIP string) DevicePoolDecision {
-	return inspectDeviceAccess(db, userID, deviceID, clientIP, true)
+	return inspectDeviceAccess(db, userID, deviceID, clientIP, true, false)
 }
 
 // InspectDeviceAccessWithDB evaluates the same admission rules without updating
 // activity or registering a device. Configuration tests must not consume a slot.
 func InspectDeviceAccessWithDB(db *gorm.DB, userID int32, deviceID string) DevicePoolDecision {
-	return inspectDeviceAccess(db, userID, deviceID, "", false)
+	return inspectDeviceAccess(db, userID, deviceID, "", false, false)
 }
 
 // CheckDeviceBlockWithDB checks explicit bans independently of capacity settings.
@@ -692,7 +714,7 @@ func CheckDeviceBlockWithDB(db *gorm.DB, userID int32, deviceID string) DevicePo
 	return DevicePoolDecision{Allowed: true, Used: DevicePoolUsedUnknown}
 }
 
-func inspectDeviceAccess(db *gorm.DB, userID int32, deviceID string, clientIP string, recordActivity bool) DevicePoolDecision {
+func inspectDeviceAccess(db *gorm.DB, userID int32, deviceID string, clientIP string, recordActivity, registering bool) DevicePoolDecision {
 	if db == nil || userID <= 0 {
 		return DevicePoolDecision{Allowed: true, Reason: DevicePoolReasonFailOpen, Used: DevicePoolUsedUnknown}
 	}
@@ -702,7 +724,7 @@ func inspectDeviceAccess(db *gorm.DB, userID int32, deviceID string, clientIP st
 		// 旧客户端一次性全封，那是升级事故而不是权益限制。
 		return DevicePoolDecision{Allowed: true, Reason: DevicePoolReasonFailOpen, Used: DevicePoolUsedUnknown}
 	}
-	if !devicePoolSchemaAvailable(db) {
+	if !DevicePoolSchemaAvailable(db) {
 		devicePoolFailOpenLog(userID, "account_device_bindings 未就绪")
 		return DevicePoolDecision{Allowed: true, Reason: DevicePoolReasonFailOpen, Used: DevicePoolUsedUnknown}
 	}
@@ -749,7 +771,8 @@ func inspectDeviceAccess(db *gorm.DB, userID int32, deviceID string, clientIP st
 		}
 	}
 
-	used, err := CountDevices(db, userID)
+	usage, err := readDeviceSlotUsage(db, userID, normalized, registering)
+	used := usage.used
 	if err != nil {
 		devicePoolFailOpenLog(userID, "统计设备数失败："+err.Error())
 		return DevicePoolDecision{Allowed: true, Reason: DevicePoolReasonFailOpen, Limit: limit, Used: DevicePoolUsedUnknown, LimitSource: source}
@@ -768,11 +791,17 @@ func inspectDeviceAccess(db *gorm.DB, userID int32, deviceID string, clientIP st
 		}
 	}
 
-	// ── ④ 已绑定且未撤销：放行并刷新最近使用时间和 IP ──
-	if id, bound, err := activeDeviceBindingID(db, userID, normalized); err != nil {
-		devicePoolFailOpenLog(userID, "查询设备绑定失败："+err.Error())
-		return DevicePoolDecision{Allowed: true, Reason: DevicePoolReasonFailOpen, Limit: limit, Used: DevicePoolUsedUnknown, LimitSource: source}
-	} else if bound {
+	// 普通已绑定设备保留降级后的使用权。多会话共用一个设备 ID，
+	// 协议没有会话名额清单，超额时无法单独辨别哪一个窗口可用。
+	// 不撤销绑定，心跳仍可报告关闭，名额回落后自动恢复业务。
+	if id := usage.bindingID; id != 0 {
+		if usage.sessions > 1 && used > int64(limit) {
+			return DevicePoolDecision{
+				Reason: DevicePoolReasonLimitExceeded, Limit: limit, Used: used,
+				Enforced: true, LimitSource: source,
+				Message: "设备名额超限（" + strconv.FormatInt(used, 10) + "/" + strconv.Itoa(int(limit)) + "），请关闭多余的浏览器会话或移除不用的设备后重试",
+			}
+		}
 		// 刷新 last_seen_at：它是「10 天闲置解绑」的唯一数据源，
 		// 只靠登录路径的 RegisterDevice 刷新会让「同一设备高频请求」的活跃度失真。
 		// 用 UpdateColumns 而不是 Updates：后者会顺带刷新 updated_at，
@@ -803,7 +832,7 @@ func inspectDeviceAccess(db *gorm.DB, userID int32, deviceID string, clientIP st
 	}
 
 	// ── ⑤/⑥ 槽位 ──
-	if used >= int(limit) {
+	if used >= int64(limit) {
 		return DevicePoolDecision{
 			Allowed:     false,
 			Reason:      DevicePoolReasonLimitExceeded,
@@ -899,7 +928,7 @@ func RegisterDevice(db *gorm.DB, userID int32, deviceID string) (DevicePoolDecis
 // 加上判定之前的行为逐字保留（已有 30+ 条 device_pool 用例依赖这一点）。
 func RegisterDeviceWithOptions(db *gorm.DB, userID int32, deviceID string, options DeviceBindingRegisterOptions) (DevicePoolDecision, error) {
 	normalized := NormalizeDevicePoolDeviceID(deviceID)
-	if db == nil || normalized == "" || userID <= 0 || !devicePoolSchemaAvailable(db) {
+	if db == nil || normalized == "" || userID <= 0 || !DevicePoolSchemaAvailable(db) {
 		return CanUseDevice(db, userID, normalized), nil
 	}
 	var decision DevicePoolDecision
@@ -922,7 +951,7 @@ func registerDeviceWithOptions(db *gorm.DB, userID int32, normalized string, opt
 	if conflict := DecideDeviceRegistration(db, userID, normalized, options.ClientInstance); !conflict.Allowed {
 		return conflict, nil
 	}
-	decision := InspectDeviceAccessWithDB(db, userID, normalized)
+	decision := inspectDeviceAccess(db, userID, normalized, "", false, true)
 	if !decision.Allowed {
 		return decision, nil
 	}
@@ -1108,7 +1137,7 @@ func RevokeDeviceBinding(db *gorm.DB, userID int32, deviceID string, reason stri
 	if normalized == "" {
 		return false, nil
 	}
-	if !devicePoolSchemaAvailable(db) || !devicePoolRevokedColumnAvailable(db) {
+	if !DevicePoolSchemaAvailable(db) || !devicePoolRevokedColumnAvailable(db) {
 		return false, ErrDevicePoolSchemaUnavailable
 	}
 	affected, err := revokePoolBindings(db, userID, normalized, reason)
@@ -1128,7 +1157,7 @@ func RevokeAllDeviceBindings(db *gorm.DB, deviceID string, reason string) (int64
 	if normalized == "" {
 		return 0, nil
 	}
-	if !devicePoolSchemaAvailable(db) || !devicePoolRevokedColumnAvailable(db) {
+	if !DevicePoolSchemaAvailable(db) || !devicePoolRevokedColumnAvailable(db) {
 		return 0, ErrDevicePoolSchemaUnavailable
 	}
 	return revokePoolBindings(db, 0, normalized, reason)

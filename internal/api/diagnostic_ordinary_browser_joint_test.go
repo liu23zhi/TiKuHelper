@@ -715,7 +715,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 				rows[0].RevokedAt != nil || rows[1].RevokedAt != nil {
 				t.Fatal("only the competing owner must hold exactly both live device bindings")
 			}
-			for owner, want := range map[int32]int{primary: 0, competing: 2} {
+			for owner, want := range map[int32]int64{primary: 0, competing: 2} {
 				if used, err := service.CountDevices(db, owner); err != nil || used != want {
 					t.Fatal("fixture device slots did not match the isolated owners")
 				}

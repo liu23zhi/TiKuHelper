@@ -48,7 +48,7 @@ func RunDeviceIdleRevokeOnce(db *gorm.DB, now time.Time) (int64, error) {
 	if db == nil {
 		return 0, nil
 	}
-	if !devicePoolSchemaAvailable(db) {
+	if !DevicePoolSchemaAvailable(db) {
 		return 0, nil
 	}
 	// revoked_at 列不存在 ⇒ 无法表达「已撤销」，直接跳过（等价于功能未上线）。

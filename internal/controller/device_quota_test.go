@@ -434,13 +434,15 @@ func TestDeviceQuotaAvailableFunction(t *testing.T) {
 	cases := []struct {
 		name  string
 		limit int32
-		used  int
+		used  int64
 		want  int
 	}{
 		{"不限档", 0, 5, -1},
 		{"未满", 3, 1, 2},
 		{"刚好满", 3, 3, 0},
 		{"超额", 2, 5, 0},
+		{"多设备合计超过单机字段", 2147483647, 4294967294, 0},
+		{"禁止档大数防回绕", -2, 9223372036854775807, 0},
 		{"禁止档", -1, 0, 0},
 		{"禁止档且已有设备", -1, 2, 0},
 	}

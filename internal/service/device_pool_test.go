@@ -142,7 +142,7 @@ func TestDevicePoolRejectsThirdDeviceWhenLimitTwo(t *testing.T) {
 		if decision.Limit != 2 {
 			t.Fatalf("生效上限必须是 2，实际 %d", decision.Limit)
 		}
-		if count, err := CountDevices(db, 101); err != nil || count != iDeviceIDCount(deviceID) {
+		if count, err := CountDevices(db, 101); err != nil || count != int64(iDeviceIDCount(deviceID)) {
 			t.Fatalf("已登记设备数不对：count=%d err=%v", count, err)
 		}
 	}

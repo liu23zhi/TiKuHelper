@@ -631,3 +631,111 @@ func TestHostAdmissionRealCommitFailureLeavesNoUncommittedStateAndPoolRecovers(t
 		t.Fatal("failed commit must leave no binding or deferred row and the next valid request must succeed")
 	}
 }
+
+// Run the real handlers with an isolated SQLite database. The business requests
+// carry no question, and must stop at the capacity check before any work starts.
+func TestMultiSessionUsageEnforcesBusinessCapacityAndRecovers(t *testing.T) {
+	if !hostAdmissionChild(t) {
+		return
+	}
+	router, db := newHostAdmissionRouter(t)
+	const key = "tk_multi_session_capacity_synthetic"
+	const auth = "Bearer " + key
+	const owner = 1157
+	seedHostAccount(t, db, owner, key, 10)
+	admit := func(device string, expected int) {
+		t.Helper()
+		out := hostFixtureRequest(router, http.MethodPost, "/api/user/device-admission", auth, "",
+			fmt.Sprintf(`{"deviceId":%q,"clientInstance":"test-host"}`, device))
+		if out.Code != expected {
+			t.Fatalf("admission %s status=%d %s", device, out.Code, out.Body)
+		}
+	}
+	report := func(device string, count int64, expected int) {
+		t.Helper()
+		out := hostFixtureRequest(router, http.MethodPost, "/api/user/device-sessions", auth, "",
+			fmt.Sprintf(`{"deviceId":%q,"count":%d}`, device, count))
+		if out.Code != expected {
+			t.Fatalf("heartbeat %s count=%d status=%d %s", device, count, out.Code, out.Body)
+		}
+	}
+	quota := func(used, available int64, active int32) {
+		t.Helper()
+		out := hostFixtureRequest(router, http.MethodGet, "/api/user/device-quota", auth, "", "")
+		var body struct {
+			Limit           int
+			Used, Available int64
+			Devices         []struct {
+				DeviceID     string
+				SessionCount int32
+			}
+		}
+		if out.Code != http.StatusOK || json.Unmarshal(out.Body.Bytes(), &body) != nil || body.Limit != 10 ||
+			body.Used != used || body.Available != available || len(body.Devices) != 2 {
+			t.Fatalf("wrong quota response: %d %s", out.Code, out.Body)
+		}
+		for _, device := range body.Devices {
+			if device.DeviceID == "multi" && device.SessionCount == active {
+				return
+			}
+		}
+		t.Fatalf("per-device sessions do not match total usage: %s", out.Body)
+	}
+	business := func(device, path string, expected int, used int64) {
+		t.Helper()
+		method := http.MethodPost
+		if strings.HasSuffix(path, "/health") {
+			method = http.MethodGet
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("X-Device-Id", device)
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != expected {
+			t.Fatalf("%s device=%s status=%d want=%d body=%s", path, device, out.Code, expected, out.Body)
+		}
+		if expected == http.StatusForbidden {
+			var denied struct {
+				Code, Reason string
+				Limit, Used  int64
+			}
+			if json.Unmarshal(out.Body.Bytes(), &denied) != nil || denied.Code != "DEVICE_LIMIT_EXCEEDED" ||
+				denied.Reason != "limit-exceeded" || denied.Used != used || denied.Limit != 10 {
+				t.Fatalf("wrong capacity refusal on %s: %s", path, out.Body)
+			}
+		}
+	}
+	admit("multi", http.StatusOK)
+	admit("ordinary", http.StatusOK)
+	report("multi", 12, http.StatusNoContent)
+	report("multi", 2147483648, http.StatusBadRequest)
+	report("unbound", 12, http.StatusNotFound)
+	admit("third", http.StatusForbidden)
+	quota(13, 0, 12)
+	for _, path := range []string{"/api/search", "/api/search/tasks", "/api/search/health",
+		"/adapter-service/search", "/adapter-service/search/tasks", "/adapter-service/search/health",
+		"/api/ai-fallback", "/api/ai-fallback/tasks"} {
+		business("multi", path, http.StatusForbidden, 13)
+	}
+	business("ordinary", "/api/search/health", http.StatusOK, 13)
+	business("third", "/api/search/health", http.StatusForbidden, 13)
+	report("multi", 9, http.StatusNoContent)
+	quota(10, 0, 9)
+	business("multi", "/api/search/health", http.StatusOK, 10)
+	admit("third", http.StatusForbidden)
+	report("multi", 2147483647, http.StatusNoContent)
+	report("ordinary", 2147483647, http.StatusNoContent)
+	quota(4294967294, 0, 2147483647)
+	business("multi", "/api/search/health", http.StatusForbidden, 4294967294)
+	report("ordinary", 0, http.StatusNoContent)
+	report("multi", 0, http.StatusNoContent)
+	quota(2, 8, 0)
+	business("multi", "/api/search/health", http.StatusOK, 2)
+	admit("third", http.StatusOK)
+	var bills int64
+	if err := db.Model(&entity.BillingRecord{}).Count(&bills).Error; err != nil || bills != 0 {
+		t.Fatalf("rejected work changed billing: %d %v", bills, err)
+	}
+}

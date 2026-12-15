@@ -24,7 +24,7 @@ func (p *hostCapacityProbe) Trace(_ context.Context, _ time.Time, sql func() (st
 		return
 	}
 	statement, _ := sql()
-	if strings.Contains(statement, "session_count AS session_count") && strings.Contains(statement, "account_device_bindings") {
+	if strings.Contains(statement, "session_count") && strings.Contains(statement, "account_device_bindings") && strings.Contains(statement, "FOR UPDATE") {
 		close(p.atCount)
 		p.atCount = nil
 		<-p.resume
@@ -47,7 +47,8 @@ func TestMariaDBDeviceRegistrationSharesLastAccountSlot(t *testing.T) {
 	}
 }
 
-func testMariaDBHostLastAccountSlot(t *testing.T, firstExplicit, secondExplicit, firstRevoked bool) {
+func mariaDBHostAccount(t *testing.T, limit int32) (*gorm.DB, service.AccessTokenAuthContext) {
+	t.Helper()
 	db := mysqlTestFreshDB(t)
 	mustAutoMigrate(t, db, &entity.SystemSetting{}, &entity.User{}, &entity.UserLevel{}, &entity.Log{}, &entity.BlacklistEntry{}, &entity.UserBan{}, &entity.AccessToken{})
 	if err := db.Exec("ALTER TABLE users ADD COLUMN level_id INT NOT NULL DEFAULT 0").Error; err != nil {
@@ -63,7 +64,7 @@ func testMariaDBHostLastAccountSlot(t *testing.T, firstExplicit, secondExplicit,
 	if err := db.Create(&account).Error; err != nil {
 		t.Fatal(err)
 	}
-	level := entity.UserLevel{Name: "fixture-last-slot", Rank: 1, Enabled: true, DeviceLimit: 1}
+	level := entity.UserLevel{Name: "fixture-last-slot", Rank: 1, Enabled: true, DeviceLimit: limit}
 	if err := db.Create(&level).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,12 @@ func testMariaDBHostLastAccountSlot(t *testing.T, firstExplicit, secondExplicit,
 	if err := db.Create(&token).Error; err != nil {
 		t.Fatal(err)
 	}
-	auth := service.AccessTokenAuthContext{User: account, AccessToken: token}
+	return db, service.AccessTokenAuthContext{User: account, AccessToken: token}
+}
+
+func testMariaDBHostLastAccountSlot(t *testing.T, firstExplicit, secondExplicit, firstRevoked bool) {
+	db, auth := mariaDBHostAccount(t, 1)
+	account := auth.User
 	if firstRevoked {
 		prior := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 		row := entity.AccountDeviceBinding{UserID: account.ID, DeviceID: "exe:fixture-last-a", SessionCount: 5,
@@ -210,4 +216,82 @@ func TestMariaDBDeviceHostAdmissionRequiresExactStoredIdentity(t *testing.T) {
 	if err := db.First(&after, before.ID).Error; err != nil || after.SessionCount != 3 {
 		t.Fatalf("exact retry lost its heartbeat: %d %v", after.SessionCount, err)
 	}
+}
+
+func TestMariaDBReportedSessionCountDoesNotCreateBusinessCapacity(t *testing.T) {
+	db, auth := mariaDBHostAccount(t, 10)
+	uid := auth.User.ID
+	const host = "exe:multi"
+	if _, decision, err := service.AdmitDeviceHost(db, auth, host, "bootstrap", ""); err != nil || !decision.Allowed {
+		t.Fatalf("initial registration: %+v %v", decision, err)
+	}
+	report := func(device string, count int) {
+		t.Helper()
+		if err := service.ReportDeviceSessionCount(db, uid, device, count, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(device string, used int64, allowed bool) {
+		t.Helper()
+		got := service.InspectDeviceAccessWithDB(db, uid, device)
+		if got.Used != used || got.Allowed != allowed || (!allowed && got.Reason != "limit-exceeded") {
+			t.Fatalf("device=%s want used=%d allowed=%v, got %+v", device, used, allowed, got)
+		}
+	}
+	report(host, 9)
+	check(host, 9, true)
+
+	// Pause after the transactional capacity read. The concurrent heartbeat
+	// must wait until that registration releases its locked account bindings.
+	writer := openMariaDBTestDB(t, mysqlTestDSN(t))
+	counted, resume := make(chan struct{}), make(chan struct{})
+	probe := &hostCapacityProbe{Interface: db.Logger, atCount: counted, resume: resume}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	type result struct {
+		decision service.DevicePoolDecision
+		err      error
+	}
+	registered := make(chan result, 1)
+	go func() {
+		_, decision, err := service.AdmitDeviceHost(db.WithContext(ctx).Session(&gorm.Session{Logger: probe}), auth, "second", "another", "")
+		registered <- result{decision, err}
+	}()
+	select {
+	case <-counted:
+	case <-ctx.Done():
+		close(resume)
+		t.Fatal("registration did not lock counted rows")
+	}
+	reported := make(chan error, 1)
+	go func() {
+		reported <- service.ReportDeviceSessionCount(writer.WithContext(ctx), uid, host, 2147483647, time.Now())
+	}()
+	select {
+	case err := <-reported:
+		close(resume)
+		<-registered
+		t.Fatalf("report raced the locked capacity snapshot: %v", err)
+	case <-time.After(150 * time.Millisecond):
+		close(resume)
+	}
+	if got := <-registered; got.err != nil || !got.decision.Allowed {
+		t.Fatalf("last-slot registration failed: %+v", got)
+	}
+	if err := <-reported; err != nil {
+		t.Fatal(err)
+	}
+	check(host, 2147483648, false)
+	check("second", 2147483648, true)
+	check("third", 2147483648, false)
+	report("second", 2147483647)
+	check("second", 4294967294, false)
+	if got, err := service.CountDevices(db, uid); err != nil || got != 4294967294 {
+		t.Fatalf("64-bit combined usage: %d %v", got, err)
+	}
+	report(host, 0)
+	report("second", 9)
+	check("second", 10, true)
+	report("second", 0)
+	check("third", 2, true)
 }

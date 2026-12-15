@@ -26,6 +26,10 @@ var (
 // only explicit admission requires both protections to be ready.
 var sqliteDeviceAccountLocks [64]sync.Mutex
 
+func sqliteDeviceAccountLock(userID int32) *sync.Mutex {
+	return &sqliteDeviceAccountLocks[uint32(userID)%uint32(len(sqliteDeviceAccountLocks))]
+}
+
 func withDeviceRegistrationWrite(db *gorm.DB, userID int32, deviceID string, strict bool, action func(*gorm.DB) error) error {
 	return withDeviceRegistrationWriteUsing(db, userID, deviceID, strict, nil, action)
 }
@@ -33,7 +37,7 @@ func withDeviceRegistrationWrite(db *gorm.DB, userID int32, deviceID string, str
 func withDeviceRegistrationWriteUsing(db *gorm.DB, userID int32, deviceID string, strict bool, transact deviceTransaction, action func(*gorm.DB) error) error {
 	isMySQL := db.Dialector.Name() == "mysql"
 	if !isMySQL {
-		lock := &sqliteDeviceAccountLocks[uint32(userID)%uint32(len(sqliteDeviceAccountLocks))]
+		lock := sqliteDeviceAccountLock(userID)
 		lock.Lock()
 		defer lock.Unlock()
 	}
@@ -224,7 +228,9 @@ func inspectHostAdmission(db *gorm.DB, userID int32, deviceID, instance string) 
 	if err != nil {
 		return DevicePoolDecision{}, err
 	}
-	used, err := CountDevices(db, userID)
+	// 读到的名额一直保护到本次登记提交。已绑定宿主仍可重新登记并上报
+	// 关闭后的真实会话数，业务请求另行按最新占用检查。
+	used, err := countDeviceSlots(db, userID, true)
 	if err != nil {
 		return DevicePoolDecision{}, err
 	}
@@ -232,7 +238,7 @@ func inspectHostAdmission(db *gorm.DB, userID int32, deviceID, instance string) 
 	switch {
 	case limit < 0:
 		decision.Reason, decision.Message = DevicePoolReasonForbidden, "当前账号等级不允许在任何设备上使用，请联系管理员"
-	case limit > 0 && !bound && used >= int(limit):
+	case limit > 0 && !bound && used >= int64(limit):
 		decision.Reason, decision.Message = DevicePoolReasonLimitExceeded, BuildDevicePoolLimitExceededMessage(limit, used)
 	default:
 		decision.Allowed = true

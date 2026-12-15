@@ -47,6 +47,7 @@ package service
 
 import (
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -79,12 +80,9 @@ const (
 	// 结论是「这个 device_id 不归别人」，两者在排障时是完全不同的信息。
 	DevicePoolReasonInstanceClear = "instance-clear"
 
-	// DeviceSessionMaxCount 是单台设备会话数的上界。
-	//
-	// 8 来自 exe 的 HOME_MAX_SESSIONS（chaoxing_plus windows/native-source/home.c:14）。
-	// 写死字面量而不是引用那个仓库的常量：两个仓库之间没有编译期依赖，
-	// 而 141 §12 第 5 条已经写明「将来改上限要同步改这里」。
-	DeviceSessionMaxCount = 8
+	// 会话数如实上报，唯一的数值上界来自 session_count 的有符号 INT。
+	// 账号设备上限只约束业务准入，不能用来截断已发生的会话数。
+	DeviceSessionMaxCount = math.MaxInt32
 
 	// DeviceSessionHeartbeatTTL 是心跳超时阈值（141 §5.4）。
 	//
@@ -132,7 +130,7 @@ func NormalizeDeviceClientInstance(instance string) string {
 // 设备池是权益限制不是安全边界（device_pool.go 文件头第 2 条），
 // 而「因为少一列就让所有登录 500」是不可接受的代价。
 func deviceConflictInstanceColumnAvailable(db *gorm.DB) bool {
-	if db == nil || !devicePoolSchemaAvailable(db) {
+	if db == nil || !DevicePoolSchemaAvailable(db) {
 		return false
 	}
 	return db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "client_instance")
@@ -268,7 +266,7 @@ type deviceSessionColumnState struct {
 
 func deviceSessionColumnsAvailable(db *gorm.DB) deviceSessionColumnState {
 	var state deviceSessionColumnState
-	if db == nil || !devicePoolSchemaAvailable(db) {
+	if db == nil || !DevicePoolSchemaAvailable(db) {
 		return state
 	}
 	state.hasSessionCount = db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "session_count")
@@ -432,6 +430,14 @@ func ReportDeviceSessionCount(db *gorm.DB, userID int32, deviceID string, count 
 	}
 	if now.IsZero() {
 		now = time.Now()
+	}
+
+	// SQLite 与同账号登记共用串行区间，避免在最后一个名额的检查与
+	// 写入之间插入心跳。MariaDB 的登记事务已锁定参与统计的行。
+	if db.Dialector.Name() != "mysql" {
+		lock := sqliteDeviceAccountLock(userID)
+		lock.Lock()
+		defer lock.Unlock()
 	}
 
 	id, bound, err := activeDeviceBindingID(db, userID, normalized)

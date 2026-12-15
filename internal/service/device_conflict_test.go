@@ -265,9 +265,9 @@ func TestDeviceConflictOnlyOnFirstRegistration(t *testing.T) {
 //
 // 两个来源都必须跳过：
 //   - 本次请求没带 instance（旧客户端 / 扩展还没接 X-Device-Instance）；
-//   - 库里已有行是 141 之前登记的历史行（client_instance 默认 ''）。
+//   - 库里已有行是 141 之前登记的历史行（client_instance 默认 ”）。
 //
-// 不跳过的话，上线瞬间所有老设备都会把别的账号顶掉（'' != UUID ⇒ 冲突）。
+// 不跳过的话，上线瞬间所有老设备都会把别的账号顶掉（” != UUID ⇒ 冲突）。
 func TestDeviceConflictSkipsWhenInstanceMissing(t *testing.T) {
 	db := newDeviceConflictTestDB(t, true)
 	seedDevicePoolUser(t, db, 3401, 0)
@@ -521,10 +521,7 @@ func TestReportDeviceSessionCountRejectsForeignAndRevoked(t *testing.T) {
 	}
 }
 
-// TestReportDeviceSessionCountValidatesRange 覆盖 count 的闭区间 0..8。
-//
-// 8 来自 HOME_MAX_SESSIONS。越界必须是 400 类错误（可修正的输入错误），
-// 而不是静默夹取 —— 静默夹取会让 exe 侧永远不知道自己算错了上界。
+// 有效上报不再按客户端原上限夹取，仍严格匹配数据库 INT 范围。
 func TestReportDeviceSessionCountValidatesRange(t *testing.T) {
 	db := newDeviceConflictTestDB(t, true)
 	seedDevicePoolUser(t, db, 4101, 0)
@@ -534,18 +531,20 @@ func TestReportDeviceSessionCountValidatesRange(t *testing.T) {
 		t.Fatalf("登记必须放行：reason=%s", d.Reason)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
-	if got, want := DeviceSessionMaxCount, 8; got != want {
-		t.Fatalf("会话数上界必须是 %d（HOME_MAX_SESSIONS），实际 %d", want, got)
+	if DeviceSessionMaxCount != 2147483647 {
+		t.Fatalf("会话数必须匹配数据库 INT，实际 %d", DeviceSessionMaxCount)
 	}
-	for _, bad := range []int{-1, 9, 100} {
-		if err := ReportDeviceSessionCount(db, 4101, deviceID, bad, now); err != ErrDeviceSessionCountOutOfRange {
-			t.Fatalf("count=%d 必须被拒绝（0..8），实际 err=%v", bad, err)
+	for _, bad := range []int64{-1, 2147483648} {
+		if err := ReportDeviceSessionCount(db, 4101, deviceID, int(bad), now); err != ErrDeviceSessionCountOutOfRange {
+			t.Fatalf("count=%d 应被拒绝，实际 err=%v", bad, err)
 		}
 	}
-	// 边界两端都合法。
-	for _, ok := range []int{0, 8} {
-		if err := ReportDeviceSessionCount(db, 4101, deviceID, ok, now); err != nil {
-			t.Fatalf("count=%d 必须合法（闭区间 0..8），实际 err=%v", ok, err)
+	for _, n := range []int{0, 8, 9, 100, 2147483647} {
+		if err := ReportDeviceSessionCount(db, 4101, deviceID, n, now); err != nil {
+			t.Fatalf("count=%d 应合法，实际 err=%v", n, err)
+		}
+		if got, err := EffectiveDeviceSessionCount(db, 4101, deviceID, now); err != nil || got.Count != n || got.Stored != n {
+			t.Fatalf("count=%d 读取结果 %+v，err=%v", n, got, err)
 		}
 	}
 }
@@ -670,9 +669,9 @@ func TestEffectiveDeviceSessionCountClampsAndExpires(t *testing.T) {
 		{"零会话", 0, &fresh, 0},
 		{"负数脏数据", -5, &fresh, 0},
 		{"新鲜的三会话", 3, &fresh, 3},
-		{"新鲜但超界的值被夹到 8", 99, &fresh, 8},
+		{"新鲜的多会话按原值返回", 99, &fresh, 99},
 		{"过期的三会话视为 0（S9）", 3, &stale, 0},
-		{"过期且超界仍为 0", 99, &stale, 0},
+		{"过期的多会话仍为 0", 99, &stale, 0},
 		{"没有心跳时间视为 0", 3, nil, 0},
 	}
 	for _, tc := range cases {

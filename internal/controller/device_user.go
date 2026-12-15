@@ -984,14 +984,8 @@ func UserDeviceLimitPut(c *gin.Context) {
 
 // ─────────────── 第二批（141 §6.1）：GET /api/user/device-quota ───────────────
 //
-// 以下代码是**追加**的，不改动上面六个既有 handler 的任何一行。
-//
-// ## 为什么必须有这个端点（它存在的唯一理由）
-//
-// exe 只持 adapter key（`config.json` 的 `common.settings.tiku-adapter.key`），
-// 没有 JWT、也没有登录 cookie。既有的 `/user/devices` 与 `/user/device-limit`
-// 都挂 `controller.Auth`，exe 调它们必然 401。于是「首页显示可用设备 X / Y」
-// （141 §8.1）在当前代码上无法实现。本端点挂 `controller.AuthOrAccessToken`。
+// 多浏览器模式使用个人访问令牌查询实时设备占用。客户端用量和
+// 名额上限来自此端点，不依赖网页后台的登录凭据。
 //
 // ⚠️ 这条配置写在 router.go，但**理由在这里**：任何把路由改成 `controller.Auth`
 // 的「顺手统一」，都会让 exe 恒 401，而表现只是「首页数字一直是空」——
@@ -1075,7 +1069,7 @@ type deviceQuotaDeviceItem struct {
 // deviceQuotaView 是 GET /api/user/device-quota 的响应体（扁平，见上面的说明）。
 type deviceQuotaView struct {
 	Limit       int32                   `json:"limit"`
-	Used        int                     `json:"used"`
+	Used        int64                   `json:"used"`
 	Available   int                     `json:"available"`
 	LimitSource string                  `json:"limitSource"`
 	Devices     []deviceQuotaDeviceItem `json:"devices"`
@@ -1092,15 +1086,14 @@ type deviceQuotaView struct {
 //	limit <  0        → max(0, limit-used) = 0（禁止档，负数上限本身已表达禁止）
 //
 // 抽成纯函数是为了能直接断言三种取值，不必构造 HTTP 请求。
-func deviceQuotaAvailable(limit int32, used int) int {
+func deviceQuotaAvailable(limit int32, used int64) int {
 	if limit == 0 {
 		return DeviceQuotaUnlimitedAvailable
 	}
-	remaining := int(limit) - used
-	if remaining < 0 {
+	if limit < 0 || used >= int64(limit) {
 		return 0
 	}
-	return remaining
+	return int(int64(limit) - used)
 }
 
 // deviceQuotaNormalizeDeviceID 把请求头里的 device_id 归一化（空串 = 没带）。
@@ -1141,24 +1134,10 @@ func DeviceQuota(c *gin.Context) {
 		return
 	}
 
-	// ② 已用槽位：Σ max(1, session_count)（service.CountDevices 是唯一口径）。
-	used, err := service.CountDevices(db, operator.ID)
-	schemaReady := true
-	if err != nil {
-		if errors.Is(err, service.ErrDevicePoolSchemaUnavailable) {
-			// 表还没迁移好 ⇒ 设备池本身处于 fail-open 降级态（没有任何行，
-			// 也就没有设备在占槽）。返回 200 + used=0 + schemaReady=false，
-			// 与 UserDevices 对同一情形的处置一致；返回 503 会让 exe 首页
-			// 在全新部署上永久空白。
-			used, schemaReady = 0, false
-		} else {
-			// 真故障（连接中断/列类型异常等）：不能假装 0 —— 那会让用户
-			// 看到「还有 N 台可用」，而实际上限可能已经满了。
-			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "统计设备占用失败，请稍后重试"})
-			return
-		}
-	}
-
+	// 明细和总占用取同一批绑定、同一个心跳判定时刻。否则两次查询间
+	// 会话变化会使首页用量和本机明细互相矛盾。
+	schemaReady := service.DevicePoolSchemaAvailable(db)
+	var used int64
 	devices := []deviceQuotaDeviceItem{}
 	if schemaReady {
 		state := deviceQuotaReadColumnState(db)
@@ -1185,15 +1164,17 @@ func DeviceQuota(c *gin.Context) {
 		query = service.ActiveOrdinaryDeviceBindings(db, query)
 		var rows []deviceQuotaBindingRow
 		if err := query.Order("last_seen_at DESC, id DESC").Find(&rows).Error; err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"message": "读取设备列表失败"})
+			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "统计设备占用失败，请稍后重试"})
 			return
 		}
 		now := time.Now()
 		for _, row := range rows {
+			sessions := service.DeviceSessionCountForQuota(row.SessionCount, row.SessionReportedAt, row.LastSeenAt, now)
+			used = service.AddDeviceSlots(used, sessions)
 			devices = append(devices, deviceQuotaDeviceItem{
 				DeviceID:     row.DeviceID,
 				Label:        row.DeviceLabel,
-				SessionCount: service.DeviceSessionCountForQuota(row.SessionCount, row.SessionReportedAt, row.LastSeenAt, now),
+				SessionCount: sessions,
 				LastSeenAt:   row.LastSeenAt,
 				IsCurrent:    current != "" && row.DeviceID == current,
 			})

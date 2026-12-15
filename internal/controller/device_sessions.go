@@ -6,13 +6,8 @@ package controller
 //	body: { "deviceId": "<uuid>", "count": 3 }
 //	→ 204 No Content
 //
-// # 为什么鉴权必须是 AuthOrAccessToken（不是 Auth）
-//
-// exe 手里只有 adapter key（`config.json` 的 `common.settings.tiku-adapter.key`，
-// 也就是 access_tokens 表里的令牌），它没有登录 JWT、也没有 cookie。挂 `controller.Auth`
-// 会让这个端点在真实客户端上恒 401 —— 而 401 的表现是「exe 永远不上报会话数」，
-// 即 R5/R6/R7 的槽位语义全部失效，且没有任何报错。141 §6.1 的「为什么不能复用
-// /user/devices」是同一件事的另一半：那组端点挂的是 Auth。
+// 多浏览器客户端持有个人访问令牌。这里与配额查询都需要支持
+// AuthOrAccessToken，允许客户端上报会话减少和归零。
 //
 // # 四条红线在代码里的落点
 //
@@ -23,9 +18,8 @@ package controller
 //     {deviceId, count}），所以服务端语义是「后到者覆盖」。同一 count 重复上报幂等；
 //     乱序到达的旧值会被下一次心跳自然纠正。**不返回冲突、不返回 409** ——
 //     上报是后台心跳，报错只会让 exe 记一条永远看不懂的日志。
-//  3. **count 是闭区间 0..8**：0 是合法值（exe 全部会话关闭 / 心跳归零），
-//     8 来自 HOME_MAX_SESSIONS。负数与超界一律 400（这是可修正的输入错误，
-//     不是权限问题，用 400 而不是 403 —— 与 UserDeviceLimitPut 同一取舍）。
+//  3. **如实记录**：0 表示全部会话已关闭。仅拒绝负数和有符号 INT 无法
+//     存储的数值，超过设备名额的报告也必须保存，后续业务按实际用量判定。
 //  4. **只写会话与心跳，不动配额**：本端点不调 CountDevices、不写 revoked_at。
 //     它刷新 session_count + last_seen_at（+ session_reported_at 若列存在），
 //     这与 C1 的计槽逻辑互不覆盖（141 §5.4 的「读时视为 0」正是为了避免写竞争）。
@@ -81,7 +75,7 @@ func deviceSessionDB(c *gin.Context) *gorm.DB {
 // 于是配额永远按 1 算），传了 0 是「全部会话已关闭」（合法）。
 type deviceSessionRequestBody struct {
 	DeviceID string `json:"deviceId"`
-	Count    *int   `json:"count"`
+	Count    *int64 `json:"count"`
 }
 
 // ReportDeviceSessions 接收一次会话数上报（exe 心跳）。
@@ -112,8 +106,6 @@ func ReportDeviceSessions(c *gin.Context) {
 	}
 	count := *input.Count
 	if count < 0 || count > service.DeviceSessionMaxCount {
-		// 把上界回给客户端：8 是 HOME_MAX_SESSIONS，前端/日志里能看到真实边界，
-		// 否则只能靠猜「到底几算超」（与 UserDeviceLimitPut 回 limit 同一做法）。
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "会话数必须在 0 到 " + strconv.Itoa(service.DeviceSessionMaxCount) + " 之间",
 			"max":     service.DeviceSessionMaxCount,
@@ -127,7 +119,7 @@ func ReportDeviceSessions(c *gin.Context) {
 		return
 	}
 
-	err := service.ReportDeviceSessionCount(db, operator.ID, input.DeviceID, count, time.Now())
+	err := service.ReportDeviceSessionCount(db, operator.ID, input.DeviceID, int(count), time.Now())
 	switch {
 	case err == nil:
 		c.Status(http.StatusNoContent)

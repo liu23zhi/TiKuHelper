@@ -2,7 +2,7 @@
   <div class="console-page my-devices-page">
     <ConsolePageHeading
       title="我的设备"
-      description="这里只列出调用 API 的浏览器扩展和考试客户端设备，不包含网页后台登录或独立考试脚本租约。移除会释放名额，但之后可能重新绑定；删除历史只清理展示记录；拉黑则撤销当前绑定，不能靠重新绑定恢复。"
+      description="这里只列出调用 API 的浏览器扩展、Windows 多浏览器和考试客户端设备，不包含网页后台登录或独立考试脚本租约。移除会释放名额，但之后可能重新绑定；删除历史只清理展示记录；拉黑则撤销当前绑定，不能靠重新绑定恢复。"
     >
       <template #actions>
         <a-button :loading="loading" :disabled="busy()" @click="reload">刷新</a-button>
@@ -82,7 +82,9 @@
 
       <p :id="limitRuleId" class="limit-rule">{{ limitRuleText }}</p>
       <p class="hint">
-        调低后超出的设备不会被立刻踢下线，但新设备会被拒绝，直到在用台数降到上限以内。
+        每台已绑定设备至少占 1 个名额。Windows 多浏览器模式按活跃会话数占用名额。
+        调低上限后，原设备不会被立刻踢下线。名额用满后不能绑定新设备。
+        超出上限时，开了多个会话的设备会暂停搜题。关闭多余会话，待上报的用量回到上限以内后即可恢复。
       </p>
       <section class="expiry-section" aria-label="设备闲置自动移除">
         <h3 class="limit-label">设备闲置自动移除</h3>
@@ -849,7 +851,7 @@ export default {
 .limit-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
 .limit-metric { min-width: 0; padding: 16px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-surface-secondary, #f8faf9); }
 .limit-metric dd { margin: 0; }
-.limit-value { color: var(--console-text); font-size: clamp(22px, 3vw, 30px); font-weight: 700; font-variant-numeric: tabular-nums; }
+.limit-value { overflow-wrap: anywhere; color: var(--console-text); font-size: clamp(22px, 3vw, 30px); font-weight: 700; font-variant-numeric: tabular-nums; }
 .limit-metric .limit-hint { margin-top: 6px; color: var(--console-muted); font-size: 13px; line-height: 1.6; }
 .limit-editor { display: grid; gap: 8px; min-width: 0; }
 .limit-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
