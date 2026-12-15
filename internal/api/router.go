@@ -168,6 +168,8 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/extension-logs", middleware.BodyLimit(64<<10), controller.LegacyDiagnosticWrite)
 	apiRouter.GET("/extension-logs/receipt-policy", controller.DiagnosticReceiptPolicy)
 	apiRouter.POST("/extension-logs/batches", middleware.BodyLimit(64<<10), controller.UploadDiagnosticReceiptBatch)
+	apiRouter.GET("/extension-logs/script-ready", controller.ScriptDiagnosticReady)
+	apiRouter.POST("/extension-logs/script-ready", middleware.BodyLimit(512), controller.ScriptDiagnosticReady)
 	apiRouter.POST("/extension-logs/switch-state", middleware.BodyLimit(1024), controller.ReportExtensionSwitch)
 	// D04 uses the existing status URL and a separate explicit admission.
 	// Neither entry changes ordinary admission or the receipt transport.

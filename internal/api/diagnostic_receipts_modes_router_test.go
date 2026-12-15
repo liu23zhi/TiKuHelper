@@ -75,12 +75,10 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
-		Name: "t07 fixture", BaseDomain: "fixture.invalid", VersionID: version.ID, SkipOwnerBindingCheck: true,
+	script, template := createLegacyExamScriptFixture(t, db, owner, service.CreateUserScriptInput{
+		Name: "t07 fixture", VersionID: version.ID, SkipOwnerBindingCheck: true,
+		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	exchange, err := service.IssueScriptExchangeTokenWithDB(db, owner, script.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +92,6 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := requireBuiltInAgreementRelease(t, db)
 	callFrom := func(peer, host, method, path, token, secret, identity, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		q := httptest.NewRequest(method, host+path, strings.NewReader(body))
@@ -137,6 +134,12 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 		}
 		return enrolled.DeviceID, enrolled.Credential
 	}
+	// Even an active, properly scoped lease signed under optional terms
+	// cannot be converted to a grant for the automatic signal.
+	if body := call(http.MethodGet, readyPath, lease.Token, "", identity, "", http.StatusOK).Body.String(); body != `{"enabled":false}` {
+		t.Fatal("legacy signer was upgraded to automatic reporting")
+	}
+	call(http.MethodPost, readyPath, lease.Token, "", identity, readyBody, http.StatusForbidden)
 	_, ordinaryProof := enrollFrom(address)
 	call(http.MethodPost, "/api/agreements/consents", ordinary, ordinaryProof, "", fmt.Sprintf(`{"version":%q}`, template.Version), http.StatusOK)
 	examDevice, examProof := enrollFrom(address)

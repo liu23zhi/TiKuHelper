@@ -2,7 +2,8 @@
   <section class="exam-consent" aria-label="考试诊断回传">
     <div class="exam-consent__heading">
       <h3>考试诊断回传</h3>
-      <p>可查询和撤回各账号在当前协议下仍有效的考试诊断同意，即使考试会话已经结束也可撤回。撤回不会解绑设备、结束租约或删除历史日志。</p>
+      <p>按新协议创建的脚本在启动时自动回传一条授权同步记录。停用脚本或撤销运行授权后停止回传。</p>
+      <p>下方仅管理旧版客户端单独签署且仍有效的设备同意。撤回不会解绑设备、结束租约、删除历史日志或修改脚本签收记录。</p>
     </div>
     <form class="consent-filter" aria-label="考试诊断同意筛选" @submit.prevent="submitQuery">
       <label for="exam-diagnostic-consent-user">用户 ID

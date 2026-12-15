@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/testfixture"
 )
 
 func TestAgreementDecisionCannotReuseInstallationAcrossClientKinds(t *testing.T) {
@@ -17,7 +18,7 @@ func TestAgreementDecisionCannotReuseInstallationAcrossClientKinds(t *testing.T)
 		t.Fatal(err)
 	}
 	s := AgreementStore{DB: db}
-	decisionFixturePublish(t, s, ApprovedDiagnosticAgreementTemplate())
+	decisionFixturePublish(t, s, testfixture.OptionalWindowsNotice())
 	script := seedLeaseScript(t, db)
 	const ip = "127.0.0.1"
 	const ordinaryKey = "tk_synthetic_agreement_scope"

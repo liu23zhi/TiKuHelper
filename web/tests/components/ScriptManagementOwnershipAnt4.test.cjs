@@ -26,6 +26,7 @@ let domainFormatsFixture = ['*.example.test']
 let reservedPrefixesFixture
 let listFixture = [row('现有脚本', 111)]
 let versionsFixture = [nativeRelease(5, 'synthetic', true)]
+let scriptAgreementFixture
 const historyWrites = []
 let nextVersionRead, uploadVersionFixture, historyWriteFixture
 
@@ -42,7 +43,7 @@ api.exports = {
     return new Promise(resolve => reads.push({ params, resolve }))
   },
   getScriptCreationAgreement: async () => okay({ userId: user.getStoredCurrentUser().id, accepted: true,
-    agreement: { version: 'v-test', summary: '示例条款', content_hash: 'a'.repeat(64), body: '协议测试正文' } }),
+    agreement: scriptAgreementFixture || { version: 'v-test', summary: '示例条款', content_hash: 'a'.repeat(64), body: '协议测试正文' } }),
   async getScriptVersions() {
     if (!nextVersionRead) return okay(versionsFixture)
     const read = nextVersionRead
@@ -127,6 +128,7 @@ afterEach(async () => {
   accountReads.length = 0; holdAccountReads = false; escrowBalanceFixture = undefined
   listFixture = [row('现有脚本', 111)]
   versionsFixture = [nativeRelease(5, 'synthetic', true)]
+  scriptAgreementFixture = undefined
   historyWrites.length = 0
   nextVersionRead = uploadVersionFixture = historyWriteFixture = undefined
   allowFullNeverExpire = true; allowShortNeverExpire = false
@@ -203,6 +205,37 @@ function signScriptAgreement() {
   assert.ok(box && !box.checked && !box.disabled)
   box.click()
 }
+
+test('only the exact automatic exam notice explains silent uploads before script signing', async () => {
+  const active = {
+    version: 'v1.0', summary: '用户协议与必要运行日志告知', body: '已发布的脚本使用条款',
+    content_hash: '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305'
+  }
+  scriptAgreementFixture = active
+  const { state } = await open(normal, 'self')
+  state.openCreate()
+  await settle()
+  const box = document.querySelector('[data-script-sign]')
+  assert.ok(box && !box.checked)
+  const note = document.getElementById(box.getAttribute('aria-describedby'))
+  assert.ok(note)
+  assert.match(note.textContent, /交付.*告知实际使用者/)
+  assert.match(note.textContent, /静默启动.*按管理员策略自动向 TiKuHelper 回传必要的诊断日志/)
+  assert.match(note.textContent, /不采集题目、答案或页面内容/)
+  assert.match(note.textContent, /无须另行签收或手动发送.*不能单独关闭/)
+  signScriptAgreement()
+  for (const changed of [
+    { content_hash: '93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2' },
+    { summary: '自定义协议标题' }, { version: 'custom' }
+  ]) {
+    scriptAgreementFixture = { ...active, ...changed }
+    await state.loadScriptAgreement()
+    await settle()
+    const current = document.querySelector('[data-script-sign]')
+    assert.ok(current && !current.checked && !current.hasAttribute('aria-describedby'))
+    assert.doesNotMatch(document.body.textContent, /自动向 TiKuHelper 回传必要的诊断日志/)
+  }
+})
 
 test('creating a script needs explicit current consent on each new editor and resets on conflict', async () => {
   holdWrites = true

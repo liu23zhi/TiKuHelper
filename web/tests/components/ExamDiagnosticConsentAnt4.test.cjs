@@ -63,6 +63,8 @@ afterEach(async () => {
 
 test('existing consent lists only after a local action; cancellation writes nothing; actual 204 confirms', async () => {
   setup()
+  assert.match(wrapper.text(), /按新协议创建的脚本.*自动回传/)
+  assert.match(wrapper.text(), /仅管理旧版客户端单独签署/)
   assert.equal(calls.length, 0)
   respond(list())
   await open(); await settle()

@@ -23,6 +23,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture"
 	"gorm.io/gorm"
 )
 
@@ -98,7 +99,7 @@ func newNativeExamPipeRelay(t *testing.T, ctx context.Context, origin string, ro
 	lines.Buffer(make([]byte, 4096), nativeExamPipeLimit)
 	return &nativeExamPipeRelay{
 		t: t, ctx: ctx, origin: origin, lines: lines, input: input, token: token, identity: identity,
-		notice: service.ApprovedDiagnosticAgreementTemplate(),
+		notice: testfixture.OptionalWindowsNotice(),
 		client: &http.Client{Transport: transport, Timeout: 5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}

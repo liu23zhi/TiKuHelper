@@ -351,12 +351,9 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
+	script, _ := createLegacyExamScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "synthetic WinHTTP consent", BaseDomain: fixtureDomain, VersionID: version.ID, SkipOwnerBindingCheck: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	exchange, err := service.IssueScriptExchangeTokenWithDB(db, owner, script.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -370,7 +367,6 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireBuiltInAgreementRelease(t, db)
 	var before entity.ScriptRunSession
 	if err := db.Where("script_id = ?", script.ID).Take(&before).Error; err != nil {
 		t.Fatal(err)

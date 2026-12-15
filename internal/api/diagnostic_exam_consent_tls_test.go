@@ -87,12 +87,9 @@ func testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T, owned
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
+	script, current := createLegacyExamScriptFixture(t, db, owner, service.CreateUserScriptInput{
 		Name: "synthetic consent", BaseDomain: host, VersionID: version.ID, SkipOwnerBindingCheck: true,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	exchange, err := service.IssueScriptExchangeTokenWithDB(db, owner, script.ID, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +104,6 @@ func testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T, owned
 	if err != nil {
 		t.Fatal(err)
 	}
-	current := requireBuiltInAgreementRelease(t, db)
 
 	type businessState struct {
 		Bindings []entity.AccountDeviceBinding

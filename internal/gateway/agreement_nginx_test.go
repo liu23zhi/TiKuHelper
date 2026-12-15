@@ -31,6 +31,9 @@ func TestNginxLocalAgreementOverwritesForeignAttestation(t *testing.T) {
 				result = "trusted"
 			}
 		}
+		if r.URL.Path == "/api/extension-logs/script-ready" {
+			result += ":" + r.Header.Get("Forwarded") + ":" + r.Header.Get("X-Forwarded-For")
+		}
 		_, _ = io.WriteString(w, result)
 	}))
 	t.Cleanup(backend.Close)
@@ -147,6 +150,11 @@ http {
 		{"realip cannot impersonate peer", "GET", "/api/agreements/status", "127.0.0.1:8060", "absent", false, true,
 			map[string]string{"X-Forwarded-For": "127.0.0.1", "X-Tiku-Local-Agreement": proof}},
 		{"D04 route never attested", "POST", "/api/extension-logs/status", "127.0.0.1:8060", "absent", false, false, nil},
+		{"script readiness never locally attested", "POST", "/api/extension-logs/script-ready", "127.0.0.1:8060", "absent:by=_tiku_agreement_gateway:", false, false, nil},
+		{"script policy single source", "GET", "/api/extension-logs/script-ready", "fixture.invalid", "absent:by=_tiku_agreement_gateway:192.0.2.4", true, false,
+			map[string]string{"X-Forwarded-For": "192.0.2.4", "Forwarded": "for=untrusted"}},
+		{"script upload rejects forwarded chains", "POST", "/api/extension-logs/script-ready", "fixture.invalid", "absent:by=_tiku_agreement_gateway:", true, false,
+			map[string]string{"X-Forwarded-For": "192.0.2.4, 192.0.2.8"}},
 		{"admin route never attested", "GET", "/api/admin/agreements/drafts", "127.0.0.1:8060", "absent", false, false, nil},
 		{"method outside ordinary path allowlist", "PUT", "/api/agreements/status", "127.0.0.1:8060", "absent", false, false, nil},
 	} {

@@ -3,10 +3,12 @@ package service
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/testfixture"
 	"gorm.io/gorm"
 )
 
@@ -317,7 +319,8 @@ func TestExtensionNoticeRequiresExactVersionAndHash(t *testing.T) {
 		{"v1.0", "bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed", false, false},
 		{"v1.2-retention", "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567", false, false},
 		{"v1.3-extension", "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94", true, false},
-		{"v1.0", "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2", true, true},
+		{"v1.0", "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2", true, false},
+		{"v1.0", "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305", true, true},
 	}
 	for _, version := range []string{"v1.0", "v1.2-retention", "v1.3-extension"} {
 		if !isReservedDiagnosticAgreementVersion(version) {
@@ -339,13 +342,60 @@ func TestExtensionNoticeRequiresExactVersionAndHash(t *testing.T) {
 	}
 }
 
+func TestOptionalWindowsConsentCannotAuthorizeAutomaticReporting(t *testing.T) {
+	old := testfixture.OptionalWindowsNotice()
+	current := ApprovedDiagnosticAgreementTemplate()
+	if old.Version != current.Version || AgreementContentHash(old.Body) != legacyOptionalWindowsHash ||
+		!strings.Contains(old.Body, "普通多浏览器客户端和考试模式仍可单独选择") ||
+		!IsLegacyDefaultAgreement(old) || IsLegacyDefaultAgreement(current) {
+		t.Fatal("the prior Windows choice and current notice must stay distinct under v1.0")
+	}
+	for _, tc := range []struct {
+		name          string
+		active, other entity.AgreementContent
+	}{
+		{"optional", old, current},
+		{"automatic", current, old},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newDecisionFixtureWithTemplate(t, tc.active)
+			_, c := decisionFixtureDevice(t, s, decisionFixtureOwner(t, s.DB, "windows-notice"))
+			initial, err := s.DecisionStatus(c)
+			if err != nil || initial.Accepted || initial.ContentHash != AgreementContentHash(tc.active.Body) {
+				t.Fatalf("unexpected initial decision: %+v %v", initial, err)
+			}
+			mismatched := decisionAction(initial, "accept", decisionFirst)
+			mismatched.ContentHash = AgreementContentHash(tc.other.Body)
+			if _, err := s.ApplyDecision(c, mismatched); !errors.Is(err, ErrAgreementConflict) {
+				t.Fatalf("accepted another v1.0 digest: %v", err)
+			}
+			accepted, err := s.ApplyDecision(c, decisionAction(initial, "accept", decisionSecond))
+			if err != nil || !accepted.Accepted {
+				t.Fatalf("explicit matching consent: %+v %v", accepted, err)
+			}
+			requireSwitchConsent(t, s, c, true)
+			release, err := s.Current()
+			if err != nil || !examDiagnosticConsentRelease(release) ||
+				IsApprovedDiagnosticAgreement(release.Version, accepted.ContentHash) != (tc.active == current) {
+				t.Fatalf("changed the capabilities of an existing notice: %v", err)
+			}
+			if _, err := s.ApplyDecision(c, decisionAction(accepted, "withdraw", decisionThird)); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.WithDiagnosticConsent(c, func(int32) error { return nil }); !errors.Is(err, ErrDiagnosticConsent) {
+				t.Fatalf("withdrawn agreement still authorized receipts: %v", err)
+			}
+		})
+	}
+}
+
 func TestDiagnosticNoticesRejectChangedSummaryAfterDefaultUpgrade(t *testing.T) {
 	legacy := historicalDiagnosticNotice(t, "v1.0")
 	if !examDiagnosticConsentRelease(entity.AgreementRelease{Version: legacy.Version, Summary: "legacy title", Body: legacy.Body}) {
 		t.Fatal("lost original digest-only receipt support")
 	}
-	for _, tpl := range diagnosticRetentionNotices(t) {
-		t.Run(tpl.Version, func(t *testing.T) {
+	for _, tpl := range append(diagnosticRetentionNotices(t), testfixture.OptionalWindowsNotice()) {
+		t.Run(tpl.Version+"-"+AgreementContentHash(tpl.Body)[:8], func(t *testing.T) {
 			s := newDecisionFixtureWithTemplate(t, statusReviewFixture(t))
 			tpl.Summary = "different summary"
 			seedHistoricalStatusRelease(t, s, tpl)

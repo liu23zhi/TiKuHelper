@@ -5,35 +5,38 @@ import "github.com/itihey/tikuAdapter/internal/entity"
 const (
 	ApprovedDiagnosticAgreementVersion = "v1.0"
 	approvedDiagnosticAgreementSummary = "用户协议与必要运行日志告知"
-	approvedDiagnosticAgreementHash    = "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2"
+	approvedDiagnosticAgreementHash    = "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305"
 
 	// Previous defaults stay bound to their exact published bodies.
 	legacyExtensionVersion = "v1.3-extension"
 	legacyExtensionHash    = "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94"
 	legacyRetentionVersion = "v1.2-retention"
 	legacyRetentionHash    = "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567"
-	// The original v1.0 and the current factory default share a version.
-	// Only the original digest retains the legacy receipt-only behavior.
-	legacyDiagnosticHash = "bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed"
+	// All three factory notices share v1.0. The previous Windows notice
+	// retained a separate choice; the original one never covered switches.
+	legacyOptionalWindowsHash = "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2"
+	legacyDiagnosticHash      = "bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed"
 )
 
-// This exact body is also pinned by the native exam consent reader.
+// The Windows host pins this digest for mandatory device and script receipts.
 const approvedDiagnosticAgreementBody = `用户协议与必要运行日志告知
 
 版本：v1.0
 生效时间：以 TiKuHelper 的正式发布记录为准。
 
 一、确认和更新
-请完整阅读后主动确认。关闭页面、拒绝、离线缓存或旧版本的同意不是本版本同意。需要本协议的功能仅在服务器确认当前设备已同意后开放。日志用途、字段、接收方或保留规则有实质变化时，需要发布新版本并重新取得同意。
+请完整阅读后主动确认。关闭页面、拒绝或离线缓存均不视为同意。日志用途、字段、接收方或保留规则有实质变化时，需要发布新版本并重新取得同意。此前签收其他正文的用户和脚本仍按原告知及原有选择执行。即使版本号相同，也不会自动补签本协议或扩大回传权限。
 
-普通浏览器扩展和多浏览器客户端需要先签收当前协议。撤回同意后，搜题、查询服务器状态和诊断回传等联网功能都会停止。普通浏览器扩展不再自动连接题库服务器。您仍可主动进入协议页面，联网读取当前协议并重新签收。创建考试模式脚本指令时需单独签收，服务端记录创建账号、签收版本和时间。签收脚本不代替使用者对诊断回传的选择。
+普通浏览器扩展和 Windows 多浏览器客户端需要先在当前设备签收协议。Windows 多浏览器客户端按设备 ID 签收，阅读和签收设备协议无须访问令牌。撤回同意后，搜题、查询服务器状态和诊断回传等联网功能都会停止。普通浏览器扩展不再自动连接题库服务器。您仍可主动进入协议页面，联网读取当前协议并重新签收。
 
-二、诊断日志的用途和您的选择
+新建考试模式脚本指令时，创建者须单独签收当前协议，并在交付脚本前告知实际使用者本协议中的诊断日志回传规则。服务端记录创建账号、签收版本、正文摘要和时间。
+
+二、必要诊断日志的用途和回传条件
 仅为排查故障、版本兼容和服务稳定性问题收集必要的运行事件，不用于营销、模型训练、行为画像或计费判定。未同意、授权失效或服务端关闭回传时，客户端不会上传新日志。网络错误不视为已接收。
 
-普通浏览器扩展在您签收当前协议后，按服务端策略自动开启必要的诊断日志回传。该功能不能单独关闭。如需停止回传，您可以撤回协议同意，同时停用扩展的联网功能。
+普通浏览器扩展和 Windows 多浏览器客户端在您签收当前设备协议后，按服务端策略自动开启必要的诊断日志回传。该功能不能单独关闭。未签收或撤回同意后，不回传诊断日志。设备签收不代替业务访问或上传所需的有效凭据。Windows 客户端仅通过 HTTPS 上传诊断日志。
 
-普通多浏览器客户端和考试模式仍可单独选择是否回传诊断日志。关闭诊断回传后，客户端不再上传新日志。
+使用按本协议签收的脚本启动考试模式时，包括静默启动，客户端会按管理员策略自动向第一方 TiKuHelper 回传必要的诊断日志，不采集题目、答案或页面内容。实际使用者无须另行签收或手动发送，考试模式没有独立的回传开关。只有创建脚本时对当前协议正文的签收有效，且运行凭据和租约均有效并与该脚本匹配时，才会回传。停用或撤销脚本使授权失效后，回传随即停止。
 
 三、扩展学习工具的开关状态
 关闭普通浏览器扩展的学习工具不会撤回协议同意。您仍可查看用户协议，必要的诊断回传也不会因此关闭。为便于核对开关状态，在您签收本版本、访问令牌有效且管理员允许回传时，扩展会向第一方 TiKuHelper 单独上报已登记的扩展设备 ID、学习工具的开启或关闭状态，并标明本次上报是状态快照还是开关变更。撤回同意后停止上报。
@@ -67,7 +70,7 @@ func ApprovedDiagnosticAgreementTemplate() entity.AgreementContent {
 }
 
 func isLegacyDiagnosticReceipt(version, hash string) bool {
-	return version == ApprovedDiagnosticAgreementVersion && hash == legacyDiagnosticHash ||
+	return version == ApprovedDiagnosticAgreementVersion && (hash == legacyDiagnosticHash || hash == legacyOptionalWindowsHash) ||
 		version == legacyRetentionVersion && hash == legacyRetentionHash ||
 		version == legacyExtensionVersion && hash == legacyExtensionHash
 }
@@ -82,10 +85,11 @@ func IsApprovedDiagnosticAgreement(version, contentHash string) bool {
 	return version == ApprovedDiagnosticAgreementVersion && contentHash == approvedDiagnosticAgreementHash
 }
 
-// Both releases cover extension switches. The caller separately checks the
+// Only notices covering extension switches qualify. The caller checks the
 // current release's summary and consent, so an old receipt cannot sign a new notice.
 func isExtensionSwitchAgreement(version, contentHash string) bool {
 	return IsApprovedDiagnosticAgreement(version, contentHash) ||
+		version == ApprovedDiagnosticAgreementVersion && contentHash == legacyOptionalWindowsHash ||
 		version == legacyExtensionVersion && contentHash == legacyExtensionHash
 }
 

@@ -15,6 +15,16 @@ func CORS(c *gin.Context) {
 		diagnosticStatusCORS(c)
 		return
 	}
+	if c.Request.URL.Path == "/api/extension-logs/script-ready" {
+		// The native launcher never needs cross-origin browser access.
+		if c.Request.Method == http.MethodOptions || len(c.Request.Header.Values("Origin")) != 0 {
+			c.Header("Cache-Control", "no-store")
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Next()
+		return
+	}
 	origin := strings.TrimSpace(c.GetHeader("Origin"))
 	if origin != "" {
 		c.Header("Access-Control-Allow-Origin", "*")

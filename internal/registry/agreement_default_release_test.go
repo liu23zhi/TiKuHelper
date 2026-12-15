@@ -9,6 +9,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture"
 	"gorm.io/gorm"
 )
 
@@ -46,8 +47,9 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 	old := legacyDefaultTemplate(t, "v1.0")
 	retention := legacyDefaultTemplate(t, "v1.2-retention")
 	extension := legacyDefaultTemplate(t, "v1.3-extension")
+	optional := testfixture.OptionalWindowsNotice()
 	template := service.ApprovedDiagnosticAgreementTemplate()
-	if template.Version != "v1.0" || service.AgreementContentHash(template.Body) != "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2" {
+	if template.Version != "v1.0" || service.AgreementContentHash(template.Body) != "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305" {
 		t.Fatalf("wrong default template: %q", template.Version)
 	}
 	custom := entity.AgreementContent{Version: "custom", Summary: "existing", Body: "administrator draft"}
@@ -75,6 +77,9 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 		{name: "unmarked-extension-seed", drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: extension}}},
 		{name: "extension-body-changed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: extension.Version, Summary: extension.Summary, Body: extension.Body + "!"}}}},
 		{name: "extension-summary-changed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: entity.AgreementContent{Version: extension.Version, Summary: "自定义", Body: extension.Body}}}},
+		{name: "untouched-optional-windows-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: optional}}, wantDefault: true},
+		{name: "edited-optional-windows-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: optional}}},
+		{name: "unmarked-optional-windows-seed", drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: optional}}},
 		{name: "untouched-current-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: template}}, wantDefault: true},
 		{name: "deleted-legacy-seed", legacy: true},
 		{name: "edited-legacy-draft", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: custom}}},
@@ -299,6 +304,7 @@ func TestMariaDBAgreementReleaseInitialization(t *testing.T) {
 }
 
 func TestDefaultAgreementUpgradePreservesPublishedNoticesAndTheirReceipts(t *testing.T) {
+	t.Run("optional-windows", func(t *testing.T) { testDefaultUpgrade(t, testfixture.OptionalWindowsNotice()) })
 	for _, version := range []string{"v1.0", "v1.2-retention", "v1.3-extension"} {
 		t.Run(version, func(t *testing.T) { testDefaultUpgrade(t, legacyDefaultTemplate(t, version)) })
 	}

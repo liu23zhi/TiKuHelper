@@ -110,6 +110,11 @@ func diagnosticConsentLocked(tx *gorm.DB, c AgreementCredentials, status bool) (
 		return diagnosticConsentGrant{}, ErrDiagnosticConsent
 	}
 	if kind == ClientKindExamClient {
+		// The current notice authorizes a single script startup signal only.
+		// A device decision must never grant a generic exam upload under it.
+		if IsApprovedDiagnosticAgreement(release.Version, current.state.ContentHash) {
+			return diagnosticConsentGrant{}, ErrDiagnosticConsent
+		}
 		allowed, err := agreementExamScopeAllowed(tx, d)
 		if err != nil {
 			return diagnosticConsentGrant{}, err

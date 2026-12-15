@@ -13,6 +13,7 @@ import (
 )
 
 const platformRootKey = "platform_host_root"
+const scriptReadyLeaseHostKey = "script_ready_lease_host"
 
 // ScriptHostBoundary is installed before registering any Gin routes. Matched
 // platform routes and the SPA fallback must obey the same authority decision.
@@ -54,7 +55,22 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 		agreement := !adminAgreement && agreementRoute(c.Request.URL.Path)
 		localAgreement := agreement && ordinaryLoopbackAgreement(c, bundledGateway, gatewayProof)
 		if agreement && !localAgreement && !service.IsConfiguredSiteAuthority(c.Request.Host) {
-			reject()
+			// A script can be issued on its own HTTPS origin. Only the two
+			// native readiness methods may use that origin, and only for the
+			// matching live lease. The handler still checks the issued origin,
+			// verified peer, script signature, current release and policy.
+			r := c.Request
+			if c.FullPath() != scriptReadyPath || r.URL.Path != scriptReadyPath ||
+				(r.Method != http.MethodGet && r.Method != http.MethodPost) ||
+				(r.TLS == nil && !c.GetBool(scriptProxyHTTPSKey)) ||
+				len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Script-Identity")) != 1 ||
+				len(r.Header.Values(agreementDeviceHeader)) != 0 ||
+				!service.ScriptSessionOwnsWebHostWithDB(db, r.Host, c.GetHeader("Authorization"), c.GetHeader("X-Script-Identity"), c.ClientIP()) {
+				reject()
+				return
+			}
+			c.Set(scriptReadyLeaseHostKey, true)
+			c.Next()
 			return
 		}
 		role, err := service.ScriptWebHostRoleWithDB(db, c.Request.Host)
