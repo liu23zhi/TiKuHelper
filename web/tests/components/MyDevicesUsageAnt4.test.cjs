@@ -15,8 +15,12 @@ let rows = []
 let expiry = { days: 3, maxDays: 7, allowDisable: true }
 const expiryUpdates = []
 const limitUpdates = []
+const limitReads = []
 const quotaReads = []
-const limitView = { limit: 1, source: 'user_override', override: 1, upperBound: 6, editable: true, hookReady: true }
+const defaultLimit = { limit: 1, source: 'user_override', override: 1, levelLimit: 6, upperBound: 6, editable: true, hookReady: true }
+let limitView = defaultLimit
+const defaultSaveLimit = limit => ok({ data: { ...limitView, limit, override: limit } })
+let saveLimit = defaultSaveLimit
 const defaultQuota = () => ({ status: 200, data: { schemaReady: true, used: 2, limit: 2, available: 0 } })
 let readQuota = defaultQuota
 const deleted = []
@@ -28,7 +32,6 @@ const api = new Module(apiPath)
 api.loaded = true
 api.exports = {
   listMyDevices: () => Promise.resolve(ok({ data: { schemaReady: true, devices: rows } })),
-  getMyDeviceLimit: () => Promise.resolve(ok({ data: limitView })),
   getMyLocations: params => new Promise(resolve => lookups.push({ params, resolve })),
   blockMyDevice: id => {
     blocked.push(id)
@@ -38,23 +41,35 @@ api.exports = {
   removeMyDevice: () => Promise.resolve(ok({})),
   renameMyDevice: () => Promise.resolve(ok({})),
   unblockMyDevice: () => Promise.resolve(ok({})),
-  updateMyDeviceLimit: limit => { limitUpdates.push(limit); return Promise.resolve(ok({ data: { ...limitView, limit, override: limit } })) },
   getMyDeviceExpiry: () => Promise.resolve(ok({ data: expiry })),
   updateMyDeviceExpiry: days => { expiryUpdates.push(days); expiry = { ...expiry, days }; return Promise.resolve(ok({ data: expiry })) },
   deleteMyRemovedDevice: id => { deleted.push(id); rows = rows.filter(row => row.id !== id); return Promise.resolve(ok({ data: { id, deleted: true } })) },
 }
-require.cache[apiPath] = api
-
-// Other device operations retain the module fixtures above. Quota goes through the real request wrapper.
+// Only the HTTP adapter is simulated for quota and the GET/PUT limit API.
 const adapter = axios.defaults.adapter
 let Page
 try {
   axios.defaults.adapter = async config => {
+    if (config.url === '/api/user/device-limit') {
+      assert.equal(config.withCredentials, true)
+      if (config.method === 'get') {
+        limitReads.push(config)
+        return { ...ok({ data: limitView }), config, headers: {} }
+      }
+      assert.equal(config.method, 'put')
+      const body = JSON.parse(config.data)
+      assert.deepEqual(Object.keys(body), ['limit'])
+      limitUpdates.push(body.limit)
+      return { ...await saveLimit(body.limit), config, headers: {} }
+    }
     assert.equal(config.url, '/api/user/device-quota')
     assert.equal(config.method, 'get')
     quotaReads.push(config)
     return { ...await readQuota(), config, headers: {} }
   }
+  const { getMyDeviceLimit, updateMyDeviceLimit } = require(apiPath)
+  Object.assign(api.exports, { getMyDeviceLimit, updateMyDeviceLimit })
+  require.cache[apiPath] = api
   Page = require(path.join(web, 'src/pages/MyDevices/index.vue'))
 } finally { axios.defaults.adapter = adapter }
 
@@ -75,6 +90,9 @@ afterEach(async () => {
   lookups.length = 0
   expiryUpdates.length = 0
   limitUpdates.length = 0
+  limitReads.length = 0
+  limitView = defaultLimit
+  saveLimit = defaultSaveLimit
   quotaReads.length = 0
   readQuota = defaultQuota
   user.clearStoredCurrentUser()
@@ -182,6 +200,126 @@ async function mountSettings() {
 }
 
 const usedSlots = () => wrapper.get('[data-device-usage]').text()
+
+test('EXE multi-browser rows display active sessions and occupied slots separately, without inferring the type from a label', async () => {
+  rows = [
+    { id: 1, status: 'active', clientMode: 'native_browser', sessionCount: 3 },
+    { id: 2, status: 'active', clientMode: 'native_browser', sessionCount: 0 },
+    { id: 3, status: 'removed', clientMode: 'native_browser', sessionCount: 2 },
+    { id: 4, status: 'active', deviceLabel: 'EXE 多浏览器', sessionCount: 5 },
+  ]
+  await mountSettings()
+  const modes = wrapper.findAll('[data-device-mode]').map(row => row.text())
+  assert.equal(modes.length, 3)
+  assert.match(modes[0], /EXE 多浏览器.*活跃会话 3 个，占用 3 个名额/)
+  assert.match(modes[1], /活跃会话 0 个，占用 1 个名额/)
+  assert.doesNotMatch(modes[2], /活跃会话|占用/)
+})
+
+test('unlimited level shows an active personal cap, then saving zero follows the level and refreshes usage', async () => {
+  rows = []
+  limitView = { ...defaultLimit, levelId: 4, levelLimit: 0, upperBound: null, unlimited: false }
+  readQuota = () => ok({ schemaReady: true, used: quotaReads.length })
+  saveLimit = limit => {
+    limitView = { ...limitView, source: 'unlimited', limit: 0, override: limit, unlimited: true }
+    return ok({ data: limitView })
+  }
+  await mountSettings()
+  assert.equal(wrapper.get('[data-device-limit]').text(), '1 台')
+  assert.equal(wrapper.get('[data-device-limit-maximum]').text(), '不限')
+  assert.match(wrapper.text(), /个人上限 1 台正在生效/)
+  assert.match(wrapper.get('[data-device-usage-hint]').text(), /已达到个人上限/)
+  assert.match(wrapper.get('.limit-rule').text(), /填入 0 并保存.*恢复不限/)
+  assert.equal(usedSlots(), '1 个')
+  await wrapper.get('.limit-editor input[role=spinbutton]').setValue('0')
+  await wrapper.get('.limit-editor button').trigger('click')
+  await settle()
+  assert.deepEqual(limitUpdates, [0])
+  assert.equal(wrapper.get('[data-device-limit]').text(), '不限')
+  assert.match(wrapper.vm.notice, /跟随等级.*设备数不限/)
+  assert.equal(wrapper.get('.limit-editor .limit-suffix').text(), '跟随等级')
+  assert.equal(usedSlots(), '2 个')
+  assert.equal(wrapper.find('[data-device-usage-hint]').exists(), false)
+  await wrapper.vm.reload()
+  await settle()
+  assert.equal(limitReads.length, 2)
+  assert.equal(wrapper.get('[data-device-limit]').text(), '不限')
+  assert.doesNotMatch(wrapper.get('.limit-metrics').text(), /0 台/)
+})
+
+test('legacy unlimited=false with an effective personal zero still displays unlimited on an unlimited level', async () => {
+  rows = []
+  limitView = { ...defaultLimit, levelLimit: 0, upperBound: null, override: 0, limit: 0, unlimited: false }
+  await mountSettings()
+  assert.equal(wrapper.get('[data-device-limit]').text(), '不限')
+  assert.match(wrapper.get('.limit-metrics').text(), /跟随等级/)
+  assert.doesNotMatch(wrapper.get('.limit-metrics').text(), /0 台/)
+})
+
+test('a historical cap above the current level is identified as inactive and zero follows the finite cap', async () => {
+  rows = []
+  limitView = { ...defaultLimit, source: 'level', levelLimit: 1, upperBound: 1, override: 5 }
+  saveLimit = limit => ok({ data: { ...limitView, override: limit } })
+  await mountSettings()
+  assert.equal(wrapper.get('[data-device-limit]').text(), '1 台')
+  assert.equal(wrapper.get('[data-device-limit-maximum]').text(), '1 台')
+  assert.match(wrapper.text(), /原个人上限为 5 台.*按等级上限 1 台执行/)
+  assert.doesNotMatch(wrapper.get('.limit-rule').text(), /不限/)
+  assert.equal(wrapper.vm.limitDraft, null)
+  wrapper.vm.limitDraft = 2
+  await wrapper.vm.saveDeviceLimit()
+  assert.match(wrapper.vm.limitError, /不能超过当前等级上限 1 台/)
+  assert.deepEqual(limitUpdates, [])
+  wrapper.vm.limitDraft = 0
+  await wrapper.vm.saveDeviceLimit()
+  await settle()
+  assert.deepEqual(limitUpdates, [0])
+  assert.equal(wrapper.get('[data-device-limit]').text(), '1 台')
+  assert.equal(wrapper.vm.limitDraft, 0)
+  assert.match(wrapper.vm.notice, /跟随等级.*1 台/)
+  assert.doesNotMatch(wrapper.text(), /原个人上限|恢复不限/)
+})
+
+test('an unset personal cap follows the current level and a forbidden level cannot be edited', async () => {
+  rows = []
+  limitView = { ...defaultLimit, limit: 6, source: 'level', override: -1 }
+  await mountSettings()
+  assert.match(wrapper.text(), /未设置个人上限，跟随等级/)
+  assert.equal(wrapper.vm.limitDraft, 0)
+  limitView = { ...limitView, levelLimit: -1, limit: -1, upperBound: null, editable: false }
+  await wrapper.vm.reload()
+  await settle()
+  assert.equal(wrapper.get('[data-device-limit]').text(), '已禁用')
+  assert.equal(wrapper.get('.limit-editor button').element.disabled, true)
+  assert.doesNotMatch(wrapper.get('.limit-rule').text(), /填入 0|不限/)
+  wrapper.vm.limitDraft = 0
+  await wrapper.vm.saveDeviceLimit()
+  assert.deepEqual(limitUpdates, [])
+})
+
+test('a rejected update retains the draft and a late success cannot overwrite another account', async () => {
+  rows = []
+  await mountSettings()
+  saveLimit = () => ({ status: 400, data: { message: '不能超过当前等级上限 1 台' } })
+  wrapper.vm.limitDraft = 2
+  await wrapper.vm.saveDeviceLimit()
+  assert.equal(wrapper.vm.limitError, '不能超过当前等级上限 1 台')
+  assert.equal(wrapper.vm.limitDraft, 2)
+  assert.equal(quotaReads.length, 1)
+  let finish
+  saveLimit = () => new Promise(resolve => { finish = resolve })
+  const pending = wrapper.vm.saveDeviceLimit()
+  await settle()
+  limitView = { ...defaultLimit, limit: 4, override: 4 }
+  user.setStoredCurrentUser({ id: 7352, username: 'other-quota-owner', role: 'user' })
+  await settle()
+  finish(ok({ data: { ...defaultLimit, limit: 2, override: 2 } }))
+  await pending
+  await settle()
+  assert.equal(wrapper.get('[data-device-limit]').text(), '4 台')
+  assert.equal(wrapper.vm.notice, '')
+  assert.equal(quotaReads.length, 2)
+})
 
 test('the grouped settings show slots separately from history and keep both original save actions', async () => {
   rows = [

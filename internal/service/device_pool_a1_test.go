@@ -174,39 +174,50 @@ func TestDeviceLimitOverrideDefaultsToNotSet(t *testing.T) {
 
 // ─────────────────────── A1-3：EffectiveDeviceLimit 唯一入口 ───────────────────────
 
-// 判据 D9：override >= 0 时覆盖等级值（0=不限，N>0=具体台数），source=user_override。
-//
-// 变异方向「判定不读 override」→ 本用例必红（等级 1 台却放行第 2 台）。
-func TestEffectiveDeviceLimitUserOverrideWins(t *testing.T) {
+// 同一份个人设置在等级变更后重新计算，不回写历史值。
+func TestEffectiveDeviceLimitUserOverrideWinsOnlyWithinLevel(t *testing.T) {
 	db := newDevicePoolTestDB(t)
+	const userID int32 = 2101
 	levelID := seedDevicePoolLevel(t, db, 1, 1)
-	seedDevicePoolUser(t, db, 2101, levelID)
-
-	// 基线：读等级值 1。
-	limit, source, err := EffectiveDeviceLimit(db, 2101)
-	if err != nil || limit != 1 || source != "level" {
-		t.Fatalf("基线应当 (1, level, nil)，实际 (%d, %q, %v)", limit, source, err)
+	seedDevicePoolUser(t, db, userID, levelID)
+	check := func(stored, want int32, source string) {
+		t.Helper()
+		value, got, err := EffectiveDeviceLimit(db, userID)
+		if err != nil || value != want || got != source || readDeviceLimitOverride(t, db, userID) != stored {
+			t.Fatalf("stored=%d: got (%d,%q,%v), want (%d,%q) without changing stored value", stored, value, got, err, want, source)
+		}
 	}
-
-	// override=3 ⇒ 覆盖成 3。
-	seedDeviceLimitOverride(t, db, 2101, 3)
-	limit, source, err = EffectiveDeviceLimit(db, 2101)
-	if err != nil || limit != 3 || source != "user_override" {
-		t.Fatalf("override=3 应当 (3, user_override, nil)，实际 (%d, %q, %v)", limit, source, err)
+	level := func(maximum int32) {
+		t.Helper()
+		if err := db.Table(entity.TableNameUserLevel).Where("id = ?", levelID).Update("device_limit", maximum).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	// override=0 ⇒ 不限。
-	seedDeviceLimitOverride(t, db, 2101, 0)
-	limit, source, err = EffectiveDeviceLimit(db, 2101)
-	if err != nil || limit != 0 || source != "user_override" {
-		t.Fatalf("override=0 应当 (0, user_override, nil)，实际 (%d, %q, %v)", limit, source, err)
-	}
-
-	// override=-1 ⇒ 回到等级值（不覆盖）。
-	seedDeviceLimitOverride(t, db, 2101, -1)
-	limit, source, err = EffectiveDeviceLimit(db, 2101)
-	if err != nil || limit != 1 || source != "level" {
-		t.Fatalf("override=-1 应当回到 (1, level, nil)，实际 (%d, %q, %v)", limit, source, err)
+	check(-1, 1, "level")
+	seedDeviceLimitOverride(t, db, userID, 3)
+	check(3, 1, "level")
+	level(5)
+	check(3, 3, "user_override")
+	level(3)
+	check(3, 3, "user_override")
+	level(0)
+	check(3, 3, "user_override")
+	level(-1)
+	check(3, -1, "level")
+	seedDeviceLimitOverride(t, db, userID, 0)
+	check(0, -1, "level")
+	level(1)
+	check(0, 1, "level")
+	level(0)
+	check(0, 0, "unlimited")
+	for _, id := range []int32{0, 90001} { // 未评估或引用已移除的等级。
+		if err := db.Table(entity.TableNameUser).Where("id = ?", userID).Update("level_id", id).Error; err != nil {
+			t.Fatal(err)
+		}
+		seedDeviceLimitOverride(t, db, userID, 0)
+		check(0, 0, "level_missing")
+		seedDeviceLimitOverride(t, db, userID, 2)
+		check(2, 2, "user_override")
 	}
 }
 

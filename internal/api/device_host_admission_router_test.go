@@ -739,3 +739,75 @@ func TestMultiSessionUsageEnforcesBusinessCapacityAndRecovers(t *testing.T) {
 		t.Fatalf("rejected work changed billing: %d %v", bills, err)
 	}
 }
+
+func TestDeviceAdmissionAndHealthReportOnlyEffectiveCapacity(t *testing.T) {
+	if !hostAdmissionChild(t) {
+		return
+	}
+	r, db := newHostAdmissionRouter(t)
+	const owner = 1263
+	const key = "tk_owned_capacity_retry_fixture"
+	const a, b = "host-1", "host-2"
+	seedHostAccount(t, db, owner, key, 0)
+	seedHostToken(t, db, owner, key+"-other", 0)
+	set := func(value int) {
+		t.Helper()
+		if err := db.Table("users").Where("id = ?", owner).Update("device_limit_override", value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(w *httptest.ResponseRecorder, source string) {
+		t.Helper()
+		var d map[string]any
+		if w.Code != http.StatusForbidden || json.Unmarshal(w.Body.Bytes(), &d) != nil || len(d) != 6 ||
+			d["code"] != "DEVICE_LIMIT_EXCEEDED" || d["reason"] != "limit-exceeded" || d["limitSource"] != source ||
+			d["used"] != float64(1) || d["limit"] != float64(1) || d["message"] == "" {
+			t.Fatalf("expected 1/1 %s without internal details, got %d %s", source, w.Code, w.Body)
+		}
+	}
+	admit := func(device, instance, token, deniedSource string) {
+		t.Helper()
+		w := hostFixtureRequest(r, http.MethodPost, "/api/user/device-admission", "Bearer "+token, "",
+			fmt.Sprintf(`{"deviceId":%q,"clientInstance":%q}`, device, instance))
+		if deniedSource != "" {
+			check(w, deniedSource)
+			return
+		}
+		var result map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result) != 2 ||
+			result["admitted"] != true || result["deviceId"] != device {
+			t.Fatalf("wrong admission: %d %s", w.Code, w.Body)
+		}
+	}
+	set(1)
+	admit(a, "first", key, "")
+	admit(a, "second", key+"-other", "")
+	admit(b, "retry", key, "user_override")
+	for _, path := range []string{"/api/search/health", "/adapter-service/search/health", "/api/search/tasks"} {
+		method := http.MethodGet
+		if strings.HasSuffix(path, "/tasks") {
+			method = http.MethodPost
+		}
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("X-Device-Id", b)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		check(w, "user_override")
+	}
+	if err := db.Table("user_levels").Where("level_rank = ?", owner).Update("device_limit", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	set(0)
+	admit(b, "retry", key, "level")
+	set(3)
+	admit(b, "retry", key, "level")
+	if err := db.Table("user_levels").Where("level_rank = ?", owner).Update("device_limit", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	set(0)
+	admit(b, "retry", key, "")
+	if n, err := service.CountDevices(db, owner); err != nil || n != 2 {
+		t.Fatalf("new device not admitted after reset: %d %v", n, err)
+	}
+}

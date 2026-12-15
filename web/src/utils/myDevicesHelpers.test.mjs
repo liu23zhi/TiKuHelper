@@ -140,6 +140,61 @@ test('可设置最高数量独立于当前生效上限', () => {
   assert.equal(deviceLimitMaximumText(cappedLevelWithOverride), '3 台')
 })
 
+test('等级不限且个人设置为 0 时显示不限，兼容旧接口的 unlimited=false', () => {
+  for (const [source, unlimited] of [['user_override', false], ['unlimited', true], ['level_missing', true]]) {
+    const view = normalizeDeviceLimit({ data: {
+      limit: 0, source, override: 0, unlimited, editable: true,
+      levelLimit: 0, upperBound: null, hookReady: true,
+    } })
+    assert.equal(view.unlimited, true)
+    assert.equal(view.limitKnown, true)
+    assert.equal(view.personalActive, false)
+    assert.equal(deviceLimitMaximumText(view), '不限')
+  }
+  const limited = normalizeDeviceLimit({ limit: 1, source: 'user_override', override: 1,
+    levelLimit: 0, upperBound: null, editable: true, unlimited: true })
+  assert.equal(limited.unlimited, false, '生效值为正数时，不能用等级的不限状态覆盖个人上限')
+  assert.equal(limited.levelUnlimited, true)
+  assert.equal(limited.personalActive, true)
+})
+
+test('有限等级收到未设、跟随等级或超额历史值时，都按服务端生效上限展示', () => {
+  for (const override of [-1, 0, 5]) {
+    const view = normalizeDeviceLimit({ limit: 1, source: 'level', override, levelLimit: 1, upperBound: 1,
+      editable: true, unlimited: false })
+    assert.equal(view.limit, 1)
+    assert.equal(view.override, override)
+    assert.equal(view.unlimited, false)
+    assert.equal(view.levelUnlimited, false)
+    assert.equal(view.personalActive, false)
+    assert.equal(deviceLimitMaximumText(view), '1 台')
+    assert.equal(validateDeviceLimitInput(0, view).ok, true)
+    assert.equal(validateDeviceLimitInput(2, view).ok, false)
+  }
+})
+
+test('禁止档、未知上限和未就绪响应不显示为等级不限', () => {
+  const blocked = normalizeDeviceLimit({ limit: -1, source: 'level', override: -1,
+    levelLimit: -1, upperBound: null, editable: true, unlimited: false })
+  assert.equal(blocked.unlimited, false)
+  assert.equal(blocked.levelUnlimited, false)
+  assert.equal(blocked.editable, false)
+  assert.equal(validateDeviceLimitInput(0, blocked).ok, false)
+  assert.equal(validateDeviceLimitInput(1, blocked).ok, false)
+  assert.equal(deviceLimitMaximumText(blocked), '已禁用')
+  for (const payload of [
+    { limit: 0, source: 'stub', hookReady: false },
+    { limit: 0, source: 'user_override', override: 1 },
+    { limit: 0, source: 'level', levelLimit: 3 },
+    { source: 'user_override', override: 0 },
+  ]) {
+    const view = normalizeDeviceLimit({ ...payload, editable: true, unlimited: false })
+    assert.equal(view.limitKnown, false)
+    assert.equal(view.unlimited, false)
+    assert.notEqual(deviceLimitMaximumText(view), '不限')
+  }
+})
+
 test('normalizeDeviceLimit 对缺失字段给显式未知态，不伪造 0', () => {
   const state = normalizeDeviceLimit({})
   assert.equal(state.limit, null)
@@ -165,6 +220,18 @@ test('deviceLimitSourceText 对未知来源说「未知」而不是「不限」'
 })
 
 // ─────────────────────── 设备列表归一化 ───────────────────────
+
+test('仅展示服务端确认的 EXE 多浏览器类型和有效绑定的会话数', () => {
+  const row = { status: 'active', deviceId: 'native_browser:synthetic', deviceLabel: 'EXE 多浏览器', sessionCount: 3 }
+  assert.equal(normalizeDeviceItem(row).clientMode, '')
+  assert.equal(normalizeDeviceItem(row).sessionCount, null)
+  const native = { ...row, clientMode: 'native_browser' }
+  assert.equal(normalizeDeviceItem(native).sessionCount, 3)
+  assert.equal(normalizeDeviceItem({ ...native, sessionCount: 0 }).sessionCount, 0)
+  for (const extra of [{ status: 'removed' }, { blocked: true }, { sessionCount: -1 }, { sessionCount: '2' }]) {
+    assert.equal(normalizeDeviceItem({ ...native, ...extra }).sessionCount, null)
+  }
+})
 
 test('normalizeDeviceList 保留三态状态并映射按钮可用性', () => {
   const state = normalizeDeviceList({

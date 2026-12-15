@@ -42,8 +42,8 @@ export function readInt(value) {
 /**
  * normalizeDeviceLimit 把后端 `GET /user/device-limit` 的 data 归一化。
  *
- * 关键点：`upperBound` 为 null 表示「等级不限，无上界」；它不是「未知」，
- * 所以不能退回默认值。用 `hasUpperBound` 显式区分两种 nil。
+ * 生效值、等级上限和用户原始设置分别来自 limit、levelLimit 和 override。
+ * 禁用档也可能返回 upperBound=null，不能单靠这一项判断等级不限。
  */
 // unwrapDevicePayload 剥掉后端 `{data: {...}}` 信封。
 //
@@ -71,27 +71,40 @@ export function unwrapDevicePayload(raw, probeKeys) {
 }
 export function normalizeDeviceLimit(raw) {
   const data = unwrapDevicePayload(raw, ['limit', 'source', 'unlimited', 'upperBound'])
-  const upperRaw = data.upperBound
-  const hasUpperBound = upperRaw !== null && upperRaw !== undefined
-  const upper = hasUpperBound ? readInt(upperRaw) : null
+  const upper = readInt(data.upperBound)
   const limit = readInt(data.limit)
   const override = readInt(data.override)
   const levelLimit = readInt(data.levelLimit)
+  const source = typeof data.source === 'string' ? data.source : ''
+  const hookReady = data.hookReady !== false
+  const levelDisabled = levelLimit < 0 || limit < 0
+  const levelMissing = source === 'level_missing' || readInt(data.levelId) === 0
+  const levelUnlimited = hookReady && !levelDisabled && data.upperBound === null && levelLimit === 0
+  const hasUpperBound = upper > 0
+  // 旧接口在不限等级下也把自设 0 标成 user_override、unlimited=false。
+  // 有限等级的 0 是跟随等级，不能用原始设置推断成不限。
+  const unlimited = levelUnlimited && limit === 0 &&
+    (data.unlimited === true || (source === 'user_override' && override === 0))
+  const limitKnown = hookReady && limit !== null && (limit !== 0 || unlimited)
+  const personalActive = limitKnown && source === 'user_override' && limit > 0
   return {
     loaded: true,
     limit,
-    // 上限"已算出"才显示数字；否则显示「未知」并禁用输入。
-    limitKnown: limit !== null,
-    unlimited: data.unlimited === true,
-    source: typeof data.source === 'string' ? data.source : '',
-    sourceText: deviceLimitSourceText(data.source),
+    limitKnown,
+    unlimited,
+    source,
+    sourceText: deviceLimitSourceText(source),
     override,
     levelLimit,
+    levelDisabled,
+    levelUnlimited,
+    levelMissing,
+    personalActive,
     levelName: typeof data.levelName === 'string' ? data.levelName : '',
-    hasUpperBound: hasUpperBound && upper !== null,
-    upperBound: hasUpperBound ? upper : null,
-    editable: data.editable === true,
-    hookReady: data.hookReady !== false,
+    hasUpperBound,
+    upperBound: upper,
+    editable: data.editable === true && limitKnown && !levelDisabled && (hasUpperBound || levelUnlimited),
+    hookReady,
   }
 }
 
@@ -99,8 +112,9 @@ export function normalizeDeviceLimit(raw) {
 export function deviceLimitMaximumText(view) {
   const state = view && typeof view === 'object' ? view : {}
   if (state.loaded !== true) return '读取中…'
+  if (state.levelDisabled) return '已禁用'
   if (state.hookReady === false || state.editable !== true) return '暂不可用'
-  if (state.hasUpperBound !== true) return '不限'
+  if (state.levelUnlimited) return '不限'
   const upperBound = readInt(state.upperBound)
   return upperBound !== null && upperBound >= 0 ? `${upperBound} 台` : '未知'
 }
@@ -133,6 +147,10 @@ export function emptyDeviceLimitState() {
     sourceText: '',
     override: null,
     levelLimit: null,
+    levelDisabled: false,
+    levelUnlimited: false,
+    levelMissing: false,
+    personalActive: false,
     levelName: '',
     hasUpperBound: false,
     upperBound: null,
@@ -167,6 +185,9 @@ export function validateDeviceLimitInput(input, view) {
     return { ok: false, value: null, error: 'not-integer', message: '设备上限必须是整数' }
   }
   const state = view && typeof view === 'object' ? view : {}
+  if (state.levelDisabled) {
+    return { ok: false, value, error: 'disabled', message: '当前账号等级不允许使用设备，无法调整上限' }
+  }
   if (state.hasUpperBound && state.upperBound !== null && value > state.upperBound) {
     return {
       ok: false,
@@ -193,10 +214,15 @@ export function normalizeDeviceItem(raw) {
   const status = typeof item.status === 'string' ? item.status : ''
   const meta = deviceStatusMeta(status)
   const blockId = readInt(item.blockId)
+  const clientMode = item.clientMode === 'native_browser' ? item.clientMode : ''
+  const sessionCount = clientMode && status === 'active' && !item.blocked && !item.globallyBlocked &&
+    Number.isSafeInteger(item.sessionCount) && item.sessionCount >= 0 ? item.sessionCount : null
   return {
     id: readInt(item.id) ?? 0,
     deviceId: typeof item.deviceId === 'string' ? item.deviceId : '',
     deviceLabel: typeof item.deviceLabel === 'string' ? item.deviceLabel : '',
+    clientMode,
+    sessionCount,
     firstIp: typeof item.firstIp === 'string' ? item.firstIp : '',
     // lastIp 是「最近一次使用时的来源 IP」，由后端在登记设备时写入。
     // 缺失/非字符串一律置空串（**不伪造** '0.0.0.0' 或 '未知'），

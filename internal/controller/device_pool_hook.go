@@ -246,13 +246,7 @@ func enforceAccountDeviceLimit(c *gin.Context, userID int32) bool {
 	if decision.Limit < 0 {
 		message = "当前账号等级不允许在任何设备上使用，请联系管理员。"
 	}
-	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-		"code":    "DEVICE_LIMIT_EXCEEDED",
-		"message": message,
-		"limit":   decision.Limit,
-		"used":    decision.Used,
-		// reason 是稳定原因串（service.DevicePoolReason*），排障时比 message 可靠。
-		"reason": decision.Reason,
-	})
+	decision.Message = message
+	c.AbortWithStatusJSON(http.StatusForbidden, service.DeviceLimitDecisionBody(decision))
 	return false
 }

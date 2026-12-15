@@ -13,14 +13,6 @@ package controller
 //	红线 4  自设上限只能降不能升：TestDeviceUserLimitRejectsAboveLevel（D8 变异目标）
 //	A2-1    列表含已撤销与已拉黑：TestDeviceUserListMarksRevokedAndBlocked（D6 变异目标）
 //
-// ## 为什么不断言 EffectiveDeviceLimit 的具体数值
-//
-// 本分支上它是**临时桩**（internal/service/device_limit_stub.go，STUB-followup），
-// 合并后会换成批次 A1 的正式实现，其返回值取决于等级配置。断言 `limit == 0`
-// 会在合并后必然变红并被误判成「A2 坏了」。所以这里只断言**结构与口径**：
-// `limit` 字段存在且等于我们故意设置的那个 override、`source` 非空、
-// `upperBound` 来自等级值 L。这些在任何一份实现下都成立。
-//
 // ## 为什么用表级 ALTER 造「A1 那 5 列」而不是 AutoMigrate 实体
 //
 // devA2 分支的 entity.AccountDeviceBindings.go 还没有 A1 的 5 列（那是 A1 的
@@ -801,12 +793,7 @@ func TestDeviceUserUnblockRequiresOwnership(t *testing.T) {
 
 // TestDeviceUserLimitRejectsAboveLevel：等级限 L 台时 N>L 必须 400（红线 4 / D8 变异目标）。
 //
-// 变异方向（D8）：去掉 `next > levelLimit` 那段校验 → PUT 5 会写成 override=5，
-// 而 override>=0 时 EffectiveDeviceLimit 直接用它 ⇒ **用户把自己的上限从 3 升到 5**，
-// 「只能降不能升」被完全绕过 → 本条必红。
-//
-// ⚠️ 断言的是**文案**与**库里的值**两件事。只断 400 不够：
-// 一个「永远返回 400」的实现也能过（用户根本改不了上限）。
+// 同时验证客户端收到的错误和原设置未被更改。
 func TestDeviceUserLimitRejectsAboveLevel(t *testing.T) {
 	db := newDeviceUserTestDB(t, true)
 	levelID := seedDeviceUserLevel(t, db, 2, 3)
@@ -816,11 +803,6 @@ func TestDeviceUserLimitRejectsAboveLevel(t *testing.T) {
 
 	// 边界内（3 = 等级值本身）必须成功：那仍是「不超过」。
 	//
-	// ⚠️ 这里断言 **override 原值**而不是**生效上限 limit**：
-	// limit 来自 service.EffectiveDeviceLimit，本分支上它是临时桩（STUB-followup），
-	// 恒返回 0。断言 limit 会变成「在测桩」而不是「在测接口」—— 合并换成 A1 的
-	// 正式实现后又会因等级配置不同而变红，两头都不对。
-	// 「limit 与 EffectiveDeviceLimit 一致」这条契约由下面的一致性断言覆盖。
 	okRecorder, okEnvelope := doDeviceUser(t, router, http.MethodPut, "/api/user/device-limit",
 		map[string]any{"limit": 3})
 	if okRecorder.Code != http.StatusOK {
@@ -923,7 +905,7 @@ func TestDeviceUserLimitAllowsAnyValueWhenLevelUnlimited(t *testing.T) {
 		t.Fatalf("等级不限时 upperBound 必须是 null（无上界），实际 %v", upper)
 	}
 
-	// 0 也是合法值（把等级「不限」主动收紧成「不限」= 显式 0），不该被当成「没传」。
+	// 显式 0 表示跟随等级，不能当成没传。
 	zeroRecorder, zeroEnvelope := doDeviceUser(t, router, http.MethodPut, "/api/user/device-limit",
 		map[string]any{"limit": 0})
 	if zeroRecorder.Code != http.StatusOK {
@@ -1352,4 +1334,69 @@ func TestRegisterDeviceKeepsLastIPWhenClientIPMissing(t *testing.T) {
 	if got := readIP(); got != "198.51.100.4" {
 		t.Fatalf("换网络后必须更新 last_ip，期望 198.51.100.4，实际 %q", got)
 	}
+}
+
+func TestDeviceUserLimitAndQuotaFollowLiveLevel(t *testing.T) {
+	db := deviceQuotaTestDB(t, true)
+	level := seedDeviceUserLevel(t, db, 1, 0)
+	owner := seedDeviceUserUser(t, db, "device-limit-follow-level", level, -1)
+	seedDeviceQuotaBinding(t, db, owner.ID, "browser", 0, false)
+	user, quota := deviceUserRouter(owner), deviceQuotaRouter(owner)
+	check := func(stored, tier, effective int32, source string, write bool) {
+		t.Helper()
+		var maximum any
+		if tier > 0 {
+			maximum = float64(tier)
+		}
+		expect := func(method string, body any) {
+			t.Helper()
+			w, response := doDeviceUser(t, user, method, "/api/user/device-limit", body)
+			d := response.Data
+			if w.Code != http.StatusOK || d["source"] != source || d["limit"] != float64(effective) ||
+				d["override"] != float64(stored) || d["levelLimit"] != float64(tier) || d["upperBound"] != maximum ||
+				d["editable"] != (tier >= 0) || d["unlimited"] != (effective == 0) {
+				t.Fatalf("%s mismatch stored=%d tier=%d expected %d/%s: %d %s", method, stored, tier, effective, source, w.Code, w.Body)
+			}
+		}
+		if write {
+			expect(http.MethodPut, map[string]any{"limit": stored})
+		}
+		expect(http.MethodGet, nil)
+		code, body, raw := doDeviceQuota(t, quota, nil)
+		wantAvailable := max(0, int(effective)-1)
+		if effective == 0 {
+			wantAvailable = -1
+		}
+		if code != http.StatusOK || body.Limit == nil || *body.Limit != effective || body.LimitSource != source ||
+			body.Used == nil || *body.Used != 1 || body.Available == nil || *body.Available != wantAvailable {
+			t.Fatalf("quota differs from device-limit %d/%s: %d %s", effective, source, code, raw)
+		}
+	}
+	setTier := func(n int32) {
+		t.Helper()
+		if err := db.Table(entity.TableNameUserLevel).Where("id = ?", level).Update("device_limit", n).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(1, 0, 1, "user_override", true)
+	check(0, 0, 0, "unlimited", true)
+	check(5, 0, 5, "user_override", true)
+	setTier(1)
+	check(5, 1, 1, "level", false)
+	check(0, 1, 1, "level", true)
+	check(1, 1, 1, "user_override", true)
+	setTier(-1)
+	check(1, -1, -1, "level", false)
+	w, _ := doDeviceUser(t, user, http.MethodPut, "/api/user/device-limit", map[string]any{"limit": 0})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("forbidden level accepted edit: %d", w.Code)
+	}
+	setTier(5)
+	check(1, 5, 1, "user_override", false)
+	check(0, 5, 5, "level", true)
+	if err := db.Table(entity.TableNameUser).Where("id = ?", owner.ID).Update("level_id", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(0, 0, 0, "level_missing", false)
+	check(2, 0, 2, "user_override", true)
 }

@@ -48,6 +48,7 @@
           <div class="limit-metric">
             <dt class="limit-label">已用名额</dt>
             <dd class="limit-value" data-device-usage>{{ deviceUsageText }}</dd>
+            <dd v-if="deviceUsageHint" class="limit-hint" data-device-usage-hint>{{ deviceUsageHint }}</dd>
           </div>
         </dl>
 
@@ -66,7 +67,7 @@
               class="limit-input"
               @press-enter="saveDeviceLimit"
             />
-            <span class="limit-suffix">台</span>
+            <span class="limit-suffix">{{ limitDraft === 0 ? '跟随等级' : '台' }}</span>
             <a-button
               type="primary"
               :loading="savingLimit"
@@ -76,11 +77,11 @@
               保存
             </a-button>
           </div>
+          <p :id="limitRuleId" class="limit-rule">{{ limitRuleText }}</p>
           <p v-if="limitError" class="limit-error" role="alert">{{ limitError }}</p>
         </div>
       </div>
 
-      <p :id="limitRuleId" class="limit-rule">{{ limitRuleText }}</p>
       <p class="hint">
         每台已绑定设备至少占 1 个名额。Windows 多浏览器模式按活跃会话数占用名额。
         调低上限后，原设备不会被立刻踢下线。名额用满后不能绑定新设备。
@@ -124,6 +125,12 @@
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'label'">
             <div class="device-label">{{ record.deviceLabel || '未命名的设备' }}</div>
+            <div v-if="record.clientMode" class="device-mode" data-device-mode>
+              <a-tag color="blue">EXE 多浏览器</a-tag>
+              <div v-if="record.sessionCount !== null">
+                活跃会话 {{ record.sessionCount }} 个，占用 {{ Math.max(1, record.sessionCount) }} 个名额
+              </div>
+            </div>
             <div class="device-id" :title="record.deviceId">{{ maskDeviceId(record.deviceId) }}</div>
           </template>
           <template v-else-if="column.key === 'firstIp' || column.key === 'lastIp'">
@@ -372,6 +379,12 @@ export default {
       if (quotaLoading.value) return '读取中…'
       return quotaUsed.value === null ? '暂不可用' : quotaUsed.value + ' 个'
     })
+    const deviceUsageHint = computed(() => {
+      const { limitKnown, limit, source } = limitView.value
+      if (quotaUsed.value === null || !limitKnown || limit <= 0 || quotaUsed.value < limit) return ''
+      const cap = source === 'user_override' ? '个人上限' : '当前上限'
+      return (quotaUsed.value === limit ? '已达到' : '已超出') + cap + '，暂时不能绑定新设备。'
+    })
     const expiryStateText = computed(() => {
       if (!expiryLoaded.value) return loading.value ? '读取中…' : '暂不可用'
       if (expiryMaxDays.value === 0) return '管理员已关闭'
@@ -406,7 +419,17 @@ export default {
     const pageActive = () => alive && route.path === mountedPath
     const canLoad = () => pageActive() && getCurrentUserLogoutEpoch() === mountedLogoutEpoch
       && Boolean(currentUserIdentity(currentUser.value))
-    const quotaScope = useCurrentUserRequestScope(currentUser, { clear: clearQuotaRead, reset: () => {}, reload: loadQuota })
+    const quotaScope = useCurrentUserRequestScope(currentUser, {
+      clear() {
+        clearQuotaRead()
+        limitView.value = emptyDeviceLimitState()
+        limitDraft.value = null
+        limitError.value = ''
+        savingLimit.value = false
+      },
+      reset: clearNotice,
+      reload() { void loadQuota(); void loadLimit() },
+    })
     const busy = () => loading.value || actionBusy.value !== '' || savingLimit.value || renameSaving.value || expirySaving.value
     const limitEditable = computed(() => limitView.value.loaded && limitView.value.editable
       && limitView.value.hookReady && !busy())
@@ -414,37 +437,42 @@ export default {
     const limitText = computed(() => {
       if (!limitView.value.loaded) return '读取中…'
       if (!limitView.value.limitKnown) return '未知'
-      if (limitView.value.unlimited) return '不限制'
+      if (limitView.value.limit < 0) return '已禁用'
+      if (limitView.value.unlimited) return '不限'
       return `${limitView.value.limit} 台`
     })
 
     const limitHint = computed(() => {
-      if (!limitView.value.loaded) return ''
-      const parts = []
-      if (limitView.value.sourceText) parts.push('来源：' + limitView.value.sourceText)
-      if (limitView.value.levelName) parts.push('当前等级：' + limitView.value.levelName)
-      if (limitView.value.override !== null && limitView.value.override >= 0) {
-        parts.push('你自己设置了 ' + limitView.value.override + ' 台')
-      }
-      return parts.join(' · ')
+      const view = limitView.value
+      if (!view.limitKnown) return ''
+      if (view.personalActive) return '按个人设置执行'
+      if (view.levelDisabled) return '当前等级不允许使用设备'
+      if (view.override === -1) return '未设置个人上限，跟随等级'
+      if (view.override === 0) return '跟随等级'
+      return view.sourceText
     })
 
     const limitPanelDescription = computed(() => {
-      if (!limitView.value.loaded) return '正在读取当前生效的设备上限。'
-      if (!limitView.value.hookReady) return '上限计算组件尚未就绪，暂时无法调整。'
-      if (!limitView.value.editable) return '当前无法调整上限（数据表待迁移或等级信息缺失）。'
-      // 无上界时直接说明等级不限，避免和可设置范围的描述冲突。
-      if (!limitView.value.hasUpperBound) return '你可以自己设一个上限；等级本身不限设备数，不设也不会被拦。'
-      return '上限受当前等级权益限制，可在允许范围内调整。'
+      const view = limitView.value
+      if (!view.loaded) return '正在读取当前生效的设备上限。'
+      if (view.levelDisabled) return '当前等级已禁用设备，无法调整上限。'
+      if (!view.editable) return '当前无法调整设备上限，请刷新重试。'
+      if (view.hasUpperBound && view.override > view.upperBound) {
+        return `原个人上限为 ${view.override} 台，超过了当前等级上限。现在按等级上限 ${view.limit} 台执行。`
+      }
+      const level = view.hasUpperBound ? `当前等级最多可设 ${view.upperBound} 台`
+        : (view.levelMissing ? '当前未评级，暂无等级上限' : '当前等级不限设备数')
+      return view.personalActive ? `${level}，你设置的个人上限 ${view.limit} 台正在生效。` : level + '。'
     })
 
     const limitRuleText = computed(() => {
       if (!limitView.value.loaded) return '正在读取上限规则…'
+      if (limitView.value.levelDisabled) return '个人设置不能解除等级限制。'
       if (!limitView.value.hookReady || !limitView.value.editable) return '上限规则暂时不可用。'
-      if (!limitView.value.hasUpperBound) {
-        return '等级本身不限设备数，可设置任意非负整数；设置后，该数值会成为当前生效上限。'
+      if (limitView.value.levelUnlimited) {
+        return '可填任意非负整数。填入 0 并保存，即可跟随等级，恢复不限。'
       }
-      return `设置值不能超过 ${limitView.value.upperBound} 台；具体生效上限以你的设置为准。`
+      return `个人上限不能超过 ${limitView.value.upperBound} 台。填入 0 并保存，即可跟随等级上限。`
     })
 
     const limitCeilingText = computed(() => {
@@ -453,8 +481,10 @@ export default {
 
     const limitCeilingHint = computed(() => {
       if (!limitView.value.loaded) return '正在读取等级权益'
+      if (limitView.value.levelDisabled) return '无法调整上限'
       if (!limitView.value.hookReady || !limitView.value.editable) return '暂时无法确认等级上限'
-      if (!limitView.value.hasUpperBound) return '当前等级本身不限设备数量'
+      if (limitView.value.levelName) return `当前等级为「${limitView.value.levelName}」`
+      if (limitView.value.levelMissing) return '当前未评级'
       return '由当前等级权益决定'
     })
 
@@ -608,19 +638,36 @@ export default {
       }
     }
 
-    async function loadLimit() {
-      const res = await getMyDeviceLimit()
-      if (!pageActive()) return
-      if (res?.status !== 200 || !res.data) {
-        failure.value = '设备上限读取失败' + (res?.message ? '：' + res.message : '')
-        return
-      }
-      const view = normalizeDeviceLimit(res.data)
+    function applyLimit(data) {
+      const view = normalizeDeviceLimit(data)
       limitView.value = view
-      // 输入框初值取**当前生效值**；用户改的就是它。读到未知时不填 0
-      // （0 是「不限」的语义值，凭空写进去等于替用户做了一次放宽）。
-      limitDraft.value = view.limitKnown ? view.limit : null
+      // 跟随等级时不能将当前等级值预填为新的个人上限。超出当前等级的
+      // 历史设置只展示原值，等用户明确填写后再替换。
+      limitDraft.value = null
+      if (view.editable && view.personalActive) limitDraft.value = view.limit
+      else if (view.editable && (view.override === -1 || view.override === 0)) limitDraft.value = 0
       limitError.value = ''
+      return view
+    }
+
+    async function loadLimit() {
+      if (!canLoad()) return
+      const isCurrentOwner = quotaScope.captureDataOwner()
+      const owns = () => canLoad() && isCurrentOwner()
+      try {
+        const res = await getMyDeviceLimit()
+        if (!owns()) return
+        if (res?.status === 200 && res.data) {
+          applyLimit(res.data)
+          return
+        }
+        applyLimit(null)
+        failure.value = '设备上限读取失败' + (res?.message ? '：' + res.message : '')
+      } catch {
+        if (!owns()) return
+        applyLimit(null)
+        failure.value = '设备上限读取失败，请刷新重试。'
+      }
     }
 
     async function reload() {
@@ -765,9 +812,11 @@ export default {
       }
       limitError.value = ''
       savingLimit.value = true
+      const isCurrentOwner = quotaScope.captureDataOwner()
+      const owns = () => canLoad() && isCurrentOwner()
       try {
         const res = await updateMyDeviceLimit(verdict.value)
-        if (!pageActive()) return
+        if (!owns()) return
         if (res?.status === 400) {
           // 后端是最后防线：把它的文案原样显示（不要改写成「保存失败」，
           // 那样用户不知道到底哪里不对）。
@@ -778,14 +827,20 @@ export default {
           failure.value = '保存设备上限失败' + (res?.message ? '：' + res.message : '')
           return
         }
-        limitView.value = normalizeDeviceLimit(res.data)
-        limitDraft.value = limitView.value.limitKnown ? limitView.value.limit : null
-        notice.value = '设备上限已更新。'
-        message.success('设备上限已更新')
+        const view = applyLimit(res.data)
+        void loadQuota()
+        if (!view.limitKnown || view.levelDisabled) {
+          failure.value = '暂时无法确认新设备上限，请刷新重试。'
+          return
+        }
+        const feedback = view.personalActive ? `个人设备上限已设为 ${view.limit} 台`
+          : (view.unlimited ? '已跟随等级，当前设备数不限' : `已跟随等级，当前设备上限为 ${view.limit} 台`)
+        notice.value = feedback + '。'
+        message.success(feedback)
       } catch (error) {
-        if (pageActive()) failure.value = '保存设备上限失败：' + (error?.message || error)
+        if (owns()) failure.value = '保存设备上限失败：' + (error?.message || error)
       } finally {
-        if (pageActive()) savingLimit.value = false
+        if (owns()) savingLimit.value = false
       }
     }
 
@@ -829,7 +884,7 @@ export default {
       loading, actionBusy, savingLimit, failure, notice, ipLocations,
       listView, listError, listDescription, listEmptyText, filteredDevices, statusFilter, statusFilterId, statusOptions, ipText, limitView, limitDraft, limitError, limitEditable, expiryDays, expiryLoaded, expiryMaxDays, expiryAllowDisable, expirySaving,
       limitText, limitHint, limitPanelDescription, limitCeilingText, limitCeilingHint,
-      limitRuleText, deviceUsageText, expiryStateText,
+      limitRuleText, deviceUsageText, deviceUsageHint, expiryStateText,
       limitInputId, limitRuleId, columns, busy,
       reload, removeDevice, deleteRemovedDevice, blockDevice, unblockDevice, saveDeviceLimit, saveExpiry,
       hasAnyAction, formatDeviceUsageTime, maskDeviceId, blockTarget, openBlockConfirm, closeBlockConfirm, confirmBlockDevice,
@@ -858,11 +913,12 @@ export default {
 .limit-label { color: var(--console-muted); font-size: 13px; }
 .expiry-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--console-border); }
 .expiry-section h3 { margin: 0; font-weight: 600; }
-.limit-input { width: 120px; }
+.limit-input { width: 104px; }
 .limit-suffix { color: var(--console-muted); font-size: 13px; }
 .limit-error { margin: 0; color: var(--console-danger, #b91c1c); font-size: 13px; }
-.limit-rule { margin: 16px 0 0; color: var(--console-muted); font-size: 13px; line-height: 1.7; }
+.limit-rule { margin: 0; color: var(--console-muted); font-size: 13px; line-height: 1.7; }
 .device-label { color: var(--console-text); font-weight: 600; }
+.device-mode { margin-top: 4px; color: var(--console-muted); font-size: 12px; }
 .device-id { margin-top: 2px; color: var(--console-muted); font-family: var(--console-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 12px; overflow-wrap: anywhere; }
 /* IPv6 最长 45 字符：允许换行，否则定宽列里会撑破表格。 */
 .device-ip { font-family: var(--console-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 12px; overflow-wrap: anywhere; white-space: pre-line; }

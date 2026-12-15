@@ -246,24 +246,29 @@ func TestAdminDeviceRestoreOnlyChosenAccountAndPreservesRevocation(t *testing.T)
 
 func TestAdminDeviceRestoreUsesEffectiveQuotaAndBans(t *testing.T) {
 	for _, tc := range []struct {
-		name              string
-		limit             int32
-		userBan           bool
-		deviceBan         bool
-		disableCredential bool
-		status            string
-		reason            string
+		name                       string
+		level, override, effective int32
+		available                  int
+		userBan                    bool
+		deviceBan                  bool
+		disableCredential          bool
+		status                     string
+		reason                     string
 	}{
-		{name: "override zero is unlimited", limit: 0, status: "restored"},
-		{name: "different binding occupies all slots", limit: 2, status: "removed", reason: "quota_full"},
-		{name: "active user ban independent of users status", limit: 4, userBan: true, status: "removed", reason: "account_banned"},
-		{name: "current personal device block", limit: 4, deviceBan: true, status: "removed", reason: "account_blocked"},
-		{name: "revoked token cannot regain its binding", limit: 4, disableCredential: true, status: "removed", reason: "credential_unavailable"},
+		{name: "zero follows unlimited level", level: 0, override: 0, effective: 0, available: -1, status: "restored"},
+		{name: "zero follows finite level", level: 1, override: 0, effective: 1, status: "removed", reason: "quota_full"},
+		{name: "stored cap cannot exceed downgraded level", level: 1, override: 4, effective: 1, status: "removed", reason: "quota_full"},
+		{name: "stricter personal cap fills last slot", level: 4, override: 2, effective: 2, status: "removed", reason: "quota_full"},
+		{name: "room under personal cap", level: 5, override: 4, effective: 4, available: 1, status: "restored"},
+		{name: "level forbids over personal cap", level: -1, override: 4, effective: -1, status: "removed", reason: "quota_forbidden"},
+		{name: "active user ban independent of users status", level: 4, override: 4, effective: 4, userBan: true, status: "removed", reason: "account_banned"},
+		{name: "current personal device block", level: 4, override: 4, effective: 4, available: 2, deviceBan: true, status: "removed", reason: "account_blocked"},
+		{name: "revoked token cannot regain its binding", level: 4, override: 4, effective: 4, available: 2, disableCredential: true, status: "removed", reason: "credential_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, _, router := adminRestoreFixture(t)
-			level := seedDeviceUserLevel(t, db, 1, 1)
-			owner := seedDeviceUserUser(t, db, "fixture-t18-quota", level, tc.limit)
+			level := seedDeviceUserLevel(t, db, 1, tc.level)
+			owner := seedDeviceUserUser(t, db, "fixture-t18-quota", level, tc.override)
 			original := adminRestoreSeedBinding(t, db, owner.ID, adminRestoreDevice, 5)
 			adminRestoreSeedActiveBinding(t, db, owner.ID, "exe:t18-other-quota-fixture", 2)
 			rule := adminRestoreBan(t, db, router, adminRestoreDevice, "fixture quota rule")
@@ -293,13 +298,13 @@ func TestAdminDeviceRestoreUsesEffectiveQuotaAndBans(t *testing.T) {
 			after := adminRestoreReadBinding(t, db, original.ID)
 			if tc.status == "restored" {
 				if after.RevokedAt != nil || after.SessionCount != 0 || after.SessionReportedAt != nil {
-					t.Fatal("unlimited restore did not reactivate at minimum slot weight")
+					t.Fatal("restore did not reactivate at minimum slot weight")
 				}
-				adminRestoreRequireQuota(t, owner, 0, 3, -1)
+				adminRestoreRequireQuota(t, owner, tc.effective, 3, tc.available)
 			} else if !reflect.DeepEqual(after, before) {
 				t.Fatal("ineligible binding must remain byte-for-byte equivalent as a row")
 			} else if !tc.userBan {
-				adminRestoreRequireQuota(t, owner, tc.limit, 2, int(tc.limit)-2)
+				adminRestoreRequireQuota(t, owner, tc.effective, 2, tc.available)
 			}
 			if tc.userBan && db.Take(&entity.UserBan{}, userBan.ID).Error != nil ||
 				tc.deviceBan && db.Take(&entity.UserDeviceBlock{}, block.ID).Error != nil {

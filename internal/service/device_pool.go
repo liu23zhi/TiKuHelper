@@ -86,7 +86,7 @@ const DeviceLimitOverrideNotSet int32 = -1
 // 若测试也引用常量，期望值会跟着一起漂移，等于这条断言恒真
 // （本仓已因「期望值与被测实现共享常量」交付过假钉子）。
 const (
-	// DeviceLimitSourceUserOverride 用户自设覆盖（users.device_limit_override >= 0）。
+	// DeviceLimitSourceUserOverride 正数个人上限在当前等级允许的范围内生效。
 	DeviceLimitSourceUserOverride = "user_override"
 	// DeviceLimitSourceLevel 等级上的 device_limit（非 0）。
 	DeviceLimitSourceLevel = "level"
@@ -575,15 +575,8 @@ func devicePoolGlobalDeviceBlacklistEntry(db *gorm.DB, normalizedDeviceID string
 // 任何一处自己写 `if user.XXX else level.XXX` 都会与别处漂移，
 // 表现为「页面显示 1 台、实际拦 3 台」这种不可能排查的 bug。
 //
-// 取值顺序：
-//  1. users.device_limit_override >= 0 ⇒ 用它（source=user_override）；
-//  2. 否则用当前等级的 user_levels.device_limit：
-//     >0 ⇒ (N, "level")；==0 ⇒ (0, "unlimited")；<0 ⇒ (N, "level")（禁止档）；
-//  3. 等级缺失（level_id=0 / 等级被删 / 等级表未就绪）⇒ **(0, "level_missing", nil)**。
-//
-// ⚠️ 第 3 条必须返回 **(0, nil)** 而不是错误（137 红线 1）：
-// 新注册用户在被评估之前 level_id 就是 0，返回错误会让未评估用户
-// **立刻无法登录**（注册刚成功、第一次登录就被挡），而且是全量性的。
+// 个人设置只能收紧当前等级。0 及未设置的 -1 都跟随等级，等级本身为 0
+// 或账号尚无等级时才表示不限。实时读取等级，不改写过往保存的个人值。
 func EffectiveDeviceLimit(db *gorm.DB, userID int32) (limit int32, source string, err error) {
 	return effectiveDeviceLimit(db, userID, false)
 }
@@ -593,7 +586,7 @@ func effectiveDeviceLimit(db *gorm.DB, userID int32, lockLevel bool) (limit int3
 		return DevicePoolUnlimited, DeviceLimitSourceLevelMissing, nil
 	}
 
-	// ── 1. 用户级覆盖 ──
+	override := DeviceLimitOverrideNotSet
 	// 列不存在（老库、迁移未跑）时按「不覆盖」处理，绝不能因此报错。
 	if db.Migrator().HasTable(entity.TableNameUser) &&
 		db.Migrator().HasColumn(entity.TableNameUser, "device_limit_override") {
@@ -605,9 +598,7 @@ func effectiveDeviceLimit(db *gorm.DB, userID int32, lockLevel bool) (limit int3
 			Where("id = ?", userID).Take(&row).Error
 		switch {
 		case queryErr == nil:
-			if row.Override >= 0 {
-				return row.Override, DeviceLimitSourceUserOverride, nil
-			}
+			override = row.Override
 		case errors.Is(queryErr, gorm.ErrRecordNotFound):
 			// 用户不存在：等价于「没有等级」，按不限处理（fail-open）。
 			return DevicePoolUnlimited, DeviceLimitSourceLevelMissing, nil
@@ -616,7 +607,18 @@ func effectiveDeviceLimit(db *gorm.DB, userID int32, lockLevel bool) (limit int3
 		}
 	}
 
-	// ── 2/3. 等级值 ──
+	limit, source, err = deviceLevelLimit(db, userID, lockLevel)
+	if err != nil {
+		return limit, source, err
+	}
+	// 负数禁止所有设备，任何个人值都不能解除。相等的正值仍标为自设。
+	if override > 0 && (limit == DevicePoolUnlimited || override <= limit) {
+		return override, DeviceLimitSourceUserOverride, nil
+	}
+	return limit, source, nil
+}
+
+func deviceLevelLimit(db *gorm.DB, userID int32, lockLevel bool) (int32, string, error) {
 	if !userLevelSchemaAvailable(db) {
 		return DevicePoolUnlimited, DeviceLimitSourceLevelMissing, nil
 	}
@@ -656,6 +658,20 @@ func effectiveDeviceLimit(db *gorm.DB, userID int32, lockLevel bool) (limit int3
 func BuildDevicePoolLimitExceededMessage(limit int32, used int64) string {
 	return "设备数已满（" + strconv.FormatInt(used, 10) + "/" + strconv.Itoa(int(limit)) +
 		"），请到「我的设备」移除不用的设备"
+}
+
+// DeviceLimitDecisionBody 只公开设备准入的稳定错误字段。仅在名额已满
+// 时告知生效上限来源，不附带内部黑名单 ID、用户信息或其他设备详情。
+func DeviceLimitDecisionBody(decision DevicePoolDecision) map[string]any {
+	body := map[string]any{
+		"code": "DEVICE_LIMIT_EXCEEDED", "reason": decision.Reason, "message": decision.Message,
+		"limit": decision.Limit, "used": decision.Used,
+	}
+	if decision.Reason == DevicePoolReasonLimitExceeded &&
+		(decision.LimitSource == DeviceLimitSourceLevel || decision.LimitSource == DeviceLimitSourceUserOverride) {
+		body["limitSource"] = decision.LimitSource
+	}
+	return body
 }
 
 // CanUseDevice 判定「该账号还能不能用这台设备」。

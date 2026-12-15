@@ -71,8 +71,8 @@ const (
 //	if limit == 0 { return allow() }
 //
 // ⚠️ 第 0 步的判据必须是 `limit == 0` 这**一个**条件，严禁写成
-// `source == "level" && limit == 0` 或任何枚举 source 的形式：limit=0 有三种来源
-// （level / user_override / level_missing，见 141 §9.3），枚举必漏将来新增的 source。
+// `source == "level" && limit == 0` 或任何枚举 source 的形式：limit=0 可以有不同来源
+// （等级不限或未评级），枚举必漏将来新增的 source。
 //
 // # 「前置」两项为什么不算破坏上面的顺序
 //
@@ -238,20 +238,12 @@ func deviceLimitHandler(injected *gorm.DB) gin.HandlerFunc {
 // deviceLimitReject 写出设备池的拒绝响应（403）。
 //
 // 用 403 而不是 400/401：「不是填错、不是没登录，是这台设备不给你用」。
-// 与 controller.enforceAccountDeviceLimit 的响应结构保持一致（同义来源不同入口，
-// 前端只需处理一种形状），但**不共用函数**：controller 依赖 middleware 会成环。
+// 与设备登记及健康探测共用服务端的拒绝响应。
 func deviceLimitReject(c *gin.Context, decision service.DevicePoolDecision) {
-	message := decision.Message
-	if strings.TrimSpace(message) == "" {
-		message = "该设备当前无法使用，请在个人中心移除不用的设备后重试"
+	if strings.TrimSpace(decision.Message) == "" {
+		decision.Message = "该设备当前无法使用，请在个人中心移除不用的设备后重试"
 	}
-	c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-		"code":    "DEVICE_LIMIT_EXCEEDED",
-		"message": message,
-		"limit":   decision.Limit,
-		"used":    decision.Used,
-		"reason":  decision.Reason,
-	})
+	c.AbortWithStatusJSON(http.StatusForbidden, service.DeviceLimitDecisionBody(decision))
 }
 
 // deviceLimitIdentity 从请求里辨识出「这次请求是谁、是不是脚本会话」。

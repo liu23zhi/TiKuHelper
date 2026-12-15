@@ -43,8 +43,7 @@ func AdmitClientStatusDevice(c *gin.Context) {
 			WriteDeviceConflict(c)
 			return
 		}
-		c.JSON(http.StatusForbidden, gin.H{"code": "DEVICE_LIMIT_EXCEEDED", "reason": decision.Reason,
-			"message": decision.Message, "limit": decision.Limit, "used": decision.Used})
+		c.JSON(http.StatusForbidden, service.DeviceLimitDecisionBody(decision))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"admitted": true, "deviceId": admitted})

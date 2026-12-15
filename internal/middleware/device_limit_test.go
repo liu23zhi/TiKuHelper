@@ -287,19 +287,18 @@ func TestDeviceLimitUnlimitedFromLevelAllowsHeadless(t *testing.T) {
 	assertDeviceLimitAllowed(t, out, "limit=0（source=level）+ 无 device 头（S13a）")
 }
 
-// S13b：用户自设 override=0 + 无头 ⇒ **放行**。
-//
-// 这一条专门抓「豁免条件写成 source=="level" && limit==0」的实现：
-// 那种写法下 override=0 的账号在这里会被 403。
-func TestDeviceLimitUnlimitedFromUserOverrideAllowsHeadless(t *testing.T) {
+// 个人 0 跟随当前等级。有限档仍要求设备头，不限档保留原有豁免。
+func TestDeviceLimitZeroOverrideFollowsLevelForHeadless(t *testing.T) {
 	db := newDeviceLimitTestDB(t)
 	setDeviceLimitSwitch(t, db, true)
-	// 等级是限 1 台，但用户自己放宽到不限 —— 生效值是 override。
-	levelID := seedDeviceLimitLevel(t, db, 1, 1)
-	user := seedDeviceLimitUser(t, db, "unlimited-override", levelID, 0)
-
-	out := doDeviceLimitRequest(t, db, deviceLimitTestRequest{user: user})
-	assertDeviceLimitAllowed(t, out, "limit=0（source=user_override）+ 无 device 头（S13b）")
+	limited := seedDeviceLimitUser(t, db, "limited-zero", seedDeviceLimitLevel(t, db, 1, 1), 0)
+	if out := doDeviceLimitRequest(t, db, deviceLimitTestRequest{user: limited}); out.Code != http.StatusForbidden ||
+		!strings.Contains(out.Body.String(), "DEVICE_ID_REQUIRED") {
+		t.Fatalf("personal zero bypassed the finite level: %d %s", out.Code, out.Body)
+	}
+	unlimited := seedDeviceLimitUser(t, db, "unlimited-zero", seedDeviceLimitLevel(t, db, 2, 0), 0)
+	out := doDeviceLimitRequest(t, db, deviceLimitTestRequest{user: unlimited})
+	assertDeviceLimitAllowed(t, out, "等级不限且个人设 0 时无设备头也可使用")
 }
 
 // S13c：等级缺失（level_id=0 未评估，所有新注册用户）+ 无头 ⇒ **放行**。

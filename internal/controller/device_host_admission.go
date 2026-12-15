@@ -54,8 +54,7 @@ func DeviceHostAdmission(c *gin.Context) {
 			WriteDeviceConflict(c)
 			return
 		}
-		c.JSON(http.StatusForbidden, gin.H{"code": "DEVICE_LIMIT_EXCEEDED", "reason": decision.Reason, "message": decision.Message,
-			"limit": decision.Limit, "used": decision.Used})
+		c.JSON(http.StatusForbidden, service.DeviceLimitDecisionBody(decision))
 		return
 	}
 	// The switch association is optional and only follows an actual ordinary

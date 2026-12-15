@@ -810,7 +810,7 @@ type deviceUserLimitView struct {
 	//
 	// 前端把它当输入框的 max，这是「只能降不能升」在界面层最直接的表达。
 	UpperBound *int32 `json:"upperBound"`
-	// Editable=false 时页面禁用输入框（表未就绪 / 等级表未就绪）。
+	// Editable=false 时页面禁用输入框（禁止档等）。
 	Editable bool `json:"editable"`
 	// HookReady=false 表示 EffectiveDeviceLimit 还是本分支的临时桩（见说明）。
 	HookReady bool `json:"hookReady"`
@@ -847,8 +847,9 @@ func deviceUserLimitViewFor(db *gorm.DB, userID int32) (deviceUserLimitView, err
 	// Unlimited 只对**已知来源**成立。source 落在四个取值之外（本分支上可能是
 	// 临时桩的 "stub"）时不冒充「不限」：两者 limit 都是 0，只有 source 能区分，
 	// 而把「算不出来」显示成「不限」会让用户以为自己的上限被放宽了。
-	view.Unlimited = limit == 0 && (source == "unlimited" || source == "level_missing")
 	view.HookReady = deviceUserLimitSourceKnown(source)
+	// 自设上限 0 跟随等级。以实际生效的上限判断是否不限。
+	view.Unlimited = limit == service.DevicePoolUnlimited && view.HookReady
 
 	// ② 覆盖原值：列不存在（老库）时按「不覆盖」处理，与 EffectiveDeviceLimit 一致。
 	if db.Migrator().HasColumn(entity.TableNameUser, "device_limit_override") {
@@ -876,7 +877,7 @@ func deviceUserLimitViewFor(db *gorm.DB, userID int32) (deviceUserLimitView, err
 	view.LevelID = summary.LevelID
 	view.LevelName = summary.Name
 	view.LevelLimit = summary.DeviceLimit
-	view.Editable = true
+	view.Editable = summary.DeviceLimit >= 0
 	if summary.LevelID > 0 && summary.DeviceLimit > 0 {
 		upper := summary.DeviceLimit
 		view.UpperBound = &upper
@@ -905,20 +906,20 @@ func UserDeviceLimitGet(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": view})
 }
 
-// UserDeviceLimitPut 用户自设上限（**只能降不能升**，137 §4）。
+// UserDeviceLimitPut 设置个人上限。0 跟随当前等级，正数只能收紧等级名额。
 //
 //	PUT /api/user/device-limit   {"limit":2}
 //
-// 校验口径（与 137 §4 逐字对应）：
+// 校验口径：
 //
+//	L <  0（禁止档）→ 不允许编辑
 //	L == 0（等级不限）→ 允许 N >= 0
 //	L >  0（等级限 L）→ 必须 0 <= N <= L，否则 400「不能超过当前等级上限 L 台」
 //
 // 上界必须用**等级值 L**（不是生效值）：生效值可能已经是本用户自己的 override，
 // 拿它当上界会让「先设 1 台就再也改不回 3 台」—— 一个永久性的自我降级锁。
 //
-// 拒绝时返回 400 而不是 403：这是「你填的数超了」的可修正输入错误，
-// 403 会让前端当成权限问题、不给用户改的机会。
+// 输入超出范围时返回 400，禁止使用设备的等级返回 403。
 func UserDeviceLimitPut(c *gin.Context) {
 	operator, ok := currentOperator(c)
 	if !ok {
@@ -935,8 +936,7 @@ func UserDeviceLimitPut(c *gin.Context) {
 	}
 
 	var input struct {
-		// 指针：区分「没传」与「传了 0」。0 是合法值（等级不限时 = 不限），
-		// 用 int 会把「没传」静默当成「设成不限」，那是把用户的上限放大。
+		// 0 表示跟随当前等级。缺字段不能静默清除用户设置。
 		Limit *int32 `json:"limit"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil || input.Limit == nil {
@@ -952,10 +952,11 @@ func UserDeviceLimitPut(c *gin.Context) {
 	}
 	levelID, levelLimit := summary.LevelID, summary.DeviceLimit
 
+	if levelLimit < 0 {
+		c.JSON(http.StatusForbidden, gin.H{"message": "当前账号等级不允许使用设备，无法调整上限"})
+		return
+	}
 	if next < 0 {
-		// 负数一律拒绝。特别地**不接受 -1 作为「恢复默认」**：
-		// -1 在库里表示「不覆盖」，若放开，一个等级限 3 台的用户设过 1 之后
-		// 就能用 -1 回到 3 台 —— 那正是「只能降不能升」要禁止的事。
 		c.JSON(http.StatusBadRequest, gin.H{"message": "设备上限不能为负数"})
 		return
 	}

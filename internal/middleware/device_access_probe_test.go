@@ -90,7 +90,7 @@ func TestDeviceAccessProbeRejectsCapacityWithoutRegisteringOrRefreshing(t *testi
 	if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["limit"] != float64(1) || body["used"] != float64(1) {
+	if body["limit"] != float64(1) || body["used"] != float64(1) || body["limitSource"] != "level" {
 		t.Fatalf("capacity response must contain actual counts: %s", out.Body.String())
 	}
 	if out := doDeviceAccessProbe(t, db, user, "existing-device"); out.Code != http.StatusOK {

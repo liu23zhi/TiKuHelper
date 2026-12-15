@@ -264,3 +264,24 @@ func TestD04DeviceBindingDoesNotReviveOldEpochOrAdmission(t *testing.T) {
 	d04TestRowCount(t, s.DB, &entity.AccountDeviceBinding{}, 1)
 	d04TestRowCount(t, s.DB, &entity.D04DiagnosticDeviceBinding{}, 1)
 }
+
+func TestD04AdmissionCapacityDenialKeepsExistingBinding(t *testing.T) {
+	s := newD04DeviceBindingFixture(t)
+	token := decisionFixtureOwner(t, s.DB, "d04-capacity")
+	_, own := decisionFixtureDevice(t, s, token)
+	decisionFixturePublish(t, s, statusReviewFixture(t))
+	d04TestApplyDecision(t, s, own, "accept", decisionFirst)
+	uid := d04TestLegacyAdmit(t, s, own, "ordinary-existing")
+	seedDeviceLimitOverride(t, s.DB, uid, 1)
+	_, denied, err := AdmitD04DeviceHost(s.DB, own, "new-d04", d04TestInstance)
+	if err != nil || denied.Allowed || denied.Reason != "limit-exceeded" || denied.Limit != 1 || denied.Used != 1 ||
+		DeviceLimitDecisionBody(denied)["limitSource"] != "user_override" {
+		t.Fatalf("expected personal 1/1 denial, got %+v %v", denied, err)
+	}
+	d04TestRowCount(t, s.DB, &entity.AccountDeviceBinding{}, 1)
+	d04TestRowCount(t, s.DB, &entity.D04DiagnosticDeviceBinding{}, 0)
+	seedDeviceLimitOverride(t, s.DB, uid, 0)
+	d04TestAdmit(t, s, own, "new-d04")
+	d04TestRowCount(t, s.DB, &entity.AccountDeviceBinding{}, 2)
+	d04TestRowCount(t, s.DB, &entity.D04DiagnosticDeviceBinding{}, 1)
+}
