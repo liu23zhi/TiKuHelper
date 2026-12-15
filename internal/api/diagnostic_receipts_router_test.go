@@ -374,6 +374,19 @@ func TestAdminDiagnosticListRecoversReadableRowsWithoutHidingDamage(t *testing.T
 	get := func(url string) *httptest.ResponseRecorder {
 		return diagnosticFixtureRequest(r, "GET", url, token, "", "")
 	}
+	if err := os.Chmod("logs", 0777); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"?limit=50", "/export"} {
+		w := get(route + suffix)
+		if w.Code != 503 || w.Header().Get("Cache-Control") != "no-store" ||
+			w.Body.String() != `{"code":"diagnostic_unavailable","reason":"root_permissions"}` {
+			t.Fatalf("shared log root: %d %s", w.Code, w.Body)
+		}
+	}
+	if err := os.Chmod("logs", 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir+"/journal.sqlite", 0644); err != nil {
 		t.Fatal(err)
 	}

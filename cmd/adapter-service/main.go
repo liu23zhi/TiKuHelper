@@ -65,6 +65,10 @@ func main() {
 		}
 		return
 	}
+	if err := extensionlogs.InitContainerStorage(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	// 时间一律固定上海（见 timezone.go）。
 	useShanghaiTime()
 	// Initialize once after timezone setup, before manager/server goroutines.

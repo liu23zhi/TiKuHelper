@@ -1,0 +1,16 @@
+# Windows Docker Desktop 共享目录常固定显示 0777。仅诊断数据使用 Linux 命名卷。
+# 首次启用前先停止旧容器，核对并备份原 logs。应用日志仍写入原绑定目录。
+# docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
+services:
+  tikuhelper:
+    environment:
+      TIKU_DIAGNOSTIC_STORAGE: volume
+    volumes:
+      - type: volume
+        source: client-diagnostics
+        target: /app/diagnostics
+        volume:
+          nocopy: true
+
+volumes:
+  client-diagnostics:

@@ -57,6 +57,7 @@ services:
       # 持久化 SQLite 数据库、上传内容、扩展缓存和系统设置；升级时不要加 -v。
       - ./data:/app/data
       # 应用日志与 Nginx 访问日志分别写入宿主机，便于排障和备份。
+      # Windows Docker Desktop 使用 docker-compose.windows.yml 为客户端诊断单独挂载命名卷。
       # 先用 prepare-log-storage.sh 创建；不让 Docker 自行创建权限不可控的宿主目录。
       - type: bind
         source: ./logs

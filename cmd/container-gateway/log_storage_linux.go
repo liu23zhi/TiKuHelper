@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"golang.org/x/sys/unix"
 )
 
@@ -54,6 +55,9 @@ func repairDiagnosticStorage(root string) error {
 		{name: "client", mask: 0755},
 		{name: ".diagnostic-receipts", mask: 0700},
 		{name: "journal.sqlite", mask: 0600},
+	}
+	if root == extensionlogs.DockerStore {
+		paths[0].mask = 0700
 	}
 	parent := unix.AT_FDCWD
 	for i := range paths {

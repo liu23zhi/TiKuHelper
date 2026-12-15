@@ -299,6 +299,14 @@ test('unavailable receipts identify storage issues without showing internal erro
   const w = await open()
   assert.match(w.text(), /诊断存储/)
   assert.doesNotMatch(w.text(), /PRIVATE_DIR|暂无客户端诊断日志/)
+  respond = () => status({ code: 'diagnostic_unavailable', reason: 'root_permissions', path: 'PRIVATE_DIR' }, 503)
+  await by(w, 'refresh').trigger('click'); await settle()
+  assert.match(w.text(), /日志根目录.*Docker Desktop.*docker-compose.windows.yml.*诊断专用卷/)
+  assert.doesNotMatch(w.text(), /回执库格式|PRIVATE_DIR|暂无客户端诊断日志/)
+  respond = () => status({ entries: [event('sync.success')] })
+  await by(w, 'refresh').trigger('click'); await settle()
+  assert.match(w.get('tbody').text(), /同步成功/)
+  assert.doesNotMatch(w.text(), /Docker Desktop|暂时不可用/)
 })
 
 test('partial preview shows classified events and blocks incomplete exports until a clean refresh', async () => {

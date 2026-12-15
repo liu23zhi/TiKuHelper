@@ -304,7 +304,10 @@ func diagnosticReceiptFilter(c *gin.Context) (extensionlogs.Filter, bool) {
 // SQLite errors can contain private identifiers.
 func adminReceiptReadError(c *gin.Context, err error) {
 	reason := "read"
+	var shared *extensionlogs.LogRootPermissionsError
 	switch {
+	case errors.As(err, &shared):
+		reason = "root_permissions"
 	case errors.Is(err, extensionlogs.ErrReceiptPath), errors.Is(err, fs.ErrPermission):
 		reason = "storage"
 	case errors.Is(err, extensionlogs.ErrPolicy):

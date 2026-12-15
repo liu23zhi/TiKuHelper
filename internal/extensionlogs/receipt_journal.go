@@ -47,6 +47,12 @@ func (e *receiptStorageError) Error() string {
 
 func (*receiptStorageError) Unwrap() error { return ErrReceiptPath }
 
+// LogRootPermissionsError distinguishes a shared, writable root from a
+// damaged database. Only administrators receive the category, never the path.
+type LogRootPermissionsError struct{ *receiptStorageError }
+
+func (e *LogRootPermissionsError) Unwrap() error { return e.receiptStorageError }
+
 // ReceiptJournal is a disconnected, default-off prototype. It does not share
 // v1 policy, auth, files, retention, cursors, routes or background tasks. The
 // future adapter must supply already authorized owner/session metadata and
@@ -176,7 +182,11 @@ func (j *ReceiptJournal) path(create bool) (string, error) {
 			return "", &receiptStorageError{dir, fmt.Sprintf("mode %04o; expected owner-only permissions (e.g. 0700)", mode)}
 		}
 		if mode&0022 != 0 {
-			return "", &receiptStorageError{dir, fmt.Sprintf("mode %04o allows group/other writes; expected no group/other write bits", mode)}
+			problem := &receiptStorageError{dir, fmt.Sprintf("mode %04o allows group/other writes; expected no group/other write bits", mode)}
+			if i == 0 {
+				return "", &LogRootPermissionsError{problem}
+			}
+			return "", problem
 		}
 	}
 	path := filepath.Join(root, "client", folder, receiptFilename)

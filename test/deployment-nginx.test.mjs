@@ -134,6 +134,70 @@ test('diagnostic log preparation creates a safe root and only repairs an existin
   assert.equal(await mode(outside), 0o777, 'a symlink target must not be changed');
 });
 
+test('Windows Compose keeps application logs on the host and diagnostics in a persistent private volume', (t) => {
+  const result = execute('docker', ['compose', '-f', join(run, 'docker-compose.yml'),
+    '-f', join(run, 'docker-compose.windows.yml'), 'config', '--format', 'json']);
+  if (result.error?.code === 'ENOENT') return t.skip('Docker Compose CLI is unavailable');
+  const compose = JSON.parse(successful(result));
+  const backend = compose.services.tikuhelper;
+  assert.equal(backend.environment.TIKU_DIAGNOSTIC_STORAGE, 'volume');
+  const volume = backend.volumes.find(m => m.target === '/app/diagnostics');
+  assert.equal(volume.type, 'volume');
+  assert.equal(volume.volume.nocopy, true);
+  assert.ok(compose.volumes[volume.source].name);
+  for (const dir of ['logs', 'data']) {
+    const mount = backend.volumes.find(m => m.target === '/app/' + dir);
+    assert.equal(mount.type, 'bind');
+    assert.equal(resolve(mount.source), join(run, dir));
+  }
+});
+
+test('diagnostic volume imports a shared bind once and survives container replacement', { timeout: 120000 }, async (t) => {
+  const image = process.env.TIKU_GATEWAY_TEST_IMAGE;
+  if (!image) return t.skip('Set TIKU_GATEWAY_TEST_IMAGE for a real diagnostic volume');
+  const directory = await mkdtemp(join(tmpdir(), 'tiku-volume-'));
+  const name = 'tiku-diag-' + process.pid + '-' + Date.now();
+  const settings = join(directory, 'logs/extension/settings.json');
+  const policy = '{"enabled":false,"retention_days":0,"max_size":0,"max_unit":"TB"}';
+  const config = join(directory, 'config.yaml');
+  await mkdir(dirname(settings), { recursive: true });
+  // The application rotates its own logs on restart. Leave the directory
+  // owned by the test runner so the fixture can remove its archive.
+  await mkdir(join(directory, 'logs/archive'));
+  await chmod(join(directory, 'logs/archive'), 0o777);
+  await writeFile(config, 'siteHosts: []\ndatabase:\n  path: data/fixture.db\napi: []\nlimit:\n  enable: false\n');
+  await writeFile(settings, policy);
+  await chmod(join(directory, 'logs'), 0o777);
+  successful(execute('docker', ['volume', 'create', name]));
+  t.after(async () => {
+    execute('docker', ['rm', '-f', name]);
+    successful(execute('docker', ['volume', 'rm', name]));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const args = ['--network', 'none', '--pull=never', '-e', 'TIKU_DIAGNOSTIC_STORAGE=volume',
+    '--tmpfs', '/app/data', '-v', config + ':/app/config.yaml:ro', '-v', join(directory, 'logs') + ':/app/logs'];
+  // A missing volume must not silently place receipts in the container layer.
+  const missing = execute('docker', ['run', '--rm', '--name', name, ...args, '--entrypoint', '/app/tiku-adapter', image]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /cannot initialize diagnostic volume/);
+  const exec = (...cmd) => successful(execute('docker', ['exec', name, ...cmd]));
+  const copy = '/app/diagnostics/store/extension/settings.json';
+  for (const cold of [false, true]) {
+    successful(execute('docker', ['run', '-d', '--name', name, ...args, '-v', name + ':/app/diagnostics', image]));
+    await eventually(() => assert.equal(JSON.parse(exec('wget', '-qO-', 'http://127.0.0.1:8060/readyz')).status, 'ready'), 'volume startup');
+    assert.equal(exec('stat', '-c', '%a', '/app/diagnostics/store'), '700');
+    assert.equal(exec('stat', '-c', '%a', copy), '600');
+    assert.equal(exec('cat', copy), policy);
+    assert.doesNotMatch(successful(execute('docker', ['logs', name])), /清理扩展诊断日志失败/);
+    successful(execute('docker', ['stop', '-t', '15', name]));
+    successful(execute('docker', ['rm', name]));
+    if (!cold) {
+      assert.equal(await readFile(settings, 'utf8'), policy);
+      await writeFile(settings, 'retired source must not be re-imported');
+    }
+  }
+});
+
 test('gateway explicitly repairs the diagnostic log bind without touching receipts', async (t) => {
   const image = process.env.TIKU_GATEWAY_TEST_IMAGE;
   if (!image) return t.skip('Set TIKU_GATEWAY_TEST_IMAGE to run the image maintenance command');

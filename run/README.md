@@ -4,6 +4,8 @@
 
 启动后可通过 `http://localhost:8680` 访问 WebUI/API，启用脚本泛域后仍可使用此本机入口。HTTPS 可选；需要时将证书与匹配私钥放进 `nginx/ssl/`（说明见该目录 README），没有有效配对证书不影响 HTTP 启动。
 
+使用 Windows Docker Desktop 共享目录时，按 [Windows 诊断专用卷](#windows-docker-desktop-诊断专用卷)启动。
+
 基础 Nginx 模板编译在镜像内；需要额外 `server` 或片段时放入可选的 `nginx/extra-config/` 目录。本部署文件不读取宿主机的 `${...}` 插值；可选参数直接编辑 `docker-compose.yml` 的空值，再执行：
 
 ```bash
@@ -14,9 +16,32 @@ Compose 将 `./nginx/html/` 目录只读挂载到 `/usr/share/nginx/html/`；可
 
 Nginx 始终向后端透传原始 Host，不直接回复图片，也无需重载网关来识别文件。替换绑定挂载文件后请确认容器仍见到新文件（宿主若原子替换单文件，需重建挂载）。
 
-容器内 `/app/data` 是持久化目录：数据库须落在其中，否则重启即丢。只挂载这一个目录即可，不影响程序文件。
+业务数据库持久化在容器的 `/app/data`。诊断回执、历史日志和保留设置另外存放，备份时也需要包含实际诊断存储。
 
 ## 扩展诊断日志存储
+
+### Windows Docker Desktop 诊断专用卷
+
+Windows 共享目录在 Linux 容器里可能固定显示 `0777`。如果日志报错点名 `/app/logs` 的组和其他用户写权限，请使用包含本次修复的镜像和 [docker-compose.windows.yml](docker-compose.windows.yml)。此配置保留原来的应用日志、数据库和端口设置，单独将客户端诊断放入 Docker 命名卷。
+
+1. 将覆盖文件放在当前部署的 `docker-compose.yml` 旁。下列 PowerShell 命令假设服务名为 `tikuhelper`，使用原有的 Compose 项目名和部署目录。自定义部署请保留原 `/app/data` 和 `/app/logs` 挂载，核对 `docker compose config`，避免误用另一个项目的卷。
+2. 已有部署先执行 `docker compose stop tikuhelper`，停止其他写入同一目录的进程。确认旧日志可信，完整备份实际的 `data` 和 `logs`，预留复制诊断数据的空间。全新安装没有 `logs` 时先执行 `New-Item -ItemType Directory logs`。
+3. 更新镜像后启动。使用已构建的镜像时直接运行下列命令。从源码构建时按原有构建参数先构建新镜像。
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.windows.yml exec -T tikuhelper stat -c "%a %n" /app/diagnostics/store
+```
+
+确认诊断根目录为 `700`，在后台刷新「同意记录」和「客户端诊断日志」，核对原有设置、列表和导出。新安装在首次有效上报前不会创建回执库。
+
+未使用 Compose 时，在原启动命令中保留现有挂载，并为同一实例固定使用 `-e TIKU_DIAGNOSTIC_STORAGE=volume --mount type=volume,source=tikuhelper-client-diagnostics,target=/app/diagnostics`。不同实例应使用不同的卷名。
+
+覆盖文件设置 `TIKU_DIAGNOSTIC_STORAGE=volume`，将项目专用的 `client-diagnostics` 命名卷挂到 `/app/diagnostics`。首次启用只复制 `/app/logs` 下的 `client`、`extension`、`d04-status-v11`，保留各模式的历史记录、原回执库和回传设置。校验通过后一次性启用 `/app/diagnostics/store`。原目录中的诊断文件保留为切换时的副本。若初始化失败，先检查容器日志、卷挂载、旧库完整性和空间，不要删除回执库或强行改权限。
+
+**后续升级和重建继续带上两个 `-f` 参数并使用同一项目名。** 新回执和设置只写入命名卷，重启不会重新导入旧副本。另行备份命名卷，避免 `docker compose down -v` 删除数据。回滚前先停服并备份新卷，直接移除覆盖文件无法带回切换后的新增数据。仅更新镜像而不启用此卷的站点仍使用原存储。
+
+### 支持 POSIX 权限的宿主目录
 
 部署示例将宿主机的 `run/logs/` 挂载为容器的 `/app/logs/`。启动前执行 `./prepare-log-storage.sh`；部署目录应由可信账号管理，不能允许组或其他用户写入。脚本仅在日志目录不存在时以 `0750` 创建，已有权限不自动修改。Compose 不再自动创建此绑定源。请确认容器实际运行账号可以写入。独立运行 Go 时，扩展诊断默认使用工作目录下的 `logs/`，不随 Gin 日志的 `-log-dir` 移动。
 
@@ -33,7 +58,7 @@ docker compose exec -T tikuhelper sh -c '
 '
 ```
 
-Docker Desktop 可能显示内部转接路径；请结合 `docker compose config` 核对宿主实际配置。
+Docker Desktop 可能显示内部转接路径。若共享目录固定为 `0777`，使用[专用卷](#windows-docker-desktop-诊断专用卷)。下列权限修复命令适用于可持久修改权限的挂载。
 
 如果报错点名 `/app/logs`（如 `0777`），先确认这是当前服务实际使用的日志挂载、属主和已有数据可信，并完成备份。更新镜像后，可在部署所用的 Compose 目录中直接修复运行中容器的实际挂载（也适用于自定义宿主路径）：
 

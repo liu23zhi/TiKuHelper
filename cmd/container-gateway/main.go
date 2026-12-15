@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/gateway"
 	"github.com/itihey/tikuAdapter/internal/proxysource"
 )
@@ -37,7 +38,11 @@ func run(args []string) error {
 			case "--healthcheck":
 				return healthcheck()
 			case "--repair-diagnostic-storage":
-				if err := repairDiagnosticStorage("/app/logs"); err != nil {
+				root, err := extensionlogs.ContainerLogRoot()
+				if err != nil {
+					return err
+				}
+				if err := repairDiagnosticStorage(root); err != nil {
 					return fmt.Errorf("cannot repair diagnostic storage: %w; verify the mount, service UID and original receipt database", err)
 				}
 				return nil
