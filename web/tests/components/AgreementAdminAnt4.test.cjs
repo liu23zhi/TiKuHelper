@@ -79,6 +79,39 @@ afterEach(async () => {
   await settle()
 })
 
+test('changing agreement category keeps the focused button but retires the old category controls', async () => {
+  const w = await open()
+  const current = w.get('[data-agreement-scope="native_browser"]').element
+  const oldCreate = action(w, 'create').element
+  current.focus()
+  current.click()
+  await settle()
+  assert.equal(document.activeElement, current)
+  assert.equal(current.getAttribute('aria-pressed'), 'true')
+  assert.equal(w.get('[data-agreement-scope="extension"]').attributes('aria-pressed'), 'false')
+  assert.equal(oldCreate.isConnected, false)
+  assert.equal(w.find('[aria-label="公开联系方式"]').exists(), false)
+  assert.equal(calls.some(call => call.path === base + '/contacts'), false)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('the contact editor can be collapsed without submitting or losing a private draft', async () => {
+  respond = c => c.path === base + '/contacts' && ok({ channels: [] })
+  const w = await open()
+  const button = action(w, 'edit-contacts')
+  assert.equal(button.attributes('aria-expanded'), 'false')
+  await click(w, 'edit-contacts')
+  assert.equal(button.attributes('aria-expanded'), 'true')
+  assert.ok(document.getElementById(button.attributes('aria-controls')).contains(w.get('#agreement-contact-email').element))
+  await w.get('#agreement-contact-email').setValue('unsaved@example.invalid')
+  await click(w, 'edit-contacts')
+  assert.equal(w.find('#agreement-contact-email').exists(), false)
+  await click(w, 'edit-contacts')
+  assert.equal(w.get('#agreement-contact-email').element.value, 'unsaved@example.invalid')
+  assert.equal(calls.filter(call => call.path === base + '/contacts').length, 1)
+  assert.deepEqual(mutateCalls(), [])
+})
+
 test('scope changes retire stale reads and filters, keep shared contacts, and never enable legacy writes', async () => {
   const stale = deferred()
   respond = c => {
@@ -777,6 +810,11 @@ test('T06 contact panel is administrator-owned, validates saves and confirms the
     { kind: 'email', value: 'fixture@example.invalid' }, { kind: 'wecom', value: '第一方企业微信客服' },
   ] } }])
   assert.match(w.text(), /公开联系方式已保存/)
+  await fill(w, 'contact-email', 'unsaved@example.invalid')
+  await click(w, 'edit-contacts')
+  await click(w, 'edit-contacts')
+  assert.doesNotMatch(w.text(), /公开联系方式已保存/)
+  assert.equal(mutateCalls().length, 1)
 })
 
 test('the default template loads the privacy notice without saving or publishing', async () => {

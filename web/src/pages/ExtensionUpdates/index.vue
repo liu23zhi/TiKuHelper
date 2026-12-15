@@ -1,6 +1,6 @@
 <template>
   <div class="console-page extension-updates-page" :aria-busy="busy">
-    <ConsolePageHeading title="扩展更新" description="管理浏览器扩展的自动检查与缓存版本，保存配置后立即生效。">
+    <ConsolePageHeading title="扩展更新" description="商店更新设置保存后立即生效。Windows 测试包单独管理。">
       <template #actions>
         <a-button :loading="loading" :disabled="!canManage() || saving || !!refreshing" :onClick="pageEntry.bind(load, false)">刷新状态</a-button>
         <a-button type="primary" :loading="saving" :disabled="!canManage() || busy || !loaded || !dirty || !!validationMessage" :onClick="pageEntry.bind(save)">保存配置</a-button>
@@ -9,7 +9,8 @@
     <RequestFailureAlert v-if="saveFailure" :key="saveFailureContextKey" :failure="saveFailure" :message="SAVE_FAILURE_MESSAGE" :busy="saving" :context-key="saveFailureContextKey" :is-current="isCurrentSaveFailure" />
     <a-alert v-else-if="errorMessage" type="error" show-icon :message="errorMessage" role="alert" />
     <a-alert v-if="!canManage()" type="warning" show-icon message="当前身份尚未确认或无扩展管理权限，请重新登录管理员账号。" />
-    <ConsolePanel :key="pageEpoch" title="更新设置" description="环境变量优先，其余设置从数据库读取。扩展 ID 留空可停用对应来源。">
+    <ExtensionTestPanel v-if="canManage()" :key="'test:' + pageEpoch" :is-current="capturePage()" />
+    <ConsolePanel :key="pageEpoch" title="商店更新设置" description="环境变量优先，其余设置从数据库读取。扩展 ID 留空可停用对应来源。">
       <a-spin :spinning="loading">
         <a-form :model="form" layout="vertical" :disabled="!canManage() || busy || !loaded" :onFinish="pageEntry.bind(save)">
           <div class="extension-config-grid">
@@ -49,7 +50,6 @@
     <div class="extension-source-grid">
       <ExtensionSourceStatus v-for="source in sources" :key="pageEpoch + ':' + source.source" :source="source" :disabled="busy || dirty || !loaded" :refreshing="refreshing === source.source" :onRefresh="pageEntry.bind(refresh)" />
     </div>
-    <ExtensionTestPanel v-if="canManage()" :key="'test:' + pageEpoch" :is-current="capturePage()" />
   </div>
 </template>
 

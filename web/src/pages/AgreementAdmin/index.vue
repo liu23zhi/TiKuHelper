@@ -1,47 +1,50 @@
 <template>
   <div class="console-page agreement-admin">
-    <ConsolePageHeading title="用户协议管理" description="各类协议独立发布、独立签收。即使版本号相同，同意记录也不互通。" />
+    <ConsolePageHeading title="用户协议管理" description="各类协议独立发布、独立签收。即使版本号相同，同意记录也不互通。">
+      <template v-if="authorized" #actions>
+        <a :href="legacy ? '/agreement-support' : '/agreement-support?scope=' + agreementScope" target="_blank" rel="noopener noreferrer">查看公开页面</a>
+        <a-button :key="generation" data-action="edit-contacts" :aria-expanded="contacts.open"
+          :aria-controls="contacts.open ? contactsId : undefined" :aria-disabled="contacts.loading || contacts.saving" :onClick="owned(toggleContacts)">
+          {{ contacts.open ? '收起公开联系方式' : '配置公开联系方式' }}
+        </a-button>
+      </template>
+    </ConsolePageHeading>
     <section v-if="eligible && accessBlocked" class="console-panel agreement-access" aria-label="管理权限检查">
       <p role="alert">{{ accessMessage }}</p>
       <a-button data-action="recheck-access" :loading="checkingAccess" :disabled="checkingAccess" @click="recheckAccess(true)">重新检查权限</a-button>
     </section>
     <p v-else-if="!authorized" role="status">仅当前有效的管理员账号可管理用户协议。</p>
-    <div v-else :key="generation" class="agreement-panels">
+    <div v-else :key="currentUserIdentity(currentUser)" class="agreement-scope" role="group" aria-label="协议分类">
+      <a-button v-for="item in adminAgreementScopes" :key="item.value" :data-agreement-scope="item.value"
+        :type="agreementScope === item.value ? 'primary' : 'default'" :aria-pressed="agreementScope === item.value"
+        :disabled="!!dialog || contacts.saving || contacts.loading" :onClick="owned(changeScope, item.value)">{{ item.label }}</a-button>
+    </div>
+    <!-- Keep keyboard focus on the selected scope while retiring the previous scope's controls. -->
+    <div v-if="authorized" :key="generation" class="agreement-panels">
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
-      <div class="agreement-scope" role="group" aria-label="协议分类">
-        <a-button v-for="item in adminAgreementScopes" :key="item.value" :data-agreement-scope="item.value"
-          :type="agreementScope === item.value ? 'primary' : 'default'" :aria-pressed="agreementScope === item.value"
-          :disabled="!!dialog || contacts.saving || contacts.loading" :onClick="owned(changeScope, item.value)">{{ item.label }}</a-button>
-      </div>
-      <ConsolePanel title="公开联系方式" description="所有协议共用。可填写公开邮箱、企业微信或公众号名称／账号。未登录的访客也能查看，请勿填写密钥、Webhook 或私密资料。">
-        <template #actions>
-          <a-button v-if="!contacts.open" data-action="edit-contacts" :onClick="owned(openContacts)">配置公开联系方式</a-button>
-          <a :href="legacy ? '/agreement-support' : '/agreement-support?scope=' + agreementScope" target="_blank" rel="noopener noreferrer">查看公开页面</a>
-        </template>
-        <template v-if="contacts.open">
-          <p v-if="contacts.loading" role="status">正在读取公开联系方式…</p>
-          <p v-if="contacts.error" role="alert">{{ contacts.error }}</p>
-          <p v-if="contacts.saved" role="status">公开联系方式已保存。</p>
-          <a-button v-if="!contacts.loaded && !contacts.loading" :onClick="owned(loadContacts)">重新读取</a-button>
-          <form v-if="contacts.loaded" class="draft-form" aria-label="公开联系方式" @submit.prevent="ownedSaveContacts">
-            <label v-for="field in publicContactKinds" :key="field.kind" :for="'agreement-contact-' + field.kind">
-              {{ field.label }}
-              <input :id="'agreement-contact-' + field.kind" v-model.trim="contacts.fields[field.kind]" :type="field.kind === 'email' ? 'email' : 'text'"
-                :maxlength="field.maxLength" :disabled="contacts.saving" autocomplete="off" />
-            </label>
-            <a-button type="primary" html-type="submit" data-action="save-contacts" :loading="contacts.saving" :disabled="contacts.saving">保存公开联系方式</a-button>
-          </form>
-        </template>
+      <ConsolePanel v-if="contacts.open" :id="contactsId" title="公开联系方式" description="所有协议共用。未登录的访客也能查看，请勿填写密钥、Webhook 或私密资料。">
+        <p v-if="contacts.loading" role="status">正在读取公开联系方式…</p>
+        <p v-if="contacts.error" role="alert">{{ contacts.error }}</p>
+        <p v-if="contacts.saved" role="status">公开联系方式已保存。</p>
+        <a-button v-if="!contacts.loaded && !contacts.loading" :onClick="owned(loadContacts)">重新读取</a-button>
+        <form v-if="contacts.loaded" class="draft-form contact-form" aria-label="公开联系方式" @submit.prevent="ownedSaveContacts">
+          <label v-for="field in publicContactKinds" :key="field.kind" :for="'agreement-contact-' + field.kind">
+            {{ field.label }}
+            <input :id="'agreement-contact-' + field.kind" v-model.trim="contacts.fields[field.kind]" :type="field.kind === 'email' ? 'email' : 'text'"
+              :maxlength="field.maxLength" :disabled="contacts.saving" autocomplete="off" @input="contacts.saved = false" />
+          </label>
+          <a-button type="primary" html-type="submit" data-action="save-contacts" :loading="contacts.saving" :disabled="contacts.saving">保存公开联系方式</a-button>
+        </form>
       </ConsolePanel>
 
       <ConsolePanel title="协议草稿" :description="legacy ? '历史通用协议仅供查阅。' : scopeLabel + ' 的草稿须经审阅和发布才会生效。'">
         <template #actions>
-          <a-button data-action="refresh-drafts" :disabled="drafts.status === 'loading'" :onClick="owned(loadPage, 'drafts', 0)">刷新草稿</a-button>
           <template v-if="!legacy">
-            <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入默认协议模板</a-button>
             <a-button type="primary" data-action="create" :onClick="owned(openDialog, 'create')">新建草稿</a-button>
-            <a-button danger data-action="batch-delete" :disabled="!selected.length" :onClick="owned(openDelete, null)">批量删除{{ selected.length ? '（' + selected.length + '）' : '' }}</a-button>
+            <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入默认模板</a-button>
           </template>
+          <a-button data-action="refresh-drafts" :disabled="drafts.status === 'loading'" :onClick="owned(loadPage, 'drafts', 0)">刷新草稿</a-button>
+          <a-button v-if="!legacy" danger data-action="batch-delete" :disabled="!selected.length" :onClick="owned(openDelete, null)">批量删除{{ selected.length ? '（' + selected.length + '）' : '' }}</a-button>
         </template>
         <p v-if="drafts.status === 'error'" role="alert">{{ drafts.message }}</p>
         <p v-else-if="drafts.status === 'loading'" role="status">正在读取草稿…</p>
@@ -282,7 +285,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ExamDiagnosticConsentPanel from '@/components/ExamDiagnosticConsentPanel.vue'
@@ -350,6 +353,7 @@ const blankContacts = () => ({
   fields: Object.fromEntries(publicContactKinds.map(({ kind }) => [kind, ''])),
 })
 const contacts = reactive(blankContacts())
+const contactsId = 'agreement-contacts-' + useId()
 const emptyFilter = () => ({
   deviceId: '', userId: '', version: '', clientKind: '', accepted: '', accepted_from: '', accepted_to: '', ip: '', unbound: false,
 })
@@ -499,10 +503,10 @@ const diagnosticAdminRequest = computed(() => {
 function applyContacts(channels) {
   for (const { kind } of publicContactKinds) contacts.fields[kind] = channels.find(row => row.kind === kind)?.value ?? ''
 }
-function openContacts() {
-  if (contacts.open) return
-  contacts.open = true
-  void loadContacts()
+function toggleContacts() {
+  if (contacts.saving || contacts.loading) return
+  contacts.open = !contacts.open
+  if (contacts.open && !contacts.loaded) void loadContacts()
 }
 async function loadContacts() {
   if (contacts.loading || contacts.loaded) return
@@ -522,7 +526,7 @@ async function loadContacts() {
   }
 }
 async function saveContacts() {
-  if (!contacts.loaded || contacts.saving) return
+  if (!contacts.open || !contacts.loaded || contacts.saving) return
   const owner = capture()
   const channels = publicContactKinds.map(({ kind }) => ({ kind, value: contacts.fields[kind].trim() })).filter(row => row.value)
   contacts.saving = true; contacts.saved = false; contacts.error = ''
@@ -805,6 +809,12 @@ async function commitDialog(target) {
 .agreement-access { padding: 20px 24px; }
 .agreement-panels { display: grid; gap: 20px; min-width: 0; }
 .agreement-scope { display: flex; flex-wrap: wrap; gap: 8px; }
+.agreement-scope .ant-btn { min-height: 36px; height: auto; white-space: normal; }
+@media (max-width: 560px) {
+  .agreement-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .agreement-scope .ant-btn { padding-inline: 6px; min-height: 40px; }
+  .agreement-scope .ant-btn:last-child { grid-column: 1 / -1; }
+}
 .record-filter, .row-actions, .paging { display: flex; flex-wrap: wrap; gap: 8px; }
 .record-filter { align-items: start; gap: 12px; margin-bottom: 16px; }
 .record-filter label { width: min(100%, 180px); }
@@ -818,6 +828,7 @@ async function commitDialog(target) {
 }
 .record-filter .unbound-check { display: flex; align-items: center; align-self: end; width: auto; min-height: 32px; }
 .draft-form { display: grid; gap: 12px; }
+.contact-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); align-items: end; }
 .table-scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: start; padding: 8px 12px; border-bottom: 1px solid var(--console-border); }

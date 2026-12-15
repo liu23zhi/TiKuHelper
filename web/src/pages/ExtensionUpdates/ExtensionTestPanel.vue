@@ -1,73 +1,78 @@
 <template>
-  <ConsolePanel title="Windows 多浏览器测试模式" description="默认关闭。测试包独立存放，上传、启停和删除都不会改动 Edge 或 Chrome 正式商店缓存。"
-    class="test-package" data-extension-test :aria-busy="!!busy">
+  <ConsolePanel title="Windows 多浏览器测试模式" description="默认关闭。上传、替换和删除测试包不影响正式商店缓存。"
+    class="test-package" :class="{ 'test-package--closed': !opened }" data-extension-test :aria-busy="!!busy">
     <template #actions>
       <a-tag v-if="state" :color="state.enabled ? 'warning' : 'default'" data-test-status>
         {{ state.enabled ? '已启用' : '已关闭' }}
       </a-tag>
-      <a-button data-test-read :loading="busy === 'read'" :disabled="!!busy" @click="run('read')">
-        {{ opened ? '刷新测试状态' : '查看与管理' }}
+      <a-button data-test-read :aria-controls="panelId" :aria-expanded="opened" :aria-disabled="!!busy" @click="togglePanel">
+        {{ opened ? '收起测试包' : '查看与管理' }}
       </a-button>
+      <a-button v-if="opened" data-test-refresh :loading="busy === 'read'" :disabled="!!busy && busy !== 'read'" @click="run('read')">刷新测试状态</a-button>
     </template>
 
-    <p class="hint">仅供 EXE 通过本机回环或局域网私有 IPv4 地址测试。局域网 HTTP 不加密，需在 EXE 确认风险后才能发送访问令牌。</p>
-    <a-alert v-if="error" type="error" show-icon role="alert" :message="error" />
-    <p v-else-if="notice" role="status" class="feedback">{{ notice }}</p>
-    <template v-if="state">
-      <div v-if="release" class="package-details">
-        <div class="controls">
-          <strong><bdi>{{ release.name }}</bdi></strong>
-          <span>版本 <code ref="versionText" tabindex="0">{{ release.version }}</code></span>
-          <a-button size="small" data-test-copy-version :disabled="!!busy" @click="copy('version')">复制版本</a-button>
+    <div :id="panelId" v-show="opened">
+      <p class="hint">仅供 EXE 通过本机回环或局域网私有 IPv4 地址测试。局域网 HTTP 不加密，需在 EXE 确认风险后才能发送访问令牌。</p>
+      <p v-if="busy === 'read'" role="status">正在读取测试包状态…</p>
+      <a-alert v-if="error" type="error" show-icon role="alert" :message="error" />
+      <p v-else-if="notice" role="status" class="feedback">{{ notice }}</p>
+      <template v-if="state">
+        <div v-if="release" class="package-details">
+          <div class="controls">
+            <strong><bdi>{{ release.name }}</bdi></strong>
+            <span>版本 <code ref="versionText" tabindex="0">{{ release.version }}</code></span>
+            <a-button size="small" data-test-copy-version :disabled="!!busy" @click="copy('version')">复制版本</a-button>
+          </div>
+          <dl>
+            <dt>扩展 ID</dt><dd><code>{{ release.extensionId }}</code></dd>
+            <dt>Windows 多浏览器</dt><dd data-test-native>{{ windowsBrowserSupport(release) }}</dd>
+            <dt>上传格式</dt><dd>{{ release.format === 'zip' ? 'ZIP，已用独立测试签名封装为 CRX3' : '已签名的 CRX' }}</dd>
+            <dt>下发包大小</dt><dd>{{ formatExtensionSize(release.size) }}</dd>
+            <dt>更新时间</dt><dd>{{ formatExtensionTime(release.updatedAt) }}</dd>
+            <dt>下发包 SHA-256</dt>
+            <dd class="controls">
+              <code ref="digestText" tabindex="0" data-test-sha256>{{ release.sha256 }}</code>
+              <a-button size="small" data-test-copy-sha256 :disabled="!!busy" @click="copy('sha256')">复制 SHA-256</a-button>
+            </dd>
+          </dl>
+          <p class="hint">在 EXE 中核对上方下发包的 SHA-256。只有摘要一致才能使用当前测试包。</p>
+          <div class="controls">
+            <a-button :type="state.enabled ? 'default' : 'primary'" :disabled="!!busy || !!file || !canToggle" :loading="busy === 'toggle'"
+              data-test-toggle @click="run('toggle')">{{ state.enabled ? '停用测试模式' : '启用测试模式' }}</a-button>
+            <a-popconfirm :key="release.sha256" :title="`删除版本 ${release.version} 并关闭测试模式？`"
+              ok-text="确认删除" cancel-text="取消" :disabled="!!busy || !!file" @confirm="run('delete')">
+              <a-button danger :disabled="!!busy || !!file" :loading="busy === 'delete'" data-test-delete>删除测试包</a-button>
+            </a-popconfirm>
+          </div>
         </div>
-        <dl>
-          <dt>扩展 ID</dt><dd><code>{{ release.extensionId }}</code></dd>
-          <dt>Windows 多浏览器</dt><dd data-test-native>{{ windowsBrowserSupport(release) }}</dd>
-          <dt>上传格式</dt><dd>{{ release.format === 'zip' ? 'ZIP，已用独立测试签名封装为 CRX3' : '已签名的 CRX' }}</dd>
-          <dt>下发包大小</dt><dd>{{ formatExtensionSize(release.size) }}</dd>
-          <dt>更新时间</dt><dd>{{ formatExtensionTime(release.updatedAt) }}</dd>
-          <dt>下发包 SHA-256</dt>
-          <dd class="controls">
-            <code ref="digestText" tabindex="0" data-test-sha256>{{ release.sha256 }}</code>
-            <a-button size="small" data-test-copy-sha256 :disabled="!!busy" @click="copy('sha256')">复制 SHA-256</a-button>
-          </dd>
-        </dl>
-        <p class="hint">在 EXE 中核对上方下发包的 SHA-256。只有摘要一致才能使用当前测试包。</p>
-        <div class="controls">
-          <a-button :type="state.enabled ? 'default' : 'primary'" :disabled="!!busy || !!file || !canToggle" :loading="busy === 'toggle'"
-            data-test-toggle @click="run('toggle')">{{ state.enabled ? '停用测试模式' : '启用测试模式' }}</a-button>
-          <a-popconfirm :key="release.sha256" :title="`删除版本 ${release.version} 并关闭测试模式？`"
-            ok-text="确认删除" cancel-text="取消" :disabled="!!busy || !!file" @confirm="run('delete')">
-            <a-button danger :disabled="!!busy || !!file" :loading="busy === 'delete'" data-test-delete>删除测试包</a-button>
-          </a-popconfirm>
+        <p v-else class="empty">尚未上传测试包。</p>
+        <div class="package-upload">
+          <label :for="fileId">浏览器扩展 ZIP 或已签名 CRX</label>
+          <p :id="fileId + '-rule'" class="hint">上传 build-browser.sh 生成的 ZIP 或已签名的 CRX，最大 32 MiB。服务器会用独立测试签名将 ZIP 封装为 CRX3。上传或替换后测试模式自动关闭，需要重新启用。</p>
+          <div class="controls">
+            <input ref="input" :id="fileId" type="file" accept=".zip,.crx" hidden :disabled="!!busy"
+              :aria-describedby="fileId + '-rule'" @change="chooseFile">
+            <a-button :disabled="!!busy" :aria-controls="fileId" :aria-describedby="fileId + '-rule'" @click="input.click()">选择扩展包</a-button>
+            <bdi class="hint" role="status">{{ file?.name || '未选择文件' }}</bdi>
+            <a-button type="primary" :disabled="!!busy || !file" :loading="busy === 'upload'" data-test-upload
+              @click="run('upload', $event)">{{ release ? '替换并停用' : '上传测试包' }}</a-button>
+            <a-button v-if="file" :disabled="!!busy" @click="clearFile">取消选择</a-button>
+          </div>
         </div>
-      </div>
-      <p v-else class="empty">尚未上传测试包。</p>
-      <div class="package-upload">
-        <label :for="fileId">浏览器扩展 ZIP 或已签名 CRX</label>
-        <p :id="fileId + '-rule'" class="hint">上传 build-browser.sh 生成的 ZIP 或已签名的 CRX，最大 32 MiB。服务器会用独立测试签名将 ZIP 封装为 CRX3。上传或替换后测试模式自动关闭，需要重新启用。</p>
-        <div class="controls">
-          <input ref="input" :id="fileId" type="file" accept=".zip,.crx" hidden :disabled="!!busy"
-            :aria-describedby="fileId + '-rule'" @change="chooseFile">
-          <a-button :disabled="!!busy" :aria-controls="fileId" :aria-describedby="fileId + '-rule'" @click="input.click()">选择扩展包</a-button>
-          <bdi class="hint" role="status">{{ file?.name || '未选择文件' }}</bdi>
-          <a-button type="primary" :disabled="!!busy || !file" :loading="busy === 'upload'" data-test-upload
-            @click="run('upload')">{{ release ? '替换并停用' : '上传测试包' }}</a-button>
-          <a-button v-if="file" :disabled="!!busy" @click="clearFile">取消选择</a-button>
-        </div>
-      </div>
-    </template>
+      </template>
+    </div>
   </ConsolePanel>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref, shallowRef, useId } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId } from 'vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import { deleteExtensionTest, getExtensionTest, setExtensionTestEnabled, uploadExtensionTest } from '@/api/ExtensionUpdateApi'
 import { extensionTestFailure, formatExtensionSize, formatExtensionTime, normalizeExtensionTestState, validateExtensionTestFile, windowsBrowserSupport } from '@/utils/extensionUpdateHelpers.mjs'
 
 const props = defineProps({ isCurrent: { type: Function, required: true } })
 const fileId = 'extension-test-file-' + useId()
+const panelId = 'extension-test-panel-' + useId()
 const state = shallowRef(null), release = computed(() => state.value?.release)
 const canToggle = computed(() => state.value?.enabled || release.value?.ordinaryNative === true)
 const file = shallowRef(null), input = ref(null), digestText = ref(null), versionText = ref(null)
@@ -84,8 +89,13 @@ function clearFile() {
   file.value = null
   if (input.value) input.value.value = ''
 }
-function chooseFile(event) {
+function togglePanel() {
   if (!current() || busy.value) return
+  opened.value = !opened.value
+  if (opened.value && !file.value) void run('read')
+}
+function chooseFile(event) {
+  if (!current() || !opened.value || busy.value) return
   const candidate = event.target.files?.[0]
   notice.value = ''
   error.value = candidate ? validateExtensionTestFile(candidate) : ''
@@ -95,8 +105,9 @@ function chooseFile(event) {
 
 // A failed read or uncertain write must not leave the old digest available
 // for activation. A rejected upload leaves the existing package untouched.
-async function run(action) {
-  if (!current() || busy.value) return
+async function run(action, event) {
+  if (!current() || !opened.value || busy.value) return
+  const keyboardUpload = action === 'upload' && event?.detail === 0 && event.currentTarget === document.activeElement
   const previous = state.value
   if (action === 'upload' && (!previous || !file.value)) return
   if (action === 'toggle' && !canToggle.value) return
@@ -104,7 +115,6 @@ async function run(action) {
   controller = new AbortController()
   const { signal } = controller
   busy.value = action
-  opened.value = true
   notice.value = error.value = ''
   try {
     let response
@@ -120,6 +130,10 @@ async function run(action) {
         (action === 'delete' && next.release)) throw new Error()
     state.value = next
     if (action === 'upload') notice.value = '测试包已更新，测试模式已关闭。请核对新摘要后再启用。'
+    if (keyboardUpload) {
+      await nextTick()
+      if (current() && document.activeElement === document.body) digestText.value?.focus()
+    }
     if (action === 'toggle') notice.value = next.enabled ? '测试模式已启用。' : '测试模式已停用，测试包已保留。'
     if (action === 'delete') notice.value = '测试包已删除，测试模式已关闭。'
   } catch (failure) {
@@ -129,13 +143,13 @@ async function run(action) {
   } finally {
     if (current()) {
       busy.value = ''
-      clearFile()
+      if (action !== 'read' || !state.value) clearFile()
     }
   }
 }
 
 async function copy(field) {
-  if (!current() || busy.value || !release.value) return
+  if (!current() || !opened.value || busy.value || !release.value) return
   const snapshot = release.value
   const label = field === 'sha256' ? '下发包 SHA-256' : '版本号'
   const element = field === 'sha256' ? digestText.value : versionText.value
@@ -159,6 +173,8 @@ async function copy(field) {
 
 <style scoped>
 .test-package { min-width: 0; overflow-wrap: anywhere; }
+.test-package--closed :deep(.console-panel__body) { display: none; }
+.test-package--closed :deep(.console-panel__heading) { border-bottom: 0; }
 .hint, .empty, .feedback { margin: 0; color: var(--console-muted); font-size: 13px; line-height: 1.7; }
 .empty, .feedback, .test-package .ant-alert { margin-top: 12px; }
 .feedback { color: var(--console-text); }
