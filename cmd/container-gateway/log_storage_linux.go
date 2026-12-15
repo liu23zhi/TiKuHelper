@@ -27,6 +27,16 @@ func repairLogStorage(path string) (before, after os.FileMode, err error) {
 	if before.Perm()&0022 == 0 {
 		return before, before, nil
 	}
+	if path == "/app/logs" {
+		shared, err := extensionlogs.WindowsLogBind()
+		if err != nil {
+			return before, 0, err
+		}
+		if shared {
+			fmt.Println("Windows shared log bind detected. Host ACLs control access. No chmod needed.")
+			return before, before, nil
+		}
+	}
 	if err := dir.Chmod(before &^ 0022); err != nil {
 		return before, 0, err
 	}
@@ -44,6 +54,14 @@ func repairLogStorage(path string) (before, after os.FileMode, err error) {
 // The bind mount is the only permitted mount boundary. Pin the existing
 // objects and validate the whole chain before removing any permission bits.
 func repairDiagnosticStorage(root string) error {
+	shared := false
+	if root == "/app/logs" {
+		var err error
+		shared, err = extensionlogs.WindowsLogBind()
+		if err != nil {
+			return err
+		}
+	}
 	type target struct {
 		name   string
 		mask   uint32
@@ -98,7 +116,7 @@ func repairDiagnosticStorage(root string) error {
 		if err = unix.Fstat(fd, &p.before); err != nil {
 			return fmt.Errorf("%s: %w", p.name, err)
 		}
-		if err := checkDiagnosticAccess(&p.before, p.mask); err != nil {
+		if err := checkDiagnosticAccess(&p.before, p.mask); !shared && err != nil {
 			return fmt.Errorf("%s: %w", p.name, err)
 		}
 		if journal {
@@ -117,6 +135,10 @@ func repairDiagnosticStorage(root string) error {
 		if current.Dev != p.before.Dev || current.Ino != p.before.Ino || current.Uid != p.before.Uid || current.Mode != p.before.Mode || current.Nlink != p.before.Nlink {
 			return fmt.Errorf("%s: storage changed during inspection", p.name)
 		}
+		if shared {
+			parent = p.fd
+			continue
+		}
 		before := current.Mode & 0777
 		after := before & p.mask
 		if before != after {
@@ -132,6 +154,9 @@ func repairDiagnosticStorage(root string) error {
 		}
 		fmt.Printf("diagnostic storage %s: %04o -> %04o\n", p.name, before, after)
 		parent = p.fd
+	}
+	if shared {
+		fmt.Println("Windows shared diagnostic files verified. Host ACLs control access. No chmod needed.")
 	}
 	return nil
 }

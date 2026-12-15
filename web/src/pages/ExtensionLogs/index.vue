@@ -229,7 +229,7 @@ async function loadPage(append) {
     if (!live()) return
     if (result?.status === 503 && result.data?.code === 'diagnostic_unavailable') {
       const hints = {
-        root_permissions: '日志根目录允许组或其他用户写入。Windows Docker Desktop 请使用 docker-compose.windows.yml 启用诊断专用卷。Linux 请核对挂载目录并移除组和其他用户的写权限。',
+        root_permissions: '日志根目录允许组或其他用户写入。Windows Docker Desktop 请核对 logs 目录的直接挂载和 Windows 文件夹权限。共享盘固定显示 0777 时，请按部署说明检查挂载识别。Linux 请核对挂载目录并移除组和其他用户的写权限。',
         storage: '请检查诊断存储目录权限和回执库格式。',
         policy: '请检查日志保留设置是否完整。',
         history: '历史日志文件损坏或不完整，请核对服务端日志。',

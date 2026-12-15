@@ -79,7 +79,7 @@ func projectionDir(root *os.Root, dir string, create bool) error {
 		if !info.IsDir() {
 			return ErrReceiptPath
 		}
-		if info.Mode().Perm()&0022 != 0 {
+		if !diagnosticModeAllowed(filepath.Join(root.Name(), path), info, 0022) {
 			return errProjectionUncounted
 		}
 	}
@@ -161,7 +161,7 @@ func (p *projectionSet) remove(name string) error {
 		return err
 	}
 	info, err := p.root.Lstat(name)
-	if err == nil && !info.Mode().IsRegular() {
+	if err == nil && (!info.Mode().IsRegular() || !diagnosticModeAllowed(filepath.Join(p.root.Name(), name), info, 0)) {
 		return ErrReceiptPath
 	}
 	if err == nil {
@@ -228,6 +228,9 @@ func (p *projectionSet) inventory() error {
 			if err != nil {
 				return err
 			}
+			if !diagnosticModeAllowed(filepath.Join(p.root.Name(), name), info, 0) {
+				return ErrReceiptPath
+			}
 			p.index.put(name, info.Size())
 		}
 	}
@@ -244,7 +247,7 @@ func (p *projectionSet) publish(name string, data []byte) error {
 	if err := projectionDir(p.root, dir, true); err != nil {
 		return err
 	}
-	if info, err := p.root.Lstat(name); err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0) {
+	if info, err := p.root.Lstat(name); err == nil && (!info.Mode().IsRegular() || !diagnosticModeAllowed(filepath.Join(p.root.Name(), name), info, 0077)) {
 		return ErrReceiptPath
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

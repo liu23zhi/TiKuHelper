@@ -4,7 +4,7 @@
 
 启动后可通过 `http://localhost:8680` 访问 WebUI/API，启用脚本泛域后仍可使用此本机入口。HTTPS 可选；需要时将证书与匹配私钥放进 `nginx/ssl/`（说明见该目录 README），没有有效配对证书不影响 HTTP 启动。
 
-使用 Windows Docker Desktop 共享目录时，按 [Windows 诊断专用卷](#windows-docker-desktop-诊断专用卷)启动。
+使用 Windows Docker Desktop 共享目录时，请按 [Windows 直接挂载](#windows-docker-desktop-直接挂载)启动。
 
 基础 Nginx 模板编译在镜像内；需要额外 `server` 或片段时放入可选的 `nginx/extra-config/` 目录。本部署文件不读取宿主机的 `${...}` 插值；可选参数直接编辑 `docker-compose.yml` 的空值，再执行：
 
@@ -20,26 +20,27 @@ Nginx 始终向后端透传原始 Host，不直接回复图片，也无需重载
 
 ## 扩展诊断日志存储
 
-### Windows Docker Desktop 诊断专用卷
+### Windows Docker Desktop 直接挂载
 
-Windows 共享目录在 Linux 容器里可能固定显示 `0777`。如果日志报错点名 `/app/logs` 的组和其他用户写权限，请使用包含本次修复的镜像和 [docker-compose.windows.yml](docker-compose.windows.yml)。此配置保留原来的应用日志、数据库和端口设置，单独将客户端诊断放入 Docker 命名卷。
+默认 Compose 直接把当前目录的 `logs` 挂载到 `/app/logs`。应用日志、诊断回执、保留设置、JSONL 文件和设备状态快照都保存在这个宿主机目录。启动前请在 Windows 文件夹的“安全”选项中限制读写权限，只允许服务运行账号和受信任的管理员访问。使用本机磁盘，避免网络盘、同步盘和多人写入同一份 SQLite 文件。
 
-1. 将覆盖文件放在当前部署的 `docker-compose.yml` 旁。下列 PowerShell 命令假设服务名为 `tikuhelper`，使用原有的 Compose 项目名和部署目录。自定义部署请保留原 `/app/data` 和 `/app/logs` 挂载，核对 `docker compose config`，避免误用另一个项目的卷。
-2. 已有部署先执行 `docker compose stop tikuhelper`，停止其他写入同一目录的进程。确认旧日志可信，完整备份实际的 `data` 和 `logs`，预留复制诊断数据的空间。全新安装没有 `logs` 时先执行 `New-Item -ItemType Directory logs`。
-3. 更新镜像后启动。使用已构建的镜像时直接运行下列命令。从源码构建时按原有构建参数先构建新镜像。
+在部署目录打开 PowerShell，使用以下命令创建缺失的目录并启动。已有部署升级前先停服务并备份 `data` 和 `logs`。
 
 ```powershell
-docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
-docker compose -f docker-compose.yml -f docker-compose.windows.yml exec -T tikuhelper stat -c "%a %n" /app/diagnostics/store
+New-Item -ItemType Directory -Force .\logs | Out-Null
+docker compose up -d --build
+docker compose exec -T tikuhelper stat -c "%a %n" /app/logs
 ```
 
-确认诊断根目录为 `700`，在后台刷新「同意记录」和「客户端诊断日志」，核对原有设置、列表和导出。新安装在首次有效上报前不会创建回执库。
+在 Windows 共享驱动器上，即使新建文件请求 `0600`，Linux 仍可能显示 `0777`。服务启动时会核实真实挂载点、共享文件系统特征和一个空临时文件的实际权限。仅对符合条件的 `/app/logs` 及同一挂载内的受管文件使用 Windows 访问控制。普通 Linux 目录仍按原有权限要求检查。不要通过给所有人写权限来解决报错。
 
-未使用 Compose 时，在原启动命令中保留现有挂载，并为同一实例固定使用 `-e TIKU_DIAGNOSTIC_STORAGE=volume --mount type=volume,source=tikuhelper-client-diagnostics,target=/app/diagnostics`。不同实例应使用不同的卷名。
+如已确认 Windows 访问控制和实际共享来源，而 Docker Desktop 未提供可识别的盘符信息，可将 `docker-compose.yml` 中的 `TIKU_DIAGNOSTIC_STORAGE` 改为 `"windows-bind"`，执行 `docker compose up -d --force-recreate tikuhelper`。该选项仍要求真实的共享挂载且无法设置私有权限。保留 POSIX 权限的盘继续按下节检查。验证时请在后台查看客户端诊断日志，重启后确认同一回执仍可查询。
 
-覆盖文件设置 `TIKU_DIAGNOSTIC_STORAGE=volume`，将项目专用的 `client-diagnostics` 命名卷挂到 `/app/diagnostics`。首次启用只复制 `/app/logs` 下的 `client`、`extension`、`d04-status-v11`，保留各模式的历史记录、原回执库和回传设置。校验通过后一次性启用 `/app/diagnostics/store`。原目录中的诊断文件保留为切换时的副本。若初始化失败，先检查容器日志、卷挂载、旧库完整性和空间，不要删除回执库或强行改权限。
+#### 曾使用旧版命名卷的部署
 
-**后续升级和重建继续带上两个 `-f` 参数并使用同一项目名。** 新回执和设置只写入命名卷，重启不会重新导入旧副本。另行备份命名卷，避免 `docker compose down -v` 删除数据。回滚前先停服并备份新卷，直接移除覆盖文件无法带回切换后的新增数据。仅更新镜像而不启用此卷的站点仍使用原存储。
+旧覆盖文件创建的 `client-diagnostics` 卷内，`/app/diagnostics/store` 可能比宿主机 `logs` 更新。请先保留原卷、旧覆盖文件、Compose 项目名和部署目录。新版仍兼容显式指定 `TIKU_DIAGNOSTIC_STORAGE=volume` 并将该卷挂到 `/app/diagnostics` 的原部署方式。需要继续使用时可沿用旧版覆盖文件。不要删除原卷或使用 `down -v`。
+
+如要切换到直接挂载，请先停止原容器和其他写入者，保持旧容器存在，另存原 `logs` 和 `data`。在一个新的空备份目录中复制旧容器的整个 `/app/diagnostics/store`，例如 `docker cp tikuhelper:/app/diagnostics/store ./diagnostics-backup`。核对文件和归属后，把备份内的 `client`、`extension`、`d04-status-v11` 等实际存在的诊断目录作为一组放到新的 `logs` 下，保留隐藏目录及完整数据库文件，另外恢复原有应用日志。不要将两个不同回执库合并或覆盖已有目录。切换为主 Compose 后核对历史回执、设置和快照。若验证有误，先停止新容器，再用保留的旧版覆盖文件及原卷恢复。两个存储之间不会自动同步新增记录。
 
 ### 支持 POSIX 权限的宿主目录
 
@@ -58,7 +59,7 @@ docker compose exec -T tikuhelper sh -c '
 '
 ```
 
-Docker Desktop 可能显示内部转接路径。若共享目录固定为 `0777`，使用[专用卷](#windows-docker-desktop-诊断专用卷)。下列权限修复命令适用于可持久修改权限的挂载。
+Docker Desktop 可能显示内部转接路径。若共享目录固定为 `0777`，请按 [Windows 直接挂载](#windows-docker-desktop-直接挂载)核实访问控制和挂载类型。下列权限修复命令适用于可持久修改权限的挂载。
 
 如果报错点名 `/app/logs`（如 `0777`），先确认这是当前服务实际使用的日志挂载、属主和已有数据可信，并完成备份。更新镜像后，可在部署所用的 Compose 目录中直接修复运行中容器的实际挂载（也适用于自定义宿主路径）：
 
@@ -72,7 +73,7 @@ docker compose exec -T tikuhelper /app/container-gateway --repair-log-storage
 ./prepare-log-storage.sh --repair-existing
 ```
 
-两种方式均只去除日志根目录本身的组和其他用户写位，不递归、不接管属主、不修改已有回执数据库。不要换库；不支持 POSIX 权限的文件系统需将原日志与回执完整备份并迁移到支持权限的存储。
+两种方式均只去除日志根目录本身的组和其他用户写位，不递归、不接管属主、不修改已有回执数据库。对于已识别的 Windows 共享盘，维护命令仅核对存储路径并提示使用 Windows 访问控制，保留原有权限显示。
 
 `logs` 和 `logs/client` 必须是真实目录，不能允许组或其他用户写入；`.diagnostic-receipts` 及其 `journal.sqlite` 需为属主私有（通常为 `0700` 和 `0600`）。只在确认路径、所属账号与数据来源，并备份后，修复被点名的目录或文件。不要递归修改日志权限，不要跟随符号链接修复，也不要删除或重置回执库。若错误指向 SQLite 的 `application_id`、`user_version` 或 `journal_mode`，应先确认是否误挂载、误换库或被外部工具改动，不要让程序接管不明数据库。已运行的服务修复挂载源后，后台清理会重新尝试；更新部署时，先执行目录预配，再启动 Compose。
 

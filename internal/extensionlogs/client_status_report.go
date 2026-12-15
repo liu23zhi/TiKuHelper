@@ -146,13 +146,17 @@ func (s *Store) clientStatusPath(owner int32, create bool) (string, error) {
 	if s.dir == "" {
 		return "", ErrClientStatusReport
 	}
+	name := filepath.Join("client", "status", ownerFileName(owner, clientStatusFileName))
+	if err := validateDiagnosticPath(s.dir, name, true); err != nil {
+		return "", err
+	}
 	dir := filepath.Join(s.dir, "client", "status")
 	if create {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return "", err
 		}
 	}
-	return filepath.Join(dir, ownerFileName(owner, clientStatusFileName)), nil
+	return filepath.Join(s.dir, name), nil
 }
 
 // ownerFileName 把 owner 编进文件名，避免不同 owner 抢同一个文件。

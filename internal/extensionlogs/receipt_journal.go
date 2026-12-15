@@ -163,6 +163,9 @@ func (j *ReceiptJournal) path(create bool) (string, error) {
 	if folder == "" {
 		folder = receiptFolder
 	}
+	if !filepath.IsLocal(folder) || folder == "." || filepath.Base(folder) != folder {
+		return "", ErrReceiptPath
+	}
 	for i, dir := range []string{root, filepath.Join(root, "client"), filepath.Join(root, "client", folder)} {
 		fi, err := os.Lstat(dir)
 		if i > 0 && errors.Is(err, os.ErrNotExist) && create {
@@ -177,7 +180,10 @@ func (j *ReceiptJournal) path(create bool) (string, error) {
 		if !fi.IsDir() {
 			return "", &receiptStorageError{dir, "expected a real directory, not a symlink or other file type"}
 		}
-		mode := fi.Mode().Perm()
+		mode, err := diagnosticPermissions(dir, fi)
+		if err != nil {
+			return "", err
+		}
 		if i == 2 && mode&0077 != 0 {
 			return "", &receiptStorageError{dir, fmt.Sprintf("mode %04o; expected owner-only permissions (e.g. 0700)", mode)}
 		}
@@ -208,8 +214,23 @@ func (j *ReceiptJournal) path(create bool) (string, error) {
 	if !fi.Mode().IsRegular() {
 		return "", &receiptStorageError{path, "expected a regular file, not a symlink or other file type"}
 	}
-	if mode := fi.Mode().Perm(); mode&0077 != 0 {
+	mode, err := diagnosticPermissions(path, fi)
+	if err != nil {
+		return "", err
+	}
+	if mode&0077 != 0 {
 		return "", &receiptStorageError{path, fmt.Sprintf("mode %04o; expected owner-only permissions (e.g. 0600)", mode)}
+	}
+	// SQLite may access an existing rollback file before returning control.
+	for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+		aux := path + suffix
+		if info, err := os.Lstat(aux); err == nil {
+			if !info.Mode().IsRegular() || !diagnosticModeAllowed(aux, info, 0077) {
+				return "", ErrReceiptPath
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
 	return path, nil
 }

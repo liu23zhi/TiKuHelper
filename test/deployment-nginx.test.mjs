@@ -134,17 +134,14 @@ test('diagnostic log preparation creates a safe root and only repairs an existin
   assert.equal(await mode(outside), 0o777, 'a symlink target must not be changed');
 });
 
-test('Windows Compose keeps application logs on the host and diagnostics in a persistent private volume', (t) => {
-  const result = execute('docker', ['compose', '-f', join(run, 'docker-compose.yml'),
-    '-f', join(run, 'docker-compose.windows.yml'), 'config', '--format', 'json']);
+test('Windows and Linux Compose both bind logs directly without a diagnostic volume', (t) => {
+  const result = execute('docker', ['compose', '-f', join(run, 'docker-compose.yml'), 'config', '--format', 'json']);
   if (result.error?.code === 'ENOENT') return t.skip('Docker Compose CLI is unavailable');
   const compose = JSON.parse(successful(result));
   const backend = compose.services.tikuhelper;
-  assert.equal(backend.environment.TIKU_DIAGNOSTIC_STORAGE, 'volume');
-  const volume = backend.volumes.find(m => m.target === '/app/diagnostics');
-  assert.equal(volume.type, 'volume');
-  assert.equal(volume.volume.nocopy, true);
-  assert.ok(compose.volumes[volume.source].name);
+  assert.equal(backend.environment.TIKU_DIAGNOSTIC_STORAGE, '');
+  assert.equal(backend.volumes.some(m => m.target === '/app/diagnostics'), false);
+  assert.equal(backend.volumes.some(m => m.type === 'volume'), false);
   for (const dir of ['logs', 'data']) {
     const mount = backend.volumes.find(m => m.target === '/app/' + dir);
     assert.equal(mount.type, 'bind');

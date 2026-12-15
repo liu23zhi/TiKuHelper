@@ -58,6 +58,9 @@ func (s *Store) collectLegacyFiles(maintenance bool) (*os.Root, []legacyFile, st
 		for _, part := range strings.Split(filepath.Clean(dir), string(filepath.Separator)) {
 			path = filepath.Join(path, part)
 			fi, e := root.Lstat(path)
+			if e == nil && fi.IsDir() && !diagnosticModeAllowed(filepath.Join(root.Name(), path), fi, 0) {
+				return nil, nil, "", ErrReceiptPath
+			}
 			if errors.Is(e, os.ErrNotExist) || e == nil && !fi.IsDir() {
 				plain = false
 				break
@@ -87,6 +90,9 @@ func (s *Store) collectLegacyFiles(maintenance bool) (*os.Root, []legacyFile, st
 				// this name. A read-only request never enters this branch.
 				n := filepath.Join(dir, de.Name())
 				if fi, e := root.Lstat(n); e == nil && fi.Mode().IsRegular() {
+					if !diagnosticModeAllowed(filepath.Join(root.Name(), n), fi, 0) {
+						return nil, nil, "", ErrReceiptPath
+					}
 					if e = root.Remove(n); e != nil && !errors.Is(e, os.ErrNotExist) {
 						return nil, nil, "", e
 					}
@@ -104,6 +110,9 @@ func (s *Store) collectLegacyFiles(maintenance bool) (*os.Root, []legacyFile, st
 				continue
 			}
 			name := filepath.Join(dir, de.Name())
+			if !diagnosticModeAllowed(filepath.Join(root.Name(), name), fi, 0) {
+				return nil, nil, "", ErrReceiptPath
+			}
 			id := sha256.Sum256([]byte(name))
 			files = append(files, legacyFile{name, hex.EncodeToString(id[:]), fi})
 			_, _ = fmt.Fprintf(h, "%s\x00%d\x00%d\n", name, fi.Size(), fi.ModTime().UnixNano())

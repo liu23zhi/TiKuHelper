@@ -35,6 +35,9 @@ services:
       # 可选值只有 production / development；空值按 production 处理。
       # Compose 不读取宿主环境，需要开发模式时直接把本行改为 "development"。
       TIKU_APP_MODE: ""
+      # 默认自动识别 Windows 共享盘。未识别时可改为 "windows-bind"，
+      # 仍会验证 /app/logs 是真实共享挂载且无法保留私有权限。
+      TIKU_DIAGNOSTIC_STORAGE: ""
       # 可选；空值由服务端生成并持久化随机 JWT 密钥。
       # 手动填写时至少 32 个 UTF-8 字节，没有最大长度或字符集限制，可使用特殊符号。
       # 首尾空白会被裁剪，YAML 特殊字符请保留引号；更换值会使旧 JWT 失效。
@@ -57,8 +60,8 @@ services:
       # 持久化 SQLite 数据库、上传内容、扩展缓存和系统设置；升级时不要加 -v。
       - ./data:/app/data
       # 应用日志与 Nginx 访问日志分别写入宿主机，便于排障和备份。
-      # Windows Docker Desktop 使用 docker-compose.windows.yml 为客户端诊断单独挂载命名卷。
-      # 先用 prepare-log-storage.sh 创建；不让 Docker 自行创建权限不可控的宿主目录。
+      # Windows 和 Linux 均直接挂载 logs。Windows 建好目录并核对访问权限，
+      # Linux 可运行 prepare-log-storage.sh。避免由 Docker 自动创建宿主目录。
       - type: bind
         source: ./logs
         target: /app/logs

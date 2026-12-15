@@ -246,7 +246,7 @@ func TestDiagnosticVolumeEmptyAndUnrecognizedDestination(t *testing.T) {
 }
 
 func TestDiagnosticStorageModeIsExplicit(t *testing.T) {
-	for _, tc := range []struct{ mode, path string }{{"", "/app/logs"}, {"volume", "/app/diagnostics/store"}, {"../other", ""}} {
+	for _, tc := range []struct{ mode, path string }{{"", "/app/logs"}, {"windows-bind", "/app/logs"}, {"volume", "/app/diagnostics/store"}, {"../other", ""}} {
 		t.Setenv("TIKU_DIAGNOSTIC_STORAGE", tc.mode)
 		if got, err := ContainerLogRoot(); got != tc.path || (err != nil) != (tc.path == "") {
 			t.Fatalf("mode=%q got %q, %v", tc.mode, got, err)

@@ -194,6 +194,9 @@ func New(dir string) *Store {
 var Default = New("logs")
 
 func (s *Store) policy() (Policy, error) {
+	if err := validateDiagnosticPath(s.dir, filepath.Join(legacyDir, "settings.json"), true); err != nil {
+		return Policy{}, err
+	}
 	raw, err := os.ReadFile(filepath.Join(s.dir, legacyDir, "settings.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}, nil
@@ -217,6 +220,9 @@ func (s *Store) SetPolicy(p Policy) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := validateDiagnosticPath(s.dir, filepath.Join(legacyDir, "settings.json"), true); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(s.dir, legacyDir), 0700); err != nil {
 		return err
 	}
@@ -332,6 +338,9 @@ func (s *Store) recoverStaging(dir string, entries []os.DirEntry) error {
 			return err
 		}
 		if fi.Mode().IsRegular() {
+			if !diagnosticModeAllowed(filepath.Join(root.Name(), name), fi, 0) {
+				return ErrReceiptPath
+			}
 			if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -352,6 +361,14 @@ func (s *Store) load() error {
 	latest := map[sessionKey]*segment{}
 	var total, seq int64
 	for _, dir := range dirs {
+		if err := validateDiagnosticPath(s.dir, dir, false); err != nil {
+			// A linked or non-directory legacy layout has no readable
+			// segments here. Do not traverse it or hide other modes.
+			if errors.Is(err, ErrReceiptPath) {
+				continue
+			}
+			return err
+		}
 		ls, err := os.ReadDir(filepath.Join(s.dir, dir))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -374,6 +391,9 @@ func (s *Store) load() error {
 				continue
 			}
 			name := filepath.Join(dir, it.Name())
+			if !diagnosticModeAllowed(filepath.Join(s.dir, name), fi, 0) {
+				return ErrReceiptPath
+			}
 			f, err := os.Open(filepath.Join(s.dir, name))
 			if err != nil {
 				return err
@@ -458,6 +478,9 @@ func (s *Store) prune(p Policy, now time.Time, incoming int64, force bool) error
 	for _, x := range items {
 		if x.updated.After(cutoff) && s.total+incoming <= cap {
 			continue
+		}
+		if err := validateDiagnosticPath(s.dir, x.name, true); err != nil {
+			return err
 		}
 		if err := os.Remove(filepath.Join(s.dir, x.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -665,6 +688,9 @@ func (s *Store) Append(owner int32, b Batch) error {
 		// Keep old files readable in place; an existing legacy launch can append
 		// without another signal, but all newly published segments use the new layout.
 		x = &segment{name: key.segmentName(first), key: key, first: first, began: now}
+		if err := validateDiagnosticPath(s.dir, x.name, true); err != nil {
+			return err
+		}
 		if err = createSegment(filepath.Join(s.dir, x.name), buf.Bytes()); err != nil {
 			return err
 		}
@@ -715,6 +741,9 @@ func createSegment(path string, data []byte) error {
 // Append one batch under the store lock, rolling back any partial write. No
 // O_CREATE: a vanished indexed path must not silently acquire a new first row.
 func (s *Store) appendSegment(x *segment, data []byte) error {
+	if err := validateDiagnosticPath(s.dir, x.name, true); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(filepath.Join(s.dir, x.name), os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return err
@@ -854,6 +883,9 @@ func (s *Store) Read(cursor string, limit int, filter Filter) (Page, error) {
 	for _, x := range candidates {
 		if len(out.Entries) == n && x.last <= out.Entries[n-1].Seq {
 			break
+		}
+		if err := validateDiagnosticPath(s.dir, x.name, true); err != nil {
+			return out, err
 		}
 		f, err := os.Open(filepath.Join(s.dir, x.name))
 		if err != nil {

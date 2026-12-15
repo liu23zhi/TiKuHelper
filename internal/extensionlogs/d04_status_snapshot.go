@@ -58,7 +58,7 @@ func (s *Store) openD04StatusFolder(create bool) (*os.Root, error) {
 	if baseErr != nil {
 		return nil, baseErr
 	}
-	if !base.IsDir() || base.Mode().Perm()&0022 != 0 {
+	if !base.IsDir() || !diagnosticModeAllowed(s.dir, base, 0022) {
 		return nil, ErrReceiptPath
 	}
 	if create && errors.Is(err, os.ErrNotExist) {
@@ -70,7 +70,7 @@ func (s *Store) openD04StatusFolder(create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !fi.IsDir() || fi.Mode().Perm()&0077 != 0 {
+	if !fi.IsDir() || !diagnosticModeAllowed(dir, fi, 0077) {
 		return nil, ErrReceiptPath
 	}
 	return os.OpenRoot(dir)
@@ -98,7 +98,7 @@ func (s *Store) SaveD04StatusSnapshot(owner int32, verifiedDeviceID string, repo
 	defer root.Close()
 	file := ownerFileName(owner, receiptKey("device", verifiedDeviceID)+".json")
 	if fi, err := root.Lstat(file); err == nil {
-		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 {
+		if !fi.Mode().IsRegular() || !diagnosticModeAllowed(filepath.Join(root.Name(), file), fi, 0077) {
 			return false, ErrReceiptPath
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -138,7 +138,7 @@ func loadD04Snapshot(root *os.Root, name string) (out d04Snapshot, err error) {
 	if err != nil {
 		return out, err
 	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 {
+	if !fi.Mode().IsRegular() || !diagnosticModeAllowed(filepath.Join(root.Name(), name), fi, 0077) {
 		return out, ErrReceiptPath
 	}
 	r, err := root.Open(name)
@@ -269,7 +269,7 @@ func (s *Store) sweepD04StatusSnapshots() (next time.Time, result error) {
 				result = errors.Join(result, err)
 				continue
 			}
-			if !fi.Mode().IsRegular() || fi.Mode().Perm()&0077 != 0 {
+			if !fi.Mode().IsRegular() || !diagnosticModeAllowed(filepath.Join(root.Name(), name), fi, 0077) {
 				result = errors.Join(result, ErrReceiptPath)
 				continue
 			}
