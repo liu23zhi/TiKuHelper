@@ -134,33 +134,26 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 				}
 			}
 
-			current, err := store.Current()
-			switch {
-			case tc.wantDefault:
-				if err != nil || current.Version != template.Version || current.Summary != template.Summary || current.Body != template.Body || current.PublishedAt.IsZero() {
-					t.Fatalf("current is not the exact published default: version=%q id=%d published=%v, err=%v", current.Version, current.ID, current.PublishedAt, err)
+			digests := map[string]bool{}
+			for _, scope := range clientAgreementScopes {
+				current, err := (service.AgreementStore{DB: db, Scope: scope}).Current()
+				want := service.AgreementTemplate(scope)
+				hash := service.AgreementContentHash(current.Body)
+				if err != nil || current.Scope != scope || current.Version != "v1.0" || current.Summary != want.Summary || current.Body != want.Body || current.PublishedAt.IsZero() || digests[hash] {
+					t.Fatalf("incorrect or shared default %s: %+v %v", scope, current.Version, err)
 				}
-				if tc.legacy && current.DraftID != wantDrafts[0].ID {
-					t.Fatalf("legacy draft was not used: draft ID %d, want %d", current.DraftID, wantDrafts[0].ID)
-				}
-				wantDrafts = nil
-			case tc.priorRelease && !tc.historyWithoutHead:
-				if err != nil || current.Version != custom.Version || current.Body != custom.Body {
-					t.Fatalf("existing current release was replaced: version=%q id=%d err=%v", current.Version, current.ID, err)
-				}
-			default:
-				if !errors.Is(err, gorm.ErrRecordNotFound) {
-					t.Fatalf("published unexpectedly: version=%q id=%d err=%v", current.Version, current.ID, err)
-				}
+				digests[hash] = true
 			}
-
+			if tc.wantDefault {
+				wantDrafts = nil
+			}
 			var releaseCount int64
 			if err := db.Model(&entity.AgreementRelease{}).Count(&releaseCount).Error; err != nil {
 				t.Fatal(err)
 			}
-			var wantReleaseCount int64
-			if tc.wantDefault || tc.priorRelease {
-				wantReleaseCount = 1
+			wantReleaseCount := int64(len(clientAgreementScopes))
+			if tc.priorRelease {
+				wantReleaseCount++
 			}
 			if releaseCount != wantReleaseCount {
 				t.Fatalf("got %d releases, want %d", releaseCount, wantReleaseCount)
@@ -201,8 +194,8 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 				if err := EnsureDefaultAgreementRelease(db); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := store.Current(); !errors.Is(err, gorm.ErrRecordNotFound) {
-					t.Fatalf("later deletion of a custom draft was treated as first use: %v", err)
+				if current, err := store.Current(); err != nil || current.Scope != service.ClientKindExtension || !digests[service.AgreementContentHash(current.Body)] {
+					t.Fatalf("later deletion of an old draft changed the new release: %v", err)
 				}
 			}
 		})
@@ -235,7 +228,7 @@ func TestDefaultAgreementReleaseInitializationRollsBackOnMarkerFailure(t *testin
 	if err := EnsureDefaultAgreementRelease(db); err != nil {
 		t.Fatal(err)
 	}
-	if release, err := store.Current(); err != nil || release.Version != "v1.0" || release.Body != service.ApprovedDiagnosticAgreementTemplate().Body {
+	if release, err := store.Current(); err != nil || release.Version != "v1.0" || release.Body != service.AgreementTemplate(service.ClientKindExtension).Body {
 		t.Fatalf("bootstrap did not retry after rollback: version=%q err=%v", release.Version, err)
 	}
 }
@@ -261,7 +254,7 @@ func TestMariaDBAgreementReleaseInitialization(t *testing.T) {
 			if err := EnsureAgreementSchema(db); err != nil {
 				t.Fatal(err)
 			}
-			template := service.ApprovedDiagnosticAgreementTemplate()
+			template := service.AgreementTemplate(service.ClientKindExtension)
 			if legacy {
 				if err := db.Create(&entity.SystemSetting{Key: defaultAgreementDraftMarker, Value: "1"}).Error; err != nil {
 					t.Fatal(err)
@@ -293,7 +286,7 @@ func TestMariaDBAgreementReleaseInitialization(t *testing.T) {
 				model any
 				want  int64
 			}{
-				{&entity.AgreementRelease{}, 1},
+				{&entity.AgreementRelease{}, 4},
 				{&entity.AgreementDraft{}, 0},
 			} {
 				var got int64
@@ -335,32 +328,35 @@ func testDefaultUpgrade(t *testing.T, old entity.AgreementContent) {
 		}
 	}
 	current, accepted, err := store.WebAgreementStatus(owner, time.Now().UTC())
-	if err != nil || current.ID != release.ID || current.Version != old.Version || current.Body != old.Body || accepted == nil || accepted.ReleaseID != receipt.ReleaseID || accepted.Subject != receipt.Subject || accepted.ContentHash != receipt.ContentHash {
-		t.Fatalf("existing release or consent changed: %v", err)
+	if err != nil || accepted != nil || current.Scope != service.AgreementWebUI || current.ID == release.ID || current.Version != "v1.0" {
+		t.Fatalf("common receipt must not authorize the new WebUI terms: %v", err)
 	}
-	template := service.ApprovedDiagnosticAgreementTemplate()
-	next, err := store.SaveDraft(0, 0, template)
-	if err != nil {
+	historical, err := (service.AgreementStore{DB: db, Scope: service.AgreementLegacy}).Current()
+	if err != nil || historical.ID != release.ID || historical.Body != old.Body || historical.Version != old.Version {
+		t.Fatalf("old release not preserved: %v", err)
+	}
+	var saved entity.AgreementWebConsent
+	if err := db.Where("release_id=? AND subject=?", receipt.ReleaseID, receipt.Subject).First(&saved).Error; err != nil || saved.ContentHash != receipt.ContentHash || !saved.AcceptedAt.Equal(receipt.AcceptedAt) {
+		t.Fatalf("historical receipt changed: %v", err)
+	}
+	if _, err := store.AcceptWebAgreement(owner, old.Version, service.AgreementContentHash(old.Body), time.Now().UTC(), "127.0.0.1"); !errors.Is(err, service.ErrAgreementConflict) {
+		t.Fatalf("old document replay %v", err)
+	}
+	if _, err := store.AcceptWebAgreement(owner, current.Version, service.AgreementContentHash(current.Body), time.Now().UTC(), "127.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
-	if old.Version == template.Version {
-		if _, err := store.Publish(next.ID, next.Revision); !errors.Is(err, service.ErrAgreementVersionPublished) {
-			t.Fatalf("reused the original v1.0 version number: %v", err)
+	for _, scope := range []string{service.ClientKindExtension, service.AgreementNativeBrowser, service.ClientKindExamClient} {
+		selected := service.AgreementStore{DB: db, Scope: scope}
+		draft, err := selected.SaveDraft(0, 0, entity.AgreementContent{Version: "v2", Summary: "new", Body: scope + " new"})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := store.AcceptWebAgreement(owner, template.Version, service.AgreementContentHash(template.Body), time.Now().UTC(), "127.0.0.1"); !errors.Is(err, service.ErrAgreementConflict) {
-			t.Fatalf("accepted a different v1.0 body: %v", err)
+		if _, err = selected.Publish(draft.ID, draft.Revision); err != nil {
+			t.Fatal(err)
 		}
-		current, accepted, err = store.WebAgreementStatus(owner, time.Now().UTC())
-		if err != nil || current.ID != release.ID || current.Body != old.Body || accepted == nil || accepted.ContentHash != receipt.ContentHash {
-			t.Fatalf("a conflicting v1.0 draft changed the original publication or receipt: %v", err)
-		}
-		return
 	}
-	if _, err = store.Publish(next.ID, next.Revision); err != nil {
-		t.Fatal(err)
-	}
-	current, accepted, err = store.WebAgreementStatus(owner, time.Now().UTC())
-	if err != nil || current.Version != "v1.0" || current.Body != template.Body || accepted != nil {
-		t.Fatalf("new terms inherited old consent: %v", err)
+	after, signed, err := store.WebAgreementStatus(owner, time.Now().UTC())
+	if err != nil || after.ID != current.ID || signed == nil {
+		t.Fatalf("unrelated publication invalidated WebUI: %v", err)
 	}
 }

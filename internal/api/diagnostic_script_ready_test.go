@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,10 @@ import (
 
 func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string, notice entity.AgreementContent) (service.ScriptRunSessionGrant, string) {
 	t.Helper()
+	return newScriptReadyLeaseAt(t, db, ownerID, peer, "fixture.invalid", notice)
+}
+func newScriptReadyLeaseAt(t *testing.T, db *gorm.DB, ownerID int32, peer, host string, notice entity.AgreementContent) (service.ScriptRunSessionGrant, string) {
+	t.Helper()
 	seedHostAccount(t, db, ownerID, fmt.Sprintf("tk_synthetic_script_owner_%d", ownerID), 4)
 	if err := db.Model(&entity.User{}).Where("id = ?", ownerID).Update("balance", 100).Error; err != nil {
 		t.Fatal(err)
@@ -33,16 +38,14 @@ func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string, 
 		t.Fatal(err)
 	}
 	// Model the site's publication before any script or device has signed.
-	release := requireBuiltInAgreementRelease(t, db)
+	release := requireBuiltInAgreementRelease(t, db, service.ClientKindExamClient)
 	if notice.Body != release.Body {
-		if err := db.Model(&release).UpdateColumn("body", notice.Body).Error; err != nil {
-			t.Fatal(err)
-		}
+		publishHistoricalNotice(t, db, notice)
 	}
 	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
 		Agreement: &service.ScriptAgreementAcceptance{Accepted: true, Version: notice.Version, ContentHash: service.AgreementContentHash(notice.Body)},
 		Name:      "script ready fixture", VersionID: version.ID, SkipOwnerBindingCheck: true,
-		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true},
+		LauncherOrigin: &service.ScriptLauncherOrigin{Host: host, HTTPS: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +55,7 @@ func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string, 
 		t.Fatal(err)
 	}
 	activation, err := service.ExchangeScriptTokenWithDB(db, exchange.ShortCode, exchange.Token)
-	if err != nil || activation.LaunchOrigin != "https://fixture.invalid" {
+	if err != nil || activation.LaunchOrigin != "https://"+host {
 		t.Fatalf("wrong fixture origin: %v", err)
 	}
 	identity := strings.Repeat("71", 32)
@@ -65,7 +68,7 @@ func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string, 
 
 const (
 	readyPath        = "/api/extension-logs/script-ready"
-	readyHash        = "3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0"
+	readyHash        = service.ExamAgreementHash
 	readyBody        = `{"version":"6.3.0","content_hash":"` + readyHash + `"}`
 	readyOwner int32 = 2136
 )
@@ -80,7 +83,7 @@ type scriptReadyFixture struct {
 
 func scriptReadyRouter(t *testing.T, gateway bool) scriptReadyFixture {
 	t.Helper()
-	return scriptReadyRouterWithNotice(t, gateway, service.ApprovedDiagnosticAgreementTemplate())
+	return scriptReadyRouterWithNotice(t, gateway, service.AgreementTemplate(service.ClientKindExamClient))
 }
 
 func scriptReadyRouterWithNotice(t *testing.T, gateway bool, notice entity.AgreementContent) scriptReadyFixture {
@@ -281,7 +284,7 @@ func TestScriptReadyRechecksLeaseAgreementAndPolicyBeforeAppend(t *testing.T) {
 		return
 	}
 	f := scriptReadyRouter(t, false)
-	release := requireBuiltInAgreementRelease(t, f.db)
+	release := requireBuiltInAgreementRelease(t, f.db, service.ClientKindExamClient)
 	f.call(t, f.request("GET", ""), 200)
 	for _, tc := range []struct {
 		model        any
@@ -379,21 +382,20 @@ func TestScriptReadyNewNoticeDoesNotGrantDeviceExamUploads(t *testing.T) {
 		return
 	}
 	f := scriptReadyRouter(t, false)
-	store := service.AgreementStore{DB: f.db}
+	store := service.AgreementStore{DB: f.db, Scope: service.ClientKindExamClient}
 	device, secret, err := store.Enroll()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cred := service.AgreementCredentials{Secret: secret, Authorization: "Bearer " + f.lease.Token, Identity: f.identity, IP: "127.0.0.1"}
-	initial, err := store.DecisionStatus(cred)
-	if err != nil || initial.ContentHash != readyHash {
-		t.Fatal("initial device state", err)
+	if _, err = store.DecisionStatus(cred); !errors.Is(err, service.ErrAgreementProof) {
+		t.Fatal("script consent cannot be treated as a device agreement", err)
 	}
-	if _, err := store.ApplyDecision(cred, service.AgreementDecisionInput{
-		Version: initial.Version, ContentHash: initial.ContentHash, Epoch: &initial.Epoch,
-		Action: "accept", RequestID: "64ef81d0-bda3-4208-bd95-295886c0f819",
-	}); err != nil {
-		t.Fatal(err)
+	var epoch int64
+	if _, err = store.ApplyDecision(cred, service.AgreementDecisionInput{
+		Version: "v1.0", ContentHash: readyHash, Epoch: &epoch, Action: "accept", RequestID: "64ef81d0-bda3-4208-bd95-295886c0f819",
+	}); !errors.Is(err, service.ErrAgreementProof) {
+		t.Fatal("device cannot sign the current exam agreement", err)
 	}
 	deviceCall := func(method, path, body string, want int) string {
 		req := f.request(method, body)
@@ -434,7 +436,7 @@ func TestScriptReadyPublicationBetweenCheckAndWrite(t *testing.T) {
 	}
 	f := scriptReadyRouter(t, false)
 	f.call(t, f.request("GET", ""), 200)
-	store := service.AgreementStore{DB: f.db}
+	store := service.AgreementStore{DB: f.db, Scope: service.ClientKindExamClient}
 	draft, err := store.SaveDraft(0, 0, entity.AgreementContent{Version: "updated-fixture", Summary: "新协议", Body: "更新测试正文"})
 	if err != nil {
 		t.Fatal(err)

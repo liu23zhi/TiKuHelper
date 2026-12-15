@@ -33,7 +33,8 @@ func TestExtensionSwitchRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	admin := util.GenerateJwtForUser(967, pw)
-	s := service.AgreementStore{DB: db}
+	signWebUIForTest(t, r, 967, admin)
+	s := service.AgreementStore{DB: db, Scope: service.ClientKindExtension}
 	_, proof, err := s.Enroll()
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +66,7 @@ func TestExtensionSwitchRoutes(t *testing.T) {
 	}
 	post(body, 403)
 	current := requireBuiltInAgreementRelease(t, db)
-	call("POST", "/api/agreements/consents", auth, proof, `{"version":"`+current.Version+`"}`, 200)
+	call("POST", "/api/agreements/decisions", auth, proof, extensionAcceptance(current), 200)
 	post(body, 409)
 	if n, err := service.CountDevices(db, 965); err != nil || n != 0 {
 		t.Fatalf("new slots %d %v", n, err)
@@ -118,6 +119,7 @@ func TestExtensionSwitchRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := util.GenerateJwtForUser(965, "")
+	signWebUIForTest(t, r, 965, owner)
 	assertRemoved := func() {
 		t.Helper()
 		var count int64

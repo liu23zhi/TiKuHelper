@@ -841,7 +841,7 @@ export function getScripts(params = {}) {
 }
 
 export function getScriptCreationAgreement() {
-  return request({ url: '/api/user/agreement', method: 'get', errorFeedback: 'local' })
+  return request({ url: '/api/user/agreement', method: 'get', params: { scope: 'exam_client' }, errorFeedback: 'local' })
 }
 
 export function createScript(data, idempotencyKey) {

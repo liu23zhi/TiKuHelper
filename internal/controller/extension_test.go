@@ -14,6 +14,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
@@ -31,6 +32,8 @@ func TestExtensionConfigurationRequiresAdminAndPersistsLiveSettings(t *testing.T
 	if err := db.Create(&users).Error; err != nil {
 		t.Fatal(err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, users[0].ID, users[1].ID)
 	admin, user := util.GenerateJwtForUser(users[0].ID, users[0].Password), util.GenerateJwtForUser(users[1].ID, users[1].Password)
 	store, err := service.NewExtensionStore(service.ExtensionStoreConfig{Directory: t.TempDir(), Interval: time.Hour, IDs: map[string]string{"edge": service.DefaultEdgeExtensionID}})
 	if err != nil {
@@ -182,6 +185,8 @@ func TestExtensionRefreshRequiresRealAdministratorJWT(t *testing.T) {
 	if err := db.Create(&users).Error; err != nil {
 		t.Fatal(err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, users[0].ID, users[1].ID)
 	admin := util.GenerateJwtForUser(users[0].ID, users[0].Password)
 	user := util.GenerateJwtForUser(users[1].ID, users[1].Password)
 	// 2026-11-18 口径翻转：原先这条是

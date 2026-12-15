@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/controller"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/registry"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture"
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
@@ -62,9 +65,9 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 		return w
 	}
 	var browserDigest, cookieValue string
-	list := func(query string) []service.AgreementRecord {
+	listScope := func(scope, query string) []service.AgreementRecord {
 		t.Helper()
-		w := do(http.MethodGet, recordsPath+"?"+query, "", http.StatusOK, admin)
+		w := do(http.MethodGet, recordsPath+"?scope="+scope+"&"+query, "", http.StatusOK, admin)
 		var rows []service.AgreementRecord
 		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || rows == nil {
 			t.Fatalf("invalid rows: %s (%v)", w.Body, err)
@@ -74,10 +77,15 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 		}
 		return rows
 	}
-	store := service.AgreementStore{DB: db}
+	list := func(query string) []service.AgreementRecord {
+		t.Helper()
+		return listScope(service.AgreementWebUI, query)
+	}
+	store := service.AgreementStore{DB: db, Scope: service.AgreementWebUI}
 	const firstPage = "limit=26&offset=0"
-	if rows := list(firstPage); len(rows) != 0 {
-		t.Fatalf("freshly published agreement has %d unexpected records", len(rows))
+	signWebUIForTest(t, router, adminID, admin.Value)
+	if rows := list(firstPage); len(rows) != 1 || rows[0].UserID == nil || *rows[0].UserID != adminID {
+		t.Fatal("the only receipt on a fresh site should be the administrator's explicit acceptance")
 	}
 	publish := func(version string) entity.AgreementRelease {
 		t.Helper()
@@ -92,14 +100,18 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 		return release
 	}
 	one := publish("web-records-1")
+	signWebUIForTest(t, router, adminID, admin.Value)
 	deviceOwner := ownerID
 	if err := db.Create(&entity.AgreementDevice{ID: pendingDevice, SecretHash: pendingDevice, ClientKind: "extension", UserID: &deviceOwner}).Error; err != nil {
 		t.Fatal(err)
 	}
 	do(http.MethodGet, recordsPath, "", http.StatusForbidden, owner)
 	do(http.MethodGet, controller.WebAgreementAccountPath, "", http.StatusOK, owner)
-	if rows := list(""); len(rows) != 1 || rows[0].DeviceID != pendingDevice || rows[0].Accepted {
-		t.Fatalf("viewing the agreement is not acceptance, and pending devices remain separate: %+v", rows)
+	if rows := list("userId=751"); len(rows) != 0 {
+		t.Fatalf("viewing the agreement is not acceptance: %+v", rows)
+	}
+	if rows := listScope(service.ClientKindExtension, ""); len(rows) != 1 || rows[0].DeviceID != pendingDevice || rows[0].Accepted {
+		t.Fatalf("pending devices remain separate: %+v", rows)
 	}
 
 	readAcceptedAt := func(w *httptest.ResponseRecorder) time.Time {
@@ -113,6 +125,7 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 		return response.AcceptedAt
 	}
 	hash := service.AgreementContentHash(one.Body)
+	adminAt := readAcceptedAt(do(http.MethodGet, controller.WebAgreementAccountPath, "", http.StatusOK, admin))
 	browser := do(http.MethodPost, controller.WebAgreementBrowserPath,
 		fmt.Sprintf(`{"version":%q,"content_hash":%q}`, one.Version, hash), http.StatusOK, nil)
 	browserAt := readAcceptedAt(browser)
@@ -125,24 +138,25 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 	accountPost := fmt.Sprintf(`{"version":%q,"content_hash":%q,"userId":%d}`, one.Version, hash, ownerID)
 	accountAt := readAcceptedAt(do(http.MethodPost, controller.WebAgreementAccountPath, accountPost, http.StatusOK, owner))
 	do(http.MethodPost, controller.WebAgreementAccountPath, accountPost, http.StatusOK, owner)
+	do(http.MethodGet, recordsPath+"?scope=webui", "", http.StatusForbidden, owner)
 
 	for _, tc := range []struct {
 		query string
 		kinds []string
 	}{
-		{"", []string{"web_account", "web_browser", "extension"}},
+		{"", []string{"web_account", "web_browser", "web_account"}},
 		{"limit=1", []string{"web_account"}},
 		{"limit=1&offset=1", []string{"web_browser"}},
-		{"limit=1&offset=2", []string{"extension"}},
-		{"clientKind=web_account", []string{"web_account"}},
+		{"limit=1&offset=2", []string{"web_account"}},
+		{"clientKind=web_account", []string{"web_account", "web_account"}},
 		{"clientKind=web_browser", []string{"web_browser"}},
-		{"clientKind=extension", []string{"extension"}},
-		{"userId=751", []string{"web_account", "extension"}},
-		{"accepted=false", []string{"extension"}},
-		{"accepted=true", []string{"web_account", "web_browser"}},
-		{"deviceId=" + pendingDevice, []string{"extension"}},
+		{"clientKind=extension", nil},
+		{"userId=751", []string{"web_account"}},
+		{"accepted=false", nil},
+		{"accepted=true", []string{"web_account", "web_browser", "web_account"}},
+		{"deviceId=" + pendingDevice, nil},
 		{"accepted_from=" + url.QueryEscape(browserAt.Format(time.RFC3339Nano)), []string{"web_account", "web_browser"}},
-		{"accepted_to=" + url.QueryEscape(browserAt.Format(time.RFC3339Nano)), nil},
+		{"accepted_to=" + url.QueryEscape(browserAt.Format(time.RFC3339Nano)), []string{"web_account"}},
 		{"userId=unbound", nil},
 		{"ip=192.0.2.53", nil},
 	} {
@@ -158,7 +172,9 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 			switch row.ClientKind {
 			case "web_account":
 				wantAt = accountAt
-				if row.UserID == nil || *row.UserID != ownerID {
+				if row.UserID != nil && *row.UserID == adminID {
+					wantAt = adminAt
+				} else if row.UserID == nil || *row.UserID != ownerID {
 					t.Fatalf("lost recorded account identity: %+v", row)
 				}
 			case "web_browser":
@@ -167,10 +183,7 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 					t.Fatalf("browser receipt must remain anonymous: %+v", row)
 				}
 			default:
-				if row.DeviceID != pendingDevice || row.Accepted || row.DecisionState != "pending" || row.AcceptedAt != nil {
-					t.Fatalf("web acceptance changed device decision: %+v", row)
-				}
-				continue
+				t.Fatalf("a device leaked into WebUI records: %+v", row)
 			}
 			if row.DeviceID != "" || row.IP != nil || !row.Accepted || row.DecisionState != "accepted" ||
 				row.AcceptedAt == nil || !row.AcceptedAt.Equal(wantAt) || row.WithdrawnAt != nil {
@@ -178,9 +191,15 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 			}
 		}
 	}
+	for _, q := range []string{"clientKind=extension", "userId=751", "accepted=false", "deviceId=" + pendingDevice} {
+		if rows := listScope(service.ClientKindExtension, q); len(rows) != 1 || rows[0].DeviceID != pendingDevice || rows[0].Accepted {
+			t.Fatalf("extension filter %q lost the pending device: %+v", q, rows)
+		}
+	}
 
 	two := publish("web-records-2")
-	if rows := list(""); len(rows) != 1 || rows[0].Version != two.Version || rows[0].Accepted {
+	signWebUIForTest(t, router, adminID, admin.Value)
+	if rows := list(""); len(rows) != 1 || rows[0].Version != two.Version || rows[0].UserID == nil || *rows[0].UserID != adminID {
 		t.Fatalf("current query carried over a Web decision from an older version: %+v", rows)
 	}
 	if rows := list("version=" + one.Version); len(rows) != 3 {
@@ -194,9 +213,8 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 		t.Fatalf("expired browser receipt must not appear before scheduled cleanup: %+v", rows)
 	}
 
-	// The administrator's default query must combine actual web and device
-	// receipts, including a NULL pending row and a populated decision clock.
-	// Its SQL audit is independent of the client diagnostic journal directory.
+	// View Web receipts and device decisions separately even with a broken
+	// client diagnostic directory, including a NULL pending timestamp.
 	t.Chdir(t.TempDir())
 	if err := os.Mkdir("logs", 0700); err != nil {
 		t.Fatal(err)
@@ -207,7 +225,9 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 	hash = service.AgreementContentHash(two.Body)
 	accountPost = fmt.Sprintf(`{"version":%q,"content_hash":%q,"userId":%d}`, two.Version, hash, ownerID)
 	accountAt = readAcceptedAt(do(http.MethodPost, controller.WebAgreementAccountPath, accountPost, http.StatusOK, owner))
-	device, proof, err := store.Enroll()
+	extension := service.AgreementStore{DB: db, Scope: service.ClientKindExtension}
+	current := requireBuiltInAgreementRelease(t, db, service.ClientKindExtension)
+	device, proof, err := extension.Enroll()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +235,8 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 	var acceptedAt time.Time
 	for i, action := range []string{"accept", "withdraw", "accept"} {
 		epoch := int64(i)
-		decision, err := store.ApplyDecision(credentials, service.AgreementDecisionInput{
-			Version: two.Version, ContentHash: hash, Epoch: &epoch, Action: action,
+		decision, err := extension.ApplyDecision(credentials, service.AgreementDecisionInput{
+			Version: current.Version, ContentHash: service.AgreementContentHash(current.Body), Epoch: &epoch, Action: action,
 			RequestID: fmt.Sprintf("c77ffeed-186d-4a99-b15f-7365da58c90%d", i),
 		})
 		if err != nil || decision.DecidedAt == nil {
@@ -225,12 +245,16 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 		if i == 0 {
 			acceptedAt = *decision.DecidedAt
 		}
-		rows := list(firstPage)
-		if len(rows) != 3 || rows[0].ClientKind != "web_account" || rows[0].AcceptedAt == nil || !rows[0].AcceptedAt.Equal(accountAt) {
+		webRows := list(firstPage)
+		if len(webRows) != 2 || webRows[0].ClientKind != "web_account" || webRows[0].AcceptedAt == nil || !webRows[0].AcceptedAt.Equal(accountAt) {
 			t.Fatal("default page did not include the web login receipt")
 		}
+		rows := listScope(service.ClientKindExtension, firstPage)
+		if len(rows) != 2 {
+			t.Fatalf("expected exactly two extension devices, got %d", len(rows))
+		}
 		byID := make(map[string]service.AgreementRecord)
-		for _, row := range rows[1:] {
+		for _, row := range rows {
 			byID[row.DeviceID] = row
 		}
 		got, pending := byID[device.ID], byID[pendingDevice]
@@ -246,4 +270,62 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 			t.Fatal("wrong effective device acceptance")
 		}
 	}
+}
+
+func TestLegacyWebAndDeviceRecordsStayReadableButCannotAuthorizeCurrentWebUI(t *testing.T) {
+	if !hostAdmissionChild(t) {
+		return
+	}
+	router, db := newHostAdmissionRouter(t)
+	old := publishHistoricalNotice(t, db, testfixture.OptionalWindowsNotice())
+	admin := entity.User{ID: 814, Username: "legacy-web-admin", Status: "enabled", Role: "admin", Password: "synthetic"}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	token := util.GenerateJwtForUser(admin.ID, admin.Password)
+	signWebUIForTest(t, router, admin.ID, token)
+	store := service.AgreementStore{DB: db}
+	device, secret, err := store.Enroll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Accept(service.AgreementCredentials{Secret: secret, IP: "192.0.2.51"}, old.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err = registry.EnsureDefaultAgreementRelease(db); err != nil {
+		t.Fatal(err)
+	}
+	const records = "/api/admin/agreements/records?scope="
+	webAccountRequest(t, router, token, http.MethodGet, records+"legacy", nil, http.StatusForbidden)
+	signWebUIForTest(t, router, admin.ID, token)
+	list := func(query string) []service.AgreementRecord {
+		t.Helper()
+		res := webAccountRequest(t, router, token, http.MethodGet, records+query, nil, http.StatusOK)
+		var rows []service.AgreementRecord
+		if err := json.Unmarshal(res.Body.Bytes(), &rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	history := list("legacy")
+	if len(history) != 2 || history[0].AcceptedAt == nil || history[1].AcceptedAt == nil || history[0].AcceptedAt.Before(*history[1].AcceptedAt) {
+		t.Fatalf("legacy receipts must be ordered by latest acceptance: %+v", history)
+	}
+	web, installation := history[0], history[1]
+	if installation.ClientKind == "web_account" {
+		web, installation = installation, web
+	}
+	if web.ClientKind != "web_account" || web.UserID == nil || *web.UserID != admin.ID || web.DeviceID != "" ||
+		installation.DeviceID != device.ID || installation.ClientKind != "unknown" || !web.Accepted || !installation.Accepted ||
+		web.Version != old.Version || installation.Version != old.Version {
+		t.Fatal("legacy audit must keep both the account and the original unclassified device")
+	}
+	if rows := list("legacy&offset=1&limit=1"); !reflect.DeepEqual(rows, history[1:]) {
+		t.Fatal("legacy paging did not return the second-most recent receipt")
+	}
+	if rows := list("webui"); len(rows) != 1 || rows[0].ClientKind != "web_account" {
+		t.Fatal("the historical common receipt must not be counted as a new WebUI acceptance")
+	}
+	webAccountRequest(t, router, token, http.MethodPost, "/api/admin/agreements/drafts?scope=legacy",
+		map[string]any{"revision": 0, "version": "old-v2", "summary": "old", "body": "historical"}, http.StatusBadRequest)
 }

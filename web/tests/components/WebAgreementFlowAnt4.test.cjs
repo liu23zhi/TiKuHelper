@@ -29,6 +29,7 @@ const LoginLayout = require('../../src/layout/LoginLayout.vue')
 const Login = require('../../src/pages/Login/index.vue')
 const Profile = require('../../src/pages/Profile/index.vue')
 const productionRouter = require('../../src/router/router.js').default
+const request = require('../../src/utils/request.js').default
 
 const browser = '/api/agreements/web-consent'
 const account = '/api/user/agreement'
@@ -78,6 +79,10 @@ async function open(path = '/login') {
       path: '/profile',
       component: Profile,
       meta: productionRouter.resolve('/profile').meta,
+    }, {
+      path: '/my-devices',
+      component: { template: '<div data-owned-devices>设备记录</div>' },
+      meta: productionRouter.resolve('/my-devices').meta,
     }],
   })
   await router.push(path)
@@ -103,6 +108,85 @@ afterEach(() => {
   window.localStorage.clear()
   document.body.replaceChildren()
   global.fetch = originalFetch
+})
+
+test('an exact WebUI denial requires the current release without replaying the failed operation or changing login', async () => {
+  user.setStoredCurrentUser(userA)
+  const recheck = deferred()
+  let current = release, operations = 0
+  const calls = respond(({ method }) => {
+    if (method === 'POST') return response(200, accepted(amended, userA.id))
+    if (current === amended) return recheck.promise
+    return response(200, { agreement: release, ...accepted(release, userA.id) })
+  })
+  const { wrapper, router } = await open('/profile')
+  const protectedWrite = clientKind => request({
+    url: '/api/owned-business-write', method: 'post', errorFeedback: 'local',
+    adapter: async config => {
+      operations++
+      return { config, status: 403, headers: {}, data: { code: 'agreement_required', clientKind } }
+    },
+  })
+  assert.equal((await protectedWrite('exam_client')).status, 403)
+  assert.equal(calls.length, 1)
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  current = amended
+  await Promise.all([protectedWrite('webui'), protectedWrite('webui')])
+  await settle()
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
+  assert.equal(calls.length, 2, 'concurrent denials share the in-flight agreement check')
+  assert.equal(operations, 3)
+  await router.push('/my-devices')
+  await settle()
+  assert.equal(wrapper.find('[data-owned-devices]').exists(), false, 'a different protected route must wait for the same recheck')
+  recheck.resolve(response(200, { userId: userA.id, agreement: amended, accepted: false }))
+  await settle()
+  assert.equal(modal(wrapper).get('pre').text(), amended.body)
+  assert.equal(wrapper.find('[data-owned-devices]').exists(), false)
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'GET'])
+  await accept(wrapper).trigger('click')
+  await settle()
+  assert.equal(wrapper.find('[data-owned-devices]').exists(), true)
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
+  assert.deepEqual(calls.at(-1).data, { userId: userA.id, version: amended.version, content_hash: amended.content_hash })
+  assert.equal(user.getStoredCurrentUser().id, userA.id)
+  assert.equal(operations, 3, 'signing never repeats a denied business write')
+})
+
+test('returning to a tab preserves a current form, and a newer WebUI version asks for consent', async () => {
+  user.setStoredCurrentUser(userA)
+  let current = release
+  const calls = respond(() => response(200, { userId: userA.id, agreement: current, accepted: current === release }))
+  const { wrapper } = await open('/profile')
+  const nickname = wrapper.get('input[placeholder="可选，最多255个字符"]')
+  await nickname.setValue('未提交的名字')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await settle()
+  assert.equal(wrapper.get('input[placeholder="可选，最多255个字符"]').element, nickname.element)
+  assert.equal(nickname.element.value, '未提交的名字')
+  current = amended
+  document.dispatchEvent(new Event('visibilitychange'))
+  await settle()
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
+  assert.equal(modal(wrapper).get('pre').text(), amended.body)
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'GET'])
+})
+
+test('a late WebUI denial cannot force another logged-in account through an extra check', async () => {
+  user.setStoredCurrentUser(userA)
+  const pending = deferred()
+  const calls = respond(() => response(200, { agreement: release, ...accepted(release, user.getStoredCurrentUser().id) }))
+  const { wrapper } = await open('/profile')
+  const result = request({ url: '/api/owned-late', method: 'get', adapter: () => pending.promise })
+  await settle()
+  user.setStoredCurrentUser(userB)
+  await settle()
+  pending.resolve({ status: 403, data: { code: 'agreement_required', clientKind: 'webui' }, headers: {} })
+  assert.equal((await result).status, 403)
+  await settle()
+  assert.equal(calls.length, 2, 'only one read for each account')
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  assert.equal(user.getStoredCurrentUser().id, userB.id)
 })
 
 test('the signed-out login form is usable without any agreement request even with a published unaccepted release', async () => {

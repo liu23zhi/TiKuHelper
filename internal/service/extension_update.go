@@ -36,15 +36,16 @@ type ExtensionStoreConfig struct {
 }
 
 type ExtensionRelease struct {
-	Source      string    `json:"source"`
-	ExtensionID string    `json:"extensionId"`
-	Name        string    `json:"name"`
-	Version     string    `json:"version"`
-	Size        int64     `json:"size"`
-	SHA256      string    `json:"sha256"`
-	DownloadURL string    `json:"downloadUrl"`
-	CheckedAt   time.Time `json:"checkedAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	Source         string    `json:"source"`
+	ExtensionID    string    `json:"extensionId"`
+	Name           string    `json:"name"`
+	Version        string    `json:"version"`
+	Size           int64     `json:"size"`
+	SHA256         string    `json:"sha256"`
+	DownloadURL    string    `json:"downloadUrl"`
+	CheckedAt      time.Time `json:"checkedAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+	OrdinaryNative bool      `json:"ordinaryNative"`
 }
 
 type cachedExtension struct {
@@ -60,6 +61,7 @@ type extensionCheck struct {
 
 type ExtensionStore struct {
 	config               ExtensionStoreConfig
+	testPackages         extensionTestCache
 	databaseConfig       ExtensionUpdateSettings
 	environmentConfig    ExtensionStoreConfig
 	environmentOverrides ExtensionEnvironmentOverrides
@@ -147,6 +149,7 @@ func NewExtensionStore(config ExtensionStoreConfig) (*ExtensionStore, error) {
 		}
 		return nil
 	}}
+	store.testPackages.load(config.Directory)
 	for source := range ids {
 		// Invalid or incomplete on-disk caches never become public; a future refresh
 		// replaces them. This does not block startup or remove previous artifacts.
@@ -420,6 +423,7 @@ func (s *ExtensionStore) refresh(ctx context.Context, source, id string) error {
 		return errors.New("extension manifest version mismatch")
 	}
 	release := ExtensionRelease{Source: source, ExtensionID: id, Name: manifest.Name, Version: manifest.Version, Size: int64(len(packageData)), SHA256: hash, DownloadURL: "/api/extensions/" + source + "/download?sha256=" + hash, CheckedAt: now, UpdatedAt: now}
+	release.OrdinaryNative = source == "edge" && id == DefaultEdgeExtensionID && manifest.OrdinaryNative
 	cached := cachedExtension{release: release, data: packageData}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -516,6 +520,7 @@ func (s *ExtensionStore) load(source string) (cachedExtension, error) {
 		return cached, errors.New("invalid extension cached manifest")
 	}
 	cached.release.Name = manifest.Name
+	cached.release.OrdinaryNative = source == "edge" && r.ExtensionID == DefaultEdgeExtensionID && manifest.OrdinaryNative
 	cached.release.DownloadURL = "/api/extensions/" + source + "/download?sha256=" + r.SHA256
 	return cached, nil
 }

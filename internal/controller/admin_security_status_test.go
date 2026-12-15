@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/middleware"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
@@ -243,6 +244,8 @@ func TestAdminSecurityStatusAuthBoundary(t *testing.T) {
 	if err := db.Create(&regular).Error; err != nil {
 		t.Fatalf("create regular user: %v", err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, 1, regular.ID)
 
 	router := gin.New()
 	router.GET(adminSecurityStatusRoutePath, Auth, middleware.RequireAdmin, AdminSecurityStatus)

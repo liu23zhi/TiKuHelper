@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 	"net/http"
@@ -43,6 +44,10 @@ func TestLoginUpgradeSignsOnlyAfterByteCAS(t *testing.T) {
 			user := entity.User{ID: 801, Username: "login-" + kind, Password: stored, Role: "user", Status: "enabled", RegisterSource: "system"}
 			if err := db.Create(&user).Error; err != nil {
 				t.Fatal(err)
+			}
+			if kind == "bcrypt" || kind == "legacy" {
+				agreements.Publish(t, db)
+				agreements.AcceptWebUI(t, db, user.ID)
 			}
 			concurrent := "Concurrent-Password-Changed"
 			if kind == "DB-error" {

@@ -60,7 +60,9 @@ func TestScriptRemoteDestructRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	jwtOwner, jwtAdmin := util.GenerateJwtForUser(owner.ID, password), util.GenerateJwtForUser(admin.ID, password)
-	release, err := (service.AgreementStore{DB: db}).Current()
+	signWebUIForTest(t, router, owner.ID, jwtOwner)
+	signWebUIForTest(t, router, admin.ID, jwtAdmin)
+	release, err := (service.AgreementStore{DB: db, Scope: service.ClientKindExamClient}).Current()
 	if err != nil {
 		t.Fatal(err)
 	}

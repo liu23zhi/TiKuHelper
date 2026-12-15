@@ -15,7 +15,8 @@ import (
 // as ordinary device admission. Never fall back to legacy registration here.
 func AdmitClientStatusDevice(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if _, _, ok := middleware.DiagnosticStatusTransportQuery(c.Request); !ok {
+	mode, _, ok := middleware.DiagnosticStatusTransportQuery(c.Request)
+	if !ok {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_mode"})
 		return
 	}
@@ -29,7 +30,7 @@ func AdmitClientStatusDevice(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_status_admission"})
 		return
 	}
-	admitted, decision, err := service.AdmitD04DeviceHost(store.DB, cred, deviceID, instance)
+	admitted, decision, err := service.AdmitD04DeviceHostWithMode(store.DB, cred, deviceID, instance, mode)
 	if err != nil {
 		if errors.Is(err, service.ErrDeviceHostInvalidIdentity) {
 			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_status_admission"})

@@ -639,6 +639,9 @@ func loadScriptListItemWithDB(db *gorm.DB, scriptID, userID int32) (ScriptListIt
 	item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript)
 	item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript)
 	items := []ScriptListItem{item}
+	if err := checkScriptListAgreements(db, items); err != nil {
+		return ScriptListItem{}, err
+	}
 	if err := attachScriptRunConsumption(db, items); err != nil {
 		return ScriptListItem{}, err
 	}
@@ -702,6 +705,9 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 			result[i].ShortAuthorization = scriptShortAuthorizationView(result[i].UserScript)
 			result[i].LauncherAuthorization = scriptLauncherAuthorizationView(result[i].UserScript)
 		}
+	}
+	if err := checkScriptListAgreements(db, result); err != nil {
+		return nil, err
 	}
 	if err := attachScriptRunConsumption(db, result); err != nil {
 		return nil, err
@@ -866,6 +872,10 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 			return err
 		}
 		item = decorateScriptItem(item)
+		if !scriptAgreementCurrent(tx, item.UserScript) {
+			item.AgreementSigned = false
+			item.Command, item.CompatibilityCommand, item.DownloadURL, item.Instruction = "", "", "", ""
+		}
 		if err := attachScriptEscrowBalanceWithDB(tx, &item); err != nil {
 			return err
 		}
@@ -1105,7 +1115,7 @@ func verifyScriptAgreement(tx *gorm.DB, signature *ScriptAgreementAcceptance) (i
 	if signature == nil || !signature.Accepted {
 		return 0, ErrScriptAgreementRequired
 	}
-	head, err := agreementDecisionHead(tx)
+	head, err := agreementDecisionHead(tx, ClientKindExamClient)
 	if err != nil {
 		return 0, err
 	}
@@ -1127,7 +1137,7 @@ func scriptAgreementSigned(script entity.UserScript) bool {
 }
 
 func validateScriptLaunchKeyWithDB(db *gorm.DB, script entity.UserScript, launchAddresses ...string) error {
-	if !scriptAgreementSigned(script) {
+	if !scriptAgreementCurrent(db, script) {
 		return ErrScriptAgreementRequired
 	}
 	if err := validateScriptLauncherDomainWithDB(db, script, launchAddresses...); err != nil {

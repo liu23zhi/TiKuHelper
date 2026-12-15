@@ -48,12 +48,16 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 			reject()
 			return
 		}
+		if !clientTransportAllowed(c, bundledGateway, gatewayProof) {
+			return
+		}
 		// Apply before address probes and CORS. An implicit local alias is not
 		// a platform origin except for the directly verified ordinary HTTP flow.
 		// The admin console uses its normal web session, not device proof.
 		adminAgreement := strings.HasPrefix(c.Request.URL.Path, "/api/admin/agreements/")
 		agreement := !adminAgreement && agreementRoute(c.Request.URL.Path)
-		localAgreement := agreement && ordinaryLoopbackAgreement(c, bundledGateway, gatewayProof)
+		privateHTTP := c.GetBool(privateClientHTTPKey)
+		localAgreement := agreement && (ordinaryLoopbackAgreement(c, bundledGateway, gatewayProof) || (privateHTTP && c.Request.URL.Path != scriptReadyPath))
 		if agreement && !localAgreement && !service.IsConfiguredSiteAuthority(c.Request.Host) {
 			// A script can be issued on its own HTTPS origin. Only the two
 			// native readiness methods may use that origin, and only for the
@@ -62,7 +66,7 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 			r := c.Request
 			if c.FullPath() != scriptReadyPath || r.URL.Path != scriptReadyPath ||
 				(r.Method != http.MethodGet && r.Method != http.MethodPost) ||
-				(r.TLS == nil && !c.GetBool(scriptProxyHTTPSKey)) ||
+				(r.TLS == nil && !c.GetBool(scriptProxyHTTPSKey) && !privateHTTP) ||
 				len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Script-Identity")) != 1 ||
 				len(r.Header.Values(agreementDeviceHeader)) != 0 ||
 				!service.ScriptSessionOwnsWebHostWithDB(db, r.Host, c.GetHeader("Authorization"), c.GetHeader("X-Script-Identity"), c.ClientIP()) {
@@ -93,7 +97,7 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 		}
 		// Device credentials and their preflight must not be served on
 		// standalone aliases or dedicated script origins.
-		if agreement && role != service.PlatformWebHost {
+		if agreement && role != service.PlatformWebHost && !(localAgreement && role == service.StandaloneWebHost) {
 			reject()
 			return
 		}

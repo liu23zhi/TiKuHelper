@@ -655,6 +655,7 @@ type AdminDeviceListQuery struct {
 
 // AdminDeviceItem 是设备列表的一行。
 type AdminDeviceItem struct {
+	DeviceClientInfo
 	ID       int64  `json:"id"`
 	UserID   int32  `json:"userId"`
 	Username string `json:"username"`
@@ -704,18 +705,20 @@ type AdminDeviceListResult struct {
 // 字段带显式 column tag：缺列时我们用 `” AS xxx` / `NULL AS xxx` 补位，
 // 依赖命名策略映射在方言间不够稳定（SQLite 与 MySQL 的隐式别名大小写规则不同）。
 type adminDeviceBindingRow struct {
-	ID            int64      `gorm:"column:id"`
-	UserID        int32      `gorm:"column:user_id"`
-	DeviceID      string     `gorm:"column:device_id"`
-	DeviceLabel   string     `gorm:"column:device_label"`
-	FirstIP       string     `gorm:"column:first_ip"`
-	LastIP        string     `gorm:"column:last_ip"`
-	Status        string     `gorm:"column:status"`
-	OwnerKind     string     `gorm:"column:owner_kind"`
-	FirstSeenAt   *time.Time `gorm:"column:first_seen_at"`
-	LastSeenAt    *time.Time `gorm:"column:last_seen_at"`
-	RevokedAt     *time.Time `gorm:"column:revoked_at"`
-	RevokedReason string     `gorm:"column:revoked_reason"`
+	SessionCount      int32      `gorm:"column:session_count"`
+	SessionReportedAt *time.Time `gorm:"column:session_reported_at"`
+	ID                int64      `gorm:"column:id"`
+	UserID            int32      `gorm:"column:user_id"`
+	DeviceID          string     `gorm:"column:device_id"`
+	DeviceLabel       string     `gorm:"column:device_label"`
+	FirstIP           string     `gorm:"column:first_ip"`
+	LastIP            string     `gorm:"column:last_ip"`
+	Status            string     `gorm:"column:status"`
+	OwnerKind         string     `gorm:"column:owner_kind"`
+	FirstSeenAt       *time.Time `gorm:"column:first_seen_at"`
+	LastSeenAt        *time.Time `gorm:"column:last_seen_at"`
+	RevokedAt         *time.Time `gorm:"column:revoked_at"`
+	RevokedReason     string     `gorm:"column:revoked_reason"`
 }
 
 // Blacklist fingerprints are case-sensitive even on installations with a
@@ -918,7 +921,7 @@ func selectAdminDeviceRows(db, query *gorm.DB, hasRevocation bool, statusExpr st
 	}
 	selectCols := strings.Join([]string{
 		"id", "user_id", "device_id",
-		labelExpr, ownerExpr, ipColumn("first_ip"), ipColumn("last_ip"),
+		labelExpr, ownerExpr, ipColumn("first_ip"), ipColumn("last_ip"), DeviceSessionColumns(db),
 		statusExpr + " AS status", "first_seen_at", "last_seen_at",
 		revokedAtExpr, revokedReasonExpr,
 	}, ", ")
@@ -948,19 +951,20 @@ func loadAdminDeviceItems(db *gorm.DB, rows []adminDeviceBindingRow, hasRevocati
 	canDeleteHistory := hasRevocation && hasDeviceHistoryColumn(db)
 	for _, row := range rows {
 		item := AdminDeviceItem{
-			ID:            row.ID,
-			UserID:        row.UserID,
-			Username:      names[row.UserID],
-			DeviceID:      NormalizeBlacklistDeviceID(row.DeviceID),
-			DeviceLabel:   row.DeviceLabel,
-			FirstIP:       row.FirstIP,
-			LastIP:        row.LastIP,
-			OwnerKind:     row.OwnerKind,
-			FirstSeenAt:   row.FirstSeenAt,
-			LastSeenAt:    row.LastSeenAt,
-			RevokedAt:     row.RevokedAt,
-			RevokedReason: row.RevokedReason,
-			Status:        row.Status,
+			DeviceClientInfo: DeviceClientForList(row.SessionCount, row.SessionReportedAt, row.LastSeenAt, row.Status == AdminDeviceStatusActive, asOf),
+			ID:               row.ID,
+			UserID:           row.UserID,
+			Username:         names[row.UserID],
+			DeviceID:         NormalizeBlacklistDeviceID(row.DeviceID),
+			DeviceLabel:      row.DeviceLabel,
+			FirstIP:          row.FirstIP,
+			LastIP:           row.LastIP,
+			OwnerKind:        row.OwnerKind,
+			FirstSeenAt:      row.FirstSeenAt,
+			LastSeenAt:       row.LastSeenAt,
+			RevokedAt:        row.RevokedAt,
+			RevokedReason:    row.RevokedReason,
+			Status:           row.Status,
 		}
 		if ban, ok := bans[item.DeviceID]; ok {
 			item.Banned = true

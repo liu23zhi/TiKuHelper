@@ -234,7 +234,7 @@
             </template>
             <span v-else-if="column.key === 'owner'">{{ record.ownerName || '-' }}</span>
             <div v-else-if="column.key === 'command'" class="command-cell">
-              <span v-if="record.agreementSigned === false" class="table-hint">未签收协议，无法启动。请新建脚本指令并签收。</span>
+              <span v-if="record.agreementSigned === false" class="table-hint">考试模式协议未签收或已过期，无法启动。请新建脚本指令，重新签收当前协议。</span>
               <template v-else-if="isOwnScript(record)">
               <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。</span>
               <span v-else class="table-hint">长命令</span>
@@ -955,7 +955,8 @@ const scriptAgreement = shallowRef(null), scriptSigned = ref(false), agreementLo
 const automaticExamDiagnostics = computed(() => {
   const notice = scriptAgreement.value
   return notice?.version === 'v1.0' && notice.summary === '用户协议与必要运行日志告知' &&
-    (notice.content_hash === '3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0' ||
+    (notice.content_hash === '6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3' ||
+      notice.content_hash === '3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0' ||
       notice.content_hash === '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305')
 })
 async function loadScriptAgreement() {
@@ -966,7 +967,8 @@ async function loadScriptAgreement() {
   agreementLoading.value = true
   try {
     const { status, data } = await getScriptCreationAgreement()
-    if (owns() && status === 200 && data?.userId === Number(currentUser.value.id) && isWebAgreementRelease(data.agreement)) {
+    if (owns() && status === 200 && data?.userId === Number(currentUser.value.id) &&
+        (data.scope === undefined || data.scope === 'exam_client') && isWebAgreementRelease(data.agreement, 'exam_client')) {
       scriptAgreement.value = data.agreement
     }
   } catch {

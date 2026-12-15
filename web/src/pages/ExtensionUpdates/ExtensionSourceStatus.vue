@@ -8,6 +8,10 @@
     <dl class="release-details">
       <dt>扩展 ID</dt><dd>{{ source.extensionId || '-' }}</dd>
       <dt>缓存版本</dt><dd>{{ source.release?.version || '-' }}</dd>
+      <template v-if="source.source === 'edge'">
+        <dt>Windows 多浏览器</dt>
+        <dd data-edge-native>{{ source.available ? windowsBrowserSupport(source.release) : '暂无可用缓存' }}</dd>
+      </template>
       <dt>文件大小</dt><dd>{{ formatExtensionSize(source.release?.size) }}</dd>
       <dt>SHA-256</dt><dd class="digest">{{ source.release?.sha256 || '-' }}</dd>
       <dt>最近检查</dt><dd>{{ formatExtensionTime(source.lastCheckedAt || source.release?.checkedAt) }}</dd>
@@ -19,7 +23,7 @@
 </template>
 
 <script setup>
-import { extensionStatusText, formatExtensionSize, formatExtensionTime } from '@/utils/extensionUpdateHelpers.mjs'
+import { extensionStatusText, formatExtensionSize, formatExtensionTime, windowsBrowserSupport } from '@/utils/extensionUpdateHelpers.mjs'
 
 defineProps({ source: { type: Object, required: true }, disabled: Boolean, refreshing: Boolean })
 defineEmits(['refresh'])
@@ -27,7 +31,7 @@ defineEmits(['refresh'])
 
 <style scoped>
 .source-alert { margin-bottom: 16px; }
-.release-details { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 12px 16px; margin: 0; }
+.release-details { display: grid; grid-template-columns: 122px minmax(0, 1fr); gap: 12px 16px; margin: 0; }
 .release-details dt { color: var(--console-muted); }
 .release-details dd { margin: 0; overflow-wrap: anywhere; }
 .digest { font-family: monospace; font-size: 12px; line-height: 1.7; }

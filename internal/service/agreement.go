@@ -31,8 +31,11 @@ var (
 	agreementVersion             = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
 )
 
-type AgreementStore struct{ DB *gorm.DB }
-type AgreementCredentials struct{ Secret, Authorization, Identity, IP string }
+type AgreementStore struct {
+	DB    *gorm.DB
+	Scope string
+}
+type AgreementCredentials struct{ Secret, Authorization, Identity, IP, BusinessDevice string }
 type AgreementStatus struct {
 	Version         string     `json:"version"`
 	DeviceID        string     `json:"deviceId"`
@@ -48,19 +51,19 @@ func AgreementContentHash(body string) string {
 }
 
 func (s AgreementStore) SaveDraft(id, rev int64, content entity.AgreementContent) (d entity.AgreementDraft, err error) {
-	if !agreementVersion.MatchString(content.Version) || strings.TrimSpace(content.Summary) == "" || len(content.Summary) > 8192 || strings.TrimSpace(content.Body) == "" || len(content.Body) > 256<<10 {
+	if s.Scope == AgreementLegacy || AgreementHeadID(s.Scope) == 0 || !agreementVersion.MatchString(content.Version) || strings.TrimSpace(content.Summary) == "" || len(content.Summary) > 8192 || strings.TrimSpace(content.Body) == "" || len(content.Body) > 256<<10 {
 		return d, ErrAgreementInput
 	}
 	if id == 0 {
 		if rev != 0 {
 			return d, ErrAgreementInput
 		}
-		d = entity.AgreementDraft{AgreementContent: content, Revision: 1}
+		d = entity.AgreementDraft{AgreementContent: content, Revision: 1, Scope: s.Scope}
 		err = s.DB.Create(&d).Error
 		return
 	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
-		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&d, id).Error; e != nil {
+		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("client_scope = ?", s.Scope).First(&d, id).Error; e != nil {
 			return e
 		}
 		if d.Revision != rev {
@@ -80,7 +83,10 @@ func (s AgreementStore) SaveDraft(id, rev int64, content entity.AgreementContent
 	return
 }
 func (s AgreementStore) DeleteDraft(id int64) error {
-	r := s.DB.Delete(&entity.AgreementDraft{}, id)
+	if s.Scope == AgreementLegacy {
+		return ErrAgreementInput
+	}
+	r := s.DB.Where("client_scope = ?", s.Scope).Delete(&entity.AgreementDraft{}, id)
 	if r.Error != nil {
 		return r.Error
 	}
@@ -94,24 +100,24 @@ func (s AgreementStore) DeleteDraft(id int64) error {
 // draft. The administrator can edit its content and assign an unused version.
 func (s AgreementStore) CopyReleaseToDraft(id int64) (entity.AgreementDraft, error) {
 	var r entity.AgreementRelease
-	if err := s.DB.First(&r, id).Error; err != nil {
+	if err := s.DB.Where("client_scope = ?", s.Scope).First(&r, id).Error; err != nil {
 		return entity.AgreementDraft{}, err
 	}
 	return s.SaveDraft(0, 0, entity.AgreementContent{Version: r.Version, Summary: r.Summary, Body: r.Body})
 }
 
 func (s AgreementStore) Publish(id, rev int64) (r entity.AgreementRelease, err error) {
-	if id <= 0 || rev <= 0 {
+	if id <= 0 || rev <= 0 || s.Scope == AgreementLegacy {
 		return r, ErrAgreementInput
 	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
-		var h entity.AgreementHead
-		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&h, 1).Error; e != nil {
+		h, e := publicationHead(tx, s.Scope, "UPDATE")
+		if e != nil {
 			return e
 		}
 		// The immutable release is the idempotency receipt even after draft deletion.
 		var prior []entity.AgreementRelease
-		if e := tx.Where("draft_id = ?", id).Limit(1).Find(&prior).Error; e != nil {
+		if e := tx.Where("draft_id = ? AND client_scope = ?", id, s.Scope).Limit(1).Find(&prior).Error; e != nil {
 			return e
 		}
 		if len(prior) > 0 {
@@ -122,39 +128,49 @@ func (s AgreementStore) Publish(id, rev int64) (r entity.AgreementRelease, err e
 			return nil
 		}
 		var d entity.AgreementDraft
-		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&d, id).Error; e != nil {
+		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("client_scope = ?", s.Scope).First(&d, id).Error; e != nil {
 			return e
 		}
 		if rev != d.Revision {
 			return ErrAgreementConflict
 		}
 		var used int64
-		if e := tx.Model(&entity.AgreementRelease{}).Where("version = ?", d.Version).Count(&used).Error; e != nil {
+		if e := tx.Model(&entity.AgreementRelease{}).Where("client_scope = ? AND version = ?", s.Scope, d.Version).Count(&used).Error; e != nil {
 			return e
 		}
 		if used != 0 {
 			return ErrAgreementVersionPublished
 		}
-		if isReservedDiagnosticAgreementVersion(d.Version) {
+		if s.Scope != "" && d.Version == ApprovedDiagnosticAgreementVersion {
+			if d.AgreementContent != AgreementTemplate(s.Scope) {
+				return ErrAgreementReservedContent
+			}
+		} else if isReservedDiagnosticAgreementVersion(d.Version) {
 			if d.Summary != approvedDiagnosticAgreementSummary ||
 				!isDiagnosticReceiptAgreement(d.Version, AgreementContentHash(d.Body)) {
 				return ErrAgreementReservedContent
 			}
 		}
-		r = entity.AgreementRelease{DraftID: id, Revision: rev, Version: d.Version, Summary: d.Summary, Body: d.Body, PublishedAt: time.Now().UTC()}
+		r = entity.AgreementRelease{Scope: s.Scope, DraftID: id, Revision: rev, Version: d.Version, Summary: d.Summary, Body: d.Body, PublishedAt: time.Now().UTC()}
 		if e := tx.Create(&r).Error; e != nil {
 			return e
 		}
 		if e := tx.Model(&h).Update("release_id", r.ID).Error; e != nil {
 			return e
 		}
-		return (AgreementStore{DB: tx}).DeleteDraft(id)
+		return (AgreementStore{DB: tx, Scope: s.Scope}).DeleteDraft(id)
 	})
 	return
 }
 func (s AgreementStore) Current() (r entity.AgreementRelease, err error) {
-	err = s.DB.Joins("JOIN agreement_heads h ON h.id = 1 AND h.release_id = agreement_releases.id").First(&r).Error
-	return
+	if s.Scope == "" {
+		s.Scope = ClientKindExtension
+	}
+	head, e := publicationHead(s.DB, s.Scope, "")
+	if e != nil {
+		return r, e
+	}
+	return agreementDecisionRelease(s.DB, head)
 }
 
 // The public ID is never accepted as proof. Only this independently random, scoped
@@ -174,7 +190,7 @@ func (s AgreementStore) Enroll() (entity.AgreementDevice, string, error) {
 			return entity.AgreementDevice{}, "", err
 		}
 		secret := "agd_" + base64.RawURLEncoding.EncodeToString(raw[:])
-		d := entity.AgreementDevice{ID: id.String(), SecretHash: agreementDigest(secret), ClientKind: ClientKindUnknown}
+		d := entity.AgreementDevice{ID: id.String(), SecretHash: agreementDigest(secret), ClientKind: scopeKind(s.Scope)}
 		err = insert.Create(&d).Error
 		if err == nil {
 			return d, secret, nil
@@ -273,6 +289,11 @@ func (s AgreementStore) Status(c AgreementCredentials) (AgreementStatus, error) 
 }
 
 func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt entity.AgreementConsent, err error) {
+	// The old version-only endpoint cannot prove which of several v1.0
+	// documents was displayed. Typed installations use decisions + digest.
+	if s.Scope != "" {
+		return receipt, ErrAgreementConflict
+	}
 	if !agreementVersion.MatchString(version) {
 		return receipt, ErrAgreementInput
 	}
@@ -358,6 +379,11 @@ func agreementExamScopeAllowed(tx *gorm.DB, d entity.AgreementDevice) (bool, err
 // Preserve anonymous-to-proven ordinary account backfill. The caller has
 // already verified scope. Withdrawals never bind an installation.
 func bindAgreementConsent(tx *gorm.DB, d entity.AgreementDevice, owner *int32, kind string) error {
+	if d.ClientKind == ClientKindUnknown && (kind == ClientKindExtension || kind == AgreementNativeBrowser) {
+		if err := tx.Model(&d).Update("client_kind", kind).Error; err != nil {
+			return err
+		}
+	}
 	if d.UserID == nil && owner != nil {
 		if err := tx.Model(&d).Updates(map[string]any{"user_id": *owner, "client_kind": kind}).Error; err != nil {
 			return err

@@ -83,7 +83,10 @@ func TestWebAgreementConsentSeparatesBrowserAccountAndDevice(t *testing.T) {
 		return out
 	}
 
-	initial := requireBuiltInAgreementRelease(t, db)
+	initial, err := (service.AgreementStore{DB: db, Scope: service.AgreementWebUI}).Current()
+	if err != nil || initial.Body != service.AgreementTemplate(service.AgreementWebUI).Body {
+		t.Fatal("missing WebUI terms", err)
+	}
 	wantInitial := func(view webResponse, userID int32) {
 		t.Helper()
 		if view.Agreement == nil || view.Agreement.Version != initial.Version ||
@@ -96,7 +99,7 @@ func TestWebAgreementConsentSeparatesBrowserAccountAndDevice(t *testing.T) {
 	wantInitial(get(accountPath, authCookie(a)), a)
 	call(http.MethodPost, accountPath, "{}", site, http.StatusUnauthorized)
 
-	store := service.AgreementStore{DB: db}
+	store := service.AgreementStore{DB: db, Scope: service.AgreementWebUI}
 	publish := func(version, body string) entity.AgreementRelease {
 		t.Helper()
 		draft, err := store.SaveDraft(0, 0, entity.AgreementContent{Version: version, Summary: "Web consent fixture", Body: body})

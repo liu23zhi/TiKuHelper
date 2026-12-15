@@ -31,14 +31,7 @@ func ordinaryLoopbackAgreement(c *gin.Context, bundledGateway bool, gatewayProof
 			singleHeader(r.Header, "Forwarded", agreementGatewayMark) &&
 			singleHeader(r.Header, "X-Forwarded-Proto", "http")
 	}
-	for header := range r.Header {
-		header = strings.ToLower(header)
-		if header == "forwarded" || header == "x-real-ip" || header == "via" ||
-			header == "x-tiku-local-agreement" || strings.HasPrefix(header, "x-forwarded-") {
-			return false
-		}
-	}
-	return true
+	return directClientHeaders(r.Header)
 }
 
 func configLocalAgreementGatewayProof(proof string) string {

@@ -124,7 +124,46 @@ func agreementStore(c *gin.Context, op string) (service.AgreementStore, bool) {
 		agreementFail(c, op, errors.New("no db"))
 		return service.AgreementStore{}, false
 	}
-	return service.AgreementStore{DB: db.WithContext(c.Request.Context())}, true
+	scope := service.ClientKindExtension
+	admin := strings.HasPrefix(c.Request.URL.Path, "/api/admin/agreements")
+	if admin || op == "fetch" {
+		query, err := url.ParseQuery(c.Request.URL.RawQuery)
+		if err != nil && admin {
+			agreementFail(c, op, service.ErrAgreementInput)
+			return service.AgreementStore{}, false
+		}
+		if values, exists := query["scope"]; exists {
+			if len(values) != 1 || values[0] == "" || service.AgreementHeadID(values[0]) == 0 || values[0] == service.AgreementLegacy && !admin {
+				agreementFail(c, op, service.ErrAgreementInput)
+				return service.AgreementStore{}, false
+			}
+			scope = values[0]
+		}
+	}
+	if !admin {
+		values := c.Request.Header.Values("X-Client-Mode")
+		if len(values) > 0 {
+			if len(values) != 1 || (values[0] != service.ClientKindExtension && values[0] != service.AgreementNativeBrowser && values[0] != service.ClientKindExamClient) ||
+				c.Query("scope") != "" && c.Query("scope") != values[0] {
+				agreementFail(c, op, service.ErrAgreementInput)
+				return service.AgreementStore{}, false
+			}
+			scope = values[0]
+		}
+		if c.GetHeader("X-Script-Identity") != "" {
+			scope = service.ClientKindExamClient
+		}
+	}
+	if scope == service.AgreementLegacy && c.Request.Method != http.MethodGet {
+		agreementFail(c, op, service.ErrAgreementInput)
+		return service.AgreementStore{}, false
+	}
+	store, err := service.ClientAgreementStore(db.WithContext(c.Request.Context()), scope)
+	if err != nil {
+		agreementFail(c, op, err)
+		return service.AgreementStore{}, false
+	}
+	return store, true
 }
 func agreementTLS(c *gin.Context, op string) bool {
 	if c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey) {
@@ -134,7 +173,7 @@ func agreementTLS(c *gin.Context, op string) bool {
 	return false
 }
 func agreementProof(c *gin.Context) service.AgreementCredentials {
-	return service.AgreementCredentials{Secret: c.GetHeader(agreementDeviceHeader), Authorization: c.GetHeader("Authorization"), Identity: c.GetHeader("X-Script-Identity"), IP: agreementSource(c)}
+	return service.AgreementCredentials{BusinessDevice: c.GetHeader("X-Device-Id"), Secret: c.GetHeader(agreementDeviceHeader), Authorization: c.GetHeader("Authorization"), Identity: c.GetHeader("X-Script-Identity"), IP: agreementSource(c)}
 }
 func EnrollAgreementDevice(c *gin.Context) {
 	const op = "enroll"
@@ -178,7 +217,7 @@ func CurrentAgreement(c *gin.Context) {
 			return
 		}
 		need = &st.NeedsAcceptance
-		e = s.DB.Where("version = ?", st.Version).First(&r).Error
+		e = s.DB.Where("client_scope = ? AND version = ?", s.StoredScope(), st.Version).First(&r).Error
 	} else {
 		r, e = s.Current()
 	}
@@ -273,7 +312,7 @@ func agreementAdmin(name string, action int32, op agreementAdminOp) gin.HandlerF
 		}
 		e := s.DB.Transaction(func(tx *gorm.DB) error {
 			var err error
-			out, err = op(c, service.AgreementStore{DB: tx})
+			out, err = op(c, service.AgreementStore{DB: tx, Scope: s.Scope})
 			if err != nil {
 				failureStage = "query"
 				return err
@@ -324,7 +363,7 @@ var AgreementDrafts = agreementAdmin("list_drafts", logActionSearch, func(c *gin
 		return nil, e
 	}
 	var rows []entity.AgreementDraft
-	e = s.DB.Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
+	e = s.DB.Where("client_scope = ?", s.StoredScope()).Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
 	return rows, e
 })
 var AgreementDraftPreview = agreementAdmin("preview", logActionSearch, func(c *gin.Context, s service.AgreementStore) (any, error) {
@@ -333,7 +372,7 @@ var AgreementDraftPreview = agreementAdmin("preview", logActionSearch, func(c *g
 		return nil, e
 	}
 	var d entity.AgreementDraft
-	e = s.DB.First(&d, id).Error
+	e = s.DB.Where("client_scope = ?", s.StoredScope()).First(&d, id).Error
 	return gin.H{"draft": d, "type": "user_agreement", "audience": "all_devices"}, e
 })
 
@@ -388,7 +427,7 @@ var AgreementHistory = agreementAdmin("history", logActionSearch, func(c *gin.Co
 		return nil, e
 	}
 	var rows []entity.AgreementRelease
-	e = s.DB.Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
+	e = s.DB.Where("client_scope = ?", s.StoredScope()).Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
 	return rows, e
 })
 
@@ -420,10 +459,10 @@ func init() {
 		var oldRelease, newRelease entity.AgreementRelease
 		// 分两次查是为了把「哪一侧缺失」体现在错误上：只报一个 not_found
 		// 会让管理员在两版之间反复猜。
-		if e := s.DB.First(&oldRelease, from).Error; e != nil {
+		if e := s.DB.Where("client_scope = ?", s.StoredScope()).First(&oldRelease, from).Error; e != nil {
 			return nil, fmt.Errorf("from 版本不存在：%w", e)
 		}
-		if e := s.DB.First(&newRelease, to).Error; e != nil {
+		if e := s.DB.Where("client_scope = ?", s.StoredScope()).First(&newRelease, to).Error; e != nil {
 			return nil, fmt.Errorf("to 版本不存在：%w", e)
 		}
 		diff := service.DiffAgreementBody(oldRelease.Body, newRelease.Body)
@@ -459,7 +498,7 @@ var AgreementReleaseDetail = agreementAdmin("release", logActionSearch, func(c *
 		return nil, e
 	}
 	var r entity.AgreementRelease
-	e = s.DB.First(&r, id).Error
+	e = s.DB.Where("client_scope = ?", s.StoredScope()).First(&r, id).Error
 	return r, e
 })
 
@@ -468,7 +507,7 @@ var CopyAgreementReleaseToDraft = agreementAdmin("copy_to_draft", logActionCreat
 	if e != nil {
 		return nil, e
 	}
-	if c.Request.ContentLength != 0 || c.Request.URL.RawQuery != "" {
+	if c.Request.ContentLength != 0 || (c.Request.URL.RawQuery != "" && (len(c.Request.URL.Query()) != 1 || c.Query("scope") == "")) {
 		return nil, service.ErrAgreementInput
 	}
 	return s.CopyReleaseToDraft(id)
@@ -554,7 +593,7 @@ var BatchDeleteAgreementDrafts = agreementAdmin("batch_delete", logActionDelete,
 		}
 		seen[id] = true
 	}
-	res := s.DB.Where("id IN ?", in.IDs).Delete(&entity.AgreementDraft{})
+	res := s.DB.Where("client_scope = ? AND id IN ?", s.StoredScope(), in.IDs).Delete(&entity.AgreementDraft{})
 	if res.Error != nil {
 		return nil, res.Error
 	}

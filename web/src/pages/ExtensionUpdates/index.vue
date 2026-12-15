@@ -49,6 +49,7 @@
     <div class="extension-source-grid">
       <ExtensionSourceStatus v-for="source in sources" :key="pageEpoch + ':' + source.source" :source="source" :disabled="busy || dirty || !loaded" :refreshing="refreshing === source.source" :onRefresh="pageEntry.bind(refresh)" />
     </div>
+    <ExtensionTestPanel v-if="canManage()" :key="'test:' + pageEpoch" :is-current="capturePage()" />
   </div>
 </template>
 
@@ -60,6 +61,7 @@ import { message } from 'ant-design-vue'
 import { getExtensionUpdateConfig, saveExtensionUpdateConfig, refreshExtensionUpdate } from '@/api/ExtensionUpdateApi'
 import { extensionDatabasePayload, normalizeExtensionConfig, normalizeExtensionOverrides, normalizeExtensionSources, getExtensionConfigValidation, extensionIntervalToMinutes, splitExtensionInterval, EXTENSION_INTERVAL_MAX_MINUTES, EXTENSION_INTERVAL_UNITS } from '@/utils/extensionUpdateHelpers.mjs'
 import ExtensionSourceStatus from './ExtensionSourceStatus.vue'
+import ExtensionTestPanel from './ExtensionTestPanel.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 

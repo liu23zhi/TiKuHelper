@@ -27,6 +27,8 @@ func TestScriptVersionUploadAndHistoryRoutesKeepReleasesIndependent(t *testing.T
 	if err := db.Create([]entity.User{admin, member}).Error; err != nil {
 		t.Fatal(err)
 	}
+	signWebUIForTest(t, router, admin.ID, util.GenerateJwtForUser(admin.ID, admin.Password))
+	signWebUIForTest(t, router, member.ID, util.GenerateJwtForUser(member.ID, member.Password))
 	const versions = "/api/script-versions"
 	request := func(method, path string, user *entity.User, body *bytes.Buffer, contentType string, want int) *httptest.ResponseRecorder {
 		t.Helper()

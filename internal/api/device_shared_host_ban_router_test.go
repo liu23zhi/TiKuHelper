@@ -62,6 +62,8 @@ func TestSharedOrdinaryHostBanStopsBothBrowserInstancesAndKeepsHistory(t *testin
 		t.Fatal(err)
 	}
 	adminAuth := util.GenerateJwtForUserSession(admin.ID, admin.Password, admin.LoginSessionID)
+	signWebUIForTest(t, r, account.ID, webAuth)
+	signWebUIForTest(t, r, admin.ID, adminAuth)
 	request := func(method, path, auth, device, instance, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

@@ -12,6 +12,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/registry"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
@@ -35,6 +36,8 @@ func TestQuietSQLiteUserPUTWithRealAuth(t *testing.T) {
 	if err := db.Create(&[]entity.User{admin, regular, target}).Error; err != nil {
 		t.Fatal(err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, admin.ID, regular.ID)
 	router := gin.New()
 	router.PUT("/api/user/:id", controller.Auth, controller.UpdateUser)
 	request := func(operator *entity.User, payload string) *httptest.ResponseRecorder {

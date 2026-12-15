@@ -6,7 +6,7 @@ const { nextTick } = require('vue')
 
 const Support = require('../../src/pages/AgreementSupport/index.vue')
 const contactsPath = '/api/agreements/contacts'
-const releasePath = '/api/agreements/current'
+const releasePath = '/api/agreements/current?scope=webui'
 const originalFetch = global.fetch
 let wrapper
 
@@ -101,6 +101,24 @@ test('empty contacts and unpublished agreement are not connection failures', asy
   assert.match(section('agreement-support-release').text(), /尚未发布正式协议/)
   assert.equal(wrapper.find('[data-agreement-support-retry]').exists(), false)
   assert.deepEqual(calls, [contactsPath, releasePath])
+})
+
+test('the public page switches between four live notices and ignores a late previous body', async () => {
+  const stale = deferred()
+  const calls = open({
+    [contactsPath]: [result(200, { channels: [] })],
+    [releasePath]: [stale.promise],
+    '/api/agreements/current?scope=native_browser': [result(200, { version: 'v1.0', body: '多浏览器正文' })],
+  })
+  await settle()
+  const selector = wrapper.get('#agreement-public-scope')
+  assert.deepEqual(selector.findAll('option').map(item => item.element.value), ['webui', 'extension', 'native_browser', 'exam_client'])
+  await selector.setValue('native_browser')
+  await settle()
+  stale.resolve(result(200, { version: 'v1.0', body: '另一协议' }))
+  await settle()
+  assert.equal(wrapper.get('pre').text(), '多浏览器正文')
+  assert.deepEqual(calls, [contactsPath, releasePath, '/api/agreements/current?scope=native_browser'])
 })
 
 test('leaving the page aborts pending public reads', async () => {

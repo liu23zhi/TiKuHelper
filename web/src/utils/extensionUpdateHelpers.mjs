@@ -88,3 +88,45 @@ export function formatExtensionTime(value) {
   const date = new Date(value)
   return value && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '-'
 }
+
+export function validateExtensionTestFile(file) {
+  if (!file || typeof file.name !== 'string' || !/\.(?:zip|crx)$/i.test(file.name)) return '请选择浏览器扩展 ZIP 或已签名 CRX。'
+  if (!Number.isSafeInteger(file.size) || file.size <= 0) return '测试包不能为空。'
+  if (file.size > 32 * 1024 * 1024) return '测试包不能超过 32 MiB。'
+  return ''
+}
+
+// ZIP 封装后摘要会变化。只把实际下发的包信息交给界面和启停请求。
+export function normalizeExtensionTestState(data) {
+  if (typeof data?.enabled !== 'boolean') return null
+  const { enabled, release } = data
+  if (release === null) return enabled ? null : { enabled, release }
+  if (release?.source !== 'test' || !['zip', 'crx'].includes(release.format)) return null
+  const { extensionId, name, version, sha256, size, updatedAt, format, ordinaryNative } = release
+  if (typeof extensionId !== 'string' || !/^[a-p]{32}$/.test(extensionId) ||
+      typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256) ||
+      typeof version !== 'string' || !/^\d+(?:\.\d+){0,3}$/.test(version) ||
+      typeof name !== 'string' || !name.trim() || !Number.isSafeInteger(size) || size <= 0 ||
+      typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) return null
+  return { enabled, release: { extensionId, name, version, sha256, size, updatedAt, format, ordinaryNative } }
+}
+
+export function windowsBrowserSupport(release) {
+  const supported = release?.ordinaryNative
+  return typeof supported === 'boolean' ? (supported ? '支持' : '不支持') : '尚未确认'
+}
+
+export function extensionTestFailure(response) {
+  switch (response?.data?.code) {
+    case 'invalid_request': return '测试包请求格式不正确，请刷新后重试。'
+    case 'invalid_extension_test_package': return '校验失败，请上传支持 Windows 多浏览器的浏览器扩展 ZIP 或已签名 CRX。'
+    case 'extension_test_too_large': return '测试包不能超过 32 MiB。'
+    case 'extension_test_unavailable': return '暂无可用的测试包，请刷新测试状态。'
+    case 'extension_test_changed': return '测试包已变更，请刷新并重新核对下发包 SHA-256。'
+    case 'extension_test_storage': return '测试包存储暂不可用，请稍后刷新。'
+    case 'extension_test_private_only': return '仅允许从本机回环或局域网私有 IPv4 地址使用测试包。'
+  }
+  if (response?.status === 413) return '测试包超过服务器允许的上传大小。'
+  if (response?.status === 403) return '当前账号没有测试包管理权限。'
+  return '暂时无法确认测试包状态，请刷新核对后再操作。'
+}

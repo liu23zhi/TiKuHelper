@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
@@ -21,6 +22,8 @@ func TestSMSLoginReplacesPasswordSessionAndLogoutRevokesIt(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, user.ID)
 	previous := util.GenerateJwtForUserSession(user.ID, user.Password, user.LoginSessionID)
 	originalConsume, originalVerify := consumeCaptchaTokenWithDB, verifySMSCodeWithDB
 	t.Cleanup(func() { consumeCaptchaTokenWithDB, verifySMSCodeWithDB = originalConsume, originalVerify })
@@ -75,6 +78,8 @@ func TestUserSessionHeartbeatDoesNotWrite(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, user.ID)
 	writes := 0
 	if err := db.Callback().Update().Before("gorm:update").Register("count_heartbeat_updates", func(*gorm.DB) { writes++ }); err != nil {
 		t.Fatal(err)

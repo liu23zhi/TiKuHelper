@@ -40,7 +40,7 @@ func TestDiagnosticReceiptRoutesDoNotTreatOldOrLookalikeAgreementAsConsent(t *te
 	seedHostAccount(t, db, 927, key, 4)
 	const base = "/api/extension-logs"
 	authorization := "Bearer " + key
-	s := service.AgreementStore{DB: db}
+	s := service.AgreementStore{DB: db, Scope: service.ClientKindExtension}
 	_, proof, err := s.Enroll()
 	if err != nil {
 		t.Fatal(err)
@@ -72,9 +72,8 @@ func TestDiagnosticReceiptRoutesDoNotTreatOldOrLookalikeAgreementAsConsent(t *te
 	if err = db.Model(&original).Updates(map[string]any{"summary": "Archive", "body": "private fixture lookalike"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Accept(service.AgreementCredentials{Secret: proof, Authorization: authorization, IP: "127.0.0.1"}, original.Version); err != nil {
-		t.Fatal(err)
-	}
+	original.Body = "private fixture lookalike"
+	call("POST", "/api/agreements/decisions", extensionAcceptance(original), 200)
 	wantDisabled()
 	legacy := diagnosticFixtureRequest(r, "GET", base+"/policy?mode=extension", authorization, "", "")
 	if legacy.Code != 200 || !strings.Contains(legacy.Body.String(), `"enabled":false`) {
@@ -111,9 +110,10 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 		t.Fatal(e)
 	}
 	jwt := util.GenerateJwtForUser(929, password)
+	signWebUIForTest(t, r, 929, jwt)
 	const base = "/api/extension-logs"
 	const admin = "/api/admin/extension-logs"
-	s := service.AgreementStore{DB: db}
+	s := service.AgreementStore{DB: db, Scope: service.ClientKindExtension}
 	if _, err := s.SetPublicContacts(service.AgreementContacts{Channels: []service.AgreementContact{{Kind: "email", Value: "fixture@example.invalid"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +146,10 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 		t.Fatalf("unconfirmed upload created logs: %v", err)
 	}
 	check("POST", "/api/agreements/consents", auth, proof, `{"version":"v1.3-extension"}`, 409)
-	// A v1.0 decision for any previous text cannot sign the automatic Windows notice.
+	// Another audience or an earlier release cannot sign the extension notice.
 	for _, previous := range []string{
+		service.NativeBrowserAgreementHash, service.WebUIAgreementHash, service.ExamAgreementHash,
+		"3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0",
 		"30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305",
 		"bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed",
 		"93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2",
@@ -155,7 +157,8 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 		check("POST", "/api/agreements/decisions", auth, proof, `{"version":"v1.0","content_hash":"`+previous+`","action":"accept","epoch":0,"request_id":"64ef81d0-bda3-4208-bd95-295886c0f819"}`, 409)
 	}
 	policy(`{"enabled":false,"transport":"receipt-v1"}`)
-	check("POST", "/api/agreements/consents", auth, proof, `{"version":"`+current.Version+`"}`, 200)
+	check("POST", "/api/agreements/consents", auth, proof, `{"version":"`+current.Version+`"}`, 409)
+	check("POST", "/api/agreements/decisions", auth, proof, extensionAcceptance(current), 200)
 	policy(`{"enabled":true,"transport":"receipt-v1"}`)
 	check("POST", base+"/batches", auth, "", diagnosticFixtureBody, 401)
 	check("POST", base+"/batches", auth, "", ambiguousTime, 401)
@@ -301,6 +304,7 @@ func TestDiagnosticUnifiedRoutesPageAndExportSameSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth := util.GenerateJwtForUser(actor, owned)
+	signWebUIForTest(t, r, actor, auth)
 	src := extensionlogs.New("logs")
 	meta := extensionlogs.Session{Mode: "extension", Version: "1.2.3", DeviceID: "mixed-owned-device",
 		LaunchID: "11111111-1111-4111-8111-111111111111"}
@@ -357,6 +361,7 @@ func TestAdminDiagnosticListRecoversReadableRowsWithoutHidingDamage(t *testing.T
 		t.Fatal(err)
 	}
 	token := util.GenerateJwtForUser(admin.ID, admin.Password)
+	signWebUIForTest(t, r, admin.ID, token)
 	const route = "/api/admin/extension-logs/receipts"
 	const dir = "logs/client/.diagnostic-receipts"
 	if err := os.MkdirAll(dir, 0700); err != nil {

@@ -26,6 +26,7 @@ type extensionManifest struct {
 	Name            string `json:"name"`
 	Version         string `json:"version"`
 	ManifestVersion int    `json:"manifest_version"`
+	OrdinaryNative  bool   `json:"-"`
 }
 
 type crxField struct {
@@ -36,24 +37,46 @@ type crxField struct {
 // CRX3 signs the signed-header length, signed header, and ZIP together. A valid
 // matching developer proof binds the requested store ID to the whole archive.
 func validateExtensionCRX(data []byte, expectedID string) (extensionManifest, error) {
-	var manifest extensionManifest
+	// Store downloads always require their configured ID. Only an explicitly
+	// uploaded test package discovers its own ID from the signed header.
+	if !validExtensionID(expectedID) {
+		return extensionManifest{}, errors.New("invalid expected extension ID")
+	}
+	verified, err := verifyCRX3(data, expectedID)
+	if err != nil {
+		return extensionManifest{}, err
+	}
+	return readExtensionManifest(verified.archive)
+}
+
+type verifiedCRX3 struct {
+	id      string
+	archive []byte
+	rsaKey  []byte
+}
+
+func verifyCRX3(data []byte, expectedID string) (verifiedCRX3, error) {
+	var verified verifiedCRX3
 	if len(data) < 12 || len(data) > maxExtensionBytes || string(data[:4]) != "Cr24" || binary.LittleEndian.Uint32(data[4:8]) != 3 {
-		return manifest, errors.New("invalid CRX3 package")
+		return verified, errors.New("invalid CRX3 package")
 	}
 	headerSize := uint64(binary.LittleEndian.Uint32(data[8:12]))
 	if headerSize > 1<<20 || headerSize+12 >= uint64(len(data)) {
-		return manifest, errors.New("invalid CRX3 header")
+		return verified, errors.New("invalid CRX3 header")
 	}
 	offset := int(headerSize + 12)
 	fields, err := parseCRXFields(data[12:offset])
+	if expectedID == "" && len(fields) > 32 {
+		return verified, errors.New("too many test extension proofs")
+	}
 	if err != nil {
-		return manifest, err
+		return verified, err
 	}
 	var signed []byte
 	for _, field := range fields {
 		if field.number == 10000 {
 			if signed != nil {
-				return manifest, errors.New("duplicate CRX3 signed header")
+				return verified, errors.New("duplicate CRX3 signed header")
 			}
 			signed = field.data
 		}
@@ -63,14 +86,15 @@ func validateExtensionCRX(data []byte, expectedID string) (extensionManifest, er
 	for _, field := range signedFields {
 		if field.number == 1 {
 			if extensionKey != nil {
-				return manifest, errors.New("duplicate CRX3 extension ID")
+				return verified, errors.New("duplicate CRX3 extension ID")
 			}
 			extensionKey = field.data
 		}
 	}
-	if err != nil || len(extensionKey) != 16 || extensionID(extensionKey) != expectedID {
-		return manifest, errors.New("CRX3 extension ID mismatch")
+	if err != nil || len(extensionKey) != 16 || (expectedID != "" && extensionID(extensionKey) != expectedID) {
+		return verified, errors.New("CRX3 extension ID mismatch")
 	}
+	verified.id = extensionID(extensionKey)
 	hash := sha256.New()
 	hash.Write([]byte("CRX3 SignedData\x00"))
 	var size [4]byte
@@ -90,40 +114,54 @@ func validateExtensionCRX(data []byte, expectedID string) (extensionManifest, er
 			switch item.number {
 			case 1:
 				if publicKey != nil {
-					return manifest, errors.New("duplicate CRX3 proof public key")
+					return verified, errors.New("duplicate CRX3 proof public key")
 				}
 				publicKey = item.data
 			case 2:
 				if signature != nil {
-					return manifest, errors.New("duplicate CRX3 proof signature")
+					return verified, errors.New("duplicate CRX3 proof signature")
 				}
 				signature = item.data
 			}
 		}
 		if err != nil || len(publicKey) == 0 || len(signature) == 0 {
-			return manifest, errors.New("invalid CRX3 proof")
+			return verified, errors.New("invalid CRX3 proof")
 		}
 		key, err := x509.ParsePKIXPublicKey(publicKey)
 		if err != nil {
-			return manifest, errors.New("invalid CRX3 public key")
+			return verified, errors.New("invalid CRX3 public key")
 		}
 		valid := false
 		switch pub := key.(type) {
 		case *rsa.PublicKey:
+			if expectedID == "" && (pub.N.BitLen() < 2048 || pub.N.BitLen() > 8192) {
+				return verified, errors.New("invalid test extension RSA size")
+			}
 			valid = field.number == 2 && rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, signature) == nil
 		case *ecdsa.PublicKey:
 			valid = field.number == 3 && ecdsa.VerifyASN1(pub, digest, signature)
 		}
 		if !valid {
-			return manifest, errors.New("CRX3 signature verification failed")
+			return verified, errors.New("CRX3 signature verification failed")
 		}
 		keyHash := sha256.Sum256(publicKey)
-		matched = matched || extensionID(keyHash[:16]) == expectedID
+		if extensionID(keyHash[:16]) == verified.id {
+			matched = true
+			if field.number == 2 {
+				verified.rsaKey = publicKey
+			}
+		}
 	}
 	if !matched {
-		return manifest, errors.New("CRX3 matching developer proof is missing")
+		return verified, errors.New("CRX3 matching developer proof is missing")
 	}
-	archive, err := zip.NewReader(bytes.NewReader(data[offset:]), int64(len(data)-offset))
+	verified.archive = data[offset:]
+	return verified, nil
+}
+
+func readExtensionManifest(data []byte) (extensionManifest, error) {
+	var manifest extensionManifest
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil || len(archive.File) > 512 {
 		return manifest, errors.New("invalid extension ZIP")
 	}
@@ -151,6 +189,7 @@ func validateExtensionCRX(data []byte, expectedID string) (extensionManifest, er
 		if readErr != nil || closeErr != nil || len(payload) > 1<<20 || json.Unmarshal(payload, &manifest) != nil {
 			return manifest, errors.New("invalid extension manifest")
 		}
+		manifest.OrdinaryNative = supportsOrdinaryNative(payload)
 	}
 	if !seen["manifest.json"] || manifest.ManifestVersion != 3 || manifest.Name == "" || compareExtensionVersions(manifest.Version, manifest.Version) != 0 {
 		return manifest, errors.New("invalid Manifest V3 extension")

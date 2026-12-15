@@ -63,6 +63,8 @@ func TestOwnerCanWithdrawOnlyOwnExamDiagnosticConsentWithoutALiveLease(t *testin
 	}
 	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
 	SetAPIRouter(router)
+	signWebUIForTest(t, router, ownerID, ownerJWT)
+	signWebUIForTest(t, router, otherID, otherJWT)
 	call := func(method, target, auth, body, ct, site string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
@@ -92,7 +94,7 @@ func TestOwnerCanWithdrawOnlyOwnExamDiagnosticConsentWithoutALiveLease(t *testin
 		t.Fatal("plaintext must reject before auth cookie refresh")
 	}
 
-	store := service.AgreementStore{DB: db}
+	store := service.AgreementStore{DB: db, Scope: service.ClientKindExamClient}
 	publish := func(doc entity.AgreementContent) entity.AgreementRelease {
 		t.Helper()
 		d, e := store.SaveDraft(0, 0, doc)
@@ -105,7 +107,7 @@ func TestOwnerCanWithdrawOnlyOwnExamDiagnosticConsentWithoutALiveLease(t *testin
 		}
 		return r
 	}
-	release := requireBuiltInAgreementRelease(t, db)
+	release := requireBuiltInAgreementRelease(t, db, service.ClientKindExamClient)
 	now := time.Now().UTC().Truncate(time.Second)
 	makeState := func(id int32, deviceKind, decisionKind string, releaseID int64, epoch int64, action string) (entity.AgreementDevice, entity.AgreementConsent) {
 		t.Helper()

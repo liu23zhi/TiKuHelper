@@ -322,6 +322,26 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 			assertBody(first, string(wantReceipt))
 		}
 	}
+	// Private HTTP changes only the transport. Exercise the real consent,
+	// credential and receipt store for all three client types. The duplicate
+	// writes below must produce the very same receipt without adding rows.
+	if !forRestart {
+		for _, fx := range []fixture{fixtures[0], fixtures[1], exam} {
+			_, _, _, payload := batch(fx, 1)
+			reference := call(http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, payload, http.StatusOK)
+			for _, host := range []string{"http://127.0.0.1:8060", "http://192.168.100.20:8680"} {
+				policy := callAt(host, http.MethodGet, receiptBase+"/receipt-policy?mode="+fx.mode, fx.token, fx.proof, fx.identity, "", http.StatusOK)
+				assertBody(policy, `{"enabled":true,"transport":"receipt-v1"}`)
+				replay := callAt(host, http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, payload, http.StatusOK)
+				if replay.Body.String() != reference.Body.String() {
+					t.Fatalf("private transport changed %s receipt", fx.mode)
+				}
+				callFrom("203.0.113.9", host, http.MethodPost, receiptBase+"/batches", fx.token, fx.proof, fx.identity, payload, http.StatusNotFound)
+			}
+		}
+		callAt("http://192.168.100.20:8680", http.MethodGet, decisionPath, exam.token, exam.proof, exam.identity, "", http.StatusOK)
+		assertBody(callAt("http://192.168.100.20:8680", http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, strings.Repeat("72", 32), nextExam, http.StatusUnauthorized), unauthorized)
+	}
 	wrongIdentity := strings.Repeat("72", 32)
 	assertBody(call(http.MethodGet, examPolicy, exam.token, exam.proof, wrongIdentity, "", http.StatusUnauthorized), unauthorized)
 	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, wrongIdentity, nextExam, http.StatusUnauthorized), unauthorized)
@@ -329,6 +349,9 @@ func writeDiagnosticModeFixtures(t *testing.T, forRestart bool) diagnosticModeRe
 	assertBody(call(http.MethodGet, examPolicy, exam.token, exam.proof, exam.identity, "", http.StatusOK), disabled)
 	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, firstExam, http.StatusForbidden), denied)
 	assertBody(call(http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, nextExam, http.StatusForbidden), denied)
+	if !forRestart {
+		assertBody(callAt("http://127.0.0.1:8060", http.MethodPost, receiptBase+"/batches", exam.token, exam.proof, exam.identity, nextExam, http.StatusForbidden), denied)
+	}
 	if err := db.Where("script_id = ?", script.ID).First(&afterLease).Error; err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ func ScriptDiagnosticReady(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	if r.TLS == nil && (!c.GetBool(scriptProxyHTTPSKey) || len(r.Header.Values("X-Forwarded-Proto")) != 1) {
+	if r.TLS == nil && !c.GetBool(privateClientHTTPKey) && (!c.GetBool(scriptProxyHTTPSKey) || len(r.Header.Values("X-Forwarded-Proto")) != 1) {
 		c.JSON(http.StatusForbidden, gin.H{"code": "https_required"})
 		return
 	}

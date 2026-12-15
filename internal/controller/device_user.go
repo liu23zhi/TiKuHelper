@@ -103,15 +103,17 @@ func deviceUserDB(c *gin.Context) *gorm.DB {
 //
 // 不复用 entity.AccountDeviceBinding：见文件头的说明（A1 才会加那 5 列）。
 type deviceUserBindingRow struct {
-	ID            int64      `gorm:"column:id"`
-	DeviceID      string     `gorm:"column:device_id"`
-	DeviceLabel   string     `gorm:"column:device_label"`
-	FirstIP       string     `gorm:"column:first_ip"`
-	LastIP        string     `gorm:"column:last_ip"`
-	FirstSeenAt   *time.Time `gorm:"column:first_seen_at"`
-	LastSeenAt    *time.Time `gorm:"column:last_seen_at"`
-	RevokedAt     *time.Time `gorm:"column:revoked_at"`
-	RevokedReason string     `gorm:"column:revoked_reason"`
+	SessionCount      int32      `gorm:"column:session_count"`
+	SessionReportedAt *time.Time `gorm:"column:session_reported_at"`
+	ID                int64      `gorm:"column:id"`
+	DeviceID          string     `gorm:"column:device_id"`
+	DeviceLabel       string     `gorm:"column:device_label"`
+	FirstIP           string     `gorm:"column:first_ip"`
+	LastIP            string     `gorm:"column:last_ip"`
+	FirstSeenAt       *time.Time `gorm:"column:first_seen_at"`
+	LastSeenAt        *time.Time `gorm:"column:last_seen_at"`
+	RevokedAt         *time.Time `gorm:"column:revoked_at"`
+	RevokedReason     string     `gorm:"column:revoked_reason"`
 }
 
 // deviceUserColumnState 记录 A1 那几列在当前库上是否存在。
@@ -177,6 +179,7 @@ func deviceUserBlocksTableAvailable(db *gorm.DB) bool {
 
 // deviceUserDeviceItem 是响应里的单台设备。
 type deviceUserDeviceItem struct {
+	service.DeviceClientInfo
 	ID            int64      `json:"id"`
 	DeviceID      string     `json:"deviceId"`
 	DeviceLabel   string     `json:"deviceLabel"`
@@ -280,7 +283,7 @@ func deviceUserFindBinding(db *gorm.DB, userID int32, id int64) (*deviceUserBind
 	state := deviceUserReadColumnState(db)
 	var row deviceUserBindingRow
 	err := service.VisibleDeviceHistory(db, db.Table(entity.TableNameAccountDeviceBinding)).
-		Select(deviceUserBindingSelect(state)).
+		Select(deviceUserBindingSelect(state)+", "+service.DeviceSessionColumns(db)).
 		Where("id = ? AND user_id = ?", id, userID).
 		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -359,7 +362,7 @@ func deviceUserHistoryView(db *gorm.DB, userID int32, asOf time.Time) (gin.H, er
 
 	var rows []deviceUserBindingRow
 	if err := service.VisibleDeviceHistory(db, db.Table(entity.TableNameAccountDeviceBinding)).
-		Select(deviceUserBindingSelect(state)).
+		Select(deviceUserBindingSelect(state)+", "+service.DeviceSessionColumns(db)).
 		Where("user_id = ?", userID).
 		Order(deviceUserListOrder(state)).
 		Find(&rows).Error; err != nil {
@@ -405,6 +408,7 @@ func deviceUserHistoryView(db *gorm.DB, userID int32, asOf time.Time) (gin.H, er
 			item.Status = deviceUserStatusActive
 			active++
 		}
+		item.DeviceClientInfo = service.DeviceClientForList(row.SessionCount, row.SessionReportedAt, row.LastSeenAt, item.Status == deviceUserStatusActive, asOf)
 		item.StatusText = deviceUserStatusText(item.Status)
 		item.Removable = item.Status == deviceUserStatusActive && state.hasRevoked
 		item.Blockable = !item.Blocked && canBlock
@@ -1020,27 +1024,6 @@ func UserDeviceLimitPut(c *gin.Context) {
 // device_limit 全是 0（不限），那等于上线瞬间所有 exe 首页都显示「设备已满」。
 const DeviceQuotaUnlimitedAvailable = -1
 
-// deviceQuotaColumnState 记录配额明细字段在**当前库**上是否存在。
-//
-// 与 deviceUserReadColumnState 分开写（不复用）：那个结构服务于上面六个既有
-// handler 的 SELECT 拼装，往里加字段会改变它们的查询语句 —— 本批次不能碰它们。
-type deviceQuotaColumnState struct {
-	hasLabel             bool // device_label
-	hasSessionCount      bool // session_count（141 §3.1 新增）
-	hasSessionReportedAt bool // session_reported_at（141 §5.4 新增）
-}
-
-func deviceQuotaReadColumnState(db *gorm.DB) deviceQuotaColumnState {
-	var state deviceQuotaColumnState
-	if db == nil || !db.Migrator().HasTable(entity.TableNameAccountDeviceBinding) {
-		return state
-	}
-	state.hasLabel = db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "device_label")
-	state.hasSessionCount = db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "session_count")
-	state.hasSessionReportedAt = state.hasSessionCount && db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "session_reported_at")
-	return state
-}
-
 // deviceQuotaBindingRow 是配额视图里的一行（只取展示需要的列）。
 type deviceQuotaBindingRow struct {
 	DeviceID string `gorm:"column:device_id"`
@@ -1057,6 +1040,7 @@ type deviceQuotaBindingRow struct {
 // 且带 sessionCount）：既有那个是 Web「我的设备」列表的口径，本项是 exe 首页
 // 的配额口径，两者要的信息不同，混用一个结构会让任一方改动都波及另一方。
 type deviceQuotaDeviceItem struct {
+	ClientMode   string     `json:"clientMode,omitempty"`
 	DeviceID     string     `json:"deviceId"`
 	Label        string     `json:"label"`
 	SessionCount int32      `json:"sessionCount"`
@@ -1141,26 +1125,17 @@ func DeviceQuota(c *gin.Context) {
 	var used int64
 	devices := []deviceQuotaDeviceItem{}
 	if schemaReady {
-		state := deviceQuotaReadColumnState(db)
 		current := deviceQuotaNormalizeDeviceID(c.Request.Header.Get("X-Device-Id"))
 
 		// 只取**未撤销**的行：已撤销的设备不占槽位（137 §3.2），把它们列进
 		// 「当前占用」会让 len(devices) 与 used 的关系彻底失真。
 		// 历史行由「我的设备」列表（UserDevices）负责展示。
 		label := "'' AS device_label"
-		if state.hasLabel {
+		if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "device_label") {
 			label = "device_label AS device_label"
 		}
-		sessionCount := "0 AS session_count"
-		if state.hasSessionCount {
-			sessionCount = "COALESCE(session_count, 0) AS session_count"
-		}
-		reportedAt := "NULL AS session_reported_at"
-		if state.hasSessionReportedAt {
-			reportedAt = "session_reported_at AS session_reported_at"
-		}
 		query := db.Table(entity.TableNameAccountDeviceBinding).
-			Select("device_id AS device_id, "+label+", "+sessionCount+", "+reportedAt+", last_seen_at AS last_seen_at").
+			Select("device_id AS device_id, "+label+", "+service.DeviceSessionColumns(db)+", last_seen_at AS last_seen_at").
 			Where("user_id = ?", operator.ID)
 		query = service.ActiveOrdinaryDeviceBindings(db, query)
 		var rows []deviceQuotaBindingRow
@@ -1170,9 +1145,14 @@ func DeviceQuota(c *gin.Context) {
 		}
 		now := time.Now()
 		for _, row := range rows {
-			sessions := service.DeviceSessionCountForQuota(row.SessionCount, row.SessionReportedAt, row.LastSeenAt, now)
+			info := service.DeviceClientForList(row.SessionCount, row.SessionReportedAt, row.LastSeenAt, true, now)
+			var sessions int32
+			if info.SessionCount != nil {
+				sessions = *info.SessionCount
+			}
 			used = service.AddDeviceSlots(used, sessions)
 			devices = append(devices, deviceQuotaDeviceItem{
+				ClientMode:   info.ClientMode,
 				DeviceID:     row.DeviceID,
 				Label:        row.DeviceLabel,
 				SessionCount: sessions,

@@ -2,8 +2,42 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { extensionDatabasePayload, normalizeExtensionConfig, normalizeExtensionOverrides, validateExtensionConfig, normalizeExtensionSources, extensionStatusText, formatExtensionSize, formatExtensionTime, extensionIntervalToMinutes, splitExtensionInterval, EXTENSION_INTERVAL_MAX_MINUTES } from './extensionUpdateHelpers.mjs'
+import { extensionTestFailure, normalizeExtensionTestState, validateExtensionTestFile, windowsBrowserSupport } from './extensionUpdateHelpers.mjs'
 
 const edgeId = 'lcmeenlnjihhjcjoakekikoaldigonac'
+
+test('only validated test release metadata can be displayed or enabled', () => {
+  const release = { source: 'test', name: '浏览器扩展', format: 'zip', extensionId: edgeId, ordinaryNative: true,
+    version: '6.3.0', size: 1024, updatedAt: '2026-12-01T08:00:00Z', sha256: 'a'.repeat(64),
+    downloadUrl: 'not a link', originalSha256: 'b'.repeat(64) }
+  const state = normalizeExtensionTestState({ enabled: false, release })
+  assert.equal(state.release.sha256, release.sha256)
+  assert.equal(state.release.originalSha256, undefined)
+  assert.equal(state.release.downloadUrl, undefined)
+  assert.equal(windowsBrowserSupport(state.release), '支持')
+  assert.equal(windowsBrowserSupport({ ordinaryNative: false }), '不支持')
+  assert.equal(windowsBrowserSupport({ ordinaryNative: 'true' }), '尚未确认')
+  assert.deepEqual(normalizeExtensionTestState({ enabled: false, release: null }), { enabled: false, release: null })
+  for (const invalid of [null, {}, { enabled: true, release: null }, { enabled: 1, release }]) {
+    assert.equal(normalizeExtensionTestState(invalid), null)
+  }
+  for (const extra of [{ source: 'edge' }, { extensionId: '' }, { sha256: 'bad' }, { version: 'bad' },
+    { format: 'exe' }, { updatedAt: 'bad' }, { size: -1 }]) {
+    assert.equal(normalizeExtensionTestState({ enabled: false, release: { ...release, ...extra } }), null)
+  }
+})
+
+test('test uploads only accept non-empty ZIP/CRX up to 32 MiB and unknown failures are never echoed', () => {
+  const max = 32 * 1024 * 1024
+  for (const name of ['browser.ZIP', 'browser.crx']) {
+    assert.equal(validateExtensionTestFile({ name, size: max }), '')
+    assert.match(validateExtensionTestFile({ name, size: max + 1 }), /32 MiB/)
+    assert.match(validateExtensionTestFile({ name, size: 0 }), /不能为空/)
+  }
+  assert.match(validateExtensionTestFile({ name: 'browser.zip.exe', size: 1 }), /ZIP/)
+  assert.match(extensionTestFailure({ data: { code: 'extension_test_changed' } }), /重新核对/)
+  assert.doesNotMatch(extensionTestFailure({ data: { code: '__proto__', message: 'private' } }), /private/)
+})
 test('extension settings retain explicit disabled sources and validate integer intervals', () => {
   const config = normalizeExtensionConfig({ autoUpdate: true, intervalMinutes: 60, edgeId: ` ${edgeId} `, chromeId: '' })
   assert.deepEqual(config, { autoUpdate: true, intervalMinutes: 60, edgeId, chromeId: '' })

@@ -194,7 +194,7 @@ func TestOrdinaryLoopbackAgreementBoundary(t *testing.T) {
 		{name: "gateway only on named ingress port", host: "127.0.0.1:8680", router: bundled, prepare: setTestLoopbackGatewayHeaders, want: 404},
 		{name: "D04 local HTTP not allowed", method: "POST", target: d04, router: router, want: 404},
 		{name: "D04 gateway-local HTTP not allowed", method: "POST", target: d04, router: bundled, prepare: setTestLoopbackGatewayHeaders, want: 404},
-		{name: "existing diagnostic receipt not sent locally", target: "/api/extension-logs/receipt-policy", router: router, want: 404},
+		{name: "private receipt policy still requires credentials", target: "/api/extension-logs/receipt-policy", router: router, want: 401},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

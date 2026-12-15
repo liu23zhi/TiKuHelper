@@ -71,8 +71,8 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 	const upload = base + "/batches"
 	const policy = base + "/receipt-policy"
 	seedHostAccount(t, db, owner, key, 4)
-	agreements := service.AgreementStore{DB: db}
-	release := requireBuiltInAgreementRelease(t, db)
+	agreements := service.AgreementStore{DB: db, Scope: service.AgreementNativeBrowser}
+	release := requireBuiltInAgreementRelease(t, db, service.AgreementNativeBrowser)
 	_, proof, err := agreements.Enroll()
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +98,7 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set("X-Agreement-Device", proof)
+		req.Header.Set("X-Client-Mode", service.AgreementNativeBrowser)
 		res, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("fixture %s %s: %v", method, path, err)
@@ -111,7 +112,6 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 		return data
 	}
 	admitBody := []byte(fmt.Sprintf(`{"deviceId":%q,"clientInstance":"t07-owned-ordinary-host"}`, nativeBrowserWireHost))
-	call(http.MethodPost, admission, admitBody, http.StatusOK)
 	binding := func() entity.AccountDeviceBinding {
 		t.Helper()
 		var row entity.AccountDeviceBinding
@@ -127,7 +127,7 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 		}
 		return row
 	}
-	initialBinding := binding()
+	var initialBinding entity.AccountDeviceBinding
 	empty := func() {
 		t.Helper()
 		if _, err := os.Lstat("logs/client"); !os.IsNotExist(err) {
@@ -183,9 +183,16 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 				t.Fatal("real Gin did not refuse native bytes before consent")
 			}
 			empty()
-			if _, err := agreements.Accept(service.AgreementCredentials{Secret: proof, Authorization: "Bearer " + key, IP: "127.0.0.1"}, release.Version); err != nil {
-				t.Fatal(err)
+			var epoch int64
+			decision, err := agreements.ApplyDecision(service.AgreementCredentials{Secret: proof, Authorization: "Bearer " + key, IP: "127.0.0.1"}, service.AgreementDecisionInput{
+				Version: release.Version, ContentHash: service.AgreementContentHash(release.Body),
+				Action: "accept", Epoch: &epoch, RequestID: "f5211f48-60da-49f8-bda4-93f619ce25bc",
+			})
+			if err != nil || !decision.Accepted || decision.ContentHash != service.NativeBrowserAgreementHash {
+				t.Fatal("native browser did not receive a scoped decision", err)
 			}
+			call(http.MethodPost, admission, admitBody, http.StatusOK)
+			initialBinding = binding()
 			if got := call(http.MethodGet, policyPath, nil, http.StatusOK); string(got) != `{"enabled":true,"transport":"receipt-v1"}` {
 				t.Fatal("receipt policy did not enable after explicit synthetic consent")
 			}

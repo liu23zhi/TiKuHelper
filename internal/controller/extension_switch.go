@@ -23,7 +23,7 @@ func extensionSwitchPolicy() error {
 
 func ReportExtensionSwitch(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if c.Request.TLS == nil && len(c.Request.Header.Values("X-Forwarded-Proto")) != 1 {
+	if c.Request.TLS == nil && !c.GetBool(privateClientHTTPKey) && len(c.Request.Header.Values("X-Forwarded-Proto")) != 1 {
 		c.JSON(http.StatusForbidden, gin.H{"code": "https_required"})
 		return
 	}

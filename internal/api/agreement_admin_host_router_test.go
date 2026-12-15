@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/controller"
@@ -48,6 +49,14 @@ func TestAgreementAdminReadsOnOrdinaryWebHosts(t *testing.T) {
 			Password: "fixture-only-password", LoginSessionID: "fixture-session-" + role}
 		if err := db.Create(&u).Error; err != nil {
 			t.Fatal(err)
+		}
+		store := service.AgreementStore{DB: db, Scope: service.AgreementWebUI}
+		r, e := store.Current()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, e = store.AcceptWebAgreement(service.WebAgreementPrincipal{UserID: id}, r.Version, service.AgreementContentHash(r.Body), time.Now().UTC(), "127.0.0.1"); e != nil {
+			t.Fatal(e)
 		}
 		return util.GenerateJwtForUserSession(u.ID, u.Password, u.LoginSessionID)
 	}
@@ -114,7 +123,7 @@ func TestAgreementAdminReadsOnOrdinaryWebHosts(t *testing.T) {
 					var content entity.AgreementContent
 					if err := json.Unmarshal(w.Body.Bytes(), &content); err != nil ||
 						content.Version != builtIn.Version || content.Body != builtIn.Body || content.Summary != builtIn.Summary ||
-						!service.IsApprovedDiagnosticAgreement(content.Version, service.AgreementContentHash(content.Body)) {
+						service.AgreementContentHash(content.Body) != service.ExtensionAgreementHash {
 						t.Error("response did not return the exact approved editable template")
 					}
 				} else {
@@ -128,7 +137,7 @@ func TestAgreementAdminReadsOnOrdinaryWebHosts(t *testing.T) {
 		})
 	}
 
-	store := service.AgreementStore{DB: db}
+	store := service.AgreementStore{DB: db, Scope: service.ClientKindExtension}
 	d, err := store.SaveDraft(0, 0, entity.AgreementContent{Version: "fixture-release", Summary: "fixture summary", Body: "fixture body"})
 	if err != nil {
 		t.Fatal(err)

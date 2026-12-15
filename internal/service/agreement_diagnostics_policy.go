@@ -88,16 +88,30 @@ func IsApprovedDiagnosticAgreement(version, contentHash string) bool {
 }
 
 func isAutomaticWindowsAgreement(version, hash string) bool {
-	return IsApprovedDiagnosticAgreement(version, hash) ||
-		version == ApprovedDiagnosticAgreementVersion && hash == legacyAutomaticWindowsHash
+	if version != ApprovedDiagnosticAgreementVersion {
+		return false
+	}
+	switch hash {
+	case NativeBrowserAgreementHash, ExamAgreementHash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
+		return true
+	}
+	return false
 }
 
-// Only notices covering extension switches qualify. The caller checks the
-// current release's summary and consent, so an old receipt cannot sign a new notice.
-func isExtensionSwitchAgreement(version, contentHash string) bool {
-	return isAutomaticWindowsAgreement(version, contentHash) ||
-		version == ApprovedDiagnosticAgreementVersion && contentHash == legacyOptionalWindowsHash ||
-		version == legacyExtensionVersion && contentHash == legacyExtensionHash
+// Only the extension and earlier common notices with an explicit switch
+// disclosure authorize the separate device-profile report.
+func isExtensionSwitchAgreement(version, hash string) bool {
+	if version == legacyExtensionVersion {
+		return hash == legacyExtensionHash
+	}
+	if version != ApprovedDiagnosticAgreementVersion {
+		return false
+	}
+	switch hash {
+	case ExtensionAgreementHash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
+		return true
+	}
+	return false
 }
 
 // Status reporting requires a separate exact notice and consent.
@@ -110,9 +124,10 @@ func isDiagnosticStatusAgreement(version, contentHash string) bool {
 	return version == approvedDiagnosticStatusAgreementVersion && contentHash == approvedDiagnosticStatusAgreementHash
 }
 
-func isDiagnosticReceiptAgreement(version, contentHash string) bool {
-	return IsApprovedDiagnosticAgreement(version, contentHash) || isDiagnosticStatusAgreement(version, contentHash) ||
-		isLegacyDiagnosticReceipt(version, contentHash)
+func isDiagnosticReceiptAgreement(version, hash string) bool {
+	return isAutomaticWindowsAgreement(version, hash) ||
+		(version == ApprovedDiagnosticAgreementVersion && hash == ExtensionAgreementHash) ||
+		isDiagnosticStatusAgreement(version, hash) || isLegacyDiagnosticReceipt(version, hash)
 }
 
 func isReservedDiagnosticAgreementVersion(version string) bool {

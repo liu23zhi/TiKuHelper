@@ -40,6 +40,10 @@ func d04BindingSchemaReady(db *gorm.DB) bool {
 // It does not auto-associate old ordinary bindings, and is not a registered
 // HTTP endpoint. The link is committed only together with the verified host.
 func AdmitD04DeviceHost(db *gorm.DB, c AgreementCredentials, deviceID, instance string) (string, DevicePoolDecision, error) {
+	return AdmitD04DeviceHostWithMode(db, c, deviceID, instance, "")
+}
+
+func AdmitD04DeviceHostWithMode(db *gorm.DB, c AgreementCredentials, deviceID, instance, mode string) (string, DevicePoolDecision, error) {
 	if !validD04RunningDeviceID(deviceID) {
 		return "", DevicePoolDecision{}, ErrDeviceHostInvalidIdentity
 	}
@@ -47,7 +51,7 @@ func AdmitD04DeviceHost(db *gorm.DB, c AgreementCredentials, deviceID, instance 
 	if err != nil {
 		return "", DevicePoolDecision{}, err
 	}
-	admitted, decision, err := admitDeviceHost(db, auth, deviceID, instance, c.IP,
+	admitted, decision, err := admitDeviceHost(db, auth, deviceID, instance, c.IP, mode,
 		func(tx *gorm.DB, actor AccessTokenAuthContext, normalized string) (deviceHostAdmissionCommit, error) {
 			if !d04BindingSchemaReady(tx) {
 				return nil, ErrD04DeviceBinding

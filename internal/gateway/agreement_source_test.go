@@ -95,7 +95,8 @@ func TestAgreementForwardedWireUsesOriginalPeer(t *testing.T) {
 			t.Errorf("agreement-specific gateway configuration missing %s", want)
 		}
 	}
-	if !strings.Contains(string(inc), "$tiku_agreement_forwarded;") || !strings.Contains(string(inc), "$tiku_route_xff;") {
+	if !strings.Contains(string(inc), "$tiku_agreement_forwarded;") || !strings.Contains(string(inc), "$tiku_local_agreement_xff;") ||
+		!strings.Contains(normalized, `map $tiku_local_agreement_request $tiku_local_agreement_xff { default $tiku_route_xff; 1 $realip_remote_addr; }`) {
 		t.Error("route-specific source and provenance do not reach backend")
 	}
 }

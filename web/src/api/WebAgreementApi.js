@@ -11,8 +11,9 @@ export async function requestWebAgreement(scope, signal, payload) {
   return { status: response.status, data: response.status === 200 ? await response.json() : null }
 }
 
-export function isWebAgreementRelease(data) {
-  return typeof data?.version === 'string' && Boolean(data.version.trim()) &&
+export function isWebAgreementRelease(data, expectedScope = 'webui') {
+  return (data?.scope === undefined || data.scope === expectedScope) &&
+    typeof data?.version === 'string' && Boolean(data.version.trim()) &&
     typeof data.body === 'string' && Boolean(data.body.trim()) &&
     typeof data.summary === 'string' &&
     typeof data.content_hash === 'string' && /^[a-f0-9]{64}$/.test(data.content_hash)

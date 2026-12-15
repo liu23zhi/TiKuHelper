@@ -12,6 +12,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	searchpkg "github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
@@ -174,6 +175,8 @@ func TestAIFallbackAcceptsLoginJWTAndContinuesHandlerChain(t *testing.T) {
 	fallbackResultCache.clear()
 	db := newSearchControllerTestDB(t)
 	user := seedControllerUser(t, db, 0, "jwt-ai-fallback-user", "user")
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, user.ID)
 	if err := db.Model(&entity.User{}).Where("id = ?", user.ID).Update("balance", 10).Error; err != nil {
 		t.Fatalf("seed user balance: %v", err)
 	}

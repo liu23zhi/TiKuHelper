@@ -290,6 +290,17 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/extensions/:source/refresh", controller.Auth, middleware.RequireAdmin, controller.RefreshExtension)
 	apiRouter.GET("/extensions/config", controller.Auth, middleware.RequireAdmin, controller.ExtensionConfiguration)
 	apiRouter.PUT("/extensions/config", controller.Auth, middleware.RequireAdmin, controller.UpdateExtensionConfiguration)
+	// Test packages have a distinct namespace and a larger multipart envelope.
+	// Keep the standard rate limit, IP rules and authenticated administrator checks.
+	testPackages := router.Group("/api/admin/extension-test", middleware.GlobalAPIRateLimit,
+		middleware.BodyLimit(service.MaxExtensionTestBytes+(64<<10)), middleware.WhitelistIP(),
+		controller.Auth, middleware.RequireAdmin)
+	testPackages.GET("", controller.AdminExtensionTest)
+	testPackages.POST("", controller.AdminExtensionTest)
+	testPackages.PUT("", controller.AdminExtensionTest)
+	testPackages.DELETE("", controller.AdminExtensionTest)
+	apiRouter.GET("/extension-test/latest", controller.ExtensionTestLatest)
+	apiRouter.GET("/extension-test/download", controller.ExtensionTestDownload)
 	apiRouter.POST("/search/tasks", controller.AuthAccessToken, middleware.DeviceLimit(), controller.CreateSearchTask)
 	apiRouter.GET("/search/health", controller.AuthAccessToken, middleware.DeviceAccessProbe(), controller.GetSearchTaskHealth)
 	apiRouter.GET("/search/status", controller.AuthAccessToken, controller.GetSearchTaskStatus)

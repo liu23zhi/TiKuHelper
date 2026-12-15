@@ -398,6 +398,41 @@ func readDeviceSlotUsage(db *gorm.DB, userID int32, deviceID string, lockRows bo
 	return usage, nil
 }
 
+const NativeBrowserMode = "native_browser"
+
+// DeviceClientInfo is a display hint only. An idle EXE has reported zero,
+// whereas a binding without a heartbeat or a legacy positive count has
+// unknown provenance and must not be labelled from a caller's device ID.
+type DeviceClientInfo struct {
+	ClientMode   string `json:"clientMode,omitempty"`
+	SessionCount *int32 `json:"sessionCount,omitempty"`
+}
+
+func DeviceClientForList(stored int32, reported, seen *time.Time, active bool, now time.Time) DeviceClientInfo {
+	if stored <= 0 && (reported == nil || reported.IsZero()) {
+		return DeviceClientInfo{}
+	}
+	var count int32
+	if active {
+		count = max(0, DeviceSessionCountForQuota(stored, reported, seen, now))
+	}
+	return DeviceClientInfo{ClientMode: NativeBrowserMode, SessionCount: &count}
+}
+
+// DeviceSessionColumns keeps the history, admin and quota lists readable on
+// old schemas, including those with the count but no heartbeat timestamp.
+func DeviceSessionColumns(db *gorm.DB) string {
+	state := deviceSessionColumnsAvailable(db)
+	count, reported := "0 AS session_count", "NULL AS session_reported_at"
+	if state.hasSessionCount {
+		count = "COALESCE(session_count, 0) AS session_count"
+	}
+	if state.hasReportedAt {
+		reported = "session_reported_at AS session_reported_at"
+	}
+	return count + ", " + reported
+}
+
 // DeviceSessionCountForQuota is the read-time count shared by the quota total
 // and the per-device quota view. It does not update or revoke the binding.
 func DeviceSessionCountForQuota(stored int32, reportedAt, lastSeenAt *time.Time, now time.Time) int32 {
@@ -884,9 +919,12 @@ func CanUseDeviceWithSwitch(db *gorm.DB, userID int32, deviceID string) DevicePo
 // 零值即最保守的语义：owner_kind=login、token_id=0、label 空 ——
 // 与既有调用方（登录路径）的行为完全一致，不需要改任何调用点。
 type DeviceBindingRegisterOptions struct {
-	OwnerKind   string
-	TokenID     int32
-	DeviceLabel string
+	// Only a newly admitted ordinary Windows host starts with a zero-session
+	// observation. Never overwrite an active binding's reported count.
+	initialNativeSession bool
+	OwnerKind            string
+	TokenID              int32
+	DeviceLabel          string
 	// ClientInstance 是本次运行实例的标识（141 §4 的 client_instance）。
 	//
 	// 空串 = 调用方没带（旧客户端 / 扩展还没接 X-Device-Instance）：
@@ -1069,6 +1107,9 @@ func persistDeviceBinding(db *gorm.DB, userID int32, normalized string, options 
 			}
 			if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "session_reported_at") {
 				rebindUpdates["session_reported_at"] = nil
+				if options.initialNativeSession {
+					rebindUpdates["session_reported_at"] = now
+				}
 			}
 		}
 		return true, query().Where("id = ?", existing.ID).Updates(rebindUpdates).Error
@@ -1095,6 +1136,9 @@ func persistDeviceBinding(db *gorm.DB, userID int32, normalized string, options 
 	}
 	if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "owner_kind") {
 		createValues["owner_kind"] = ownerKind
+	}
+	if options.initialNativeSession && db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "session_reported_at") {
+		createValues["session_reported_at"] = now
 	}
 	if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "token_id") {
 		createValues["token_id"] = options.TokenID

@@ -39,7 +39,7 @@ func LegacyDiagnosticWrite(c *gin.Context) {
 }
 
 func diagnosticGrant(c *gin.Context, mode string, use func(owner int32, installation string) error) (error, bool) {
-	if !agreementTLS(c, "diagnostic_receipt") {
+	if !c.GetBool(privateClientHTTPKey) && !agreementTLS(c, "diagnostic_receipt") {
 		return nil, false
 	}
 	if _, ok := diagnosticBearer(c); !ok {
@@ -59,6 +59,9 @@ func diagnosticGrant(c *gin.Context, mode string, use func(owner int32, installa
 	}
 	c.Header("Cache-Control", "no-store")
 	s := service.AgreementStore{DB: db.WithContext(c.Request.Context())}
+	if mode == extensionlogs.ModeBrowser {
+		s.Scope = service.AgreementNativeBrowser
+	}
 	return s.WithDiagnosticReceiptConsent(cred, use), true
 }
 
@@ -222,7 +225,7 @@ func DiagnosticOwnedReadinessBatchHandler(c *gin.Context) {
 }
 
 func uploadDiagnosticReceiptBatch(c *gin.Context, ownedReadinessOnly bool) {
-	if !agreementTLS(c, "diagnostic_receipt") {
+	if !c.GetBool(privateClientHTTPKey) && !agreementTLS(c, "diagnostic_receipt") {
 		return
 	}
 	if _, ok := diagnosticBearer(c); !ok {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/service"
 )
 
@@ -44,7 +45,36 @@ func DeviceHostAdmission(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请求体格式错误"})
 		return
 	}
-	deviceID, decision, err := service.AdmitDeviceHost(db, auth, input.DeviceID, input.ClientInstance, c.ClientIP())
+	// A mode selects the required agreement. Only a confirmed host registration
+	// without a browser Origin or extension proof marks a new native binding.
+	h := c.Request.Header
+	var mode string
+	if singleHeader(h, "X-Client-Mode", service.NativeBrowserMode) && len(h.Values("Origin")) == 0 && len(h.Values(agreementDeviceHeader)) == 0 {
+		mode = service.NativeBrowserMode
+	}
+	modes := h.Values("X-Client-Mode")
+	if len(modes) == 0 && len(h.Values(agreementDeviceHeader)) > 0 {
+		// Older extensions carried a proof but no explicit mode.
+		modes = []string{service.ClientKindExtension}
+	}
+	if len(modes) > 0 {
+		if len(modes) != 1 || len(h.Values(agreementDeviceHeader)) > 1 || (modes[0] != service.ClientKindExtension && modes[0] != service.AgreementNativeBrowser) {
+			agreementFail(c, "admission", service.ErrAgreementInput)
+			return
+		}
+		allowed, err := service.ConfirmDeviceAgreement(db, modes[0], auth.User.ID, input.DeviceID, agreementProof(c))
+		if err != nil && !service.AgreementScopeError(err) {
+			agreementFail(c, "admission", err)
+			return
+		}
+		if !allowed {
+			c.JSON(http.StatusForbidden, gin.H{"code": "agreement_required", "clientKind": modes[0]})
+			return
+		}
+	} else if !middleware.ClientAgreement(c, db, auth.User.ID, input.DeviceID) {
+		return
+	}
+	deviceID, decision, err := service.AdmitDeviceHostWithMode(db, auth, input.DeviceID, input.ClientInstance, c.ClientIP(), mode)
 	if err != nil {
 		writeDeviceHostError(c, err)
 		return
@@ -57,10 +87,9 @@ func DeviceHostAdmission(c *gin.Context) {
 		c.JSON(http.StatusForbidden, service.DeviceLimitDecisionBody(decision))
 		return
 	}
-	// The switch association is optional and only follows an actual ordinary
-	// admission. Older clients, old terms and disabled telemetry retain access.
-	h := c.Request.Header
-	if (c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey) && len(h.Values("X-Forwarded-Proto")) == 1) &&
+	// Switch reporting is separate from the required business agreement.
+	// Link it only after admission and when the current policy allows it.
+	if (c.GetBool(privateClientHTTPKey) || c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey) && len(h.Values("X-Forwarded-Proto")) == 1) &&
 		len(h.Values(agreementDeviceHeader)) == 1 && len(h.Values("Authorization")) == 1 &&
 		len(h.Values("X-Script-Identity")) == 0 && len(h.Values("X-Script-Token")) == 0 {
 		_ = (service.AgreementStore{DB: db}).LinkExtensionSwitch(agreementProof(c), deviceID, input.ClientInstance, extensionSwitchPolicy)

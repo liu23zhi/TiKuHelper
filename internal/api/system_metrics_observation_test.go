@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
@@ -77,6 +78,8 @@ func b04ObserveProductionRoute(t *testing.T) []b04RouteObservation {
 			t.Fatal(err)
 		}
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, 951, 952)
 	calls := 0
 	http.DefaultTransport = s03RT(func(*http.Request) (*http.Response, error) {
 		calls++

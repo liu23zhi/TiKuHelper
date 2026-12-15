@@ -206,10 +206,22 @@ function signScriptAgreement() {
   box.click()
 }
 
+test('an outdated or missing exam signature requires a new instruction and cannot expose an old command', async () => {
+  listFixture = [{ ...row('原有脚本', normal.id), agreementSigned: false }]
+  const { page, state } = await open(normal, 'self')
+  assert.match(page.text(), /考试模式协议未签收或已过期.*新建脚本指令.*重新签收/)
+  assert.equal(page.text().includes(ownerCommand), false)
+  assert.doesNotMatch(page.text(), /复制长命令|生成短命令/)
+  scriptAgreementFixture = { scope: 'webui', version: 'v1.0', summary: '题库网站用户协议', content_hash: 'a'.repeat(64), body: '其他协议' }
+  state.openCreate()
+  await settle()
+  assert.equal(document.querySelector('[data-script-sign]'), null, 'a WebUI receipt must never authorize a new exam instruction')
+})
+
 test('only the exact automatic exam notice explains silent uploads before script signing', async () => {
   const active = {
     version: 'v1.0', summary: '用户协议与必要运行日志告知', body: '已发布的脚本使用条款',
-    content_hash: '3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0'
+    content_hash: '6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3'
   }
   scriptAgreementFixture = active
   const { state } = await open(normal, 'self')
@@ -225,11 +237,14 @@ test('only the exact automatic exam notice explains silent uploads before script
   assert.match(note.textContent, /无须另行签收或手动发送.*不能单独关闭/)
   assert.doesNotMatch(note.textContent, /tikuadapter|tikuhelper/i)
   signScriptAgreement()
-  scriptAgreementFixture = { ...active, content_hash: '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305' }
-  await state.loadScriptAgreement()
-  await settle()
-  assert.match(document.querySelector('.script-diagnostic-note').textContent, /自动向题库服务回传/)
-  assert.equal(document.querySelector('[data-script-sign]').checked, false)
+  for (const content_hash of ['3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0',
+    '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305']) {
+    scriptAgreementFixture = { ...active, content_hash }
+    await state.loadScriptAgreement()
+    await settle()
+    assert.match(document.querySelector('.script-diagnostic-note').textContent, /自动向题库服务回传/)
+    assert.equal(document.querySelector('[data-script-sign]').checked, false)
+  }
   for (const changed of [
     { content_hash: '93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2' },
     { summary: '自定义协议标题' }, { version: 'custom' }

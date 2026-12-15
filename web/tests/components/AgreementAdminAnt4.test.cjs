@@ -17,7 +17,7 @@ const member = { id: 27, role: 'user', status: 'enabled' }
 const doc = { id: 11, revision: 4, version: 'demo-2', summary: '合成摘要', body: '<strong data-fixture="markup">合成正文</strong>\n第二行' }
 const release = { id: 281, draftId: 9, revision: 2, version: 'demo-1', summary: '合成历史摘要', body: '合成历史正文', publishedAt: '2026-11-18T21:20:01Z' }
 const listing = row => ({ ...row, body: '' })
-const preview = draft => ({ draft, type: 'user_agreement', audience: 'all_devices' })
+const preview = (draft, scope = 'extension') => ({ draft, type: 'user_agreement', audience: 'all_devices', scope })
 const ok = data => ({ status: 200, data })
 const err = (status, code) => ({ status, data: { code } })
 const forbidden = { status: 403, data: { message: '无权限执行该操作' } }
@@ -36,7 +36,7 @@ axios.defaults.adapter = async config => {
     if (response) return response
     if (c.method !== 'get') throw new Error('unhandled mutation')
     if (c.path === base + '/drafts') return ok([listing(doc)])
-    if (c.path === base + '/drafts/11') return ok(preview(doc))
+    if (c.path === base + '/drafts/11') return ok(preview(doc, c.params.scope))
     if (c.path === base + '/releases') return ok([listing(release)])
     if (c.path === base + '/releases/281') return ok(release)
     if (c.path === base + '/records') return ok([])
@@ -69,6 +69,7 @@ async function open(actor = admin) {
 }
 const mutateCalls = () => calls.filter(({ method }) => method !== 'get')
 const click = async (w, name) => { await action(w, name).trigger('click'); await settle() }
+const selectScope = async (w, scope) => { await w.get('[data-agreement-scope="' + scope + '"]').trigger('click'); await settle() }
 const fill = (w, id, value) => w.get('#agreement-' + id).setValue(value)
 async function submit(w, name) { await w.get('form[aria-label="' + name + '"]').trigger('submit'); await settle() }
 afterEach(async () => {
@@ -76,6 +77,104 @@ afterEach(async () => {
   user.clearStoredCurrentUser(); message.destroy(); document.body.replaceChildren()
   calls = []; respond = null
   await settle()
+})
+
+test('scope changes retire stale reads and filters, keep shared contacts, and never enable legacy writes', async () => {
+  const stale = deferred()
+  respond = c => {
+    if (c.path === base + '/contacts') return ok({ channels: [{ kind: 'email', value: 'shared@example.invalid' }] })
+    if (c.path === base + '/records' && c.params.scope === 'extension' && c.params.version) return stale.promise
+    if (c.path === base + '/records' && c.params.scope === 'native_browser') return ok([{ ...consent,
+      clientKind: 'native_browser', deviceId: 'owned-native', version: 'v1.0' }])
+    return null
+  }
+  const w = await open()
+  assert.equal(w.get('[data-agreement-scope="extension"]').attributes('aria-pressed'), 'true')
+  assert.deepEqual(calls.map(c => c.params.scope), ['extension', 'extension', 'extension'])
+  await click(w, 'edit-contacts')
+  assert.equal(calls.at(-1).params, undefined)
+  await click(w, 'set-compare-base')
+  await w.get('[aria-label="选择草稿 demo-2"]').setValue(true)
+  await fill(w, 'filter-version', 'v1.0')
+  await fill(w, 'filter-user', '38')
+  await submit(w, '同意记录筛选')
+  const oldAction = action(w, 'create').element
+  await selectScope(w, 'native_browser')
+  assert.equal(w.get('#agreement-filter-version').element.value, '')
+  assert.equal(w.get('#agreement-filter-user').element.value, '')
+  assert.equal(w.get('#agreement-contact-email').element.value, 'shared@example.invalid')
+  assert.equal(w.find('[aria-label="已选比较基准"]').exists(), false)
+  assert.equal(w.get('[aria-label="选择草稿 demo-2"]').element.checked, false)
+  assert.deepEqual(calls.at(-1).params, { scope: 'native_browser', limit: 26, offset: 0 })
+  stale.resolve(ok([{ ...consent, deviceId: 'retired-extension' }]))
+  oldAction.click()
+  await settle()
+  assert.equal(document.querySelector('[role="dialog"]'), null)
+  assert.match(w.text(), /owned-native.*EXE 多浏览器模式/)
+  assert.doesNotMatch(w.text(), /retired-extension/)
+  await selectScope(w, 'legacy')
+  for (const action of ['create', 'edit', 'publish', 'delete', 'batch-delete', 'diagnostics-template', 'copy-release', 'copy-current-release']) {
+    assert.equal(w.find('[data-action="' + action + '"]').exists(), false, action)
+  }
+  await click(w, 'view-release')
+  assert.equal(calls.at(-1).params.scope, 'legacy')
+  assert.match(modal().text(), /历史通用协议.*合成历史正文/)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('all four scopes independently read, save and publish v1.0 with only WebUI prompting a web recheck', async t => {
+  const { onWebAgreementRequired } = require('../../src/utils/webAgreementRecheck.mjs')
+  let checks = 0
+  t.after(onWebAgreementRequired(() => { ++checks; return false }))
+  respond = c => {
+    const scope = c.params.scope
+    const scoped = { ...doc, version: 'v1.0', scope, body: '正文 ' + scope }
+    if (c.path === base + '/templates/diagnostics-v1') return ok(scoped)
+    if (c.path === base + '/drafts' && c.method === 'post') return ok({ ...scoped, revision: 1 })
+    if (c.path === base + '/drafts/11') return ok(preview(scoped, scope))
+    if (c.path === base + '/drafts/11/publish') return ok({ ...scoped, draftId: doc.id, id: 380, publishedAt: release.publishedAt })
+    return null
+  }
+  const w = await open()
+  for (const scope of ['extension', 'native_browser', 'exam_client', 'webui']) {
+    if (scope !== 'extension') await selectScope(w, scope)
+    await click(w, 'diagnostics-template')
+    assert.equal(modal().get('#agreement-body').element.value, '正文 ' + scope)
+    await submit(modal(), '协议草稿编辑')
+    await click(w, 'publish')
+    assert.match(modal().text(), new RegExp('正文 ' + scope))
+    await modal().get('#agreement-reviewed').setValue(true)
+    await click(modal(), 'confirm-publish')
+    assert.deepEqual(mutateCalls().slice(-2).map(c => c.params), [{ scope }, { scope }])
+    assert.equal(checks, scope === 'webui' ? 1 : 0)
+  }
+})
+
+test('a mismatched scope cannot be reviewed and new script instructions fetch the exam notice explicitly', async () => {
+  respond = c => c.path === base + '/drafts/11' ? ok(preview(doc, 'webui')) :
+    c.path === '/api/user/agreement' ? ok({ userId: admin.id, agreement: null }) : null
+  const w = await open()
+  await click(w, 'publish')
+  assert.match(modal().text(), /读取失败/)
+  assert.equal(modal().find('#agreement-reviewed').exists(), false)
+  const { getScriptCreationAgreement } = require('../../src/api/TikuComponentApi.js')
+  await getScriptCreationAgreement()
+  assert.deepEqual(calls.at(-1), { path: '/api/user/agreement', method: 'get', params: { scope: 'exam_client' }, data: null })
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('exam records keep separate instructions for the same account without fabricating device IDs', async () => {
+  respond = c => c.path === base + '/records' && c.params.scope === 'exam_client' && ok(
+    [71, 72].map(scriptId => ({ ...consent, scriptId, deviceId: '', ip: null })))
+  const w = await open()
+  await selectScope(w, 'exam_client')
+  const table = w.get('[aria-label="协议同意记录列表"]')
+  assert.equal(table.get('th').text(), '脚本 ID')
+  assert.deepEqual(table.findAll('tbody tr').map(row => row.get('td').text()), ['71', '72'])
+  assert.match(table.text(), /EXE 考试模式/)
+  assert.equal(w.find('#agreement-filter-device').exists(), false)
+  assert.equal(w.find('#agreement-filter-ip').exists(), false)
+  assert.match(w.text(), /新建脚本指令并重新签收/)
 })
 
 test('restricted navigation hides the page from members and direct route is guarded before any API read', async () => {
@@ -113,6 +212,7 @@ test('admin consent records allow withdrawing a matching diagnostic consent of a
     return null
   }
   const w = await open()
+  await selectScope(w, 'exam_client')
   const panel = title => new DOMWrapper(w.findAll('h2').find(heading => heading.text() === title).element.closest('section'))
   const records = panel('同意记录')
   assert.equal(panel('发布版本').find('[data-exam-consent-read]').exists(), false)
@@ -132,7 +232,7 @@ test('admin consent records allow withdrawing a matching diagnostic consent of a
   assert.match(records.text(), /已撤回这一条考试诊断同意/)
   assert.match(records.text(), /暂无可撤回/)
   assert.match(auditTable().text(), /已撤回/)
-  assert.equal(calls.filter(c => c.path === base + '/records').length, 2, 'confirmed withdrawal refreshes the audit table')
+  assert.equal(calls.filter(c => c.path === base + '/records' && c.params.scope === 'exam_client').length, 2, 'confirmed withdrawal refreshes the audit table')
   assert.deepEqual(calls.filter(c => c.path.startsWith(diagnostics)), [
     { path: diagnostics, method: 'get', params: { limit: 25, offset: 0, userId: 38 }, data: null },
     { path: diagnostics + '/withdraw', method: 'post', params: undefined, data: { consentRef: ref, epoch: 1 } },
@@ -147,6 +247,7 @@ test('diagnostic consent 403 hides all management content through the existing a
     return null
   }
   const w = await open()
+  await selectScope(w, 'exam_client')
   await w.get('[data-exam-consent-read]').trigger('click'); await settle()
   assert.match(w.text(), /服务器已拒绝管理访问/)
   assert.equal(w.find('[data-exam-consent-read]').exists(), false)
@@ -160,6 +261,7 @@ test('a stale diagnostic denial cannot block the same account after its session 
   const denied = deferred()
   respond = c => c.path === diagnostics && denied.promise
   const w = await open()
+  await selectScope(w, 'exam_client')
   await w.get('[data-exam-consent-read]').trigger('click'); await settle()
   user.advanceCurrentSessionRevision()
   denied.resolve(forbidden); await settle()
@@ -235,7 +337,7 @@ test('publish visibly presents the server preview and needs both review and conf
     return null
   }
   const w = await open(); await click(w, 'publish')
-  assert.match(modal().text(), /demo-2.*合成摘要.*全部设备/)
+  assert.match(modal().text(), /demo-2.*合成摘要.*浏览器扩展/)
   assert.match(modal().text(), /第二行/)
   assert.ok(action(modal(), 'confirm-publish').element.disabled)
   assert.deepEqual(mutateCalls(), [])
@@ -246,7 +348,7 @@ test('publish visibly presents the server preview and needs both review and conf
   await confirm.trigger('click'); await confirm.trigger('click'); await settle()
   assert.ok(confirm.element.disabled)
   assert.equal(mutateCalls().length, 1)
-  assert.deepEqual(mutateCalls()[0], { path: base + '/drafts/11/publish', method: 'post', params: undefined, data: { revision: 4 } })
+  assert.deepEqual(mutateCalls()[0], { path: base + '/drafts/11/publish', method: 'post', params: { scope: 'extension' }, data: { revision: 4 } })
   finished = true; request.resolve(ok(published)); await settle()
   assert.match(w.text(), /协议 demo-2 已发布/)
   assert.match(w.get('[aria-label="当前发布版本"]').text(), /demo-2/)
@@ -276,7 +378,7 @@ test('copies the selected published version into a persisted draft without chang
   const confirm = action(modal(), 'confirm-copy-release')
   await confirm.trigger('click'); await confirm.trigger('click'); await settle()
   assert.ok(confirm.element.disabled)
-  assert.deepEqual(mutateCalls(), [{ path: base + '/releases/280/copy-to-draft', method: 'post', params: undefined, data: null }])
+  assert.deepEqual(mutateCalls(), [{ path: base + '/releases/280/copy-to-draft', method: 'post', params: { scope: 'extension' }, data: null }])
   finished = true; request.resolve(ok(copy)); await settle()
   assert.match(w.text(), /已复制.*demo-old.*草稿/)
   assert.match(w.get('[aria-label="协议草稿列表"]').text(), /demo-old.*旧版摘要/)
@@ -435,7 +537,7 @@ test('batch and individual deletion target drafts only and the history dialog is
   assert.match(modal().text(), /2 个草稿.*已发布版本.*同意记录/)
   assert.deepEqual(mutateCalls(), [])
   await click(modal(), 'confirm-delete')
-  assert.deepEqual(mutateCalls()[0], { path: base + '/drafts/batch-delete', method: 'post', params: undefined, data: { ids: [11, 12] } })
+  assert.deepEqual(mutateCalls()[0], { path: base + '/drafts/batch-delete', method: 'post', params: { scope: 'extension' }, data: { ids: [11, 12] } })
   await click(w, 'delete'); await click(modal(), 'confirm-delete')
   assert.equal(mutateCalls()[1].method, 'delete'); assert.equal(mutateCalls()[1].path, base + '/drafts/9')
   assert.match(w.text(), /暂无协议草稿/)
@@ -472,20 +574,23 @@ test('Web consent receipts distinguish signed-in accounts and anonymous browsers
   const account = { ...webReceipt, userId: 38, clientKind: 'web_account' }
   const browser = { ...webReceipt, userId: null, clientKind: 'web_browser' }
   const recordsPath = base + '/records'
-  respond = c => c.path === recordsPath && ok(c.params.clientKind === 'web_browser' ? [browser] : [account, browser, consent])
+  respond = c => c.path === recordsPath && ok(c.params.clientKind === 'web_browser' ? [browser] : [account, browser])
   const w = await open()
+  await selectScope(w, 'webui')
   const rows = () => w.get('[aria-label="协议同意记录列表"]').findAll('tbody tr')
-  assert.match(rows()[0].text(), /—.*38.*WebUI（登录账号）.*demo-1.*已同意/)
-  assert.match(rows()[1].text(), /—.*未登录.*WebUI（匿名浏览器）.*demo-1.*已同意/)
+  assert.match(rows()[0].text(), /38.*WebUI（登录账号）.*demo-1.*已同意/)
+  assert.match(rows()[1].text(), /未登录.*WebUI（匿名浏览器）.*demo-1.*已同意/)
   assert.doesNotMatch(rows()[1].text(), /未绑定/)
   for (const row of rows().slice(0, 2)) {
     assert.equal(row.get('time').attributes('datetime'), acceptedAt)
-    assert.equal(row.findAll('td').at(-1).text(), '—')
+    assert.equal(row.findAll('td').length, 5)
   }
-  assert.match(rows()[2].text(), /fixture-private-device.*考试模式/)
+  assert.equal(w.find('#agreement-filter-device').exists(), false)
+  assert.equal(w.find('#agreement-filter-ip').exists(), false)
+  assert.deepEqual(w.findAll('#agreement-filter-client option').map(option => option.element.value), ['', 'web_account', 'web_browser'])
   await fill(w, 'filter-client', 'web_browser')
   await submit(w, '同意记录筛选')
-  assert.deepEqual(calls.filter(c => c.path === recordsPath).at(-1).params, { limit: 26, offset: 0, clientKind: 'web_browser' })
+  assert.deepEqual(calls.filter(c => c.path === recordsPath).at(-1).params, { scope: 'webui', limit: 26, offset: 0, clientKind: 'web_browser' })
   assert.equal(rows().length, 1)
   assert.match(rows()[0].text(), /WebUI（匿名浏览器）/)
 })
@@ -496,20 +601,21 @@ test('consent records use exact synchronous filters, keep false, preserve histor
     ? [{ deviceId: 'fixture-2', userId: null, version: 'demo-1', clientKind: 'unknown', accepted: false, acceptedAt: null, ip: null }]
     : [{ deviceId: 'fixture-1', userId: 38, version: 'demo-1', clientKind: 'exam_client', accepted: true, acceptedAt, ip: '192.0.2.42' }])
   const w = await open(), table = () => w.get('[aria-label="协议同意记录列表"]')
+  await selectScope(w, 'legacy')
   assert.match(table().text(), /fixture-1.*38.*考试模式.*demo-1.*已同意.*192\.0\.2\.42/)
   assert.equal(table().get('time').attributes('datetime'), acceptedAt)
   await fill(w, 'filter-device', 'fixture-2'); await fill(w, 'filter-unbound', true); await fill(w, 'filter-version', 'demo-1')
   await fill(w, 'filter-client', 'unknown'); await fill(w, 'filter-accepted', 'false')
   await submit(w, '同意记录筛选')
   assert.deepEqual(calls.filter(c => c.path === base + '/records').at(-1).params,
-    { limit: 26, offset: 0, deviceId: 'fixture-2', userId: 'unbound', version: 'demo-1', clientKind: 'unknown', accepted: 'false' })
+    { scope: 'legacy', limit: 26, offset: 0, deviceId: 'fixture-2', userId: 'unbound', version: 'demo-1', clientKind: 'unknown', accepted: 'false' })
   assert.match(table().text(), /fixture-2.*未绑定.*尚未同意.*—.*—/)
   assert.equal(table().find('time').exists(), false)
   assert.ok(w.get('#agreement-filter-user').element.disabled)
   await fill(w, 'filter-unbound', false); await fill(w, 'filter-user', '38'); await fill(w, 'filter-accepted', 'true'); await submit(w, '同意记录筛选')
   assert.equal(calls.filter(c => c.path === base + '/records').at(-1).params.userId, '38')
   await click(w, 'clear-record-filters')
-  assert.deepEqual(calls.filter(c => c.path === base + '/records').at(-1).params, { limit: 26, offset: 0 })
+  assert.deepEqual(calls.filter(c => c.path === base + '/records').at(-1).params, { scope: 'legacy', limit: 26, offset: 0 })
 })
 
 test('T06 consent records send Beijing time bounds as RFC3339 and exact literal IP through paging and reset', async () => {
@@ -523,16 +629,16 @@ test('T06 consent records send Beijing time bounds as RFC3339 and exact literal 
   await fill(w, 'filter-ip', ' 2001:db8::2 ')
   await submit(w, '同意记录筛选')
   const range = { accepted_from: '2026-11-27T02:03:04.000Z', accepted_to: '2026-11-27T02:04:05.000Z', ip: '2001:db8::2' }
-  assert.deepEqual(lastRecords(), { limit: 26, offset: 0, ...range })
+  assert.deepEqual(lastRecords(), { scope: 'extension', limit: 26, offset: 0, ...range })
   await click(w, 'next-records')
-  assert.deepEqual(lastRecords(), { limit: 26, offset: 25, ...range })
+  assert.deepEqual(lastRecords(), { scope: 'extension', limit: 26, offset: 25, ...range })
   await click(w, 'clear-record-filters')
-  assert.deepEqual(lastRecords(), { limit: 26, offset: 0 })
+  assert.deepEqual(lastRecords(), { scope: 'extension', limit: 26, offset: 0 })
   for (const key of ['accepted-from', 'accepted-to', 'ip']) assert.equal(w.get('#agreement-filter-' + key).element.value, '')
   await fill(w, 'filter-accepted-to', '2026-11-27T00:00')
   await fill(w, 'filter-ip', '192.0.2.42')
   await submit(w, '同意记录筛选')
-  assert.deepEqual(lastRecords(), { limit: 26, offset: 0, accepted_to: '2026-11-26T16:00:00.000Z', ip: '192.0.2.42' })
+  assert.deepEqual(lastRecords(), { scope: 'extension', limit: 26, offset: 0, accepted_to: '2026-11-26T16:00:00.000Z', ip: '192.0.2.42' })
   assert.deepEqual(mutateCalls(), [])
 })
 
@@ -615,7 +721,9 @@ test('paged lists use bounded provider offsets; current version stays anchored t
   assert.match(w.get('[aria-label="发布版本历史"]').text(), /old-25/)
   assert.match(w.get('[aria-label="当前发布版本"]').text(), /current-demo/)
   assert.equal(w.find('[data-action="next-releases"]').exists(), false)
-  assert.deepEqual(calls.filter(c => c.path === base + '/releases').map(c => c.params), [{ limit: 26, offset: 0 }, { limit: 26, offset: 25 }])
+  assert.deepEqual(calls.filter(c => c.path === base + '/releases').map(c => c.params), [
+    { scope: 'extension', limit: 26, offset: 0 }, { scope: 'extension', limit: 26, offset: 25 },
+  ])
 })
 
 test('live administrator demotion removes the real RouterView and returns to the personal home', async () => {
@@ -672,7 +780,7 @@ test('T06 contact panel is administrator-owned, validates saves and confirms the
 })
 
 test('the default template loads the privacy notice without saving or publishing', async () => {
-  respond = c => c.path === base + '/templates/diagnostics-v1' && !c.params &&
+  respond = c => c.path === base + '/templates/diagnostics-v1' && c.params.scope === 'extension' &&
     ok({ version: 'v1.0', summary: '用户协议与必要运行日志告知', body: '扩展和 Windows 多浏览器客户端的必要诊断不能单独关闭。考试模式包括静默启动，按脚本签收回传。设备解绑时删除关联，按小时段使用单向去重标识。日志可能无限期保留。' })
   const w = await open()
   assert.doesNotMatch(w.text(), /v1\.0 模板/)
@@ -712,7 +820,7 @@ test('T06 public support opens before login and only renders public text from an
   assert.equal(w.find('[data-unsafe-fixture]').exists(), false)
   assert.deepEqual(seen.sort((a, b) => a.path.localeCompare(b.path)), [
     { path: '/api/agreements/contacts', credentials: 'omit', cache: 'no-store' },
-    { path: '/api/agreements/current', credentials: 'omit', cache: 'no-store' },
+    { path: '/api/agreements/current?scope=webui', credentials: 'omit', cache: 'no-store' },
   ])
 })
 
@@ -747,6 +855,7 @@ test('T06 compares two published versions across history pages using only exact 
   assert.deepEqual(calls.filter(c => /^\/api\/admin\/agreements\/releases\/\d+$/.test(c.path)).map(c => [c.method,c.path]), [
     ['get',base+'/releases/281'], ['get',base+'/releases/256'],
   ])
+  assert.ok(calls.every(c => c.params.scope === 'extension'))
   assert.deepEqual(mutateCalls(), [])
 })
 

@@ -200,6 +200,8 @@ func readDiagnosticModeAfterRestart(t *testing.T, proof diagnosticModeRestartPro
 	}
 	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
 	SetAPIRouter(router)
+	signWebUIForTest(t, router, admin.ID, adminToken)
+	signWebUIForTest(t, router, owner.ID, ownerToken)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

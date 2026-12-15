@@ -19,6 +19,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
@@ -496,6 +497,8 @@ func TestUserLoginReplacesPreviousDeviceSession(t *testing.T) {
 	if err := db.Create(&entity.User{ID: 68, Username: "single-device-login", Password: "123456", Status: "enabled", Role: "user", RegisterSource: "public"}).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, 68)
 	originalConsume := consumeCaptchaTokenWithDB
 	t.Cleanup(func() { consumeCaptchaTokenWithDB = originalConsume })
 	consumeCaptchaTokenWithDB = func(string, string, string) error { return nil }
@@ -640,6 +643,8 @@ func TestAuthRejectsPreviousLoginSession(t *testing.T) {
 	if err := db.Create(&entity.User{ID: 90, Username: "single-session-user", Password: "password", Status: "enabled", Role: "user", RegisterSource: "public", LoginSessionID: "current-session"}).Error; err != nil {
 		t.Fatalf("create user: %v", err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, 90)
 	oldToken := util.GenerateJwtForUserSession(90, "password", "old-session")
 	currentToken := util.GenerateJwtForUserSession(90, "password", "current-session")
 

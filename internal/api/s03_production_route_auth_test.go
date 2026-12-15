@@ -21,6 +21,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
@@ -180,6 +181,8 @@ func TestS03ProductionRouteAuth(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, 901, 902)
 	admin, user, disabled, revoked := util.GenerateJwtForUser(901, password), util.GenerateJwtForUser(902, password), util.GenerateJwtForUser(903, password), util.GenerateJwtForUser(904, password)
 	newpass, err := util.HashPassword("S03Changed!Pass8")
 	if err != nil {

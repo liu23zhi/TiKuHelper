@@ -1,6 +1,6 @@
 <template>
   <div class="console-page agreement-admin">
-    <ConsolePageHeading title="用户协议管理" description="编辑协议草稿、发布不可变版本，并查询 WebUI 与设备的同意记录。" />
+    <ConsolePageHeading title="用户协议管理" description="各类协议独立发布、独立签收。即使版本号相同，同意记录也不互通。" />
     <section v-if="eligible && accessBlocked" class="console-panel agreement-access" aria-label="管理权限检查">
       <p role="alert">{{ accessMessage }}</p>
       <a-button data-action="recheck-access" :loading="checkingAccess" :disabled="checkingAccess" @click="recheckAccess(true)">重新检查权限</a-button>
@@ -8,10 +8,15 @@
     <p v-else-if="!authorized" role="status">仅当前有效的管理员账号可管理用户协议。</p>
     <div v-else :key="generation" class="agreement-panels">
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
-      <ConsolePanel title="公开联系方式" description="可选，不影响协议发布。可填写公开邮箱、企业微信或公众号名称／账号。拒绝协议或无法登录的访客也能查看；请勿填写密钥、Webhook 或私密联系资料。">
+      <div class="agreement-scope" role="group" aria-label="协议分类">
+        <a-button v-for="item in adminAgreementScopes" :key="item.value" :data-agreement-scope="item.value"
+          :type="agreementScope === item.value ? 'primary' : 'default'" :aria-pressed="agreementScope === item.value"
+          :disabled="!!dialog || contacts.saving || contacts.loading" :onClick="owned(changeScope, item.value)">{{ item.label }}</a-button>
+      </div>
+      <ConsolePanel title="公开联系方式" description="所有协议共用。可填写公开邮箱、企业微信或公众号名称／账号。未登录的访客也能查看，请勿填写密钥、Webhook 或私密资料。">
         <template #actions>
           <a-button v-if="!contacts.open" data-action="edit-contacts" :onClick="owned(openContacts)">配置公开联系方式</a-button>
-          <a href="/agreement-support" target="_blank" rel="noopener noreferrer">查看公开页面</a>
+          <a :href="legacy ? '/agreement-support' : '/agreement-support?scope=' + agreementScope" target="_blank" rel="noopener noreferrer">查看公开页面</a>
         </template>
         <template v-if="contacts.open">
           <p v-if="contacts.loading" role="status">正在读取公开联系方式…</p>
@@ -29,28 +34,32 @@
         </template>
       </ConsolePanel>
 
-      <ConsolePanel title="协议草稿" description="保存草稿不会影响已发布版本或设备；审阅并发布后，草稿会从此列表移除。">
+      <ConsolePanel title="协议草稿" :description="legacy ? '历史通用协议仅供查阅。' : scopeLabel + ' 的草稿须经审阅和发布才会生效。'">
         <template #actions>
           <a-button data-action="refresh-drafts" :disabled="drafts.status === 'loading'" :onClick="owned(loadPage, 'drafts', 0)">刷新草稿</a-button>
-          <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入默认协议模板</a-button>
-          <a-button type="primary" data-action="create" :onClick="owned(openDialog, 'create')">新建草稿</a-button>
-          <a-button danger data-action="batch-delete" :disabled="!selected.length" :onClick="owned(openDelete, null)">批量删除{{ selected.length ? '（' + selected.length + '）' : '' }}</a-button>
+          <template v-if="!legacy">
+            <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入默认协议模板</a-button>
+            <a-button type="primary" data-action="create" :onClick="owned(openDialog, 'create')">新建草稿</a-button>
+            <a-button danger data-action="batch-delete" :disabled="!selected.length" :onClick="owned(openDelete, null)">批量删除{{ selected.length ? '（' + selected.length + '）' : '' }}</a-button>
+          </template>
         </template>
         <p v-if="drafts.status === 'error'" role="alert">{{ drafts.message }}</p>
         <p v-else-if="drafts.status === 'loading'" role="status">正在读取草稿…</p>
         <p v-else-if="drafts.status === 'ready' && !drafts.rows.length" role="status">暂无协议草稿。</p>
         <div v-if="drafts.rows.length" class="table-scroll" tabindex="0" aria-label="协议草稿列表">
           <table>
-            <thead><tr><th scope="col">选择</th><th scope="col">版本</th><th scope="col">正文摘要</th><th scope="col">草稿修订</th><th scope="col">操作</th></tr></thead>
+            <thead><tr><th v-if="!legacy" scope="col">选择</th><th scope="col">版本</th><th scope="col">正文摘要</th><th scope="col">草稿修订</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="row in drafts.rows" :key="row.id">
-                <td><input v-model="selected" :value="row.id" type="checkbox" :aria-label="'选择草稿 ' + row.version" /></td>
+                <td v-if="!legacy"><input v-model="selected" :value="row.id" type="checkbox" :aria-label="'选择草稿 ' + row.version" /></td>
                 <td>{{ row.version }}</td><td class="summary">{{ row.summary }}</td><td>{{ row.revision }}</td>
                 <td><div class="row-actions">
                   <a-button type="link" data-action="preview" :onClick="owned(openDialog, 'preview', row.id)">预览</a-button>
-                  <a-button type="link" data-action="edit" :onClick="owned(openDialog, 'edit', row.id)">编辑</a-button>
-                  <a-button type="link" data-action="publish" :onClick="owned(openDialog, 'publish', row.id)">审阅并发布</a-button>
-                  <a-button type="link" danger data-action="delete" :onClick="owned(openDelete, row)">删除草稿</a-button>
+                  <template v-if="!legacy">
+                    <a-button type="link" data-action="edit" :onClick="owned(openDialog, 'edit', row.id)">编辑</a-button>
+                    <a-button type="link" data-action="publish" :onClick="owned(openDialog, 'publish', row.id)">审阅并发布</a-button>
+                    <a-button type="link" danger data-action="delete" :onClick="owned(openDelete, row)">删除草稿</a-button>
+                  </template>
                 </div></td>
               </tr>
             </tbody>
@@ -65,11 +74,11 @@
 
       <ConsolePanel title="发布版本" description="发布后版本和正文不可修改；历史只读。选择一个比较基准后，可在历史列表中查看它与另一版本的差异。时间均为北京时间。">
         <template #actions>
-          <a-button v-if="currentRelease" data-action="copy-current-release" :onClick="owned(openCopyRelease, currentRelease)">复制当前版本到草稿箱</a-button>
+          <a-button v-if="!legacy && currentRelease" data-action="copy-current-release" :onClick="owned(openCopyRelease, currentRelease)">复制当前版本到草稿箱</a-button>
           <a-button data-action="refresh-releases" :disabled="releases.status === 'loading'" :onClick="owned(loadPage, 'releases', 0)">刷新发布版本</a-button>
         </template>
         <section aria-label="当前发布版本" class="current-release">
-          <h3>当前发布版本</h3>
+          <h3>{{ legacy ? '最后发布的通用版本' : scopeLabel + ' 当前发布版本' }}</h3>
           <p v-if="currentRelease"><strong>{{ currentRelease.version }}</strong> · 发布于 <time :datetime="currentRelease.publishedAt">{{ displayTime(currentRelease.publishedAt) }}</time></p>
           <p v-else-if="headLoaded">尚未发布用户协议。</p>
           <p v-else-if="releases.status === 'loading'" role="status">正在读取当前发布版本…</p>
@@ -85,12 +94,12 @@
             <thead><tr><th scope="col">版本</th><th scope="col">正文摘要</th><th scope="col">发布时间</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="row in releases.rows" :key="row.id">
-                <td>{{ row.version }} <a-tag v-if="row.id === currentRelease?.id" color="blue">当前</a-tag></td>
+                <td>{{ row.version }} <a-tag v-if="!legacy && row.id === currentRelease?.id" color="blue">当前</a-tag></td>
                 <td class="summary">{{ row.summary }}</td>
                 <td><time :datetime="row.publishedAt">{{ displayTime(row.publishedAt) }}</time></td>
                 <td><div class="row-actions">
                   <a-button type="link" data-action="view-release" :onClick="owned(openDialog, 'release', row.id)">查看已发布协议</a-button>
-                  <a-button type="link" data-action="copy-release" :data-release-id="row.id"
+                  <a-button v-if="!legacy" type="link" data-action="copy-release" :data-release-id="row.id"
                     :aria-label="'复制 ' + row.version + ' 到草稿箱'" :onClick="owned(openCopyRelease, row)">复制到草稿箱</a-button>
                   <a-button v-if="compareBase?.id !== row.id" type="link" data-action="set-compare-base" :data-release-id="row.id"
                     :aria-label="'将 ' + row.version + ' 设为比较基准'" :onClick="owned(setCompareBase, row)">设为比较基准</a-button>
@@ -108,12 +117,12 @@
         </div>
       </ConsolePanel>
 
-      <ConsolePanel title="同意记录" description="未选择版本时查询当前发布版本。WebUI 同意与设备同意分别记录；尚未同意表示没有该版本的同意事件，不代表设备拒绝。">
+      <ConsolePanel title="同意记录" :description="recordsDescription">
         <template #actions>
           <a-button data-action="refresh-records" :disabled="records.status === 'loading'" :onClick="owned(loadPage, 'records', records.offset)">刷新记录</a-button>
         </template>
         <form aria-label="同意记录筛选" class="record-filter" @submit.prevent="ownedSubmitFilters">
-          <label for="agreement-filter-device">设备 ID
+          <label v-if="deviceFilters" for="agreement-filter-device">设备 ID
             <input id="agreement-filter-device" v-model.trim="filter.deviceId" maxlength="36" placeholder="完整设备 ID" />
           </label>
           <label for="agreement-filter-user">用户 ID
@@ -125,24 +134,24 @@
           <label for="agreement-filter-client">客户端类型
             <select id="agreement-filter-client" v-model="filter.clientKind">
               <option value="">全部</option>
-              <option v-for="[value, label] in clientKinds" :key="value" :value="value">{{ label }}</option>
+              <option v-for="[value, label] in scopeKinds" :key="value" :value="value">{{ label }}</option>
             </select>
           </label>
-          <label for="agreement-filter-accepted">同意情况
+          <label v-if="deviceFilters" for="agreement-filter-accepted">同意情况
             <select id="agreement-filter-accepted" v-model="filter.accepted">
               <option value="">全部</option><option value="true">已同意</option><option value="false">尚未同意</option>
             </select>
           </label>
-          <label for="agreement-filter-accepted-from">同意起始时间（北京时间，含）
+          <label for="agreement-filter-accepted-from" class="time-filter">同意起始时间（北京时间，含）
             <input id="agreement-filter-accepted-from" v-model="filter.accepted_from" type="datetime-local" step="1" />
           </label>
-          <label for="agreement-filter-accepted-to">同意结束时间（北京时间，不含）
+          <label for="agreement-filter-accepted-to" class="time-filter">同意结束时间（北京时间，不含）
             <input id="agreement-filter-accepted-to" v-model="filter.accepted_to" type="datetime-local" step="1" />
           </label>
-          <label for="agreement-filter-ip">同意 IP
+          <label v-if="deviceFilters" for="agreement-filter-ip">同意 IP
             <input id="agreement-filter-ip" v-model.trim="filter.ip" maxlength="45" placeholder="完整 IPv4 或 IPv6 地址" autocomplete="off" spellcheck="false" />
           </label>
-          <label for="agreement-filter-unbound" class="unbound-check">
+          <label v-if="deviceFilters" for="agreement-filter-unbound" class="unbound-check">
             <input id="agreement-filter-unbound" v-model="filter.unbound" type="checkbox" />仅未绑定设备
           </label>
           <div class="row-actions">
@@ -157,11 +166,18 @@
         <p v-else-if="records.status === 'ready' && !records.rows.length" role="status">没有符合条件的同意记录。</p>
         <div v-if="records.rows.length" class="table-scroll" tabindex="0" aria-label="协议同意记录列表">
           <table>
-            <thead><tr><th scope="col">设备 ID</th><th scope="col">用户 ID</th><th scope="col">客户端类型</th><th scope="col">协议版本</th><th scope="col">同意情况</th><th scope="col">同意时间</th><th scope="col">同意 IP</th></tr></thead>
+            <thead><tr>
+              <th v-if="agreementScope === 'exam_client'" scope="col">脚本 ID</th>
+              <th v-else-if="deviceFilters" scope="col">设备 ID</th>
+              <th scope="col">用户 ID</th><th scope="col">客户端类型</th><th scope="col">协议版本</th>
+              <th scope="col">同意情况</th><th scope="col">同意时间</th><th v-if="deviceFilters" scope="col">同意 IP</th>
+            </tr></thead>
             <tbody>
               <tr v-for="(row, index) in records.rows" :key="recordKey(row, index)">
-                <td><code>{{ row.deviceId || '—' }}</code></td><td>{{ row.userId ?? (row.clientKind === 'web_browser' ? '未登录' : '未绑定') }}</td>
-                <td>{{ clientKinds.get(row.clientKind) || row.clientKind || '未知' }}</td><td>{{ row.version }}</td>
+                <td v-if="agreementScope === 'exam_client'"><code>{{ validId(row.scriptId) ? row.scriptId : '—' }}</code></td>
+                <td v-else-if="deviceFilters"><code>{{ row.deviceId || '—' }}</code></td>
+                <td>{{ row.userId ?? (row.clientKind === 'web_browser' ? '未登录' : '未绑定') }}</td>
+                <td>{{ clientKinds.get(row.clientKind) || '未知' }}</td><td>{{ row.version }}</td>
                 <td>
                   {{ row.decisionState === 'withdrawn' ? '已撤回' : row.accepted ? '已同意' : '尚未同意' }}
                   <template v-if="row.decisionState === 'withdrawn' && row.withdrawnAt">
@@ -170,7 +186,7 @@
                   </template>
                 </td>
                 <td><time v-if="row.acceptedAt" :datetime="row.acceptedAt">{{ displayTime(row.acceptedAt) }}</time><span v-else>—</span></td>
-                <td><code>{{ row.ip || '—' }}</code></td>
+                <td v-if="deviceFilters"><code>{{ row.ip || '—' }}</code></td>
               </tr>
             </tbody>
           </table>
@@ -180,10 +196,10 @@
           <span>第 {{ 1 + records.offset / PAGE_SIZE }} 页</span>
           <a-button v-if="records.hasNext" data-action="next-records" :onClick="owned(turnPage, 'records', 1)">下一页</a-button>
         </div>
-        <ExamDiagnosticConsentPanel :admin-request="diagnosticAdminRequest" @withdrawn="loadPage('records', records.offset)" />
+        <ExamDiagnosticConsentPanel v-if="agreementScope === 'exam_client'" :admin-request="diagnosticAdminRequest" @withdrawn="loadPage('records', records.offset)" />
       </ConsolePanel>
 
-      <a-modal v-if="dialog" :key="dialog.key" :open="true" :title="titles[dialog.mode]"
+      <a-modal v-if="dialog" :key="dialog.key" :open="true" :title="scopeLabel + ' · ' + titles[dialog.mode]"
         :width="dialog.mode === 'compare' ? 960 : 720" :keyboard="!dialog.busy" :closable="!dialog.busy" :mask-closable="false" @cancel="closeDialog">
         <p v-if="dialog.error" role="alert" class="dialog-error">{{ dialog.error }}</p>
         <p v-if="dialog.loading" role="status">正在读取正文…</p>
@@ -211,14 +227,14 @@
               <dt>发布时间</dt><dd><time :datetime="dialog.detail.publishedAt">{{ displayTime(dialog.detail.publishedAt) }}</time></dd>
             </template>
             <template v-else>
-              <dt>影响范围</dt><dd>全部设备（发布后需同意此版本）</dd>
+              <dt>影响范围</dt><dd>{{ legacy ? scopeLabel : scopeLabel + '（发布后需同意此版本）' }}</dd>
               <dt>草稿修订</dt><dd>{{ dialog.detail.revision }}</dd>
             </template>
           </dl>
           <h3>协议正文（纯文本）</h3>
           <pre class="agreement-body">{{ dialog.detail.body }}</pre>
           <template v-if="dialog.mode === 'publish'">
-            <p>确认后尝试发布；新发布的协议立即生效为当前版本，版本和正文不可修改。</p>
+            <p>发布后立即生效，仅影响{{ scopeLabel }}。已发布的版本号和正文不可修改。</p>
             <label for="agreement-reviewed" class="review-check">
               <input id="agreement-reviewed" v-model="dialog.reviewed" type="checkbox" :disabled="dialog.busy || dialog.locked" />
               我已核对版本、摘要、正文和影响范围。
@@ -276,6 +292,8 @@ import {
   getAgreementContacts, putAgreementContacts, getDiagnosticAgreementTemplate,
 } from '@/api/AgreementAdminApi'
 import { getCurrentUser } from '@/api/TikuComponentApi'
+import { notifyWebAgreementRequired } from '@/utils/webAgreementRecheck.mjs'
+import { adminAgreementScopes, clientKinds } from '@/utils/agreementScopes.mjs'
 import { getCurrentSessionRevision, getCurrentUserLogoutEpoch, isAdminUser, setStoredCurrentUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
 
@@ -285,12 +303,20 @@ defineOptions({ name: 'AgreementAdmin' })
 
 const PAGE_SIZE = 25
 const VERSION = /^[a-z0-9][a-z0-9._-]{0,47}$/
-const clientKinds = new Map([
-  ['web_account', 'WebUI（登录账号）'], ['web_browser', 'WebUI（匿名浏览器）'],
-  ['exam_client', 'EXE 考试模式'], ['extension', '浏览器扩展'], ['unknown', '未知'],
-])
-const recordKey = (row, index) => row.deviceId ? `device:${row.deviceId}` :
-  row.userId != null ? `account:${row.userId}` : `browser:${row.acceptedAt}:${index}`
+const agreementScope = ref('extension')
+const category = computed(() => adminAgreementScopes.find(item => item.value === agreementScope.value))
+const scopeLabel = computed(() => category.value.label)
+const legacy = computed(() => agreementScope.value === 'legacy')
+const deviceFilters = computed(() => !['webui', 'exam_client'].includes(agreementScope.value))
+const scopeKinds = computed(() => [...clientKinds].filter(([kind]) => legacy.value || category.value.kinds.includes(kind)))
+const recordsDescription = computed(() => {
+  if (legacy.value) return '历史通用协议的记录仅供查阅，无法确认的来源显示为未知。'
+  if (agreementScope.value === 'webui') return 'WebUI 登录账号和匿名浏览器分别签收。浏览器签收不能代替账号签收。'
+  if (agreementScope.value === 'exam_client') return '考试模式按脚本记录签收。协议过期后，需新建脚本指令并重新签收当前协议。'
+  return `未指定版本时，显示${scopeLabel.value}当前发布版本的记录。尚未同意表示没有该版本的同意记录。`
+})
+const recordKey = (row, index) => [row.clientKind, row.deviceId, row.scriptId, row.userId, row.version, index].join(':')
+const matchesScope = value => value?.scope === undefined || value.scope === agreementScope.value
 const titles = { create: '新建协议草稿', edit: '编辑协议草稿', preview: '预览协议草稿', publish: '审阅并发布用户协议', delete: '删除协议草稿', release: '查看已发布协议（只读）', compare: '比较已发布协议（只读）', copy: '复制已发布协议到草稿箱' }
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Shanghai' })
 const utf8 = new TextEncoder()
@@ -361,14 +387,24 @@ const accessBlocked = ref(false), checkingAccess = ref(false), accessMessage = r
 const eligible = computed(() => getCurrentUserLogoutEpoch() === logoutEpoch && Boolean(currentUserIdentity(currentUser.value)) &&
   isAdminUser(currentUser.value) && (currentUser.value?.status || 'enabled') === 'enabled')
 const authorized = computed(() => eligible.value && !accessBlocked.value)
-function clear() {
-  checkingAccess.value = false
+function clearCategory() {
   generation.value++
   for (const list of Object.values(lists)) Object.assign(list, newList())
   notice.value = ''; dialog.value = null; selected.value = []; compareBase.value = null
-  Object.assign(contacts, blankContacts())
   currentRelease.value = null; headLoaded.value = false
   Object.assign(filter, emptyFilter()); applied.value = {}
+}
+function clear() {
+  checkingAccess.value = false
+  Object.assign(contacts, blankContacts())
+  clearCategory()
+}
+function changeScope(value) {
+  if (value === agreementScope.value || dialog.value || contacts.saving || contacts.loading ||
+      !adminAgreementScopes.some(item => item.value === value)) return
+  agreementScope.value = value
+  clearCategory()
+  open()
 }
 function open() {
   if (!authorized.value) return
@@ -444,7 +480,7 @@ async function adminRequest(request, owner) {
   const result = await request()
   // Even a superseded filter or closed dialog can carry a current-session
   // denial. Only its ownership, not its local loading slot, matters here.
-  if (result?.status === 403 && owner()) {
+  if (result?.status === 403 && owner() && !(result.data?.code === 'agreement_required' && result.data?.clientKind === 'webui')) {
     accessBlocked.value = true
     clear()
     void recheckAccess(false)
@@ -520,14 +556,14 @@ async function loadPage(type, offset) {
   if (type === 'drafts') selected.value = []
   if (type === 'releases' && offset === 0) { currentRelease.value = null; headLoaded.value = false }
   try {
-    const result = await adminRequest(() => reads[type](params), owner)
+    const result = await adminRequest(() => reads[type](agreementScope.value, params), owner)
     if (!live()) return
     if (type === 'records' && result?.status === 404 && result.data?.code === 'not_found') {
       list.status = 'ready'
       list.message = params.version ? '未找到指定的发布版本。' : '当前没有发布版本，暂无同意记录。'
       return
     }
-    if (result?.status !== 200 || !Array.isArray(result.data)) {
+    if (result?.status !== 200 || !Array.isArray(result.data) || !result.data.every(matchesScope)) {
       list.status = 'error'
       list.message = readFailure(type, result)
       return
@@ -606,10 +642,10 @@ async function loadComparison(target, owner, live) {
   try {
     const details = []
     for (const { id, version } of target.versions) {
-      const result = await adminRequest(() => getAgreementRelease(id), owner)
+      const result = await adminRequest(() => getAgreementRelease(agreementScope.value, id), owner)
       if (!live()) return
       const detail = result?.data
-      if (result?.status !== 200 || detail?.id !== id || detail.version !== version || !validContent(detail) ||
+      if (result?.status !== 200 || detail?.id !== id || !matchesScope(detail) || detail.version !== version || !validContent(detail) ||
           typeof detail.publishedAt !== 'string' || !Number.isFinite(Date.parse(detail.publishedAt)) ||
           !detail.summary.trim() || utf8.encode(detail.summary).length > 8192 ||
           !detail.body.trim() || utf8.encode(detail.body).length > 256 * 1024) {
@@ -627,6 +663,7 @@ async function loadComparison(target, owner, live) {
   }
 }
 function openDialog(mode, id, version) {
+  if (legacy.value && mode !== 'preview' && mode !== 'release') return
   if (dialog.value || (mode !== 'create' && !validId(id))) return
   const target = dialog.value = reactive({
     key: ++dialogKey, mode, id, version, detail: null, busy: false, error: '', reviewed: false,
@@ -645,16 +682,16 @@ function editPublishDraft(target) {
   openDialog('edit', target.id)
 }
 async function openDiagnosticsTemplate() {
-  if (dialog.value) return
+  if (dialog.value || legacy.value) return
   openDialog('create')
   const target = dialog.value, owner = capture()
   const live = () => owner() && dialog.value === target
   target.loading = true; target.form = null
   try {
-    const result = await adminRequest(getDiagnosticAgreementTemplate, owner)
+    const result = await adminRequest(() => getDiagnosticAgreementTemplate(agreementScope.value), owner)
     if (!live()) return
     const { version, summary, body } = result.data || {}
-    if (result.status !== 200 || version !== 'v1.0' || !validContent({ version, summary, body })) {
+    if (result.status !== 200 || !matchesScope(result.data) || version !== 'v1.0' || !validContent({ version, summary, body })) {
       throw new Error('diagnostics template unavailable')
     }
     target.form = { version, summary, body, revision: 0 }
@@ -665,7 +702,7 @@ async function openDiagnosticsTemplate() {
   }
 }
 function openDelete(row) {
-  if (dialog.value) return
+  if (dialog.value || legacy.value) return
   const ids = row ? [row.id] : drafts.rows.map(row => row.id).filter(id => selected.value.includes(id))
   if (!ids.length || !ids.every(validId)) return
   notice.value = ''
@@ -682,10 +719,11 @@ async function loadDetail(target) {
   target.loading = true; target.error = ''; target.canReload = false; target.canEdit = false; target.locked = false
   target.detail = null; target.form = null; target.reviewed = false
   try {
-    const result = await adminRequest(() => isRelease ? getAgreementRelease(target.id) : getAgreementDraft(target.id), owner)
+    const result = await adminRequest(() => isRelease
+      ? getAgreementRelease(agreementScope.value, target.id) : getAgreementDraft(agreementScope.value, target.id), owner)
     if (!live()) return
     const detail = isRelease ? result.data : result.data?.draft
-    if (result.status !== 200 || detail?.id !== target.id || !validContent(detail) ||
+    if (result.status !== 200 || detail?.id !== target.id || !matchesScope(result.data) || !matchesScope(detail) || !validContent(detail) ||
         (isRelease ? !detail.publishedAt : !validId(detail.revision) || result.data.type !== 'user_agreement' || result.data.audience !== 'all_devices')) {
       target.error = result.status === 404 ? '该协议已不存在；请刷新列表。' : '协议正文读取失败，请重试。'
       target.canReload = result.status !== 404
@@ -708,7 +746,8 @@ function lockUnconfirmed(target) {
   target.locked = true
 }
 async function commitDialog(target) {
-  if (!authorized.value || !target || dialog.value !== target || target.busy || target.locked || target.loading) return
+  if (!authorized.value || legacy.value || !target || dialog.value !== target || target.busy || target.locked || target.loading) return
+  const selectedScope = agreementScope.value
   const { mode, id, form, detail } = target
   const saving = mode === 'create' || mode === 'edit'
   if (saving ? !form || draftError.value : mode === 'publish' ? !detail || !target.reviewed : !['copy', 'delete'].includes(mode)) return
@@ -716,10 +755,10 @@ async function commitDialog(target) {
   const { ids, batch } = target
   target.busy = true; target.reviewed = false; target.error = ''
   try {
-    const result = await adminRequest(() => saving ? saveAgreementDraft(id, { ...form }) :
-      mode === 'publish' ? publishAgreementDraft(id, detail.revision) :
-        mode === 'copy' ? copyAgreementReleaseToDraft(id) :
-          batch ? deleteAgreementDrafts(ids) : deleteAgreementDraft(ids[0]), owner)
+    const result = await adminRequest(() => saving ? saveAgreementDraft(selectedScope, id, { ...form }) :
+      mode === 'publish' ? publishAgreementDraft(selectedScope, id, detail.revision) :
+        mode === 'copy' ? copyAgreementReleaseToDraft(selectedScope, id) :
+          batch ? deleteAgreementDrafts(selectedScope, ids) : deleteAgreementDraft(selectedScope, ids[0]), owner)
     if (!live()) return
     const { status, data } = result
     if (status !== 200) {
@@ -744,10 +783,11 @@ async function commitDialog(target) {
         data.version === detail.version && Boolean(data.publishedAt) :
         mode === 'copy' ? validId(data?.id) && data.revision === 1 && data.version === target.version && validContent(data) :
           batch ? Array.isArray(data) && data.length === ids.length && ids.every(id => data.includes(id)) : data?.deleted === ids[0]
-    if (!recorded) { lockUnconfirmed(target); return }
+    if (!recorded || !matchesScope(data)) { lockUnconfirmed(target); return }
     notice.value = saving ? '草稿已保存。' : mode === 'publish' ? '协议 ' + data.version + ' 已发布。' :
       mode === 'copy' ? '已复制协议 ' + data.version + ' 到草稿箱。' : '已删除 ' + ids.length + ' 个草稿。'
     dialog.value = null
+    if (mode === 'publish' && selectedScope === 'webui' && notifyWebAgreementRequired()) return
     loadPage('drafts', 0)
     if (mode === 'publish') {
       loadPage('releases', 0)
@@ -764,11 +804,13 @@ async function commitDialog(target) {
 <style scoped>
 .agreement-access { padding: 20px 24px; }
 .agreement-panels { display: grid; gap: 20px; min-width: 0; }
+.agreement-scope { display: flex; flex-wrap: wrap; gap: 8px; }
 .record-filter, .row-actions, .paging { display: flex; flex-wrap: wrap; gap: 8px; }
 .record-filter { align-items: start; gap: 12px; margin-bottom: 16px; }
 .record-filter label { width: min(100%, 180px); }
+.record-filter label.time-filter { width: min(100%, 240px); }
 .record-filter .row-actions { align-self: end; }
-.record-filter label, .draft-form label { display: grid; gap: 4px; }
+.record-filter label, .draft-form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .current-release > p { color: var(--console-muted); }
 .record-filter input:not([type='checkbox']), .record-filter select, .draft-form input, .draft-form textarea {
   width: 100%; padding: 6px 8px; color: var(--console-text); background: var(--console-surface);

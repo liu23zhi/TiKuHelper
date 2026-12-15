@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,8 @@ func TestCookieContextSourceAndBoundary(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, user.ID)
 	token := util.GenerateJwtForUser(user.ID, user.Password)
 	access := "S01-ONLY-SYNTHETIC-ACCESS-TOKEN"
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(access))))
@@ -212,6 +215,8 @@ func TestCookieContextMetadataCombinations(t *testing.T) {
 	if err := db.Create(&user).Error; err != nil {
 		t.Fatal(err)
 	}
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, user.ID)
 	token := util.GenerateJwtForUser(user.ID, user.Password)
 	access := "S01-ONLY-SYNTHETIC-METADATA-ACCESS"
 	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(access))))

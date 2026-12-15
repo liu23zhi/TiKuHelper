@@ -52,6 +52,9 @@ func TestAdminCanManageExamDiagnosticConsentAcrossAccounts(t *testing.T) {
 	}
 	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
 	SetAPIRouter(router)
+	signWebUIForTest(t, router, adminID, admin)
+	signWebUIForTest(t, router, firstID, first)
+	signWebUIForTest(t, router, secondID, second)
 	call := func(method, scheme, target, token, site, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, scheme+"://"+host+target, strings.NewReader(body))
@@ -86,8 +89,8 @@ func TestAdminCanManageExamDiagnosticConsentAcrossAccounts(t *testing.T) {
 		get(base+query, admin, 400)
 	}
 
-	store := service.AgreementStore{DB: db}
-	release := requireBuiltInAgreementRelease(t, db)
+	store := service.AgreementStore{DB: db, Scope: service.ClientKindExamClient}
+	release := requireBuiltInAgreementRelease(t, db, service.ClientKindExamClient)
 	seed := func(id int32, kind string) (string, string) {
 		t.Helper()
 		d, _, err := store.Enroll()

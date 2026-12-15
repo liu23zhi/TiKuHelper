@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { notifyWebAgreementRequired } from './webAgreementRecheck.mjs'
 import { clearStoredCurrentUser, setStoredCurrentUser, getStoredCurrentUser, captureCurrentUserLease, getCurrentSessionRevision, advanceCurrentSessionRevision } from './currentUser'
 import { message } from 'ant-design-vue';
 import { buildAuthFailureHandling, buildResponsePayload, isPublicWechatRegisterRequest, captureTransportRequestError } from './requestHelpers.mjs'
@@ -28,6 +29,10 @@ const responseInterceptor = (response, lease, config, sessionRevision) => {
       }
       // Deliver the original payload/diagnostic ID, but never affect a later login.
       if (!lease.isCurrent() || sessionRevision !== getCurrentSessionRevision()) break
+      if (response.status === 403 && response.data?.code === 'agreement_required' && response.data.clientKind === 'webui') {
+        notifyWebAgreementRequired()
+        break
+      }
       if (response.status === 403 && response.data?.code === 'ACCOUNT_BANNED') {
         const user = getStoredCurrentUser()
         if (user) setStoredCurrentUser({ ...user, status: 'banned' })

@@ -97,7 +97,7 @@ func UploadClientStatusReport(c *gin.Context) {
 }
 
 func d04StatusCredentials(c *gin.Context, op string) (service.AgreementStore, service.AgreementCredentials, bool) {
-	if !agreementTLS(c, op) {
+	if !(op == "extension_switch" && c.GetBool(privateClientHTTPKey)) && !agreementTLS(c, op) {
 		return service.AgreementStore{}, service.AgreementCredentials{}, false
 	}
 	if _, ok := diagnosticBearer(c); !ok {

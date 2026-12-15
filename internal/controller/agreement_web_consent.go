@@ -57,6 +57,21 @@ func handleWebAgreement(c *gin.Context, userID int32) {
 		return
 	}
 	store := service.AgreementStore{DB: db.WithContext(c.Request.Context())}
+	if scopes, exists := c.Request.URL.Query()["scope"]; exists {
+		if userID <= 0 || c.Request.Method != http.MethodGet || len(scopes) != 1 || scopes[0] != service.ClientKindExamClient {
+			agreementFail(c, op, service.ErrAgreementInput)
+			return
+		}
+		store.Scope = service.ClientKindExamClient
+		release, err := store.Current()
+		if err != nil {
+			agreementFail(c, op, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"userId": userID, "accepted": false, "agreement": gin.H{"version": release.Version,
+			"summary": release.Summary, "body": release.Body, "publishedAt": release.PublishedAt, "content_hash": service.AgreementContentHash(release.Body)}})
+		return
+	}
 	now := time.Now().UTC()
 	principal := service.WebAgreementPrincipal{UserID: userID}
 	if userID == 0 {

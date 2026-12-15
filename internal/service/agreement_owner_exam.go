@@ -89,7 +89,7 @@ func (s AgreementStore) AdminExamConsents(userID *int32, limit, offset int) (Adm
 func (s AgreementStore) activeExamConsents(ownerID *int32, limit, offset int) (out AdminExamConsentList, err error) {
 	out.Items = []AdminExamConsent{}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
-		head, err := agreementDecisionHead(tx)
+		head, err := agreementDecisionHead(tx, ClientKindExamClient)
 		if err != nil || head.ReleaseID == 0 {
 			return err
 		}
@@ -182,7 +182,7 @@ func (s AgreementStore) withdrawExamConsent(ownerID *int32, adminID int32, ref s
 		return err
 	}
 	return s.DB.Transaction(func(tx *gorm.DB) error {
-		head, err := agreementDecisionHead(tx)
+		head, err := agreementDecisionHead(tx, ClientKindExamClient)
 		if err != nil {
 			return err
 		}

@@ -23,6 +23,10 @@
       </section>
       <section aria-labelledby="agreement-support-release" :aria-busy="releaseState === 'loading'">
         <h2 id="agreement-support-release">当前已发布协议</h2>
+        <label for="agreement-public-scope">协议分类</label>
+        <select id="agreement-public-scope" v-model="scope" @change="loadRelease">
+          <option v-for="item in agreementScopes" :key="item.value" :value="item.value">{{ item.label }}</option>
+        </select>
         <p v-if="releaseState === 'idle' || releaseState === 'loading'" role="status">正在读取当前已发布协议…</p>
         <template v-else-if="releaseState === 'error'">
           <p role="status">暂时无法读取当前协议。</p>
@@ -42,15 +46,19 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { readAgreementChannels } from '@/utils/agreementContacts.mjs'
+import { agreementScopes } from '@/utils/agreementScopes.mjs'
 
 defineOptions({ name: 'AgreementPublicSupport' })
 
 const channels = ref([])
+const requested = new URLSearchParams(location.search).get('scope')
+const scope = ref(agreementScopes.some(item => item.value === requested) ? requested : 'webui')
 const release = ref(null)
 const contactState = ref('idle')
 const releaseState = ref('idle')
 const abort = new AbortController()
-const read = path => fetch(path, { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error', signal: abort.signal })
+let releaseRequest
+const read = (path, signal = abort.signal) => fetch(path, { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error', signal })
 
 async function loadContacts() {
   if (contactState.value === 'loading' || abort.signal.aborted) return
@@ -68,27 +76,33 @@ async function loadContacts() {
 }
 
 async function loadRelease() {
-  if (releaseState.value === 'loading' || abort.signal.aborted) return
+  if (abort.signal.aborted || (releaseState.value === 'loading' && releaseRequest?.scope === scope.value)) return
+  releaseRequest?.controller.abort()
+  const controller = new AbortController()
+  const selected = scope.value
+  releaseRequest = { scope: selected, controller }
+  release.value = null
   releaseState.value = 'loading'
   try {
-    const result = await read('/api/agreements/current')
-    if (abort.signal.aborted) return
+    const result = await read('/api/agreements/current?scope=' + encodeURIComponent(selected), controller.signal)
+    if (controller.signal.aborted) return
     if (result.status === 404) {
       releaseState.value = 'missing'
       return
     }
     if (!result.ok) throw new Error('published agreement unavailable')
     const data = await result.json()
-    if (typeof data?.version !== 'string' || typeof data?.body !== 'string') throw new Error('invalid published agreement')
-    if (abort.signal.aborted) return
+    if (typeof data?.version !== 'string' || typeof data?.body !== 'string' ||
+        (data.scope !== undefined && data.scope !== selected)) throw new Error('invalid published agreement')
+    if (controller.signal.aborted) return
     release.value = data
     releaseState.value = 'ready'
   } catch {
-    if (!abort.signal.aborted) releaseState.value = 'error'
+    if (!controller.signal.aborted) releaseState.value = 'error'
   }
 }
 onMounted(() => { void loadContacts(); void loadRelease() })
-onBeforeUnmount(() => abort.abort())
+onBeforeUnmount(() => { abort.abort(); releaseRequest?.controller.abort() })
 </script>
 
 <style scoped>
@@ -115,6 +129,7 @@ onBeforeUnmount(() => abort.abort())
   background: var(--console-surface);
 }
 .agreement-support h2 { margin-top: 0; }
+.agreement-support select { margin: 0 0 1rem .75rem; max-width: 100%; padding: .35rem; border-radius: 6px; color: inherit; background: var(--console-surface); }
 .agreement-support section > :last-child { margin-bottom: 0; }
 .agreement-support dt { font-weight: 600; }
 .agreement-support dd { margin: 0 0 .65rem; }

@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"gorm.io/gorm"
@@ -119,6 +120,9 @@ func ReportDeviceSessions(c *gin.Context) {
 		return
 	}
 
+	if !middleware.ClientAgreement(c, db, operator.ID, input.DeviceID) {
+		return
+	}
 	err := service.ReportDeviceSessionCount(db, operator.ID, input.DeviceID, int(count), time.Now())
 	switch {
 	case err == nil:

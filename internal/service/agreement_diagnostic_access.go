@@ -36,7 +36,7 @@ func (s AgreementStore) withDiagnosticConsent(c AgreementCredentials, status boo
 		return ErrAgreementProof
 	}
 	return s.DB.Transaction(func(tx *gorm.DB) error {
-		grant, err := diagnosticConsentLocked(tx, c, status)
+		grant, err := diagnosticConsentForScope(tx, c, status, s.Scope)
 		if err != nil {
 			return err
 		}
@@ -57,10 +57,18 @@ type diagnosticConsentGrant struct {
 // and the eventual use of an associated device. On repeatable-read databases,
 // callers must not have established a consistent-read snapshot already.
 func diagnosticConsentLocked(tx *gorm.DB, c AgreementCredentials, status bool) (diagnosticConsentGrant, error) {
+	return diagnosticConsentForScope(tx, c, status, ClientKindExtension)
+}
+func diagnosticConsentForScope(tx *gorm.DB, c AgreementCredentials, status bool, scope string) (diagnosticConsentGrant, error) {
 	if c.Secret == "" || c.Authorization == "" {
 		return diagnosticConsentGrant{}, ErrAgreementProof
 	}
-	head, err := agreementDecisionHead(tx)
+	if c.Identity != "" {
+		scope = ClientKindExamClient
+	} else if scope == "" {
+		scope = ClientKindExtension
+	}
+	head, err := agreementDecisionHead(tx, scope)
 	if err != nil {
 		return diagnosticConsentGrant{}, err
 	}
@@ -79,6 +87,9 @@ func diagnosticConsentLocked(tx *gorm.DB, c AgreementCredentials, status bool) (
 	release, err := agreementDecisionRelease(tx, head)
 	if err != nil {
 		return diagnosticConsentGrant{}, err
+	}
+	if release.Scope != "" && (d.ClientKind != scope || release.Scope != scope) {
+		return diagnosticConsentGrant{}, ErrDiagnosticConsent
 	}
 	current, err := readEffectiveAgreementDecision(tx, release, d.ID)
 	if err != nil {

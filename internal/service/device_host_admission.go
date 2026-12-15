@@ -96,7 +96,12 @@ func hostAdmissionSchemaReady(db *gorm.DB) bool {
 // AdmitDeviceHost never confuses a compatibility allow/fail-open with a
 // registered device. The caller's identity is from the ordinary access-key resolver.
 func AdmitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawInstance, clientIP string) (string, DevicePoolDecision, error) {
-	return admitDeviceHost(db, auth, rawDevice, rawInstance, clientIP, nil)
+	return AdmitDeviceHostWithMode(db, auth, rawDevice, rawInstance, clientIP, "")
+}
+
+// The mode never participates in the admission decision, token checks or device identity.
+func AdmitDeviceHostWithMode(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawInstance, clientIP, mode string) (string, DevicePoolDecision, error) {
+	return admitDeviceHost(db, auth, rawDevice, rawInstance, clientIP, mode, nil)
 }
 
 // An optional prepare hook locks additional authority before the admission
@@ -104,7 +109,7 @@ func AdmitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawIns
 type deviceHostAdmissionCommit func(persist func() error) error
 type deviceHostAdmissionPrepare func(*gorm.DB, AccessTokenAuthContext, string) (deviceHostAdmissionCommit, error)
 
-func admitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawInstance, clientIP string, prepare deviceHostAdmissionPrepare) (string, DevicePoolDecision, error) {
+func admitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawInstance, clientIP, mode string, prepare deviceHostAdmissionPrepare) (string, DevicePoolDecision, error) {
 	deviceID, instance := NormalizeDevicePoolDeviceID(rawDevice), NormalizeDeviceClientInstance(rawInstance)
 	if deviceID == "" || instance == "" || !validDeviceHostIdentifier(rawDevice) || !validDeviceHostIdentifier(rawInstance) {
 		return "", DevicePoolDecision{}, ErrDeviceHostInvalidIdentity
@@ -168,7 +173,9 @@ func admitDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, rawDevice, rawIns
 			// A rejected device must not leave even a new lock row behind.
 			return errDeviceRegistrationDenied
 		}
-		persist := func() error { return persistAdmittedHost(tx, userID, deviceID, instance, clientIP, tokenID) }
+		persist := func() error {
+			return persistAdmittedHost(tx, userID, deviceID, instance, clientIP, tokenID, mode == NativeBrowserMode)
+		}
 		if commit != nil {
 			return commit(persist)
 		}
@@ -250,9 +257,10 @@ func inspectHostAdmission(db *gorm.DB, userID int32, deviceID, instance string) 
 	return decision, nil
 }
 
-func persistAdmittedHost(db *gorm.DB, userID int32, deviceID, instance, clientIP string, tokenID int32) error {
+func persistAdmittedHost(db *gorm.DB, userID int32, deviceID, instance, clientIP string, tokenID int32, native bool) error {
 	if err := persistDeviceBinding(db, userID, deviceID, DeviceBindingRegisterOptions{
 		OwnerKind: entity.DeviceBindingOwnerKindToken, TokenID: tokenID, ClientInstance: instance, ClientIP: clientIP,
+		initialNativeSession: native,
 	}); err != nil {
 		return err
 	}

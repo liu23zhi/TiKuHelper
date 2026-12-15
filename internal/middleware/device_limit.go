@@ -135,6 +135,9 @@ func deviceLimitHandler(injected *gorm.DB) gin.HandlerFunc {
 			c.Next()
 			return
 		}
+		if !scriptSession && tokenID > 0 && !ClientAgreement(c, db, userID, c.GetHeader(DeviceIDHeader)) {
+			return
+		}
 		if blocked := service.CheckDeviceBlockWithDB(db, userID, c.GetHeader(DeviceIDHeader)); !blocked.Allowed {
 			deviceLimitReject(c, blocked)
 			return

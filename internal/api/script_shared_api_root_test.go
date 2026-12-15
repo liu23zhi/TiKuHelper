@@ -69,6 +69,7 @@ func TestScriptPathAuthorityKeepsAPIOutsideLauncherRouting(t *testing.T) {
 	router := gin.New()
 	router.Use(controller.ScriptHostBoundary(db))
 	SetAPIRouter(router)
+	signWebUIForTest(t, router, owner.ID, util.GenerateJwtForUser(owner.ID, password))
 	router.GET("/late-fixture-system/status", func(c *gin.Context) { c.Status(204) })
 	index, err := f01static.Files.ReadFile("dist/index.html")
 	if err != nil {

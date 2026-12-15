@@ -30,9 +30,10 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, provide, readonly, ref, shallowRef, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, readonly, ref, shallowRef, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { isWebAgreementRelease, readWebAgreementAccountConsent, requestWebAgreement, webAgreementAccountConsentKey } from '../api/WebAgreementApi'
+import { onWebAgreementRequired } from '../utils/webAgreementRecheck.mjs'
 import { clearStoredCurrentUser, useCurrentUserDisplay } from '../utils/currentUser'
 import { currentUserIdentity } from '../utils/currentUserScope'
 
@@ -86,18 +87,22 @@ function fail(message) {
   phase.value = 'error'
 }
 
-function check(message = '') {
+function check(message = '', background = false) {
   if (!scope.value) return
-  phase.value = 'loading'
-  agreement.value = null
-  confirmedUserId.value = null
-  accountConsent.value = null
-  feedback.value = message
+  // Returning to an unchanged tab should preserve its forms. A server denial
+  // or a new notice immediately blocks the protected UI.
+  if (!background) {
+    phase.value = 'loading'
+    agreement.value = null
+    confirmedUserId.value = null
+    accountConsent.value = null
+    feedback.value = message
+  }
   if (scope.value === 'account' && !identity.value) {
     phase.value = 'session-changed'
     return
   }
-  const readFailed = () => fail('未能读取当前协议，请重试。')
+  const readFailed = () => { if (!background) fail('未能读取当前协议，请重试。') }
   void send(null, (status, data) => {
     if (status !== 200 || typeof data?.accepted !== 'boolean' ||
       (data.agreement !== null && !isWebAgreementRelease(data.agreement)) ||
@@ -120,6 +125,7 @@ function check(message = '') {
     }
     agreement.value = data.agreement
     phase.value = data.agreement === null || data.accepted ? 'clear' : 'consent'
+    if (background && phase.value === 'consent') feedback.value = message
   }, readFailed)
 }
 
@@ -177,7 +183,21 @@ watch(ownerKey, () => {
 watch([dialog, phase], ([element, next]) => {
   if (element && ['consent', 'saving', 'error', 'session-changed'].includes(next)) element.focus({ preventScroll: true })
 }, { flush: 'post' })
-onBeforeUnmount(cancelRequest)
+const updated = 'WebUI 用户协议已更新，请重新阅读并同意。'
+const unsubscribe = onWebAgreementRequired(() => {
+  if (!scope.value) return false
+  if (phase.value === 'clear') check(updated)
+  return true
+})
+function checkVisible() {
+  if (document.visibilityState === 'visible' && !active && phase.value === 'clear') check(updated, true)
+}
+onMounted(() => document.addEventListener('visibilitychange', checkVisible))
+onBeforeUnmount(() => {
+  unsubscribe()
+  document.removeEventListener('visibilitychange', checkVisible)
+  cancelRequest()
+})
 </script>
 
 <style scoped>

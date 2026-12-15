@@ -9,24 +9,27 @@ type AgreementContent struct {
 	Body    string `gorm:"type:mediumtext;not null" json:"body"`
 }
 type AgreementDraft struct {
-	ID               int64 `gorm:"primaryKey" json:"id"`
-	Revision         int64 `gorm:"not null" json:"revision"`
+	Scope            string `gorm:"column:client_scope;type:varchar(24);not null;default:''" json:"scope,omitempty"`
+	ID               int64  `gorm:"primaryKey" json:"id"`
+	Revision         int64  `gorm:"not null" json:"revision"`
 	AgreementContent `gorm:"embedded"`
 }
 type AgreementRelease struct {
+	Scope       string    `gorm:"column:client_scope;type:varchar(24);not null;default:'';uniqueIndex:uk_agreement_scope_version,priority:1" json:"scope,omitempty"`
 	ID          int64     `gorm:"primaryKey" json:"id"`
 	DraftID     int64     `gorm:"uniqueIndex;not null" json:"draftId"`
 	Revision    int64     `gorm:"not null" json:"revision"`
-	Version     string    `gorm:"type:varchar(48);not null;uniqueIndex" json:"version"`
+	Version     string    `gorm:"type:varchar(48);not null;uniqueIndex:uk_agreement_scope_version,priority:2" json:"version"`
 	Summary     string    `gorm:"type:text;not null" json:"summary"`
 	Body        string    `gorm:"type:mediumtext;not null" json:"body"`
 	PublishedAt time.Time `gorm:"not null" json:"publishedAt"`
 }
 
-// One seeded row pointing to the current immutable publication.
+// Each client has one publication pointer. The legacy head is historical.
 type AgreementHead struct {
-	ID        int   `gorm:"primaryKey;autoIncrement:false"`
-	ReleaseID int64 `gorm:"not null;default:0"`
+	Scope     string `gorm:"column:client_scope;type:varchar(24);not null;default:''"`
+	ID        int    `gorm:"primaryKey;autoIncrement:false"`
+	ReleaseID int64  `gorm:"not null;default:0"`
 }
 type AgreementDevice struct {
 	ID         string `gorm:"primaryKey;type:varchar(36)" json:"deviceId"`
@@ -58,4 +61,13 @@ type AgreementDecision struct {
 	UserID     *int32
 	ClientKind string    `gorm:"size:24;not null"`
 	DecidedAt  time.Time `gorm:"not null"`
+}
+
+// AgreementUse connects a proven installation decision to a business device
+// without copying either a bearer token, a proof or a raw business ID.
+type AgreementUse struct {
+	Binding   string `gorm:"primaryKey;type:varchar(64)"`
+	ReleaseID int64  `gorm:"not null"`
+	DeviceID  string `gorm:"type:varchar(36);not null;index"`
+	Epoch     int64  `gorm:"not null"`
 }

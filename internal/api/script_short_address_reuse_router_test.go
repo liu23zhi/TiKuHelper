@@ -46,6 +46,7 @@ func TestScriptShortAddressRouteReclaimsDeletedOwner(t *testing.T) {
 		return item
 	}
 	old, replacement := create("old"), create("replacement")
+	signWebUIForTest(t, router, owner.ID, util.GenerateJwtForUser(owner.ID, owner.Password))
 	authorize := func(id int32, want int) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPut, fmt.Sprintf("https://%s/api/scripts/%d/short-authorization", host, id),

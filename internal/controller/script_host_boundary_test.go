@@ -84,7 +84,11 @@ func TestScriptHostRoutesAreSeparateFromOrdinarySite(t *testing.T) {
 	})
 	req := func(method, host, path, forwarded, auth, identity string) (int, string) {
 		t.Helper()
-		q := httptest.NewRequest(method, path, nil)
+		target := path
+		if path == "/api/extension-logs/policy" {
+			target = "https://" + host + path
+		}
+		q := httptest.NewRequest(method, target, nil)
 		q.Host = host
 		q.RemoteAddr = "127.0.0.1:10001"
 		q.Header.Set("X-Forwarded-Host", forwarded)
@@ -152,7 +156,7 @@ func TestScriptHostRoutesAreSeparateFromOrdinarySite(t *testing.T) {
 		host, path, method string
 		want               int
 	}{{"tiku.example.test", "/api/normal", "GET", 204}, {"a.example.test", "/api/search/health", "GET", 204}, {"entry.example.test", "/api/search/health", "GET", 204}, {"free.example.test", "/api/search/health", "GET", 204}, {"a.example.test", "/api/normal", "GET", 404}, {"a.example.test", "/api/Wechat_qc_code", "GET", 404}, {"a.example.test", "/api/search/health", "DELETE", 404}} {
-		q := httptest.NewRequest("OPTIONS", tc.path, nil)
+		q := httptest.NewRequest("OPTIONS", "https://"+tc.host+tc.path, nil)
 		q.Host = tc.host
 		q.Header.Set("Origin", "https://console.independent.test")
 		q.Header.Set("Access-Control-Request-Method", tc.method)

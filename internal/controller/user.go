@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
@@ -313,6 +314,20 @@ func Auth(c *gin.Context) {
 		}
 	}
 
+	// Login/session discovery and the agreement itself must remain usable
+	// while the application is waiting for a fresh account receipt.
+	if !c.GetBool("account_banned") && c.FullPath() != "/api/user/info" && c.FullPath() != "/api/user/session" &&
+		!(c.FullPath() == WebAgreementAccountPath && c.Query("scope") == "") {
+		current, err := service.WebAgreementCurrent(dao.User.UnderlyingDB(), user.ID)
+		if err != nil {
+			c.AbortWithStatusJSON(503, gin.H{"code": "agreement_unavailable"})
+			return
+		}
+		if !current {
+			c.AbortWithStatusJSON(403, gin.H{"code": "agreement_required", "clientKind": service.AgreementWebUI})
+			return
+		}
+	}
 	c.Set("user", user)
 	c.Next()
 }
@@ -338,6 +353,9 @@ func AuthOrAccessToken(c *gin.Context) {
 		authCtx, err := service.ResolveAccessTokenFromBasicAuth(dao.User.UnderlyingDB(), authorization)
 		if err == nil {
 			user := authCtx.User
+			if c.FullPath() != "/api/user/device-sessions" && !middleware.ClientAgreement(c, dao.User.UnderlyingDB(), user.ID, c.GetHeader(middleware.DeviceIDHeader)) {
+				return
+			}
 			c.Set("user", &user)
 			c.Set("access_token", &authCtx.AccessToken)
 			c.Next()
@@ -367,6 +385,8 @@ func AuthAccessToken(c *gin.Context) {
 	c.Set("access_token", &authCtx.AccessToken)
 	if session.ID > 0 {
 		c.Set("script_session", session)
+	} else if !middleware.ClientAgreement(c, dao.User.UnderlyingDB(), user.ID, c.GetHeader(middleware.DeviceIDHeader)) {
+		return
 	}
 	c.Next()
 }

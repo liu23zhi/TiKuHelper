@@ -48,7 +48,8 @@ axios.defaults.adapter=config=>{
  return Promise.resolve({status,data:body,headers:{'x-request-id':call.id},config,request:{memoryOnly:true}})
 }
 function deny(kind){realIO.push(kind);throw new Error('FORBIDDEN_REAL_IO_'+kind)}
-globalThis.fetch=window.fetch=()=>deny('fetch');window.XMLHttpRequest.prototype.open=function(){deny('xhr')};window.open=()=>deny('window-open')
+globalThis.fetch=window.fetch=require('../helpers/web-agreement-read.cjs').signedWebAgreementRead(user.getStoredCurrentUser,[A],deny)
+window.XMLHttpRequest.prototype.open=function(){deny('xhr')};window.open=()=>deny('window-open')
 globalThis.WebSocket=window.WebSocket=class{constructor(){deny('websocket')}}
 for(const name of ['node:http','node:https']){const m=require(name);m.request=()=>deny(name);m.get=()=>deny(name)}
 window.addEventListener('error',e=>runtime.push(String(e.error?.stack||e.message)));window.addEventListener('unhandledrejection',e=>runtime.push(String(e.reason?.stack||e.reason)))

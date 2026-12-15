@@ -48,6 +48,7 @@ func (p WebAgreementPrincipal) scopeReceipt(query *gorm.DB) *gorm.DB {
 }
 
 func (s AgreementStore) WebAgreementStatus(p WebAgreementPrincipal, now time.Time) (entity.AgreementRelease, *entity.AgreementWebConsent, error) {
+	s.Scope = AgreementWebUI
 	r, err := s.Current()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return entity.AgreementRelease{}, nil, nil
@@ -80,15 +81,15 @@ func (s AgreementStore) AcceptWebAgreement(p WebAgreementPrincipal, version, has
 		// Publication must not advance between checking what was read and
 		// committing the matching acceptance. Use the same head lock as other
 		// agreement acceptances, but never write a device or diagnostics row.
-		var head entity.AgreementHead
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&head, 1).Error; err != nil {
+		head, err := agreementDecisionHead(tx, AgreementWebUI)
+		if err != nil {
 			return err
 		}
 		if head.ReleaseID == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		var release entity.AgreementRelease
-		if err := tx.First(&release, head.ReleaseID).Error; err != nil {
+		release, err := agreementDecisionRelease(tx, head)
+		if err != nil {
 			return err
 		}
 		if version != release.Version || hash != AgreementContentHash(release.Body) {

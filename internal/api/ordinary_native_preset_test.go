@@ -76,6 +76,8 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	SetAPIRouter(router)
+	signWebUIForTest(t, router, admin.ID, util.GenerateJwtForUser(admin.ID, admin.Password))
+	signWebUIForTest(t, router, member.ID, util.GenerateJwtForUser(member.ID, member.Password))
 	request := func(method, path, body, site string, user *entity.User, want int) []byte {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

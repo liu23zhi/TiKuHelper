@@ -268,10 +268,37 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if !freshInstall {
 		competingToken = newToken(competing, "ordinary-other-fixture")
 	}
-	release := requireBuiltInAgreementRelease(t, db)
+	extensionStore, err := service.ClientAgreementStore(db, service.ClientKindExtension)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := extensionStore.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extensionStore.Scope == "" {
+		// A preserved pre-split fixture still has only the shared head.
+		requireBuiltInAgreementRelease(t, db)
+	} else if extensionStore.Scope != service.ClientKindExtension || release.Scope != service.ClientKindExtension ||
+		release.Summary != service.AgreementTemplate(service.ClientKindExtension).Summary ||
+		release.Version != "v1.0" || service.AgreementContentHash(release.Body) != service.ExtensionAgreementHash {
+		t.Fatal("ordinary browser must sign the extension release only")
+	}
+	if release.Scope == service.ClientKindExtension {
+		seen := map[string]bool{}
+		for _, kind := range []string{service.AgreementWebUI, service.ClientKindExtension, service.AgreementNativeBrowser, service.ClientKindExamClient} {
+			actual, err := (service.AgreementStore{DB: db, Scope: kind}).Current()
+			expected := service.AgreementTemplate(kind)
+			hash := service.AgreementContentHash(actual.Body)
+			if err != nil || actual.Scope != kind || actual.Version != expected.Version || actual.Body != expected.Body || seen[hash] {
+				t.Fatalf("expected an independent published release for %s", kind)
+			}
+			seen[hash] = true
+		}
+	}
 	releaseHash := service.AgreementContentHash(release.Body)
 	withSwitch := release.Summary == "用户协议与必要运行日志告知" &&
-		((release.Version == "v1.0" && (releaseHash == "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2" ||
+		((release.Version == "v1.0" && (releaseHash == service.ExtensionAgreementHash || releaseHash == "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2" ||
 			releaseHash == "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305" || releaseHash == "3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0")) ||
 			(release.Version == "v1.3-extension" && releaseHash == "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94"))
 	gin.SetMode(gin.TestMode)
@@ -344,6 +371,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	var mu sync.Mutex
 	var admissions []browserAdmission
 	var admittedProof, switchPolicyProof string
+	var deviceReads, boundReads int
 	var logs ordinaryBrowserLogObservation
 	var revoked ordinaryBrowserWithdrawalObservation
 	var retries ordinaryBrowserRetryObservation
@@ -369,6 +397,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		methods := allow[r.URL.Path]
 		origin := r.Header.Get("Origin")
 		if r.TLS == nil || r.Host != authority || methods == "" ||
+			(r.Method != http.MethodOptions && (len(r.Header.Values("X-Client-Mode")) != 1 || r.Header.Get("X-Client-Mode") != service.ClientKindExtension)) ||
 			(r.Method != http.MethodOptions && !strings.Contains(" "+methods+" ", " "+r.Method+" ")) ||
 			(origin != "" && !ordinaryBrowserOrigin.MatchString(origin)) || r.Header.Get("X-Script-Identity") != "" || r.Header.Get("Cookie") != "" {
 			mu.Lock()
@@ -376,6 +405,18 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			mu.Unlock()
 			http.NotFound(w, r)
 			return
+		}
+		if r.Method == http.MethodGet && (r.URL.Path == "/api/agreements/status" || r.URL.Path == decisionPath) && r.Header.Get("Authorization") == "Bearer "+primaryToken {
+			mu.Lock()
+			deviceReads++
+			device := r.Header.Get("X-Device-Id")
+			if !freshInstall && (len(r.Header.Values("X-Device-Id")) != 1 || !ordinaryBrowserUUID.MatchString(device)) {
+				unexpected++
+			}
+			if len(admissions) > 0 && admissions[len(admissions)-1].Status == http.StatusOK && device == admissions[len(admissions)-1].Device && r.Header.Get("X-Agreement-Device") == admittedProof {
+				boundReads++
+			}
+			mu.Unlock()
 		}
 		switchPost := withSwitch && r.Method == http.MethodPost && r.URL.Path == switchPath
 		admissionOrBatch := r.Method == http.MethodPost && (r.URL.Path == admissionPath || r.URL.Path == batchPath)
@@ -529,7 +570,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			}
 		case r.URL.Path == admissionPath:
 			proof := r.Header.Get("X-Agreement-Device")
-			if (withSwitch && (len(proof) != 47 || !strings.HasPrefix(proof, "agd_"))) || (!withSwitch && proof != "") {
+			if len(proof) != 47 || !strings.HasPrefix(proof, "agd_") || len(r.Header.Values("X-Agreement-Device")) != 1 {
 				unexpected++
 			}
 			if view.Code == http.StatusOK {
@@ -925,7 +966,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		err = client.Wait()
 		waited = true
 		mu.Lock()
-		complete := logs.attempts == 1 && len(admissions) == 2 && unexpected == 0 &&
+		complete := logs.attempts == 1 && len(admissions) == 2 && unexpected == 0 && boundReads > 0 &&
 			revoked.withdrawals == 1 && !revoked.badDecision && revoked.coldDisabled == 0 && !revoked.badColdPolicy && requestsAfterWithdrawal == 0 && len(switchReports) == 0
 		mu.Unlock()
 		if err != nil || !complete {
@@ -940,6 +981,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			t.Fatal("withdrawal changed receipt SQLite bytes, inode or mtime")
 		}
 		requireOneOrdinarySlot("after cold withdrawal")
+		t.Logf("T07_ORDINARY_CHROME_STAGE client mode=extension; release scope=%q hash=%s; status/decision reads=%d with confirmed device and proof=%d", release.Scope, releaseHash, deviceReads, boundReads)
 		t.Log("T07_ORDINARY_CHROME_STAGE explicit Gin withdrawal persisted; zero provider requests after withdrawal or cold restart; one total batch; SQLite and JSONL rows/bytes/inode/mtime unchanged; wire omitted browser_id; each owner kept one slot and no native session")
 		return
 	}

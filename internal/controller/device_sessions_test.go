@@ -65,7 +65,7 @@ func newDeviceSessionsTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("open test db: %v", err)
 	}
-	if err := db.AutoMigrate(&entity.User{}, &entity.UserLevel{}, &entity.AccountDeviceBinding{}); err != nil {
+	if err := db.AutoMigrate(&entity.User{}, &entity.UserLevel{}, &entity.AccountDeviceBinding{}, &entity.AgreementUse{}); err != nil {
 		t.Fatalf("migrate test db: %v", err)
 	}
 	if !db.Migrator().HasColumn(entity.TableNameUser, "level_id") {

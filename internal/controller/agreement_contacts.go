@@ -29,6 +29,6 @@ var UpdateAgreementAdminContacts = agreementAdmin("update_public_contacts", logA
 	}
 	return s.SetPublicContacts(input)
 })
-var AgreementDiagnosticTemplate = agreementAdmin("diagnostics_template", logActionSearch, func(_ *gin.Context, _ service.AgreementStore) (any, error) {
-	return service.ApprovedDiagnosticAgreementTemplate(), nil
+var AgreementDiagnosticTemplate = agreementAdmin("diagnostics_template", logActionSearch, func(_ *gin.Context, s service.AgreementStore) (any, error) {
+	return service.AgreementTemplate(s.Scope), nil
 })

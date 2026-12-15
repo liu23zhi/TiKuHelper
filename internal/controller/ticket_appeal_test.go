@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
@@ -24,7 +25,9 @@ func TestTicketAppealCreateRequiresVerifiedTarget(t *testing.T) {
 	if err := db.Model(&entity.User{}).Where("id = ?", actor.ID).Update("status", "banned").Error; err != nil {
 		t.Fatal(err)
 	}
-	_, enabledToken := seedAuthSessionUser(t, db, "appeal-other")
+	enabled, enabledToken := seedAuthSessionUser(t, db, "appeal-other")
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, enabled.ID)
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	router.POST("/api/tickets", Auth, CreateTicket)
@@ -57,6 +60,8 @@ func TestTicketAppealVerificationUsesExistingSessionAndVerifiedTarget(t *testing
 	admin, adminToken := seedAuthSessionUser(t, db, "appeal-operator")
 	target, targetToken := seedAuthSessionUser(t, db, "appeal-target")
 	other, otherToken := seedAuthSessionUser(t, db, "appeal-unrelated")
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, actor.ID, admin.ID, other.ID)
 	if err := db.Model(&admin).Update("role", "admin").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -244,6 +249,7 @@ func TestTicketAppealVerificationLimitsAcrossActorsByNormalizedTarget(t *testing
 		t.Fatal(err)
 	}
 	target, _ := seedAuthSessionUser(t, db, "appeal-limited-target")
+	agreements.Publish(t, db)
 	if err := db.Model(&target).Update("status", "banned").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +263,8 @@ func TestTicketAppealVerificationLimitsAcrossActorsByNormalizedTarget(t *testing
 		{target.Username, "wrong", http.StatusBadRequest},
 		{target.Username, target.Password, http.StatusTooManyRequests},
 	} {
-		_, token := seedAuthSessionUser(t, db, fmt.Sprintf("appeal-rate-actor-%d", i))
+		actor, token := seedAuthSessionUser(t, db, fmt.Sprintf("appeal-rate-actor-%d", i))
+		agreements.AcceptWebUI(t, db, actor.ID)
 		request := httptest.NewRequest(http.MethodPost, ticketAppealVerificationPath, strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, tc.username, tc.password)))
 		request.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", 20+i)
 		request.Header.Set("Content-Type", "application/json")
@@ -284,6 +291,8 @@ func TestTicketAppealProofRetiresWhenTargetPasswordChanges(t *testing.T) {
 	}
 	withTicketControllerDB(t, db)
 	actor, actorToken := seedAuthSessionUser(t, db, "appeal-password-actor")
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, actor.ID)
 	target, _ := seedAuthSessionUser(t, db, "appeal-password-target")
 	if err := db.Model(&target).Update("status", "banned").Error; err != nil {
 		t.Fatal(err)

@@ -121,6 +121,8 @@ func TestReviewRebateScreenshotProductionRoute(t *testing.T) {
 
 	router := gin.New()
 	SetAPIRouter(router)
+	signWebUIForTest(t, router, admin.ID, util.GenerateJwtForUser(admin.ID, admin.Password))
+	signWebUIForTest(t, router, member.ID, util.GenerateJwtForUser(member.ID, member.Password))
 	get := func(path string, actor *entity.User) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Sec-Fetch-Site", "same-origin")

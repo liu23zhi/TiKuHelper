@@ -90,7 +90,7 @@ test('admin view previews the saved config, renders inert note and explicitly do
   assert.deepEqual(JSON.parse(preview().element.value), saved.config)
   assert.equal(note().element.textContent, saved.note)
   assert.equal(note().find('em').exists(), false)
-  assert.match(panel().text(), /支持预置导入的原生参数生成器/)
+  assert.match(panel().text(), /支持相应版本的原生参数生成器手动导入。这个预置包不能直接作为 EXE 配置使用/)
 
   const links = [], blobs = []
   const originalBlobURL = URL.createObjectURL

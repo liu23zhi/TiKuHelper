@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/testfixture/agreements"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
@@ -81,7 +82,9 @@ func seedAuthSessionUser(t *testing.T, db *gorm.DB, username string) (entity.Use
 // TestAuthAcceptsBareAndBearerToken 是主判据。
 func TestAuthAcceptsBareAndBearerToken(t *testing.T) {
 	db := newUserControllerTestDB(t)
-	_, jwt := seedAuthSessionUser(t, db, "auth-both-forms")
+	user, jwt := seedAuthSessionUser(t, db, "auth-both-forms")
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, user.ID)
 	_, do := authTestRouter(t)
 
 	cases := []struct {
@@ -140,7 +143,9 @@ func TestAuthAcceptsBareAndBearerToken(t *testing.T) {
 // `Bearer` 开头时（理论上可能）会被误剥 —— 这条用例固定住 cookie 通路。
 func TestAuthStillAcceptsCookieToken(t *testing.T) {
 	db := newUserControllerTestDB(t)
-	_, jwt := seedAuthSessionUser(t, db, "auth-cookie-form")
+	user, jwt := seedAuthSessionUser(t, db, "auth-cookie-form")
+	agreements.Publish(t, db)
+	agreements.AcceptWebUI(t, db, user.ID)
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -155,4 +160,29 @@ func TestAuthStillAcceptsCookieToken(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("Cookie 里的裸 token 必须仍被接受，实际 %d body=%s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestAuthRequiresIntactAgreementStorage(t *testing.T) {
+	db := newUserControllerTestDB(t)
+	user, token := seedAuthSessionUser(t, db, "agreement-readiness")
+	_, request := authTestRouter(t)
+	expect := func(status int, code string) {
+		t.Helper()
+		res := request(token)
+		var body struct{ Code, Message string }
+		if res.Code != status || json.Unmarshal(res.Body.Bytes(), &body) != nil || body.Code != code ||
+			(body.Message == "reached") != (status == http.StatusOK) {
+			t.Fatalf("protected request returned %d (%s), want %d (%s)", res.Code, body.Code, status, code)
+		}
+	}
+	// A missing schema is not an older, valid publication policy.
+	expect(http.StatusServiceUnavailable, "agreement_unavailable")
+	agreements.Publish(t, db)
+	expect(http.StatusForbidden, "agreement_required")
+	agreements.AcceptWebUI(t, db, user.ID)
+	expect(http.StatusOK, "")
+	if err := db.Migrator().DropTable(&entity.AgreementRelease{}); err != nil {
+		t.Fatal(err)
+	}
+	expect(http.StatusServiceUnavailable, "agreement_unavailable")
 }

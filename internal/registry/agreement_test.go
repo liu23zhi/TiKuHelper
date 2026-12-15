@@ -43,7 +43,7 @@ func TestAgreementMigrationProtectsPublishedVersions(t *testing.T) {
 	}
 	if e = insert(2); e == nil {
 		t.Fatal("DB accepted duplicate published version")
-	} else if !strings.Contains(e.Error(), "UNIQUE constraint failed: agreement_releases.version") {
+	} else if !strings.Contains(e.Error(), "UNIQUE constraint failed: agreement_releases.client_scope, agreement_releases.version") {
 		t.Fatalf("unexpected constraint: %v", e)
 	}
 }
@@ -65,7 +65,7 @@ func TestAgreementMigrationKeepsIndexStringBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for tab, want := range map[string]map[string]string{
-		"agreement_releases":  {"version": "varchar(48)"},
+		"agreement_releases":  {"version": "varchar(48)", "client_scope": "varchar(24)"},
 		"agreement_devices":   {"id": "varchar(36)", "secret_hash": "varchar(64)"},
 		"agreement_consents":  {"device_id": "varchar(36)"},
 		"agreement_decisions": {"device_id": "varchar(36)", "request_id": "varchar(36)"},

@@ -1,22 +1,30 @@
 <template>
   <div id="app">
     <a-config-provider :locale="locale" :theme="antdTheme" :auto-insert-space-in-button="false">
-      <WebAgreementGate :route-scope="$route?.meta?.webAgreement">
+      <WebAgreementGate v-if="$route?.meta?.webAgreement" :route-scope="$route.meta.webAgreement">
         <router-view />
       </WebAgreementGate>
+      <router-view v-else />
     </a-config-provider>
   </div>
 </template>
 
 <script>
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { ConfigProvider, theme } from 'ant-design-vue'
 import zhCN from 'ant-design-vue/lib/locale/zh_CN'
-import WebAgreementGate from './components/WebAgreementGate.vue'
 import { createThemeController, THEME_CONTROLLER_KEY } from './utils/themeMode.mjs'
 import { getPublicRegisterStatus } from './api/TikuComponentApi'
 import { applySiteName } from './utils/siteName'
 import { installLegacyFormFallback } from './utils/legacyFormAccessibility.mjs'
+
+// Login and public support need no gate. The protected router view is a slot
+// of the gate, so a slow or failed download cannot expose the page.
+const WebAgreementGate = defineAsyncComponent({
+  loader: () => import(/* webpackChunkName: "web-agreement" */ './components/WebAgreementGate.vue'),
+  loadingComponent: () => h('p', { role: 'status' }, '正在加载用户协议…'),
+  errorComponent: () => h('p', { role: 'alert' }, '用户协议加载失败，请刷新页面重试。'),
+})
 
 export default {
   name: 'App',

@@ -78,7 +78,7 @@ func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, auth
 		if err := tx.Clauses(lock).Select("id").First(&entity.ScriptRunSession{}, locator.ID).Error; err != nil {
 			return err
 		}
-		head, err := agreementDecisionHead(tx)
+		head, err := agreementDecisionHead(tx, ClientKindExamClient)
 		if err != nil {
 			return err
 		}

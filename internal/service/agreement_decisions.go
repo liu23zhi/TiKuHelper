@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -41,16 +40,19 @@ type AgreementDecisionState struct {
 
 // The publication pointer is always locked before the proven installation.
 // Read paths can share those locks; actions take the installation update lock.
-func agreementDecisionHead(tx *gorm.DB) (h entity.AgreementHead, err error) {
-	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&h, 1).Error
-	return
+func agreementDecisionHead(tx *gorm.DB, scope string) (entity.AgreementHead, error) {
+	return publicationHead(tx, scope, "SHARE")
 }
 
 func agreementDecisionRelease(tx *gorm.DB, head entity.AgreementHead) (r entity.AgreementRelease, err error) {
 	if head.ReleaseID == 0 {
 		return r, gorm.ErrRecordNotFound
 	}
-	err = tx.First(&r, head.ReleaseID).Error
+	scope := head.Scope
+	if scope == AgreementLegacy {
+		scope = ""
+	}
+	err = tx.Where("client_scope = ?", scope).First(&r, head.ReleaseID).Error
 	return
 }
 
@@ -106,11 +108,11 @@ func readEffectiveAgreementDecision(tx *gorm.DB, r entity.AgreementRelease, devi
 
 func (s AgreementStore) effectiveDecision(c AgreementCredentials) (out effectiveAgreementDecision, err error) {
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
-		head, e := agreementDecisionHead(tx)
+		head, e := agreementDecisionHead(tx, s.Scope)
 		if e != nil {
 			return e
 		}
-		device, _, _, e := agreementPrincipal(tx, c, "SHARE")
+		device, owner, kind, e := agreementPrincipal(tx, c, "SHARE")
 		if e != nil {
 			return e
 		}
@@ -118,8 +120,14 @@ func (s AgreementStore) effectiveDecision(c AgreementCredentials) (out effective
 		if e != nil {
 			return e
 		}
+		if _, e = checkInstallationScope(release, device, kind); e != nil {
+			return e
+		}
 		out, e = readEffectiveAgreementDecision(tx, release, device.ID)
-		return e
+		if e != nil {
+			return e
+		}
+		return rememberDecision(tx, release, owner, c.BusinessDevice, out)
 	})
 	return
 }
@@ -151,7 +159,7 @@ func (s AgreementStore) ApplyDecision(c AgreementCredentials, in AgreementDecisi
 		return out, ErrAgreementInput
 	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
-		head, e := agreementDecisionHead(tx)
+		head, e := agreementDecisionHead(tx, s.Scope)
 		if e != nil {
 			return e
 		}
@@ -180,6 +188,9 @@ func (s AgreementStore) ApplyDecision(c AgreementCredentials, in AgreementDecisi
 		}
 		release, e := agreementDecisionRelease(tx, head)
 		if e != nil {
+			return e
+		}
+		if kind, e = checkInstallationScope(release, device, kind); e != nil {
 			return e
 		}
 		if release.Version != in.Version || AgreementContentHash(release.Body) != in.ContentHash {
