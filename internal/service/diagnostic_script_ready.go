@@ -90,7 +90,7 @@ func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, auth
 			return err
 		}
 		digest := AgreementContentHash(release.Body)
-		if release.Summary != approvedDiagnosticAgreementSummary || !IsApprovedDiagnosticAgreement(release.Version, digest) {
+		if release.Summary != approvedDiagnosticAgreementSummary || !isAutomaticWindowsAgreement(release.Version, digest) {
 			return ErrDiagnosticConsent
 		}
 		auth, session, err := ResolveScriptRunSessionWithDB(tx, authorization, identity, ip)

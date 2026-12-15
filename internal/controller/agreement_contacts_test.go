@@ -88,7 +88,8 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 	body := call("GET", "/admin/template", "", 200)
 	var tpl entity.AgreementContent
 	if json.Unmarshal([]byte(body), &tpl) != nil || tpl != flexible || tpl != service.ApprovedDiagnosticAgreementTemplate() ||
-		!strings.Contains(tpl.Body, "\n版本：v1.0\n") ||
+		!strings.Contains(tpl.Body, "\n版本：v1.0\n") || strings.Contains(strings.ToLower(tpl.Body), "tiku") ||
+		!strings.Contains(tpl.Body, "题库配置、题库状态和答题设置将暂时停用") ||
 		!service.IsApprovedDiagnosticAgreement(tpl.Version, service.AgreementContentHash(tpl.Body)) ||
 		service.IsApprovedDiagnosticAgreement(tpl.Version, service.AgreementContentHash(tpl.Body+"\n")) ||
 		service.IsApprovedDiagnosticAgreement("unapproved", service.AgreementContentHash(tpl.Body)) {
@@ -105,7 +106,7 @@ func TestAgreementPublicContactsAndOfficialPublish(t *testing.T) {
 		"Windows 多浏览器客户端按设备 ID 签收", "阅读和签收设备协议无须访问令牌",
 		"普通浏览器扩展和 Windows 多浏览器客户端在您签收当前设备协议后，按服务端策略自动开启",
 		"未签收或撤回同意后，不回传", "设备签收不代替业务访问或上传所需的有效凭据", "仅通过 HTTPS 上传",
-		"创建者须单独签收", "交付脚本前告知实际使用者", "包括静默启动", "按管理员策略自动向第一方 TiKuHelper 回传",
+		"创建者须单独签收", "交付脚本前告知实际使用者", "包括静默启动", "按管理员策略自动向第一方题库服务回传",
 		"不采集题目、答案或页面内容", "无须另行签收或手动发送", "没有独立的回传开关",
 		"运行凭据和租约均有效并与该脚本匹配", "停用或撤销脚本使授权失效后", "不会自动补签本协议或扩大回传权限",
 		"/agreement-support", "received_at", "不用于营销",

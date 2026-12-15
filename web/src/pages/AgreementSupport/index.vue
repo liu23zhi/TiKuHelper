@@ -19,7 +19,7 @@
             <dd>{{ row.value }}</dd>
           </template>
         </dl>
-        <p>已登录用户可在 <RouterLink to="/tickets">TiKuHelper 工单反馈</RouterLink> 提交问题。</p>
+        <p>已登录用户可在 <RouterLink to="/tickets">工单反馈</RouterLink> 提交问题。</p>
       </section>
       <section aria-labelledby="agreement-support-release" :aria-busy="releaseState === 'loading'">
         <h2 id="agreement-support-release">当前已发布协议</h2>

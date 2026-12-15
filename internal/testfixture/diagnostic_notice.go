@@ -14,3 +14,10 @@ var optionalWindowsBody string
 func OptionalWindowsNotice() entity.AgreementContent {
 	return entity.AgreementContent{Version: "v1.0", Summary: "用户协议与必要运行日志告知", Body: optionalWindowsBody}
 }
+
+//go:embed diagnostic-v1.0-windows.txt
+var automaticWindowsBody string
+
+func AutomaticWindowsNotice() entity.AgreementContent {
+	return entity.AgreementContent{Version: "v1.0", Summary: "用户协议与必要运行日志告知", Body: automaticWindowsBody}
+}

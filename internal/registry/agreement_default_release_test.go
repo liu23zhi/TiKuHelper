@@ -49,7 +49,7 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 	extension := legacyDefaultTemplate(t, "v1.3-extension")
 	optional := testfixture.OptionalWindowsNotice()
 	template := service.ApprovedDiagnosticAgreementTemplate()
-	if template.Version != "v1.0" || service.AgreementContentHash(template.Body) != "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305" {
+	if template.Version != "v1.0" || service.AgreementContentHash(template.Body) != "3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0" {
 		t.Fatalf("wrong default template: %q", template.Version)
 	}
 	custom := entity.AgreementContent{Version: "custom", Summary: "existing", Body: "administrator draft"}
@@ -80,6 +80,8 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 		{name: "untouched-optional-windows-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: optional}}, wantDefault: true},
 		{name: "edited-optional-windows-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: optional}}},
 		{name: "unmarked-optional-windows-seed", drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: optional}}},
+		{name: "untouched-automatic-windows-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: testfixture.AutomaticWindowsNotice()}}, wantDefault: true},
+		{name: "edited-automatic-windows-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: testfixture.AutomaticWindowsNotice()}}},
 		{name: "untouched-current-seed", legacy: true, drafts: []entity.AgreementDraft{{Revision: 1, AgreementContent: template}}, wantDefault: true},
 		{name: "deleted-legacy-seed", legacy: true},
 		{name: "edited-legacy-draft", legacy: true, drafts: []entity.AgreementDraft{{Revision: 2, AgreementContent: custom}}},

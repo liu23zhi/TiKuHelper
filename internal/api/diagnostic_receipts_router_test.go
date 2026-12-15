@@ -146,8 +146,9 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 		t.Fatalf("unconfirmed upload created logs: %v", err)
 	}
 	check("POST", "/api/agreements/consents", auth, proof, `{"version":"v1.3-extension"}`, 409)
-	// A v1.0 decision for either previous text cannot sign the automatic Windows notice.
+	// A v1.0 decision for any previous text cannot sign the automatic Windows notice.
 	for _, previous := range []string{
+		"30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305",
 		"bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed",
 		"93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2",
 	} {

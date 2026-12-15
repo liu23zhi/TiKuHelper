@@ -429,7 +429,7 @@
             <pre class="script-agreement-body" tabindex="0" aria-label="用户协议正文">{{ scriptAgreement.body }}</pre>
             <p v-if="automaticExamDiagnostics" :id="fieldId('diagnostic-notice')" class="script-diagnostic-note">
               <strong>交付脚本前，请告知实际使用者。</strong>
-              使用此脚本启动考试模式（含静默启动）时，若签收、运行凭据和租约均有效，客户端会按管理员策略自动向 TiKuHelper 回传必要的诊断日志，不采集题目、答案或页面内容。使用者无须另行签收或手动发送，不能单独关闭回传。
+              使用此脚本启动考试模式（含静默启动）时，若签收、运行凭据和租约均有效，客户端会按管理员策略自动向题库服务回传必要的诊断日志，不采集题目、答案或页面内容。使用者无须另行签收或手动发送，不能单独关闭回传。
             </p>
             <label><input type="checkbox" data-script-sign :checked="scriptSigned" :disabled="saving"
               :aria-describedby="automaticExamDiagnostics ? fieldId('diagnostic-notice') : undefined"
@@ -955,7 +955,8 @@ const scriptAgreement = shallowRef(null), scriptSigned = ref(false), agreementLo
 const automaticExamDiagnostics = computed(() => {
   const notice = scriptAgreement.value
   return notice?.version === 'v1.0' && notice.summary === '用户协议与必要运行日志告知' &&
-    notice.content_hash === '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305'
+    (notice.content_hash === '3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0' ||
+      notice.content_hash === '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305')
 })
 async function loadScriptAgreement() {
   const owns = editorEntry.value.isCurrent

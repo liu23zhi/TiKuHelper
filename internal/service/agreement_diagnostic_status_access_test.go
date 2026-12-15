@@ -320,7 +320,8 @@ func TestExtensionNoticeRequiresExactVersionAndHash(t *testing.T) {
 		{"v1.2-retention", "5375c27baf3a133e59e9f00e2b636dfb4474d8e258106fb1e67f3db7c2e26567", false, false},
 		{"v1.3-extension", "2fea41dd85cd09aa84eb89a163a13c48b37eade993ecff7bcedfb11379fcdf94", true, false},
 		{"v1.0", "93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2", true, false},
-		{"v1.0", "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305", true, true},
+		{"v1.0", "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305", true, false},
+		{"v1.0", "3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0", true, true},
 	}
 	for _, version := range []string{"v1.0", "v1.2-retention", "v1.3-extension"} {
 		if !isReservedDiagnosticAgreementVersion(version) {
@@ -356,6 +357,8 @@ func TestOptionalWindowsConsentCannotAuthorizeAutomaticReporting(t *testing.T) {
 	}{
 		{"optional", old, current},
 		{"automatic", current, old},
+		{"previous-windows", testfixture.AutomaticWindowsNotice(), current},
+		{"neutral", current, testfixture.AutomaticWindowsNotice()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newDecisionFixtureWithTemplate(t, tc.active)
@@ -374,6 +377,9 @@ func TestOptionalWindowsConsentCannotAuthorizeAutomaticReporting(t *testing.T) {
 				t.Fatalf("explicit matching consent: %+v %v", accepted, err)
 			}
 			requireSwitchConsent(t, s, c, true)
+			if isAutomaticWindowsAgreement(tc.active.Version, accepted.ContentHash) != (tc.active != old) {
+				t.Fatal("the old signed body must keep exactly its own Windows policy")
+			}
 			release, err := s.Current()
 			if err != nil || !examDiagnosticConsentRelease(release) ||
 				IsApprovedDiagnosticAgreement(release.Version, accepted.ContentHash) != (tc.active == current) {

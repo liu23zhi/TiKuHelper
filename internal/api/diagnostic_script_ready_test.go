@@ -21,7 +21,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string) (service.ScriptRunSessionGrant, string) {
+func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string, notice entity.AgreementContent) (service.ScriptRunSessionGrant, string) {
 	t.Helper()
 	seedHostAccount(t, db, ownerID, fmt.Sprintf("tk_synthetic_script_owner_%d", ownerID), 4)
 	if err := db.Model(&entity.User{}).Where("id = ?", ownerID).Update("balance", 100).Error; err != nil {
@@ -32,8 +32,16 @@ func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
-		Name: "script ready fixture", VersionID: version.ID, SkipOwnerBindingCheck: true,
+	// Model the site's publication before any script or device has signed.
+	release := requireBuiltInAgreementRelease(t, db)
+	if notice.Body != release.Body {
+		if err := db.Model(&release).UpdateColumn("body", notice.Body).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+		Agreement: &service.ScriptAgreementAcceptance{Accepted: true, Version: notice.Version, ContentHash: service.AgreementContentHash(notice.Body)},
+		Name:      "script ready fixture", VersionID: version.ID, SkipOwnerBindingCheck: true,
 		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true},
 	})
 	if err != nil {
@@ -57,7 +65,7 @@ func newScriptReadyLease(t *testing.T, db *gorm.DB, ownerID int32, peer string) 
 
 const (
 	readyPath        = "/api/extension-logs/script-ready"
-	readyHash        = "30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305"
+	readyHash        = "3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0"
 	readyBody        = `{"version":"6.3.0","content_hash":"` + readyHash + `"}`
 	readyOwner int32 = 2136
 )
@@ -71,6 +79,11 @@ type scriptReadyFixture struct {
 }
 
 func scriptReadyRouter(t *testing.T, gateway bool) scriptReadyFixture {
+	t.Helper()
+	return scriptReadyRouterWithNotice(t, gateway, service.ApprovedDiagnosticAgreementTemplate())
+}
+
+func scriptReadyRouterWithNotice(t *testing.T, gateway bool, notice entity.AgreementContent) scriptReadyFixture {
 	t.Helper()
 	mgr, err := manager.CreateManager()
 	if err != nil {
@@ -94,7 +107,7 @@ func scriptReadyRouter(t *testing.T, gateway bool) scriptReadyFixture {
 	router := gin.New()
 	router.Use(controller.ScriptProxyHTTPS(proxies), controller.ScriptHostBoundaryWithGateway(db, gateway, ""), controller.AgreementSourcePolicy(proxies, gateway))
 	SetAPIRouter(router)
-	lease, id := newScriptReadyLease(t, db, readyOwner, "127.0.0.1")
+	lease, id := newScriptReadyLease(t, db, readyOwner, "127.0.0.1", notice)
 	f := scriptReadyFixture{router: router, db: db, lease: lease, identity: id}
 	if err := db.Where("script_id = ?", lease.ScriptID).Take(&f.session).Error; err != nil {
 		t.Fatal(err)
@@ -398,6 +411,21 @@ func TestScriptReadyNewNoticeDoesNotGrantDeviceExamUploads(t *testing.T) {
 	deviceCall("POST", "batches", batch, 403)
 	f.noJournal(t)
 	f.call(t, f.request("POST", readyBody), 204)
+}
+
+func TestScriptReadyPreservesExistingAutomaticWindowsRelease(t *testing.T) {
+	if !hostAdmissionChild(t) {
+		return
+	}
+	previous := testfixture.AutomaticWindowsNotice()
+	f := scriptReadyRouterWithNotice(t, false, previous)
+	hash := service.AgreementContentHash(previous.Body)
+	if hash == readyHash || f.call(t, f.request("GET", ""), 200) != `{"enabled":true,"content_hash":"`+hash+`"}` {
+		t.Fatal("a signed script must retain its own publication's digest")
+	}
+	f.call(t, f.request("POST", readyBody), 403)
+	f.noJournal(t)
+	f.call(t, f.request("POST", strings.Replace(readyBody, readyHash, hash, 1)), 204)
 }
 
 func TestScriptReadyPublicationBetweenCheckAndWrite(t *testing.T) {
