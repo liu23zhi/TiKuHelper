@@ -1697,18 +1697,43 @@ test('script interaction settings preserve old manual counts when only the panel
 })
 
 
-test('script interaction settings preview follows the admin role even in the self view', async () => {
-  const { state, page } = await open(admin, 'self')
-  assert.equal(page.find('[data-script-admin-answer-save]').exists(), false)
-  state.openCreate()
-  await settle()
-  const preview = document.querySelector('[data-script-parameter-preview]')
-  assert.ok(preview?.readOnly)
-  assert.equal(JSON.parse(preview.value)['common.settings.windows-answer-mode'], 'auto')
-  // 新建脚本默认自动开启深度思考：托管脚本没有本地配置，只能靠下发参数。
-  assert.equal(JSON.parse(preview.value)['cx.new.study.deepThinking'], true)
-  assert.match(document.body.textContent, /复制参数预览/)
-})
+for (const [account, view] of [[normal, 'self'], [admin, 'self'], [admin, 'admin']]) {
+  test(`script interaction settings omit parameter previews on create and edit for ${account.role}/${view}`, async () => {
+    listFixture = [{ ...row('已有脚本', account.id), presetParams: { extra: 'fixture-raw-setting' } }]
+    const { state, page } = await open(account, view)
+    const noPreview = () => {
+      assert.equal(document.querySelector('[data-script-parameter-preview]'), null)
+      assert.doesNotMatch(document.body.textContent, /参数预览|fixture-raw-setting/)
+    }
+    assert.equal(page.find('[data-script-admin-answer-save]').exists(), view === 'admin')
+    noPreview()
+    holdWrites = true
+    state.openCreate()
+    await settle()
+    noPreview()
+    assert.equal(!!document.querySelector('[data-script-debug-mode]'), account === admin)
+    assert.equal(/交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。/.test(document.body.textContent), account === admin)
+    assert.equal(document.querySelector('[data-script-answer-mode] [value="auto"]').checked, true)
+    assert.equal(document.querySelector('[data-script-deep-thinking]').getAttribute('aria-checked'), 'true')
+    state.setFormField('name', '新建脚本')
+    signScriptAgreement()
+    scriptEditor(page).vm.$emit('ok')
+    assert.equal(writes[0].payload.parameters['common.settings.windows-answer-mode'], 'auto')
+    assert.equal(writes[0].payload.parameters['cx.new.study.deepThinking'], true)
+    writes[0].resolve(okay({}))
+    await settle()
+    state.openEdit(state.rows[0])
+    await settle()
+    assert.equal(scriptEditor(page).props('title'), '编辑脚本指令')
+    document.querySelector('[data-script-panel-mode] [value="never"]').click()
+    await settle()
+    noPreview()
+    scriptEditor(page).vm.$emit('ok')
+    await settle()
+    assert.equal(updates[0].parameters['script.ui.panelMode'], 'never')
+    assert.equal(updates[0].parameters.extra, 'fixture-raw-setting')
+  })
+}
 
 test('script interaction settings save full admin defaults and apply them to new but not existing scripts', async () => {
   const existingParams = {

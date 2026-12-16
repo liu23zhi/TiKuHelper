@@ -890,7 +890,27 @@ func buildManagedScriptPayload(baseURL, downloadURL, sha256Hex, ticket, encodedC
 		payload += "try{$p=Start-Process -FilePath $e -ArgumentList '--staged-boot' -PassThru}catch{}"
 	}
 	payload += "}finally{Remove-Item Env:CXPLUS_SCRIPT_BOOTSTRAP_B64 -ErrorAction SilentlyContinue;if(!$p){Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue}}"
+	if debugMode {
+		return withManagedDebugPause(payload), nil
+	}
 	return payload, nil
+}
+
+// Missing redirection properties (older .NET) must not opt a host into a
+// blocking read. PowerShell accepts abbreviated -NonInteractive switches.
+const managedDebugInteractive = "$Host.Name -eq 'ConsoleHost' -and [Environment]::UserInteractive -and !$env:CI" +
+	" -and [Console]::IsInputRedirected -eq $false -and [Console]::IsOutputRedirected -eq $false" +
+	" -and [Console]::IsErrorRedirected -eq $false -and !([Environment]::GetCommandLineArgs() -match '^[-/]noni[a-z]*$')"
+
+// Wait only after the existing debug output has finished. A terminating
+// error normally becomes visible after finally, so print a fixed notice
+// before waiting. Do not echo the command line or replace the original error.
+func withManagedDebugPause(output string) string {
+	return "$cxDebugFailed=$false;try{" + output + "}catch{$cxDebugFailed=$true;throw}finally{" +
+		"try{if(" + managedDebugInteractive + "){" +
+		"if($cxDebugFailed){$Host.UI.WriteErrorLine('启动失败，请查看调试输出。')};" +
+		"if(Test-Path Function:\\pause){pause}else{$null=Read-Host '按 Enter 键继续'}" +
+		"}}catch{}}"
 }
 
 func scriptTokenFromRequest(c *gin.Context) string {

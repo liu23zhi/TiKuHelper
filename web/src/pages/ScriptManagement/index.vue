@@ -343,11 +343,7 @@
           <a-form-item v-if="isAdministrator" label="调试模式" :html-for="fieldId('debugMode')">
             <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
               :onUpdate:checked="editorEntry.bind(setDebugMode)" />
-            <p class="hint">开启后，启动输出会留在原 PowerShell 窗口，启动失败时显示错误原因。PowerShell 会等待本次启动结束。</p>
-          </a-form-item>
-          <a-form-item v-if="isAdministrator" label="参数预览" :html-for="fieldId('parameterPreview')">
-            <a-textarea :id="fieldId('parameterPreview')" data-script-parameter-preview :value="parameterPreview" :rows="6" readonly />
-            <a-button :onClick="editorEntry.bind(copyParameterPreview)">复制参数预览</a-button>
+            <p class="hint">开启后，原 PowerShell 窗口会显示调试输出。启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
           </a-form-item>
         </ConsolePanel>
         <a-form-item label="启用状态" :html-for="fieldId('enabled')"><a-switch :id="fieldId('enabled')" :checked="form.enabled" :onUpdate:checked="editorEntry.bind(setFormField, 'enabled')" /></a-form-item>
@@ -792,7 +788,6 @@ const parameters = computed(() => {
       }) : form.parameterSnapshot
   return isAdministrator.value ? buildScriptDebugParameters(snapshot, form.debugMode) : snapshot
 })
-const parameterPreview = computed(() => JSON.stringify(parameters.value, null, 2))
 const draft = useUnsavedDraft(form, { focusTriggerAfterClose: false })
 const editingAddress = ref('')
 const scopeDescription = computed(() => isAdmin.value ? '当前显示全部用户的脚本；删除和编辑仍由服务端校验权限。' : '当前只显示自己的脚本。')
@@ -846,10 +841,6 @@ function setInteractionField(name, value) {
 function setDebugMode(value) {
   if (!isAdministrator.value || !editorEntry.value.isCurrent() || saving.value) return
   form.debugMode = value === true
-}
-
-function copyParameterPreview() {
-  if (isAdministrator.value && editorEntry.value.isCurrent()) return copyText(parameterPreview.value)
 }
 
 function responseInteractionDefaults(response) {

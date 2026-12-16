@@ -158,7 +158,34 @@ func TestManagedScriptDebugModeKeepsPowerShellConsoleOpen(t *testing.T) {
 	if !strings.Contains(payload, "Remove-Item Env:CXPLUS_SCRIPT_BOOTSTRAP_B64") {
 		t.Fatal("debug mode must clear the one-time bootstrap after the native process exits")
 	}
+	if wait := strings.Index(payload, "{pause}"); wait < 0 || wait < strings.LastIndex(payload, "Remove-Item") ||
+		strings.Count(payload, "{pause}") != 1 {
+		t.Fatal("debug mode must pause once after the original output has finished")
+	}
 	t.Log("MANAGED_DEBUG_PAYLOAD_B64", base64.StdEncoding.EncodeToString([]byte(payload)))
+}
+
+func TestManagedDebugPauseGuardsAndPreservesFailures(t *testing.T) {
+	// Inspect plain text only. Neither the real launcher nor its inputs are
+	// needed to exercise the console footer.
+	for _, output := range []string{"Write-Output 'sample'", "throw 'sample failure'"} {
+		text := withManagedDebugPause(output)
+		for _, want := range []string{
+			"try{" + output + "}catch{$cxDebugFailed=$true;throw}finally{",
+			"$Host.Name -eq 'ConsoleHost'", "[Environment]::UserInteractive", "!$env:CI",
+			"IsInputRedirected -eq $false", "IsOutputRedirected -eq $false", "IsErrorRedirected -eq $false",
+			"GetCommandLineArgs() -match '^[-/]noni[a-z]*$'", "if(Test-Path Function:\\pause){pause}",
+			"else{$null=Read-Host", "}}catch{}}",
+		} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("missing terminal guard or error handling %q", want)
+			}
+		}
+		if strings.Index(text, "WriteErrorLine(") < 0 || strings.Index(text, "WriteErrorLine(") >= strings.Index(text, "{pause}") ||
+			strings.Contains(text, "$_") || strings.Contains(text, "$Error[") || strings.Contains(text, "InvocationInfo") {
+			t.Fatal("only a fixed failure notice may precede the pause")
+		}
+	}
 }
 
 func TestManagedScriptLauncherLimitsCredentialsAndVerifiesEXE(t *testing.T) {
@@ -177,6 +204,11 @@ func TestManagedScriptLauncherLimitsCredentialsAndVerifiesEXE(t *testing.T) {
 	}
 	if strings.Contains(payload, "Start-Process -FilePath $e -Wait") {
 		t.Fatal("managed launch must return the PowerShell window immediately")
+	}
+	for _, blocked := range []string{"pause", "Read-Host", "cxDebugFailed", "WriteErrorLine"} {
+		if strings.Contains(payload, blocked) {
+			t.Fatalf("non-debug output has an interactive footer: %s", blocked)
+		}
 	}
 	if strings.Contains(payload, "finally{Remove-Item -LiteralPath $e -Force -ErrorAction SilentlyContinue}") {
 		t.Fatal("the parent must leave a successfully started staged EXE for its own exit cleanup")
