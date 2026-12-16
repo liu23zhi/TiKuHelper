@@ -7,6 +7,7 @@ const axios = require('axios')
 const { setStoredCurrentUser, clearStoredCurrentUser } = require('../../src/utils/currentUser.js')
 
 const Prefix = 'common.settings.windows-panel-'
+const defaultDir = 'chaoxing_plus_data'
 const fixture = { schema: 'ordinary-native-options/v1', config: {
   dataDir: 'C:\\资料\\缓存\\',
   settings: {
@@ -44,13 +45,24 @@ test('modal renders graphical native CLI and JSON from an explicit, local copy o
   const json = local.get('[data-native-output-json]')
   const load = local.get('[data-native-load-preset]')
   const localDir = local.get('input[name="generatorDataDir"]')
-  assert.equal(localDir.element.value, '.data')
+  assert.equal(localDir.element.value, defaultDir)
+  assert.match(document.getElementById(localDir.attributes('aria-describedby')).textContent, /chaoxing_plus_data.*EXE 同级.*启动时的工作目录/)
   assert.equal(cli.element.value, '')
   assert.equal(json.element.value, '')
   assert.equal(cli.element.readOnly, true)
   assert.equal(json.element.readOnly, true)
 
+  const threads = local.get('select[name="common.settings.windows-answer-threads"]')
+  await threads.setValue('2')
+  assert.equal(cli.element.value, '')
+  assert.equal(JSON.parse(json.element.value).dataDir, defaultDir)
+  await threads.setValue('')
   await exe.setValue('C:\\Program Files\\chaoxing_plus.exe')
+  assert.match(cli.element.value, /--data-dir "chaoxing_plus_data"/)
+  assert.equal(JSON.parse(json.element.value).dataDir, defaultDir)
+  await localDir.setValue('.data')
+  assert.match(cli.element.value, /--data-dir "\.data"/)
+  assert.equal(JSON.parse(json.element.value).dataDir, '.data')
   await load.trigger('click')
   assert.equal(exe.element.value, 'C:\\Program Files\\chaoxing_plus.exe')
   assert.equal(localDir.element.value, fixture.config.dataDir)
@@ -70,7 +82,7 @@ test('modal renders graphical native CLI and JSON from an explicit, local copy o
   await wrapper.get('[data-preset-open]').trigger('click')
   await wrapper.get('[data-preset-open]').trigger('click')
   assert.equal(wrapper.get('[data-native-parameter-generator] input[name="nativePath"]').element.value, '')
-  assert.equal(wrapper.get('[data-native-parameter-generator] input[name="generatorDataDir"]').element.value, '.data')
+  assert.equal(wrapper.get('[data-native-parameter-generator] input[name="generatorDataDir"]').element.value, defaultDir)
   assert.deepEqual(calls, [['get', '/api/ordinary-native-preset']])
 })
 
@@ -87,9 +99,11 @@ test('an invalid native input clears the last successful output and disables cop
     [exe, 'chaoxing_plus.exe', 'C:\\Tools\\chaoxing_plus.exe'],
     [exe, '\\\\.\\C:\\Tools\\chaoxing_plus.exe', 'C:\\Tools\\chaoxing_plus.exe'],
     [exe, 'C:\\Tools\\other.exe', 'C:\\Tools\\chaoxing_plus.exe'],
-    [dataDir, 'C:relative', '.data'],
-    [dataDir, 'C:\\資料\\NUL.txt', '.data'],
-    [dataDir, '.data & extra', '.data'],
+    [dataDir, 'C:relative', defaultDir],
+    [dataDir, 'C:\\資料\\NUL.txt', defaultDir],
+    [dataDir, '.data & extra', defaultDir],
+    [dataDir, '\\\\files\\share\\data', defaultDir],
+    [dataDir, '//files/share/data', defaultDir],
     [width, '5e2', '500'],
     [width, '801', '500'],
   ]) {
@@ -109,6 +123,11 @@ test('copy and native JSON download emit only the visible isolated outputs', asy
   const dialog = await openModal()
   const local = dialog.get('[data-native-parameter-generator]')
   await local.get('input[name="nativePath"]').setValue('\\\\files\\share\\chaoxing_plus.exe')
+  assert.match(local.text(), /EXE 位于网络共享目录.*本机数据目录/)
+  assert.equal(local.get('[data-native-output-json]').element.value, '')
+  assert.equal(local.get('[data-native-output-cli]').element.value, '')
+  await local.get('input[name="generatorDataDir"]').setValue('D:\\本机目录')
+  assert.equal(JSON.parse(local.get('[data-native-output-json]').element.value).dataDir, 'D:\\本机目录')
   const clipboard = [], links = [], blobs = []
   const oldClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
   const oldCreate = URL.createObjectURL

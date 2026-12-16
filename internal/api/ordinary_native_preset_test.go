@@ -111,11 +111,10 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 		}
 	}
 	defaultResult := request("GET", getPath, "", own, &member, 200)
-	if !strings.Contains(string(defaultResult), `"dataDir":".data"`) {
+	if !strings.Contains(string(defaultResult), `"dataDir":"chaoxing_plus_data"`) {
 		t.Fatal("missing ordinary default preset")
 	}
 	assertRows(0)
-	result := request("PUT", putPath, valid, own, &admin, 200)
 	assertPreset := func(want string, result []byte) {
 		t.Helper()
 		var got, expected any
@@ -128,7 +127,17 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 			t.Fatalf("preset round trip differs: %s != %s", a, b)
 		}
 	}
-	assertPreset(valid, result)
+	// The old default remains a valid, explicit working-directory relative path.
+	explicit := strings.Replace(string(defaultResult), `"dataDir":"chaoxing_plus_data"`, `"dataDir":".data"`, 1)
+	assertPreset(explicit, request("PUT", putPath, explicit, own, &admin, 200))
+	assertPreset(explicit, request("GET", getPath, "", own, &member, 200))
+	legacyShare := strings.Replace(explicit, `"dataDir":".data"`, `"dataDir":"\\\\team\\share\\data"`, 1)
+	if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": "ordinary_native_preset_v1"}).Update("value", legacyShare).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertPreset(legacyShare, request("GET", getPath, "", own, &admin, 200))
+	request("PUT", putPath, legacyShare, own, &admin, 400)
+	assertPreset(valid, request("PUT", putPath, valid, own, &admin, 200))
 	for _, pair := range [][2]string{
 		{`"note":`, `"note":"duplicate","note":`},
 		{`"note":`, `"Note":`},
@@ -146,6 +155,7 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 		{`"common.settings.windows-panel-width":800`, `"common.settings.windows-panel-width":801`},
 		{`"common.settings.windows-panel-width":800`, `"common.settings.windows-panel-width":440.5`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"C:relative"`},
+		{`"C:\\资料\\设备 O'Connor\\"`, `"//team/share/data"`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"\\\\localhost\\pipe\\name"`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"\\\\team\\share\\a\u2028b"`},
 		{`"C:\\资料\\设备 O'Connor\\"`, `"\\\\team\\share\\a\u2029b"`},

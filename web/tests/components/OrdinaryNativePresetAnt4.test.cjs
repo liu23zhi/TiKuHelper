@@ -83,6 +83,31 @@ test('my scripts has no standalone preset for a regular user', async () => {
   assert.deepEqual(calls, [])
 })
 
+test('旧预置的网络共享目录可由管理员改为本机目录，修正前不可载入、另存或导出', async () => {
+  await open('admin')
+  saved.config.dataDir = '\\\\team\\share\\data'
+  await show()
+  const path = form().get('input[name="dataDir"]')
+  assert.equal(path.element.value, saved.config.dataDir)
+  assert.match(panel().text(), /已保存的预置使用网络共享目录/)
+  assert.equal(panel().get('[data-native-load-preset]').element.disabled, true)
+  assert.equal(panel().get('[data-preset-download]').element.disabled, true)
+  await form().trigger('submit')
+  assert.deepEqual(calls, [['get', previewRoute]])
+  await path.setValue('.\\本机目录')
+  await form().trigger('submit')
+  await settle()
+  assert.deepEqual(calls, [['get', previewRoute], ['put', saveRoute]])
+  assert.equal(saved.config.dataDir, '.\\本机目录')
+  assert.equal(panel().get('[data-preset-download]').element.disabled, false)
+  await panel().get('[data-native-load-preset]').trigger('click')
+  assert.equal(panel().get('input[name="generatorDataDir"]').element.value, '.\\本机目录')
+  await form().get('[data-preset-json-input]').setValue(JSON.stringify({ ...saved.config, dataDir: '//team/share/data' }))
+  await form().get('[data-preset-json-apply]').trigger('click')
+  assert.match(form().get('[data-preset-json-error]').text(), /数据目录不支持网络共享路径/)
+  assert.equal(path.element.value, '.\\本机目录')
+})
+
 test('admin view previews the saved config, renders inert note and explicitly downloads the envelope', async () => {
   await open('admin')
   await show()

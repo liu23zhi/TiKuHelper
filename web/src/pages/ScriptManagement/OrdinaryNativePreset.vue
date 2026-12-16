@@ -10,12 +10,14 @@
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="status" role="status">{{ status }}</p>
           <a-button v-if="error && !saved && !pending" @click="read">重试加载</a-button>
-          <OrdinaryNativeParameterGenerator :saved-config="saved?.config" />
+          <p v-if="savedNetworkDir" role="alert">已保存的预置使用网络共享目录。请将数据目录改为本机目录并保存后再载入或下载。</p>
+          <OrdinaryNativeParameterGenerator :saved-config="savedNetworkDir ? undefined : saved?.config" />
           <form v-if="admin && draft" @submit.prevent="save">
             <fieldset :disabled="pending">
               <legend>编辑共享预置</legend>
               <p>所有已登录用户均可读取。请勿填写密码、密钥或个人信息。</p>
               <label>数据目录 <input v-model="draft.config.dataDir" name="dataDir" maxlength="1023" required></label>
+              <p v-if="!savedNetworkDir && isNetworkPath(draft.config.dataDir)" role="alert">数据目录不支持网络共享路径，请使用本机目录。</p>
               <div class="preset-fields">
                 <label><input v-model="draft.config.settings[prefix + 'enabled']" type="checkbox"> 显示面板</label>
                 <label><input v-model="draft.config.settings[prefix + 'collapsed']" type="checkbox"> 面板初始折叠</label>
@@ -48,7 +50,7 @@
                   <textarea :value="draftJson" data-preset-draft-preview rows="10" readonly spellcheck="false" />
                 </label>
               </div>
-              <a-button type="primary" html-type="submit" :disabled="pending || jsonInput !== null">保存共享预置</a-button>
+              <a-button type="primary" html-type="submit" :disabled="pending || jsonInput !== null || isNetworkPath(draft.config.dataDir)">保存共享预置</a-button>
             </fieldset>
           </form>
           <template v-if="saved">
@@ -57,7 +59,7 @@
             </label>
             <p v-if="saved.note">已保存的附加说明（仅文本）</p>
             <pre v-if="saved.note" v-text="saved.note" data-preset-note />
-            <a-button data-preset-download @click="download">下载预置 JSON</a-button>
+            <a-button data-preset-download :disabled="savedNetworkDir" @click="download">下载预置 JSON</a-button>
             <p>下载后可用支持相应版本的原生参数生成器手动导入。这个预置包不能直接作为 EXE 配置使用。</p>
           </template>
         </div>
@@ -71,7 +73,7 @@ import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import request from '@/utils/request'
 import OrdinaryNativeAdvancedFields from './OrdinaryNativeAdvancedFields.vue'
 import OrdinaryNativeParameterGenerator from './OrdinaryNativeParameterGenerator.vue'
-import { numericSettingKeys, panelPrefix as prefix, presetSchema, validOrdinaryNativeConfig } from './ordinaryNativePresetExports.mjs'
+import { isNetworkPath, numericSettingKeys, panelPrefix as prefix, presetSchema, validOrdinaryNativeConfig } from './ordinaryNativePresetExports.mjs'
 
 const props = defineProps({ admin: Boolean, entry: { type: Object, required: true } })
 const maxConfigBytes = 32 * 1024
@@ -80,6 +82,7 @@ const validationMessages = new Set([
   '普通原生预置不符合配置格式',
   '普通原生预置不符合配置格式：说明最多 2048 个 UTF-16 单元，不能含 NUL',
   '普通原生预置不符合配置格式：请输入有效的普通 Windows 数据目录',
+  '普通原生预置不符合配置格式：请使用本机数据目录',
   '普通原生预置不符合配置格式：面板开关、位置、宽度或主题无效',
   '普通原生预置不符合配置格式：普通会话参数无效',
   '无法读取预置内容',
@@ -93,6 +96,7 @@ const status = computed(() => operation.value === 'save' ? '正在保存…'
   : operation.value === 'load' ? '正在加载…'
     : savedConfirmed.value ? '已保存共享预置。' : '')
 const saved = ref(null)
+const savedNetworkDir = computed(() => isNetworkPath(saved.value?.config.dataDir))
 const draft = ref(null)
 const error = ref('')
 const json = computed(() => saved.value ? JSON.stringify(saved.value.config, null, 2) : '')
@@ -104,8 +108,8 @@ let mounted = true
 onBeforeUnmount(() => { mounted = false })
 
 function ownRequest(entry) { return mounted && entry === props.entry && entry.isCurrent() }
-function install(data) {
-  if (typeof data?.note !== 'string' || !validOrdinaryNativeConfig(data.config)
+function install(data, options) {
+  if (typeof data?.note !== 'string' || !validOrdinaryNativeConfig(data.config, options)
     || data.schema !== presetSchema(data.config.settings)) return false
   // Keep the separate note out of the EXE JSON.
   const safe = { schema: data.schema, config: data.config, note: data.note }
@@ -163,7 +167,8 @@ function applyJson() {
   }
 
   if (!validOrdinaryNativeConfig(config)) {
-    jsonError.value = '请检查数据目录、六项面板设置及可选的普通浏览器会话参数；不能填写未知字段。'
+    jsonError.value = isNetworkPath(config?.dataDir) ? '数据目录不支持网络共享路径，请使用本机目录。'
+      : '请检查数据目录、六项面板设置及可选的普通浏览器会话参数；不能填写未知字段。'
     return
   }
   try {
@@ -183,7 +188,7 @@ async function read() {
   try {
     const result = await request({ url: '/api/ordinary-native-preset', method: 'get', errorFeedback: 'local' })
     if (!ownRequest(entry)) return
-    if (result.status !== 200 || !install(result.data)) {
+    if (result.status !== 200 || !install(result.data, { stored: true })) {
       error.value = result.status === 403 ? '无权限查看普通原生预置。请核对当前账号。' : '加载普通原生预置失败，请重试。'
     }
   } catch {
@@ -201,6 +206,7 @@ function toggle() {
 async function save() {
   const entry = props.entry
   if (!ownRequest(entry) || !props.admin || pending.value || !draft.value || jsonInput.value !== null) return
+  if (isNetworkPath(draft.value.config.dataDir)) return
   error.value = ''
   savedConfirmed.value = false
   operation.value = 'save'
@@ -220,7 +226,7 @@ async function save() {
   }
 }
 function download() {
-  if (!ownRequest(props.entry) || !saved.value) return
+  if (!ownRequest(props.entry) || !saved.value || savedNetworkDir.value) return
   const url = URL.createObjectURL(new Blob([JSON.stringify(saved.value, null, 2) + '\n'], { type: 'application/json' }))
   const link = document.createElement('a')
   link.href = url

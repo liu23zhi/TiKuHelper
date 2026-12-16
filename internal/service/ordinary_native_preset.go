@@ -72,7 +72,7 @@ func GetOrdinaryNativePreset(db *gorm.DB) (OrdinaryNativePreset, error) {
 		return OrdinaryNativePreset{
 			Schema: OrdinaryNativePresetSchema,
 			Config: OrdinaryNativeConfig{
-				DataDir:  ".data",
+				DataDir:  "chaoxing_plus_data",
 				Settings: OrdinaryNativeSettings{Enabled: true, Collapsed: true, Top: 16, Right: 16, Width: 460, Theme: "pink"},
 			},
 		}, nil
@@ -84,6 +84,10 @@ func SaveOrdinaryNativePreset(db *gorm.DB, raw []byte) (OrdinaryNativePreset, er
 	preset, err := parseOrdinaryNativePreset(raw)
 	if err != nil {
 		return OrdinaryNativePreset{}, err
+	}
+	// Keep stored UNC presets readable so an administrator can correct them.
+	if strings.HasPrefix(strings.ReplaceAll(preset.Config.DataDir, "/", `\`), `\\`) {
+		return OrdinaryNativePreset{}, fmt.Errorf("%w：请使用本机数据目录", ErrInvalidOrdinaryNativePreset)
 	}
 	encoded, err := json.Marshal(preset)
 	if err != nil {
@@ -242,8 +246,8 @@ func utf16Units(value string) int {
 	return count
 }
 
-// Keep the normal relative, DOS absolute and standard UNC forms accepted by
-// the T22 generator. This only validates text; it never opens the path.
+// Validate path syntax without opening it. Reading a legacy preset still
+// accepts standard UNC syntax. New saves require local storage.
 func validOrdinaryNativeDataDir(value string) bool {
 	if value == "" || utf16Units(value) > 1023 || strings.HasPrefix(value, "-") ||
 		strings.Trim(value, "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff") != value {

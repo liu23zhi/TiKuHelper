@@ -1,4 +1,6 @@
 export const panelPrefix = 'common.settings.windows-panel-'
+export const defaultDataDir = 'chaoxing_plus_data'
+export const isNetworkPath = value => typeof value === 'string' && /^[\\/]{2}/u.test(value)
 export const panelFields = ['enabled', 'collapsed', 'top', 'right', 'width', 'theme']
 export const numberLimits = { top: [0, 10000], right: [0, 10000], width: [320, 800] }
 const themes = ['pink', 'blue', 'green']
@@ -37,9 +39,10 @@ export function presetSchema(settings) {
   return Object.keys(getAdvancedSettings(settings)).length ? v2 : v1
 }
 
-export function validOrdinaryNativeConfig(config) {
+export function validOrdinaryNativeConfig(config, { stored = false } = {}) {
   if (!config || Array.isArray(config) || Object.keys(config).length !== 2
     || !Object.hasOwn(config, 'dataDir') || !Object.hasOwn(config, 'settings')
+    || (!stored && isNetworkPath(config.dataDir))
     || !isOrdinaryWindowsPath(config.dataDir) || !validPanel(config.settings)) return false
   const advanced = Object.fromEntries(Object.entries(config.settings).filter(([key]) => !panelSettingKeys.includes(key)))
   return validAdvanced(advanced)
@@ -91,7 +94,11 @@ export function buildOrdinaryNativeOutputs({ nativePath, dataDir, enabled, colla
   if (!validAdvanced(advanced)) throw new Error('普通会话设置无效。')
   const jsonOnly = Object.keys(advanced).length > 0
   if (!jsonOnly && !isOrdinaryWindowsPath(nativePath, true)) throw new Error('请填写有效的 chaoxing_plus.exe 完整路径。')
+  if (isNetworkPath(dataDir)) throw new Error('数据目录不支持网络共享路径，请使用本机目录。')
   if (!isOrdinaryWindowsPath(dataDir)) throw new Error('请输入有效的普通 Windows 数据目录。')
+  if (dataDir.toLowerCase() === defaultDataDir && isNetworkPath(nativePath) && isOrdinaryWindowsPath(nativePath, true)) {
+    throw new Error('EXE 位于网络共享目录，请另外指定本机数据目录。')
+  }
   if (typeof enabled !== 'boolean' || typeof collapsed !== 'boolean') throw new Error('请选择有效的面板开关。')
   if (!themes.includes(theme)) throw new Error('请选择支持的面板主题。')
   const topValue = integerField(top, 'top', '顶部距离')

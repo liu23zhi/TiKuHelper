@@ -18,8 +18,9 @@
         </label>
         <label>数据目录
           <input v-model="fields.dataDir" class="ant-input" name="generatorDataDir" maxlength="1023"
-            autocomplete="off" required>
+            :aria-describedby="titleId + '-data-dir'" autocomplete="off" required>
         </label>
+        <p :id="titleId + '-data-dir'" class="generator-help">默认目录 <code>{{ defaultDataDir }}</code> 位于 EXE 同级。可指定本机盘符绝对路径，其他相对路径以启动时的工作目录为准。数据目录不支持网络共享路径。</p>
         <div class="generator-options">
           <label><input v-model="fields.enabled" name="generatorPanelEnabled" type="checkbox"> 显示面板</label>
           <label><input v-model="fields.collapsed" name="generatorPanelCollapsed" type="checkbox"> 面板初始折叠</label>
@@ -45,7 +46,7 @@
             readonly spellcheck="false" />
         </label>
         <p v-if="output.jsonOnly" class="generator-help" role="status">已选的普通浏览器会话偏好仅支持原生 JSON，不能通过普通 CLI 完整表达，请复制或下载 JSON。</p>
-        <p v-else class="generator-help">CLI 为 Win32 参数文本，不是 Shell 脚本。相对数据目录由原生宿主的工作目录解析。</p>
+        <p v-else class="generator-help">CLI 使用 Win32 参数格式，请勿作为 Shell 脚本运行。</p>
         <div class="generator-actions">
           <a-button size="small" html-type="button" data-native-copy-cli :disabled="!output.cli"
             @click="copy('cli')">复制 CLI 文本</a-button>
@@ -70,11 +71,11 @@
 <script setup>
 import { computed, reactive, ref, useId, watch } from 'vue'
 import OrdinaryNativeAdvancedFields from './OrdinaryNativeAdvancedFields.vue'
-import { buildOrdinaryNativeOutputs, getAdvancedSettings, numberLimits, panelFields, panelPrefix } from './ordinaryNativePresetExports.mjs'
+import { buildOrdinaryNativeOutputs, defaultDataDir, getAdvancedSettings, numberLimits, panelFields, panelPrefix } from './ordinaryNativePresetExports.mjs'
 
 const props = defineProps({ savedConfig: Object })
 const titleId = useId()
-const fields = reactive({ nativePath: '', dataDir: '.data', enabled: true, collapsed: true,
+const fields = reactive({ nativePath: '', dataDir: defaultDataDir, enabled: true, collapsed: true,
   top: 16, right: 16, width: 460, theme: 'pink', advanced: {} })
 const numericFields = [
   { name: 'top', label: '顶部距离', field: 'generatorPanelTop' },
