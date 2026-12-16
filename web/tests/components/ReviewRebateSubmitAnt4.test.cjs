@@ -1,6 +1,6 @@
 const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
-require('../helpers/vue-dom.cjs')
+const { setViewport } = require('../helpers/vue-dom.cjs')
 const { config, mount, flushPromises } = require('@vue/test-utils')
 const { createRouter, createMemoryHistory } = require('vue-router')
 const axios = require('axios')
@@ -17,6 +17,7 @@ let stores
 let blockedByPending
 let pendingClaimId
 let reminderStatus
+let programReply
 let page
 let history
 const base = '/api/user/review-rebate'
@@ -41,6 +42,7 @@ axios.defaults.adapter = async config => {
       // 后端下发的「同商店已有在途提交」标记（2026-12-06 新增）。
       data.blockedByPending = blockedByPending
       data.pendingClaimId = pendingClaimId
+      if (programReply) data = await programReply(data, config.params?.source)
       break
     case `get ${base}/claims`:
       data = { data: claims, total: claims.length, page: 1, pageSize: 20 }
@@ -72,9 +74,9 @@ async function open() {
   return page
 }
 
-async function selectScreenshot() {
+async function selectScreenshot(name = 'review.png') {
   const input = page.get('input[type="file"]')
-  const file = new window.File(['screenshot'], 'review.png', { type: 'image/png' })
+  const file = new window.File(['screenshot'], name, { type: 'image/png' })
   Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
   await input.trigger('change')
   await flushPromises()
@@ -95,6 +97,7 @@ afterEach(() => {
   blockedByPending = false
   pendingClaimId = undefined
   reminderStatus = 200
+  programReply = null
 })
 claims = []
 postStatus = 201
@@ -175,6 +178,112 @@ test('switching stores uses the selected store eligibility and sends its source'
   await flushPromises()
   assert.equal(calls.find(call => call.operation === `post ${base}/claims`)?.data.get('source'), 'chrome')
   assert.deepEqual(calls.filter(call => call.operation === `get ${base}/program`).map(call => call.source), ['active', 'chrome', 'chrome'])
+})
+
+const bothStores = () => ['edge', 'chrome'].map(source => ({
+  source, name: source + ' 商店活动', storeUrl: 'https://example.invalid/' + source,
+  canClaim: true, usage: { approvedCount: 0, pendingCount: 0, rejectedCount: 0 }, blockedByPending: false,
+}))
+const chooseStore = async source => {
+  await page.get(`[data-store=${source}] input`).setValue(true)
+  await flushPromises()
+}
+
+test('切店后清空截图，上一家文件选择器的迟到回调不能覆盖当前截图', async () => {
+  globalThis.FormData = window.FormData
+  stores = bothStores()
+  await open()
+  const earlier = page.vm.selectFile
+  const edge = await selectScreenshot('edge.png')
+  assert.match(page.text(), /edge\.png.*切换商店会清除/)
+  const oldInput = page.get('input[type=file]').element
+  await chooseStore('chrome')
+  assert.equal(oldInput.isConnected, false)
+  assert.doesNotMatch(page.text(), /edge\.png/)
+  assert.equal(page.get('[data-submit-button]').element.disabled, true)
+  const chrome = await selectScreenshot('chrome.png')
+  earlier(edge)
+  await flushPromises()
+  assert.match(page.get('[data-submit-entry]').text(), /Chrome 网上应用店.*chrome\.png/)
+  page.get('[data-submit-button]').element.click()
+  await flushPromises()
+  const posts = calls.filter(c => c.operation === `post ${base}/claims`)
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].data.get('source'), 'chrome')
+  assert.equal(posts[0].data.get('file'), chrome)
+})
+
+test('切换期间或服务端未确认目标商店时不会沿用上一家资格', async () => {
+  stores = bothStores()
+  await open()
+  await selectScreenshot('previous.png')
+  let complete
+  programReply = data => new Promise(resolve => {
+    complete = () => resolve({ ...data, program: { ...data.program, ...stores[0] } })
+  })
+  await chooseStore('chrome')
+  assert.match(page.text(), /正在确认/)
+  assert.equal(page.get('[data-submit-button]').element.disabled, true)
+  assert.doesNotMatch(page.text(), /previous\.png/)
+  complete()
+  await flushPromises()
+  assert.match(page.text(), /未能确认当前商店/)
+  assert.equal(page.get('[data-submit-button]').element.disabled, true)
+  assert.equal(page.findAll('button').find(b => b.text() === '选择截图').element.disabled, true)
+  assert.equal(calls.filter(c => c.operation.startsWith('post')).length, 0)
+  programReply = null
+  await chooseStore('edge')
+  assert.doesNotMatch(page.text(), /未能确认当前商店/)
+  assert.equal(page.get('[data-submit-entry]').attributes('data-submit-store'), 'edge')
+})
+
+test('拒绝后只为可重提的商店开放选择截图，不把分页历史当作本店待审', async () => {
+  globalThis.FormData = window.FormData
+  stores = bothStores()
+  stores[0].usage.rejectedCount = 1
+  Object.assign(stores[1], { blockedByPending: true, canClaim: false, usage: { pendingCount: 1 } })
+  claims = [{ id: 44, source: 'chrome', status: 'submitted' }, { id: 42, source: 'edge', status: 'rejected' }]
+  programReply = data => ({ ...data, usage: data.program.usage })
+  await open()
+  assert.match(page.get('[data-store=edge]').text(), /可重新提交.*已拒绝 1 条/)
+  assert.match(page.get('[data-store=chrome]').text(), /待审核/)
+  assert.equal(page.find('[data-remind-button]').exists(), false)
+  await selectScreenshot('edge-again.png')
+  page.get('[data-submit-button]').element.click()
+  await flushPromises()
+  assert.equal(calls.find(c => c.operation === `post ${base}/claims`)?.data.get('source'), 'edge')
+})
+
+test('刷新后即使商店名称相同，活动条目变更也要重选截图', async () => {
+  stores = bothStores()
+  await open()
+  await selectScreenshot('prior-listing.png')
+  stores = [{ ...stores[0], storeUrl: 'https://example.invalid/new-entry' }, stores[1]]
+  await page.get('.console-page-heading button').trigger('click')
+  await flushPromises()
+  assert.equal(page.get('[data-store=edge] a').attributes('href'), stores[0].storeUrl)
+  assert.doesNotMatch(page.text(), /prior-listing\.png/)
+  assert.equal(page.get('[data-submit-button]').element.disabled, true)
+  assert.equal(calls.filter(c => c.operation.startsWith('post')).length, 0)
+})
+
+test('窄屏同时显示商店、状态和提交号，恢复宽屏后仍可按列查看', async () => {
+  const originalWidth = window.innerWidth
+  try {
+    setViewport(320)
+    stores = bothStores()
+    claims = [{ id: 44, source: 'chrome', status: 'submitted', createdAt: '2026-11-21T10:00:00Z' }]
+    await open()
+    const header = () => page.findAll('thead th').map(cell => cell.text())
+    assert.deepEqual(header(), ['商店', '状态'])
+    const row = page.get('tr[data-row-key="44"]')
+    assert.match(row.text(), /Chrome 网上应用店.*提交号 #44.*2026.*已提交/)
+    setViewport(1280)
+    await flushPromises()
+    assert.deepEqual(header(), ['商店', '状态', '提交号', '提交时间'])
+  } finally {
+    setViewport(originalWidth)
+  }
 })
 
 // 2026-12-06 用户定：同一应用商店提交后若仍在待审核，不允许再次提交；

@@ -45,10 +45,12 @@ type ReviewRebateProgramView struct {
 }
 
 type ReviewRebateStoreView struct {
-	Source   string `json:"source"`
-	Name     string `json:"name"`
-	StoreURL string `json:"storeUrl"`
-	CanClaim bool   `json:"canClaim"`
+	Source           string            `json:"source"`
+	Name             string            `json:"name"`
+	StoreURL         string            `json:"storeUrl"`
+	CanClaim         bool              `json:"canClaim"`
+	BlockedByPending bool              `json:"blockedByPending"`
+	Usage            ReviewRebateUsage `json:"usage"`
 }
 
 // ReviewRebateProgramSummary 是活动的用户可见字段。
@@ -124,7 +126,10 @@ func GetReviewRebateStoreProgramViewWithDB(db *gorm.DB, userID int32, source str
 			return ReviewRebateProgramView{}, err
 		}
 		available := currentUsage.RemainingClaims > 0 && currentUsage.RemainingAmount > 0 && openClaimID == 0
-		stores = append(stores, ReviewRebateStoreView{Source: candidate.Source, Name: candidate.Name, StoreURL: candidate.StoreURL, CanClaim: available})
+		stores = append(stores, ReviewRebateStoreView{
+			Source: candidate.Source, Name: candidate.Name, StoreURL: candidate.StoreURL,
+			CanClaim: available, BlockedByPending: openClaimID != 0, Usage: currentUsage,
+		})
 		if candidate.Source == source || (wantsDefault && program.ID == 0) {
 			program, usage, canClaim, pendingClaimID = candidate, currentUsage, available, openClaimID
 		}

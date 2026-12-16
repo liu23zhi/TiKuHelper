@@ -33,9 +33,11 @@ axios.defaults.adapter = async config => {
           ...selected,
         },
         rules: [],
-        usage: { approvedCount: 0, approvedAmount: 0, rejectedCount: 0 },
+        usage: selected.usage || { approvedCount: 0, approvedAmount: 0, rejectedCount: 0 },
         stores,
         canClaim: selected.canClaim,
+        blockedByPending: selected.blockedByPending,
+        pendingClaimId: selected.pendingClaimId,
       }
       break
     }
@@ -109,6 +111,44 @@ test('两家商店都开放时各自有全名与前往入口', async () => {
   assert.deepEqual(radios, ['edge', 'chrome'])
   assert.match(page.text(), /Microsoft Edge 扩展商店/)
   assert.match(page.text(), /Chrome 网上应用店/)
+  assert.match(page.text(), /Edge 和 Chrome 各可领取 1 次/)
+  assert.equal(page.get('[data-store=edge] input').element.checked, true)
+  assert.equal(page.get('[data-store=chrome] input').element.checked, false)
+  assert.match(page.get('[data-submit-entry] h2').text(), /Microsoft Edge 扩展商店/)
+  const target = page.get('[data-store=chrome] a')
+  target.element.addEventListener('click', event => event.preventDefault(), { once: true })
+  await target.trigger('click')
+  await flushPromises()
+  assert.equal(page.get('[data-store=chrome] input').element.checked, true)
+  assert.match(page.get('[data-submit-entry] h2').text(), /Chrome 网上应用店/)
+})
+
+test('两店独立显示已领与待审，催审只对已选商店开放', async () => {
+  stores = [
+    { source: 'edge', storeUrl: 'https://example.invalid/edge', canClaim: false, blockedByPending: false, usage: { approvedCount: 1 } },
+    { source: 'chrome', storeUrl: 'https://example.invalid/chrome', canClaim: false, blockedByPending: true, pendingClaimId: 33, usage: { approvedCount: 0, pendingCount: 1 } },
+  ]
+  await open()
+  assert.match(page.get('[data-store=edge]').text(), /已领取.*已领 1 \/ 1 次/)
+  assert.match(page.get('[data-store=chrome]').text(), /待审核.*已领 0 \/ 1 次/)
+  assert.equal(page.find('[data-remind-button]').exists(), false)
+  assert.equal(page.get('[data-submit-button]').element.disabled, true)
+  await page.get('[data-store=chrome] input').setValue(true)
+  await flushPromises()
+  assert.equal(page.get('[data-remind-button]').element.disabled, false)
+  assert.match(page.get('[data-submit-entry]').text(), /该商店已有一条提交正在审核/)
+  assert.doesNotMatch(page.get('[data-submit-entry]').text(), /领取上限/)
+})
+
+test('旧响应仅说明另一商店不能申请，不能推断为已领或待审', async () => {
+  stores = [
+    { source: 'edge', storeUrl: 'https://example.invalid/edge', canClaim: true },
+    { source: 'chrome', storeUrl: 'https://example.invalid/chrome', canClaim: false },
+  ]
+  await open()
+  const status = page.get('[data-store=chrome] [data-store-progress]')
+  assert.match(status.text(), /进度待确认/)
+  assert.doesNotMatch(status.text(), /已领|待审核|可重新提交/)
 })
 
 test('未开放的商店不提供入口', async () => {

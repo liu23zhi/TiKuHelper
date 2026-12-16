@@ -1,8 +1,8 @@
 <template>
   <div class="console-page review-rebate-page">
-    <ConsolePageHeading title="评价返现" description="请通过本页的正式商店链接发表评价并提交截图。审核通过后按活动规则发放赠金。扩展测试模式不影响申请、审核或赠金发放。">
+    <ConsolePageHeading title="评价返现" description="请通过下方正式商店链接发表真实评价。审核通过后按活动规则发放赠金。扩展测试模式不影响申请、审核或赠金发放。">
       <template #actions>
-        <a-button :loading="loading" :disabled="loading" @click="loadAll">刷新</a-button>
+        <a-button :loading="loading" :disabled="loading || submitting" @click="loadAll">刷新</a-button>
       </template>
     </ConsolePageHeading>
 
@@ -44,57 +44,32 @@
       </template>
     </a-alert>
 
-    <template v-if="loaded && enabled">
-      <ConsolePanel title="活动说明">
-        <a-descriptions :column="1" size="small" bordered class="program-descriptions">
-          <a-descriptions-item v-if="stores.length > 1" label="商店">
-            <a-radio-group :value="program.source" :disabled="loading || submitting" @update:value="selectSource">
-              <a-radio-button v-for="store in stores" :key="store.source" :value="store.source">
-                {{ storeLabel(store.source) }}
-              </a-radio-button>
-            </a-radio-group>
-          </a-descriptions-item>
-          <a-descriptions-item label="活动名称">{{ program.name || '—' }}</a-descriptions-item>
-          <!--
-            TODO.md §16.1：商店入口必须给出**全名**与「前往 …」按钮。
-            裸 URL 在移动端只是一行不可点的灰字，用户不知道点哪儿；
-            单一开放商店时同样保留全名，避免「只有一个所以省掉名字」的退化。
-          -->
-          <a-descriptions-item label="商店条目">
-            <div v-if="openStores.length" class="store-entry-actions" data-store-entry>
-              <a
-                v-for="store in openStores"
-                :key="store.source"
-                :href="store.storeUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="store-link"
-              >前往 {{ storeLabel(store.source) }}</a>
-            </div>
-            <span v-else>—</span>
-          </a-descriptions-item>
-          <a-descriptions-item label="每账号可领次数">{{ maxClaimsText }}</a-descriptions-item>
-        </a-descriptions>
-        <p class="hint">
-          请提交本人真实评价的截图，确保星数和评价正文清晰可见。
-        </p>
-      </ConsolePanel>
-
-      <ConsoleSummaryGrid class="claim-summary">
-        <div>
-          <div class="summary-label">已领次数</div>
-          <div class="summary-value">{{ claimUsage.count }} / {{ maxClaimsText }}</div>
-        </div>
-        <div>
-          <div class="summary-label">待审核 / 已提交</div>
-          <div class="summary-value">{{ claimUsage.pending }} 条</div>
-        </div>
-        <div>
-          <div class="summary-label">被拒绝</div>
-          <div class="summary-value">{{ claimUsage.rejected }} 条</div>
-        </div>
-      </ConsoleSummaryGrid>
-    </template>
+    <ConsolePanel v-if="loaded && enabled" title="活动说明与商店选择"
+      :description="storeCards.length > 1 ? '每个账号在 Edge 和 Chrome 各可领取 1 次。两家商店分别提交、独立审核，互不占用领取次数。' : '每个账号在本商店最多领取 1 次。'">
+      <div class="store-grid" role="group" aria-label="选择提交截图的商店" data-store-entry>
+        <section v-for="store in storeCards" :key="store.source" :data-store="store.source"
+          class="store-card" :class="{ 'is-selected': store.selected }">
+          <label class="store-choice">
+            <span class="store-heading">
+              <input type="radio" :name="fieldId('store')" :value="store.source" :checked="store.selected"
+                :aria-label="storeLabel(store.source)" :aria-describedby="fieldId(store.source + '-progress')"
+                :disabled="submitting || (loading && !store.selected)" @change="selectSource(store.source)" />
+              <strong>{{ storeLabel(store.source) }}</strong>
+              <span v-if="store.selected" class="selected-label">已选</span>
+            </span>
+            <span v-if="store.name" class="activity-name">{{ store.name }}</span>
+            <span :id="fieldId(store.source + '-progress')" class="store-progress" data-store-progress>
+              <a-tag :data-tone="store.tone">{{ store.status }}</a-tag>
+              <span v-if="store.count !== null">已领 {{ store.count }} / 1 次</span>
+              <span v-if="store.rejected">已拒绝 {{ store.rejected }} 条</span>
+            </span>
+          </label>
+          <a :href="store.storeUrl" target="_blank" rel="noopener noreferrer" class="store-link"
+            :aria-disabled="!store.selected && (loading || submitting)"
+            @click="openStore($event, store.source)">前往 {{ storeLabel(store.source) }}</a>
+        </section>
+      </div>
+    </ConsolePanel>
 
     <!--
       提交入口：**只要活动信息加载完成就渲染**，与总开关无关。
@@ -106,8 +81,9 @@
     -->
     <template v-if="loaded">
       <ConsolePanel
-        title="提交截图"
+        :title="enabled ? '提交截图 · ' + storeLabel(chosenSource) : '提交截图'"
         :description="entryDescription"
+        :data-submit-store="enabled ? chosenSource : undefined"
         data-submit-entry
       >
         <!-- 关闭态下在面板内部再放一条就地说明：用户滚到这里时不必回顶部找原因。 -->
@@ -120,9 +96,15 @@
           data-entry-closed-notice
         />
 
+        <p v-if="switchingSource && !programFailure" class="hint" role="status">正在确认所选商店的提交资格…</p>
+        <p v-else-if="programFailure && enabled" class="form-error" role="alert">未能确认当前商店的提交资格，请刷新后重试。</p>
+        <p v-else-if="blockedByPending && enabled" class="hint" role="status">该商店已有一条提交正在审核，请等待审核结果。</p>
+        <p v-else-if="limitReached && enabled" class="hint" role="status">{{ limitMessage }}</p>
+
         <a-form layout="vertical" :model="form" @finish="submit">
           <a-form-item label="评价截图" :html-for="fieldId('screenshot')" required>
             <a-upload
+              :key="pickerVersion"
               accept="image/png,image/jpeg"
               :disabled="entryDisabled"
               :before-upload="selectFile"
@@ -131,9 +113,12 @@
             >
               <a-button :id="fieldId('screenshot')" :disabled="entryDisabled">选择截图</a-button>
             </a-upload>
-            <div class="hint">
-              <span v-if="form.file">{{ form.file.name }}（{{ formatSize(form.file.size) }}）</span>
-              <span v-else>支持 PNG / JPEG，单张不超过 5 MB；服务端会再解码校验一次。</span>
+            <div class="hint" role="status">
+              <template v-if="form.file">
+                <bdi>{{ form.file.name }}</bdi>（{{ formatSize(form.file.size) }}）
+                <span v-if="storeCards.length > 1">切换商店会清除已选截图。</span>
+              </template>
+              <span v-else>请选择 1 张 PNG 或 JPEG 截图，大小不超过 5 MB，星级和评价正文需清晰可见。</span>
             </div>
           </a-form-item>
 
@@ -144,14 +129,13 @@
           -->
 
           <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-          <p v-if="blockedByPending && enabled" class="form-error" role="alert">该商店已有一条提交正在审核，请等待审核结果。</p>
-          <p v-else-if="limitReached && enabled" class="form-error" role="alert">已达到每账号的领取上限，暂时无法继续提交。</p>
 
           <a-space wrap>
             <a-button
               type="primary"
               html-type="submit"
               :loading="submitting"
+              :aria-label="enabled ? storeLabel(chosenSource) + '提交审核' : undefined"
               :disabled="entryDisabled || !form.file"
               data-submit-button
             >
@@ -203,7 +187,7 @@
     </template>
 
     <template v-if="loaded && enabled">
-      <ConsolePanel title="我的提交">
+      <ConsolePanel title="我的提交" :description="storeCards.length > 1 ? '这里列出各商店的提交记录。' : undefined">
         <section v-if="claimsFailure" class="status-alert">
           <RequestFailureAlert
             :key="claimsFailureContextKey"
@@ -226,11 +210,13 @@
             :pagination="false"
             row-key="id"
             size="small"
-            :scroll="{ x: sumTableColumnWidths(claimColumns) }"
           >
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'id'">{{ record.id ?? '-' }}</span>
-              <span v-else-if="column.key === 'source'">{{ storeLabel(record.source) }}</span>
+              <template v-else-if="column.key === 'source'">
+                <span>{{ storeLabel(record.source) }}</span>
+                <span class="compact-details">提交号 #{{ record.id ?? '-' }}<br />{{ formatDateTime(record.createdAt) }}</span>
+              </template>
               <a-tag v-else-if="column.key === 'status'" :color="claimStatusColor(record.status)">{{ claimStatusLabel(record.status) }}</a-tag>
               <span v-else-if="column.key === 'createdAt'" class="time-cell">{{ formatDateTime(record.createdAt) }}</span>
             </template>
@@ -247,7 +233,6 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef,
 import { useRoute } from 'vue-router'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
-import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import {
@@ -259,7 +244,6 @@ import {
 import { getCurrentUserLogoutEpoch, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
-import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import { reviewRebateStoreLabel } from '@/utils/reviewRebateStoreLabel.js'
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -297,7 +281,7 @@ function isReviewRebateDisabledResponse(res) {
 
 export default {
   name: 'ReviewRebatePage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, RequestFailureAlert },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert },
   setup() {
     const route = useRoute()
     const prefix = 'review-rebate-' + useId()
@@ -312,10 +296,10 @@ export default {
     // 后端只回开放商店，前端仍要守一道 —— 列表里出现 enabled=false 时不能渲染入口。
     // 兼容老响应：没有 stores 数组时退回单条 program.storeUrl。
     const openStores = computed(() => {
-      const list = stores.value.filter(store => store && store.enabled !== false && String(store.storeUrl || '').trim())
-      if (list.length) return list
+      if (stores.value.length) return stores.value.filter(store => store && store.enabled !== false &&
+        ['edge', 'chrome'].includes(store.source) && String(store.storeUrl || '').trim())
       const storeUrl = String(program.value?.storeUrl || '').trim()
-      return storeUrl ? [{ source: program.value?.source || 'edge', storeUrl }] : []
+      return storeUrl ? [{ source: program.value?.source || 'edge', storeUrl, name: program.value.name }] : []
     })
     const canClaim = ref(null)
     // blockedByPending：当前商店已有一条「未被明确拒绝」的提交在审核中。
@@ -326,14 +310,17 @@ export default {
     const reminderFailure = shallowRef(null)
     const reminderReceipts = shallowRef({})
     const selectedSource = ref('')
+    const chosenSource = computed(() => selectedSource.value || program.value.source || 'edge')
     const usage = ref({})
     const enabled = ref(false)
 
     const loadingClaims = ref(false)
+    const loadingAll = ref(false)
     const claimsLoaded = ref(false)
     const claims = ref([])
 
     const form = shallowReactive({ file: null })
+    const pickerVersion = ref(0)
     const submitting = ref(false)
     const formError = ref('')
     const submitWarning = ref('')
@@ -362,13 +349,13 @@ export default {
       && Boolean(currentUserIdentity(currentUser.value))
 
     const maxClaims = computed(() => readNonnegativeNumber(program.value.maxClaimsPerUser))
-    const maxClaimsText = computed(() => (maxClaims.value === null ? '—' : `${maxClaims.value} 次`))
 
     const claimUsage = computed(() => {
       const approvedCount = readNonnegativeNumber(usage.value.approvedCount)
       const approvedAmount = readNonnegativeNumber(usage.value.approvedAmount)
-      const rejectedCount = readNonnegativeNumber(usage.value.rejectedCount)
-      const list = Array.isArray(claims.value) ? claims.value : []
+      const list = claims.value.filter(item => item.source
+        ? item.source === (program.value.source || 'edge')
+        : openStores.value.length < 2)
       // 后端的 usage 是权威来源；缺失时才按本地列表兜底统计，避免把「已通过」的实际发放看漏。
       const approved = list.filter(item => String(item?.status || '').toLowerCase() === 'approved')
       const fallbackAmount = approved.reduce((total, item) => total + (readNonnegativeNumber(item?.awardAmount) || 0), 0)
@@ -377,8 +364,6 @@ export default {
       return {
         count: approvedCount ?? countFallback,
         amount: approvedAmount ?? fallbackAmount,
-        pending: readNonnegativeNumber(usage.value.pendingCount) ?? list.filter(item => ['submitted', 'scraping', 'scored', 'pending_review', 'below_threshold'].includes(String(item?.status || '').toLowerCase())).length,
-        rejected: rejectedCount ?? list.filter(item => String(item?.status || '').toLowerCase() === 'rejected').length,
       }
     })
     const amountLimited = computed(() => {
@@ -387,6 +372,37 @@ export default {
     })
     const countLimited = computed(() => maxClaims.value !== null && maxClaims.value > 0 && claimUsage.value.count >= maxClaims.value)
     const limitReached = computed(() => canClaim.value === null ? (countLimited.value || amountLimited.value) : !canClaim.value)
+    const limitMessage = computed(() => claimUsage.value.count > 0
+      ? '本商店的赠金已领取，已达到领取上限。'
+      : '本商店暂不可提交，请刷新核对审核进度和领取上限。')
+
+    // 提交列表按所有商店分页。旧响应只有 canClaim 时，不能猜另一家是待审还是已领取。
+    const storeCards = computed(() => openStores.value.map(store => {
+      const current = store.source === (program.value.source || 'edge')
+      const selected = store.source === chosenSource.value
+      const progress = current ? usage.value : store.usage
+      const count = readNonnegativeNumber(progress?.approvedCount ?? progress?.claimedCount)
+      const rejected = readNonnegativeNumber(current ? usage.value.rejectedCount : store.usage?.rejectedCount)
+      const pending = current ? blockedByPending.value : store.blockedByPending === true
+      const pendingCount = readNonnegativeNumber(progress?.pendingCount)
+      const eligible = current ? !limitReached.value : store.canClaim === true
+      let status = '进度待确认'
+      let tone = 'default'
+      if (selected && programFailure.value) return { ...store, selected, count: null, rejected: null, status, tone }
+      if (pending) {
+        status = pendingCount ? `待审核 ${pendingCount} 条` : '待审核'
+        tone = 'warning'
+      } else if (count > 0) {
+        status = '已领取'
+        tone = 'success'
+      } else if (eligible) {
+        status = rejected ? '可重新提交' : '可提交'
+        tone = 'info'
+      } else if (count !== null && store.blockedByPending === false) {
+        status = '暂不可提交'
+      }
+      return { ...store, selected, count, rejected, status, tone }
+    }))
 
     // ───────────── 关闭态文案与入口禁用 ─────────────
     //
@@ -403,19 +419,21 @@ export default {
     // entryDisabled：关闭态、「提交中」、「达上限」三者之一即禁用。
     // 关闭态**优先**：它是最根本的原因，不该被「已上限」之类的文案盖住。
     const switchingSource = computed(() => Boolean(selectedSource.value && selectedSource.value !== program.value.source))
-    const canRemind = computed(() => enabled.value && blockedByPending.value && !switchingSource.value && pendingClaimId.value > 0)
+    const canRemind = computed(() => enabled.value && blockedByPending.value && !switchingSource.value && !programFailure.value && pendingClaimId.value > 0)
     const reminderReceipt = computed(() => canRemind.value ? reminderReceipts.value[pendingClaimId.value] : null)
     const reminderError = computed(() => canRemind.value && reminderFailure.value?.claimId === pendingClaimId.value ? reminderFailure.value.message : '')
-    const entryDisabled = computed(() => !enabled.value || submitting.value || limitReached.value || blockedByPending.value || switchingSource.value)
+    const entryDisabled = computed(() => !enabled.value || loadingAll.value || submitting.value || limitReached.value ||
+      blockedByPending.value || switchingSource.value || !!programFailure.value ||
+      !openStores.value.some(store => store.source === chosenSource.value))
     const entryDescription = computed(() => (enabled.value
       ? '每个商店同时只能有一条待审核申请。申请被拒绝后可以重新提交。'
       : '当前不可提交。开放后本区域即为提交入口，无需重新进入本页。'))
 
     const claimColumns = [
-      { title: '提交号', dataIndex: 'id', key: 'id', width: 95 },
-      { title: '商店', dataIndex: 'source', key: 'source', width: 100 },
-      { title: '状态', dataIndex: 'status', key: 'status', width: 130 },
-      { title: '提交时间', dataIndex: 'createdAt', key: 'createdAt', width: 175 },
+      { title: '商店', dataIndex: 'source', key: 'source' },
+      { title: '状态', dataIndex: 'status', key: 'status', width: 104 },
+      { title: '提交号', dataIndex: 'id', key: 'id', width: '20%', responsive: ['md'] },
+      { title: '提交时间', dataIndex: 'createdAt', key: 'createdAt', width: '32%', responsive: ['md'] },
     ]
 
     const formatSize = bytes => {
@@ -496,14 +514,19 @@ export default {
         const body = res.data
         // 后端可能返回 { program, rules, usage } 或直接把 program 平铺在顶层。
         const programBody = body.program && typeof body.program === 'object' ? body.program : body
+        if (selectedSource.value && selectedSource.value !== programBody.source) throw new Error('Unconfirmed review store')
+        if (programBody.id !== program.value.id || programBody.source !== program.value.source ||
+          programBody.storeUrl !== program.value.storeUrl || !programBody.enabled) clearForm()
         program.value = programBody
+        selectedSource.value = programBody.source || ''
         stores.value = Array.isArray(body.stores) ? body.stores : []
-        canClaim.value = typeof body.canClaim === 'boolean' ? body.canClaim : null
-        blockedByPending.value = body.blockedByPending === true
+        const currentStore = stores.value.find(store => store?.source === programBody.source)
+        const eligible = body.canClaim ?? currentStore?.canClaim
+        canClaim.value = typeof eligible === 'boolean' ? eligible : null
+        blockedByPending.value = (body.blockedByPending ?? currentStore?.blockedByPending) === true
         pendingClaimId.value = Number.isSafeInteger(body.pendingClaimId) && body.pendingClaimId > 0 ? body.pendingClaimId : 0
-        usage.value = body.usage && typeof body.usage === 'object'
-          ? body.usage
-          : (programBody.usage && typeof programBody.usage === 'object' ? programBody.usage : {})
+        const counts = body.usage ?? currentStore?.usage ?? programBody.usage
+        usage.value = counts && typeof counts === 'object' ? counts : {}
         enabled.value = programBody.enabled === true
         loaded.value = true
         return true
@@ -542,7 +565,6 @@ export default {
       }
     }
 
-    const loadingAll = ref(false)
     let activeRefresh
     const loadAll = (afterCurrent) => {
       if (!canLoad()) return
@@ -566,8 +588,15 @@ export default {
       return task
     }
 
-    function selectFile(file) {
-      if (!canLoad() || entryDisabled.value) return false
+    // 文件选择器的回调可能在切换商店、账号或活动条目之后才到达。
+    const selectFile = computed(() => {
+      const version = pickerVersion.value
+      return file => {
+        if (version === pickerVersion.value && canLoad() && !entryDisabled.value) validateFile(file)
+        return false
+      }
+    })
+    function validateFile(file) {
       formError.value = ''
       form.file = null
       const typeOk = ACCEPTED_TYPES.includes(String(file.type || '').toLowerCase())
@@ -581,11 +610,11 @@ export default {
       } else {
         form.file = file
       }
-      return false
     }
 
     // 清空表单内容本身不加锁：提交成功后要在 submitting 仍为 true 时复位。
     function clearForm() {
+      pickerVersion.value += 1
       form.file = null
       formError.value = ''
       submitWarning.value = ''
@@ -597,11 +626,16 @@ export default {
     }
 
     function selectSource(source) {
-      if (loadingAll.value || submitting.value || program.value.source === source) return
-      if (!stores.value.some(store => store.source === source)) return
+      if (!canLoad() || loadingAll.value || submitting.value || chosenSource.value === source) return
+      if (!openStores.value.some(store => store.source === source)) return
       selectedSource.value = source
       clearForm()
       void loadAll()
+    }
+    function openStore(event, source) {
+      if (source === chosenSource.value) return
+      if (loadingAll.value || submitting.value) event.preventDefault()
+      else selectSource(source)
     }
 
     const submit = async () => {
@@ -675,6 +709,7 @@ export default {
       stores.value = []; canClaim.value = null; blockedByPending.value = false; selectedSource.value = ''
       pendingClaimId.value = 0; reminderSending.value = false; reminderFailure.value = null; reminderReceipts.value = {}
       claims.value = []; claimsLoaded.value = false; loadingClaims.value = false
+      pickerVersion.value += 1
       form.file = null; formError.value = ''
       submitWarning.value = ''; submitting.value = false; loadingAll.value = false
       clearProgramFailure(); clearClaimsFailure(); clearSubmitFailure()
@@ -702,17 +737,16 @@ export default {
 
     return {
       fieldId, loading: computed(() => loadingAll.value),
-      loaded, enabled, program, stores, openStores, selectSource, storeLabel, loadingClaims, claimsLoaded, claims,
+      loaded, enabled, storeCards, chosenSource, switchingSource, openStore, selectSource, storeLabel, loadingClaims, claimsLoaded, claims,
       form, submitting, formError, submitWarning,
       programFailure, programFailureContextKey, isCurrentProgramFailure,
       claimsFailure, claimsFailureContextKey, isCurrentClaimsFailure,
       submitFailure, submitFailureContextKey, isCurrentSubmitFailure,
-      maxClaimsText, claimUsage, limitReached, blockedByPending,
+      pickerVersion, limitMessage, limitReached, blockedByPending,
       canRemind, reminderSending, reminderReceipt, reminderError, sendReminder,
       programReadable, closedReason, closedTitle, entryDisabled, entryDescription,
       claimColumns, formatSize, formatDateTime, claimStatusLabel, claimStatusColor,
       loadAll, loadClaims, selectFile, resetForm, submit,
-      sumTableColumnWidths,
     }
   },
 }
@@ -720,14 +754,35 @@ export default {
 
 <style scoped>
 .page-alert, .status-alert { margin-bottom: 16px; }
-.program-descriptions { margin-bottom: 12px; }
-.store-entry-actions { display: flex; flex-wrap: wrap; gap: 8px 20px; }
-.store-link { overflow-wrap: anywhere; }
-.claim-summary { margin: 16px 0; }
-.summary-label { color: var(--console-muted); font-size: 14px; }
-.summary-value { margin-top: 8px; color: var(--console-text); font-size: clamp(20px, 2.6vw, 28px); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; }
+.store-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 14px; }
+.store-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--console-border); border-radius: var(--radius-control); overflow-wrap: anywhere; }
+.store-card.is-selected { border-color: var(--console-primary); background: var(--console-selected); }
+.store-choice { display: flex; flex-direction: column; gap: 6px; padding: 16px 16px 8px; flex: 1; cursor: pointer; }
+.store-heading, .store-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.store-heading { font-size: 16px; color: var(--console-text); }
+.store-heading input { margin: 0; width: 16px; height: 16px; accent-color: var(--console-primary); }
+.selected-label { margin-left: auto; color: var(--console-primary); font-size: 13px; font-weight: 600; }
+.activity-name, .store-progress { color: var(--console-muted); font-size: 13px; }
+.store-progress { margin-top: auto; padding-top: 4px; font-variant-numeric: tabular-nums; }
+.store-progress .ant-tag { margin: 0; }
+.store-progress [data-tone="info"] { color: var(--info-fg); background: var(--info-bg); border-color: var(--info-border); }
+.store-progress [data-tone="warning"] { color: var(--warning-fg); background: var(--warning-bg); border-color: var(--warning-border); }
+.store-progress [data-tone="success"] { color: var(--success-fg); background: var(--success-bg); border-color: var(--success-border); }
+.store-link { align-self: flex-start; padding: 8px 16px 14px; }
+.store-link[aria-disabled="true"] { color: var(--console-muted); cursor: wait; }
+.hint { overflow-wrap: anywhere; margin: 8px 0 0; color: var(--console-muted); font-size: 13px; line-height: 1.7; }
+.hint + form { margin-top: 16px; }
 .form-error { margin: 0 0 16px; color: var(--console-danger, #c13e41); font-size: 13px; }
 .reminder-error { margin: 8px 0 0; }
 .time-cell { font-variant-numeric: tabular-nums; }
+.compact-details { display: none; }
+@media (max-width: 767px) {
+  .compact-details { display: block; margin-top: 4px; font-size: 12px; color: var(--console-muted); }
+}
+@media (max-width: 480px) {
+  .store-grid { gap: 10px; }
+  .store-choice { padding: 12px 12px 4px; }
+  .store-heading { font-size: 14px; gap: 6px; }
+  .store-link { padding: 8px 12px 12px; }
+}
 </style>

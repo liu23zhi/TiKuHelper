@@ -307,6 +307,64 @@ func TestReviewRebateStoreAvailabilityAndIndependentEligibility(t *testing.T) {
 	}
 }
 
+func TestReviewRebateProgressIsPerStoreAndMember(t *testing.T) {
+	db := newReviewRebateTestDB(t)
+	t.Setenv("EXTENSION_EDGE_ID", DefaultEdgeExtensionID)
+	t.Setenv("EXTENSION_CHROME_ID", strings.Repeat("c", 32))
+	user := seedReviewRebateUser(t, db, 731, "review-stores", "user")
+	other := seedReviewRebateUser(t, db, 732, "review-other", "user")
+	admin := seedReviewRebateUser(t, db, 733, "review-admin", "admin")
+	edge := seedReviewRebateProgram(t, db, true, 1, 5, 0.6)
+	if _, err := CreateReviewRebateProgramWithDB(db, entity.ReviewRebateProgram{
+		Name: "Chrome", Source: "chrome", Enabled: true, MaxClaimsPerUser: 1, MaxAmountPerUser: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(userID int32, approved, pending, rejected int64) {
+		t.Helper()
+		view, err := GetReviewRebateStoreProgramViewWithDB(db, userID, "chrome")
+		if err != nil || !view.CanClaim || view.BlockedByPending || view.PendingClaimID != 0 || len(view.Stores) != 2 {
+			t.Fatalf("Chrome should remain eligible: %+v %v", view, err)
+		}
+		for _, store := range view.Stores {
+			if store.Source == "chrome" {
+				if !store.CanClaim || store.BlockedByPending || store.Usage != view.Usage || store.Usage.RejectedCount != 0 {
+					t.Fatalf("unexpected Chrome progress: %+v", store)
+				}
+				continue
+			}
+			if store.Source != "edge" || store.CanClaim != (approved+pending == 0) || store.BlockedByPending != (pending > 0) ||
+				store.Usage.ApprovedCount != approved || store.Usage.PendingCount != pending || store.Usage.RejectedCount != rejected {
+				t.Fatalf("unexpected Edge progress: %+v", store)
+			}
+		}
+	}
+	input := ReviewRebateClaimCreateInput{ProgramID: edge.ID, UserID: user.ID, Source: "edge", ScreenshotSHA256: reviewRebateFixtureDigest("e1")}
+	first, err := CreateReviewRebateClaimWithDB(db, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(user.ID, 0, 1, 0)
+	check(other.ID, 0, 0, 0)
+	if _, err := DecideReviewRebateClaimWithDB(db, admin, first.ID, false, "截图未显示星级"); err != nil {
+		t.Fatal(err)
+	}
+	check(user.ID, 0, 0, 1)
+	retry, err := CreateReviewRebateClaimWithDB(db, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(user.ID, 0, 1, 1)
+	seedReviewRebateRule(t, db, entity.ReviewRebateRule{ProgramID: edge.ID, Amount: 1, Enabled: true})
+	if _, err := ScoreReviewRebateClaimWithDB(db, retry.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecideReviewRebateClaimWithDB(db, admin, retry.ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	check(user.ID, 1, 0, 1)
+}
+
 func TestReviewRebateClawbackRetainsEligibilityAndRecordsShortfall(t *testing.T) {
 	db := newReviewRebateTestDB(t)
 	user := seedReviewRebateUser(t, db, 721, "rr-clawback-user", "user")

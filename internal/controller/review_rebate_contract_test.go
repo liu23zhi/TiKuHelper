@@ -122,6 +122,14 @@ func TestReviewRebateHTTPProgramContract(t *testing.T) {
 	if usage["approvedCount"] != usage["claimedCount"] {
 		t.Fatalf("approvedCount must mirror claimedCount: %v", usage)
 	}
+	stores := body["stores"].([]any)
+	if len(stores) != 1 {
+		t.Fatalf("expected one configured store, got %v", stores)
+	}
+	store := stores[0].(map[string]any)
+	assertJSONKeys(t, "store", store, "source", "name", "storeUrl", "canClaim", "blockedByPending", "usage")
+	assertJSONKeys(t, "store usage", store["usage"].(map[string]any),
+		"claimedCount", "approvedCount", "pendingCount", "rejectedCount", "remainingClaims")
 
 	if body["authorshipVerified"] != false {
 		t.Fatalf("authorshipVerified must be false, got %v", body["authorshipVerified"])
