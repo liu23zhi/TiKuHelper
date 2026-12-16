@@ -8,7 +8,59 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestWindowsDesktopMetadataMount(t *testing.T) {
+	const line = `887 876 0:67 /Users/test/logs /app/logs rw,noatime - 9p C:\134 rw,aname=drvfs;path=C:\;uid=0;gid=0;metadata;symlinkroot=/mnt/host/,cache=5,access=client`
+	for _, tc := range []struct {
+		replace, value string
+		want           bool
+	}{
+		{"metadata", "metadata", true},
+		{"/Users/test/logs", "/", false},
+		{";metadata;", ";", false},
+		{";metadata;", ";nometadata;", false},
+		{";metadata;", ";metadata=0;", false},
+		{"9p C:", "9p share", false},
+		{"9p C:", "ext4 /dev/sdb", false},
+		{"aname=drvfs", "aname=other", false},
+		{"887 ", "123 ", false},
+		{"/app/logs ", "/app/logs/sub ", false},
+	} {
+		data := strings.Replace(line, tc.replace, tc.value, 1)
+		for _, explicit := range []bool{false, true} {
+			matched, metadata := findWindowsShare(data, dockerLogBind, 887, explicit)
+			if metadata != tc.want || metadata && !matched {
+				t.Fatalf("replacement %q explicit=%v: matched=%v metadata=%v", tc.value, explicit, matched, metadata)
+			}
+		}
+	}
+}
+
+func TestDrvfsPreparationCannotChangeAnOrdinaryDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	before, err := pinnedStat(dir)
+	if err != nil || before.Mnt_id == 0 {
+		t.Skip("requires statx mount ID and openat2")
+	}
+	if before.Attributes&unix.STATX_ATTR_MOUNT_ROOT != 0 {
+		t.Fatal("temporary directory unexpectedly a mount point")
+	}
+	if err := prepareDrvfsRoot(dir, before); !errors.Is(err, ErrReceiptPath) {
+		t.Fatalf("expected a pinned mount check, got %v", err)
+	}
+	if shared, err := detectWindowsShare(dir, false, true); shared != nil || err != nil {
+		t.Fatalf("unexpected share %v, error %v", shared, err)
+	}
+	if info, err := os.Lstat(dir); err != nil || info.Mode().Perm() != 0777 {
+		t.Fatal("normal startup changed a non-mount directory")
+	}
+}
 
 func TestWindowsShareRequiresExactMountAndDrive(t *testing.T) {
 	const head = "334 222 0:72 /Temp/owned /app/logs rw,noatime - "
@@ -30,12 +82,12 @@ func TestWindowsShareRequiresExactMountAndDrive(t *testing.T) {
 		{"other ID", strings.Replace(head, "334", "337", 1) + drv, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := findWindowsShare(tc.input, dockerLogBind, 334, tc.explicit); got != tc.want {
+			if got, _ := findWindowsShare(tc.input, dockerLogBind, 334, tc.explicit); got != tc.want {
 				t.Fatalf("approved=%v", got)
 			}
 		})
 	}
-	if shared, err := detectWindowsShare(t.TempDir(), true); shared != nil || err == nil {
+	if shared, err := detectWindowsShare(t.TempDir(), true, true); shared != nil || err == nil {
 		t.Fatal("accepted a plain directory in explicit mode")
 	}
 }

@@ -24,25 +24,28 @@
           </label>
           <label v-if="!draft.mode || draft.mode === 'native_browser'" for="extension-log-browser">浏览器 ID<input id="extension-log-browser" v-model.trim="draft.browser" placeholder="完整浏览器 ID" /></label>
           <label for="extension-log-launch">启动 ID<input id="extension-log-launch" v-model.trim="draft.launch" placeholder="完整启动 UUID" /></label>
-          <a-button html-type="submit" data-action="filter" :disabled="reading || !!filterError">筛选</a-button>
-          <a-button data-action="clear-filter" :disabled="reading || !hasFilter" :onClick="owned(clearFilters)">清除筛选</a-button>
+          <div class="filter-actions">
+            <a-button html-type="submit" data-action="filter" :disabled="reading || !!filterError">筛选</a-button>
+            <a-button data-action="clear-filter" :disabled="reading || !hasFilter" :onClick="owned(clearFilters)">清除筛选</a-button>
+          </div>
           <p v-if="filterError" class="hint" role="alert">{{ filterError }}</p>
         </form>
         <section data-device-status aria-label="设备诊断状态" class="device-status">
           <a-button data-action="device-status" :disabled="deviceStatusUser === null || deviceStatusLoading"
             :loading="deviceStatusLoading" :onClick="owned(loadDeviceStatus)">查询设备诊断状态</a-button>
-          <p class="hint">按上方用户 ID 查询。没有接收回执时，以有效的客户端最近一次上报为准，并非实时状态；没有证据时显示状态未知。</p>
+          <p v-if="!draft.user" class="hint">填写用户 ID 后，可查询该用户的设备诊断状态。</p>
+          <p v-else-if="deviceStatusUser !== null" class="hint">用户 {{ deviceStatusUser }} · 优先显示接收回执，缺少回执时显示客户端最近一次有效上报。此状态非实时更新。</p>
           <p v-if="deviceStatusLoading" role="status">正在核对诊断状态…</p>
-          <p v-else-if="deviceStatusError" role="alert">状态未知：诊断状态读取失败，请重试。</p>
-          <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">状态未知：没有有效的接收回执或客户端状态上报。</p>
+          <p v-else-if="deviceStatusError" role="alert">状态未知，诊断状态读取失败，请重试。</p>
+          <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">暂无接收回执或有效上报，设备状态未知。</p>
           <ul v-if="deviceStatusRows.length">
             <li v-for="entry in deviceStatusRows" :key="entry.device_id">
-              <code>{{ entry.device_id }}</code> ·
+              <code>{{ entry.device_id }}</code>
               <template v-if="entry.state === 'received'">
-                已接收 {{ entry.receipt_count }} 条诊断记录 · 最近接收
-                <time :datetime="entry.last_received_at">{{ displayTime(entry.last_received_at) }}</time>
+                <strong>已接收 {{ entry.receipt_count }} 条诊断记录</strong>
+                <span>最近接收 <time :datetime="entry.last_received_at">{{ displayTime(entry.last_received_at) }}</time></span>
               </template>
-              <template v-else>{{ deviceStatusLabels.get(entry.state) }}</template>
+              <strong v-else>{{ deviceStatusLabels.get(entry.state) }}</strong>
             </li>
           </ul>
         </section>
@@ -59,8 +62,15 @@
                 <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
                 <td><time :datetime="entry.time">{{ displayTime(entry.time) }}</time><span v-if="entry.clock_regressed">（客户端时钟回拨）</span></td>
                 <td>{{ levelLabel(entry.level) }}</td><td>{{ eventLabel(entry.event) }}</td>
-                <td>{{ entry.user_id }}</td><td><code>{{ entry.device_id || '—' }}</code></td><td>{{ modeLabel(entry.mode) }}</td>
-                <td><code v-if="entry.mode === 'native_browser'">{{ entry.browser_id || '未上报' }}</code><span v-else>不适用</span></td><td><code>{{ entry.launch_id || '—' }}</code></td><td>{{ entry.version }}</td>
+                <td>{{ entry.user_id }}</td>
+                <td><DiagnosticIdentifier label="设备 ID" :value="entry.device_id" /></td>
+                <td>{{ modeLabel(entry.mode) }}</td>
+                <td>
+                  <DiagnosticIdentifier v-if="entry.mode === 'native_browser'" label="浏览器 ID" :value="entry.browser_id" empty="未上报" />
+                  <span v-else>不适用</span>
+                </td>
+                <td><DiagnosticIdentifier label="启动 ID" :value="entry.launch_id" /></td>
+                <td>{{ entry.version }}</td>
                 <td>{{ entry.duration_ms == null ? '—' : entry.duration_ms + ' 毫秒' }}</td><td>{{ entry.count ?? '—' }}</td>
                 <td><a-button v-if="entry.user_id && entry.device_id && entry.launch_id" type="link" data-action="locate-launch" :disabled="reading" :onClick="owned(locateLaunch, entry)">只看本次启动</a-button></td>
               </tr>
@@ -100,6 +110,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import DiagnosticIdentifier from './DiagnosticIdentifier.vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import { exportDiagnosticReceipts, getDiagnosticDeviceStatus, getExtensionLogPolicy, listDiagnosticReceipts, listExtensionLogs, saveExtensionLogPolicy } from '@/api/ExtensionLogApi'
@@ -229,7 +240,7 @@ async function loadPage(append) {
     if (!live()) return
     if (result?.status === 503 && result.data?.code === 'diagnostic_unavailable') {
       const hints = {
-        root_permissions: '日志根目录允许组或其他用户写入。Windows Docker Desktop 请核对 logs 目录的直接挂载和 Windows 文件夹权限。共享盘固定显示 0777 时，请按部署说明检查挂载识别。Linux 请核对挂载目录并移除组和其他用户的写权限。',
+        root_permissions: '日志根目录允许其他用户写入。请核对挂载目录和属主，移除组和其他用户的写权限后刷新日志。',
         storage: '请检查诊断存储目录权限和回执库格式。',
         policy: '请检查日志保留设置是否完整。',
         history: '历史日志文件损坏或不完整，请核对服务端日志。',
@@ -324,17 +335,40 @@ const submitPolicy = computed(() => owned(async () => {
 </script>
 
 <style scoped>
-.extension-log-panels { display: grid; gap: 1rem; }
+.extension-log-panels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .extension-log-table { overflow: auto; }
 .extension-log-table table { width: 100%; border-collapse: collapse; text-align: left; }
-.extension-log-table th, .extension-log-table td { padding: .55rem .7rem; white-space: nowrap; border-bottom: 1px solid var(--console-border, #d9d9d9); }
+.extension-log-table th, .extension-log-table td { padding: .55rem .4rem; white-space: nowrap; border-bottom: 1px solid var(--console-border, #d9d9d9); }
+.extension-log-table [data-action="locate-launch"] { padding-inline: 0; }
+.extension-log-table time { display: block; width: 11ch; white-space: normal; line-height: 1.45; }
 .extension-log-form { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem 1rem; }
-.extension-log-form label { display: grid; gap: .25rem; }
-.extension-log-form input, .extension-log-form select { color: inherit; background: transparent; border: 1px solid var(--console-border, #aaa); border-radius: .4rem; padding: .4rem .55rem; }
+.extension-log-form label { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; gap: .25rem; }
+.extension-log-form input:not([type="checkbox"]), .extension-log-form select { min-width: 0; max-width: 100%; }
+.extension-log-form input, .extension-log-form select { color: var(--console-text); background: var(--console-surface); border: 1px solid var(--console-border, #aaa); border-radius: .4rem; padding: .4rem .55rem; }
 .extension-log-form .upload-toggle { display: flex; align-items: center; gap: .5rem; }
 .filter-form, .log-source { margin-bottom: 1rem; }
 .hint { flex-basis: 100%; margin: 0; }
-.device-status { margin-bottom: 1rem; }
+.filter-form label { flex: 1 1 9rem; min-width: 0; }
+.filter-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.device-status {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .8rem;
+  margin-bottom: 1rem; padding: .8rem 1rem; border-radius: .6rem; background: var(--console-canvas);
+}
+.device-status p { flex: 1 1 20rem; margin: 0; line-height: 1.5; }
+.device-status .hint, .device-status li span { color: var(--console-muted); font-size: 13px; }
+.device-status ul { flex-basis: 100%; padding: 0; margin: 0; list-style: none; min-width: 0; }
+.device-status li {
+  display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: baseline;
+  padding-top: .65rem; border-top: 1px solid var(--console-border);
+}
+.device-status li + li { margin-top: .65rem; }
+.device-status code { flex: 1 1 32ch; font-size: 13px; overflow-wrap: anywhere; }
+.device-status strong { font-weight: 600; }
+.device-status [role="status"], .device-status [role="alert"] { flex-basis: 100%; }
+@media (max-width: 560px) {
+  .filter-form label { flex-basis: 100%; }
+  .device-status code { flex-basis: 100%; }
+}
 .older-button { margin-top: .75rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 </style>

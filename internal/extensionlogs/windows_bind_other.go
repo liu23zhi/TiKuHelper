@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-func enableWindowsLogBind(explicit bool) (bool, error) {
+func enableWindowsLogBind(explicit, _ bool) (bool, error) {
 	if explicit {
 		return false, errors.New("windows-bind requires a Linux container")
 	}

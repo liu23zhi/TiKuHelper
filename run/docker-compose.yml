@@ -35,8 +35,8 @@ services:
       # 可选值只有 production / development；空值按 production 处理。
       # Compose 不读取宿主环境，需要开发模式时直接把本行改为 "development"。
       TIKU_APP_MODE: ""
-      # 默认自动识别 Windows 共享盘。未识别时可改为 "windows-bind"，
-      # 仍会验证 /app/logs 是真实共享挂载且无法保留私有权限。
+      # 自动识别 Windows 共享盘。DrvFS 支持 metadata 时只收紧匹配的 0777 根目录。
+      # 无法保留私有权限且盘符未识别时，可按 README 配置 "windows-bind"。
       TIKU_DIAGNOSTIC_STORAGE: ""
       # 可选；空值由服务端生成并持久化随机 JWT 密钥。
       # 手动填写时至少 32 个 UTF-8 字节，没有最大长度或字符集限制，可使用特殊符号。

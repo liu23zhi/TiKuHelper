@@ -153,6 +153,31 @@ test('admin can locate one real launch by all three exact keys, paginate the sel
   await w.get('form[aria-label="日志筛选"]').trigger('submit'); await settle()
   assert.deepEqual(queries().at(-1), { limit: 50, user_id: 8, device_id: 'device-88' })
 })
+test('long device, browser and launch identifiers expand locally and keep exact filter values', async () => {
+  const device = 'h:' + 'e'.repeat(64)
+  const browser = 'f3988011-0467-4ee2-890b-717d3277cdb1'
+  const launch = '80c9548d-8a88-4e9b-abd3-22e57b9b67ac'
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  respond = () => status({ entries: [event('session.start', {
+    mode: 'native_browser', device_id: device, browser_id: browser, launch_id: launch,
+  })], next_cursor: '' })
+  const w = await open()
+  const details = w.findAll('tbody details')
+  assert.equal(details.length, 3)
+  for (const [index, id] of [device, browser, launch].entries()) {
+    const item = details[index]
+    assert.equal(item.element.open, false)
+    assert.equal(item.get('summary').text(), id.slice(0, 10) + '…' + id.slice(-6))
+    assert.equal(item.get('.full-id').text(), id)
+  }
+  const before = calls.length
+  await details[0].get('summary').trigger('click')
+  assert.equal(calls.length, before)
+  await by(w, 'locate-launch').trigger('click'); await settle()
+  assert.deepEqual(calls.filter(c => c.path === receipts).at(-1).params,
+    { limit: 50, user_id: 9, device_id: device, launch_id: launch, browser_id: browser, mode: 'native_browser' })
+})
+
 test('synthetic native-mode records distinguish browsers on one device without inventing a browser for exam mode', async () => {
   const launch = '15017b3c-a6d6-4bec-b348-2e70fb5325d1'
   const native = event('session.start', { mode: 'native_browser', browser_id: 'browser-2', device_id: 'same-machine', launch_id: launch })
@@ -224,6 +249,8 @@ test('admin sees finite diagnostic states only for the selected user, without ex
   const w = await open()
   assert.equal(calls.filter(c => c.path === endpoint).length, 0)
   assert.equal(by(w, 'device-status').element.disabled, true)
+  assert.match(w.get('[data-device-status]').text(), /填写用户 ID 后/)
+  assert.doesNotMatch(w.get('[data-device-status]').text(), /非实时|状态未知/)
   await w.get('#extension-log-user').setValue('2147483648')
   assert.equal(by(w, 'device-status').element.disabled, true)
   await w.get('#extension-log-user').setValue('9')
@@ -236,7 +263,7 @@ test('admin sees finite diagnostic states only for the selected user, without ex
   for (const [id, label] of [['fixture-empty', '未产生（本次观察确认未产生可回传事件）'], ['fixture-queued', '待上传'], ['fixture-error', '上传失败'], ['fixture-unknown', '状态未知']]) {
     assert.ok(items.find(line => line.startsWith(id) && line.includes(label)), id + ': ' + label)
   }
-  assert.match(area().text(), /客户端最近一次上报.*非实时/)
+  assert.match(area().text(), /用户 9 .*接收回执.*客户端最近一次有效上报.*非实时/)
   assert.equal(area().findAll('time').length, 1)
   assert.equal(area().get('time').attributes('datetime'), '2026-11-18T21:20:01Z')
   assert.doesNotMatch(area().text(), /SYNTHETIC|queued_batches|not-a-known-state|not-a-valid-receipt|contradictory-count/)
@@ -301,7 +328,8 @@ test('unavailable receipts identify storage issues without showing internal erro
   assert.doesNotMatch(w.text(), /PRIVATE_DIR|暂无客户端诊断日志/)
   respond = () => status({ code: 'diagnostic_unavailable', reason: 'root_permissions', path: 'PRIVATE_DIR' }, 503)
   await by(w, 'refresh').trigger('click'); await settle()
-  assert.match(w.text(), /日志根目录.*Docker Desktop.*直接挂载.*Windows 文件夹权限.*0777.*Linux/)
+  assert.match(w.text(), /日志根目录.*核对挂载目录和属主.*写权限后刷新日志/)
+  assert.doesNotMatch(w.text(), /Docker Desktop|0777/)
   assert.doesNotMatch(w.text(), /回执库格式|PRIVATE_DIR|暂无客户端诊断日志|专用卷|compose\.windows/)
   respond = () => status({ entries: [event('sync.success')] })
   await by(w, 'refresh').trigger('click'); await settle()

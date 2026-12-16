@@ -32,9 +32,13 @@ docker compose up -d --build
 docker compose exec -T tikuhelper stat -c "%a %n" /app/logs
 ```
 
-在 Windows 共享驱动器上，即使新建文件请求 `0600`，Linux 仍可能显示 `0777`。服务启动时会核实真实挂载点、共享文件系统特征和一个空临时文件的实际权限。仅对符合条件的 `/app/logs` 及同一挂载内的受管文件使用 Windows 访问控制。普通 Linux 目录仍按原有权限要求检查。不要通过给所有人写权限来解决报错。
+服务启动时会核对 `/app/logs` 的实际挂载和文件系统选项，再用空临时文件检查能否保留 `0600` 权限。请先在 Windows 上限制此文件夹的访问权限。
 
-如已确认 Windows 访问控制和实际共享来源，而 Docker Desktop 未提供可识别的盘符信息，可将 `docker-compose.yml` 中的 `TIKU_DIAGNOSTIC_STORAGE` 改为 `"windows-bind"`，执行 `docker compose up -d --force-recreate tikuhelper`。该选项仍要求真实的共享挂载且无法设置私有权限。保留 POSIX 权限的盘继续按下节检查。验证时请在后台查看客户端诊断日志，重启后确认同一回执仍可查询。
+- 从 PowerShell 直接挂载时，Docker Desktop 的 `9p` 可能带有 `aname=drvfs` 和 `metadata`。Windows 创建的目录显示 `0777`，但新文件可以保留私有权限。此时若挂载根目录属于服务进程用户，启动时会核对挂载与目录身份，只把该根目录从 `0777` 收紧到 `0755` 并复查。子目录、回执文件及属主保持不变。
+- 如果新建私有文件仍固定显示 `0777`，已识别的共享目录依靠 Windows 访问控制。服务仍检查文件类型、链接和挂载范围。若已确认 Windows 共享来源和访问权限，但挂载信息不足以自动识别盘符，可将 `docker-compose.yml` 中的 `TIKU_DIAGNOSTIC_STORAGE` 改为 `"windows-bind"`，再运行 `docker compose up -d --force-recreate tikuhelper`。该选项不会放宽普通 Linux 目录的权限检查。
+- 已经运行的旧镜像若提供 `--repair-log-storage`，核对路径和备份后，可按下文命令显式收紧支持文件权限的挂载根目录。无需删除回执库或改为特权容器。
+
+在后台打开「客户端诊断日志」，核对历史回执。重建容器后再次查询，同一事件应只出现一次。
 
 #### 曾使用旧版命名卷的部署
 

@@ -35,7 +35,7 @@ func InitContainerStorage() error {
 		return err
 	}
 	if root == dockerLogBind {
-		enabled, err := WindowsLogBind()
+		enabled, err := enableWindowsLogBind(os.Getenv("TIKU_DIAGNOSTIC_STORAGE") == "windows-bind", true)
 		if enabled {
 			Default.dir = dockerLogBind
 		}
@@ -50,7 +50,7 @@ func InitContainerStorage() error {
 
 // WindowsLogBind verifies the fixed mount before startup or a repair command.
 func WindowsLogBind() (bool, error) {
-	return enableWindowsLogBind(os.Getenv("TIKU_DIAGNOSTIC_STORAGE") == "windows-bind")
+	return enableWindowsLogBind(os.Getenv("TIKU_DIAGNOSTIC_STORAGE") == "windows-bind", false)
 }
 
 func diagnosticModeAllowed(path string, info os.FileInfo, forbidden os.FileMode) bool {
