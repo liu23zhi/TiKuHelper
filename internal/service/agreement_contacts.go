@@ -7,9 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const agreementContactsKey = "agreement_public_support_contacts"
@@ -91,8 +89,7 @@ func (s AgreementStore) SetPublicContacts(in AgreementContacts) (AgreementContac
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
 		// Serialize concurrent writers (including creation of the setting).
 		// The optional support catalog does not gate publication.
-		var head entity.AgreementHead
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&head, 1).Error; err != nil {
+		if _, err := publicationHead(tx, ClientKindExtension, "UPDATE"); err != nil {
 			return err
 		}
 		return saveSystemSettingValue(tx, agreementContactsKey, string(raw), "协议公开支持联系方式")

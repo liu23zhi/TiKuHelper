@@ -48,7 +48,7 @@ func DeviceHostAdmission(c *gin.Context) {
 	// A mode selects the required agreement. Only a confirmed host registration
 	// without a browser Origin or extension proof marks a new native binding.
 	h := c.Request.Header
-	var mode string
+	var mode, agreementScope string
 	if singleHeader(h, "X-Client-Mode", service.NativeBrowserMode) && len(h.Values("Origin")) == 0 && len(h.Values(agreementDeviceHeader)) == 0 {
 		mode = service.NativeBrowserMode
 	}
@@ -62,7 +62,8 @@ func DeviceHostAdmission(c *gin.Context) {
 			agreementFail(c, "admission", service.ErrAgreementInput)
 			return
 		}
-		allowed, err := service.ConfirmDeviceAgreement(db, modes[0], auth.User.ID, input.DeviceID, agreementProof(c))
+		agreementScope = modes[0]
+		allowed, err := service.ConfirmDeviceAgreement(db, agreementScope, auth.User.ID, input.DeviceID, agreementProof(c))
 		if err != nil && !service.AgreementScopeError(err) {
 			agreementFail(c, "admission", err)
 			return
@@ -74,7 +75,7 @@ func DeviceHostAdmission(c *gin.Context) {
 	} else if !middleware.ClientAgreement(c, db, auth.User.ID, input.DeviceID) {
 		return
 	}
-	deviceID, decision, err := service.AdmitDeviceHostWithMode(db, auth, input.DeviceID, input.ClientInstance, c.ClientIP(), mode)
+	deviceID, decision, err := service.AdmitClientDeviceHost(db, auth, input.DeviceID, input.ClientInstance, c.ClientIP(), mode, agreementScope)
 	if err != nil {
 		writeDeviceHostError(c, err)
 		return

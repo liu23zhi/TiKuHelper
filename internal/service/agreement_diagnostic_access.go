@@ -74,7 +74,7 @@ func diagnosticConsentForScope(tx *gorm.DB, c AgreementCredentials, status bool,
 	}
 	// An explicit withdrawal takes the exclusive lock for this same
 	// installation; no upload can commit after that withdrawal succeeds.
-	d, owner, kind, err := agreementPrincipal(tx, c, "SHARE")
+	d, owner, kind, _, err := agreementPrincipal(tx, c, "SHARE")
 	if err != nil {
 		return diagnosticConsentGrant{}, err
 	}

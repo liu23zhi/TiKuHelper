@@ -51,7 +51,7 @@ func AgreementContentHash(body string) string {
 }
 
 func (s AgreementStore) SaveDraft(id, rev int64, content entity.AgreementContent) (d entity.AgreementDraft, err error) {
-	if s.Scope == AgreementLegacy || AgreementHeadID(s.Scope) == 0 || !agreementVersion.MatchString(content.Version) || strings.TrimSpace(content.Summary) == "" || len(content.Summary) > 8192 || strings.TrimSpace(content.Body) == "" || len(content.Body) > 256<<10 {
+	if AgreementHeadID(s.Scope) == 0 || !agreementVersion.MatchString(content.Version) || strings.TrimSpace(content.Summary) == "" || len(content.Summary) > 8192 || strings.TrimSpace(content.Body) == "" || len(content.Body) > 256<<10 {
 		return d, ErrAgreementInput
 	}
 	if id == 0 {
@@ -83,7 +83,7 @@ func (s AgreementStore) SaveDraft(id, rev int64, content entity.AgreementContent
 	return
 }
 func (s AgreementStore) DeleteDraft(id int64) error {
-	if s.Scope == AgreementLegacy {
+	if AgreementHeadID(s.Scope) == 0 {
 		return ErrAgreementInput
 	}
 	r := s.DB.Where("client_scope = ?", s.Scope).Delete(&entity.AgreementDraft{}, id)
@@ -107,7 +107,7 @@ func (s AgreementStore) CopyReleaseToDraft(id int64) (entity.AgreementDraft, err
 }
 
 func (s AgreementStore) Publish(id, rev int64) (r entity.AgreementRelease, err error) {
-	if id <= 0 || rev <= 0 || s.Scope == AgreementLegacy {
+	if id <= 0 || rev <= 0 || AgreementHeadID(s.Scope) == 0 {
 		return r, ErrAgreementInput
 	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
@@ -176,6 +176,9 @@ func (s AgreementStore) Current() (r entity.AgreementRelease, err error) {
 // The public ID is never accepted as proof. Only this independently random, scoped
 // secret authorizes a server-issued logical installation (not a physical fingerprint).
 func (s AgreementStore) Enroll() (entity.AgreementDevice, string, error) {
+	if AgreementHeadID(s.Scope) == 0 {
+		return entity.AgreementDevice{}, "", ErrAgreementInput
+	}
 	// Do not send a failed candidate's SQL arguments to the logger. The
 	// only retried failure is a duplicate server-generated primary ID,
 	// before a public ID or proof has been returned to a caller.
@@ -231,9 +234,9 @@ func agreementDigest(secret string) string {
 // Allow an anonymous installation, or require an actual account/lease proof. A
 // bound installation always needs BOTH proofs; an invalid supplied proof never
 // falls back to anonymous. Device registration, heartbeat and billing are not run.
-func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, lock string) (d entity.AgreementDevice, owner *int32, kind string, err error) {
+func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, lock string) (d entity.AgreementDevice, owner *int32, kind string, tokenID int32, err error) {
 	if !strings.HasPrefix(c.Secret, "agd_") || len(c.Secret) != 47 {
-		return d, nil, "", ErrAgreementProof
+		return d, nil, "", 0, ErrAgreementProof
 	}
 	q := tx
 	if lock != "" {
@@ -243,13 +246,13 @@ func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, lock string) (d ent
 		if errors.Is(e, gorm.ErrRecordNotFound) {
 			e = ErrAgreementProof
 		}
-		return d, nil, "", e
+		return d, nil, "", 0, e
 	}
 	kind = ClientKindUnknown
 	if c.Authorization != "" || c.Identity != "" {
 		parts := strings.Fields(c.Authorization)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-			return d, nil, "", ErrAgreementProof
+			return d, nil, "", 0, ErrAgreementProof
 		}
 		var id int32
 		var e error
@@ -259,22 +262,22 @@ func agreementPrincipal(tx *gorm.DB, c AgreementCredentials, lock string) (d ent
 		} else {
 			var ctx AccessTokenAuthContext
 			ctx, e = ResolveAccessTokenFromBasicAuth(tx, c.Authorization)
-			id = ctx.User.ID
+			id, tokenID = ctx.User.ID, ctx.AccessToken.ID
 			// A normal key proves the account, not the software that sent it.
 		}
 		if e != nil {
 			if errors.Is(e, ErrInvalidAccessTokenAuthorization) {
 				e = ErrAgreementProof
 			}
-			return d, nil, "", e
+			return d, nil, "", 0, e
 		}
 		if id <= 0 {
-			return d, nil, "", ErrAgreementProof
+			return d, nil, "", 0, ErrAgreementProof
 		}
 		owner = &id
 	}
 	if d.UserID != nil && (owner == nil || *owner != *d.UserID) {
-		return d, nil, "", ErrAgreementProof
+		return d, nil, "", 0, ErrAgreementProof
 	}
 	return
 }
@@ -304,11 +307,11 @@ func (s AgreementStore) Accept(c AgreementCredentials, version string) (receipt 
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
 		// Shared read lock prevents the current version from advancing between check
 		// and consent commit; lock the device before binding it or reading its receipt.
-		var h entity.AgreementHead
-		if e := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&h, 1).Error; e != nil {
+		h, e := agreementDecisionHead(tx, s.Scope)
+		if e != nil {
 			return e
 		}
-		d, owner, kind, e := agreementPrincipal(tx, c, "UPDATE")
+		d, owner, kind, _, e := agreementPrincipal(tx, c, "UPDATE")
 		if e != nil {
 			return e
 		}
@@ -376,8 +379,8 @@ func agreementExamScopeAllowed(tx *gorm.DB, d entity.AgreementDevice) (bool, err
 	return true, nil
 }
 
-// Preserve anonymous-to-proven ordinary account backfill. The caller has
-// already verified scope. Withdrawals never bind an installation.
+// Withdrawals never bind an installation. A later account-authenticated
+// decision cannot rewrite the principal on a previous typed receipt.
 func bindAgreementConsent(tx *gorm.DB, d entity.AgreementDevice, owner *int32, kind string) error {
 	if d.ClientKind == ClientKindUnknown && (kind == ClientKindExtension || kind == AgreementNativeBrowser) {
 		if err := tx.Model(&d).Update("client_kind", kind).Error; err != nil {
@@ -388,8 +391,8 @@ func bindAgreementConsent(tx *gorm.DB, d entity.AgreementDevice, owner *int32, k
 		if err := tx.Model(&d).Updates(map[string]any{"user_id": *owner, "client_kind": kind}).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&entity.AgreementConsent{}).Where("device_id = ? AND user_id IS NULL", d.ID).Update("user_id", *owner).Error; err != nil {
-			return err
+		if kind == ClientKindUnknown {
+			return tx.Model(&entity.AgreementConsent{}).Where("device_id = ? AND user_id IS NULL", d.ID).Update("user_id", *owner).Error
 		}
 	}
 	return nil

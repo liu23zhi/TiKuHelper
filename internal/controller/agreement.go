@@ -133,7 +133,7 @@ func agreementStore(c *gin.Context, op string) (service.AgreementStore, bool) {
 			return service.AgreementStore{}, false
 		}
 		if values, exists := query["scope"]; exists {
-			if len(values) != 1 || values[0] == "" || service.AgreementHeadID(values[0]) == 0 || values[0] == service.AgreementLegacy && !admin {
+			if len(values) != 1 || values[0] == "" || service.AgreementHeadID(values[0]) == 0 {
 				agreementFail(c, op, service.ErrAgreementInput)
 				return service.AgreementStore{}, false
 			}
@@ -153,10 +153,6 @@ func agreementStore(c *gin.Context, op string) (service.AgreementStore, bool) {
 		if c.GetHeader("X-Script-Identity") != "" {
 			scope = service.ClientKindExamClient
 		}
-	}
-	if scope == service.AgreementLegacy && c.Request.Method != http.MethodGet {
-		agreementFail(c, op, service.ErrAgreementInput)
-		return service.AgreementStore{}, false
 	}
 	store, err := service.ClientAgreementStore(db.WithContext(c.Request.Context()), scope)
 	if err != nil {
@@ -217,7 +213,7 @@ func CurrentAgreement(c *gin.Context) {
 			return
 		}
 		need = &st.NeedsAcceptance
-		e = s.DB.Where("client_scope = ? AND version = ?", s.StoredScope(), st.Version).First(&r).Error
+		e = s.DB.Where("client_scope = ? AND version = ?", s.Scope, st.Version).First(&r).Error
 	} else {
 		r, e = s.Current()
 	}
@@ -363,7 +359,7 @@ var AgreementDrafts = agreementAdmin("list_drafts", logActionSearch, func(c *gin
 		return nil, e
 	}
 	var rows []entity.AgreementDraft
-	e = s.DB.Where("client_scope = ?", s.StoredScope()).Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
+	e = s.DB.Where("client_scope = ?", s.Scope).Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
 	return rows, e
 })
 var AgreementDraftPreview = agreementAdmin("preview", logActionSearch, func(c *gin.Context, s service.AgreementStore) (any, error) {
@@ -372,7 +368,7 @@ var AgreementDraftPreview = agreementAdmin("preview", logActionSearch, func(c *g
 		return nil, e
 	}
 	var d entity.AgreementDraft
-	e = s.DB.Where("client_scope = ?", s.StoredScope()).First(&d, id).Error
+	e = s.DB.Where("client_scope = ?", s.Scope).First(&d, id).Error
 	return gin.H{"draft": d, "type": "user_agreement", "audience": "all_devices"}, e
 })
 
@@ -427,7 +423,7 @@ var AgreementHistory = agreementAdmin("history", logActionSearch, func(c *gin.Co
 		return nil, e
 	}
 	var rows []entity.AgreementRelease
-	e = s.DB.Where("client_scope = ?", s.StoredScope()).Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
+	e = s.DB.Where("client_scope = ?", s.Scope).Omit("body").Order("id DESC").Limit(l).Offset(o).Find(&rows).Error
 	return rows, e
 })
 
@@ -459,10 +455,10 @@ func init() {
 		var oldRelease, newRelease entity.AgreementRelease
 		// 分两次查是为了把「哪一侧缺失」体现在错误上：只报一个 not_found
 		// 会让管理员在两版之间反复猜。
-		if e := s.DB.Where("client_scope = ?", s.StoredScope()).First(&oldRelease, from).Error; e != nil {
+		if e := s.DB.Where("client_scope = ?", s.Scope).First(&oldRelease, from).Error; e != nil {
 			return nil, fmt.Errorf("from 版本不存在：%w", e)
 		}
-		if e := s.DB.Where("client_scope = ?", s.StoredScope()).First(&newRelease, to).Error; e != nil {
+		if e := s.DB.Where("client_scope = ?", s.Scope).First(&newRelease, to).Error; e != nil {
 			return nil, fmt.Errorf("to 版本不存在：%w", e)
 		}
 		diff := service.DiffAgreementBody(oldRelease.Body, newRelease.Body)
@@ -498,7 +494,7 @@ var AgreementReleaseDetail = agreementAdmin("release", logActionSearch, func(c *
 		return nil, e
 	}
 	var r entity.AgreementRelease
-	e = s.DB.Where("client_scope = ?", s.StoredScope()).First(&r, id).Error
+	e = s.DB.Where("client_scope = ?", s.Scope).First(&r, id).Error
 	return r, e
 })
 
@@ -593,7 +589,7 @@ var BatchDeleteAgreementDrafts = agreementAdmin("batch_delete", logActionDelete,
 		}
 		seen[id] = true
 	}
-	res := s.DB.Where("client_scope = ? AND id IN ?", s.StoredScope(), in.IDs).Delete(&entity.AgreementDraft{})
+	res := s.DB.Where("client_scope = ? AND id IN ?", s.Scope, in.IDs).Delete(&entity.AgreementDraft{})
 	if res.Error != nil {
 		return nil, res.Error
 	}

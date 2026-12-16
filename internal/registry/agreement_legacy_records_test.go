@@ -1,7 +1,7 @@
 package registry
 
 import (
-	"fmt"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -77,56 +77,17 @@ func checkLegacyAgreementReceiptHistory(t *testing.T, db *gorm.DB) {
 	if err != nil || newRelease.Version != release.Version || newRelease.ID == release.ID {
 		t.Fatalf("same-version split: %+v %v", newRelease, err)
 	}
-	legacy := service.AgreementStore{DB: db, Scope: service.AgreementLegacy}
-	check := func(f service.AgreementFilter, want ...string) {
-		t.Helper()
-		if f.Limit == 0 {
-			f.Limit = 50
-		}
-		rows, err := legacy.Records(f)
-		if err != nil {
-			t.Fatalf("history filter %+v: %v", f, err)
-		}
-		var got []string
-		for _, row := range rows {
-			if row.Version != release.Version || row.AcceptedAt == nil {
-				t.Fatalf("pending device or unrelated release entered history: %+v", row)
-			}
-			label := row.DeviceID
-			if row.ScriptID != nil {
-				label = fmt.Sprintf("script-%d", *row.ScriptID)
-				if row.ClientKind != service.ClientKindExamClient || row.UserID == nil || *row.UserID != owner ||
-					row.DeviceID != "" || row.IP != nil {
-					t.Fatalf("unexpected script identity: %+v", row)
-				}
-			} else if row.ClientKind == "web_account" {
-				label = "account"
-				if row.DeviceID != "" || row.UserID == nil || *row.UserID != owner {
-					t.Fatal("web identity changed")
-				}
-			}
-			if row.DeviceID == "withdrawn" {
-				if row.Accepted || row.DecisionState != "withdrawn" || row.WithdrawnAt == nil ||
-					!row.WithdrawnAt.Equal(withdrawn) || !row.AcceptedAt.Equal(start) {
-					t.Fatal("lost withdrawal or original signing time")
-				}
-			} else if !row.Accepted || row.DecisionState != "accepted" || row.WithdrawnAt != nil {
-				t.Fatalf("unexpected receipt state: %+v", row)
-			}
-			got = append(got, label)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("history filter %+v got %v want %v", f, got, want)
+	old := service.AgreementStore{DB: db, Scope: "legacy"}
+	for _, f := range []service.AgreementFilter{{Limit: 25}, {Limit: 1, Version: release.Version}, {Limit: 1, UserID: &owner}} {
+		if _, err := old.Records(f); !errors.Is(err, service.ErrAgreementInput) {
+			t.Fatalf("retired records still readable: %v", err)
 		}
 	}
+
+	// The old script foreign key must survive upgrade, but can never be
+	// interpreted as a signature on the current exam notice.
 	const table = entity.TableNameUserScript
-	base := service.AgreementFilter{}
-	check(base, "account", "historical", "withdrawn")
-	if err := db.Exec("CREATE TABLE " + table + " (id INT PRIMARY KEY, user_id INT, created_at DATETIME, deleted_at DATETIME)").Error; err != nil {
-		t.Fatal(err)
-	}
-	check(base, "account", "historical", "withdrawn")
-	if err := db.Exec("ALTER TABLE " + table + " ADD COLUMN agreement_release_id BIGINT").Error; err != nil {
+	if err := db.Exec("CREATE TABLE " + table + " (id INT PRIMARY KEY, user_id INT, created_at DATETIME, deleted_at DATETIME, agreement_release_id BIGINT, FOREIGN KEY (agreement_release_id) REFERENCES agreement_releases(id))").Error; err != nil {
 		t.Fatal(err)
 	}
 	addScript := func(id int, stamp time.Time, rel, retired any) {
@@ -135,36 +96,81 @@ func checkLegacyAgreementReceiptHistory(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 	}
-	addScript(102, middle, release.ID, nil)
-	addScript(101, middle, release.ID, withdrawn)
-	addScript(100, start.Add(-time.Minute).In(time.FixedZone("CST", 8*3600)), release.ID, nil)
-	addScript(103, start.Add(3*time.Minute), release.ID, nil)
+	addScript(99, middle, release.ID, nil)
+	if err := EnsureDefaultAgreementRelease(db); err != nil {
+		t.Fatal(err)
+	}
+	var saved int64
+	if err := db.Table(table).Select("agreement_release_id").Where("id = ?", 99).Scan(&saved).Error; err != nil || saved != release.ID {
+		t.Fatalf("lost historical script reference %d: %v", saved, err)
+	}
+	for model, count := range map[any]int64{&entity.AgreementConsent{}: 2, &entity.AgreementDecision{}: 1, &entity.AgreementWebConsent{}: 1} {
+		var got int64
+		if err := db.Model(model).Where("release_id = ?", release.ID).Count(&got).Error; err != nil || got != count {
+			t.Fatalf("historical %T lost or duplicated: %d %v", model, got, err)
+		}
+	}
+	for _, scope := range clientAgreementScopes {
+		s := service.AgreementStore{DB: db, Scope: scope}
+		reviewed := true
+		if rows, err := s.Records(service.AgreementFilter{Version: release.Version, Accepted: &reviewed, Limit: 10}); err != nil || len(rows) != 0 {
+			t.Fatalf("common receipt leaked to %s: %+v %v", scope, rows, err)
+		}
+	}
+	exam := service.AgreementStore{DB: db, Scope: service.ClientKindExamClient}
+	examRelease, err := exam.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(f service.AgreementFilter, expected ...int32) {
+		t.Helper()
+		if f.Limit == 0 {
+			f.Limit = 25
+		}
+		rows, err := exam.Records(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int32
+		for _, row := range rows {
+			if row.ScriptID == nil || row.ClientKind != service.ClientKindExamClient || row.UserID == nil || *row.UserID != owner ||
+				row.DeviceID != "" || row.IP != nil || !row.Accepted || row.AcceptedAt == nil || row.Version != examRelease.Version {
+				t.Fatalf("incorrect script receipt %+v", row)
+			}
+			got = append(got, *row.ScriptID)
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Fatalf("filter %+v got %v want %v", f, got, expected)
+		}
+	}
+	addScript(102, middle, examRelease.ID, nil)
+	addScript(101, middle, examRelease.ID, withdrawn)
+	addScript(100, start.Add(-time.Minute).In(time.FixedZone("CST", 8*3600)), examRelease.ID, nil)
+	addScript(103, start.Add(3*time.Minute), examRelease.ID, nil)
 	addScript(104, start.Add(6*time.Minute), nil, nil)
 	addScript(105, start.Add(8*time.Minute), newRelease.ID, nil)
-	want := []string{"script-103", "account", "historical", "script-102", "script-101", "withdrawn", "script-100"}
-	check(base, want...)
+	want := []int32{103, 102, 101, 100}
+	check(service.AgreementFilter{}, want...)
 	for i := range want {
 		check(service.AgreementFilter{Version: release.Version, Offset: i, Limit: 1}, want[i])
 	}
 	yes, no := true, false
-	check(service.AgreementFilter{Accepted: &yes}, "script-103", "account", "historical", "script-102", "script-101", "script-100")
-	check(service.AgreementFilter{Accepted: &no}, "withdrawn")
-	check(service.AgreementFilter{Unbound: true}, "historical")
-	check(service.AgreementFilter{UserID: &owner}, "script-103", "account", "script-102", "script-101", "withdrawn", "script-100")
-	check(service.AgreementFilter{IP: "192.0.2.2"}, "withdrawn")
-	check(service.AgreementFilter{DeviceID: "historical"}, "historical")
-	check(service.AgreementFilter{AcceptedFrom: &start, AcceptedTo: &middle}, "withdrawn")
-	check(service.AgreementFilter{ClientKind: service.ClientKindExamClient}, "script-103", "script-102", "script-101", "script-100")
-	check(service.AgreementFilter{ClientKind: "web_account"}, "account")
+	check(service.AgreementFilter{Accepted: &yes}, want...)
+	check(service.AgreementFilter{Accepted: &no})
+	check(service.AgreementFilter{Unbound: true})
+	check(service.AgreementFilter{UserID: &owner}, want...)
+	check(service.AgreementFilter{IP: "192.0.2.2"})
+	check(service.AgreementFilter{DeviceID: "historical"})
+	check(service.AgreementFilter{AcceptedFrom: &start, AcceptedTo: &middle})
+	check(service.AgreementFilter{ClientKind: service.ClientKindExamClient}, want...)
+	check(service.AgreementFilter{ClientKind: "web_account"})
 	check(service.AgreementFilter{ClientKind: service.AgreementNativeBrowser})
 	if db.Dialector.Name() == "sqlite" {
-		// Different offsets and non-millisecond fractions must not round into
-		// a single instant when applying inclusive/exclusive time filters.
 		one := middle.Add(151 * time.Microsecond)
 		two := middle.Add(152 * time.Microsecond)
-		addScript(110, one.In(time.FixedZone("CST", 8*3600)), release.ID, nil)
-		addScript(111, two, release.ID, nil)
-		check(service.AgreementFilter{AcceptedFrom: &one, AcceptedTo: &two}, "script-110")
-		check(service.AgreementFilter{Offset: 1, Limit: 2}, "script-111", "script-110")
+		addScript(110, one.In(time.FixedZone("CST", 8*3600)), examRelease.ID, nil)
+		addScript(111, two, examRelease.ID, nil)
+		check(service.AgreementFilter{AcceptedFrom: &one, AcceptedTo: &two}, 110)
+		check(service.AgreementFilter{Offset: 1, Limit: 2}, 111, 110)
 	}
 }

@@ -62,9 +62,13 @@ func testScopeUpgrade(t *testing.T, db *gorm.DB) {
 	if err := db.Model(&entity.AgreementRelease{}).Count(&n).Error; err != nil || n != 5 {
 		t.Fatalf("stored releases %d %v", n, err)
 	}
-	old := service.AgreementStore{DB: db, Scope: service.AgreementLegacy}
-	if got, err := old.Current(); err != nil || got.ID != r.ID || got.DraftID != 481 || got.Body != r.Body {
-		t.Fatalf("lost original receipt %v", err)
+	var got entity.AgreementRelease
+	if err := db.First(&got, r.ID).Error; err != nil || got.ID != r.ID || got.DraftID != 481 || got.Body != r.Body || got.Scope != "" {
+		t.Fatalf("lost original publication %v", err)
+	}
+	old := service.AgreementStore{DB: db, Scope: "legacy"}
+	if _, err := old.Current(); !errors.Is(err, service.ErrAgreementInput) {
+		t.Fatalf("retired scope remains addressable: %v", err)
 	}
 	if _, err := old.SaveDraft(0, 0, service.ApprovedDiagnosticAgreementTemplate()); !errors.Is(err, service.ErrAgreementInput) {
 		t.Fatal("legacy is no longer writable")
@@ -152,6 +156,13 @@ func TestMissingOrCrossedPublicationDoesNotRestoreOldAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify("incomplete split")
+	if err := db.Where("id <> 1").Delete(&entity.AgreementHead{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	verify("lost client pointers with existing releases")
+	if err := EnsureDefaultAgreementRelease(db); err == nil {
+		t.Fatal("a damaged database must not be reseeded")
+	}
 	raw, _ := db.DB()
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)

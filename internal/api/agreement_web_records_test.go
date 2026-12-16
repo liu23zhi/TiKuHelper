@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -191,7 +190,10 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 			}
 		}
 	}
-	for _, q := range []string{"clientKind=extension", "userId=751", "accepted=false", "deviceId=" + pendingDevice} {
+	if rows := listScope(service.ClientKindExtension, "userId=751"); len(rows) != 0 {
+		t.Fatal("a pending installation's owner is neither a signer nor proof of an active business binding")
+	}
+	for _, q := range []string{"clientKind=extension", "userId=unbound", "accepted=false", "deviceId=" + pendingDevice} {
 		if rows := listScope(service.ClientKindExtension, q); len(rows) != 1 || rows[0].DeviceID != pendingDevice || rows[0].Accepted {
 			t.Fatalf("extension filter %q lost the pending device: %+v", q, rows)
 		}
@@ -272,7 +274,7 @@ func TestAgreementRecordsReportWebAcceptances(t *testing.T) {
 	}
 }
 
-func TestLegacyWebAndDeviceRecordsStayReadableButCannotAuthorizeCurrentWebUI(t *testing.T) {
+func TestRetiredCommonRecordsCannotBeReadOrAuthorizeCurrentWebUI(t *testing.T) {
 	if !hostAdmissionChild(t) {
 		return
 	}
@@ -307,21 +309,13 @@ func TestLegacyWebAndDeviceRecordsStayReadableButCannotAuthorizeCurrentWebUI(t *
 		}
 		return rows
 	}
-	history := list("legacy")
-	if len(history) != 2 || history[0].AcceptedAt == nil || history[1].AcceptedAt == nil || history[0].AcceptedAt.Before(*history[1].AcceptedAt) {
-		t.Fatalf("legacy receipts must be ordered by latest acceptance: %+v", history)
+	for _, path := range []string{records + "legacy", records + "legacy&offset=1&limit=1", "/api/admin/agreements/drafts?scope=legacy",
+		"/api/admin/agreements/releases?scope=legacy", "/api/agreements/current?scope=legacy"} {
+		webAccountRequest(t, router, token, http.MethodGet, path, nil, http.StatusBadRequest)
 	}
-	web, installation := history[0], history[1]
-	if installation.ClientKind == "web_account" {
-		web, installation = installation, web
-	}
-	if web.ClientKind != "web_account" || web.UserID == nil || *web.UserID != admin.ID || web.DeviceID != "" ||
-		installation.DeviceID != device.ID || installation.ClientKind != "unknown" || !web.Accepted || !installation.Accepted ||
-		web.Version != old.Version || installation.Version != old.Version {
-		t.Fatal("legacy audit must keep both the account and the original unclassified device")
-	}
-	if rows := list("legacy&offset=1&limit=1"); !reflect.DeepEqual(rows, history[1:]) {
-		t.Fatal("legacy paging did not return the second-most recent receipt")
+	var oldDevice entity.AgreementConsent
+	if err := db.Where("device_id = ? AND release_id = ?", device.ID, old.ID).First(&oldDevice).Error; err != nil || oldDevice.Version != old.Version {
+		t.Fatal("retiring the common scope must not erase its receipts", err)
 	}
 	if rows := list("webui"); len(rows) != 1 || rows[0].ClientKind != "web_account" {
 		t.Fatal("the historical common receipt must not be counted as a new WebUI acceptance")

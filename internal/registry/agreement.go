@@ -29,27 +29,36 @@ func EnsureAgreementSchema(db *gorm.DB) error {
 	if err := ensureAccountDeviceBindingD04Generation(db); err != nil {
 		return err
 	}
-	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.AgreementHead{ID: 1}).Error; err != nil {
+	// Before the first publication this row serializes competing initializers.
+	// A completed installation needs just the four client pointers.
+	var heads int64
+	if err := db.Model(&entity.AgreementHead{}).Count(&heads).Error; err != nil {
 		return err
+	}
+	if heads == 0 {
+		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.AgreementHead{ID: 1}).Error; err != nil {
+			return err
+		}
 	}
 	return service.InitializeExtensionSwitchPrivacy(db)
 }
 
 const (
+	retiredAgreementScope         = "legacy"
 	defaultAgreementDraftMarker   = "agreement_default_v1_draft_initialized"
 	defaultAgreementReleaseMarker = "agreement_default_v1_release_initialized"
 )
 
 // EnsureDefaultAgreementRelease creates one immutable first release for each
-// client. Head 1 keeps its old release ID for historical audits only. Existing
-// administrator drafts are not republished and no consent is copied.
+// client. Keep any old common publication and signed records untouched.
+// No common publication is created or exposed as another client scope.
 func EnsureDefaultAgreementRelease(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var legacy entity.AgreementHead
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&legacy, 1).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", 1).Limit(1).Find(&legacy).Error; err != nil {
 			return err
 		}
-		if legacy.Scope == service.AgreementLegacy {
+		if legacy.ID == 0 || legacy.Scope == retiredAgreementScope {
 			// A missing head is damaged state. Do not silently restore an older notice.
 			for _, scope := range clientAgreementScopes {
 				if _, err := (service.AgreementStore{DB: tx, Scope: scope}).Current(); err != nil {
@@ -61,13 +70,16 @@ func EnsureDefaultAgreementRelease(db *gorm.DB) error {
 		if legacy.Scope != "" {
 			return errors.New("invalid legacy agreement head")
 		}
-		published := tx.Model(&entity.AgreementRelease{}).Select("draft_id")
-		if err := tx.Where("id IN (?)", published).Delete(&entity.AgreementDraft{}).Error; err != nil {
+		var initialized int64
+		if err := tx.Model(&entity.AgreementRelease{}).Where("client_scope <> ?", "").Count(&initialized).Error; err != nil {
 			return err
+		}
+		if initialized != 0 {
+			return errors.New("missing client publication pointers")
 		}
 
 		// Old automatic drafts are retired only when the one-time marker, original
-		// body, and first revision all match. User drafts remain queryable.
+		// body, and first revision all match. Administrator drafts remain untouched.
 		var count int64
 		if err := tx.Model(&entity.SystemSetting{}).Where(clause.Eq{Column: "key", Value: defaultAgreementDraftMarker}).Count(&count).Error; err != nil {
 			return err
@@ -116,7 +128,11 @@ func EnsureDefaultAgreementRelease(db *gorm.DB) error {
 				return err
 			}
 		}
-		if err := tx.Model(&legacy).Update("client_scope", service.AgreementLegacy).Error; err != nil {
+		if legacy.ReleaseID == 0 {
+			if err := tx.Delete(&legacy).Error; err != nil {
+				return err
+			}
+		} else if err := tx.Model(&legacy).Update("client_scope", retiredAgreementScope).Error; err != nil {
 			return err
 		}
 		setting := entity.SystemSetting{Key: defaultAgreementReleaseMarker, Value: "1", Remark: "内置协议发布已完成一次性初始化检查"}

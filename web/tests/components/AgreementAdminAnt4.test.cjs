@@ -112,7 +112,7 @@ test('the contact editor can be collapsed without submitting or losing a private
   assert.deepEqual(mutateCalls(), [])
 })
 
-test('scope changes retire stale reads and filters, keep shared contacts, and never enable legacy writes', async () => {
+test('only four scopes can be read or edited, switching retires stale reads and keeps shared contacts', async () => {
   const stale = deferred()
   respond = c => {
     if (c.path === base + '/contacts') return ok({ channels: [{ kind: 'email', value: 'shared@example.invalid' }] })
@@ -145,13 +145,18 @@ test('scope changes retire stale reads and filters, keep shared contacts, and ne
   assert.equal(document.querySelector('[role="dialog"]'), null)
   assert.match(w.text(), /owned-native.*EXE 多浏览器模式/)
   assert.doesNotMatch(w.text(), /retired-extension/)
-  await selectScope(w, 'legacy')
-  for (const action of ['create', 'edit', 'publish', 'delete', 'batch-delete', 'diagnostics-template', 'copy-release', 'copy-current-release']) {
-    assert.equal(w.find('[data-action="' + action + '"]').exists(), false, action)
+  assert.deepEqual(w.findAll('[data-agreement-scope]').map(button => button.attributes('data-agreement-scope')),
+    ['webui', 'extension', 'native_browser', 'exam_client'])
+  assert.doesNotMatch(w.text(), /历史通用协议/)
+  const { listAgreementRecords, listAgreementReleases, saveAgreementDraft } = require('../../src/api/AgreementAdminApi.js')
+  const before = calls.length
+  for (const request of [listAgreementRecords, listAgreementReleases, saveAgreementDraft]) {
+    assert.throws(() => request('legacy'), /不支持此操作/)
   }
+  assert.equal(calls.length, before)
   await click(w, 'view-release')
-  assert.equal(calls.at(-1).params.scope, 'legacy')
-  assert.match(modal().text(), /历史通用协议.*合成历史正文/)
+  assert.equal(calls.at(-1).params.scope, 'native_browser')
+  assert.match(modal().text(), /EXE 多浏览器模式.*合成历史正文/)
   assert.deepEqual(mutateCalls(), [])
 })
 
@@ -628,27 +633,45 @@ test('Web consent receipts distinguish signed-in accounts and anonymous browsers
   assert.match(rows()[0].text(), /WebUI（匿名浏览器）/)
 })
 
+test('device receipts show current verified accounts without attributing anonymous signatures or reusing unbound owners', async () => {
+  const item = { ...consent, clientKind: 'extension', userId: null }
+  respond = c => c.path === base + '/records' && ok([
+    { ...item, boundUserIds: [38, 42] },
+    { ...item, deviceId: 'former', userId: 38 },
+    { ...item, deviceId: 'unclear', boundUserIds: [0, 'bad'] },
+    { ...item, deviceId: 'pending', acceptedAt: null, accepted: false },
+  ])
+  const w = await open()
+  const owners = w.get('[aria-label="协议同意记录列表"]').findAll('tbody tr').map(row => row.findAll('td')[1])
+  assert.equal(owners[0].get('strong').text(), '38、42')
+  assert.equal(owners[0].get('small').text(), '首次签收时未关联账号')
+  assert.equal(owners[1].get('strong').text(), '未绑定')
+  assert.equal(owners[1].get('small').text(), '首次签收用户 38')
+  assert.equal(owners[2].get('strong').text(), '无法确认')
+  assert.equal(owners[3].find('small').exists(), false)
+})
+
 test('consent records use exact synchronous filters, keep false, preserve historical timestamps and represent unbound and no-event separately', async () => {
   const acceptedAt = '2026-11-27T02:03:04Z'
   respond = c => c.path === base + '/records' && ok(c.params.accepted === 'false'
-    ? [{ deviceId: 'fixture-2', userId: null, version: 'demo-1', clientKind: 'unknown', accepted: false, acceptedAt: null, ip: null }]
-    : [{ deviceId: 'fixture-1', userId: 38, version: 'demo-1', clientKind: 'exam_client', accepted: true, acceptedAt, ip: '192.0.2.42' }])
+    ? [{ deviceId: 'fixture-2', userId: null, version: 'demo-1', clientKind: 'native_browser', accepted: false, acceptedAt: null, ip: null }]
+    : [{ deviceId: 'fixture-1', userId: null, boundUserIds: [38], version: 'demo-1', clientKind: 'native_browser', accepted: true, acceptedAt, ip: '192.0.2.42' }])
   const w = await open(), table = () => w.get('[aria-label="协议同意记录列表"]')
-  await selectScope(w, 'legacy')
-  assert.match(table().text(), /fixture-1.*38.*考试模式.*demo-1.*已同意.*192\.0\.2\.42/)
+  await selectScope(w, 'native_browser')
+  assert.match(table().text(), /fixture-1.*38.*首次签收时未关联账号.*EXE 多浏览器模式.*demo-1.*已同意.*192\.0\.2\.42/)
   assert.equal(table().get('time').attributes('datetime'), acceptedAt)
   await fill(w, 'filter-device', 'fixture-2'); await fill(w, 'filter-unbound', true); await fill(w, 'filter-version', 'demo-1')
-  await fill(w, 'filter-client', 'unknown'); await fill(w, 'filter-accepted', 'false')
+  await fill(w, 'filter-client', 'native_browser'); await fill(w, 'filter-accepted', 'false')
   await submit(w, '同意记录筛选')
   assert.deepEqual(calls.filter(c => c.path === base + '/records').at(-1).params,
-    { scope: 'legacy', limit: 26, offset: 0, deviceId: 'fixture-2', userId: 'unbound', version: 'demo-1', clientKind: 'unknown', accepted: 'false' })
+    { scope: 'native_browser', limit: 26, offset: 0, deviceId: 'fixture-2', userId: 'unbound', version: 'demo-1', clientKind: 'native_browser', accepted: 'false' })
   assert.match(table().text(), /fixture-2.*未绑定.*尚未同意.*—.*—/)
   assert.equal(table().find('time').exists(), false)
   assert.ok(w.get('#agreement-filter-user').element.disabled)
   await fill(w, 'filter-unbound', false); await fill(w, 'filter-user', '38'); await fill(w, 'filter-accepted', 'true'); await submit(w, '同意记录筛选')
   assert.equal(calls.filter(c => c.path === base + '/records').at(-1).params.userId, '38')
   await click(w, 'clear-record-filters')
-  assert.deepEqual(calls.filter(c => c.path === base + '/records').at(-1).params, { scope: 'legacy', limit: 26, offset: 0 })
+  assert.deepEqual(calls.filter(c => c.path === base + '/records').at(-1).params, { scope: 'native_browser', limit: 26, offset: 0 })
 })
 
 test('T06 consent records send Beijing time bounds as RFC3339 and exact literal IP through paging and reset', async () => {

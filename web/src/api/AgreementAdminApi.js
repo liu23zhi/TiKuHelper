@@ -1,5 +1,5 @@
 import request from '../utils/request'
-import { adminAgreementScopes } from '../utils/agreementScopes.mjs'
+import { agreementScopes } from '../utils/agreementScopes.mjs'
 
 const BASE = '/api/admin/agreements'
 const send = (method, path, { params, data } = {}) => request({
@@ -7,7 +7,7 @@ const send = (method, path, { params, data } = {}) => request({
 })
 
 function scoped(scope, method, path, { params, data } = {}) {
-  if (!adminAgreementScopes.some(item => item.value === scope) || (scope === 'legacy' && method !== 'get')) {
+  if (!agreementScopes.some(item => item.value === scope)) {
     throw new Error('该协议分类不支持此操作。')
   }
   return send(method, path, { data, params: { ...params, scope } })

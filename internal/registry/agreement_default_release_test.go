@@ -102,12 +102,14 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 				}
 			}
 			var prior entity.AgreementRelease
+			var archivedDraft entity.AgreementDraft
 			if tc.priorRelease {
 				// Model old servers which kept a published draft next to its immutable release.
 				saved, err := store.SaveDraft(0, 0, custom)
 				if err != nil {
 					t.Fatal(err)
 				}
+				archivedDraft = saved
 				prior = entity.AgreementRelease{
 					DraftID: saved.ID, Revision: saved.Revision, Version: custom.Version,
 					Body: custom.Body, Summary: custom.Summary, PublishedAt: time.Date(2025, 3, 6, 5, 4, 3, 0, time.UTC),
@@ -173,6 +175,14 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 					if err := db.Model(model).Count(&count).Error; err != nil || count != 0 {
 						t.Fatalf("publication created consent or a device in %T: count=%d err=%v", model, count, err)
 					}
+				}
+			}
+			if tc.priorRelease {
+				wantDrafts = append([]entity.AgreementDraft{archivedDraft}, wantDrafts...)
+			} else {
+				var heads int64
+				if err := db.Model(&entity.AgreementHead{}).Count(&heads).Error; err != nil || heads != 4 {
+					t.Fatalf("expected only four active client heads, got %d: %v", heads, err)
 				}
 			}
 			var drafts []entity.AgreementDraft
@@ -331,7 +341,8 @@ func testDefaultUpgrade(t *testing.T, old entity.AgreementContent) {
 	if err != nil || accepted != nil || current.Scope != service.AgreementWebUI || current.ID == release.ID || current.Version != "v1.0" {
 		t.Fatalf("common receipt must not authorize the new WebUI terms: %v", err)
 	}
-	historical, err := (service.AgreementStore{DB: db, Scope: service.AgreementLegacy}).Current()
+	var historical entity.AgreementRelease
+	err = db.First(&historical, release.ID).Error
 	if err != nil || historical.ID != release.ID || historical.Body != old.Body || historical.Version != old.Version {
 		t.Fatalf("old release not preserved: %v", err)
 	}

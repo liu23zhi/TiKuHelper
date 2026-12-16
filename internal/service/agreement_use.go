@@ -62,6 +62,15 @@ func clientAgreementKey(scope string, uid int32, device string) string {
 	return agreementDigest("device-authorization/v1\x00" + scope + "\x00" + strconv.Itoa(int(uid)) + "\x00" + device)
 }
 
+// A migrated MariaDB may use different collations for the installation,
+// decision and binding tables. Only fixed column expressions are passed here.
+func agreementDeviceColumn(db *gorm.DB, column string) string {
+	if db.Dialector.Name() == "mysql" {
+		return "CAST(" + column + " AS BINARY)"
+	}
+	return column
+}
+
 // A device that already presented its installation proof stays subject to
 // its agreement even if an older client omits X-Client-Mode. Look up the
 // binding independently of the current release and decision so that both
@@ -99,7 +108,7 @@ func RecordedClientScope(db *gorm.DB, uid int32, device string) (string, error) 
 // Only the protocol handler that holds BOTH an installation proof and
 // a valid personal credential may remember an association. A renewal
 // cannot silently move an old decision onto a new agreement.
-func rememberDecision(tx *gorm.DB, release entity.AgreementRelease, principal *int32, device string, current effectiveAgreementDecision) error {
+func rememberDecision(tx *gorm.DB, release entity.AgreementRelease, principal *int32, tokenID int32, device string, current effectiveAgreementDecision) error {
 	if principal == nil || device == "" || !current.state.Accepted || current.latest.ID == 0 || release.Scope == "" {
 		return nil
 	}
@@ -107,6 +116,13 @@ func rememberDecision(tx *gorm.DB, release entity.AgreementRelease, principal *i
 		return ErrAgreementInput
 	}
 	use := entity.AgreementUse{Binding: clientAgreementKey(release.Scope, *principal, device), ReleaseID: release.ID, DeviceID: current.state.DeviceID, Epoch: current.state.Epoch}
+	// Existing installations may only perform a status check on restart.
+	// A claimed X-Device-Id alone is never evidence of an active account.
+	active, err := agreementAccountBinding(tx, *principal, tokenID, device)
+	if err != nil {
+		return err
+	}
+	use.AccountBindingID, use.BindingGeneration = active.ID, active.D04Generation
 	var prior entity.AgreementUse
 	if err := tx.Where("binding = ?", use.Binding).Limit(1).Find(&prior).Error; err != nil {
 		return err
@@ -114,7 +130,48 @@ func rememberDecision(tx *gorm.DB, release entity.AgreementRelease, principal *i
 	if prior == use {
 		return nil
 	}
-	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "binding"}}, DoUpdates: clause.AssignmentColumns([]string{"release_id", "device_id", "epoch"})}).Create(&use).Error
+	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "binding"}}, DoUpdates: clause.AssignmentColumns([]string{"release_id", "device_id", "epoch", "account_binding_id", "binding_generation"})}).Create(&use).Error
+}
+
+func agreementAccountBinding(tx *gorm.DB, userID, tokenID int32, device string) (entity.AccountDeviceBinding, error) {
+	var binding entity.AccountDeviceBinding
+	if tokenID <= 0 || !tx.Migrator().HasTable(&entity.AccountDeviceBinding{}) {
+		return binding, nil
+	}
+	q := devicePoolSession(tx).Model(&entity.AccountDeviceBinding{}).
+		Select("id, device_id, d04_generation").
+		Where("user_id = ? AND device_id = ? AND owner_kind = ? AND token_id = ?",
+			userID, device, entity.DeviceBindingOwnerKindToken, tokenID)
+	err := ActiveOrdinaryDeviceBindings(tx, q).Limit(1).Find(&binding).Error
+	// MySQL may compare device identifiers case-insensitively.
+	if err != nil || binding.DeviceID != device {
+		return entity.AccountDeviceBinding{}, err
+	}
+	return binding, nil
+}
+
+// AdmitClientDeviceHost links an existing authenticated use only after the
+// ordinary quota, ownership and instance checks have all passed. It cannot
+// create an agreement, change a decision, or make an unverified use valid.
+func AdmitClientDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, device, instance, ip, mode, scope string) (string, DevicePoolDecision, error) {
+	if scope != ClientKindExtension && scope != AgreementNativeBrowser {
+		return AdmitDeviceHostWithMode(db, auth, device, instance, ip, mode)
+	}
+	return admitDeviceHost(db, auth, device, instance, ip, mode,
+		func(tx *gorm.DB, actor AccessTokenAuthContext, normalized string) (deviceHostAdmissionCommit, error) {
+			return func(persist func() error) error {
+				if err := persist(); err != nil {
+					return err
+				}
+				b, err := agreementAccountBinding(tx, actor.User.ID, actor.AccessToken.ID, normalized)
+				if err != nil || b.ID == 0 {
+					return err
+				}
+				return devicePoolSession(tx).Model(&entity.AgreementUse{}).
+					Where("binding = ? AND account_binding_id = 0", clientAgreementKey(scope, actor.User.ID, normalized)).
+					Updates(map[string]any{"account_binding_id": b.ID, "binding_generation": b.D04Generation}).Error
+			}, nil
+		})
 }
 
 func ClientAgreementCurrent(db *gorm.DB, scope string, userID int32, deviceID string) (bool, error) {
@@ -131,10 +188,11 @@ func ClientAgreementCurrent(db *gorm.DB, scope string, userID int32, deviceID st
 	var count int64
 	// Resolve the current decision again, including a withdrawal between
 	// the last client check and this call. Never trust a stale cached boolean.
+	device := agreementDeviceColumn(db, "u.device_id")
 	err = db.Session(&gorm.Session{NewDB: true}).Table("agreement_uses AS u").Joins("JOIN agreement_heads h ON h.release_id=u.release_id AND h.id=?", AgreementHeadID(scope)).
-		Joins("JOIN agreement_decisions a ON a.release_id=u.release_id AND a.device_id=u.device_id AND a.epoch=u.epoch").
+		Joins("JOIN agreement_decisions a ON a.release_id=u.release_id AND a.device_id="+device+" AND a.epoch=u.epoch").
 		Where("u.binding = ? AND u.release_id = ? AND a.client_kind = ? AND a.action = ?", clientAgreementKey(scope, userID, deviceID), id, scope, agreementDecisionAccept).
-		Where("NOT EXISTS (SELECT 1 FROM agreement_decisions b WHERE b.release_id=u.release_id AND b.device_id=u.device_id AND b.epoch>u.epoch)").Count(&count).Error
+		Where("NOT EXISTS (SELECT 1 FROM agreement_decisions b WHERE b.release_id=u.release_id AND b.device_id=" + device + " AND b.epoch>u.epoch)").Count(&count).Error
 	return count == 1, err
 }
 

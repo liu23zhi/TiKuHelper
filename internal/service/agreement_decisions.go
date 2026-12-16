@@ -48,11 +48,10 @@ func agreementDecisionRelease(tx *gorm.DB, head entity.AgreementHead) (r entity.
 	if head.ReleaseID == 0 {
 		return r, gorm.ErrRecordNotFound
 	}
-	scope := head.Scope
-	if scope == AgreementLegacy {
-		scope = ""
+	if AgreementHeadID(head.Scope) != head.ID {
+		return r, ErrAgreementConflict
 	}
-	err = tx.Where("client_scope = ?", scope).First(&r, head.ReleaseID).Error
+	err = tx.Where("client_scope = ?", head.Scope).First(&r, head.ReleaseID).Error
 	return
 }
 
@@ -112,7 +111,7 @@ func (s AgreementStore) effectiveDecision(c AgreementCredentials) (out effective
 		if e != nil {
 			return e
 		}
-		device, owner, kind, e := agreementPrincipal(tx, c, "SHARE")
+		device, owner, kind, tokenID, e := agreementPrincipal(tx, c, "SHARE")
 		if e != nil {
 			return e
 		}
@@ -127,7 +126,7 @@ func (s AgreementStore) effectiveDecision(c AgreementCredentials) (out effective
 		if e != nil {
 			return e
 		}
-		return rememberDecision(tx, release, owner, c.BusinessDevice, out)
+		return rememberDecision(tx, release, owner, tokenID, c.BusinessDevice, out)
 	})
 	return
 }
@@ -163,7 +162,7 @@ func (s AgreementStore) ApplyDecision(c AgreementCredentials, in AgreementDecisi
 		if e != nil {
 			return e
 		}
-		device, owner, kind, e := agreementPrincipal(tx, c, "UPDATE")
+		device, owner, kind, _, e := agreementPrincipal(tx, c, "UPDATE")
 		if e != nil {
 			return e
 		}

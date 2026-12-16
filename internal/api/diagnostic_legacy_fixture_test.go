@@ -25,11 +25,11 @@ func publishHistoricalNotice(t *testing.T, db *gorm.DB, old entity.AgreementCont
 		}
 	}
 	var current []entity.AgreementHead
-	if err := db.Order("id").Find(&current).Error; err != nil || len(current) != 5 || current[0].Scope != service.AgreementLegacy {
-		t.Fatal("expected five startup heads in a fresh fixture")
+	if err := db.Order("id").Find(&current).Error; err != nil || len(current) != 4 {
+		t.Fatal("expected four startup heads in a fresh fixture")
 	}
 	var releases []entity.AgreementRelease
-	for _, h := range current[1:] {
+	for _, h := range current {
 		r := requireBuiltInAgreementRelease(t, db, h.Scope)
 		if h.ID != service.AgreementHeadID(h.Scope) || h.ReleaseID != r.ID {
 			t.Fatal("unexpected initial agreement head")

@@ -25,7 +25,7 @@ type AgreementRelease struct {
 	PublishedAt time.Time `gorm:"not null" json:"publishedAt"`
 }
 
-// Each client has one publication pointer. The legacy head is historical.
+// Each client has one publication pointer. Retired common rows are never used by a client.
 type AgreementHead struct {
 	Scope     string `gorm:"column:client_scope;type:varchar(24);not null;default:''"`
 	ID        int    `gorm:"primaryKey;autoIncrement:false"`
@@ -70,4 +70,8 @@ type AgreementUse struct {
 	ReleaseID int64  `gorm:"not null"`
 	DeviceID  string `gorm:"type:varchar(36);not null;index"`
 	Epoch     int64  `gorm:"not null"`
+	// Display only. Zero indicates no confirmed active device binding.
+	// These columns never grant access or replace the signed principal.
+	AccountBindingID  int64 `gorm:"not null;default:0" json:"-"`
+	BindingGeneration int64 `gorm:"not null;default:0" json:"-"`
 }

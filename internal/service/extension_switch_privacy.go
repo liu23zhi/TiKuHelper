@@ -49,8 +49,7 @@ func readSwitchHistoryKey(db *gorm.DB) ([]byte, error) {
 // historical conversion and removal of obsolete associations together.
 func InitializeExtensionSwitchPrivacy(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		var head entity.AgreementHead
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&head, 1).Error; err != nil {
+		if _, err := publicationHead(tx, ClientKindExtension, "UPDATE"); err != nil {
 			return err
 		}
 		secret, err := readSwitchHistoryKey(tx)

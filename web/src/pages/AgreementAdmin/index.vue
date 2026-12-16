@@ -2,7 +2,7 @@
   <div class="console-page agreement-admin">
     <ConsolePageHeading title="用户协议管理" description="各类协议独立发布、独立签收。即使版本号相同，同意记录也不互通。">
       <template v-if="authorized" #actions>
-        <a :href="legacy ? '/agreement-support' : '/agreement-support?scope=' + agreementScope" target="_blank" rel="noopener noreferrer">查看公开页面</a>
+        <a :href="'/agreement-support?scope=' + agreementScope" target="_blank" rel="noopener noreferrer">查看公开页面</a>
         <a-button :key="generation" data-action="edit-contacts" :aria-expanded="contacts.open"
           :aria-controls="contacts.open ? contactsId : undefined" :aria-disabled="contacts.loading || contacts.saving" :onClick="owned(toggleContacts)">
           {{ contacts.open ? '收起公开联系方式' : '配置公开联系方式' }}
@@ -15,7 +15,7 @@
     </section>
     <p v-else-if="!authorized" role="status">仅当前有效的管理员账号可管理用户协议。</p>
     <div v-else :key="currentUserIdentity(currentUser)" class="agreement-scope" role="group" aria-label="协议分类">
-      <a-button v-for="item in adminAgreementScopes" :key="item.value" :data-agreement-scope="item.value"
+      <a-button v-for="item in agreementScopes" :key="item.value" :data-agreement-scope="item.value"
         :type="agreementScope === item.value ? 'primary' : 'default'" :aria-pressed="agreementScope === item.value"
         :disabled="!!dialog || contacts.saving || contacts.loading" :onClick="owned(changeScope, item.value)">{{ item.label }}</a-button>
     </div>
@@ -37,32 +37,28 @@
         </form>
       </ConsolePanel>
 
-      <ConsolePanel title="协议草稿" :description="legacy ? '历史通用协议仅供查阅。' : scopeLabel + ' 的草稿须经审阅和发布才会生效。'">
+      <ConsolePanel title="协议草稿" :description="scopeLabel + ' 的草稿须经审阅和发布才会生效。'">
         <template #actions>
-          <template v-if="!legacy">
-            <a-button type="primary" data-action="create" :onClick="owned(openDialog, 'create')">新建草稿</a-button>
-            <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入默认模板</a-button>
-          </template>
+          <a-button type="primary" data-action="create" :onClick="owned(openDialog, 'create')">新建草稿</a-button>
+          <a-button data-action="diagnostics-template" :onClick="owned(openDiagnosticsTemplate)">载入默认模板</a-button>
           <a-button data-action="refresh-drafts" :disabled="drafts.status === 'loading'" :onClick="owned(loadPage, 'drafts', 0)">刷新草稿</a-button>
-          <a-button v-if="!legacy" danger data-action="batch-delete" :disabled="!selected.length" :onClick="owned(openDelete, null)">批量删除{{ selected.length ? '（' + selected.length + '）' : '' }}</a-button>
+          <a-button danger data-action="batch-delete" :disabled="!selected.length" :onClick="owned(openDelete, null)">批量删除{{ selected.length ? '（' + selected.length + '）' : '' }}</a-button>
         </template>
         <p v-if="drafts.status === 'error'" role="alert">{{ drafts.message }}</p>
         <p v-else-if="drafts.status === 'loading'" role="status">正在读取草稿…</p>
         <p v-else-if="drafts.status === 'ready' && !drafts.rows.length" role="status">暂无协议草稿。</p>
         <div v-if="drafts.rows.length" class="table-scroll" tabindex="0" aria-label="协议草稿列表">
           <table>
-            <thead><tr><th v-if="!legacy" scope="col">选择</th><th scope="col">版本</th><th scope="col">正文摘要</th><th scope="col">草稿修订</th><th scope="col">操作</th></tr></thead>
+            <thead><tr><th scope="col">选择</th><th scope="col">版本</th><th scope="col">正文摘要</th><th scope="col">草稿修订</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="row in drafts.rows" :key="row.id">
-                <td v-if="!legacy"><input v-model="selected" :value="row.id" type="checkbox" :aria-label="'选择草稿 ' + row.version" /></td>
+                <td><input v-model="selected" :value="row.id" type="checkbox" :aria-label="'选择草稿 ' + row.version" /></td>
                 <td>{{ row.version }}</td><td class="summary">{{ row.summary }}</td><td>{{ row.revision }}</td>
                 <td><div class="row-actions">
                   <a-button type="link" data-action="preview" :onClick="owned(openDialog, 'preview', row.id)">预览</a-button>
-                  <template v-if="!legacy">
-                    <a-button type="link" data-action="edit" :onClick="owned(openDialog, 'edit', row.id)">编辑</a-button>
-                    <a-button type="link" data-action="publish" :onClick="owned(openDialog, 'publish', row.id)">审阅并发布</a-button>
-                    <a-button type="link" danger data-action="delete" :onClick="owned(openDelete, row)">删除草稿</a-button>
-                  </template>
+                  <a-button type="link" data-action="edit" :onClick="owned(openDialog, 'edit', row.id)">编辑</a-button>
+                  <a-button type="link" data-action="publish" :onClick="owned(openDialog, 'publish', row.id)">审阅并发布</a-button>
+                  <a-button type="link" danger data-action="delete" :onClick="owned(openDelete, row)">删除草稿</a-button>
                 </div></td>
               </tr>
             </tbody>
@@ -77,11 +73,11 @@
 
       <ConsolePanel title="发布版本" description="发布后版本和正文不可修改；历史只读。选择一个比较基准后，可在历史列表中查看它与另一版本的差异。时间均为北京时间。">
         <template #actions>
-          <a-button v-if="!legacy && currentRelease" data-action="copy-current-release" :onClick="owned(openCopyRelease, currentRelease)">复制当前版本到草稿箱</a-button>
+          <a-button v-if="currentRelease" data-action="copy-current-release" :onClick="owned(openCopyRelease, currentRelease)">复制当前版本到草稿箱</a-button>
           <a-button data-action="refresh-releases" :disabled="releases.status === 'loading'" :onClick="owned(loadPage, 'releases', 0)">刷新发布版本</a-button>
         </template>
         <section aria-label="当前发布版本" class="current-release">
-          <h3>{{ legacy ? '最后发布的通用版本' : scopeLabel + ' 当前发布版本' }}</h3>
+          <h3>{{ scopeLabel + ' 当前发布版本' }}</h3>
           <p v-if="currentRelease"><strong>{{ currentRelease.version }}</strong> · 发布于 <time :datetime="currentRelease.publishedAt">{{ displayTime(currentRelease.publishedAt) }}</time></p>
           <p v-else-if="headLoaded">尚未发布用户协议。</p>
           <p v-else-if="releases.status === 'loading'" role="status">正在读取当前发布版本…</p>
@@ -97,12 +93,12 @@
             <thead><tr><th scope="col">版本</th><th scope="col">正文摘要</th><th scope="col">发布时间</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="row in releases.rows" :key="row.id">
-                <td>{{ row.version }} <a-tag v-if="!legacy && row.id === currentRelease?.id" color="blue">当前</a-tag></td>
+                <td>{{ row.version }} <a-tag v-if="row.id === currentRelease?.id" color="blue">当前</a-tag></td>
                 <td class="summary">{{ row.summary }}</td>
                 <td><time :datetime="row.publishedAt">{{ displayTime(row.publishedAt) }}</time></td>
                 <td><div class="row-actions">
                   <a-button type="link" data-action="view-release" :onClick="owned(openDialog, 'release', row.id)">查看已发布协议</a-button>
-                  <a-button v-if="!legacy" type="link" data-action="copy-release" :data-release-id="row.id"
+                  <a-button type="link" data-action="copy-release" :data-release-id="row.id"
                     :aria-label="'复制 ' + row.version + ' 到草稿箱'" :onClick="owned(openCopyRelease, row)">复制到草稿箱</a-button>
                   <a-button v-if="compareBase?.id !== row.id" type="link" data-action="set-compare-base" :data-release-id="row.id"
                     :aria-label="'将 ' + row.version + ' 设为比较基准'" :onClick="owned(setCompareBase, row)">设为比较基准</a-button>
@@ -172,14 +168,18 @@
             <thead><tr>
               <th v-if="agreementScope === 'exam_client'" scope="col">脚本 ID</th>
               <th v-else-if="deviceFilters" scope="col">设备 ID</th>
-              <th scope="col">用户 ID</th><th scope="col">客户端类型</th><th scope="col">协议版本</th>
+              <th scope="col">{{ deviceFilters ? '当前绑定用户 ID' : '用户 ID' }}</th><th scope="col">客户端类型</th><th scope="col">协议版本</th>
               <th scope="col">同意情况</th><th scope="col">同意时间</th><th v-if="deviceFilters" scope="col">同意 IP</th>
             </tr></thead>
             <tbody>
               <tr v-for="(row, index) in records.rows" :key="recordKey(row, index)">
                 <td v-if="agreementScope === 'exam_client'"><code>{{ validId(row.scriptId) ? row.scriptId : '—' }}</code></td>
                 <td v-else-if="deviceFilters"><code>{{ row.deviceId || '—' }}</code></td>
-                <td>{{ row.userId ?? (row.clientKind === 'web_browser' ? '未登录' : '未绑定') }}</td>
+                <td v-if="deviceFilters" class="device-principal">
+                  <strong>{{ currentUsers(row) }}</strong>
+                  <small v-if="row.acceptedAt">{{ validId(row.userId) ? '首次签收用户 ' + row.userId : '首次签收时未关联账号' }}</small>
+                </td>
+                <td v-else>{{ row.userId ?? (row.clientKind === 'web_browser' ? '未登录' : '—') }}</td>
                 <td>{{ clientKinds.get(row.clientKind) || '未知' }}</td><td>{{ row.version }}</td>
                 <td>
                   {{ row.decisionState === 'withdrawn' ? '已撤回' : row.accepted ? '已同意' : '尚未同意' }}
@@ -230,7 +230,7 @@
               <dt>发布时间</dt><dd><time :datetime="dialog.detail.publishedAt">{{ displayTime(dialog.detail.publishedAt) }}</time></dd>
             </template>
             <template v-else>
-              <dt>影响范围</dt><dd>{{ legacy ? scopeLabel : scopeLabel + '（发布后需同意此版本）' }}</dd>
+              <dt>影响范围</dt><dd>{{ scopeLabel + '（发布后需同意此版本）' }}</dd>
               <dt>草稿修订</dt><dd>{{ dialog.detail.revision }}</dd>
             </template>
           </dl>
@@ -296,7 +296,7 @@ import {
 } from '@/api/AgreementAdminApi'
 import { getCurrentUser } from '@/api/TikuComponentApi'
 import { notifyWebAgreementRequired } from '@/utils/webAgreementRecheck.mjs'
-import { adminAgreementScopes, clientKinds } from '@/utils/agreementScopes.mjs'
+import { agreementScopes, clientKinds } from '@/utils/agreementScopes.mjs'
 import { getCurrentSessionRevision, getCurrentUserLogoutEpoch, isAdminUser, setStoredCurrentUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
 
@@ -307,17 +307,19 @@ defineOptions({ name: 'AgreementAdmin' })
 const PAGE_SIZE = 25
 const VERSION = /^[a-z0-9][a-z0-9._-]{0,47}$/
 const agreementScope = ref('extension')
-const category = computed(() => adminAgreementScopes.find(item => item.value === agreementScope.value))
+const category = computed(() => agreementScopes.find(item => item.value === agreementScope.value))
 const scopeLabel = computed(() => category.value.label)
-const legacy = computed(() => agreementScope.value === 'legacy')
 const deviceFilters = computed(() => !['webui', 'exam_client'].includes(agreementScope.value))
-const scopeKinds = computed(() => [...clientKinds].filter(([kind]) => legacy.value || category.value.kinds.includes(kind)))
+const scopeKinds = computed(() => [...clientKinds].filter(([kind]) => category.value.kinds.includes(kind)))
 const recordsDescription = computed(() => {
-  if (legacy.value) return '历史通用协议的记录仅供查阅，无法确认的来源显示为未知。'
   if (agreementScope.value === 'webui') return 'WebUI 登录账号和匿名浏览器分别签收。浏览器签收不能代替账号签收。'
   if (agreementScope.value === 'exam_client') return '考试模式按脚本记录签收。协议过期后，需新建脚本指令并重新签收当前协议。'
-  return `未指定版本时，显示${scopeLabel.value}当前发布版本的记录。尚未同意表示没有该版本的同意记录。`
+  return `默认显示${scopeLabel.value}当前发布版本。用户 ID 可查当前绑定或首次签收的账号。未绑定表示暂无可核实的有效关联，旧设备再次验证后会更新。`
 })
+function currentUsers(row) {
+  if (!Array.isArray(row.boundUserIds) || !row.boundUserIds.length) return '未绑定'
+  return row.boundUserIds.every(validId) ? row.boundUserIds.join('、') : '无法确认'
+}
 const recordKey = (row, index) => [row.clientKind, row.deviceId, row.scriptId, row.userId, row.version, index].join(':')
 const matchesScope = value => value?.scope === undefined || value.scope === agreementScope.value
 const titles = { create: '新建协议草稿', edit: '编辑协议草稿', preview: '预览协议草稿', publish: '审阅并发布用户协议', delete: '删除协议草稿', release: '查看已发布协议（只读）', compare: '比较已发布协议（只读）', copy: '复制已发布协议到草稿箱' }
@@ -405,7 +407,7 @@ function clear() {
 }
 function changeScope(value) {
   if (value === agreementScope.value || dialog.value || contacts.saving || contacts.loading ||
-      !adminAgreementScopes.some(item => item.value === value)) return
+      !agreementScopes.some(item => item.value === value)) return
   agreementScope.value = value
   clearCategory()
   open()
@@ -667,7 +669,6 @@ async function loadComparison(target, owner, live) {
   }
 }
 function openDialog(mode, id, version) {
-  if (legacy.value && mode !== 'preview' && mode !== 'release') return
   if (dialog.value || (mode !== 'create' && !validId(id))) return
   const target = dialog.value = reactive({
     key: ++dialogKey, mode, id, version, detail: null, busy: false, error: '', reviewed: false,
@@ -686,7 +687,7 @@ function editPublishDraft(target) {
   openDialog('edit', target.id)
 }
 async function openDiagnosticsTemplate() {
-  if (dialog.value || legacy.value) return
+  if (dialog.value) return
   openDialog('create')
   const target = dialog.value, owner = capture()
   const live = () => owner() && dialog.value === target
@@ -706,7 +707,7 @@ async function openDiagnosticsTemplate() {
   }
 }
 function openDelete(row) {
-  if (dialog.value || legacy.value) return
+  if (dialog.value) return
   const ids = row ? [row.id] : drafts.rows.map(row => row.id).filter(id => selected.value.includes(id))
   if (!ids.length || !ids.every(validId)) return
   notice.value = ''
@@ -750,7 +751,7 @@ function lockUnconfirmed(target) {
   target.locked = true
 }
 async function commitDialog(target) {
-  if (!authorized.value || legacy.value || !target || dialog.value !== target || target.busy || target.locked || target.loading) return
+  if (!authorized.value || !target || dialog.value !== target || target.busy || target.locked || target.loading) return
   const selectedScope = agreementScope.value
   const { mode, id, form, detail } = target
   const saving = mode === 'create' || mode === 'edit'
@@ -813,7 +814,6 @@ async function commitDialog(target) {
 @media (max-width: 560px) {
   .agreement-scope { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .agreement-scope .ant-btn { padding-inline: 6px; min-height: 40px; }
-  .agreement-scope .ant-btn:last-child { grid-column: 1 / -1; }
 }
 .record-filter, .row-actions, .paging { display: flex; flex-wrap: wrap; gap: 8px; }
 .record-filter { align-items: start; gap: 12px; margin-bottom: 16px; }
@@ -834,6 +834,8 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: start; padding: 8px 12px; border-bottom: 1px solid var(--console-border); }
 th { white-space: nowrap; }
 .paging { align-items: center; justify-content: end; margin-top: 16px; }
+.device-principal { min-width: 11em; overflow-wrap: anywhere; }
+.device-principal small { display: block; color: var(--console-muted); margin-top: 2px; }
 .summary { overflow-wrap: anywhere; white-space: pre-wrap; min-width: 12ch; }
 .agreement-detail dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 12px 0; }
 .agreement-detail dd { margin: 0; overflow-wrap: anywhere; }
