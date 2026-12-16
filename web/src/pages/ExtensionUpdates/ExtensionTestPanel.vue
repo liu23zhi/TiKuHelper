@@ -1,5 +1,5 @@
 <template>
-  <ConsolePanel title="Windows 多浏览器测试模式" description="默认关闭。上传、替换和删除测试包不影响正式商店缓存。"
+  <ConsolePanel title="浏览器扩展测试包" description="仅限本机和局域网。启用测试模式后，Windows 客户端在多浏览器模式下新建会话时优先使用测试包。"
     class="test-package" :class="{ 'test-package--closed': !opened }" data-extension-test :aria-busy="!!busy">
     <template #actions>
       <a-tag v-if="state" :color="state.enabled ? 'warning' : 'default'" data-test-status>
@@ -12,7 +12,7 @@
     </template>
 
     <div :id="panelId" v-show="opened">
-      <p class="hint">仅供 EXE 通过本机回环或局域网私有 IPv4 地址测试。局域网 HTTP 不加密，需在 EXE 确认风险后才能发送访问令牌。</p>
+      <p class="hint">题库地址需使用 127.0.0.1 或局域网私有 IPv4 地址。局域网 HTTP 不加密，需在 EXE 确认风险后才能发送访问令牌。</p>
       <p v-if="busy === 'read'" role="status">正在读取测试包状态…</p>
       <a-alert v-if="error" type="error" show-icon role="alert" :message="error" />
       <p v-else-if="notice" role="status" class="feedback">{{ notice }}</p>
@@ -35,7 +35,7 @@
               <a-button size="small" data-test-copy-sha256 :disabled="!!busy" @click="copy('sha256')">复制 SHA-256</a-button>
             </dd>
           </dl>
-          <p class="hint">在 EXE 中核对上方下发包的 SHA-256。只有摘要一致才能使用当前测试包。</p>
+          <p class="hint">在 EXE 中核对下发包的 SHA-256。停用后，新会话恢复使用商店版，已打开的会话不受影响。</p>
           <div class="controls">
             <a-button :type="state.enabled ? 'default' : 'primary'" :disabled="!!busy || !!file || !canToggle" :loading="busy === 'toggle'"
               data-test-toggle @click="run('toggle')">{{ state.enabled ? '停用测试模式' : '启用测试模式' }}</a-button>
@@ -71,6 +71,7 @@ import { deleteExtensionTest, getExtensionTest, setExtensionTestEnabled, uploadE
 import { extensionTestFailure, formatExtensionSize, formatExtensionTime, normalizeExtensionTestState, validateExtensionTestFile, windowsBrowserSupport } from '@/utils/extensionUpdateHelpers.mjs'
 
 const props = defineProps({ isCurrent: { type: Function, required: true } })
+const emit = defineEmits(['enabledChange'])
 const fileId = 'extension-test-file-' + useId()
 const panelId = 'extension-test-panel-' + useId()
 const state = shallowRef(null), release = computed(() => state.value?.release)
@@ -129,16 +130,20 @@ async function run(action, event) {
         (action === 'toggle' && (next.enabled === previous.enabled || next.release?.sha256 !== previous.release.sha256)) ||
         (action === 'delete' && next.release)) throw new Error()
     state.value = next
+    emit('enabledChange', next.enabled)
     if (action === 'upload') notice.value = '测试包已更新，测试模式已关闭。请核对新摘要后再启用。'
     if (keyboardUpload) {
       await nextTick()
       if (current() && document.activeElement === document.body) digestText.value?.focus()
     }
-    if (action === 'toggle') notice.value = next.enabled ? '测试模式已启用。' : '测试模式已停用，测试包已保留。'
+    if (action === 'toggle') notice.value = next.enabled ? '测试模式已启用，评价返现不受影响。' : '测试模式已停用，测试包已保留。'
     if (action === 'delete') notice.value = '测试包已删除，测试模式已关闭。'
   } catch (failure) {
     if (!current()) return
-    if (action !== 'upload' || ![400, 413].includes(failure?.status)) state.value = null
+    if (action !== 'upload' || ![400, 413].includes(failure?.status)) {
+      state.value = null
+      emit('enabledChange', null)
+    }
     error.value = extensionTestFailure(failure)
   } finally {
     if (current()) {

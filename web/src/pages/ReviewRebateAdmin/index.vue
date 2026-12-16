@@ -1,6 +1,6 @@
 <template>
   <div class="console-page review-rebate-admin-page">
-    <ConsolePageHeading title="评价返现管理" description="配置活动与规则表，并复核用户提交的截图。Agent 打分只作建议，最终发放由这里决定。">
+    <ConsolePageHeading title="评价返现管理" description="按商店配置返现活动和赠金规则，查看提交记录并处理待审核申请。">
       <template #actions>
         <a-button :loading="loading" :disabled="!canManage() || loading || busy" @click="loadAll">刷新</a-button>
       </template>
@@ -23,7 +23,7 @@
       </section>
 
       <!-- ── 活动配置 ────────────────────────────────────────────── -->
-      <ConsolePanel title="活动配置" description="启用活动后开放用户入口。关闭所有活动后，侧栏隐藏「评价返现」。">
+      <ConsolePanel title="活动配置" description="请在「扩展更新 → 商店更新设置」配置对应商店的扩展 ID，并在此启用活动。扩展测试模式和商店自动检查开关不影响评价返现。">
         <!-- 零活动是正常状态，不是读取失败：全新部署第一次进来就是这里。
              用 info（不是 warning/error）告诉管理员「还没建过」，而不是让他以为系统坏了。 -->
         <a-alert
@@ -32,7 +32,7 @@
           show-icon
           class="status-alert"
           message="尚未创建评价返现活动"
-          description="填写下面的配置并保存即可创建。保存前用户端会一直显示「功能未开启」。"
+          description="填写下方配置并保存即可创建。活动启用且对应商店的扩展 ID 生效后，用户才能提交申请。"
         />
         <!-- 「保存被拒」的原因如果是功能缺口（而不是网络/后端故障），
              必须单独说清，否则管理员会反复重试并以为是偶发故障。 -->

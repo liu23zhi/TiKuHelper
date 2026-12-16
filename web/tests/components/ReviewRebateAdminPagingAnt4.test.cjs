@@ -67,6 +67,7 @@ test('manual claims pager retains applied filters and resets to page one on filt
       global: { plugins: [router, { install: registerConsoleUI }] },
     })
     await settle()
+    assert.match(wrapper.text(), /商店更新设置.*扩展 ID.*启用活动.*扩展测试模式.*不影响评价返现/)
     const chooseStatus = async label => {
       await wrapper.get('.claim-filter-form .ant-select-selector').trigger('mousedown')
       await settle()

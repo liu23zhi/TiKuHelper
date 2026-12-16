@@ -1,6 +1,6 @@
 <template>
   <div class="console-page extension-updates-page" :aria-busy="busy">
-    <ConsolePageHeading title="扩展更新" description="商店更新设置保存后立即生效。Windows 测试包单独管理。">
+    <ConsolePageHeading title="扩展更新" description="配置 Edge 和 Chrome 的商店更新，管理浏览器扩展测试包的下发。">
       <template #actions>
         <a-button :loading="loading" :disabled="!canManage() || saving || !!refreshing" :onClick="pageEntry.bind(load, false)">刷新状态</a-button>
         <a-button type="primary" :loading="saving" :disabled="!canManage() || busy || !loaded || !dirty || !!validationMessage" :onClick="pageEntry.bind(save)">保存配置</a-button>
@@ -9,8 +9,9 @@
     <RequestFailureAlert v-if="saveFailure" :key="saveFailureContextKey" :failure="saveFailure" :message="SAVE_FAILURE_MESSAGE" :busy="saving" :context-key="saveFailureContextKey" :is-current="isCurrentSaveFailure" />
     <a-alert v-else-if="errorMessage" type="error" show-icon :message="errorMessage" role="alert" />
     <a-alert v-if="!canManage()" type="warning" show-icon message="当前身份尚未确认或无扩展管理权限，请重新登录管理员账号。" />
-    <ExtensionTestPanel v-if="canManage()" :key="'test:' + pageEpoch" :is-current="capturePage()" />
-    <ConsolePanel :key="pageEpoch" title="商店更新设置" description="环境变量优先，其余设置从数据库读取。扩展 ID 留空可停用对应来源。">
+    <ExtensionTestPanel v-if="canManage()" :key="'test:' + pageEpoch" :is-current="capturePage()"
+      :onEnabledChange="pageEntry.bind(enabled => testEnabled = enabled)" />
+    <ConsolePanel :key="pageEpoch" title="商店更新设置" :description="storeDescription">
       <a-spin :spinning="loading">
         <a-form :model="form" layout="vertical" :disabled="!canManage() || busy || !loaded" :onFinish="pageEntry.bind(save)">
           <div class="extension-config-grid">
@@ -32,18 +33,22 @@
               <template #help><span v-if="configValidation.field === 'intervalMinutes'" :id="validationIdPrefix + '-interval-error'" role="alert">{{ configValidation.message }}</span></template>
             </a-form-item>
             <a-form-item label="Edge 扩展 ID" html-for="extension-edge-id" :validate-status="configValidation.field === 'edgeId' ? 'error' : undefined">
-              <a-input id="extension-edge-id" :aria-invalid="configValidation.field === 'edgeId' ? 'true' : undefined" :aria-describedby="configValidation.field === 'edgeId' ? validationIdPrefix + '-edge-error' : undefined" :value="form.edgeId" :onUpdate:value="pageEntry.bind(updateField, 'edgeId')" :disabled="busy || !loaded || environmentOverrides.edgeId" :maxlength="32" allow-clear placeholder="Edge 商店扩展 ID" />
+              <a-input id="extension-edge-id" :aria-invalid="configValidation.field === 'edgeId' ? 'true' : undefined" :aria-describedby="configValidation.field === 'edgeId' ? validationIdPrefix + '-edge-error' : validationIdPrefix + '-store-links'" :value="form.edgeId" :onUpdate:value="pageEntry.bind(updateField, 'edgeId')" :disabled="busy || !loaded || environmentOverrides.edgeId" :maxlength="32" allow-clear placeholder="Edge 商店扩展 ID" />
               <p v-if="environmentOverrides.edgeId" class="field-hint">由环境变量 EXTENSION_EDGE_ID 控制，修改后需重启服务。</p>
               <template #help><span v-if="configValidation.field === 'edgeId'" :id="validationIdPrefix + '-edge-error'" role="alert">{{ configValidation.message }}</span></template>
             </a-form-item>
             <a-form-item label="Chrome 扩展 ID" html-for="extension-chrome-id" :validate-status="configValidation.field === 'chromeId' ? 'error' : undefined">
-              <a-input id="extension-chrome-id" :aria-invalid="configValidation.field === 'chromeId' ? 'true' : undefined" :aria-describedby="configValidation.field === 'chromeId' ? validationIdPrefix + '-chrome-error' : undefined" :value="form.chromeId" :onUpdate:value="pageEntry.bind(updateField, 'chromeId')" :disabled="busy || !loaded || environmentOverrides.chromeId" :maxlength="32" allow-clear placeholder="未配置时不检查 Chrome 来源" />
+              <a-input id="extension-chrome-id" :aria-invalid="configValidation.field === 'chromeId' ? 'true' : undefined" :aria-describedby="configValidation.field === 'chromeId' ? validationIdPrefix + '-chrome-error' : validationIdPrefix + '-store-links'" :value="form.chromeId" :onUpdate:value="pageEntry.bind(updateField, 'chromeId')" :disabled="busy || !loaded || environmentOverrides.chromeId" :maxlength="32" allow-clear placeholder="Chrome 商店扩展 ID" />
               <p v-if="environmentOverrides.chromeId" class="field-hint">由环境变量 EXTENSION_CHROME_ID 控制，修改后需重启服务。</p>
               <template #help><span v-if="configValidation.field === 'chromeId'" :id="validationIdPrefix + '-chrome-error'" role="alert">{{ configValidation.message }}</span></template>
             </a-form-item>
           </div>
           <a-alert v-if="validationMessage" type="warning" show-icon :message="validationMessage" />
           <p v-else-if="dirty" class="field-hint" role="status">配置尚未保存，请先保存再检查更新。</p>
+          <p :id="validationIdPrefix + '-store-links'" class="field-hint">
+            <strong>评价返现</strong>使用生效的商店扩展 ID 生成评价链接，不受测试模式或自动检查开关影响。
+            清空可编辑的 ID 并保存，会停用对应商店的更新和返现入口。
+          </p>
         </a-form>
       </a-spin>
     </ConsolePanel>
@@ -88,6 +93,12 @@ const intervalMaximum = computed(() => Math.floor(EXTENSION_INTERVAL_MAX_MINUTES
 const intervalStep = computed(() => 1)
 let active = true, loadVersion = 0
 const pageEpoch = ref(0)
+// The test panel loads on demand. Until it confirms the status, explain
+// the scope without assuming that the server is in either mode.
+const testEnabled = ref(null)
+const storeDescription = computed(() => testEnabled.value
+  ? '测试模式已启用。商店更新对使用测试包的会话不生效，其他客户端仍可获取商店版。'
+  : '自动检查和手动检查只更新商店版，不会替换测试包。环境变量优先于页面设置。')
 const { currentUser } = useCurrentUserDisplay()
 function canManage() {
   const id = Number(currentUser.value?.id)
@@ -97,6 +108,7 @@ function canManage() {
 function clearOwned() {
   retireSaveDraft()
   loadVersion += 1; pageEpoch.value += 1
+  testEnabled.value = null
   Object.assign(form, normalizeExtensionConfig())
   const interval = splitExtensionInterval(form.intervalMinutes)
   intervalValue.value = interval.value; intervalUnit.value = interval.unit

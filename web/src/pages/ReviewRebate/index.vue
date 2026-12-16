@@ -1,6 +1,6 @@
 <template>
   <div class="console-page review-rebate-page">
-    <ConsolePageHeading title="评价返现" description="提交商店评价截图，审核通过后发放赠金；同一商店同时只能有一条待审核提交，被拒绝后才能再次提交。">
+    <ConsolePageHeading title="评价返现" description="请通过本页的正式商店链接发表评价并提交截图。审核通过后按活动规则发放赠金。扩展测试模式不影响申请、审核或赠金发放。">
       <template #actions>
         <a-button :loading="loading" :disabled="loading" @click="loadAll">刷新</a-button>
       </template>
@@ -76,7 +76,7 @@
           <a-descriptions-item label="每账号可领次数">{{ maxClaimsText }}</a-descriptions-item>
         </a-descriptions>
         <p class="hint">
-          提交前请先在商店条目下发表真实评价，并截取能看清星数与评价正文的图。
+          请提交本人真实评价的截图，确保星数和评价正文清晰可见。
         </p>
       </ConsolePanel>
 
@@ -144,7 +144,7 @@
           -->
 
           <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-          <p v-if="blockedByPending && enabled" class="form-error" role="alert">该商店已有一条提交正在审核，请等待审核结果；被明确拒绝后才能重新提交。</p>
+          <p v-if="blockedByPending && enabled" class="form-error" role="alert">该商店已有一条提交正在审核，请等待审核结果。</p>
           <p v-else-if="limitReached && enabled" class="form-error" role="alert">已达到每账号的领取上限，暂时无法继续提交。</p>
 
           <a-space wrap>
@@ -397,7 +397,7 @@ export default {
     ))
     const closedReason = computed(() => (programReadable.value
       ? '当前评价返现活动已暂停，暂时无法提交。管理员重新开放后，点击刷新即可继续。'
-      : '当前站点未开放评价返现。管理员保存开启活动后，点击刷新即可在下方提交。'))
+      : '当前站点未开放评价返现。活动开放后，点击刷新即可在下方提交。'))
     const closedTitle = computed(() => (programReadable.value ? '评价返现活动已暂停' : '评价返现尚未开放'))
 
     // entryDisabled：关闭态、「提交中」、「达上限」三者之一即禁用。
@@ -408,7 +408,7 @@ export default {
     const reminderError = computed(() => canRemind.value && reminderFailure.value?.claimId === pendingClaimId.value ? reminderFailure.value.message : '')
     const entryDisabled = computed(() => !enabled.value || submitting.value || limitReached.value || blockedByPending.value || switchingSource.value)
     const entryDescription = computed(() => (enabled.value
-      ? '必填 1 张截图（PNG / JPEG，≤ 5 MB）。同一商店同时只能提交一条，审核结束（被拒绝）后才能再次提交。'
+      ? '每个商店同时只能有一条待审核申请。申请被拒绝后可以重新提交。'
       : '当前不可提交。开放后本区域即为提交入口，无需重新进入本页。'))
 
     const claimColumns = [
@@ -721,6 +721,7 @@ export default {
 <style scoped>
 .page-alert, .status-alert { margin-bottom: 16px; }
 .program-descriptions { margin-bottom: 12px; }
+.store-entry-actions { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 .store-link { overflow-wrap: anywhere; }
 .claim-summary { margin: 16px 0; }
 .summary-label { color: var(--console-muted); font-size: 14px; }

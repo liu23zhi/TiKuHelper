@@ -77,6 +77,8 @@ test('单一开放商店也显示商店全名并给出前往入口', async () =>
   await open()
 
   const entry = page.get('[data-store-entry]')
+  assert.match(page.get('.console-page-heading').text(), /正式商店链接.*测试模式不影响申请、审核或赠金发放/)
+  assert.match(page.get('[data-submit-entry]').text(), /每个商店同时只能有一条待审核申请.*被拒绝后可以重新提交/)
   assert.match(entry.text(), /Microsoft Edge 扩展商店/)
   const link = entry.get('a')
   assert.equal(link.attributes('href'), 'https://example.com/edge')
