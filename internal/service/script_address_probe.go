@@ -92,12 +92,28 @@ func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (Scr
 
 func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) (ScriptAddressInspection, error) {
 	var result ScriptAddressInspection
-	script, short, address, err := findScriptAddressProbe(fresh, host, path)
-	if err != nil {
-		return result, err
-	}
-	if script.UserID != userID {
-		return result, ErrScriptNotFound
+	var script entity.UserScript
+	var short bool
+	var address string
+	if id, ok := ParseScriptLongAddressPath(path); ok {
+		// This is a read-only resource. Never accept it in the anonymous
+		// locator resolver or treat the submitted host as a service origin.
+		err := fresh.Where("id = ? AND user_id = ? AND enabled = ? AND deleted_at IS NULL", id, userID, true).Take(&script).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return result, ErrScriptNotFound
+		}
+		if err != nil {
+			return result, err
+		}
+	} else {
+		var err error
+		script, short, address, err = findScriptAddressProbe(fresh, host, path)
+		if err != nil {
+			return result, err
+		}
+		if script.UserID != userID {
+			return result, ErrScriptNotFound
+		}
 	}
 	now := time.Now()
 	status, windows := storedScriptAuthorizationStatus(script, short, now)
@@ -145,6 +161,14 @@ func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) 
 	if short {
 		expires = script.ShortEntryExpiresAt
 	}
+	result = ScriptAddressInspection{
+		MaskedIdentity: fmt.Sprintf("****%03d", script.ID%1000), Status: status, Occupancy: occupancy,
+		ExpiresAt: scriptAuthorizationDisplayExpiry(expires, windows, now),
+	}
+	return result, nil
+}
+
+func scriptAuthorizationDisplayExpiry(expires *time.Time, windows []ScriptAuthorizationWindow, now time.Time) *string {
 	if len(windows) != 0 {
 		// Display the current or next window's expiry, never claim that the
 		// interval between independently configured windows is still active.
@@ -156,14 +180,11 @@ func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) 
 			}
 		}
 	}
-	result = ScriptAddressInspection{
-		MaskedIdentity: fmt.Sprintf("****%03d", script.ID%1000), Status: status, Occupancy: occupancy,
+	if expires == nil {
+		return nil
 	}
-	if expires != nil {
-		formatted := expires.UTC().Format(time.RFC3339)
-		result.ExpiresAt = &formatted
-	}
-	return result, nil
+	formatted := expires.UTC().Format(time.RFC3339)
+	return &formatted
 }
 
 // findScriptAddressProbe is shared by anonymous availability and the owned

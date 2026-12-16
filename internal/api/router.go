@@ -194,6 +194,13 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/script-activation-codes/redeem", controller.Auth, controller.RedeemScriptActivationCode)
 	apiRouter.GET("/script-versions/:id/download", controller.Auth, controller.DownloadScriptVersion)
 	apiRouter.GET("/scripts", controller.Auth, controller.ScriptList)
+	// Gin requires the wildcard name of the existing GET /scripts/:shortCode/bootstrap.
+	// Here it is a numeric script ID. Register the slash variant to reject
+	// it explicitly instead of redirecting before the site middleware runs.
+	for _, path := range []string{"/scripts/:shortCode/long-address", "/scripts/:shortCode/long-address/"} {
+		apiRouter.GET(path, controller.Auth, controller.ReadScriptLongAddress)
+		apiRouter.HEAD(path, controller.Auth, controller.ReadScriptLongAddress)
+	}
 	apiRouter.POST("/scripts", controller.Auth, controller.CreateScript)
 	apiRouter.PUT("/scripts/:id", controller.Auth, controller.UpdateScript)
 	apiRouter.PUT("/scripts/:id/short-authorization", controller.Auth, controller.ConfigureScriptShortAuthorization)

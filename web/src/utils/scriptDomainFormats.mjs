@@ -1,4 +1,4 @@
-// 脚本域名的「格式模板 + 占位输入」模型（诉求 ④ / ⑤）。
+// 短地址的「格式模板 + 占位输入」模型（诉求 ④ / ⑤）。
 //
 // 与 Go 侧 internal/service/script_domain_format.go **逐条对齐**：
 // 解析规则、匹配边界、拼装顺序、校验规则都必须一致。两处若漂移，
@@ -15,9 +15,51 @@
 const FORMAT_WILDCARD = 'wildcard'
 const FORMAT_PATH = 'path'
 
+// The optional HTTPS presentation origin is independent of short templates.
+// Validate the raw authority first. URL() alone would normalize some paths,
+// alternate IPv4 notations and empty credentials into another valid URL.
+export function normalizeScriptServerAddress(value) {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (!raw) return ''
+  const match = /^(?:https:\/\/)?(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]+))?\/?$/i.exec(raw)
+  if (!match) return null
+  const host = match[1].toLowerCase().replace(/\.$/, '')
+  if (!host.startsWith('[') && (host.length > 253 || !host.split('.').every(
+    label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label),
+  ))) return null
+  const port = match[2] === undefined ? 443 : Number(match[2])
+  if (port < 1 || port > 65535) return null
+
+  let name
+  try { name = new URL('https://' + host).hostname } catch { return null }
+  if (!host.startsWith('[') && name !== host) return null
+  // Match the API's decimal representation of IPv4-mapped IPv6 literals.
+  const mapped = /^\[::ffff:([0-9a-f]+):([0-9a-f]+)\]$/.exec(name)
+  if (mapped) {
+    const [high, low] = mapped.slice(1).map(group => Number.parseInt(group, 16))
+    name = [high >> 8, high & 255, low >> 8, low & 255].join('.')
+  }
+  if (name === '0.0.0.0' || name === '[::]') return null
+  return 'https://' + name + (port === 443 ? '' : ':' + port)
+}
+
+// Only display the API's read-only address for the exact row. Never derive
+// it from a launcher, credentials, the current browser host or a form draft.
+export function readScriptLongAddress(record, savedOrigin = '') {
+  const value = record?.longAddress
+  const id = Number(record?.id)
+  if (typeof value !== 'string' || !Number.isSafeInteger(id) || id < 1) return ''
+  const suffix = '/api/scripts/' + id + '/long-address'
+  if (!value.endsWith(suffix)) return ''
+  const origin = value.slice(0, -suffix.length)
+  if (!origin || (savedOrigin && savedOrigin !== origin) || normalizeScriptServerAddress(origin) !== origin) return ''
+  return value
+}
+
 // Public hints only: deployment aliases and the administrator's private deny
-// list are checked by the server. Local authorities are always reserved from
-// script allocation but remain valid WebUI/API hosts.
+// list are checked by the server. Local authorities stay reserved from
+// short address allocation but remain valid WebUI/API hosts.
 export function isBuiltinScriptHostReserved(address) {
   if (!address) return false
   let url

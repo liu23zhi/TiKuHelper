@@ -143,7 +143,8 @@ type UpdateUserScriptInput struct {
 }
 
 type ScriptListItem struct {
-	AgreementSigned bool `gorm:"-" json:"agreementSigned"`
+	LongAddress     string `gorm:"-" json:"longAddress"`
+	AgreementSigned bool   `gorm:"-" json:"agreementSigned"`
 	entity.UserScript
 	Username              string                        `json:"username,omitempty"`
 	Version               string                        `json:"version"`
@@ -451,7 +452,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 			return err
 		}
 		if input.LauncherOrigin != nil {
-			baseDomain, locator, useWildcard, err = generateScriptLauncherAddress(tx, input.DomainFormat, *input.LauncherOrigin)
+			baseDomain, locator, useWildcard, err = generateScriptLauncherAddress(tx, authorizationSettings, input.DomainFormat, *input.LauncherOrigin)
 			if err != nil {
 				return err
 			}
@@ -572,7 +573,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 				return err
 			}
 		}
-		result = decorateScriptItem(ScriptListItem{UserScript: script, Username: user.Username, Version: version.Version, VersionSHA256: version.SHA256})
+		result = decorateScriptItem(ScriptListItem{UserScript: script, Username: user.Username, Version: version.Version, VersionSHA256: version.SHA256}, authorizationSettings)
 		result.LauncherAuthorization = scriptLauncherAuthorizationView(script)
 		if mode == entity.ScriptBillingModeEscrow {
 			if err := attachScriptEscrowBalanceWithDB(tx, &result); err != nil {
@@ -635,7 +636,7 @@ func loadScriptListItemWithDB(db *gorm.DB, scriptID, userID int32) (ScriptListIt
 	if err := attachScriptEscrowBalanceWithDB(db, &item); err != nil {
 		return ScriptListItem{}, err
 	}
-	item = decorateScriptItem(item)
+	item = decorateScriptItem(item, scriptDisplaySettings(db))
 	item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript)
 	item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript)
 	items := []ScriptListItem{item}
@@ -692,8 +693,9 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 			escrowByID[balance.ScriptID] = balance
 		}
 	}
+	settings := scriptDisplaySettings(db)
 	for i := range result {
-		result[i] = decorateScriptItem(result[i])
+		result[i] = decorateScriptItem(result[i], settings)
 		if balance, ok := escrowByID[result[i].ID]; ok && balance.UserID == result[i].UserID {
 			result[i].EscrowAvailableMicros = &balance.AvailableMicros
 			result[i].EscrowBalance = formatScriptEscrowMicros(balance.AvailableMicros)
@@ -871,7 +873,7 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		if err := tx.Table(entity.TableNameUserScript+" AS user_scripts").Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").Joins("LEFT JOIN users ON users.id = user_scripts.user_id").Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").Where("user_scripts.id = ?", script.ID).First(&item).Error; err != nil {
 			return err
 		}
-		item = decorateScriptItem(item)
+		item = decorateScriptItem(item, scriptDisplaySettings(tx))
 		if !scriptAgreementCurrent(tx, item.UserScript) {
 			item.AgreementSigned = false
 			item.Command, item.CompatibilityCommand, item.DownloadURL, item.Instruction = "", "", "", ""
@@ -1331,7 +1333,18 @@ func BuildManagedScriptTextLoader(address, header, credential string) string {
 		"try{if([int]$r.StatusCode -ne 200){throw 'Script response rejected'};$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};iex $body"
 }
 
-func decorateScriptItem(item ScriptListItem) ScriptListItem {
+// Display configuration cannot grant access. If it is unreadable, omit the
+// address instead of preventing a list read, an edit or an idempotent replay.
+func scriptDisplaySettings(db *gorm.DB) ScriptDomainSettings {
+	settings, err := GetScriptDomainSettingsWithDB(db)
+	if err != nil {
+		return ScriptDomainSettings{}
+	}
+	return settings
+}
+
+func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) ScriptListItem {
+	item.LongAddress = settings.LongAddress(item.ID)
 	item.AgreementSigned = scriptAgreementSigned(item.UserScript)
 	item.Command = BuildScriptCommand(item.UserScript)
 	item.CompatibilityCommand = BuildScriptCompatibilityCommand(item.UserScript)
@@ -1421,7 +1434,7 @@ func ResolvePublicScriptWithDB(db *gorm.DB, requestHost, requestPath string) (en
 	if err != nil {
 		return entity.UserScript{}, err
 	}
-	if settings.validateHostNotDenied(host) != nil || !authorizeScriptPublicPath(settings.Formats(), domain, cleanPath) {
+	if settings.validateHostNotDenied(host) != nil || !authorizeScriptPublicPath(settings.issuerPolicy().Formats(), domain, cleanPath) {
 		return entity.UserScript{}, ErrScriptNotFound
 	}
 	return script, nil

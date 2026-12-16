@@ -134,27 +134,38 @@
       </a-collapse>
     </ConsolePanel>
 
-    <!-- 诉求 ④：域名语法重写为 `*.a.com`（泛域名）/ `a.com/*`（路径通配，可指定端口），旧格式全部舍弃。
-         `AllowWildcard` 开关被删除：泛域名是否可用由「列表里有没有 *.a.com」直接表达，
-         两个开关表达同一件事必然出现互相矛盾的状态。 -->
-      <ConsolePanel v-if="isAdmin" title="脚本可用域名" description="每行一条。长命令地址由服务端按配置生成。留空时使用当前站点的非根路径。">
-      <a-textarea :id="fieldId('domains')" :value="domainText" :onUpdate:value="pageEntry.bind(setDomainText)" aria-label="脚本允许域名格式" :rows="4" placeholder="每行一条，例如：&#10;*.example.test&#10;example.test/*&#10;example.test:8443/*" :disabled="domainSaving || !domainReady" />
-      <p class="hint">
-        <strong>*.example.test</strong> 使用独立子域名，例如 <code>a.example.test/</code>；根路径按访问的主机名区分。
-        <strong>example.test/*</strong> 使用同一主机下的非根路径；也可填 <code>example.test:8443/*</code>，仅匹配指定端口下的非根路径。不填写协议。
-        未被脚本占用的主机名仍可访问管理界面与常规 API；已占用的独立脚本主机名只提供脚本入口。
-      </p>
-      <div class="denied-domain-field">
+    <ConsolePanel v-if="isAdmin" title="脚本地址设置" description="长地址用于登录后查询脚本状态，短地址沿用下方域名规则。修改服务器地址不会更改已签发的启动命令。">
+      <div class="domain-field">
+        <label :for="fieldId('serverAddress')">长地址服务器地址</label>
+        <a-input :id="fieldId('serverAddress')" :value="serverAddress" :onUpdate:value="pageEntry.bind(setServerAddress)"
+          aria-label="长地址服务器地址" :aria-invalid="!!serverAddressError" :aria-describedby="fieldId('serverAddressHint')"
+          placeholder="https://example.test:8443" :disabled="domainSaving || !domainReady" autocomplete="off" />
+        <p v-if="serverAddressError" :id="fieldId('serverAddressHint')" class="form-error" role="alert">{{ serverAddressError }}</p>
+        <p v-else :id="fieldId('serverAddressHint')" class="hint">
+          支持域名、IPv4 或方括号内的 IPv6，可指定端口。省略协议时使用 HTTPS。只填写服务器地址，不含路径。
+        </p>
+      </div>
+      <div class="domain-field">
+        <label :for="fieldId('domains')">短地址可用域名</label>
+        <a-textarea :id="fieldId('domains')" :value="domainText" :onUpdate:value="pageEntry.bind(setDomainText)" aria-label="短地址可用域名" :rows="4" placeholder="每行一条，例如：&#10;*.example.test&#10;example.test/*&#10;example.test:8443/*" :disabled="domainSaving || !domainReady" />
+        <p class="hint">
+          每行一条，不填写协议。留空时使用当前站点的非根路径。
+          <strong>*.example.test</strong> 使用独立子域名，例如 <code>a.example.test/</code>。
+          <strong>example.test/*</strong> 使用同一主机下的非根路径。<code>example.test:8443/*</code> 仅匹配指定端口下的非根路径。
+          未被脚本占用的主机名仍可访问管理界面与常规 API。已占用的独立脚本主机名只提供脚本入口。
+        </p>
+      </div>
+      <div class="domain-field denied-domain-field">
         <label :for="fieldId('deniedDomains')">禁止设置的域名</label>
         <a-textarea :id="fieldId('deniedDomains')" :value="deniedDomainText" :onUpdate:value="pageEntry.bind(setDeniedDomainText)" aria-label="禁止设置的域名" :rows="4" placeholder="每行一条，例如：&#10;api.example.test&#10;*.internal.example.test" :disabled="domainSaving || !domainReady" />
         <p class="hint">每行填写完整域名或最左通配域名，不含协议、端口或路径。<code>*.internal.example.test</code> 只匹配它的子域名。</p>
         <p class="hint">如需保留某个主机名供站点使用，可在此禁止脚本使用该域名，或通过部署配置 <code>siteHosts</code> 保留它的根地址。</p>
-        <p class="hint"><code>localhost</code>、其子域名、<code>localhost.localdomain</code>、回环 IP 和未指定 IP 内置禁止用于脚本，仍可访问管理界面与常规 API。</p>
+        <p class="hint"><code>localhost</code>、其子域名、<code>localhost.localdomain</code>、回环 IP 和未指定 IP 不能分配给短地址，仍可访问管理界面与常规 API。</p>
         <p class="hint">禁止规则仅限制脚本，优先于可用规则，两份列表可交叠。保存后对新命令和已有命令立即生效。</p>
       </div>
       <a-alert v-if="domainError" type="error" show-icon :message="domainError" class="page-alert" role="alert" />
       <a-space wrap class="domain-settings-actions">
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty || !!serverAddressError" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
       </a-space>
     </ConsolePanel>
 
@@ -168,7 +179,7 @@
             <a-switch :id="fieldId('shortForever')" :checked="allowShortNeverExpire" :disabled="!domainReady || domainSaving" :onUpdate:checked="pageEntry.bind(setExpiryPolicy, 'short')" />
           </a-form-item>
         </div>
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty || !!serverAddressError" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
       </a-form>
     </ConsolePanel>
 
@@ -223,7 +234,7 @@
         :message="'脚本「' + notice.scriptName + '」：' + notice.message"
         :description="notice.hint"
       />
-      <ConsoleTableShell label="脚本指令列表">
+      <ConsoleTableShell ref="scriptTableShell" label="脚本指令列表">
         <a-table bordered table-layout="fixed" :data-source="rows" :columns="columns" :loading="loading" :pagination="false" row-key="id" :scroll="{ x: tableScrollX }">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
@@ -232,30 +243,40 @@
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
             </template>
             <span v-else-if="column.key === 'owner'">{{ record.ownerName || '-' }}</span>
-            <div v-else-if="column.key === 'command'" class="command-cell">
-              <span v-if="record.agreementSigned === false" class="table-hint">考试模式协议未签收或已过期，无法启动。请新建脚本指令，重新签收当前协议。</span>
-              <template v-else-if="isOwnScript(record)">
-              <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。</span>
-              <span v-else class="table-hint">长命令</span>
-              <code v-if="!isScriptRunConsumed(record)">{{ mayCopyCommand(record) ? buildScriptCommand(record) : buildScriptDownloadURL(record) || '暂无地址' }}</code>
-              <span v-if="record.scheme === 'http'" class="table-hint">授权指令仅支持 HTTPS</span>
-              <a-space wrap class="command-actions">
-                <a-button size="small" :onClick="pageEntry.bind(copyCommand, record)" :disabled="!mayCopyCommand(record)">复制长命令</a-button>
-                <a-button size="small" :onClick="pageEntry.bind(openShortAuthorization, record, 'full')" :disabled="isScriptRunConsumed(record) || isEscrowClosing(record) || record.scheme !== 'https'">长命令授权设置</a-button>
-              </a-space>
-              <template v-if="record.shortAuthorization?.address && buildScriptShortCommand(record)">
-                <span class="table-hint">短命令</span>
-                <code>{{ buildScriptShortCommand(record) }}</code>
-              </template>
-              <a-space wrap class="command-actions">
-                <a-button size="small" :onClick="pageEntry.bind(openShortAuthorization, record, 'short')" :disabled="isScriptRunConsumed(record) || isEscrowClosing(record) || record.scheme !== 'https'">{{ record.shortAuthorization?.address ? '短命令授权设置' : '生成短命令' }}</a-button>
-                <a-button v-if="record.shortAuthorization?.address" size="small" :disabled="isEscrowClosing(record) || !buildScriptShortCommand(record)" :onClick="pageEntry.bind(copyShortRecordCommand, record)">复制短命令</a-button>
-              </a-space>
-              <span v-if="record.launcherAuthorization" class="table-hint">长命令 · {{ shortAuthorizationStatus(record.launcherAuthorization.status) }} · {{ authorizationUsesText(record.launcherAuthorization) }}<template v-if="record.launcherAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.launcherAuthorization.expiresAt) }}</template></span>
-              <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
-              </template>
-              <span v-else class="table-hint">命令与授权仅脚本所有者可查看</span>
-            </div>
+            <template v-else-if="column.key === 'command'">
+              <div class="long-address" data-script-long-address>
+                <div class="long-address-title">
+                  <strong>长地址</strong>
+                  <a-button v-if="longAddress(record)" size="small" data-script-copy-address :onClick="pageEntry.bind(copyLongAddress, record)">复制长地址</a-button>
+                </div>
+                <code v-if="longAddress(record)">{{ longAddress(record) }}</code>
+                <span class="table-hint">{{ longAddressHint(record) }}</span>
+              </div>
+              <div class="command-cell">
+                <span v-if="record.agreementSigned === false" class="table-hint">考试模式协议未签收或已过期，无法启动。请新建脚本指令，重新签收当前协议。</span>
+                <template v-else-if="isOwnScript(record)">
+                  <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。</span>
+                  <span v-else class="table-hint">长命令</span>
+                  <code v-if="!isScriptRunConsumed(record)">{{ mayCopyCommand(record) ? buildScriptCommand(record) : buildScriptDownloadURL(record) || '暂无地址' }}</code>
+                  <span v-if="record.scheme === 'http'" class="table-hint">授权指令仅支持 HTTPS</span>
+                  <a-space wrap class="command-actions">
+                    <a-button size="small" :onClick="pageEntry.bind(copyCommand, record)" :disabled="!mayCopyCommand(record)">复制长命令</a-button>
+                    <a-button size="small" :onClick="pageEntry.bind(openShortAuthorization, record, 'full')" :disabled="isScriptRunConsumed(record) || isEscrowClosing(record) || record.scheme !== 'https'">长命令授权设置</a-button>
+                  </a-space>
+                  <template v-if="record.shortAuthorization?.address && buildScriptShortCommand(record)">
+                    <span class="table-hint">短命令</span>
+                    <code>{{ buildScriptShortCommand(record) }}</code>
+                  </template>
+                  <a-space wrap class="command-actions">
+                    <a-button size="small" :onClick="pageEntry.bind(openShortAuthorization, record, 'short')" :disabled="isScriptRunConsumed(record) || isEscrowClosing(record) || record.scheme !== 'https'">{{ record.shortAuthorization?.address ? '短命令授权设置' : '生成短命令' }}</a-button>
+                    <a-button v-if="record.shortAuthorization?.address" size="small" :disabled="isEscrowClosing(record) || !buildScriptShortCommand(record)" :onClick="pageEntry.bind(copyShortRecordCommand, record)">复制短命令</a-button>
+                  </a-space>
+                  <span v-if="record.launcherAuthorization" class="table-hint">长命令 · {{ shortAuthorizationStatus(record.launcherAuthorization.status) }} · {{ authorizationUsesText(record.launcherAuthorization) }}<template v-if="record.launcherAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.launcherAuthorization.expiresAt) }}</template></span>
+                  <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
+                </template>
+                <span v-else class="table-hint">命令与授权仅脚本所有者可查看</span>
+              </div>
+            </template>
             <div v-else-if="column.key === 'billing'">
               <span>{{ scriptBillingText(record) }}</span>
               <p v-if="record.billingMode === 'escrow' && scriptEscrowBalanceText(record)" class="table-hint">当前冻结余额 ¥{{ scriptEscrowBalanceText(record) }}</p>
@@ -284,16 +305,9 @@
     <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="760px" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: !editing && !scriptSigned }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
       <div ref="modalSurface" :onInputCapture="editorEntry.guardNative" :onChangeCapture="editorEntry.guardNative" :onClickCapture="editorEntry.guardNative" :onKeydownCapture="editorEntry.guardNative">
       <a-form layout="vertical" :model="form" :disabled="saving">
-        <div class="form-grid">
-          <a-form-item label="脚本名称" :html-for="fieldId('name')" required>
-            <a-input :id="fieldId('name')" :value="form.name" :onUpdate:value="editorEntry.bind(setFormField, 'name')" :maxlength="80" placeholder="例如：超星答题助手" />
-          </a-form-item>
-          <a-form-item v-if="!editing && domainFormatOptions.length > 1" label="长命令地址格式" :html-for="fieldId('domainFormat')">
-            <a-select :id="fieldId('domainFormat')" :value="form.domainFormat || domainFormatOptions[0].raw" :onUpdate:value="editorEntry.bind(setFormField, 'domainFormat')">
-              <a-select-option v-for="option in domainFormatOptions" :key="option.raw" :value="option.raw">{{ option.raw }}</a-select-option>
-            </a-select>
-          </a-form-item>
-        </div>
+        <a-form-item label="脚本名称" :html-for="fieldId('name')" required>
+          <a-input :id="fieldId('name')" :value="form.name" :onUpdate:value="editorEntry.bind(setFormField, 'name')" :maxlength="80" placeholder="例如：超星答题助手" />
+        </a-form-item>
         <ConsolePanel title="脚本交互设置" class="billing-panel">
           <div v-if="initialInteractionState === 'loading'" role="status" class="hint">正在读取管理员预置的交互设置…</div>
           <div v-else-if="initialInteractionState === 'error'" role="status" class="hint">
@@ -434,8 +448,9 @@
             <a-button :onClick="editorEntry.bind(loadScriptAgreement)">重试读取</a-button>
           </div>
         </ConsolePanel>
-        <ConsolePanel title="长命令地址" description="保存后生成随机 HTTPS 长地址，可在列表复制长命令。" class="preview-panel">
-          <div class="command-preview"><code>{{ editingAddress || '保存后自动生成 HTTPS 地址' }}</code></div>
+        <ConsolePanel title="长地址" :description="longAddressHint(editingRecord)" class="preview-panel">
+          <div v-if="longAddress(editingRecord)" class="command-preview"><code>{{ longAddress(editingRecord) }}</code></div>
+          <p v-else-if="!editing && savedServerAddress" class="hint">服务器 {{ savedServerAddress }} · 保存后可在列表复制长地址。</p>
         </ConsolePanel>
       </a-form>
       <a-alert v-if="saveError" type="error" show-icon :message="saveError" />
@@ -550,7 +565,7 @@ import { getScriptCreationAgreement, createScript, deleteScript, destroyScriptCl
 import { isRedeemableScriptCode, isScriptRunConsumed, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
-import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
+import { normalizeScriptServerAddress, readScriptLongAddress, parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
 import { describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -619,7 +634,7 @@ const allowFullNeverExpire = ref(true), allowShortNeverExpire = ref(false)
 const savedExpiryPolicy = ref('true:false')
 const authorizationAllowsForever = computed(() => shortAuthorizationMode.value === 'full' ? allowFullNeverExpire.value : allowShortNeverExpire.value)
 let alive = true, mounted = false, epoch = 0, readTicket = 0, domainRevision = 0, retry = null
-let closingPollTimer
+let closingPollTimer, formatReadTicket = 0
 const principal = () => {
   const user = currentUser.value, id = Number(user?.id)
   return Number.isSafeInteger(id) && id > 0 && !['disabled', '0'].includes(String(user?.status ?? 'enabled'))
@@ -704,6 +719,14 @@ const skipBindingCheck = ref(false)
 // 用错会表现为「按钮在别的视图里有、在自己要用的视图里消失」。
 const showSkipBindingButton = computed(() => shouldShowSkipBindingButton({ isAdmin: isAdminUser(currentUser.value) }))
 const summary = reactive({ total: 0, enabled: 0, reserved: 0, escrowBalance: null })
+const serverAddress = ref(''), savedServerAddress = ref('')
+const normalizedServerAddress = computed(() => normalizeScriptServerAddress(serverAddress.value))
+const serverAddressError = computed(() => {
+  if (!isAdmin.value) return ''
+  if (normalizedServerAddress.value === null) return '请填写有效的 HTTPS 域名或 IP 地址，可带端口，不能包含路径、凭据或通配符。'
+  if (!normalizedServerAddress.value && savedServerAddress.value) return '已设置的长地址服务器地址不能为空。'
+  return ''
+})
 const domainText = ref('')
 const deniedDomainText = ref('')
 const domainReady = ref(false)
@@ -713,8 +736,11 @@ const domainError = ref('')
 // 保存按钮的 dirty 判据：只有内容真的变了才允许保存，避免「点了一下但什么都没改」的无效往返。
 const domainSavedText = ref('')
 const deniedDomainSavedText = ref('')
-const domainDirty = computed(() => domainText.value.trim() !== domainSavedText.value.trim() || deniedDomainText.value.trim() !== deniedDomainSavedText.value.trim() || savedExpiryPolicy.value !== `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}`)
-// 诉求 ⑤：用户可选的域名格式模板（管理员配置），以及编辑中的域名行。
+const domainDirty = computed(() => normalizedServerAddress.value !== savedServerAddress.value
+  || domainText.value.trim() !== domainSavedText.value.trim()
+  || deniedDomainText.value.trim() !== deniedDomainSavedText.value.trim()
+  || savedExpiryPolicy.value !== `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}`)
+// Only short addresses use the administrator's templates.
 const domainFormats = ref([])
 const scriptAdminAction = describeScriptAdminAction()
 const escrowPolicy = ref(null), activationPrice = ref(null), policyError = ref('')
@@ -767,7 +793,7 @@ const canBuyActivationCode = computed(() => modalOpen.value && !editing.value &&
   && !saving.value && !activationBusy.value && !purchasedCode.value && !form.entitlementId
   && (purchaseUncertain.value || activationPrice.value?.enabled === true))
 
-const emptyForm = () => ({ id: undefined, name: '', enabled: true, parameterSnapshot: {}, interactionChanged: false, manualAnswerCountEdited: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false, domainFormat: '' })
+const emptyForm = () => ({ id: undefined, name: '', enabled: true, parameterSnapshot: {}, interactionChanged: false, manualAnswerCountEdited: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false })
 const form = reactive(emptyForm())
 const initialInteractionState = ref('')
 const adminInteraction = ref(scriptInteractionFromParameters())
@@ -789,12 +815,25 @@ const parameters = computed(() => {
   return isAdministrator.value ? buildScriptDebugParameters(snapshot, form.debugMode) : snapshot
 })
 const draft = useUnsavedDraft(form, { focusTriggerAfterClose: false })
-const editingAddress = ref('')
+const editingRecord = computed(() => editing.value ? rows.value.find(item => item.id === form.id) : null)
 const scopeDescription = computed(() => isAdmin.value ? '当前显示全部用户的脚本；删除和编辑仍由服务端校验权限。' : '当前只显示自己的脚本。')
+// Keep a complete address and its actions visible when this column is
+// scrolled into view, even with a narrow viewport or a docked sidebar.
+const scriptTableShell = shallowRef(null)
+const commandColumnWidth = ref(430)
+watch(scriptTableShell, (shell, _, onCleanup) => {
+  if (!shell || typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(([entry]) => {
+    if (scriptTableShell.value !== shell || !entry?.contentRect.width) return
+    commandColumnWidth.value = Math.min(430, Math.max(180, Math.floor(entry.contentRect.width) - 2))
+  })
+  observer.observe(shell.$el)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 const columns = computed(() => [
   { title: '脚本', key: 'name', dataIndex: 'name', width: 220 },
   ...(isAdmin.value ? [{ title: '用户', key: 'owner', dataIndex: 'ownerName', width: 150 }] : []),
-  { title: '命令与授权', key: 'command', dataIndex: 'command', width: 430 },
+  { title: '地址、命令与授权', key: 'command', dataIndex: 'command', width: commandColumnWidth.value },
   { title: '预置参数', key: 'preset', dataIndex: 'preset', width: 100 },
   { title: '答题计费', key: 'billing', dataIndex: 'billing', width: 180 },
   { title: '更新时间', key: 'updatedAt', dataIndex: 'updatedAt', width: 150 },
@@ -806,7 +845,6 @@ const tableScrollX = computed(() => sumTableColumnWidths(columns.value))
 
 function resetForm(record) {
   const fields = emptyForm()
-  editingAddress.value = record ? buildScriptDownloadURL(record) : ''
   if (record) {
     const normalized = normalizeScriptRecord(record)
     for (const name of Object.keys(fields)) if (Object.hasOwn(normalized, name)) fields[name] = normalized[name]
@@ -931,7 +969,13 @@ function setUploadVersion(value) {
     uploadError.value = ''
   }
 }
-function setDomainText(value) { if (isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
+function setServerAddress(value) {
+  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value) return
+  domainRevision++
+  serverAddress.value = value
+  domainError.value = ''
+}
+function setDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
 function setDeniedDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; deniedDomainText.value = value } }
 function setExpiryPolicy(kind, value) {
   if (!canAct() || !isAdmin.value || domainSaving.value) return
@@ -1268,7 +1312,7 @@ const scriptSaveMessages = new Map([
   ['SCRIPT_NAME_TOO_LONG', '脚本名称最多 128 个字符。'],
   ['SCRIPT_VERSION_UNAVAILABLE', '当前 EXE 版本不可用，请刷新页面或联系管理员。'],
   ['SCRIPT_NATIVE_VERSION_REQUIRED', '当前 EXE 版本不支持所选计费方式，请联系管理员更新版本。'],
-  ['SCRIPT_DOMAIN_UNAVAILABLE', '所选长命令地址格式不可用，请更换格式或联系管理员。'],
+  ['SCRIPT_DOMAIN_UNAVAILABLE', '脚本地址不可用，请联系管理员检查站点设置。'],
   ['SCRIPT_ADDRESS_IN_USE', '命令地址已被占用，请重试。'],
   ['SCRIPT_DURATION_INVALID', '令牌有效期须为 1 至 150 分钟的整数。'],
   ['SCRIPT_BILLING_MODE_INVALID', '所选计费方式不可用，请重新选择。'],
@@ -1346,7 +1390,6 @@ async function handleSubmit() {
     }
     const { version, content_hash } = scriptAgreement.value
     payload.agreement = { accepted: true, version, content_hash }
-    if (form.domainFormat) payload.domainFormat = form.domainFormat
     payload.billingMode = form.billingMode
     if (form.billingMode === 'activation_code') {
       if (!form.entitlementId) return message.warning('请先兑换一次性脚本创建资格。')
@@ -1474,7 +1517,20 @@ async function submitScriptClose(record, owns, confirmActiveSessionId) {
   } finally { if (owns()) deleting.value = false }
 }
 
-async function copyText(value) {
+function longAddress(record) {
+  if (!record || (!isAdmin.value && !isOwnScript(record))) return ''
+  return readScriptLongAddress(record, savedServerAddress.value)
+}
+function longAddressHint(record) {
+  if (longAddress(record) || (!record && savedServerAddress.value)) return '登录后只读查询脚本状态，不含启动凭据。'
+  if (record?.longAddress || savedServerAddress.value) return '未能确认当前长地址，请刷新列表。'
+  return isAdmin.value ? '请先在「脚本地址设置」填写长地址服务器地址。' : '请联系管理员设置长地址服务器地址。'
+}
+function copyLongAddress(record) {
+  if (!canAct() || !rows.value.includes(record)) return
+  return copyText(longAddress(record), '长地址')
+}
+async function copyText(value, kind = '指令') {
   if (!value || !canAct()) return
   const owns = captureOwner()
   try {
@@ -1492,9 +1548,9 @@ async function copyText(value) {
         if (owns() && opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
       }
     }
-    if (owns()) message.success('指令已复制')
+    if (owns()) message.success(kind + '已复制')
   } catch {
-    if (owns()) message.error('复制失败，请手动选择指令')
+    if (owns()) message.error('复制失败，请手动选择' + kind)
   }
 }
 
@@ -1655,46 +1711,57 @@ async function loadVersions({ quiet = false } = {}) {
   }
 }
 
+function applySavedDomainSettings(policy, origin) {
+  serverAddress.value = savedServerAddress.value = origin
+  domainText.value = domainSavedText.value = policy.domains.join('\n')
+  deniedDomainText.value = deniedDomainSavedText.value = (policy.deniedDomains ?? []).join('\n')
+  allowFullNeverExpire.value = policy.allowFullNeverExpire !== false
+  allowShortNeverExpire.value = policy.allowShortNeverExpire === true
+  savedExpiryPolicy.value = String(allowFullNeverExpire.value) + ':' + allowShortNeverExpire.value
+  domainReady.value = true
+}
+
 async function loadDomainSettings() {
-  if (!canAct() || !isAdmin.value) return
-  const owns = captureOwner(), ticket = domainRevision
+  if (!canAct() || !isAdmin.value || domainSaving.value || (domainReady.value && domainDirty.value)) return
+  const owns = captureOwner(), ticket = ++domainRevision
   try {
     const response = await getScriptDomainSettings()
     if (!owns() || ticket !== domainRevision) return
-    if (response?.status !== 200) { message.warning('域名设置未读取成功，请刷新页面。'); return }
-    domainText.value = Array.isArray(response.data?.domains) ? response.data.domains.join('\n') : ''
-    domainSavedText.value = domainText.value
-    deniedDomainText.value = Array.isArray(response.data?.deniedDomains) ? response.data.deniedDomains.join('\n') : ''
-    deniedDomainSavedText.value = deniedDomainText.value
-    allowFullNeverExpire.value = response.data?.allowFullNeverExpire !== false
-    allowShortNeverExpire.value = response.data?.allowShortNeverExpire === true
-    savedExpiryPolicy.value = `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}`
-    domainReady.value = true
+    const policy = response?.data
+    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
+    if (response?.status !== 200 || origin === null || !Array.isArray(policy?.domains)
+      || !Array.isArray(policy.deniedDomains ?? [])) {
+      message.warning('域名设置未读取成功，请刷新页面。')
+      return
+    }
+    applySavedDomainSettings(policy, origin)
   } catch {
     if (owns() && ticket === domainRevision) message.warning('域名设置未读取成功，请刷新页面。')
   }
 }
 
-// 诉求 ⑤：用户侧的格式来源。管理员与用户都要读它 —— 管理员用它渲染占位预览，
-// 用户用它作为唯一可选项。失败时不阻塞页面，只在创建脚本时提示无可用格式。
+// The admin editor owns its draft and saved origin. The read-only formats
+// response may arrive later and must never overwrite those values.
 async function loadDomainFormats() {
   if (!canAct()) return
-  const owns = captureOwner()
+  const owns = captureOwner(), ticket = ++formatReadTicket
+  const current = () => owns() && ticket === formatReadTicket
   try {
     const response = await getScriptDomainFormats()
-    if (!owns()) return
+    if (!current()) return
     if (response?.status !== 200) { domainFormats.value = []; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]; return }
-    allowFullNeverExpire.value = response.data?.allowFullNeverExpire !== false
-    allowShortNeverExpire.value = response.data?.allowShortNeverExpire === true
+    if (!isAdmin.value) {
+      savedServerAddress.value = normalizeScriptServerAddress(response.data?.serverAddress ?? '') || ''
+      allowFullNeverExpire.value = response.data?.allowFullNeverExpire !== false
+      allowShortNeverExpire.value = response.data?.allowShortNeverExpire === true
+    }
     reservedShortPrefixes.value = [...new Set([...DEFAULT_RESERVED_SHORT_PREFIXES, ...(Array.isArray(response.data?.reservedPrefixes) ? response.data.reservedPrefixes : [])].map(prefix => String(prefix || '').trim().toLowerCase()).filter(Boolean))]
     const list = Array.isArray(response.data?.formats) ? response.data.formats : []
-    // 只保留能解析的新语法条目：服务端已过滤，这里再挡一次是为了让
-    // 「界面给了一个填不出域名的选项」这种不可用状态不可能出现。
     domainFormats.value = list
       .map((item) => parseScriptDomainFormat(item?.raw ?? item?.pattern ?? ''))
       .filter(Boolean)
   } catch {
-    if (owns()) { domainFormats.value = []; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES] }
+    if (current()) { domainFormats.value = []; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES] }
   }
 }
 
@@ -1704,32 +1771,30 @@ function splitDomainSettingsLines(text) {
 }
 
 async function saveDomainSettings() {
-  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value) return
+  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value || !domainDirty.value || serverAddressError.value) return
   const owns = captureOwner(), ticket = ++domainRevision
   domainSaving.value = true
   domainError.value = ''
   try {
     const domains = splitDomainSettingsLines(domainText.value)
     const deniedDomains = splitDomainSettingsLines(deniedDomainText.value)
-    const response = await updateScriptDomainSettings({ domains, deniedDomains, allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value })
+    const requestedOrigin = normalizedServerAddress.value
+    const response = await updateScriptDomainSettings({ serverAddress: requestedOrigin, domains, deniedDomains, allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value })
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
-    if (response?.status !== 200 || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
-      // Only the normalized policy returned by the admin API acknowledges both lists.
+    // An old server may omit an unset address, but cannot acknowledge a new one.
+    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
+    if (response?.status !== 200 || origin !== requestedOrigin
+      || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
       const detail = response?.status === 200 ? '域名设置保存结果未确认：未收到完整策略，请刷新核对。' : response?.data?.message || '保存域名设置未完成，请刷新核对。'
       domainError.value = detail
       message.error(detail)
       return
     }
-    domainText.value = policy.domains.join('\n')
-    domainSavedText.value = domainText.value
-    deniedDomainText.value = policy.deniedDomains.join('\n')
-    deniedDomainSavedText.value = deniedDomainText.value
-    allowFullNeverExpire.value = response.data?.allowFullNeverExpire !== false
-    allowShortNeverExpire.value = response.data?.allowShortNeverExpire === true
-    savedExpiryPolicy.value = `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}`
-    // 保存后立刻刷新用户侧可选项，避免管理员改完而用户仍看到旧列表。
+    const changedOrigin = origin !== savedServerAddress.value
+    applySavedDomainSettings(policy, origin)
     void loadDomainFormats()
+    if (changedOrigin) void loadScripts()
     message.success('脚本域名设置已保存')
   } catch (error) {
     if (owns() && ticket === domainRevision) {
@@ -1831,10 +1896,13 @@ async function saveActivationPrice() {
     if (owns() && revision === priceRevision) message.error('保存结果未确认，请刷新核对。')
   } finally { if (owns() && revision === priceRevision) savingPrice.value = false }
 }
-function refreshScripts() { void loadVersions(); void loadBillingSettings(); void loadAdminInteraction(); return loadScripts() }
+function refreshScripts() {
+  void loadVersions(); void loadDomainSettings(); void loadDomainFormats(); void loadBillingSettings(); void loadAdminInteraction()
+  return loadScripts()
+}
 function startReads() {
   if (!canAct()) return
-  void loadVersions(); void loadDomainSettings(); void loadDomainFormats(); void loadBillingSettings(); void loadAdminInteraction(); void loadScripts()
+  void refreshScripts()
 }
 function retireScope() {
   const ticket = ++epoch
@@ -1844,6 +1912,9 @@ function retireScope() {
   closeShortAuthorization(true); rows.value = []; versions.value = []; removedUploadIds.clear()
   Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
+  serverAddress.value = savedServerAddress.value = ''
+  domainSavedText.value = deniedDomainSavedText.value = ''
+  allowFullNeverExpire.value = true; allowShortNeverExpire.value = false; savedExpiryPolicy.value = 'true:false'
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
   domainFormats.value = []
   adminInteraction.value = scriptInteractionFromParameters(); adminInteractionSaved.value = null
@@ -1891,8 +1962,12 @@ onBeforeUnmount(() => {
 .exe-upload-records :deep(.ant-table-cell) { overflow-wrap: anywhere; }
 .upload-result { max-width: 100%; overflow-wrap: anywhere; }
 .domain-settings-actions { margin-top: 12px; }
-.denied-domain-field { margin-top: 20px; }
-.denied-domain-field > label { display: block; margin-bottom: 8px; }
+.domain-field + .domain-field { margin-top: 20px; }
+.domain-field > label { display: block; margin-bottom: 8px; font-weight: 500; }
+.long-address, .command-cell { text-align: start; }
+.long-address { padding-bottom: 10px; margin-bottom: 6px; border-bottom: 1px solid var(--console-border); }
+.long-address-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.long-address code { display: block; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; user-select: all; }
 .short-authorization-form, .short-authorization-actions { margin-top: 20px; }
 .short-authorization-result { padding: 16px; border: 1px solid var(--console-border); border-radius: 12px; }
 .consumed-authorization-alert { margin-top: 12px; }

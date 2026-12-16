@@ -244,10 +244,21 @@ func ScriptWebHostHasAssignmentWithDB(db *gorm.DB, authority string) (bool, erro
 	}
 	// Shared path-style origins are considered only if explicitly configured.
 	// An arbitrary hostname cannot trigger a scan for path aliases.
+	// An address of one kind cannot authorize the other kind.
+	for _, f := range settings.issuerPolicy().Formats() {
+		if scriptDomainPathCovers(f, host) {
+			var one int
+			result := fresh.Model(&entity.UserScript{}).Select("1").Where("enabled = ? AND deleted_at IS NULL AND base_domain = ? AND launcher_locator IS NOT NULL AND use_wildcard_domain = ?", true, host, false).Limit(1).Scan(&one)
+			if result.Error != nil || one == 1 {
+				return one == 1, result.Error
+			}
+			break
+		}
+	}
 	for _, f := range settings.Formats() {
 		if scriptDomainPathCovers(f, host) {
 			var one int
-			result := fresh.Model(&entity.UserScript{}).Select("1").Where("enabled = ? AND deleted_at IS NULL AND ((base_domain = ? AND launcher_locator IS NOT NULL AND use_wildcard_domain = ?) OR short_entry_address LIKE ?)", true, host, false, "https://"+host+"/%").Limit(1).Scan(&one)
+			result := fresh.Model(&entity.UserScript{}).Select("1").Where("enabled = ? AND deleted_at IS NULL AND short_entry_address LIKE ?", true, "https://"+host+"/%").Limit(1).Scan(&one)
 			return one == 1, result.Error
 		}
 	}

@@ -177,6 +177,7 @@ func ScriptDomainFormats(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"formats":               views,
+		"serverAddress":         settings.ServerAddress,
 		"reservedPrefixes":      service.ScriptReservedPrefixes(),
 		"allowFullNeverExpire":  settings.AllowFullNeverExpire,
 		"allowShortNeverExpire": settings.AllowShortNeverExpire,

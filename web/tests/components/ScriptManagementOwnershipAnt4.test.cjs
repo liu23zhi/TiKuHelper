@@ -1012,19 +1012,21 @@ test('activation creation uses visible code and a stable wallet purchase label',
 
 test('both script views create a launcher without user-supplied address, scheme or description', async () => {
   holdWrites = true
+  domainFormatsFixture = ['*.example.test', 'short.example.test/*']
   for (const view of ['self', 'admin']) {
     const { state, wrapper, router } = await open(admin, view)
     state.openCreate()
     await settle()
     const modal = document.querySelector('.ant-modal')
-    assert.doesNotMatch(modal.textContent, /添加域名|域名协议|脚本说明/)
+    assert.doesNotMatch(modal.textContent, /添加域名|域名协议|脚本说明|长命令地址格式/)
+    state.setFormField('domainFormat', 'short.example.test/*')
     assert.equal(modal.querySelector('input[placeholder="子域"]'), null)
     state.setFormField('name', '随机地址')
     signScriptAgreement()
     const operation = state.handleSubmit()
     const write = writes.at(-1)
     assert.ok(write)
-    for (const key of ['baseDomain', 'scheme', 'useWildcardDomain', 'description', 'domains']) {
+    for (const key of ['baseDomain', 'scheme', 'useWildcardDomain', 'description', 'domains', 'domainFormat', 'serverAddress', 'longAddress']) {
       assert.equal(Object.hasOwn(write.payload, key), false, key)
     }
     write.resolve(okay({}))
@@ -1301,7 +1303,7 @@ test('script save feedback explains correctable failures without exposing the re
     [402, 'SCRIPT_ESCROW_INSUFFICIENT', /余额不足.*充值/],
     [400, 'SCRIPT_ESCROW_POLICY_UNAVAILABLE', /暂不能使用冻结金.*联系管理员/],
     [409, 'SCRIPT_ACTIVATION_UNAVAILABLE', /创建资格.*重新兑换/],
-    [400, 'SCRIPT_DOMAIN_UNAVAILABLE', /地址格式.*管理员/],
+    [400, 'SCRIPT_DOMAIN_UNAVAILABLE', /地址.*管理员/],
     [403, 'SCRIPT_BINDINGS_REQUIRED', /绑定手机号和微信.*管理员选项/],
     [409, 'SCRIPT_IDEMPOTENCY_PENDING', /正在处理.*刷新/],
   ]) {
@@ -1887,4 +1889,50 @@ test('script interaction settings let a user explicitly choose if the read fails
   assert.equal(writes[0].payload.parameters['common.settings.windows-answer-mode'], 'auto')
   writes[0].resolve(okay({}))
   await settle()
+})
+
+test('a read-only long address is independent from commands, including on other owners and a consumed record', async () => {
+  const origin = 'https://192.0.2.12:8443'
+  const mine = origin + '/api/scripts/7/long-address', other = origin + '/api/scripts/8/long-address'
+  const consumed = origin + '/api/scripts/9/long-address'
+  listFixture = [
+    { ...row('本人', 111), longAddress: mine },
+    { ...row('他人', 222), id: 8, longAddress: other, downloadUrl: 'https://private.example.test' },
+    { ...row('已使用', 111), id: 9, longAddress: consumed, billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z' },
+  ]
+  const copies = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
+  const { page, state } = await open(admin, 'admin')
+  for (const [id, url] of [[7, mine], [8, other], [9, consumed]]) {
+    const node = page.get('tr[data-row-key="' + id + '"] [data-script-long-address]')
+    assert.equal(node.get('code').text(), url)
+    assert.match(node.text(), /登录后只读查询脚本状态，不含启动凭据/)
+    await node.get('[data-script-copy-address]').trigger('click'); await settle()
+  }
+  const adminOther = page.get('tr[data-row-key="8"]').text()
+  assert.doesNotMatch(adminOther, /private\.example|powershell/)
+  assert.deepEqual(copies, [mine, other, consumed])
+  await state.copyCommand(state.rows[0]); await settle()
+  assert.equal(copies.at(-1), ownerCommand)
+  assert.equal(state.mayCopyCommand(state.rows[2]), false)
+})
+
+test('my scripts copy only the supplied matching long address and reject retired handlers', async () => {
+  const longAddress = 'https://localhost:8443/api/scripts/7/long-address'
+  listFixture = [{ ...row('本人', 111), longAddress }]
+  const copies = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
+  const { page, state } = await open(admin, 'self')
+  const button = page.get('[data-script-copy-address]')
+  await button.trigger('click'); await settle()
+  assert.deepEqual(copies, [longAddress])
+  const stale = state.rows[0]
+  state.rows[0].longAddress = longAddress.replace('/7/', '/8/'); await settle()
+  assert.equal(page.find('[data-script-copy-address]').exists(), false)
+  assert.doesNotMatch(page.text(), /\/8\/long-address/)
+  state.rows[0].longAddress = longAddress
+  user.setStoredCurrentUser({ ...admin, id: 222 }); await settle()
+  assert.equal(page.find('[data-script-copy-address]').exists(), false)
+  await button.trigger('click'); await state.copyLongAddress(stale); await settle()
+  assert.deepEqual(copies, [longAddress])
 })

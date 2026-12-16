@@ -4,6 +4,8 @@ import {
   buildScriptDomainFromFormat,
   buildScriptDomainForms,
   normalizeScriptDomainFormats,
+  normalizeScriptServerAddress,
+  readScriptLongAddress,
   isBuiltinScriptHostReserved,
   parseScriptDomainFormat,
   splitScriptDomainForFormat,
@@ -160,4 +162,48 @@ test('only built-in local addresses are blocked by public hints; site aliases ar
   for (const address of ['https://TiKu.example.test.:8443/', 'https://console.example.test:443', 'https://alpha.example.test/', 'https://tikux.example.test/', 'https://alpha.tiku.example.test/', 'https://tiku.example.test/team', 'https://localhost.example.test/team', 'https://console.example.test/team', 'https://192.168.1.10/team', '']) {
     assert.equal(isBuiltinScriptHostReserved(address), false, address)
   }
+})
+
+test('the presentation origin accepts domain names and IPs independently of short address templates', () => {
+  for (const [input, want] of [
+    ['', ''], ['   ', ''],
+    ['  HTTPS://Api.Example.test.:443/  ', 'https://api.example.test'],
+    ['127.0.0.1:18060', 'https://127.0.0.1:18060'],
+    ['192.168.1.1:00443/', 'https://192.168.1.1'],
+    ['localhost:8443', 'https://localhost:8443'],
+    ['[::1]:443/', 'https://[::1]'],
+    ['https://[2001:DB8::0001]:65535/', 'https://[2001:db8::1]:65535'],
+    ['[::ffff:192.0.2.1]:8443', 'https://192.0.2.1:8443'],
+    ['example.test:1', 'https://example.test:1'],
+  ]) assert.equal(normalizeScriptServerAddress(input), want, input)
+  assert.equal(parseScriptDomainFormat('https://localhost:8443'), null)
+  assert.equal(isBuiltinScriptHostReserved('https://127.0.0.1:18060'), true)
+})
+
+test('the long address setting rejects paths, URL decorations, templates and ambiguous hosts', () => {
+  for (const input of [
+    undefined, null, 123, {}, '/', 'https://', 'http://localhost', 'ftp://site', '//host',
+    'https://user:pass@host', 'https://@host', 'host?', 'host#', 'site/#fragment', 'site?key=value',
+    'a.test/.', 'site//', 'site/../', 'host/api', 'host\\x', '*.host', 'host/*', 'https://ho st',
+    '.example', '-host', 'host-', 'host..test', 'host..', 'a'.repeat(64) + '.test',
+    '127.1', '0177.0.0.1', '0x7f000001', '999.0.0.1', '0.0.0.0', '[::]', '[::ffff:0:0]',
+    '[::1', '::1', '[::1%25zone]', '[::1::1]', 'example%2etest', 'host:', 'host:0',
+    'host:65536', 'host:1.5', 'host:-1', 'host:12:34',
+  ]) assert.equal(normalizeScriptServerAddress(input), null, String(input))
+})
+
+test('only return an API-provided long status address for this exact script and origin', () => {
+  const origin = 'https://[2001:db8::8]:8443'
+  const longAddress = origin + '/api/scripts/123/long-address'
+  const row = { id: 123, longAddress }
+  assert.equal(readScriptLongAddress(row), longAddress)
+  assert.equal(readScriptLongAddress(row, origin), longAddress)
+  assert.equal(readScriptLongAddress(row, 'https://old.example.test'), '')
+  assert.equal(readScriptLongAddress({ ...row, id: 12 }), '')
+  assert.equal(readScriptLongAddress({ id: 123, downloadUrl: longAddress, command: longAddress }), '')
+  for (const invalid of [
+    longAddress + '?key=ignore', longAddress + '#note', longAddress.replace('/123/', '/0123/'),
+    longAddress.replace('https:', 'http:'), longAddress.replace('https://', 'https://user@'),
+    longAddress.replace('/api/', '/other/'), longAddress.replace('/api/', '/./api/'),
+  ]) assert.equal(readScriptLongAddress({ id: 123, longAddress: invalid }), '')
 })

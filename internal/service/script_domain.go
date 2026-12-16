@@ -18,16 +18,14 @@ import (
 
 const ScriptDomainSettingsKey = "script_domain_settings"
 
-// ScriptDomainSettings 是管理员配置的**域名格式列表**（2026-11-14 语法重写）。
-//
-// 与上一版的差别（破坏性，不做兼容）：
-//   - 去掉了 AllowWildcard：泛域名能否使用不再是一个独立开关，而是由「列表里有没有
-//     `*.a.com` 这一条」直接表达。两个开关表达同一件事必然出现互相矛盾的状态
-//     （列表里有 `*.a.com` 但开关关着），那种状态在 UI 上无法解释。
-//   - Domains 的格式为 `*.a.com` 或 `a.com/*`（路径格式可指定端口），旧格式显式报错。
-//
-// 列表为空 = 不限制（保持既有语义：没配置过就不阻塞脚本创建）。
+// ScriptDomainSettings stores the displayed API origin separately from
+// the domain templates. Omitted fields in a partial update keep their values.
 type ScriptDomainSettings struct {
+	// The legacy issuer policy is not an editable field on the address form.
+	// Nil indicates a pre-split deployment, not an explicitly empty policy.
+	issuerDomains []string
+
+	ServerAddress         *string  `json:"serverAddress"`
 	Domains               []string `json:"domains"`
 	DeniedDomains         []string `json:"deniedDomains"`
 	AllowFullNeverExpire  *bool    `json:"allowFullNeverExpire"`
@@ -39,19 +37,38 @@ var (
 	ErrScriptDomainSettingsConflict = errors.New("脚本设置已被其他操作更新，请重试")
 )
 
+// Older versions use the stored "domains" key to enforce issuer restrictions.
+// Preserve that key and use a separate key for short templates once the
+// address form is saved. An empty list must survive a restart as [].
+type storedScriptDomainSettings struct {
+	ScriptDomainSettings
+	ShortDomains *[]string `json:"shortDomains,omitempty"`
+}
+
+func (settings ScriptDomainSettings) issuerPolicy() ScriptDomainSettings {
+	if settings.issuerDomains != nil {
+		settings.Domains = settings.issuerDomains
+	}
+	return settings
+}
+
+func (settings ScriptDomainSettings) encode() ([]byte, error) {
+	stored := storedScriptDomainSettings{ScriptDomainSettings: settings.issuerPolicy()}
+	if settings.issuerDomains != nil {
+		stored.ShortDomains = &settings.Domains
+	}
+	return json.Marshal(stored)
+}
+
 type ScriptLauncherOrigin struct {
 	Host  string
 	HTTPS bool
 }
 
-// generateScriptLauncherAddress uses an administrator-controlled template, or
-// the console host when the template list is empty.
-func generateScriptLauncherAddress(db *gorm.DB, requestedFormat string, origin ScriptLauncherOrigin) (string, *string, bool, error) {
-	settings, err := GetScriptDomainSettingsWithDB(db)
-	if err != nil {
-		return "", nil, false, err
-	}
-	domain, wildcard, err := selectScriptAddressDomain(settings, requestedFormat, origin, 36)
+// Commands keep the existing issuer policy. Neither the display URL
+// nor edits to the new short templates select a credential destination.
+func generateScriptLauncherAddress(db *gorm.DB, settings ScriptDomainSettings, requestedFormat string, origin ScriptLauncherOrigin) (string, *string, bool, error) {
+	domain, wildcard, err := selectScriptAddressDomain(settings.issuerPolicy(), requestedFormat, origin, 36)
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -186,7 +203,7 @@ func (settings ScriptDomainSettings) validateLauncherDomain(script entity.UserSc
 	if script.LauncherLocator == nil {
 		return settings.validateDomainAllowed(script.BaseDomain)
 	}
-	formats := settings.Formats()
+	formats := settings.issuerPolicy().Formats()
 	if len(formats) == 0 {
 		return nil
 	}
@@ -229,11 +246,22 @@ func decodeScriptDomainSettings(value string) (ScriptDomainSettings, error) {
 	if raw == "" {
 		return settings, nil
 	}
-	var stored ScriptDomainSettings
+	var stored storedScriptDomainSettings
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 		return ScriptDomainSettings{}, err
 	}
+	if stored.ServerAddress != nil {
+		// A malformed display setting must not generate a URL or make the
+		// administrator's repair screen unavailable.
+		if normalized, err := normalizeScriptServerAddress(*stored.ServerAddress); err == nil {
+			settings.ServerAddress = &normalized
+		}
+	}
 	settings.Domains = normalizeScriptDomainList(stored.Domains)
+	if stored.ShortDomains != nil {
+		settings.issuerDomains = settings.Domains
+		settings.Domains = normalizeScriptDomainList(*stored.ShortDomains)
+	}
 	settings.DeniedDomains = normalizeScriptDeniedDomains(stored.DeniedDomains)
 	if stored.AllowFullNeverExpire != nil {
 		settings.AllowFullNeverExpire = stored.AllowFullNeverExpire
@@ -245,8 +273,10 @@ func decodeScriptDomainSettings(value string) (ScriptDomainSettings, error) {
 }
 
 func defaultScriptDomainSettings() ScriptDomainSettings {
+	serverAddress := ""
 	allowFullNeverExpire, allowShortNeverExpire := true, false
 	return ScriptDomainSettings{
+		ServerAddress:         &serverAddress,
 		Domains:               []string{},
 		DeniedDomains:         []string{},
 		AllowFullNeverExpire:  &allowFullNeverExpire,
@@ -261,6 +291,13 @@ func defaultScriptDomainSettings() ScriptDomainSettings {
 func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (ScriptDomainSettings, error) {
 	if db == nil {
 		return ScriptDomainSettings{}, errors.New("数据库未初始化")
+	}
+	if input.ServerAddress != nil {
+		normalized, err := normalizeScriptServerAddress(*input.ServerAddress)
+		if err != nil {
+			return ScriptDomainSettings{}, err
+		}
+		input.ServerAddress = &normalized
 	}
 	for index, value := range input.Domains {
 		if strings.TrimSpace(value) == "" {
@@ -293,6 +330,15 @@ func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (
 			}
 			current = defaultScriptDomainSettings()
 		}
+		if input.ServerAddress != nil {
+			if *input.ServerAddress == "" && *current.ServerAddress != "" {
+				return ScriptDomainSettings{}, ErrScriptServerAddressRequired
+			}
+			if current.issuerDomains == nil {
+				current.issuerDomains = current.Domains
+			}
+			current.ServerAddress = input.ServerAddress
+		}
 		if input.Domains != nil {
 			current.Domains = normalizeScriptDomainList(input.Domains)
 		}
@@ -305,12 +351,12 @@ func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (
 		if input.AllowShortNeverExpire != nil {
 			current.AllowShortNeverExpire = input.AllowShortNeverExpire
 		}
-		encoded, err := json.Marshal(current)
+		encoded, err := current.encode()
 		if err != nil {
 			return ScriptDomainSettings{}, err
 		}
 		value := string(encoded)
-		const remark = "脚本可用域名格式列表"
+		const remark = "脚本长地址显示、短地址域名与有效期设置"
 		if missing {
 			newRow := entity.SystemSetting{Key: ScriptDomainSettingsKey, Value: value, Remark: remark}
 			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&newRow).Error; err != nil {
@@ -420,7 +466,7 @@ func (settings ScriptDomainSettings) validateDomain(domain string) error {
 // allow check must not apply exact deny rules meant for the concrete address.
 func (settings ScriptDomainSettings) validateDomainAllowed(domain string) error {
 	host := normalizeScriptDomain(domain)
-	formats := settings.Formats()
+	formats := settings.issuerPolicy().Formats()
 	if len(formats) == 0 {
 		return nil
 	}
@@ -448,7 +494,8 @@ func (settings ScriptDomainSettings) validateDomainAllowed(domain string) error 
 //
 // 没有任何配置（空列表）时保持历史默认 true（泛域名短址）。
 func defaultScriptUseWildcardWithDB(db *gorm.DB, baseDomain string) bool {
-	formats, err := ScriptDomainFormatsWithDB(db)
+	settings, err := GetScriptDomainSettingsWithDB(db)
+	formats := settings.issuerPolicy().Formats()
 	if err != nil || len(formats) == 0 {
 		return true
 	}

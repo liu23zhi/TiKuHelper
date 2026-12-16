@@ -173,6 +173,15 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	check(active, "active", "free", short.ExpiresAt)
 	check(post(strings.TrimSuffix(long.Address, "/"), ownerKey, http.StatusOK), "active", "free", long.ExpiresAt)
 	check(post(strings.TrimSuffix(long.Address, "/")+"/", ownerKey, http.StatusOK), "active", "free", long.ExpiresAt)
+	// The local address check passes the pasted API path as data to the
+	// configured service. The host can be another site alias or an IP.
+	for _, alias := range []string{"https://other.fixture.invalid", "https://192.0.2.8:8443", "https://[2001:db8::10]"} {
+		apiAddress := alias + service.ScriptLongAddressPath(item.ID)
+		check(post(apiAddress, ownerKey, http.StatusOK), "active", "free", long.ExpiresAt)
+		post(apiAddress, otherKey, http.StatusNotFound)
+		post(apiAddress, scriptKey, http.StatusUnauthorized)
+		post(apiAddress+"/more", ownerKey, http.StatusNotFound)
+	}
 	foreign := post(short.Address, otherKey, http.StatusNotFound).Body.String()
 	unlisted := post("https://different.inspect.test/not-the-address", ownerKey, http.StatusNotFound).Body.String()
 	if foreign != unlisted || strings.Contains(foreign, "can-inspect") {
