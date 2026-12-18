@@ -25,6 +25,7 @@ type ScriptDomainSettings struct {
 	// Nil indicates a pre-split deployment, not an explicitly empty policy.
 	issuerDomains []string
 
+	ReservedSiteHosts     []string `json:"reservedSiteHosts,omitempty"`
 	ServerAddress         *string  `json:"serverAddress"`
 	Domains               []string `json:"domains"`
 	DeniedDomains         []string `json:"deniedDomains"`
@@ -53,6 +54,7 @@ func (settings ScriptDomainSettings) issuerPolicy() ScriptDomainSettings {
 }
 
 func (settings ScriptDomainSettings) encode() ([]byte, error) {
+	settings.ReservedSiteHosts = nil
 	stored := storedScriptDomainSettings{ScriptDomainSettings: settings.issuerPolicy()}
 	if settings.issuerDomains != nil {
 		stored.ShortDomains = &settings.Domains

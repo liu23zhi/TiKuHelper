@@ -122,13 +122,6 @@ func userRoutesForDebug(ginx *gin.Engine) []string {
 	return paths
 }
 
-// ⚠️ 这里**刻意没有**「匿名请求必须 401」的行为级用例。
-//
-// 理由与 storage_status_router_test.go / service_status_series_route_test.go 相同：
-// 对真实 SetAPIRouter 引擎发起请求会先走 GlobalAPIRateLimit，而它在单测里
-// `manager` 为 nil —— 实测直接 `panic: invalid memory address`（rate_limit.go:52），
-// 栈里挂在 ServeHTTP 上，与「鉴权对不对」毫无关系。
-//
 // 鉴权是否生效由上面两条源码级断言守（AuthOrAccessToken 在链里、不带 Auth/RequireAdmin），
 // 而那正是「exe 能不能调」的**唯一**决定性事实 —— handler 内部的 currentOperator
 // 对匿名请求也会 401，所以一个行为级的 401 用例在本议题上是恒真的（无区分力）。

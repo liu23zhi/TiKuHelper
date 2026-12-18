@@ -694,6 +694,18 @@ export function updateSearchAccountConfig(provider, data, feedback) {
   return request(config)
 }
 
+export function createSearchAccountConfig(data) {
+  return request({ url: '/api/search-account-configs', method: 'post', data, errorFeedback: 'local' })
+}
+
+export function deleteSearchAccountConfig(provider) {
+  return request({ url: `/api/search-account-configs/${encodeURIComponent(provider)}`, method: 'delete', errorFeedback: 'local' })
+}
+
+export function probeSearchAccountConfig(provider, data) {
+  return request({ url: `/api/search-account-configs/${encodeURIComponent(provider)}/test`, method: 'post', data, errorFeedback: 'local' })
+}
+
 export function getAISearchConfig() {
   return request({
     url: `/api/ai-search-config`,
@@ -1274,4 +1286,24 @@ export function updateMyDeviceLimit(limit, signal) {
     data: { limit: Number(limit) },
     signal,
   })
+}
+
+export function rotateJWTSecret() {
+  return request({ url: '/api/admin/system-settings/rotate-jwt-secret', method: 'post', retryPolicy: 'single', errorFeedback: 'local' })
+}
+
+export function checkSiteHostConflicts(siteHosts) {
+  return request({ url: '/api/admin/system-settings/site-host-conflicts', method: 'post', data: { siteHosts }, retryPolicy: 'single', errorFeedback: 'local' })
+}
+
+export function getInitialPasswordPrompt() {
+  return request({ url: '/api/admin/security-status?prompt=1', method: 'get', retryPolicy: 'single', errorFeedback: 'local' })
+}
+
+export function answerInitialPasswordPrompt(data) {
+  return request({ url: '/api/admin/initial-password', method: 'post', data, retryPolicy: 'single', errorFeedback: 'local' })
+}
+
+export function replaceScriptLink(id, data) {
+  return request({ url: '/api/scripts/' + id + '/replace-link', method: 'post', data, retryPolicy: 'single', errorFeedback: 'local' })
 }

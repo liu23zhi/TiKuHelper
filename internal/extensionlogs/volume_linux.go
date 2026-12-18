@@ -2,6 +2,7 @@ package extensionlogs
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,136 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+// A directory baked into an image is not evidence of a mounted legacy volume.
+func detectedLogRoot() (string, error) {
+	var st unix.Statx_t
+	err := unix.Statx(unix.AT_FDCWD, dockerVolume, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS, &st)
+	if errors.Is(err, unix.ENOENT) {
+		return dockerLogBind, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return "", ErrReceiptPath
+	}
+	if st.Attributes&unix.STATX_ATTR_MOUNT_ROOT == 0 {
+		return dockerLogBind, nil
+	}
+	return mountedLogRoot(dockerLogBind, dockerVolume)
+}
+
+const importedHistory = ".tiku-import-sha256"
+
+// A previous import deliberately leaves the shared directory untouched.
+// Its history can only be ignored if its bytes still match the recorded
+// import. The original marker alone cannot prove two histories are related.
+func mountedLogRoot(source, volume string) (string, error) {
+	store := filepath.Join(volume, "store")
+	fi, err := os.Lstat(store)
+	if errors.Is(err, fs.ErrNotExist) {
+		return store, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", ErrReceiptPath
+	}
+	marker, err := os.Lstat(filepath.Join(store, volumeMarker))
+	if err != nil || !marker.Mode().IsRegular() || marker.Size() != 0 {
+		return "", errors.New("无法确认旧诊断卷标记，请核对挂载和原回执库")
+	}
+	hash, err := diagnosticHistoryDigest(source)
+	if err != nil {
+		return "", err
+	}
+	if hash == "" {
+		return store, nil
+	}
+	known := filepath.Join(store, importedHistory)
+	if meta, e := os.Lstat(known); e == nil && meta.Mode().IsRegular() && meta.Size() == 64 && meta.Mode().Perm() == 0600 && meta.Sys().(*syscall.Stat_t).Nlink == 1 {
+		if value, e := os.ReadFile(known); e == nil && string(value) == hash {
+			return store, nil
+		}
+	}
+	return "", errors.New("日志挂载和旧诊断卷均有历史，无法确认同源。请停服核对两处数据并仅挂载选定的诊断历史")
+}
+
+func diagnosticHistoryDigest(dir string) (string, error) {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		return "", ErrReceiptPath
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	digest := sha256.New()
+	found := false
+	for _, sub := range []string{legacyDir, "client", d04StatusFolder} {
+		if _, err := root.Lstat(sub); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		err := fs.WalkDir(root.FS(), sub, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			if info.Sys().(*syscall.Stat_t).Dev != fi.Sys().(*syscall.Stat_t).Dev {
+				return ErrReceiptPath
+			}
+			if info.IsDir() {
+				return nil
+			}
+			if !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+				return ErrReceiptPath
+			}
+			if name == legacyDir+"/settings.json" {
+				return nil
+			}
+			f, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			if pinned, e := f.Stat(); e != nil || !os.SameFile(info, pinned) {
+				return ErrReceiptPath
+			}
+			fmt.Fprintf(digest, "%d:%s:%d:", len(name), name, info.Size())
+			n, err := io.Copy(digest, f)
+			if err != nil {
+				return err
+			}
+			after, err := f.Stat()
+			if err != nil || n != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+				return ErrReceiptPath
+			}
+			found = true
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	if !found {
+		return "", nil
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
 
 // A missing mount must not put durable receipts in the image's writable
 // layer. The shared Windows directory is only a source for the first copy.
@@ -83,6 +214,16 @@ func initializeVolume(source, volume string) error {
 	defer os.RemoveAll(stage)
 	if err := copyDiagnosticData(source, stage); err != nil {
 		return err
+	}
+	// Record the exact imported history, before validation can touch SQLite.
+	history, err := diagnosticHistoryDigest(stage)
+	if err != nil {
+		return err
+	}
+	if history != "" {
+		if err := os.WriteFile(filepath.Join(stage, importedHistory), []byte(history), 0600); err != nil {
+			return err
+		}
 	}
 	// Use the same read-only format, policy and database checks as the
 	// administrator, including support for interrupted first-write headers.

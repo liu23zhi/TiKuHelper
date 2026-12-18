@@ -11,8 +11,7 @@ import (
 //
 // # 为什么是源码级断言而不是发真实请求
 //
-// 与 storage_status_router_test.go 同一组理由（gin engine.Routes() 不暴露中间件链；
-// 走 SetAPIRouter 会因 GlobalAPIRateLimit 解引用 manager 而 nil panic）。
+// Gin 路由信息没有中间件列表，需从注册处核对。
 //
 // 本文件精确命中两个真实缺陷形态：
 //  1. 有人「顺手跟 /admin/service-status 保持一致」→ 加上 RequireAdmin

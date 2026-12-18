@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -44,6 +45,8 @@ var searchResultCache = newResultCache[searchAnswerPayload](defaultResultCacheTT
 // **不含 plat**：该字段在本项目与全部调用方恒为 -1（或已删除），没有区分度。
 type searchResultCacheKey struct {
 	Epoch            uint64                  `json:"epoch"`
+	CourseName       string                  `json:"courseName"`
+	AccessTokenID    int32                   `json:"accessTokenId"`
 	UserID           int32                   `json:"userId"`
 	ScriptID         int32                   `json:"scriptId,omitempty"`
 	ScriptIdentity   string                  `json:"scriptIdentity,omitempty"`
@@ -102,16 +105,20 @@ func buildSearchSourceDigest(resolved resolvedSearchRequestContext, useQuery str
 	// 实际会启用的渠道集合（排序保证稳定）。
 	providers := make([]string, 0, len(resolved.Tokens)+2)
 	for provider := range resolved.Tokens {
-		providers = append(providers, provider)
+		providers = append(providers, provider+"="+digestString(resolved.Tokens[provider]))
 	}
 	sort.Strings(providers)
-	parts = append(parts, "tokens="+strings.Join(providers, ","))
+	parts = append(parts, "tokens="+strings.Join(providers, ","), "mode="+resolved.SearchMode)
+	if encoded, err := json.Marshal(resolved.Channels); err == nil {
+		parts = append(parts, "channels="+digestString(string(encoded)))
+	}
 
 	// AI 生效配置：换模型 / 换 Prompt / 换 BaseURL 都会改变答案。
 	if config := resolved.AIConfig; strings.TrimSpace(config.BaseURL) != "" || strings.TrimSpace(config.Model) != "" {
 		parts = append(parts,
 			"aiBase="+strings.TrimSpace(config.BaseURL),
 			"aiModel="+strings.TrimSpace(config.Model),
+			"aiKey="+digestString(config.APIKey),
 			"aiPrompt="+digestString(config.Prompt),
 		)
 	}
@@ -156,6 +163,8 @@ func buildSearchResultCacheKey(resolved resolvedSearchRequestContext, req model.
 	key, ok := marshalCacheKey(searchResultCacheKey{
 		Epoch:            epoch,
 		UserID:           resolved.UserID,
+		CourseName:       req.CourseName,
+		AccessTokenID:    resolved.AccessTokenID,
 		ScriptID:         resolved.ScriptID,
 		ScriptIdentity:   resolved.ScriptIdentityHash,
 		Question:         normalizeCacheKeyText(req.Question),
@@ -202,7 +211,7 @@ func canUseSearchResultCache(resolved resolvedSearchRequestContext, useQuery str
 	if resolved.UserID <= 0 {
 		return false
 	}
-	if strings.Contains(useQuery, searchBillingProviderLocal) {
+	if selectedProvider(useQuery, searchBillingProviderLocal) {
 		return false
 	}
 	return true

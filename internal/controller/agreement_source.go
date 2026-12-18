@@ -24,10 +24,12 @@ func agreementPeer(remote string) netip.Addr {
 		return netip.Addr{}
 	}
 	ip, err := netip.ParseAddr(host)
-	if err != nil || ip.Zone() != "" {
+	if err != nil || (ip.Zone() != "" && !ip.IsLinkLocalUnicast()) {
 		return netip.Addr{}
 	}
-	return ip.Unmap()
+	// A kernel-supplied link-local peer can carry the local interface ID.
+	// Keep the socket address intact and use the bare IP for the audit field.
+	return ip.WithZone("").Unmap()
 }
 func agreementSource(c *gin.Context) string {
 	if value, ok := c.Get(agreementSourceKey); ok {

@@ -24,23 +24,10 @@ import zipfile
 
 LABEL = 'io.tiku.s04.run'
 MARKER = 'tikuhelper-s04-synthetic-only\n'
-NEW_PASSWORD = 'S04-New-Fixture!2026'
-SELECTED_ENV = ['TIKU_APP_MODE', 'TRUSTED_PROXIES', 'TRUSTED_PROXIES_FILE', 'TIKU_ADMIN_PASSWORD', 'SQL_DSN', 'GIN_MODE']
+FIXTURE_DSN = 'sqlite:/fixture/data/fixture.db'
+SELECTED_ENV = ['TIKU_APP_MODE', 'SQL_DSN', 'GIN_MODE']
 WORKER_ENV = {'EXTENSION_UPDATE_ENABLED': 'false', 'EXTENSION_EDGE_ID': '', 'EXTENSION_CHROME_ID': ''}
 SELECTED_ENV += list(WORKER_ENV)
-CONFIG = '''database:
-  path: /fixture/data/fixture.db
-mysql: ""
-api: []
-elasticsearch:
-  addresses: []
-oss: {}
-sqpProxy:
-  enabled: false
-limit:
-  enable: false
-jwtSecret: "S04_SYNTHETIC_JWT_SECRET_ONLY_FIXTURE"
-'''
 
 
 def strict_json(raw, context):
@@ -100,8 +87,7 @@ def check_container(info, run_id, fixture, expected_env):
             'singleOwnedFixtureBind': True, 'capDropAll': True, 'noNewPrivileges': True,
             'environmentExactlySyntheticAllowlist': True,
             'applicationModeAbsent': 'TIKU_APP_MODE' not in env,
-            'trustedProxyAbsent': 'TRUSTED_PROXIES' not in env,
-            'trustedProxyFileAbsent': 'TRUSTED_PROXIES_FILE' not in env}
+            'fixtureDSN': env.get('SQL_DSN') == FIXTURE_DSN}
 
 
 def check_worker_environment(env):
@@ -365,7 +351,6 @@ class MainFlow:
         (fixture / '.s04-fixture').write_text(MARKER)
         simulated_owner = self.host_owner if self.host_owner != (1000, 1000) else (1001, 1001)
         (fixture / '.s04-host-owner.json').write_text(json.dumps({'uid': simulated_owner[0], 'gid': simulated_owner[1]}) + '\n')
-        (fixture / 'config.yaml').write_text(CONFIG)
         seeded = self.recorder.run('owner-portability-seed', [str(self.probe), 'seed-legacy', '--db', str(fixture / 'data/fixture.db')])
         check_probe(seeded.stdout, 'seed-legacy')
         for name in ['Tiku.txt', 'Tiku-warning.txt', 'Tiku-error.txt', 'Tiku-thinking.txt']:
@@ -398,7 +383,7 @@ class MainFlow:
         (fixture.parent / 'RESULT.json').write_text(json.dumps(observation, indent=2) + '\n')
         return observation
 
-    def branch(self, name, mode, proxies, secret, expected_exit, legacy=False):
+    def branch(self, name, mode, expected_exit, legacy=False, proxy_value=None):
         directory = self.output / name
         fixture = directory / 'fixture'
         for path in [fixture, fixture / 'data', fixture / 'logs']:
@@ -406,22 +391,28 @@ class MainFlow:
             path.chmod(0o700)
         (fixture / '.s04-fixture').write_text(MARKER)
         (fixture / '.s04-host-owner.json').write_text(json.dumps({'uid': self.host_owner[0], 'gid': self.host_owner[1]}) + '\n')
-        config = fixture / 'config.yaml'
-        config.write_text(CONFIG)
         db = fixture / 'data/fixture.db'
-        env = {'SQL_DSN': '', 'GIN_MODE': 'release', 'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', **WORKER_ENV}
-        for key, value in [('TIKU_APP_MODE', mode), ('TRUSTED_PROXIES', proxies), ('TIKU_ADMIN_PASSWORD', secret)]:
-            if value is not None:
-                env[key] = value
-        result = {'branch': name, 'input': {'mode': mode, 'trustedProxies': proxies,
-                  'adminPasswordPresent': secret is not None, 'legacySyntheticSeed': legacy},
-                  'databaseAbsentBeforeSeed': not db.exists(), 'configSHA256': sha(config)}
+        env = {'SQL_DSN': FIXTURE_DSN, 'GIN_MODE': 'release', 'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', **WORKER_ENV}
+        if mode is not None:
+            env['TIKU_APP_MODE'] = mode
+        result = {'branch': name, 'input': {'mode': mode, 'proxySettingPresent': proxy_value is not None,
+                  'legacySyntheticSeed': legacy}, 'databaseAbsentBeforeSeed': not db.exists()}
         if legacy:
             seeded = self.recorder.run(name + '-seed-legacy', [str(self.probe), 'seed-legacy', '--db', str(db)])
             result['seed'] = check_probe(seeded.stdout, 'seed-legacy')
             result['seedDatabaseSHA256'] = sha(db)
+        if proxy_value is not None:
+            assert not db.exists() and not db.is_symlink() and (fixture / '.s04-fixture').read_text() == MARKER
+            connection = sqlite3.connect(db)
+            try:
+                with connection:
+                    connection.execute("CREATE TABLE system_settings (id INTEGER PRIMARY KEY AUTOINCREMENT, key VARCHAR(128) NOT NULL, value TEXT, remark VARCHAR(255), created_at DATETIME, updated_at DATETIME)")
+                    connection.execute("CREATE UNIQUE INDEX idx_system_settings_key ON system_settings(key)")
+                    connection.execute("INSERT INTO system_settings(key,value) VALUES ('trusted_proxies',?)", (proxy_value,))
+            finally:
+                connection.close()
         result['workerIsolation'] = {'environment': check_worker_environment(env),
-                                     'databaseBeforeMain': check_ticket_fixture_isolation(db, allow_absent=not legacy)}
+                                     'databaseBeforeMain': check_ticket_fixture_isolation(db, allow_absent=not legacy and proxy_value is None)}
         ownership_changed = self.host_owner != (1000, 1000)
         if ownership_changed:
             self.ownership_pending[str(fixture)] = self.host_owner
@@ -476,48 +467,25 @@ class MainFlow:
             (directory / 'process.stderr').write_bytes(logs.stderr)
             output = logs.stdout + logs.stderr
             assert output, 'actual process stdio capture must not be missing/empty'
-            if name == 'default_production_missing_proxy':
-                # 2026-11-10 语义变更（task_doc/67 §1.1 / §1.3）：
-                # TRUSTED_PROXIES 与 TRUSTED_PROXIES_FILE 都为空 = 「没有输入」
-                # → 信任所有来源、**正常启动**。生产环境同样适用，
-                # 「留空 → 拒绝启动」的旧行为已废止。
-                #
-                # 所以本 case 现在测的是「缺 proxy 时启动成功、且留下了
-                # 可追溯的信任所有告警」，不再是「被拒绝」。
-                # 告警由 trusted_proxies.go:453 的 logTrustedProxies 在
-                # config.Source == '' 时打印，文案含 TRUSTED_PROXIES，
-                # 因此下面的断言在新语义下依然成立（已用真实二进制实测）。
-                assert b'TRUSTED_PROXIES' in output
             if expected_exit != 0:
-                assert b'bcrypt' in output and b'72' in output, 'expected the bcrypt byte-limit rejection'
+                assert b'TIKU_APP_MODE' in output, 'expected the invalid mode rejection'
             else:
                 assert 'Tiku 服务已停止'.encode() in output, 'actual graceful shutdown marker absent'
-                # ⚠️ 2026-11-10 语义变更（task_doc/67 §1.1 / §2）：
-                # 「信任所有来源」有两个触发条件，不是只有 development：
-                #   ① mode == 'development'  → 走 loadTrustedProxiesLegacy（历史行为，信任所有）
-                #   ② TRUSTED_PROXIES 为空 或 none → 按 §2「none 与留空完全等价，都信任所有来源」
-                #
-                # 两者都会采信 X-Forwarded-For，Gin 的 ClientIP 因此是探针注入的
-                # 203.0.113.7，而非真实对端 127.0.0.1。
-                #
-                # 只按 mode 判断是旧语义（那时 none 对应「List 为空 = 不信任任何转发头」）。
-                # 67 号 §2 明确废止了那个理解，所以这里必须同时看 proxies。
-                trusted_all = (
-                    mode == 'development'
-                    or proxies is None
-                    or str(proxies).strip() == ''
-                    or str(proxies).strip().lower() == 'none'
-                )
-                expected_ip = '203.0.113.7' if trusted_all else '127.0.0.1'
+                if proxy_value is None or proxy_value == '[]':
+                    assert '可信代理列表留空'.encode() in output, 'missing XFF trust warning'
+                # Corrupted policy must not receive the empty-list compatibility
+                # rule. A valid explicit policy still adds local XFF networks.
+                failed_policy = proxy_value == 'malformed'
+                if failed_policy:
+                    assert '可信代理读取失败'.encode() in output
+                expected_ip = '127.0.0.1' if failed_policy else '203.0.113.7'
                 result['actualGinClientIP'] = actual_gin_client_ips(logs.stdout, expected_ip)
-                result['trustedAllSources'] = trusted_all
+                result['trustedAllSources'] = proxy_value is None or proxy_value == '[]'
                 assert any(p.stat().st_size > 0 for p in (fixture / 'logs').glob('Tiku*.txt')), 'real log files were not written'
-                default_password = not legacy and secret in (None, '123456')
-                operation = ('verify-default' if default_password else 'verify-legacy' if legacy
-                             else 'verify-development' if mode == 'development' else 'verify-new')
+                operation = 'verify-legacy' if legacy else 'verify-default'
                 verified = self.recorder.run(name + '-' + operation, [str(self.probe), operation, '--db', str(db)])
                 result['database'] = check_probe(verified.stdout, operation)
-                if default_password:
+                if not legacy:
                     assert '可直接网页登录'.encode() in output, 'default credential startup notice is missing'
                     assert b'--init-admin-password' not in output, 'startup should not require local setup'
                     assert not list((fixture / 'data').glob('admin-bootstrap-*.password')), 'no random password file'
@@ -528,7 +496,7 @@ class MainFlow:
             if expected_exit != 0:
                 assert not db.exists() and not any((fixture / 'data').iterdir()), 'rejected startup wrote database data'
                 result['databaseAbsentAfterReject'] = True
-            assert sha(config) == result['configSHA256'], 'main altered fixture config'
+            assert not (fixture / 'config.yaml').exists(), 'main recreated the removed configuration'
             result['waitCount'] = 1
             result['forcedKill'] = False
             result['status'] = 'PASS'
@@ -622,21 +590,13 @@ def main(argv=None):
     try:
         flow.build()
         result['ownerPortabilityObservation'] = flow.owner_portability_observation()
-        cases = [('default_production_missing_proxy', None, None, NEW_PASSWORD, 0, False),
-                 ('production_missing_initial_secret', 'production', 'none', None, 0, False),
-                 ('production_factory_placeholder', 'production', 'none', '123456', 0, False),
-                 ('production_unhashable_password', 'production', 'none', 'x' * 73, 1, False),
-                 ('default_production_strong_new_database', None, 'none', NEW_PASSWORD, 0, False),
-                 ('existing_legacy_admin_not_reset', 'production', 'none', NEW_PASSWORD, 0, True),
-                 ('explicit_development_compatibility', 'development', None, NEW_PASSWORD, 0, False)]
-        # cases 的 5 元组是 (name, TIKU_APP_MODE, TRUSTED_PROXIES, TIKU_ADMIN_PASSWORD,
-        # expected_exit, legacy)。proxies=None 表示**不注入** TRUSTED_PROXIES 环境变量
-        # （见 branch() 里 `if value is not None`），也就是「两个来源都为空」。
-        #
-        # ⚠️ 2026-11-10 语义变更（task_doc/67 §1.1 / §1.3）：
-        # `default_production_missing_proxy` 的 expected_exit 由 1 改为 0。
-        # 旧语义「生产环境留空 → 拒绝启动」已废止，现在留空 = 信任所有来源、
-        # 照常启动。仍保持 exit=1 会让容器一直运行到 `docker wait` 超时（exit 124）。
+        cases = [('default_production_missing_proxy', None, 0),
+                 ('production_empty_proxy', 'production', 0, False, '[]'),
+                 ('production_specific_proxy', 'production', 0, False, '["192.0.2.11","fd00::2"]'),
+                 ('production_invalid_proxy_cold_start', 'production', 0, False, 'malformed'),
+                 ('invalid_mode_before_database', 'invalid', 1),
+                 ('existing_legacy_admin_not_reset', 'production', 0, True),
+                 ('explicit_development_compatibility', 'development', 0)]
         for case in cases:
             observed = flow.branch(*case)
             assert observed['status'] == 'PASS' and observed['forcedKill'] is False

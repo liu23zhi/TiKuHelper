@@ -135,7 +135,7 @@ func RebuildEffectiveLevels(db *gorm.DB, actor entity.User, in EffectiveRebuildI
 	var err error
 	if applying {
 		err = ticketRefundTransaction(db, run)
-	} else if db.Dialector.Name() == "mysql" {
+	} else if db.Dialector.Name() == "mysql" || db.Dialector.Name() == "postgres" {
 		err = userLevelSession(db).Transaction(run, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	} else {
 		err = userLevelSession(db).Transaction(run)

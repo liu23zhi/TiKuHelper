@@ -119,7 +119,9 @@ func migrateSwitchHours(tx *gorm.DB, secret []byte, now time.Time) error {
 		// A restored or mixed-version database can already contain the same
 		// keyed bucket. Keep the newer date, and never append a second device.
 		update := gorm.Expr("MAX(last_day, excluded.last_day)")
-		if tx.Dialector.Name() == "mysql" {
+		if tx.Dialector.Name() == "postgres" {
+			update = gorm.Expr("GREATEST(extension_switch_hours.last_day, excluded.last_day)")
+		} else if tx.Dialector.Name() == "mysql" {
 			update = gorm.Expr("GREATEST(last_day, VALUES(last_day))")
 		}
 		if err := tx.Clauses(clause.OnConflict{

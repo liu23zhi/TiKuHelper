@@ -181,8 +181,12 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: 测试 SQLite 到 MySQL 迁移工具
-        run: python -m unittest discover -s tools -p 'test_*.py' -v
+      - name: 中文迁移入口与数据一致性测试
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet -r tools/migration/requirements.txt
+          python -m unittest discover -s tools/migration/tests -p 'test_*.py' -v 2>&1 | tee "$RUNNER_TEMP/migration-tests.log"
+          grep -Eq '^Ran [1-9][0-9]* tests? ' "$RUNNER_TEMP/migration-tests.log"
 
       # tools/userexam-crypto 的目录名带连字符，不是合法的模块名，也没有
       # __init__.py，所以 `unittest discover -s tools` 从不递归进去 ——
@@ -486,6 +490,11 @@ jobs:
           # setup-python 在 Windows 上会同时装好 py launcher。
           architecture: 'x64'
 
+      - name: 验证中文迁移入口和 Windows 路径
+        env:
+          PYTHONUTF8: '1'
+        run: python -m unittest discover -s tools/migration/tests -p 'test_entrypoint.py' -v
+
       - name: 确认 py 启动器可用（脚本硬编码调用 py -3.11）
         shell: pwsh
         run: |
@@ -613,7 +622,7 @@ jobs:
           --health-retries=20
     env:
       # 唯一必须保留 MYSQL_ 前缀的地方：它不是容器变量，而是
-      # tools/mysql_migration_common.py:resolve_password 读的应用侧变量名。
+      # tools/migration/mysql_migration_common.py:resolve_password 读的应用侧变量名。
       # 改错的表现是工具弹出交互式密码提示 → 挂到超时。
       MYSQL_PASSWORD: tiku
       TIKU_TEST_MYSQL_DSN: "tiku:tiku@tcp(127.0.0.1:3306)/tiku_ci?charset=utf8mb4&parseTime=true&loc=Local"
@@ -689,13 +698,14 @@ jobs:
             -run 'TestMariaDBMigrationE2EPrepare|TestMariaDBMigrationE2ESourceIsReadable|TestMariaDBSourceSeedsCoverBoundaries' \
             2>&1 | tee maria-e2e-prepare.log
           test -s "$RUNNER_TEMP/e2e-source.db"
+          python tools/migration/schema/generate.py --check "$RUNNER_TEMP/e2e-source.db"
 
       # 前一步的真库测试会 DROP/CREATE 各种表，migrate 工具要求目标库为空库，
       # 所以必须显式清一遍。库名保持固定（便于排查），清理交给工具而不是换库名。
       - name: 清空目标库（migrate 要求空库）
         run: |
           set -euo pipefail
-          python tools/mysql_clear.py \
+          python tools/数据库迁移工具.py maintenance clear --confirm-database tiku_ci \
             --mysql-host 127.0.0.1 --mysql-port 3306 \
             --mysql-user tiku --mysql-database tiku_ci \
             --backup-schema "$RUNNER_TEMP/schema-before-clear.sql" --yes
@@ -703,17 +713,16 @@ jobs:
       - name: 执行 SQLite → MariaDB 迁移
         run: |
           set -euo pipefail
-          python tools/migrate_sqlite_to_mysql.py \
+          python tools/数据库迁移工具.py migrate \
             --sqlite-path "$RUNNER_TEMP/e2e-source.db" \
             --mysql-host 127.0.0.1 --mysql-port 3306 \
             --mysql-user tiku --mysql-database tiku_ci --yes 2>&1 | tee maria-migrate.log
 
-      # 只跑 migrate 不跑 verify 等于只验「行数对得上」，验不出内容错：
-      # verify 会逐行比对（≤50000 行）、按声明精度归一时间、校验 DECIMAL 定标。
+      # 用新的只读连接再做一次全量核对，验证公开入口与发布后的数据。
       - name: 逐行校验迁移结果
         run: |
           set -euo pipefail
-          python tools/verify_sqlite_mysql_migration.py \
+          python tools/数据库迁移工具.py verify \
             --sqlite-path "$RUNNER_TEMP/e2e-source.db" \
             --mysql-host 127.0.0.1 --mysql-port 3306 \
             --mysql-user tiku --mysql-database tiku_ci --json 2>&1 | tee maria-verify.log
@@ -739,7 +748,7 @@ jobs:
           # 结论：**「被测程序按预期返回非零」是断言的一部分，不是步骤失败**，
           # 必须用 set +e 把它的退出码捕获下来再自行判断。
           set +e
-          python tools/migrate_sqlite_to_mysql.py \
+          python tools/数据库迁移工具.py migrate \
             --sqlite-path "$RUNNER_TEMP/e2e-source.db" \
             --mysql-host 127.0.0.1 --mysql-port 3306 \
             --mysql-user tiku --mysql-database tiku_ci --yes > maria-second.log 2>&1
@@ -759,10 +768,7 @@ jobs:
       # 迁移后的库行为观测：把「MariaDB 特有行为」变成可观测证据。
       # DSN 一旦指错库，前面所有断言仍会全绿，而结论与目标库无关。
       #
-      # 注意这里**不断言 int(11)**：migrate 工具把 SQLite 的 INT 统一映射成
-      # BIGINT（tools/migrate_sqlite_to_mysql.py:mysql_type），迁移产物里本就不该
-      # 出现 int(11)。「显示宽度原样保留」是 GORM AutoMigrate 路径的属性，
-      # 由下一步的 Go 真库测试断言 —— 放在这里会因为断言对象不存在而恒假。
+      # 显示宽度由单独的 Go 真库测试核对，这里检查字符集及关键索引。
       - name: 观测迁移后目标库的 MariaDB 行为
         run: |
           set -euo pipefail
@@ -787,9 +793,9 @@ jobs:
                   else:
                       parsed = tuple(int(part) for part in match.groups())
                       print("解析后版本：", parsed)
-                      if parsed < (10, 2, 2):
+                      if parsed < (10, 6, 1):
                           failures.append(
-                              "MariaDB %s 低于迁移工具门槛 10.2.2（会走 767 字节索引上限分支）" % (parsed,))
+                              "MariaDB %s 低于迁移工具原子改名门槛 10.6.1" % (parsed,))
 
                   cur.execute("SELECT @@innodb_page_size, @@character_set_database, @@collation_database")
                   page_size, charset, collation = cur.fetchone()
@@ -854,10 +860,79 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  database-matrix:
+    name: PostgreSQL 启动与四种数据库 12 向迁移
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # 服务仅供本次作业使用。每个方向单独建空库，测试入口不读部署用 SQL_DSN。
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: tiku_ci
+          MYSQL_ROOT_PASSWORD: tiku_matrix
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 13306:3306
+        options: >-
+          --tmpfs /var/lib/mysql:rw,size=2g
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -ptiku_matrix"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: tiku_ci
+          MARIADB_ROOT_PASSWORD: tiku_matrix
+          MARIADB_ROOT_HOST: "%"
+        ports:
+          - 13307:3306
+        options: >-
+          --tmpfs /var/lib/mysql:rw,size=2g
+          --health-cmd="mariadb-admin ping -h 127.0.0.1 -uroot -ptiku_matrix"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: tiku_ci
+          POSTGRES_PASSWORD: tiku_matrix
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U postgres -d tiku_ci"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      MATRIX_MYSQL_DSN: "root:tiku_matrix@tcp(127.0.0.1:13306)/tiku_ci"
+      MATRIX_MARIADB_DSN: "root:tiku_matrix@tcp(127.0.0.1:13307)/tiku_ci"
+      MATRIX_POSTGRES_DSN: "postgresql://postgres:tiku_matrix@127.0.0.1:15432/tiku_ci?sslmode=disable"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: PostgreSQL 真库初始化、登录和重启
+        run: |
+          set -euo pipefail
+          export TIKU_TEST_POSTGRES_DSN="$MATRIX_POSTGRES_DSN"
+          go test -count=1 -v ./internal/registry -run 'Postgres' | tee "$RUNNER_TEMP/pg.log"
+          grep -q '^--- PASS: TestPostgresBootstrapAndLogin ' "$RUNNER_TEMP/pg.log"
+          go test -count=1 -v ./internal/service -run '^TestPostgresReports$' | tee "$RUNNER_TEMP/pg-reports.log"
+          grep -q '^--- PASS: TestPostgresReports ' "$RUNNER_TEMP/pg-reports.log"
+          go test -count=1 -v ./internal/controller -run '^TestPostgresSearchChannelBilling$' | tee "$RUNNER_TEMP/pg-channels.log"
+          grep -q '^--- PASS: TestPostgresSearchChannelBilling ' "$RUNNER_TEMP/pg-channels.log"
+      - name: 通过中文入口预检、迁移、校验、重启两次及验证自增主键
+        run: |
+          python -m pip install --quiet -r tools/migration/requirements.txt
+          python tools/migration/tests/matrix.py
+
   summary:
     name: 持续集成摘要
     runs-on: ubuntu-24.04
-    needs: [backend, frontend, docker, python, release-build, probe-windows, mariadb-integration]
+    needs: [backend, frontend, docker, python, release-build, probe-windows, mariadb-integration, database-matrix]
     if: always()
     steps:
       - name: 输出构建结果与产物链接
@@ -868,6 +943,7 @@ jobs:
           PYTHON_RESULT: ${{ needs.python.result }}
           PROBE_WINDOWS_RESULT: ${{ needs.probe-windows.result }}
           RELEASE_BUILD_RESULT: ${{ needs.release-build.result }}
+          MATRIX_RESULT: ${{ needs.database-matrix.result }}
           MARIADB_RESULT: ${{ needs.mariadb-integration.result }}
           BACKEND_ARTIFACT_URL: ${{ needs.backend.outputs.artifact-url }}
           FRONTEND_ARTIFACT_URL: ${{ needs.frontend.outputs.artifact-url }}
@@ -898,6 +974,7 @@ jobs:
             printf '| Vue 前端检查 | %s |\n' "$(result_label "$FRONTEND_RESULT")"
             printf '| Docker 镜像构建 | %s |\n' "$(result_label "$DOCKER_RESULT")"
             printf '| MariaDB 集成与 SQLite 迁移 | %s |\n' "$(result_label "$MARIADB_RESULT")"
+            printf '| PostgreSQL 与四库迁移 | %s |\n' "$(result_label "$MATRIX_RESULT")"
             echo
             echo '## 构建产物'
             echo

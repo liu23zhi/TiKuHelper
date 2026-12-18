@@ -112,7 +112,7 @@ func TestDeepThinkingSearchesWebFirstThenOptionallySearchesLocalTiku(t *testing.
 				}
 			}
 			if !foundTiku {
-				t.Errorf("optional local search tool missing: %v", payload["tools"])
+				t.Errorf("local search tool missing after exhausting web search budget: %v", payload["tools"])
 			}
 			writeAITikuSearchToolStream(w, "local-tiku", map[string]any{"question": "2+2=?", "type": -1, "options": []string{"4"}})
 		case 3:
@@ -132,7 +132,7 @@ func TestDeepThinkingSearchesWebFirstThenOptionallySearchesLocalTiku(t *testing.
 		}
 	}))
 	defer server.Close()
-	client := &ChatGptClient{Enable: true, BaseURL: server.URL, APIKey: "test-key", Model: "test-model", SearchTool: webTool, TikuSearchTool: tikuTool, MaxAISearches: 3, MaxAISearchModelCalls: 4}
+	client := &ChatGptClient{Enable: true, BaseURL: server.URL, APIKey: "test-key", Model: "test-model", SearchTool: webTool, TikuSearchTool: tikuTool, MaxAISearches: 1, MaxAISearchModelCalls: 4}
 	answers, usage, err := client.SearchAnswerWithUsage(model.SearchRequest{Question: "2+2=?", Type: -1, Options: []string{"4"}, DeepThinking: true})
 	if err != nil || !reflect.DeepEqual(answers, [][]string{{"4"}}) {
 		t.Fatalf("answers=%v err=%v", answers, err)

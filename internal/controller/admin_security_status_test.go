@@ -35,10 +35,7 @@ import (
 //
 // # 第 1 组为什么同时做「源码级」和「行为级」
 //
-// 行为级用例必须在测试里自行组装路由：router.go 的 /api 组链首位是
-// middleware.GlobalAPIRateLimit，它直接解引用 manager.GetManager()，单测无
-// manager 时 nil panic（本仓已在 ip_segment_middleware_test.go 与
-// archive_routes_middleware_test.go 的注释里实测确认过这一点）。
+// 行为级用例单独组装路由以隔离鉴权中间件。
 //
 // 自行组装的代价是：它只证明「这套组装会拦」，不证明 router.go 真的这样组装。
 // 实测反例：把 router.go 里五条 ip-segments 路由的 RequireAdmin 全删掉，
@@ -224,8 +221,7 @@ func TestAdminSecurityStatusRouteRequiresAuthAndAdmin(t *testing.T) {
 // 管理员 200。
 //
 // 路由组装与 router.go:346 的中间件顺序一致（Auth → RequireAdmin → handler）。
-// 组级的 GlobalAPIRateLimit / BodyLimit / BlacklistIP 刻意不挂：它们与本接口的
-// 鉴权语义无关，且 GlobalAPIRateLimit 需要 manager.GetManager()（单测会 nil panic）。
+// 这里单独测试认证和管理员权限。
 func TestAdminSecurityStatusAuthBoundary(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

@@ -22,7 +22,7 @@ const api = new Module(apiPath); api.loaded = true
 api.exports = {
   getScripts: async () => {
     listReads++
-    const data = [{ id: 7, name: '示例脚本', ownerId: 111, longAddress: saved.serverAddress ? saved.serverAddress + '/api/scripts/7/long-address' : '' }]
+    const data = [{ id: 7, name: '示例脚本', ownerId: 111, longAddress: saved.serverAddress ? saved.serverAddress + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef' : '' }]
     if (holdList) return new Promise(resolve => lists.push({ resolve }))
     return okay(data)
   },
@@ -80,7 +80,7 @@ test('domain settings load the administrator deny list with exact and wildcard g
   assert.equal(denyInput(page).element.value, 'api.a.com\n*.internal.a.com')
   assert.equal(denyInput(page).element.disabled, false)
   assert.equal(saveButton(page).element.disabled, true)
-  assert.match(page.text(), /留空时使用当前站点的非根路径。/)
+  assert.match(page.text(), /留空时仅允许未被保留或禁止的当前站点使用非根路径。/)
   const guide = denyInput(page).element.closest('.denied-domain-field').textContent
   assert.match(guide, /每行填写完整域名或最左通配域名，不含协议、端口或路径。/)
   assert.match(guide, /\*\.internal\.example\.test 只匹配它的子域名。/)
@@ -143,7 +143,7 @@ test('domain settings accept old records without deniedDomains as an empty edita
   request.resolve(okay(legacy)); await settle()
   assert.equal(saveButton(page).element.disabled, true)
   assert.equal(originInput(page).element.value, '')
-  assert.match(page.text(), /留空时使用当前站点/)
+  assert.match(page.text(), /留空时仅允许未被保留或禁止的当前站点/)
 })
 
 test('domain settings display server validation errors and keep both drafts editable for retry', async () => {
@@ -232,11 +232,16 @@ test('ordinary script views cannot read, display or save administrator domain se
 
 test('clearing custom prohibitions does not lift configured site roots or built-in host protections', async () => {
   saved.deniedDomains = []
+  saved.reservedSiteHosts = ['tiku.a.com', 'fd00::7']
   const { page } = await open()
+  const locked = page.get('[data-reserved-site-hosts]')
+  assert.ok(locked.text().includes('tiku.a.com') && locked.text().includes('fd00::7'))
+  assert.equal(locked.find('textarea, input, button').exists(), false)
+  assert.ok(locked.element.compareDocumentPosition(denyInput(page).element) & window.Node.DOCUMENT_POSITION_FOLLOWING)
   const input = denyInput(page).element
   assert.equal(input.value, '')
   const guide = input.closest('.denied-domain-field').textContent
-  assert.match(guide, /可在此禁止脚本使用该域名，或通过部署配置 siteHosts 保留它的根地址。/)
+  assert.match(guide, /同步项只能在系统设置中修改。/)
   assert.match(guide, /localhost、其子域名、localhost\.localdomain、回环 IP 和未指定 IP 不能分配给短地址，仍可访问管理界面与常规 API。/)
   assert.match(page.text(), /未被脚本占用的主机名仍可访问管理界面与常规 API。已占用的独立脚本主机名只提供脚本入口。/)
   assert.doesNotMatch(guide, /留空表示不禁止/)
@@ -286,7 +291,7 @@ test('one HTTPS display origin is independent of the short templates and existin
   assert.equal(origin.element.value, saved.serverAddress)
   assert.equal(saveButton(page).element.disabled, true)
   assert.equal(listReads, before + 1)
-  assert.equal(page.get('[data-script-long-address] code').text(), saved.serverAddress + '/api/scripts/7/long-address')
+  assert.equal(page.get('[data-script-long-address] code').text(), saved.serverAddress + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef')
   assert.deepEqual(state.authorizationFormatChoices.map(item => item.value), settings().domains)
   await origin.setValue('https://[2001:db8::1]:9443/')
   assert.equal(saveButton(page).element.disabled, true, 'normalized equivalent is not a configuration change')
@@ -308,7 +313,7 @@ test('an invalid origin neither changes the saved address nor submits through ei
     assert.equal(saveButton(page).element.disabled, true)
     await state.saveDomainSettings(); await settle()
     assert.equal(writes.length, 0)
-    assert.equal(page.get('[data-script-long-address] code').text(), 'https://valid.example.test/api/scripts/7/long-address')
+    assert.equal(page.get('[data-script-long-address] code').text(), 'https://valid.example.test/api/script-long-addresses/7/0123456789abcdef0123456789abcdef')
   }
   await originInput(page).setValue('127.0.0.1:18060')
   const change = await save(page)

@@ -85,6 +85,10 @@ func scriptAuthorizationWindow(db *gorm.DB, input ConfigureScriptShortAuthorizat
 func scriptLauncherAuthorizationView(script entity.UserScript) *ScriptShortAuthorizationView {
 	view := &ScriptShortAuthorizationView{Address: BuildScriptCommandURL(script), StartsAt: script.LauncherStartsAt, ExpiresAt: script.LauncherExpiresAt, MaxUses: script.LauncherMaxUses, UsedCount: script.LauncherUsedCount}
 	view.Status, view.Windows = storedScriptAuthorizationStatus(script, false, time.Now())
+	if script.LauncherNeedsReplacement {
+		view.Address = ""
+		return view
+	}
 	if view.Status == "active" || view.Status == "scheduled" || view.Status == "paused" {
 		view.Command = BuildScriptCommand(script)
 	}
@@ -100,6 +104,9 @@ func ConfigureScriptLauncherAuthorizationWithDB(db *gorm.DB, operator entity.Use
 				return ErrScriptNotFound
 			}
 			return err
+		}
+		if script.LauncherNeedsReplacement && input.Enabled {
+			return ErrLinkReplacementRequired
 		}
 		updates := map[string]any{"launcher_disabled": !input.Enabled, "launcher_generation": gorm.Expr("launcher_generation + 1")}
 		if input.Enabled {
@@ -184,13 +191,13 @@ func validateIssuedScriptAuthorization(script entity.UserScript, grant entity.Sc
 	var raw string
 	switch grant.AuthorizationKind {
 	case "full", scriptAuthorizationFullRun:
-		if script.LauncherDisabled || script.LauncherGeneration != grant.AuthorizationGeneration {
+		if script.LauncherNeedsReplacement || script.LauncherDisabled || script.LauncherGeneration != grant.AuthorizationGeneration {
 			return ErrScriptTokenInvalid
 		}
 		starts, expires = script.LauncherStartsAt, script.LauncherExpiresAt
 		raw = script.LauncherWindows
 	case "short", scriptAuthorizationShortRun:
-		if script.ShortEntryGeneration != grant.AuthorizationGeneration {
+		if script.ShortEntryNeedsReplacement || script.ShortEntryGeneration != grant.AuthorizationGeneration {
 			return ErrScriptTokenInvalid
 		}
 		starts, expires = script.ShortEntryStartsAt, script.ShortEntryExpiresAt

@@ -41,11 +41,11 @@ func TestScriptServerAddressSettingsIndependence(t *testing.T) {
 		t.Fatal(err)
 	}
 	old, err := GetScriptDomainSettingsWithDB(db)
-	if err != nil || old.ServerAddress == nil || *old.ServerAddress != "" || old.LongAddress(7) != "" {
+	if err != nil || old.ServerAddress == nil || *old.ServerAddress != "" || old.LongAddress(7, "0123456789abcdef0123456789abcdef") != "" {
 		t.Fatalf("unconfigured API address: %+v %v", old, err)
 	}
 	next, err := scriptDeniedSettings(t, db, `{"serverAddress":"Example.test:8443/"}`)
-	if err != nil || next.LongAddress(7) != "https://example.test:8443/api/scripts/7/long-address" || next.LongAddress(0) != "" || ScriptLongAddressPath(-2) != "" {
+	if err != nil || next.LongAddress(7, "0123456789abcdef0123456789abcdef") != "https://example.test:8443/api/script-long-addresses/7/0123456789abcdef0123456789abcdef" || next.LongAddress(0, "0123456789abcdef0123456789abcdef") != "" || ScriptLongAddressPath(-2, "") != "" {
 		t.Fatalf("address: %+v %v", next, err)
 	}
 	old.ServerAddress = next.ServerAddress
@@ -54,7 +54,7 @@ func TestScriptServerAddressSettingsIndependence(t *testing.T) {
 		t.Fatalf("server update replaced other settings")
 	}
 	next, err = scriptDeniedSettings(t, db, `{"domains":["short.test:10086/*"]}`)
-	if err != nil || next.LongAddress(7) != old.LongAddress(7) || len(next.Formats()) != 1 || next.Formats()[0].Host != "short.test:10086" {
+	if err != nil || next.LongAddress(7, "0123456789abcdef0123456789abcdef") != old.LongAddress(7, "0123456789abcdef0123456789abcdef") || len(next.Formats()) != 1 || next.Formats()[0].Host != "short.test:10086" {
 		t.Fatalf("partial template update lost field: %v", err)
 	}
 	for _, body := range []string{`{"serverAddress":"   ","domains":[]}`, `{"serverAddress":"https://unrelated.test/not-an-origin","domains":[]}`, `{"serverAddress":"new.test","domains":["bad"]}`} {
@@ -70,7 +70,7 @@ func TestScriptServerAddressSettingsIndependence(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, err := GetScriptDomainSettingsWithDB(db)
-	if err != nil || read.LongAddress(7) != "" || len(read.Formats()) != 1 {
+	if err != nil || read.LongAddress(7, "0123456789abcdef0123456789abcdef") != "" || len(read.Formats()) != 1 {
 		t.Fatal("malformed stored origin escaped or prevented repair")
 	}
 }
@@ -86,7 +86,7 @@ func TestScriptLongAddressDisplayFollowsSettingsWithoutChangingOwnership(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw := origin + fmt.Sprintf("/api/scripts/%d/long-address", seed.ID)
+		raw := origin + fmt.Sprintf("/api/script-long-addresses/%d/%s", seed.ID, seed.LongAddressID)
 		for _, user := range []entity.User{owner, admin} {
 			list, err := ListUserScriptsWithDB(db, user, true)
 			if err != nil || len(list) != 1 || list[0].LongAddress != raw {
@@ -145,7 +145,7 @@ func TestScriptShortAddressSettingsNeverChangeIssuedOrigins(t *testing.T) {
 			}
 		}
 		list, err := ListUserScriptsWithDB(db, owner, false)
-		if err != nil || len(list) != 1 || list[0].LongAddress != stored.LongAddress(script.ID) || list[0].DownloadURL != script.DownloadURL {
+		if err != nil || len(list) != 1 || list[0].LongAddress != stored.LongAddress(script.ID, script.LongAddressID) || list[0].DownloadURL != script.DownloadURL {
 			t.Fatalf("display/existing address changed: %v", err)
 		}
 	}
@@ -181,7 +181,7 @@ func TestScriptLongAddressSettingsConcurrentShortTemplateEdit(t *testing.T) {
 	}
 	newAddress := "192.0.2.9:443"
 	cfg, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{ServerAddress: &newAddress})
-	if err != nil || cfg.LongAddress(2) != "https://192.0.2.9/api/scripts/2/long-address" ||
+	if err != nil || cfg.LongAddress(2, "0123456789abcdef0123456789abcdef") != "https://192.0.2.9/api/script-long-addresses/2/0123456789abcdef0123456789abcdef" ||
 		!reflect.DeepEqual(cfg.Domains, []string{"second.test/*"}) || *cfg.AllowFullNeverExpire || len(cfg.issuerPolicy().Domains) != 0 {
 		t.Fatalf("lost concurrent update: %+v %v", cfg, err)
 	}

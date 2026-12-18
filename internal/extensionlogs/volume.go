@@ -17,14 +17,7 @@ const (
 // ContainerLogRoot also selects the target of the offline diagnostic repair
 // command. Never accept a caller-supplied path or guess from the host mode.
 func ContainerLogRoot() (string, error) {
-	switch os.Getenv("TIKU_DIAGNOSTIC_STORAGE") {
-	case "", "windows-bind":
-		return dockerLogBind, nil
-	case "volume":
-		return DockerStore, nil
-	default:
-		return "", fmt.Errorf("unknown TIKU_DIAGNOSTIC_STORAGE, expected windows-bind, volume or unset")
-	}
+	return detectedLogRoot()
 }
 
 // InitContainerStorage runs before any handlers or cleanup goroutines. Keep
@@ -35,7 +28,7 @@ func InitContainerStorage() error {
 		return err
 	}
 	if root == dockerLogBind {
-		enabled, err := enableWindowsLogBind(os.Getenv("TIKU_DIAGNOSTIC_STORAGE") == "windows-bind", true)
+		enabled, err := enableWindowsLogBind(true)
 		if enabled {
 			Default.dir = dockerLogBind
 		}
@@ -50,7 +43,7 @@ func InitContainerStorage() error {
 
 // WindowsLogBind verifies the fixed mount before startup or a repair command.
 func WindowsLogBind() (bool, error) {
-	return enableWindowsLogBind(os.Getenv("TIKU_DIAGNOSTIC_STORAGE") == "windows-bind", false)
+	return enableWindowsLogBind(false)
 }
 
 func diagnosticModeAllowed(path string, info os.FileInfo, forbidden os.FileMode) bool {

@@ -252,7 +252,7 @@ func TestUserBansIndexDDLBothDialects(t *testing.T) {
 		t.Fatal("MySQL DDL must not use IF NOT EXISTS (MySQL rejects it with 1064)")
 	}
 	// 未知方言返回空串，由调用方报错，而不是瞎猜一句 SQL 出去。
-	if got := userBanIndexDDL("postgres", spec); got != "" {
+	if got := userBanIndexDDL("unsupported", spec); got != "" {
 		t.Fatalf("unknown dialect DDL = %q, want empty", got)
 	}
 }

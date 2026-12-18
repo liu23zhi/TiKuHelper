@@ -52,7 +52,7 @@ func TestSearchTasksCreateReturnsAcceptedTaskEnvelope(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/search/tasks?use=stub&noRecord=1", bytes.NewBufferString(`{"question":"题目","options":["A","B"]}`))
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/search/tasks?use=stub&noRecord=1", bytes.NewBufferString(`{"question":"题目","options":["异步答案","干扰项"]}`))
 			ctx.Request.Header.Set("Content-Type", "application/json")
 			authorizeSearchTaskFixture(t, ctx, 17)
 
@@ -166,7 +166,7 @@ func TestStrictAccessTokenRoutesCreateAndReadTasksAndRejectLoginAuthWithoutSearc
 			}
 
 			create := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodPost, "/api/search/tasks?use=icodef", bytes.NewBufferString(`{"question":"有效访问令牌题目","options":["A","B"],"skipCache":true}`))
+			request := httptest.NewRequest(http.MethodPost, "/api/search/tasks?use=icodef", bytes.NewBufferString(`{"question":"有效访问令牌题目","options":["有效令牌答案","干扰项"],"skipCache":true}`))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Bearer "+token.TokenValue)
 			router.ServeHTTP(create, request)

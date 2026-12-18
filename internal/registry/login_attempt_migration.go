@@ -90,7 +90,7 @@ func ensureLoginAttemptIndexes(db *gorm.DB) error {
 	table := "`" + entity.TableNameLoginAttempt + "`"
 	var statement string
 	switch strings.ToLower(strings.TrimSpace(db.Dialector.Name())) {
-	case "sqlite":
+	case "sqlite", "postgres":
 		statement = fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s (`locked_until`)", quoted, table)
 	case "mysql":
 		statement = fmt.Sprintf("CREATE INDEX %s ON %s (`locked_until`)", quoted, table)
@@ -98,7 +98,7 @@ func ensureLoginAttemptIndexes(db *gorm.DB) error {
 		logger.SysLog(fmt.Sprintf("未知数据库方言 %q，跳过 login_attempts 辅助索引", db.Dialector.Name()))
 		return nil
 	}
-	if err := db.Exec(statement).Error; err != nil {
+	if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 		if db.Migrator().HasIndex(entity.TableNameLoginAttempt, indexName) {
 			return nil
 		}

@@ -28,7 +28,7 @@ const (
 	nativeBrowserWireExe       = "T07_NATIVE_BROWSER_WIRE_EXE"
 	nativeBrowserWireWorkspace = "T07_NATIVE_BROWSER_WIRE_WORKSPACE"
 	nativeBrowserWireHost      = "816f4f9b-4142-4f6a-8efc-666ccdd665b0"
-	nativeBrowserWireConfig    = `{"database":{"path":"t07-native-browser-wire.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+	nativeBrowserWireDSN       = "sqlite:t07-native-browser-wire.db"
 )
 
 // The first-party x86 process runs the ordinary production outbox and writes
@@ -57,7 +57,7 @@ func TestWindowsNativeBrowserReceiptWireFixture(t *testing.T) {
 	if !pe32 || machine != pe.IMAGE_FILE_MACHINE_I386 {
 		t.Fatal("owned fixture must be Windows PE32 x86")
 	}
-	if !t07IsolatedFixtureChild(t, nativeBrowserWireWorkspace, nativeBrowserWireConfig, "T07_NATIVE_BROWSER_WIRE ") {
+	if !t07IsolatedFixtureChild(t, nativeBrowserWireWorkspace, nativeBrowserWireDSN, "T07_NATIVE_BROWSER_WIRE ") {
 		return
 	}
 	if err := os.Mkdir("logs", 0700); err != nil {

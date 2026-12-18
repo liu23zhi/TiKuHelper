@@ -203,7 +203,7 @@ func TestAsyncTaskIndexDDLBothDialects(t *testing.T) {
 	if strings.Contains(mysqlDDL, "IF NOT EXISTS") {
 		t.Fatal("MySQL DDL must not use IF NOT EXISTS (MySQL rejects it)")
 	}
-	if got := asyncTaskIndexDDL("postgres", spec); got != "" {
+	if got := asyncTaskIndexDDL("unsupported", spec); got != "" {
 		t.Fatalf("unknown dialect DDL = %q, want empty", got)
 	}
 	plain := asyncTaskIndexSpec{name: "idx_async_task_status", table: entity.TableNameAsyncTask, columns: []string{"status"}}

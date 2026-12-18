@@ -184,7 +184,7 @@ func TestSearchOmitsUnpricedWarningOnResultCacheHit(t *testing.T) {
 	seedControllerDefaultSearchProviderConfig(t, db, "icodef", 1.0)
 
 	aiCalls := 0
-	body := []byte(`{"question":"同一道未定价缓存题","options":["A","B"]}`)
+	body := []byte(`{"question":"同一道未定价缓存题","options":["普通答案","AI答案"]}`)
 
 	withStubSearchDependencies(t,
 		(&stubSearchClient{}).SearchAnswer,
@@ -195,6 +195,7 @@ func TestSearchOmitsUnpricedWarningOnResultCacheHit(t *testing.T) {
 				UsedDefaultSearchProviders: []string{"icodef"},
 				UsedDefaultAI:              true,
 				EnabledSearchProviders:     []string{"icodef"},
+				Tokens:                     map[string]string{"icodef": "test-token"},
 				UserID:                     user.ID,
 				AccessTokenID:              token.ID,
 				RequestID:                  "req-search-unpriced-cache",
@@ -222,7 +223,7 @@ func TestSearchOmitsUnpricedWarningOnResultCacheHit(t *testing.T) {
 			// 第一次：真实执行，带未定价提示。
 			first := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(first)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef", bytes.NewReader(body))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef,ai", bytes.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Basic "+token.TokenValue)
 			ctx.Request = request
@@ -241,7 +242,7 @@ func TestSearchOmitsUnpricedWarningOnResultCacheHit(t *testing.T) {
 			// 第二次：命中缓存，不调用 AI，也不应提示。
 			second := httptest.NewRecorder()
 			ctx2, _ := gin.CreateTestContext(second)
-			request2 := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef", bytes.NewReader(body))
+			request2 := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef,ai", bytes.NewReader(body))
 			request2.Header.Set("Content-Type", "application/json")
 			request2.Header.Set("Authorization", "Basic "+token.TokenValue)
 			ctx2.Request = request2

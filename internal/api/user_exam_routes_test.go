@@ -8,8 +8,7 @@ import (
 
 // 考试客户端本地库工具的三个接口必须注册在 /api/admin/userexam 下。
 //
-// 这里只断言路由存在：真正发请求会经过 GlobalAPIRateLimit，而它依赖
-// manager 单例；权限行为由 internal/controller 的用例覆盖（非管理员 403）。
+// 这里断言路由存在，权限行为由 internal/controller 的用例覆盖。
 func TestSetAPIRouterRegistersUserExamToolRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

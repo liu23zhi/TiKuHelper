@@ -33,7 +33,7 @@ func searchCacheHarness(t *testing.T, first string, second string, upstream *int
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					*upstream++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},
@@ -150,7 +150,7 @@ func TestSearchDoesNotReuseCacheAcrossDifferentType(t *testing.T) {
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					upstream++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},
@@ -221,7 +221,7 @@ func TestSearchCacheKeyIgnoresSurroundingWhitespace(t *testing.T) {
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					upstream++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},
@@ -254,7 +254,7 @@ func TestSkipCacheFalseStillUsesCache(t *testing.T) {
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					upstream++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},

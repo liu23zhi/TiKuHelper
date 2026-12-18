@@ -7,7 +7,6 @@ import (
 
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
-	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"github.com/itihey/tikuAdapter/pkg/util"
@@ -43,14 +42,14 @@ func FillHash(t *entity.Tiku) {
 // CollectAnswer 收集没有搜索到的答案
 func CollectAnswer(resp model.SearchResponse, courseName, extra, provider string) CollectAnswerResult {
 	resultInfo := CollectAnswerResult{}
-	options := append([]string(nil), resp.Options...)
+	options := append([]string{}, resp.Options...)
 	sort.Strings(options) // 题库存储统一排序，不能改动响应中答案索引所依赖的选项顺序。
 	opts, err := json.Marshal(options)
 	if err != nil {
 		opts = []byte("[]")
 	}
 	ans := "[]"
-	if len(resp.Answer.AnswerKey) > 0 && len(resp.Answer.BestAnswer) > 0 { // 客观题能直接找到answerKey
+	if (len(resp.Answer.AnswerKey) > 0 || len(resp.Options) == 0) && len(resp.Answer.BestAnswer) > 0 { // 客观题能直接找到answerKey
 		marshal, _ := json.Marshal(resp.Answer.BestAnswer)
 		ans = string(marshal)
 	} else if len(resp.Answer.BestAnswer) > 0 && resp.Type != 3 && resp.Type != 0 && resp.Type != 1 { // 排除客观题之后依然有答案
@@ -58,12 +57,15 @@ func CollectAnswer(resp model.SearchResponse, courseName, extra, provider string
 		ans = string(marshal)
 	}
 	sourceName := strings.TrimSpace(service.ResolveSearchAccountProviderLabel(provider))
-	recordEmptyAnswer := false
-	if mgr := manager.GetManager(); mgr != nil {
-		recordEmptyAnswer = mgr.GetConfig().RecordEmptyAnswer
+	if resp.Error != nil || strings.TrimSpace(resp.Question) == "" {
+		return resultInfo
 	}
-	// 记录空答案或者有答案才会被记录
-	if recordEmptyAnswer || ans != "[]" {
+	// Only an actual no-answer outcome may create an empty row. The controller
+	// excludes unavailable providers, failed requests and explicit refusals.
+	if ans != "[]" || (len(resp.Answer.BestAnswer) == 0 && service.GetRecordEmptyAnswerWithDB(dao.Tiku.UnderlyingDB())) {
+		if ans == "[]" {
+			sourceName = ""
+		}
 		t := entity.Tiku{
 			CourseName: courseName,
 			Extra:      extra,
@@ -88,8 +90,8 @@ func CollectAnswer(resp model.SearchResponse, courseName, extra, provider string
 			// 注意：这里刻意不失效搜题结果缓存。
 			// 本函数是每次搜题后自动触发的（高频），若在此清缓存，
 			// 会把刚刚 populate 的结果立刻作废，等于关闭缓存。
-			// 且本地题库走的是不被缓存的 local 通道（canUseSearchResultCache 已排除），
-			// 因此这里的新增不会让缓存中的第三方答案变陈旧。
+			// 显式 local 请求始终直查。默认搜题复用已结算结果，
+			// 避免因自动收录而对同一题重试再次收取本地费用。
 			resultInfo.ID = t.ID
 			resultInfo.Stored = true
 			return resultInfo
@@ -107,8 +109,8 @@ func CollectAnswer(resp model.SearchResponse, courseName, extra, provider string
 		resultInfo.ID = tk.ID
 		resultInfo.Stored = true
 
-		if tk.Answer == "[]" {
-			_, _ = dao.Tiku.Where(dao.Tiku.ID.Eq(tk.ID)).Update(dao.Tiku.Answer, ans)
+		if tk.Answer == "[]" && ans != "[]" {
+			_, _ = dao.Tiku.Where(dao.Tiku.ID.Eq(tk.ID), dao.Tiku.Answer.Eq("[]")).Update(dao.Tiku.Answer, ans)
 		}
 		if tk.Extra == "" && extra != "" {
 			_, _ = dao.Tiku.Where(dao.Tiku.ID.Eq(tk.ID)).Update(dao.Tiku.Extra, extra)

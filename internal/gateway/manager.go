@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,7 +18,6 @@ type Manager struct {
 	Root, CertificateDir, ConfigDir string
 	ProxyConfig                     string
 	LocalAgreementProof             string
-	LocalAgreementPeer              netip.Addr
 	// PasswordProvider reads the current certificate password candidates from
 	// the application store. A provider error is reported and the last
 	// successful candidates remain active for this refresh.
@@ -137,7 +135,7 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	localAgreement, err := localAgreementProxyConfig(m.LocalAgreementProof, m.LocalAgreementPeer)
+	localAgreement, err := localAgreementProxyConfig(m.LocalAgreementProof)
 	if err != nil {
 		return false, err
 	}
@@ -302,7 +300,7 @@ func reservedExternalConfig(data []byte) string {
 		{regexp.MustCompile(`(?im)\blog_format\s+tiku_safe\b`), "reserved log format tiku_safe"},
 		{regexp.MustCompile(`(?im)\bmap\s+\$http_upgrade\b`), "reserved upgrade map"},
 		{regexp.MustCompile(`(?im)\blocation\s+(?:=|\^~|~\*?|\s)*\s*/api/Wechat_qc_code\b`), "reserved QR-code location"},
-		{regexp.MustCompile(`(?im)\blisten\s+(?:[^;]*\s)?(?:\b8060\b|\b8680\b|\b9043\b)(?:\s|:|;)`), "reserved generated listener"},
+		{regexp.MustCompile(`(?im)\blisten\s+["']?(?:[^\s;]+:)?(?:8060|8061|8680|9043|9200|9300)["']?(?:\s|;)`), "reserved generated listener"},
 		{regexp.MustCompile(`(?im)\bdefault_server\b`), "reserved default listener"},
 		{regexp.MustCompile(`(?im)\bserver_name\s+_\s*;`), "reserved catch-all server"},
 		{regexp.MustCompile(`(?im)\binclude\s+["']?/etc/nginx/conf\.d/`), "reserved generated config include"},
@@ -349,7 +347,7 @@ func renderServers(directory, confRoot string, fallback Certificate, selected ma
  }
 `, nginxQuote(filepath.Join(confRoot, "tiku-proxy.inc")))
 	var b strings.Builder
-	fmt.Fprintf(&b, "server {\n listen 8060 default_server;\n listen 8680 default_server;\n server_name _;\n%s}\n", common)
+	fmt.Fprintf(&b, "server {\n listen 8680 default_server;\n listen [::]:8680 default_server;\n server_name _;\n%s}\n", common)
 	if fallback.ID == "" {
 		return b.String()
 	}
@@ -358,7 +356,7 @@ func renderServers(directory, confRoot string, fallback Certificate, selected ma
 		if defaultServer {
 			suffix = " default_server"
 		}
-		fmt.Fprintf(&b, "server {\n listen 9043 ssl%s;\n server_name %s;\n ssl_certificate %s;\n ssl_certificate_key %s;\n ssl_protocols TLSv1.2 TLSv1.3;\n ssl_session_cache shared:SSL:10m;\n ssl_session_timeout 10m;\n%s}\n", suffix, name, nginxQuote(filepath.Join(directory, "cert-"+p.ID+".pem")), nginxQuote(filepath.Join(directory, "cert-"+p.ID+".key")), common)
+		fmt.Fprintf(&b, "server {\n listen 9043 ssl%s;\n listen [::]:9043 ssl%s;\n server_name %s;\n ssl_certificate %s;\n ssl_certificate_key %s;\n ssl_protocols TLSv1.2 TLSv1.3;\n ssl_session_cache shared:SSL:10m;\n ssl_session_timeout 10m;\n%s}\n", suffix, suffix, name, nginxQuote(filepath.Join(directory, "cert-"+p.ID+".pem")), nginxQuote(filepath.Join(directory, "cert-"+p.ID+".key")), common)
 	}
 	tlsServer("_", fallback, true)
 	names := make([]string, 0, len(selected))

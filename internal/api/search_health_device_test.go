@@ -21,19 +21,9 @@ import (
 func TestSearchHealthDeviceAdmissionOnBothProductionRoutes(t *testing.T) {
 	if os.Getenv("SEARCH_HEALTH_DEVICE_CHILD") != "1" {
 		dir := t.TempDir()
-		config, err := json.Marshal(map[string]any{
-			"database": map[string]any{"path": filepath.Join(dir, "synthetic.db")},
-			"limit":    map[string]any{"enable": true, "duration": 60, "requests": 120},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), config, 0600); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(os.Args[0], "-test.run=^TestSearchHealthDeviceAdmissionOnBothProductionRoutes$", "-test.v")
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "SEARCH_HEALTH_DEVICE_CHILD=1", "SQL_DSN=", "JWT_SECRET=HealthDeviceContractSynthetic246!ABC", "TIKU_ADMIN_PASSWORD=HealthDeviceFixture246!", "TIKU_APP_MODE=production", "EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
+		cmd.Env = append(os.Environ(), "SEARCH_HEALTH_DEVICE_CHILD=1", "SQL_DSN=sqlite:"+filepath.Join(dir, "synthetic.db"), "TIKU_APP_MODE=production", "EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("isolated real-router device checks failed: %v\n%s", err, out)

@@ -35,7 +35,7 @@ func (in *AidianClient) getHTTPClient() *resty.Client {
 // SearchAnswer 搜索答案
 func (in *AidianClient) SearchAnswer(req model.SearchRequest) (answer [][]string, err error) {
 	answer = make([][]string, 0)
-	if in.Enable {
+	if !in.Enable {
 		return answer, nil
 	}
 
@@ -45,13 +45,16 @@ func (in *AidianClient) SearchAnswer(req model.SearchRequest) (answer [][]string
 	}
 	client := in.getHTTPClient()
 
-	resp, err := client.R().
+	resp, err := channelRequest(client, req).
 		SetBody(map[string]string{
 			"question": req.Question,
 			"token":    in.YToken,
 		}).
 		Post(url)
 
+	if err != nil || resp.StatusCode()/100 != 2 {
+		return nil, errors.ErrTargetServerError
+	}
 	var res response
 
 	err = json.Unmarshal(resp.Body(), &res)
@@ -65,9 +68,10 @@ func (in *AidianClient) SearchAnswer(req model.SearchRequest) (answer [][]string
 			if util.IsAlpha(s) { // ABCD 或者A 这种
 				for _, i := range s {
 					index := int(i - 65)
-					if len(q.Options) > index {
-						as = append(as, q.Options[index])
+					if index < 0 || index >= len(q.Options) {
+						return nil, errors.ErrParserJSON
 					}
+					as = append(as, q.Options[index])
 				}
 			} else {
 				as = append(as, s)

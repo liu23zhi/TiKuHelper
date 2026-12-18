@@ -289,7 +289,13 @@ func TestManagerEnablesHTTPSOnlyAfterFindingValidCertificatePair(t *testing.T) {
 					t.Fatal(err)
 				}
 				servers := string(data)
-				for _, listener := range []string{"listen 8060 default_server;", "listen 8680 default_server;"} {
+				if strings.Contains(servers, "listen 8060") || strings.Contains(servers, "listen [::]:8060") {
+					t.Fatal("Nginx must not own the direct Go listener")
+				}
+				if strings.Contains(servers, "listen [::]:9043 ssl") != wantTLS {
+					t.Fatal("unexpected IPv6 TLS state")
+				}
+				for _, listener := range []string{"listen [::]:8680 default_server;", "listen 8680 default_server;"} {
 					if !strings.Contains(servers, listener) {
 						t.Errorf("missing HTTP listener %q", listener)
 					}
@@ -360,6 +366,10 @@ func TestManagerRejectsReservedExternalDirectivesWithoutBreakingBase(t *testing.
 		{"upgrade-map", "map $http_upgrade $custom_upgrade { default upgrade; }\n"},
 		{"qr-location", "server { location = /api/Wechat_qc_code { return 418; } }\n"},
 		{"default-listener", "server { listen 8680 default_server; }\n"},
+		{"direct-listener", "server { listen 127.0.0.1:8060; }"},
+		{"private-upstream", "server { listen [::1]:8061; }"},
+		{"index-http", "server { listen 9200; }"},
+		{"index-transport", "server { listen [::]:9300; }"},
 	}
 	for _, testCase := range reserved {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -372,6 +382,9 @@ func TestManagerRejectsReservedExternalDirectivesWithoutBreakingBase(t *testing.
 			active, err := os.ReadFile(manager.ActiveConfig())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(manager.activeDir, "conf.d", "extra", "reserved.conf")); !os.IsNotExist(err) {
+				t.Errorf("reserved file survived validation: %v", err)
 			}
 			if strings.Contains(string(active), testCase.body) {
 				t.Fatalf("reserved external directive was included: %s", active)

@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -14,25 +13,6 @@ const (
 	ordinaryLoopbackAgreementKey = "ordinary_loopback_agreement"
 	localAgreementGatewayHeader  = "X-Tiku-Local-Agreement"
 )
-
-// ordinaryLoopbackAgreement admits only the ordinary agreement lifecycle. A
-// forwarding header cannot create a local request on the standalone listener.
-// In bundled mode the authenticated boundary is the private gateway peer and
-// its sanitized assertion about the original HTTP listener and source.
-func ordinaryLoopbackAgreement(c *gin.Context, bundledGateway bool, gatewayProof string) bool {
-	r := c.Request
-	if r.TLS != nil || c.GetBool(scriptProxyHTTPSKey) || !agreementPeer(r.RemoteAddr).IsLoopback() ||
-		!ordinaryLoopbackAuthority(r.Host) || !ordinaryAgreementRequest(r) {
-		return false
-	}
-	if bundledGateway {
-		return r.Host == "127.0.0.1:8060" &&
-			validLocalAgreementGatewayProof(r.Header, gatewayProof) &&
-			singleHeader(r.Header, "Forwarded", agreementGatewayMark) &&
-			singleHeader(r.Header, "X-Forwarded-Proto", "http")
-	}
-	return directClientHeaders(r.Header)
-}
 
 func configLocalAgreementGatewayProof(proof string) string {
 	if len(proof) != 64 || proof != strings.ToLower(proof) {
@@ -53,15 +33,6 @@ func validLocalAgreementGatewayProof(h http.Header, expected string) bool {
 func singleHeader(h http.Header, name, expected string) bool {
 	value := h.Values(name)
 	return len(value) == 1 && value[0] == expected
-}
-
-func ordinaryLoopbackAuthority(host string) bool {
-	if host == "127.0.0.1" {
-		return true
-	}
-	rawPort, ok := strings.CutPrefix(host, "127.0.0.1:")
-	port, err := strconv.ParseUint(rawPort, 10, 16)
-	return ok && err == nil && port > 0 && rawPort == strconv.FormatUint(port, 10)
 }
 
 func ordinaryAgreementRequest(r *http.Request) bool {

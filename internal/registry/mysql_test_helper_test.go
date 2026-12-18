@@ -320,7 +320,7 @@ func mysqlTestFreshDB(t *testing.T) *gorm.DB {
 
 // resetMariaDBTestSchema 删除当前库里所有对象。
 //
-// 为什么不用 tools/mysql_clear.py：那个脚本是给运维用的（带结构备份等副作用），
+// 为什么不用 tools/数据库迁移工具.py maintenance clear：那个脚本是给运维用的（带结构备份等副作用），
 // 测试里只需要「确定性地回到空库」。清完必须**复核确实为空**，
 // 否则后续 migrate 会以「目标数据库不是空库」失败，而那种失败信息指向错误方向。
 func resetMariaDBTestSchema(t *testing.T, database *gorm.DB) {

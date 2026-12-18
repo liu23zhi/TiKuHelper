@@ -1,0 +1,200 @@
+"""单元和独立文件验证。服务数据库方向在 matrix.py 用真实驱动验证。"""
+
+import datetime as dt
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from migration import legacy
+from migration.adapters import Blocked, Connection, Difference, connect
+from migration.adapters.catalog import Column, catalog, sqlite_destination
+from migration.schema import MANIFEST, manifest, validate
+from migration.transfer import check_table, convert, migrate, next_id, preflight, rows
+
+
+class TransferTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        self.source = self.database("source.db")
+        self.target = self.database("target.db")
+
+    def database(self, name):
+        path = self.dir / name
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("BEGIN;" + MANIFEST.read_text(encoding="utf8") + "COMMIT;")
+        return Connection("sqlite", str(path))
+
+    def test_dsn_dialects_and_no_password_display(self):
+        for raw, kind in [
+            ("sqlite:data/tiku.db", "sqlite"),
+            ("file:data/tiku.db?mode=ro", "sqlite"),
+            ("user:password@tcp([::1]:3306)/tiku?parseTime=true&charset=utf8mb4", "mysql"),
+            ("user:password@unix(/tmp/sock)/tiku", "mysql"),
+            ("postgresql://user:password@localhost/tiku?search_path=business", "postgres"),
+            ("postgres://user:password@localhost/tiku?sslmode=verify-full", "postgres"),
+        ]:
+            with self.subTest(raw=kind):
+                cfg = Connection.parse(raw)
+                self.assertEqual(cfg.driver, kind)
+                self.assertNotIn("password", repr(cfg) + cfg.location())
+        for bad in [
+            "sqlite:",
+            "sqlite::memory:",
+            "sqlite://unexpected",
+            "file:x?mode=memory",
+            "user:password@tcp(a:3)/db?tls=skip-verify",
+            "postgres://u:p@localhost/db?search_path=a,b",
+            "",
+        ]:
+            with self.assertRaises(Blocked):
+                Connection.parse(bad)
+
+    def test_private_old_settings_only_fill_missing_once(self):
+        config = self.dir / "legacy.yaml"
+        config.write_text(
+            """siteHosts: [Example.Org, example.org, "::1"]
+recordEmptyAnswer: true
+jwtSecret: private-marker
+mysql: private-marker
+api:
+ - {name: 样例接口 表单请求, enable: false, url: 'https://cx.icodef.com/wyn-nb?v=4', answer: data}
+ - {name: 内网, enable: true, url: 'http://192.168.8.2/q', answer: result.answers.0}
+ - {name: 联网, enable: true, url: 'https://qa.example.org/search', answer: data}
+""",
+            encoding="utf8",
+        )
+        proxy = self.dir / "proxies.txt"
+        proxy.write_text("# 说明\n127.0.0.1,::1\n192.168.1.0-192.168.1.3", encoding="utf8")
+        entries = legacy.load_rows(config, proxy)
+        with connect(self.target, readonly=False) as db:
+            db.run("INSERT INTO system_settings(key,value) VALUES('record_empty_answer','false')")
+            db.finish(True)
+        before = Path(self.target.database).read_bytes()
+        preview = legacy.apply(self.target, entries)
+        self.assertEqual(before, Path(self.target.database).read_bytes())
+        self.assertEqual(len(preview["add"]), 4)
+        self.assertNotIn("private-marker", json.dumps(preview))
+        legacy.apply(self.target, entries, write=True)
+        self.assertEqual(legacy.apply(self.target, entries, write=True)["add"], [])
+        with connect(self.target) as db:
+            result = dict(db.run("SELECT key,value FROM system_settings"))
+            self.assertEqual(json.loads(result["site_hosts"]), ["example.org", "::1"])
+            self.assertEqual(json.loads(result["trusted_proxies"]), ["127.0.0.1", "::1", "192.168.1.0/30"])
+            self.assertEqual(result["record_empty_answer"], "false")
+            self.assertEqual(len(result), 3)
+            self.assertEqual(
+                dict(db.run("SELECT provider_label,direct_enabled FROM search_account_configs")),
+                {"内网": 0, "联网": 1},
+            )
+            self.assertEqual(db.scalar("SELECT count(*) FROM search_account_configs WHERE ai_call_enabled"), 0)
+
+    def test_invalid_old_settings_rejected(self):
+        for raw in ("0.0.0.0/0", "garbage", "127.0.0.1, bad", "0.0.0.0/1,128.0.0.0/1"):
+            with self.assertRaises(Blocked):
+                legacy.proxies(raw)
+        for raw in ("*.example.org", "https://host", "user@host", "host/path"):
+            with self.assertRaises(Blocked):
+                legacy.sites([raw])
+
+    def test_reject_lossy_amount_before_writing(self):
+        quota = manifest()["access_tokens"].columns["total_quota_limit"]
+        for bad in ("-1", "NaN", "1.1234567", "1000000000000", "999999999999.999999"):
+            with self.assertRaisesRegex(Blocked, "不能无损迁移"):
+                convert("access_tokens", quota, bad, self.source, self.target)
+        self.assertIsNone(convert("access_tokens", quota, None, self.source, self.target))
+        self.assertEqual(
+            convert(
+                "users", manifest()["users"].columns["balance"], Decimal("-1.250001"), self.source, self.target
+            ),
+            "-1.250001",
+        )
+
+    def test_time_offset_and_wall_clock(self):
+        col = Column("created_at", "datetime", True, None)
+        pg = Connection("postgres", "test")
+        self.assertEqual(
+            convert("users", col, "2026-12-03 01:02:03.123456789+08:00", self.source, pg),
+            dt.datetime(2026, 12, 2, 17, 2, 3, 123456, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(
+            convert("users", col, "2026-12-03 01:02:03", self.source, pg),
+            dt.datetime(2026, 12, 2, 17, 2, 3, tzinfo=dt.timezone.utc),
+        )
+
+    def test_explicit_readonly_never_writes(self):
+        spec = Connection.parse(Path(self.source.database).as_uri() + "?mode=ro")
+        with self.assertRaises(Blocked), connect(spec, readonly=False):
+            self.fail("opened for writing")
+        with self.assertRaises(Blocked):
+            sqlite_destination(Connection.parse((self.dir / "new.db").as_uri() + "?mode=rw"))
+
+    def test_nonempty_same_file_and_sidecar(self):
+        with connect(self.source) as db:
+            with self.assertRaisesRegex(Blocked, "同一"):
+                preflight(db, self.source, 500)
+        with self.assertRaises(Blocked):
+            sqlite_destination(self.target)
+        new = self.dir / "new.db"
+        Path(str(new) + "-wal").touch()
+        with self.assertRaises(Blocked):
+            sqlite_destination(Connection("sqlite", str(new)))
+
+    def test_full_keys_and_unchanged_record_counts(self):
+        for spec in [self.source, self.target]:
+            with connect(spec, readonly=False) as db:
+                db.run(
+                    "INSERT INTO extension_switch_hours(device_key,hour,last_day) VALUES ('k',1,1),('k',2,2)"
+                )
+                db.finish(True)
+        with connect(self.source) as src, connect(self.target, readonly=False) as dest:
+            table = "extension_switch_hours"
+            check_table(src, dest, table, table, 1, manifest()[table])
+            dest.run("UPDATE extension_switch_hours SET hour=3 WHERE hour=2")
+            with self.assertRaises(Difference):
+                check_table(src, dest, table, table, 1, manifest()[table])
+
+    def test_index_state_excluded_and_user_triggers_refused(self):
+        with connect(self.source, readonly=False) as db:
+            db.run("CREATE TABLE tiku_index_changes(kind text,row_id int)")
+            db.run(
+                "CREATE TRIGGER tiku_es_tiku_insert AFTER INSERT ON tiku FOR EACH ROW "
+                "BEGIN INSERT INTO tiku_index_changes(kind,row_id) VALUES('tiku',NEW.id); END"
+            )
+            self.assertNotIn("tiku_index_changes", validate(db))
+            db.run(
+                "INSERT INTO system_settings(key,value) VALUES('tiku_index_instance','abc'),('jwt_secret','xyz')"
+            )
+            fetched = list(rows(db, "system_settings", "system_settings", self.target, 500))
+            self.assertEqual([row[1] for row in fetched[0]], ["jwt_secret"])
+            db.run("CREATE TRIGGER custom AFTER INSERT ON tiku BEGIN SELECT 1; END")
+            with self.assertRaises(Blocked):
+                catalog(db)
+
+    def test_sqlite_publication_and_interrupt(self):
+        target = Connection("sqlite", str(self.dir / "new.db"))
+        with connect(self.source) as source:
+            with patch("migration.transfer.write_table", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    migrate(source, target, 500)
+            self.assertFalse(Path(target.database).exists())
+            self.assertEqual(list(self.dir.glob("__tiku_*")), [])
+            with patch("migration.transfer.os.link", side_effect=FileExistsError):
+                with self.assertRaises(Difference):
+                    migrate(source, target, 500)
+            self.assertFalse(Path(target.database).exists())
+
+    def test_sequence_high_water_after_delete(self):
+        with connect(self.source, readonly=False) as db:
+            db.run("INSERT INTO system_settings(id,key) VALUES(523,'new')")
+            db.run("DELETE FROM system_settings")
+            self.assertEqual(next_id(db, "system_settings", manifest()["system_settings"]), 524)

@@ -57,7 +57,7 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 		adminAgreement := strings.HasPrefix(c.Request.URL.Path, "/api/admin/agreements/")
 		agreement := !adminAgreement && agreementRoute(c.Request.URL.Path)
 		privateHTTP := c.GetBool(privateClientHTTPKey)
-		localAgreement := agreement && (ordinaryLoopbackAgreement(c, bundledGateway, gatewayProof) || (privateHTTP && c.Request.URL.Path != scriptReadyPath))
+		localAgreement := agreement && privateHTTP && c.Request.URL.Path != scriptReadyPath
 		siteHostsEmpty := service.SiteHostsEmpty()
 		siteAuthority := localAgreement || service.IsConfiguredSiteAuthority(c.Request.Host)
 		// A script can be issued on its own HTTPS origin. Only the two native

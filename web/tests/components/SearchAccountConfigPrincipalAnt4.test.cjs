@@ -27,7 +27,13 @@ function transport(collection, provider, payload) {
 }
 const apiPath = path.join(root, 'src/api/TikuComponentApi.js')
 const api = new Module(apiPath); api.loaded = true
-api.exports = { getSearchAccountConfigs: () => transport(reads), updateSearchAccountConfig: (provider, payload) => transport(writes, provider, payload) }
+api.exports = {
+  getSearchAccountConfigs: () => transport(reads),
+  updateSearchAccountConfig: (provider, payload) => transport(writes, provider, payload),
+  createSearchAccountConfig: payload => transport(writes, 'create', payload),
+  probeSearchAccountConfig: (provider, payload) => transport(writes, 'probe/' + provider, payload),
+  deleteSearchAccountConfig: provider => transport(writes, 'delete/' + provider),
+}
 require.cache[apiPath] = api
 const routerPath = require.resolve('vue-router')
 const router = new Module(routerPath); router.loaded = true
@@ -42,8 +48,8 @@ Antd.Modal.confirm = options => { confirms.push(options); return nativeConfirm(o
 const Page = require(path.join(root, 'src/pages/SearchAccountConfig/index.vue'))
 async function settle() { await nextTick(); await flushPromises(); await nextTick() }
 function rows(tag = 'A') { return [
-  { provider: 'icodef', providerLabel: 'SYNTHETIC_ICODEF', tokenKey: 'token', tokenValue: `SYNTHETIC_TOKEN_${tag}`, enabled: true, callEnabled: true, remark: `SYNTHETIC_REMARK_${tag}`, flatPrice: 0.12345678 },
-  { provider: 'wenku', providerLabel: 'SYNTHETIC_WENKU', tokenKey: 'token', tokenValue: `SYNTHETIC_SECOND_${tag}`, enabled: false, callEnabled: true, remark: `SYNTHETIC_SECOND_REMARK_${tag}`, flatPrice: 0.000001 },
+  { provider: 'icodef', providerLabel: 'SYNTHETIC_ICODEF', tokenKey: 'token', tokenValue: `SYNTHETIC_TOKEN_${tag}`, aiCallEnabled: false, aiFlatPrice: 0, aiMaxCallsPerQuestion: 0, callEnabled: true, remark: `SYNTHETIC_REMARK_${tag}`, flatPrice: 0.12345678 },
+  { provider: 'wenku', providerLabel: 'SYNTHETIC_WENKU', tokenKey: 'token', tokenValue: `SYNTHETIC_SECOND_${tag}`, aiCallEnabled: false, aiFlatPrice: 0, aiMaxCallsPerQuestion: 0, callEnabled: true, remark: `SYNTHETIC_SECOND_REMARK_${tag}`, flatPrice: 0.000001 },
   { provider: 'ai', providerLabel: 'SYNTHETIC_AI', tokenValue: `SYNTHETIC_AI_${tag}`, enabled: true, callEnabled: true, remark: '', flatPrice: 0 },
 ] }
 async function mountPage(actor = A, loaded = true) {
@@ -110,12 +116,12 @@ test('SAC_PRINCIPAL exact same-actor payload retains all nonAI providers, trim/c
   const w = await mountPage(A)
   await tokenInput(w, '  SYNTHETIC_EDITED_TOKEN  ')
   const first = w.vm.dataSource[0], second = w.vm.dataSource[1]
-  first.provider = ' icodef '; first.remark = '  SYNTHETIC_EDITED_REMARK  '; first.flatPrice = 0.87654321; first.enabled = false
+  first.provider = ' icodef '; first.remark = '  SYNTHETIC_EDITED_REMARK  '; first.flatPrice = 0.87654321; first.aiCallEnabled = false
   second.tokenValue = ''; second.remark = ' SYNTHETIC_SECOND_NOTE '; second.flatPrice = 0.123456
   click(w, '保存全部配置'); await settle()
-  assert.deepEqual(writes.map(({ provider, payload }) => ({ provider, payload })), [{ provider: 'icodef', payload: { callEnabled: true, tokenValue: 'SYNTHETIC_EDITED_TOKEN', enabled: false, remark: 'SYNTHETIC_EDITED_REMARK', flatPrice: 0.87654321 } }])
+  assert.deepEqual(writes.map(({ provider, payload }) => ({ provider, payload })), [{ provider: 'icodef', payload: { callEnabled: true, tokenValue: 'SYNTHETIC_EDITED_TOKEN', aiCallEnabled: false, aiFlatPrice: 0, aiMaxCallsPerQuestion: 0, remark: 'SYNTHETIC_EDITED_REMARK', flatPrice: 0.87654321 } }])
   writes[0].resolve({ status: 200 }); await settle()
-  assert.deepEqual(writes[1].payload, { callEnabled: true, tokenValue: '', enabled: false, remark: 'SYNTHETIC_SECOND_NOTE', flatPrice: 0.123456 })
+  assert.deepEqual(writes[1].payload, { callEnabled: true, tokenValue: '', aiCallEnabled: false, aiFlatPrice: 0, aiMaxCallsPerQuestion: 0, remark: 'SYNTHETIC_SECOND_NOTE', flatPrice: 0.123456 })
   assert.equal(writes[1].provider, 'wenku'); writes[1].resolve({ status: 200 }); await settle()
   assert.equal(writes.length, 3); assert.deepEqual(writes[2].payload, { callEnabled: true }, 'ONLY_AI_CALL_PERMISSION_IS_WRITTEN_HERE'); writes[2].resolve({ status: 200 }); await settle()
   assert.ok(notices.some(item => item.kind === 'success')); assert.equal(w.vm.savingAll, false)
@@ -129,7 +135,7 @@ test('SAC_PRINCIPAL existing same-actor GET renders full rows, native precision8
   assert.deepEqual(JSON.parse(JSON.stringify(w.vm.dataSource)), rows('A'))
   assert.equal(nativeInput(w).element.value, 'SYNTHETIC_TOKEN_A')
   assert.equal(w.findComponent(Antd.InputNumber).props('precision'), 8, 'EXISTING_NATIVE_EIGHT_DECIMAL_INPUT')
-  assert.equal(w.findAllComponents(Antd.InputNumber).length, 2, 'AI_PRICE_NOT_EDITED_IN_THIS_PAGE')
+  assert.equal(w.findAllComponents(Antd.InputNumber).length, 6, 'EACH_BANK_OWNS_TWO_PRICES_AND_A_LIMIT')
   click(w, '前往 AI 搜索配置页'); await settle()
   assert.ok(routes.includes('/ai-search-config')); assert.equal(writes.length, 0)
 })
@@ -224,7 +230,7 @@ test('SAC_PRINCIPAL one save round snapshots payloads and rejects repeated direc
   await tokenInput(w, 'SYNTHETIC_ROUND_TOKEN')
   click(w, '保存全部配置'); w.vm.onSaveAll(); button(w, '保存全部配置').element.click(); await settle()
   assert.equal(writes.length, 1, 'ONE_ACTIVE_BATCH_ONLY')
-  const expectedSecond = { callEnabled: true, tokenValue: 'SYNTHETIC_SECOND_A', enabled: false, remark: 'SYNTHETIC_SECOND_REMARK_A', flatPrice: 0.000001 }
+  const expectedSecond = { callEnabled: true, tokenValue: 'SYNTHETIC_SECOND_A', aiCallEnabled: false, aiFlatPrice: 0, aiMaxCallsPerQuestion: 0, remark: 'SYNTHETIC_SECOND_REMARK_A', flatPrice: 0.000001 }
   // Direct mutation here simulates a retained reference, not a second authorization channel.
   w.vm.dataSource[1].tokenValue = 'SYNTHETIC_MUTATED_DURING_SAVE'; w.vm.dataSource[1].flatPrice = 9
   writes[0].resolve({ status: 200 }); await settle()
@@ -401,4 +407,87 @@ test('SAC_PRINCIPAL unmounted A GET/PUT cannot mutate remounted B or announce ro
   oldWrite.resolve({ status: 200 }); await settle()
   assert.equal(state(w), before); assert.equal(reads.length, count); assert.equal(writes.length, 1); assert.equal(notices.length, toastCount)
   console.log('SAC_PRINCIPAL_WITNESS actualVue=true actualAntd=true actualCurrentUser=true actualScope=true actualUnsavedDraft=true syntheticTransportOnly=true providerCalls=0 databaseCalls=0 paymentProviderCalls=0')
+})
+
+
+test('Search account real switches and one-row save keep another row draft', async () => {
+  const w = await mountPage(A)
+  assert.equal(w.text().includes('使用默认参数'), false)
+  const row = w.vm.dataSource[0]
+  const toggles = w.findAllComponents(Antd.Switch)
+  await toggles[0].trigger('click')
+  await toggles[1].trigger('click')
+  await settle()
+  assert.equal(row.callEnabled, false)
+  assert.equal(row.aiCallEnabled, true)
+  const prices = w.findAllComponents(Antd.InputNumber)
+  await prices[1].get('input').setValue('0.005')
+  await prices[2].get('input').setValue('2')
+  await settle()
+  w.vm.dataSource[1].remark = 'another unsaved draft'
+  click(w, '清空凭据')
+  await settle()
+  click(w, '保存')
+  await settle()
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].payload, {
+    callEnabled: false, aiCallEnabled: true, flatPrice: 0.12345678, aiFlatPrice: .005,
+    aiMaxCallsPerQuestion: 2, tokenValue: '__CLEAR__', remark: row.remark,
+  })
+  writes[0].resolve({ status: 200, data: { ...rows()[0], ...writes[0].payload, tokenValue: '' } })
+  await settle()
+  assert.equal(w.vm.dataSource[0].tokenValue, '')
+  assert.equal(w.vm.dataSource[1].remark, 'another unsaved draft')
+  assert.equal(w.vm.hasUnsavedChanges, true)
+})
+
+test('Search account custom editor resets local permission and creates disabled row', async () => {
+  const w = await mountPage(A)
+  click(w, '新增自定义渠道')
+  await settle()
+  const modal = w.get('.ant-modal')
+  const fields = modal.findAll('input')
+  const label = fields.find(input => input.attributes('maxlength') === '128')
+  await label.setValue('合成渠道')
+  const destination = modal.get('input[placeholder="https://example.com/search"]')
+  await destination.setValue('http://127.0.0.1:8091/search')
+  await settle()
+  const permission = modal.get('input[type="checkbox"]')
+  await permission.setValue(true)
+  await settle()
+  assert.equal(permission.element.checked, true)
+  await destination.setValue('http://127.0.0.1:8092/search')
+  await settle()
+  assert.equal(permission.element.checked, false)
+  await modal.get('input[placeholder="result.answers.0.0"]').setValue('data.answer')
+  click(w, '保存渠道')
+  await settle()
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].provider, 'create')
+  assert.equal(writes[0].payload.template.url, 'http://127.0.0.1:8092/search')
+  assert.equal(writes[0].payload.confirmedOrigin, '')
+  writes[0].resolve({ status: 200, data: { ...writes[0].payload, provider: 'custom_demo', callEnabled: false, aiCallEnabled: false } })
+  await settle()
+  assert.equal(w.vm.dialog, null)
+  assert.equal(w.vm.dataSource.at(-1).callEnabled, false)
+  assert.equal(w.vm.hasUnsavedChanges, false)
+  click(w, '测试')
+  await settle()
+  assert.match(w.text(), /上游费用/)
+  click(w, '发起测试')
+  await settle()
+  assert.equal(writes[1].provider, 'probe/custom_demo')
+  writes[1].resolve({ status: 200, data: { answers: [['2']] } })
+  await settle()
+  assert.equal(w.vm.dialog.testResult, '2')
+  w.vm.closeDialog()
+  await settle()
+  click(w, '删除')
+  await settle()
+  click(w, '删除渠道')
+  await settle()
+  assert.equal(writes[2].provider, 'delete/custom_demo')
+  writes[2].resolve({ status: 200 })
+  await settle()
+  assert.equal(w.vm.dataSource.length, 3)
 })

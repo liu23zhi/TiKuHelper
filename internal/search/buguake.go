@@ -29,15 +29,18 @@ func (in *BuguakeClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 	}
 
 	client := in.getHTTPClient()
-	resp, err := client.R().
+	resp, err := channelRequest(client, req).
 		SetQueryParam("query", req.Question).
 		SetQueryParam("rn", "10").
 		SetQueryParam("pn", "0").
 		Get("https://easylearn.baidu.com/edu-web-go/bgk/searchlist")
-	if err != nil {
+	if err != nil || resp.StatusCode()/100 != 2 {
 		return answer, errors.ErrTargetServerError
 	}
 
+	if !gjson.ValidBytes(resp.Body()) {
+		return nil, errors.ErrParserJSON
+	}
 	list := gjson.Get(resp.String(), "data.list").Array()
 
 	for _, value := range list {

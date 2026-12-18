@@ -164,7 +164,7 @@ func ensureBlacklistIndexes(db *gorm.DB, specs []blacklistIndexSpec) error {
 		if statement == "" {
 			return fmt.Errorf("不支持的数据库方言 %q：无法为 %s 建索引 %s", dialect, spec.table, spec.name)
 		}
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			// 并发启动的两个实例可能同时判定「索引不存在」，其中一个会撞 already exists。
 			// 这种情况下再核一次元数据：索引确实在，就算成功（不掩盖其它错误）。
 			if db.Migrator().HasIndex(spec.table, spec.name) {
@@ -199,7 +199,7 @@ func blacklistIndexDDL(dialect string, spec blacklistIndexSpec) string {
 	table := quoteBillingIdentifier(spec.table)
 
 	switch strings.ToLower(strings.TrimSpace(dialect)) {
-	case "sqlite":
+	case "sqlite", "postgres":
 		return fmt.Sprintf("CREATE %s IF NOT EXISTS %s ON %s (%s)", kind, name, table, columns)
 	case "mysql":
 		// MySQL 没有 IF NOT EXISTS；幂等由 ensureBlacklistIndexes 的 HasIndex 前置判断保证。

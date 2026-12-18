@@ -50,7 +50,9 @@ export function readScriptLongAddress(record, savedOrigin = '') {
   const value = record?.longAddress
   const id = Number(record?.id)
   if (typeof value !== 'string' || !Number.isSafeInteger(id) || id < 1) return ''
-  const suffix = '/api/scripts/' + id + '/long-address'
+  const link = value.split('/').pop()
+  if (!/^[0-9a-f]{32}$/.test(link) || record.longAddressPaused) return ''
+  const suffix = '/api/script-long-addresses/' + id + '/' + link
   if (!value.endsWith(suffix)) return ''
   const origin = value.slice(0, -suffix.length)
   if (!origin || (savedOrigin && savedOrigin !== origin) || normalizeScriptServerAddress(origin) !== origin) return ''

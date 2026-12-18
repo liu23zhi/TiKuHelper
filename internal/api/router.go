@@ -20,6 +20,12 @@ import (
 	"strings"
 )
 
+// Use identical body and IP policies for the matched API routes and
+// extension HTTP methods on the read-only long-address resource.
+func apiRequestGuards() gin.HandlersChain {
+	return gin.HandlersChain{middleware.BodyLimit((24 << 20) + 65536), middleware.WhitelistIP()}
+}
+
 // SetAPIRouter 设置API路由
 func SetAPIRouter(router *gin.Engine) {
 	router.Use(middleware.RequestCorrelation, controller.D04StatusTransportBoundary, middleware.CORS, middleware.SecurityHeaders)
@@ -34,7 +40,6 @@ func SetAPIRouter(router *gin.Engine) {
 	// 否则单条路由上的 BodyLimit((20<<20)+65536) 永远走不到就被这里拦下 —— 症状是
 	// 「传 8 MiB 图正常、传 12 MiB 图 413，但错误信息指向路由而非全局」。
 	// 加 envelope 余量而不是正好相等：multipart 的 boundary/头部不可忽略。
-	apiRouter.Use(middleware.GlobalAPIRateLimit, middleware.BodyLimit((24<<20)+65536)) // 全局限流
 
 	// IP 黑名单（46-黑名单设计.md §3）。开关 blacklist_enabled **默认 false**：
 	// 关闭时中间件零查询零写日志，全站行为与引入前完全一致。
@@ -44,8 +49,6 @@ func SetAPIRouter(router *gin.Engine) {
 	//     管理员连登录页都加载不出来 —— 这正是 §3.3 要防的自锁；
 	//  2. 全局链还覆盖 /sqp/* 代理与扩展下载，那些路径的处置不在本期验收范围。
 	//
-	// 顺序：本行位于 GlobalAPIRateLimit / BodyLimit 之后（先限流后判定，被限流的请求
-	// 不记黑名单命中，见 §8），并且**先于每条路由的 controller.Auth**。gin 的组级
 	// 中间件必然跑在按路由注册的 handler 之前，这一点无法用组链改成「Auth 之后」；
 	// 之所以可以放在 Auth 之前，是因为本次选了**路径豁免**而不是 isAdminUser 豁免
 	// （见 middleware.BlacklistExemptPath），判定完全不读 c.Get("user")，
@@ -69,7 +72,7 @@ func SetAPIRouter(router *gin.Engine) {
 	//
 	// 白名单本身没有开关：快照拿不到时按「零白名单」处理（不放行任何人），
 	// 方向与黑名单的 fail-open 相反 —— 拿不到规则时凭空给出豁免是错的。
-	apiRouter.Use(middleware.WhitelistIP())
+	apiRouter.Use(apiRequestGuards()...)
 
 	// The bare API namespace is a registered platform endpoint, not a
 	// potential script command on shared path-style authorities.
@@ -125,7 +128,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/upload", controller.Auth, middleware.RequireAdmin, controller.UploadFile)
 	// EXE uploads need a larger multipart envelope than ordinary API requests.
 	scriptUploadRouter := router.Group("/api/script-versions")
-	scriptUploadRouter.Use(middleware.GlobalAPIRateLimit, middleware.BodyLimit(65<<20))
+	scriptUploadRouter.Use(middleware.BodyLimit(65 << 20))
 	scriptUploadRouter.POST("/upload", controller.Auth, middleware.RequireAdmin, controller.UploadScriptVersion)
 	scriptUploadRouter.POST("", controller.Auth, middleware.RequireAdmin, controller.UploadScriptVersion)
 	// 用户脚本：版本由管理员上传，脚本实例按用户隔离；exchange 不把专用 key 放进 URL。
@@ -194,13 +197,11 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/script-activation-codes/redeem", controller.Auth, controller.RedeemScriptActivationCode)
 	apiRouter.GET("/script-versions/:id/download", controller.Auth, controller.DownloadScriptVersion)
 	apiRouter.GET("/scripts", controller.Auth, controller.ScriptList)
-	// Gin requires the wildcard name of the existing GET /scripts/:shortCode/bootstrap.
-	// Here it is a numeric script ID. Register the slash variant to reject
-	// it explicitly instead of redirecting before the site middleware runs.
-	for _, path := range []string{"/scripts/:shortCode/long-address", "/scripts/:shortCode/long-address/"} {
-		apiRouter.GET(path, controller.Auth, controller.ReadScriptLongAddress)
-		apiRouter.HEAD(path, controller.Auth, controller.ReadScriptLongAddress)
+	// The method never selects an action here. Only display the signed-in owner's status.
+	for _, path := range []string{"/script-long-addresses/:id/:linkID", "/script-long-addresses/:id/:linkID/"} {
+		apiRouter.Any(path, controller.Auth, controller.ReadScriptLongAddress)
 	}
+	apiRouter.POST("/scripts/:id/replace-link", controller.Auth, controller.ReplaceScriptLink)
 	apiRouter.POST("/scripts", controller.Auth, controller.CreateScript)
 	apiRouter.PUT("/scripts/:id", controller.Auth, controller.UpdateScript)
 	apiRouter.PUT("/scripts/:id/short-authorization", controller.Auth, controller.ConfigureScriptShortAuthorization)
@@ -298,8 +299,8 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/extensions/config", controller.Auth, middleware.RequireAdmin, controller.ExtensionConfiguration)
 	apiRouter.PUT("/extensions/config", controller.Auth, middleware.RequireAdmin, controller.UpdateExtensionConfiguration)
 	// Test packages have a distinct namespace and a larger multipart envelope.
-	// Keep the standard rate limit, IP rules and authenticated administrator checks.
-	testPackages := router.Group("/api/admin/extension-test", middleware.GlobalAPIRateLimit,
+	// Keep IP rules and authenticated administrator checks.
+	testPackages := router.Group("/api/admin/extension-test",
 		middleware.BodyLimit(service.MaxExtensionTestBytes+(64<<10)), middleware.WhitelistIP(),
 		controller.Auth, middleware.RequireAdmin)
 	testPackages.GET("", controller.AdminExtensionTest)
@@ -322,11 +323,8 @@ func SetAPIRouter(router *gin.Engine) {
 	// （`ai-fallback` / `tiku/evidence` / `captcha` / `user/login`）没有做兼容，
 	// 扩展侧同步升级到 `/api` 后即可，不做长期双挂。
 	//
-	// 中间件必须与主组一致：漏了 GlobalAPIRateLimit 会让旧路径成为无限流的后门，
-	// 漏了 WhitelistIP/黑名单会让被拦的 IP 从旧路径进来。
 	legacySearchRouter := router.Group("/adapter-service")
 	legacySearchRouter.Use(
-		middleware.GlobalAPIRateLimit,
 		middleware.BodyLimit((24<<20)+65536),
 		middleware.WhitelistIP(),
 	)
@@ -606,6 +604,9 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.PUT("/payment-methods/:id", controller.Auth, controller.UpdatePaymentMethod)
 	apiRouter.DELETE("/payment-methods/:id", controller.Auth, controller.DeletePaymentMethod)
 	apiRouter.GET("/search-account-configs", controller.Auth, middleware.RequireAdmin, controller.SearchAccountConfigList)
+	apiRouter.POST("/search-account-configs", controller.Auth, middleware.RequireAdmin, controller.CreateSearchAccountConfig)
+	apiRouter.POST("/search-account-configs/:provider/test", controller.Auth, middleware.RequireAdmin, controller.ProbeSearchAccountConfig)
+	apiRouter.DELETE("/search-account-configs/:provider", controller.Auth, middleware.RequireAdmin, controller.DeleteSearchAccountConfig)
 	apiRouter.PUT("/search-account-configs/:provider", controller.Auth, middleware.RequireAdmin, controller.UpdateSearchAccountConfig)
 	apiRouter.GET("/ai-search-config", controller.Auth, middleware.RequireAdmin, controller.AISearchConfigDetail)
 	apiRouter.GET("/ai-search-config/models", controller.Auth, middleware.RequireAdmin, controller.AISearchModels)
@@ -629,6 +630,9 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.PUT("/ai-model-prices/:id", controller.Auth, middleware.RequireAdmin, controller.UpdateAIModelPrice)
 	apiRouter.DELETE("/ai-model-prices/:id", controller.Auth, middleware.RequireAdmin, controller.DeleteAIModelPrice)
 	apiRouter.GET("/system-metrics", controller.Auth, middleware.RequireAdmin, controller.GetSystemMetrics)
+	apiRouter.POST("/admin/system-settings/rotate-jwt-secret", controller.Auth, middleware.RequireAdmin, controller.RotateJWTSecret)
+	apiRouter.POST("/admin/initial-password", controller.Auth, middleware.RequireAdmin, controller.InitialAdminPassword)
+	apiRouter.POST("/admin/system-settings/site-host-conflicts", controller.Auth, middleware.RequireAdmin, controller.SiteHostConflicts)
 	apiRouter.GET("/system-settings", controller.Auth, middleware.RequireAdmin, controller.SystemSettingDetail)
 	apiRouter.PUT("/system-settings", controller.Auth, middleware.RequireAdmin, controller.UpdateSystemSetting)
 	apiRouter.GET("/admin/system-settings/certificate-passwords", controller.Auth, middleware.RequireAdmin, controller.GatewayCertificatePasswordState)
@@ -645,13 +649,11 @@ func SetAPIRouter(router *gin.Engine) {
 	// 豁免做成**结构性**的（这一组不挂 BlacklistIP），而不是往 BlacklistExemptPath
 	// 里加字符串：豁免表的变化只影响这一处挂载点，读 router.go 就能看到全貌，
 	// 也不会与同时在改 middleware/blacklist.go 的分支冲突。
-	// 代价是这里必须显式重挂 GlobalAPIRateLimit 与 BodyLimit —— 不能因为「反正管理员用」
-	// 就省掉限流，那会让这一组成为无速率上限的鉴权暴力面。
 	//
 	// 方法/路径不冲突：:id 只出现在 PUT /blacklist/:id/enabled 与 DELETE /blacklist/:id，
 	// GET /blacklist/hits 是 GET 树上的独立静态路径，gin 按方法分树，不会互相抢占。
 	blacklistAdminRouter := router.Group("/api")
-	blacklistAdminRouter.Use(middleware.GlobalAPIRateLimit, middleware.BodyLimit(16<<20))
+	blacklistAdminRouter.Use(middleware.BodyLimit(16 << 20))
 	blacklistAdminRouter.GET("/blacklist", controller.Auth, middleware.RequireAdmin, controller.BlacklistEntryList)
 	blacklistAdminRouter.POST("/blacklist", controller.Auth, middleware.RequireAdmin, controller.BlacklistEntryCreate)
 	blacklistAdminRouter.PUT("/blacklist/:id/enabled", controller.Auth, middleware.RequireAdmin, controller.BlacklistEntryToggle)
@@ -689,8 +691,6 @@ func SetAPIRouter(router *gin.Engine) {
 	//	「这一组不挂 IP 判定」，而不是依赖 middleware.BlacklistExemptPath 里
 	//	某个字符串常量恰好包含了这条路径（那种豁免很容易在下一次改路径时悄悄失效）。
 	//
-	// 代价与黑名单组相同：必须显式重挂 GlobalAPIRateLimit 与 BodyLimit，
-	// 不能因为「反正管理员用」就省掉限流。
 	//
 	// 方法/路径不冲突：`/admin/user-bans` 与 `/blacklist`、`/whitelist` 是不同静态前缀；
 	// DELETE 的 `:userId` 只出现在 DELETE 树上，gin 按方法分树，不会与 GET 抢占。
@@ -1129,7 +1129,13 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 	// NoRoute 返回 index.html（200 + HTML），浏览器把 HTML 当图标解码失败。
 	router.GET("/favicon.ico", serveFavicon(files))
 	router.Use(serveImmutableWebAssets(files), static.Serve("/", files))
-	router.NoRoute(func(c *gin.Context) {
+	webFallback := func(c *gin.Context) {
+		// Gin.Any registers only a fixed list of HTTP verbs. Only the
+		// canonical display URL may continue into the guarded fallback.
+		if _, _, ok := service.ParseScriptLongAddressPath(c.Request.URL.Path); ok {
+			return
+		}
+		c.Abort()
 		if controller.ScriptPublicPath(c) {
 			return
 		}
@@ -1162,6 +1168,8 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 			return
 		}
 		c.Data(http.StatusOK, "text/html; charset=utf-8", indexPage)
-	})
+	}
+	chain := append(gin.HandlersChain{webFallback}, apiRequestGuards()...)
+	router.NoRoute(append(chain, controller.Auth, controller.ReadScriptLongAddress)...)
 	refreshScriptReservedPrefixes(router)
 }

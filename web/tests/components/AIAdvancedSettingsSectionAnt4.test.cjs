@@ -8,7 +8,7 @@ const CONFIG = { enabled: false, baseUrl: 'https://fixture.invalid/v1', apiKey: 
 const ROWS = [{ id: 501, modelName: 'MODEL-A', displayName: 'A', inputPrice: 0, cachedPrice: 0, cacheWritePrice: 0, outputPrice: 0, multiplier: 1, remark: '' }]
 const fields = ['maxAISearchModelCalls', 'maxAISearches', 'maxAISearchRetries', 'searchPricePerCall', 'maxAIWebReads', 'webReadPricePerCall', 'imageOCRPricePerCall']
 const priceFields = new Set(['searchPricePerCall', 'webReadPricePerCall', 'imageOCRPricePerCall'])
-const labels = ['模型最大调用次数', '最大搜索次数', '每轮重试次数', '联网搜索单价（元/次）', '网页读取次数', '网页读取单价（元/次）', '图片 OCR 单价（元/次）']
+const labels = ['模型最大调用次数', '联网搜索最大次数', '每轮重试次数', '联网搜索单价（元/次）', '网页读取次数', '网页读取单价（元/次）', '图片 OCR 单价（元/次）']
 const limits = Object.freeze({ minModelCalls: 1, maxBudget: 20, minSearches: 1, minRetries: 1, maxRetries: 10, minWebReads: 1, maxWebReads: 20 })
 const calls = [], pendingCapability = [], wrappers = []; let serverConfig = structuredClone(CONFIG)
 const clone = x => JSON.parse(JSON.stringify(x)), ok = data => ({ status: 200, data })

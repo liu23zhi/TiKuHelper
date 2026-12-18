@@ -54,6 +54,7 @@ export function buildSearchAccountDefaultParameterHint(record = {}) {
     return '本地题库不使用默认参数，但调用 search 时必须携带有效访问令牌。';
   }
 
+  if (record.template) return '自定义 HTTP 请求';
   const tokenKey = String(record.tokenKey || '').trim();
   if (!tokenKey) {
     return '当前题库无需默认参数。';
@@ -87,8 +88,15 @@ export function buildSearchAccountConfigSavePayloads(rows = []) {
       provider: String(item?.provider || '').trim(),
       payload: String(item?.provider || '').trim().toLowerCase() === 'ai' ? { callEnabled: item?.callEnabled !== false } : {
         callEnabled: item?.callEnabled !== false,
-        tokenValue: String(item?.tokenValue || '').trim(),
-        enabled: !!item?.enabled,
+        tokenValue: item?.clearToken ? '__CLEAR__' : String(item?.tokenValue || '').trim(),
+        aiCallEnabled: !!item?.aiCallEnabled,
+        aiFlatPrice: Number(item?.aiFlatPrice || 0),
+        aiMaxCallsPerQuestion: Number(item?.aiMaxCallsPerQuestion || 0),
+        ...(item?.template ? {
+          template: JSON.parse(JSON.stringify(item.template)),
+          providerLabel: String(item.providerLabel || '').trim(),
+          confirmedOrigin: item.confirmedOrigin || '',
+        } : {}),
         remark: String(item?.remark || '').trim(),
         flatPrice: Number(item?.flatPrice || 0),
       },

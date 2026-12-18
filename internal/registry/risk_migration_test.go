@@ -336,7 +336,7 @@ func TestRiskIndexDDLMatchesDialect(t *testing.T) {
 	if !strings.Contains(riskIndexDDL("sqlite", uniqueSpec), "UNIQUE INDEX") {
 		t.Fatalf("unique spec must render UNIQUE INDEX: %s", riskIndexDDL("sqlite", uniqueSpec))
 	}
-	if got := riskIndexDDL("postgres", spec); got != "" {
+	if got := riskIndexDDL("unsupported", spec); got != "" {
 		t.Fatalf("unknown dialect must return empty string, got %q", got)
 	}
 }

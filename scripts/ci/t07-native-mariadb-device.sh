@@ -65,7 +65,7 @@ sum=$(sha256sum "$work/test-bin" | cut -d' ' -f1)
 copied=$("${docker[@]}" exec "$cid" sha256sum "$dir/test-bin" | cut -d' ' -f1)
 [[ "$sum" == "$copied" ]]
 for phase in write restart; do
-    if "${docker[@]}" exec -w "$dir"         -e "T07_NATIVE_MARIADB_DEVICE_STAGE=$phase"         -e "SQL_DSN=root@unix(/run/mysqld/mysqld.sock)/$db?parseTime=true&loc=UTC"         -e JWT_SECRET=T07NativeDeviceMariaDBContract246Synthetic -e TIKU_ADMIN_PASSWORD=T07MariaDBFixture246!         -e TIKU_APP_MODE=production -e EXTENSION_UPDATE_ENABLED=false -e EXTENSION_EDGE_ID= -e EXTENSION_CHROME_ID=         "$cid" sh -c 'umask 077; exec ./test-bin -test.run "^TestOrdinaryHostMariaDBColdRestartFixture$" -test.v -test.timeout=45s'         >"$work/$phase.stdout" 2>"$work/$phase.stderr"; then
+    if "${docker[@]}" exec -w "$dir"         -e "T07_NATIVE_MARIADB_DEVICE_STAGE=$phase"         -e "SQL_DSN=root@unix(/run/mysqld/mysqld.sock)/$db?parseTime=true&loc=UTC"         -e TIKU_APP_MODE=production -e EXTENSION_UPDATE_ENABLED=false -e EXTENSION_EDGE_ID= -e EXTENSION_CHROME_ID=         "$cid" sh -c 'umask 077; exec ./test-bin -test.run "^TestOrdinaryHostMariaDBColdRestartFixture$" -test.v -test.timeout=45s'         >"$work/$phase.stdout" 2>"$work/$phase.stderr"; then
         if [[ "$phase" == write ]]; then marker=writer; else marker=restart; fi
         grep -F "T07_NATIVE_MARIADB_DEVICE $marker " "$work/$phase.stdout"
     else

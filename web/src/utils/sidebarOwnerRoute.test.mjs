@@ -152,7 +152,7 @@ const BINDING_ROUTES = [
 
 test('脚本管理：可执行代码里不再出现 route.path === mountedPath', () => {
   const source = readPage('ScriptManagement', 'index.vue')
-  const code = stripComments(source)
+  const code = stripComments(source.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1] || source)
   assert.doesNotMatch(code, /route\.path\s*===\s*mountedPath/,
     'canUse 不得用「路径没变」当授权判据 —— 共用组件的两条路由切换后路径必然变')
   assert.doesNotMatch(code, /mountedPath/,

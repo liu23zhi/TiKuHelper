@@ -226,7 +226,7 @@ func TestBlacklistIndexDDLBothDialects(t *testing.T) {
 		t.Fatal("MySQL DDL must not use IF NOT EXISTS (MySQL rejects it)")
 	}
 	// 未知方言返回空串，由调用方报错，而不是瞎猜一句 SQL 出去。
-	if got := blacklistIndexDDL("postgres", spec); got != "" {
+	if got := blacklistIndexDDL("unsupported", spec); got != "" {
 		t.Fatalf("unknown dialect DDL = %q, want empty", got)
 	}
 	// 非唯一索引不带 UNIQUE。

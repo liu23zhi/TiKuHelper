@@ -171,12 +171,17 @@ type AIWebReadCallUsage struct {
 }
 
 type AITikuSearchCallUsage struct {
-	Query          string `json:"query"`
-	Status         string `json:"status"`
-	DurationMs     int64  `json:"durationMs"`
-	MatchKind      string `json:"matchKind,omitempty"`
-	CandidateCount int    `json:"candidateCount"`
-	Error          string `json:"error,omitempty"`
+	Provider       string  `json:"provider,omitempty"`
+	ProviderLabel  string  `json:"providerLabel,omitempty"`
+	UnitPrice      float64 `json:"unitPrice"`
+	Attempts       int     `json:"attempts"`
+	Delivered      int     `json:"delivered"`
+	Query          string  `json:"query"`
+	Status         string  `json:"status"`
+	DurationMs     int64   `json:"durationMs"`
+	MatchKind      string  `json:"matchKind,omitempty"`
+	CandidateCount int     `json:"candidateCount"`
+	Error          string  `json:"error,omitempty"`
 	// Ambiguous 刻意**不用** omitempty：false 是有意义的取值（「判过，不模糊」），
 	// 与「这条记录没参与过判定」是两件事。用 omitempty 会让运维无法区分，
 	// 而这正是本字段存在的理由 —— 统计模糊命中率来决定 aiTikuMinScore /
@@ -641,7 +646,7 @@ func (in *ChatGptClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 func (in *ChatGptClient) SearchAnswerDebug(req model.SearchRequest) (answer [][]string, debug AISearchDebugResult, err error) {
 	ctx, cancel := withAITotalTimeout(in.requestContext())
 	defer cancel()
-	if req.DeepThinking && in.SearchTool != nil {
+	if req.DeepThinking && (in.SearchTool != nil || in.TikuSearchTool != nil) {
 		answer, debug, toolErr := in.searchAnswerWithTools(ctx, req)
 		if toolErr == nil {
 			debug.Usage.Route = AISearchRouteDeepNative
@@ -695,7 +700,7 @@ func (in *ChatGptClient) SearchAnswerDebug(req model.SearchRequest) (answer [][]
 func (in *ChatGptClient) SearchAnswerWithUsage(req model.SearchRequest) (answer [][]string, usage AISearchUsage, err error) {
 	ctx, cancel := withAITotalTimeout(in.requestContext())
 	defer cancel()
-	if req.DeepThinking && in.SearchTool != nil {
+	if req.DeepThinking && (in.SearchTool != nil || in.TikuSearchTool != nil) {
 		answer, debug, toolErr := in.searchAnswerWithTools(ctx, req)
 		if toolErr == nil {
 			debug.Usage.Route = AISearchRouteDeepNative
@@ -708,7 +713,7 @@ func (in *ChatGptClient) SearchAnswerWithUsage(req model.SearchRequest) (answer 
 		return answer, mcpDebug.Usage, toolErr
 	}
 	if req.DeepThinking {
-		logger.SysLog(fmt.Sprintf("AI 搜索降级 requestId=%s 原因=未配置联网搜索工具 行为=保持旧版一次性模型回复", strings.TrimSpace(req.RequestID)))
+		logger.SysLog(fmt.Sprintf("AI 搜索降级 requestId=%s 原因=未配置联网或题库工具 行为=保持旧版一次性模型回复", strings.TrimSpace(req.RequestID)))
 	}
 	answer = make([][]string, 0)
 	usage.Route = AISearchRouteNormal

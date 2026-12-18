@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/tikuindex"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -185,36 +186,41 @@ const wechatLoginModeScan = "scan"
 const wechatLoginModeCode = "code"
 
 type SystemSettingDetail struct {
-	RegisterEnabled           bool    `json:"registerEnabled"`
-	NewUserBonusAmount        float64 `json:"newUserBonusAmount"`
-	SiteName                  string  `json:"siteName"`
-	AlternativeLoginEnabled   bool    `json:"alternativeLoginEnabled"`
-	EPayVersion               string  `json:"epayVersion"`
-	EPayGatewayURL            string  `json:"epayGatewayUrl"`
-	EPayPartnerID             string  `json:"epayPartnerId"`
-	EPayPlatformPublicKey     string  `json:"epayPlatformPublicKey"`
-	EPayMerchantPrivateKey    string  `json:"epayMerchantPrivateKey"`
-	EPayNotifyURL             string  `json:"epayNotifyUrl"`
-	EPayReturnURL             string  `json:"epayReturnUrl"`
-	SMSProvider               string  `json:"smsProvider"`
-	SMSBaoUsername            string  `json:"smsbaoUsername"`
-	SMSBaoSecret              string  `json:"smsbaoSecret"`
-	SMSCodeSignName           string  `json:"smsCodeSignName"`
-	SMSCodeTemplate           string  `json:"smsCodeTemplate"`
-	SMSLoginEnabled           bool    `json:"smsLoginEnabled"`
-	WechatLoginEnabled        bool    `json:"wechatLoginEnabled"`
-	WechatScanLoginEnabled    bool    `json:"wechatScanLoginEnabled"`
-	WechatCodeLoginEnabled    bool    `json:"wechatCodeLoginEnabled"`
-	WechatDefaultLoginMode    string  `json:"wechatDefaultLoginMode"`
-	WechatCodeStaticQRCodeURL string  `json:"wechatCodeStaticQrcodeUrl"`
-	WechatAPIBaseURL          string  `json:"wechatApiBaseUrl"`
-	WechatAPIBearerToken      string  `json:"wechatApiBearerToken"`
-	CaptchaProvider           string  `json:"captchaProvider"`
-	CaptchaAPIBaseURL         string  `json:"captchaApiBaseUrl"`
-	CaptchaAPIKey             string  `json:"captchaApiKey"`
-	CaptchaType               string  `json:"captchaType"`
-	SMSBaoCredentialType      string  `json:"smsbaoCredentialType"`
-	SMSBaoRegionMode          string  `json:"smsbaoRegionMode"`
+	SearchIndex               tikuindex.Status `json:"searchIndex"`
+	SiteHosts                 []string         `json:"siteHosts"`
+	TrustedProxies            []string         `json:"trustedProxies"`
+	TrustedProxiesStatus      string           `json:"trustedProxiesStatus"`
+	RecordEmptyAnswer         bool             `json:"recordEmptyAnswer"`
+	RegisterEnabled           bool             `json:"registerEnabled"`
+	NewUserBonusAmount        float64          `json:"newUserBonusAmount"`
+	SiteName                  string           `json:"siteName"`
+	AlternativeLoginEnabled   bool             `json:"alternativeLoginEnabled"`
+	EPayVersion               string           `json:"epayVersion"`
+	EPayGatewayURL            string           `json:"epayGatewayUrl"`
+	EPayPartnerID             string           `json:"epayPartnerId"`
+	EPayPlatformPublicKey     string           `json:"epayPlatformPublicKey"`
+	EPayMerchantPrivateKey    string           `json:"epayMerchantPrivateKey"`
+	EPayNotifyURL             string           `json:"epayNotifyUrl"`
+	EPayReturnURL             string           `json:"epayReturnUrl"`
+	SMSProvider               string           `json:"smsProvider"`
+	SMSBaoUsername            string           `json:"smsbaoUsername"`
+	SMSBaoSecret              string           `json:"smsbaoSecret"`
+	SMSCodeSignName           string           `json:"smsCodeSignName"`
+	SMSCodeTemplate           string           `json:"smsCodeTemplate"`
+	SMSLoginEnabled           bool             `json:"smsLoginEnabled"`
+	WechatLoginEnabled        bool             `json:"wechatLoginEnabled"`
+	WechatScanLoginEnabled    bool             `json:"wechatScanLoginEnabled"`
+	WechatCodeLoginEnabled    bool             `json:"wechatCodeLoginEnabled"`
+	WechatDefaultLoginMode    string           `json:"wechatDefaultLoginMode"`
+	WechatCodeStaticQRCodeURL string           `json:"wechatCodeStaticQrcodeUrl"`
+	WechatAPIBaseURL          string           `json:"wechatApiBaseUrl"`
+	WechatAPIBearerToken      string           `json:"wechatApiBearerToken"`
+	CaptchaProvider           string           `json:"captchaProvider"`
+	CaptchaAPIBaseURL         string           `json:"captchaApiBaseUrl"`
+	CaptchaAPIKey             string           `json:"captchaApiKey"`
+	CaptchaType               string           `json:"captchaType"`
+	SMSBaoCredentialType      string           `json:"smsbaoCredentialType"`
+	SMSBaoRegionMode          string           `json:"smsbaoRegionMode"`
 	// UAPIAPIKey 是 UApiPro 的 API 密钥；与其它密钥一样**明文**返回。
 	UAPIAPIKey            string  `json:"uapiApiKey"`
 	MaxLogSizeBytes       int64   `json:"maxLogSizeBytes"`
@@ -266,35 +272,38 @@ type SystemSettingDetail struct {
 }
 
 type UpdateSystemSettingInput struct {
-	RegisterEnabled           bool    `json:"registerEnabled"`
-	NewUserBonusAmount        float64 `json:"newUserBonusAmount"`
-	SiteName                  string  `json:"siteName"`
-	EPayVersion               string  `json:"epayVersion"`
-	EPayGatewayURL            string  `json:"epayGatewayUrl"`
-	EPayPartnerID             string  `json:"epayPartnerId"`
-	EPayPlatformPublicKey     string  `json:"epayPlatformPublicKey"`
-	EPayMerchantPrivateKey    string  `json:"epayMerchantPrivateKey"`
-	EPayNotifyURL             string  `json:"epayNotifyUrl"`
-	EPayReturnURL             string  `json:"epayReturnUrl"`
-	SMSProvider               string  `json:"smsProvider"`
-	SMSBaoUsername            string  `json:"smsbaoUsername"`
-	SMSBaoSecret              string  `json:"smsbaoSecret"`
-	SMSCodeSignName           string  `json:"smsCodeSignName"`
-	SMSCodeTemplate           string  `json:"smsCodeTemplate"`
-	SMSLoginEnabled           bool    `json:"smsLoginEnabled"`
-	WechatLoginEnabled        bool    `json:"wechatLoginEnabled"`
-	WechatScanLoginEnabled    bool    `json:"wechatScanLoginEnabled"`
-	WechatCodeLoginEnabled    bool    `json:"wechatCodeLoginEnabled"`
-	WechatDefaultLoginMode    string  `json:"wechatDefaultLoginMode"`
-	WechatCodeStaticQRCodeURL string  `json:"wechatCodeStaticQrcodeUrl"`
-	WechatAPIBaseURL          string  `json:"wechatApiBaseUrl"`
-	WechatAPIBearerToken      string  `json:"wechatApiBearerToken"`
-	CaptchaProvider           string  `json:"captchaProvider"`
-	CaptchaAPIBaseURL         string  `json:"captchaApiBaseUrl"`
-	CaptchaAPIKey             string  `json:"captchaApiKey"`
-	CaptchaType               string  `json:"captchaType"`
-	SMSBaoCredentialType      string  `json:"smsbaoCredentialType"`
-	SMSBaoRegionMode          string  `json:"smsbaoRegionMode"`
+	SiteHosts                 *[]string `json:"siteHosts"`
+	TrustedProxies            *[]string `json:"trustedProxies"`
+	RecordEmptyAnswer         *bool     `json:"recordEmptyAnswer"`
+	RegisterEnabled           bool      `json:"registerEnabled"`
+	NewUserBonusAmount        float64   `json:"newUserBonusAmount"`
+	SiteName                  string    `json:"siteName"`
+	EPayVersion               string    `json:"epayVersion"`
+	EPayGatewayURL            string    `json:"epayGatewayUrl"`
+	EPayPartnerID             string    `json:"epayPartnerId"`
+	EPayPlatformPublicKey     string    `json:"epayPlatformPublicKey"`
+	EPayMerchantPrivateKey    string    `json:"epayMerchantPrivateKey"`
+	EPayNotifyURL             string    `json:"epayNotifyUrl"`
+	EPayReturnURL             string    `json:"epayReturnUrl"`
+	SMSProvider               string    `json:"smsProvider"`
+	SMSBaoUsername            string    `json:"smsbaoUsername"`
+	SMSBaoSecret              string    `json:"smsbaoSecret"`
+	SMSCodeSignName           string    `json:"smsCodeSignName"`
+	SMSCodeTemplate           string    `json:"smsCodeTemplate"`
+	SMSLoginEnabled           bool      `json:"smsLoginEnabled"`
+	WechatLoginEnabled        bool      `json:"wechatLoginEnabled"`
+	WechatScanLoginEnabled    bool      `json:"wechatScanLoginEnabled"`
+	WechatCodeLoginEnabled    bool      `json:"wechatCodeLoginEnabled"`
+	WechatDefaultLoginMode    string    `json:"wechatDefaultLoginMode"`
+	WechatCodeStaticQRCodeURL string    `json:"wechatCodeStaticQrcodeUrl"`
+	WechatAPIBaseURL          string    `json:"wechatApiBaseUrl"`
+	WechatAPIBearerToken      string    `json:"wechatApiBearerToken"`
+	CaptchaProvider           string    `json:"captchaProvider"`
+	CaptchaAPIBaseURL         string    `json:"captchaApiBaseUrl"`
+	CaptchaAPIKey             string    `json:"captchaApiKey"`
+	CaptchaType               string    `json:"captchaType"`
+	SMSBaoCredentialType      string    `json:"smsbaoCredentialType"`
+	SMSBaoRegionMode          string    `json:"smsbaoRegionMode"`
 	// UAPIAPIKey 是 UApiPro 的 API 密钥；与其它密钥一样**明文**返回。
 	// 写入语义与其它密钥一致：空值或 ******** 表示保持原值，__CLEAR__ 表示清空。
 	UAPIAPIKey            string  `json:"uapiApiKey"`
@@ -530,11 +539,13 @@ func GetSystemSettingDetailWithDB(db *gorm.DB) (SystemSettingDetail, error) {
 	if err != nil {
 		return SystemSettingDetail{}, err
 	}
+	detail.SearchIndex = tikuindex.State(db)
 	detail.NewUserBonusAmount = bonusAmount
-	return detail, nil
+	err = runtimeSettings(db, &detail)
+	return detail, err
 }
 
-func UpdateSystemSettingDetailWithDB(db *gorm.DB, input UpdateSystemSettingInput) (SystemSettingDetail, error) {
+func updateSystemSettingDetailInTx(db *gorm.DB, input UpdateSystemSettingInput) (SystemSettingDetail, error) {
 	if input.DeviceIdleRevokeAfterDays != nil && (*input.DeviceIdleRevokeAfterDays < 0 || *input.DeviceIdleRevokeAfterDays > 3650) {
 		return SystemSettingDetail{}, ErrInvalidDeviceIdleRevokeDays
 	}

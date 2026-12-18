@@ -22,7 +22,7 @@ class BeforeDockerCreate(Exception):
 
 
 class WorkerIsolationContracts(unittest.TestCase):
-    def capture_create(self, root, mode=None, proxies=None, secret='SYNTHETIC_FIXTURE_ONLY'):
+    def capture_create(self, root, mode=None, proxy_value=None):
         captured = []
 
         class Capture(flow.MainFlow):
@@ -40,7 +40,7 @@ class WorkerIsolationContracts(unittest.TestCase):
                 raise BeforeDockerCreate('sentinel before any Docker command')
 
         with self.assertRaises(BeforeDockerCreate):
-            Capture().branch('synthetic_contract', mode, proxies, secret, 1)
+            Capture().branch('synthetic_contract', mode, 0, proxy_value=proxy_value)
         self.assertEqual(len(captured), 1)
         label, args = captured[0]
         self.assertTrue(label.endswith('-create'))
@@ -69,10 +69,10 @@ class WorkerIsolationContracts(unittest.TestCase):
                 connection.executemany('INSERT INTO system_settings (key,value) VALUES (?,?)', rows or [])
 
     def test_actual_branch_create_has_exact_worker_overrides_and_network_none(self):
-        for mode, proxies, secret in [(None, None, 'SYNTHETIC'), ('production', 'none', None),
-                                     (None, 'none', 'SYNTHETIC'), ('development', None, 'SYNTHETIC')]:
+        for mode, proxies in [(None, None), ('production', '[]'), ('production', '["127.0.0.1"]'), ('development', None)]:
             with self.subTest(mode=mode, proxies=proxies), tempfile.TemporaryDirectory(prefix='tikuhelper-s04-worker-') as directory:
-                env = self.capture_create(Path(directory), mode, proxies, secret)
+                env = self.capture_create(Path(directory), mode, proxies)
+                self.assertEqual(env['SQL_DSN'], 'sqlite:/fixture/data/fixture.db')
                 self.assertEqual({key: env.get(key) for key in SAFE_WORKERS}, SAFE_WORKERS)
 
     def test_host_unsafe_worker_and_provider_settings_are_not_inherited(self):
@@ -80,9 +80,9 @@ class WorkerIsolationContracts(unittest.TestCase):
                        EXTENSION_CHROME_ID='host-chrome', SQL_DSN='SYNTHETIC_REMOTE', PROVIDER_KEY='SYNTHETIC_TOKEN')
         before = dict(os.environ)
         with patch.dict(os.environ, hostile), tempfile.TemporaryDirectory(prefix='tikuhelper-s04-worker-') as directory:
-            env = self.capture_create(Path(directory), 'production', 'none')
+            env = self.capture_create(Path(directory), 'production')
             self.assertEqual({key: env.get(key) for key in SAFE_WORKERS}, SAFE_WORKERS)
-            self.assertEqual(env['SQL_DSN'], '')
+            self.assertEqual(env['SQL_DSN'], 'sqlite:/fixture/data/fixture.db')
             self.assertNotIn('PROVIDER_KEY', env)
         self.assertEqual(dict(os.environ), before)
 

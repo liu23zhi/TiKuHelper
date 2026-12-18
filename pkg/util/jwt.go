@@ -8,9 +8,9 @@ import (
 	"errors"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/itihey/tikuAdapter/pkg/logger"
-	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,25 +22,39 @@ const (
 	knownDevValue = "tiku-adapter-dev-secret"
 )
 
-var jwtKey []byte
+type signingSecret struct{ key []byte }
+
+var jwtKey atomic.Pointer[signingSecret]
+
+type browserKeys struct {
+	web, registration, legacy []byte
+	migrated                  time.Time
+}
+
+var browserSigning atomic.Pointer[browserKeys]
+
+func ConfigureBrowserKeys(web, registration, legacy string, migrated time.Time) {
+	browserSigning.Store(&browserKeys{[]byte(web), []byte(registration), []byte(legacy), migrated})
+}
 
 func init() {
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		panic(err)
 	}
-	jwtKey = key
+	jwtKey.Store(&signingSecret{key})
+	web, _ := GenerateJWTSecret()
+	reg, _ := GenerateJWTSecret()
+	ConfigureBrowserKeys(web, reg, "", time.Time{})
 }
 
 func ConfigureJWT(secret string) error {
 	resolved := strings.TrimSpace(secret)
-	if resolved == "" {
-		resolved = strings.TrimSpace(os.Getenv("JWT_SECRET"))
-	}
+
 	if err := ValidateJWTSecret(resolved); err != nil {
 		return err
 	}
-	jwtKey = []byte(resolved)
+	jwtKey.Store(&signingSecret{[]byte(resolved)})
 	return nil
 }
 
@@ -48,13 +62,13 @@ func ConfigureJWT(secret string) error {
 func ValidateJWTSecret(secret string) error {
 	resolved := strings.TrimSpace(secret)
 	if resolved == "" {
-		return errors.New("JWT_SECRET is required")
+		return errors.New("JWT signing key is required")
 	}
 	if resolved == knownDevValue {
-		return errors.New("JWT_SECRET must not use the known development value")
+		return errors.New("JWT signing key must not use the known development value")
 	}
 	if len([]byte(resolved)) < minJWTSecret {
-		return errors.New("JWT_SECRET must be at least 32 bytes")
+		return errors.New("JWT signing key must be at least 32 bytes")
 	}
 	return nil
 }
@@ -98,7 +112,7 @@ func GenerateJwtForUserSession(id int32, passwordHash, sessionID string) string 
 		claims["sid"] = sessionID
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	jwtStr, err := token.SignedString(jwtKey)
+	jwtStr, err := token.SignedString(jwtKey.Load().key)
 	if err != nil {
 		logger.SysLog(err.Error())
 		return ""
@@ -120,6 +134,7 @@ const JWTRefreshThreshold = JWTTTL / 2
 //
 // 返回值语义："" = 不需要续期（或无法续期），调用方据此跳过 Set-Cookie。
 func RefreshJwtIfNeeded(rawToken string, userID int32, passwordHash, sessionID string) string {
+	before := jwtKey.Load()
 	claims, err := ParseJwtWithClaims(rawToken)
 	if err != nil {
 		// 解析失败不代表该续期；让上层原有的鉴权结果说话，这里静默跳过。
@@ -138,7 +153,11 @@ func RefreshJwtIfNeeded(rawToken string, userID int32, passwordHash, sessionID s
 	if remaining <= 0 {
 		return ""
 	}
-	return GenerateJwtForUserSession(userID, passwordHash, sessionID)
+	token := GenerateJwtForUserSession(userID, passwordHash, sessionID)
+	if before != jwtKey.Load() {
+		return ""
+	}
+	return token
 }
 
 func credentialVersion(passwordHash string) string {
@@ -166,7 +185,7 @@ func ParseJwtWithClaims(jwtStr string, options ...jwt.ParserOption) (jwt.Claims,
 		if token.Method == nil || token.Method.Alg() != jwt.SigningMethodHS256.Alg() {
 			return nil, errors.New("unexpected jwt signing method")
 		}
-		return jwtKey, nil
+		return jwtKey.Load().key, nil
 	}, parserOptions...)
 	if err != nil {
 		return nil, err

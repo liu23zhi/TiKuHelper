@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/registry"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
@@ -82,7 +83,7 @@ func UpdateSystemSetting(c *gin.Context) {
 	if err != nil {
 		status := http.StatusInternalServerError
 		message := "更新系统设置失败"
-		if errors.Is(err, service.ErrInvalidMinRechargeAmount) || errors.Is(err, service.ErrInvalidAISearchCount) || errors.Is(err, service.ErrInvalidDeviceIdleRevokeDays) {
+		if errors.Is(err, service.ErrRuntimeSettings) || errors.Is(err, service.ErrInvalidMinRechargeAmount) || errors.Is(err, service.ErrInvalidAISearchCount) || errors.Is(err, service.ErrInvalidDeviceIdleRevokeDays) {
 			status = http.StatusBadRequest
 			message = err.Error()
 		}
@@ -103,4 +104,42 @@ func UpdateSystemSetting(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, service.RedactSystemSettingDetail(detail))
+}
+
+func SiteHostConflicts(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+	var req struct {
+		SiteHosts []string `json:"siteHosts"`
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		c.JSON(400, gin.H{"message": "参数错误"})
+		return
+	}
+	n, err := service.CountSiteConflicts(manager.GetManager().GetDB(), req.SiteHosts)
+	if err != nil {
+		c.JSON(400, gin.H{"message": "无法检查保留站点，请确认填写的是精确主机名或 IP"})
+		return
+	}
+	c.JSON(200, gin.H{"count": n})
+}
+
+func RotateJWTSecret(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireAdmin(c) {
+		return
+	}
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	if err := registry.RotateJWT(manager.GetManager().GetDB()); err != nil {
+		logger.SysWarn("管理员更换 JWT 密钥失败")
+		c.JSON(500, gin.H{"message": "更换失败，原登录密钥仍然有效"})
+		return
+	}
+	clearAuthCookie(c)
+	recordAccountAudit(c, &operator, "system", 0, "管理员更换 JWT 签名密钥", map[string]any{"status": "success"})
+	c.JSON(200, gin.H{"message": "密钥已更换，请重新登录"})
 }

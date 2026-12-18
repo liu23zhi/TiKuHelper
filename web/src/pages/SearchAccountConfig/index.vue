@@ -1,7 +1,8 @@
 <template>
   <div v-if="accountMounted" :key="accountKey" ref="accountSurface" class="console-page search-account-page" :onInputCapture="accountEntry.guardNative" :onChangeCapture="accountEntry.guardNative" :onClickCapture="accountEntry.guardNative">
-    <ConsolePageHeading title="默认账号配置" description="开启渠道后用户可调用并按单价计费；停用渠道后，即使用户提供自己的密钥也无法调用。默认凭据可单独设置。">
+    <ConsolePageHeading title="默认账号配置" description="直接答题优先查本地，未命中时并发检索，按提供可用答案的渠道分别计费。AI 检索按实际提供可用候选的次数计费。">
       <template #actions><a-space wrap>
+        <a-button :disabled="!canEditRows" :onClick="accountEntry.bind(openDialog, 'create', null)">新增自定义渠道</a-button>
         <a-button :loading="tabLoading" :disabled="!canManageConfigs() || accountDraining || savingAll" :onClick="accountEntry.bind(handleSearchAccountConfigs)">刷新</a-button>
         <a-button type="primary" :loading="savingAll" :disabled="!canManageConfigs() || accountDraining || !configsLoaded || tabLoading || savingAll" :onClick="accountEntry.bind(onSaveAll)">保存全部配置</a-button>
       </a-space></template>
@@ -15,12 +16,12 @@
     <section v-if="saveFailure" class="page-alert" data-search-account-save-feedback>
       <RequestFailureAlert :key="saveFailureContextKey" :failure="saveFailure" :message="saveFailureText" :busy="savingAll" :context-key="saveFailureContextKey" :is-current="isCurrentSaveFailure" />
     </section>
-    <ConsolePanel title="渠道配置" description="按渠道维护默认参数，保存后应用于后续搜题请求。">
+    <ConsolePanel title="渠道配置" description="每题上限为 0 表示不限次数。AI 检索未命中或失败也会占用一次额度，命中请求内缓存不重复计费。">
     <a-alert
       type="info"
       show-icon
       class="page-alert"
-      message="匿名搜索请求不能使用系统默认账号；只有携带有效 Authorization: Basic xxxx 的请求，在未显式提供参数时才会回退到这里的默认配置。"
+      message="已启用的渠道会自动使用已保存的凭据。请求中自带的凭据优先，匿名请求不能使用系统凭据和本地题库。"
     />
     <ConsoleTableShell label="题库默认账号配置"><a-table
       bordered
@@ -33,13 +34,20 @@
       :scroll="{ x: sumTableColumnWidths(columns) }"
     >
       <template #bodyCell="{ column, record }">
-        <div v-if="column.key === 'defaultParameter'" class="config-cell">
+        <div v-if="column.key === 'providerLabel'" class="config-cell">
+          <strong>{{ record.providerLabel }}</strong><code>{{ record.provider }}</code>
+        </div>
+        <div v-else-if="column.key === 'defaultParameter'" class="config-cell">
           <div class="config-cell-text">{{ buildSearchAccountDefaultParameterHint(record) }}</div>
           <template v-if="record.provider === 'ai'">
             <a-button type="primary" ghost class="config-ai-button" :disabled="!canManageConfigs() || accountDraining" :onClick="accountEntry.bind(goToAIConfig)">前往 AI 搜索配置页</a-button>
           </template>
+          <a-button v-else-if="record.template" :disabled="!canEditRows" :onClick="accountEntry.bind(openDialog, 'edit', record)">编辑请求模板</a-button>
           <template v-else-if="record.tokenKey">
             <a-input-password :value="record.tokenValue" v-on="{ 'update:value': accountEntry.bind(updateConfig, record, 'tokenValue') }" :disabled="!canManageConfigs() || accountDraining || !configsLoaded || savingAll" :aria-label="(record.providerLabel || record.provider) + ' 默认 Token'" placeholder="请输入默认 Token" />
+            <a-button type="link" size="small" danger :disabled="!canEditRows || !record.tokenValue" :onClick="accountEntry.bind(clearCredential, record)">
+              {{ record.clearToken ? '保存后清空' : '清空凭据' }}
+            </a-button>
           </template>
         </div>
         <div v-else-if="column.key === 'unitPrice'" class="config-cell">
@@ -59,14 +67,32 @@
           </template>
         </div>
         <a-switch v-else-if="column.key === 'callEnabled'" :checked="record.callEnabled !== false" :disabled="!canManageConfigs() || accountDraining || !configsLoaded || savingAll" :aria-label="(record.providerLabel || record.provider) + ' 允许调用'" :onChange="accountEntry.bind(updateConfig, record, 'callEnabled')" />
-        <template v-else-if="column.key === 'enabled'">
-          <a-switch v-if="record.tokenKey" :checked="!!record.enabled" :disabled="!canManageConfigs() || accountDraining || !configsLoaded || savingAll" :aria-label="(record.providerLabel || record.provider) + ' 启用'" :onChange="accountEntry.bind(onEnabledChange, record.provider)" />
-          <span v-else>{{ record.provider === 'ai' ? '在 AI 配置中维护' : '无需默认参数' }}</span>
+        <template v-else-if="['aiCallEnabled', 'aiFlatPrice', 'aiMaxCallsPerQuestion'].includes(column.key)">
+          <span v-if="record.provider === 'ai'">—</span>
+          <a-switch v-else-if="column.key === 'aiCallEnabled'" :checked="!!record.aiCallEnabled" :disabled="!canEditRows"
+            :aria-label="record.providerLabel + ' AI 调用'" :onChange="accountEntry.bind(updateConfig, record, 'aiCallEnabled')" />
+          <a-input-number v-else-if="column.key === 'aiFlatPrice'" :value="record.aiFlatPrice" :min="0" :step="0.01" :precision="8"
+            :aria-label="record.providerLabel + ' AI 单价'" :disabled="!canEditRows" style="width: 100%"
+            v-on="{ 'update:value': accountEntry.bind(updateConfig, record, 'aiFlatPrice') }" />
+          <a-input-number v-else :value="record.aiMaxCallsPerQuestion" :min="0" :step="1" :max="2147483647"
+            :aria-label="record.providerLabel + ' AI 每题调用上限'" :disabled="!canEditRows" style="width: 100%"
+            v-on="{ 'update:value': accountEntry.bind(updateConfig, record, 'aiMaxCallsPerQuestion') }" />
         </template>
+        <a-space v-else-if="column.key === 'actions'" size="small" wrap>
+          <a-button type="link" size="small" :disabled="!canEditRows" :onClick="accountEntry.bind(saveRow, record)">保存</a-button>
+          <template v-if="record.template">
+            <a-button type="link" size="small" :disabled="!canEditRows" :onClick="accountEntry.bind(openDialog, 'probe', record)">测试</a-button>
+            <a-button type="link" danger size="small" :disabled="!canEditRows" :onClick="accountEntry.bind(openDialog, 'delete', record)">删除</a-button>
+          </template>
+        </a-space>
+        <span v-else-if="column.key === 'remark' && record.provider === 'ai'">{{ record.remark }}</span>
         <a-input v-else-if="column.key === 'remark'" :value="record.remark" v-on="{ 'update:value': accountEntry.bind(updateConfig, record, 'remark') }" :disabled="!canManageConfigs() || accountDraining || !configsLoaded || savingAll" :aria-label="(record.providerLabel || record.provider) + ' 备注'" placeholder="备注" />
       </template>
     </a-table></ConsoleTableShell>
     </ConsolePanel>
+    <CustomChannelDialog v-if="dialog && !accountDraining" :mode="dialog.mode" :record="dialog.record"
+      :busy="savingAll" :failure="dialog.failure" :test-result="dialog.testResult"
+      v-on="{ 'close': accountEntry.bind(closeDialog), 'submit': accountEntry.bind(submitDialog, dialog) }" />
   </div>
 </template>
 
@@ -78,7 +104,8 @@ import RequestFailureAlert from '@/components/RequestFailureAlert.vue';
 import { inheritTransportRequestId } from '@/utils/requestHelpers.mjs';
 import { inheritRequestFailureView } from '@/utils/requestFailureView.mjs';
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs';
-import { getSearchAccountConfigs, updateSearchAccountConfig } from '@/api/TikuComponentApi';
+import CustomChannelDialog from './CustomChannelDialog.vue';
+import { createSearchAccountConfig, deleteSearchAccountConfig, probeSearchAccountConfig, getSearchAccountConfigs, updateSearchAccountConfig } from '@/api/TikuComponentApi';
 import { isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser';
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft';
 import {
@@ -95,7 +122,7 @@ const projectSaveFailure = source => {
 }
 
 export default defineComponent({
-  components: { RequestFailureAlert },
+  components: { RequestFailureAlert, CustomChannelDialog },
   name: 'SearchAccountConfig',
   setup() {
     const router = useRouter()
@@ -223,7 +250,11 @@ export default defineComponent({
       return prompt.promise
     }
     const normalizeConfigs = configs => configs.map(item => ({
-      ...item, enabled: !!item.enabled, callEnabled: item.callEnabled !== false, flatPrice: Number(item?.flatPrice || 0),
+      ...item, callEnabled: item.callEnabled !== false, flatPrice: Number(item?.flatPrice || 0),
+      ...(item.provider === 'ai' ? {} : {
+        aiCallEnabled: !!item.aiCallEnabled, aiFlatPrice: Number(item.aiFlatPrice ?? 0),
+        aiMaxCallsPerQuestion: Number(item.aiMaxCallsPerQuestion ?? 0),
+      }),
     }))
     const reportReadFailure = (carrier = null, ownsFailure = () => false) => {
       configsError.value = configsLoaded.value
@@ -275,23 +306,100 @@ export default defineComponent({
     }
     const updateConfig = (record, field, value) => {
       if (!canManageConfigs() || accountDraining.value || !configsLoaded.value || savingAll.value || !dataSource.value.includes(record)) return
-      if (['tokenValue', 'flatPrice', 'remark'].includes(field)) {
+      if (['tokenValue', 'flatPrice', 'remark', 'callEnabled', 'aiCallEnabled', 'aiFlatPrice', 'aiMaxCallsPerQuestion'].includes(field)) {
+        if (field === 'tokenValue') delete record.clearToken
         if (record[field] !== value) clearSaveFailure()
         record[field] = value
       }
     }
-    const onEnabledChange = (provider, checked) => {
-      if (!canManageConfigs() || accountDraining.value || !configsLoaded.value || savingAll.value) return
-      const target = dataSource.value.find(item => item.provider === provider)
-      if (target) {
-        if (target.enabled !== !!checked) clearSaveFailure()
-        target.enabled = !!checked
+    const canEditRows = computed(() => canManageConfigs() && !accountDraining.value && configsLoaded.value && !tabLoading.value && !savingAll.value)
+    const dialog = ref(null)
+    const clearCredential = record => {
+      if (!canEditRows.value || !dataSource.value.includes(record)) return
+      updateConfig(record, 'tokenValue', '')
+      record.clearToken = true
+    }
+    const validateRows = rows => {
+      for (const row of rows) {
+        if (row.provider === 'ai') continue
+        if (!Number.isInteger(row.aiMaxCallsPerQuestion) || row.aiMaxCallsPerQuestion < 0 || row.aiMaxCallsPerQuestion > 2147483647) {
+          message.warning(`请为${row.providerLabel}填写有效的非负整数上限`)
+          return false
+        }
+        if ([row.flatPrice, row.aiFlatPrice].some(value => !Number.isFinite(value) || value < 0 || value >= 1e10)) {
+          message.warning(`请检查${row.providerLabel}的直接和 AI 单价`)
+          return false
+        }
+      }
+      return true
+    }
+    const openDialog = (mode, record) => {
+      if (!canEditRows.value || dialog.value || (record && !dataSource.value.includes(record))) return
+      dialog.value = { mode, record: record || {}, failure: '', testResult: '' }
+    }
+    const closeDialog = () => { if (!savingAll.value) dialog.value = null }
+    // Preserve other rows' drafts even when a single edit has been committed.
+    const applyRow = (provider, saved) => {
+      const next = saved && normalizeConfigs([saved])[0]
+      const apply = rows => {
+        const index = rows.findIndex(row => row.provider === provider)
+        if (index < 0) { if (next) rows.push(next) }
+        else if (next) rows.splice(index, 1, next)
+        else rows.splice(index, 1)
+      }
+      apply(dataSource.value)
+      if (savedConfigSnapshot.value !== null) {
+        const baseline = JSON.parse(savedConfigSnapshot.value)
+        apply(baseline.configs)
+        savedConfigSnapshot.value = JSON.stringify(baseline)
       }
     }
+    const submitRow = async (mode, record, fields, ownerDialog = null) => {
+      if (!canEditRows.value || ownerDialog !== dialog.value || (mode !== 'create' && !dataSource.value.includes(record))) return
+      if (['save', 'edit'].includes(mode) && !validateRows([record])) return
+      const owns = captureOwner(), ticket = ++writeVersion
+      const current = () => owns() && ticket === writeVersion && ownerDialog === dialog.value
+      const provider = record.provider
+      clearSaveFailure()
+      if (ownerDialog) { ownerDialog.failure = ''; ownerDialog.testResult = '' }
+      savingAll.value = true
+      try {
+        let response
+        if (mode === 'create') response = await createSearchAccountConfig(fields)
+        else if (mode === 'delete') response = await deleteSearchAccountConfig(provider)
+        else if (mode === 'probe') response = await probeSearchAccountConfig(provider, fields)
+        else {
+          const [{ payload }] = buildSearchAccountConfigSavePayloads([{ ...record, ...fields }])
+          response = await updateSearchAccountConfig(provider, payload, { errorFeedback: 'local' })
+        }
+        if (!current()) return
+        if (response?.status !== 200) throw new Error()
+        if (mode === 'probe') {
+          const answers = response.data?.answers
+          ownerDialog.testResult = Array.isArray(answers) && answers.length ? answers.map(group => group.join(' / ')).join(' · ') : '未找到可用答案'
+          return
+        }
+        if (mode !== 'delete' && (!response.data?.provider || (provider && response.data.provider !== provider))) throw new Error()
+        applyRow(provider, mode === 'delete' ? null : response.data)
+        message.success(mode === 'delete' ? '已删除自定义渠道' : '渠道保存成功')
+        dialog.value = null
+      } catch {
+        if (!current()) return
+        const failure = mode === 'probe' ? '测试失败，请检查请求地址、内网授权及响应格式。'
+          : mode === 'delete' ? '渠道删除失败，请刷新核对。' : '保存渠道失败，当前编辑已保留，请检查参数。'
+        if (ownerDialog) ownerDialog.failure = failure
+        else message.error(failure)
+      } finally {
+        if (owns() && ticket === writeVersion) savingAll.value = false
+      }
+    }
+    const submitDialog = (entry, fields) => submitRow(entry.mode, entry.record, fields, entry)
+    const saveRow = record => submitRow('save', record, {})
     const goToAIConfig = () => {
       if (canManageConfigs() && !accountDraining.value) router.push('/ai-search-config')
     }
     const onSaveAll = async () => {
+      if (dialog.value || !validateRows(dataSource.value)) return
       if (!canManageConfigs() || accountDraining.value || !configsLoaded.value || tabLoading.value || savingAll.value) return
       const owns = captureOwner(), ticket = ++writeVersion
       // The existing helper remains authoritative for provider filtering, trims and price precision.
@@ -360,7 +468,11 @@ export default defineComponent({
       closeRefreshPrompt()
       requestDraftLeave({ path: '/login' })
       // Retained row references must not retain the previous actor's private draft.
-      for (const row of dataSource.value) { row.tokenValue = ''; row.remark = '' }
+      dialog.value = null
+      for (const row of dataSource.value) {
+        row.tokenValue = ''; row.remark = ''
+        if (row.template) { row.template.url = ''; row.template.headers = []; row.template.query = []; row.template.body = '' }
+      }
       dataSource.value = []
       configsLoaded.value = false; configsError.value = ''
       tabLoading.value = false; savingAll.value = false
@@ -388,16 +500,23 @@ export default defineComponent({
       saveFailure, saveFailureContextKey, saveFailureText, isCurrentSaveFailure,
       dataSource, tabLoading, savingAll, configsLoaded, configsError, hasUnsavedChanges, requestRouteLeave,
       accountSurface, accountMounted, accountKey, accountDraining, drainingRows, accountEntry, canManageConfigs,
-      normalizeConfigs, handleSearchAccountConfigs, onSaveAll, updateConfig, onEnabledChange, goToAIConfig,
+      normalizeConfigs, handleSearchAccountConfigs, onSaveAll, updateConfig, goToAIConfig,
+      dialog, canEditRows, clearCredential, openDialog, closeDialog, submitDialog, saveRow,
       buildSearchAccountDefaultParameterHint, buildSearchAccountUnitPriceHint, sumTableColumnWidths,
       columns: [
-        { title: '题库名称', dataIndex: 'providerLabel', key: 'providerLabel', width: 180 },
-        { title: 'Provider', dataIndex: 'provider', key: 'provider', width: 140 },
-        { title: '默认参数', dataIndex: 'defaultParameter', key: 'defaultParameter', width: 360 },
-        { title: '单价', dataIndex: 'unitPrice', key: 'unitPrice', width: 280 },
-        { title: '启用题库渠道', dataIndex: 'callEnabled', key: 'callEnabled', width: 140 },
-        { title: '使用默认参数', dataIndex: 'enabled', key: 'enabled', width: 130 },
-        { title: '备注', dataIndex: 'remark', key: 'remark', width: 220 },
+        { title: '题库名称', dataIndex: 'providerLabel', key: 'providerLabel', width: 175, fixed: 'left' },
+        { title: '默认参数', key: 'defaultParameter', width: 255 },
+        { title: '直接答题', key: 'direct', width: 265, children: [
+          { title: '允许调用', key: 'callEnabled', width: 105 },
+          { title: '单价（元/次）', key: 'unitPrice', width: 160 },
+        ] },
+        { title: 'AI 搜索', key: 'assistant', width: 425, children: [
+          { title: '允许调用', key: 'aiCallEnabled', width: 105 },
+          { title: '单价（元/次）', key: 'aiFlatPrice', width: 160 },
+          { title: '每题调用上限', key: 'aiMaxCallsPerQuestion', width: 160 },
+        ] },
+        { title: '备注', dataIndex: 'remark', key: 'remark', width: 180 },
+        { title: '操作', key: 'actions', width: 180, fixed: 'right' },
       ],
     };
   },
@@ -407,7 +526,12 @@ export default defineComponent({
 <style scoped>
 .page-alert { margin-bottom: 20px; }
 .config-cell { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.config-cell code { overflow-wrap: anywhere; font-size: 12px; color: var(--console-muted); }
 .config-cell-text { color: var(--console-muted); line-height: 1.7; overflow-wrap: anywhere; }
 .config-cell :deep(.ant-input-affix-wrapper), .config-cell :deep(.ant-input-number) { width: 100%; }
 .config-ai-button { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
+@media (max-width: 650px) {
+  .search-account-page :deep(.ant-table-cell-fix-left),
+  .search-account-page :deep(.ant-table-cell-fix-right) { position: static !important; }
+}
 </style>

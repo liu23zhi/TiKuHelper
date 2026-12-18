@@ -152,9 +152,13 @@ func collectPendingBillingRequestIDs(db *gorm.DB) (map[string]struct{}, error) {
 // 用 Rows() 流式读取，只为 wanted 里的 requestId 保留结果：
 // 内存占用与「待回填账单条数」同量级，而不是与「日志条数」同量级。
 func indexLogClientIPByRequestID(db *gorm.DB, wanted map[string]struct{}) (map[string]string, error) {
+	matches := "INSTR(description, ?) > 0"
+	if db.Dialector.Name() == "postgres" {
+		matches = "STRPOS(description, ?) > 0"
+	}
 	rows, err := db.Table(entity.TableNameLog).
 		Select("description, client_ip").
-		Where("INSTR(description, ?) > 0 AND COALESCE(client_ip, '') <> ''", requestIDLogMarker).
+		Where(matches+" AND COALESCE(client_ip, '') <> ''", requestIDLogMarker).
 		Order("id asc").
 		Rows()
 	if err != nil {

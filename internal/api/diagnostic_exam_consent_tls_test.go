@@ -46,8 +46,8 @@ func TestOwnedReadinessD16LifecycleOverPinnedLoopbackTLS(t *testing.T) {
 func testExamDiagnosticConsentLifecycleOverPinnedLoopbackTLS(t *testing.T, ownedReadiness bool) {
 	t.Helper()
 	if ownedReadiness {
-		const fixtureConfig = `{"database":{"path":"t07-d16-readiness.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
-		if !t07IsolatedFixtureChild(t, "T07_D16_READY_WORKSPACE", fixtureConfig, "T07_D16_TLS") {
+		const fixtureDSN = "sqlite:t07-d16-readiness.db"
+		if !t07IsolatedFixtureChild(t, "T07_D16_READY_WORKSPACE", fixtureDSN, "T07_D16_TLS") {
 			return
 		}
 	} else if !hostAdmissionChild(t) {

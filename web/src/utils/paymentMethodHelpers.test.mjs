@@ -280,7 +280,7 @@ test('buildSearchAccountConfigSavePayloads sends AI call permission without over
       payload: {
         callEnabled: true,
         tokenValue: 'abc123',
-        enabled: true,
+        aiCallEnabled: false, aiFlatPrice: 0, aiMaxCallsPerQuestion: 0,
         remark: '默认账号',
         flatPrice: 0.125,
       },
@@ -291,7 +291,7 @@ test('buildSearchAccountConfigSavePayloads sends AI call permission without over
       payload: {
         callEnabled: true,
         tokenValue: 'system-token',
-        enabled: false,
+        aiCallEnabled: false, aiFlatPrice: 0, aiMaxCallsPerQuestion: 0,
         remark: '',
         flatPrice: 2,
       },

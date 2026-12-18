@@ -31,8 +31,6 @@ import (
 //
 // gin v1.12 的 engine.Routes() 返回的 RouteInfo 只有 Method/Path/Handler/HandlerFunc，
 // **没有中间件链**，因此纯黑盒无法区分「Auth 拦下」与「Auth + RequireAdmin 都挂着」。
-// 完全走 SetAPIRouter 发真实请求也不可行：全局链里的 GlobalAPIRateLimit
-// 需要进程级初始化，单测直接调用会 nil panic（已实测）。
 //
 // 所以这里退一步，做**源码级断言**：读 router.go，逐条确认五条路由都同时带
 // controller.Auth 与 middleware.RequireAdmin。这是弱验证（正则匹配源码），

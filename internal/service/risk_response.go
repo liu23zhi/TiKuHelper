@@ -137,6 +137,9 @@ func sameDecision(tx *gorm.DB, d entity.RiskWarningResponse) *gorm.DB {
 	if tx.Dialector.Name() == "mysql" {
 		return q.Where("BINARY target = BINARY ? AND BINARY reason = BINARY ?", d.Target, d.Reason)
 	}
+	if tx.Dialector.Name() == "postgres" {
+		return q.Where("target = ? AND reason = ?", d.Target, d.Reason)
+	}
 	return q.Where("target = ? COLLATE BINARY AND reason = ? COLLATE BINARY", d.Target, d.Reason)
 }
 

@@ -12,7 +12,7 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
-// DB mysql 或者sqlite3
+// DB 按题目哈希精确检索
 type dBSearch struct{}
 
 var defaultDBSearch = &dBSearch{}
@@ -52,7 +52,7 @@ func (in *dBSearch) SearchAnswer(req model.SearchRequest) (answer [][]string, er
 		return nil, err
 	}
 	// 如果数据库中没有extra那么自动补全他
-	if len(find) == 1 && find[0].Extra == "" {
+	if len(find) == 1 && find[0].Extra == "" && req.Extra != "" {
 		_, err1 := tiku.WithContext(ctx).Where(tiku.ID.Eq(find[0].ID)).Update(tiku.Extra, req.Extra)
 		if err1 != nil {
 			log.Println("更新extra失败", err1)

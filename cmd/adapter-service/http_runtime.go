@@ -11,11 +11,10 @@ import (
 type httpRuntime struct {
 	Address         string
 	InternalGateway bool
-	Proxies         trustedProxyConfig
 }
 
-// The bundled gateway owns the external trust policy. Its child accepts only
-// loopback traffic so the gateway can rebuild client IP and scheme once.
+// A bundled service opens an additional direct listener. Only the private
+// upstream listener is allowed to accept managed gateway assertions.
 func loadHTTPRuntime() (httpRuntime, error) {
 	internal := false
 	if raw := strings.TrimSpace(os.Getenv("TIKU_INTERNAL_GATEWAY")); raw != "" {
@@ -27,7 +26,7 @@ func loadHTTPRuntime() (httpRuntime, error) {
 	}
 	address := strings.TrimSpace(os.Getenv("TIKU_LISTEN_ADDRESS"))
 	if address == "" {
-		address = "0.0.0.0:8060"
+		address = ":8060"
 		if internal {
 			address = "127.0.0.1:8061"
 		}
@@ -46,11 +45,6 @@ func loadHTTPRuntime() (httpRuntime, error) {
 		if ip == nil || !ip.IsLoopback() {
 			return httpRuntime{}, fmt.Errorf("内置网关的 Go 服务只能监听回环 IP")
 		}
-		config.Proxies = trustedProxyConfig{
-			List: []string{"127.0.0.1/32", "::1/128"}, Source: "内置 Nginx（仅回环）", ConfiguredCount: 2,
-		}
-		return config, nil
 	}
-	config.Proxies, err = loadTrustedProxies()
-	return config, err
+	return config, nil
 }

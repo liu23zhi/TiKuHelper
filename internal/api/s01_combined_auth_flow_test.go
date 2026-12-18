@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -42,7 +41,7 @@ var s01CompositionNames = []string{
 	"anonymous_user_info", "login_issues_cookie", "cookiejar_same_origin_user_info",
 	"cookiejar_no_metadata_user_info", "cookiejar_foreign_origin_rejected",
 	"bearer_access_token_foreign_health", "invalid_bearer_has_no_cookie_fallback",
-	"quota_exhausted_search", "enabled_limiter_exhaustion", "preflight_after_limiter_exhaustion",
+	"quota_exhausted_search", "ordinary_requests_over_120", "preflight_after_burst",
 }
 
 type s01CompositionNoDial struct{ calls *atomic.Int64 }
@@ -86,7 +85,7 @@ func s01CompositionWrite(path string, value any) error {
 func s01CompositionSHA(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 // Only this test's worker initializes application singletons. The parent never
-// calls manager/JWT/Viper to inspect them; process isolation preserves them.
+// calls manager/JWT to inspect them; process isolation preserves them.
 func TestS01ProductionAuthenticationComposition(t *testing.T) {
 	if os.Getenv("S01_COMPOSITION_WORKER") == "1" {
 		s01CompositionWorker(t)
@@ -249,20 +248,20 @@ func s01CompositionWorker(t *testing.T) {
 		}
 	}()
 	dbPath := filepath.Join(root, "fixture.db")
-	configPath := filepath.Join(root, "config.yaml")
-	configText := fmt.Sprintf("database:\n  path: %q\nmysql: \"\"\napi: []\nlimit:\n  enable: true\n  duration: 3600\n  requests: 12\njwtSecret: \"S01_COMPOSITION_ONLY_PUBLIC_SYNTHETIC_KEY_20261029\"\nelasticsearch:\n  addresses: []\noss: {}\nsqpProxy:\n  enabled: false\nrecordEmptyAnswer: false\n", dbPath)
-	if err := os.WriteFile(configPath, []byte(configText), 0600); err != nil {
-		t.Fatal("cannot create owned worker configuration")
-	}
+	t.Setenv("SQL_DSN", "sqlite:"+dbPath)
+	t.Setenv("TIKU_SQP_ENABLED", "false")
 	cfg, err := registry.ConfigWithError()
 	if err != nil {
 		t.Fatal("cannot parse owned worker configuration")
 	}
 	resolvedPath, pathErr := filepath.Abs(cfg.Database.Path)
-	if pathErr != nil || resolvedPath != dbPath || cfg.Mysql != "" || os.Getenv("SQL_DSN") != "" || len(cfg.API) != 0 || len(cfg.Elasticsearch.Addresses) != 0 || cfg.OSS.EndPoint != "" || cfg.OSS.AccessKeyID != "" || cfg.OSS.AccessKeySecret != "" || cfg.OSS.BucketName != "" || !cfg.Limit.Enable || cfg.Limit.Requests != 12 {
+	if pathErr != nil || resolvedPath != dbPath || cfg.Database.Driver != "sqlite" || cfg.OSS.EndPoint != "" || cfg.OSS.AccessKeyID != "" || cfg.OSS.AccessKeySecret != "" || cfg.OSS.BucketName != "" {
 		t.Fatal("worker configuration is not isolated SQLite with external providers absent")
 	}
 	for _, e := range os.Environ() {
+		if e == "SQL_DSN=sqlite:"+dbPath || e == "TIKU_SQP_ENABLED=false" {
+			continue
+		}
 		name := strings.ToUpper(strings.SplitN(e, "=", 2)[0])
 		if strings.HasPrefix(name, "TIKU_") || name == "SQL_DSN" || strings.Contains(name, "MYSQL") || strings.Contains(name, "UAPI") || strings.Contains(name, "PROXY") {
 			t.Fatal("unexpected business environment in isolated worker")
@@ -478,24 +477,20 @@ func s01CompositionWorker(t *testing.T) {
 	}
 	unchangedFinance := billsAfter == billsBefore && currentUser.Balance == user.Balance && currentToken.TotalAmountUsed == exhausted.TotalAmountUsed
 	record("quota_exhausted_search", status, 401, cors(headers, true) && codeMatches && unchangedFinance && networkCalls.Load() == 0)
-	limited := false
+	const burst = 125
+	start := time.Now()
 	attempts := 0
-	for attempts < 14 {
+	for attempts < burst {
 		attempts++
 		status, headers, _ = request("GET", "/api/search/health", foreign, "Bearer "+positiveValue, nil)
-		if status == 429 {
-			limited = true
-			break
-		}
-		if status != 200 {
-			t.Error("bounded limiter control had unexpected non-200 before limit")
+		if status != 200 || !cors(headers, true) {
 			break
 		}
 	}
-	record("enabled_limiter_exhaustion", status, 429, limited && cors(headers, true))
-	ledger["limiterAttempts"] = attempts
+	record("ordinary_requests_over_120", status, 200, attempts == burst && time.Since(start) < time.Minute && cors(headers, true))
+	ledger["burstAttempts"] = attempts
 	status, headers, body = request("OPTIONS", "/api/search", foreign, "", nil)
-	record("preflight_after_limiter_exhaustion", status, 204, cors(headers, true) && len(body) == 0)
+	record("preflight_after_burst", status, 204, cors(headers, true) && len(body) == 0)
 	ledger["financeUnchangedOnRejectedNewSpending"] = unchangedFinance
 	ledger["cookiePolicyObservedWithoutValues"] = cookiePolicy
 	ledger["credentialsNeverCopiedToOutput"] = true

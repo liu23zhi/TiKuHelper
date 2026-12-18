@@ -23,8 +23,8 @@ var activeWindowsShare atomic.Pointer[windowsShare]
 
 // Mountinfo distinguishes Docker Desktop's Windows drive from a Linux
 // bind directory under the same WSL kernel. A permissive mode alone never
-// selects this policy, even when the operator requests explicit detection.
-func windowsShareType(fstype, source, root, options string, explicit bool) bool {
+// selects this policy.
+func windowsShareType(fstype, source, root, options string) bool {
 	switch {
 	case fstype == "9p" || fstype == "drvfs":
 		if len(source) >= 2 && source[1] == ':' && (fstype == "drvfs" || strings.Contains(options, "aname=drvfs")) {
@@ -39,12 +39,8 @@ func windowsShareType(fstype, source, root, options string, explicit bool) bool 
 				}
 			}
 		}
-	case fstype == "cifs" || fstype == "smb3" || fstype == "fuseblk":
-		// A network filesystem is not automatically a Windows share.
-	default:
-		return false
 	}
-	return explicit
+	return false
 }
 
 // Docker Desktop from PowerShell can mount a Windows-created directory as
@@ -67,7 +63,7 @@ func drvfsMetadata(fs, source, options string) bool {
 	return drvfs && metadata
 }
 
-func findWindowsShare(data string, root string, mountID uint64, explicit bool) (matched, metadata bool) {
+func findWindowsShare(data string, root string, mountID uint64) (matched, metadata bool) {
 	for line := range strings.SplitSeq(data, "\n") {
 		left, right, ok := strings.Cut(line, " - ")
 		if !ok {
@@ -77,7 +73,7 @@ func findWindowsShare(data string, root string, mountID uint64, explicit bool) (
 		if len(fields) < 6 || len(fs) < 3 || fields[4] != root || fields[0] != strconv.FormatUint(mountID, 10) {
 			continue
 		}
-		matched = windowsShareType(fs[0], fs[1], fields[3], fs[2], explicit)
+		matched = windowsShareType(fs[0], fs[1], fields[3], fs[2])
 		// An entire shared drive must never be chmod'ed as a log folder.
 		subdir := strings.HasPrefix(fields[3], "/") && fields[3] != "/"
 		return matched, matched && subdir && drvfsMetadata(fs[0], fs[1], fs[2])
@@ -133,20 +129,14 @@ func prepareDrvfsRoot(path string, expected unix.Statx_t) error {
 	return nil
 }
 
-func detectWindowsShare(path string, explicit, startup bool) (*windowsShare, error) {
+func detectWindowsShare(path string, startup bool) (*windowsShare, error) {
 	st, err := pinnedStat(path)
 	if err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mask&unix.STATX_MNT_ID == 0 || st.Attributes&unix.STATX_ATTR_MOUNT_ROOT == 0 {
-		if explicit {
-			return nil, errors.New("windows-bind requires a real bind mount at /app/logs")
-		}
 		return nil, nil
 	}
 	info, err := os.ReadFile("/proc/self/mountinfo")
-	matched, metadata := findWindowsShare(string(info), path, st.Mnt_id, explicit)
+	matched, metadata := findWindowsShare(string(info), path, st.Mnt_id)
 	if err != nil || !matched {
-		if explicit {
-			return nil, errors.New("windows-bind requires a Windows shared filesystem at /app/logs")
-		}
 		return nil, nil
 	}
 	// Use a fresh, empty file to determine whether this drive enforces mode bits.
@@ -179,8 +169,8 @@ func detectWindowsShare(path string, explicit, startup bool) (*windowsShare, err
 	return &windowsShare{root: path, mountID: st.Mnt_id}, nil
 }
 
-func enableWindowsLogBind(explicit, startup bool) (bool, error) {
-	shared, err := detectWindowsShare(dockerLogBind, explicit, startup)
+func enableWindowsLogBind(startup bool) (bool, error) {
+	shared, err := detectWindowsShare(dockerLogBind, startup)
 	if err != nil {
 		return false, err
 	}

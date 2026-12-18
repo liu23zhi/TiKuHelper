@@ -68,7 +68,7 @@ func ListScriptActivationCodePurchasesWithDB(db *gorm.DB, userID int32, signingK
 			item.RedeemedAt = row.RedeemedAt
 			item.FrozenUntil = until
 		}
-		code, err := recoverScriptActivationCode(row, signingKey)
+		code, err := recoverPurchasedCode(db, row, signingKey)
 		if err != nil {
 			item.ReceiptError = err.Error()
 		} else {
@@ -88,4 +88,17 @@ func recoverScriptActivationCode(row entity.ScriptActivationEntitlement, signing
 		return "", ErrScriptActivationReceiptUnavailable
 	}
 	return code, nil
+}
+
+func recoverPurchasedCode(db *gorm.DB, row entity.ScriptActivationEntitlement, key []byte) (string, error) {
+	code, err := recoverScriptActivationCode(row, key)
+	if err == nil {
+		return code, nil
+	}
+	// The original HMAC key may only recover a receipt if its stored digest matches.
+	previous, exists, e := getSystemSettingByKey(db, "legacy_signing_key")
+	if e != nil || !exists {
+		return "", err
+	}
+	return recoverScriptActivationCode(row, []byte(previous.Value))
 }

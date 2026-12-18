@@ -194,25 +194,32 @@ func TestOpenTokenCORSHeadersAndAuth(t *testing.T) {
 	}
 	observe("foreign/preseed-credentials-cleared", "https://s01-foreign.invalid", "GET", "/fixture/access", "bearer-access-token", "Bearer "+value, false, true, 200)
 	observe("empty/preseed-credentials-cleared", "", "GET", "/fixture/auth", "cookie-login-jwt", "", true, true, 200)
+	cookieRouter := gin.New()
+	cookieRouter.Use(ScriptProxyHTTPS([]string{"192.0.2.8"}))
+	cookieRouter.GET("/", func(c *gin.Context) { setAuthCookie(c, "OPEN_TOKEN_SYNTHETIC_COOKIE") })
 	for _, mode := range []struct {
-		name, target string
-		forward      bool
-		secure       bool
-	}{{"plain-http", "http://s01-open.invalid/", false, false}, {"direct-https", "https://s01-open.invalid/", false, true}, {"forwarded-https-cookie-existing-behavior", "http://s01-open.invalid/", true, true}} {
+		name, target, peer string
+		forward, secure    bool
+	}{
+		{"plain-http", "http://s01-open.invalid/", "192.0.2.9:5000", false, false},
+		{"direct-https", "https://s01-open.invalid/", "192.0.2.9:5000", false, true},
+		{"forwarded-https-trusted", "http://s01-open.invalid/", "192.0.2.8:5000", true, true},
+		{"forwarded-https-untrusted", "http://s01-open.invalid/", "192.0.2.9:5000", true, false},
+	} {
 		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest("GET", mode.target, nil)
+		req := httptest.NewRequest("GET", mode.target, nil)
+		req.RemoteAddr = mode.peer
 		if mode.forward {
-			c.Request.Header.Set("X-Forwarded-Proto", "https")
+			req.Header.Set("X-Forwarded-Proto", "https")
 		}
-		setAuthCookie(c, "OPEN_TOKEN_SYNTHETIC_COOKIE")
+		cookieRouter.ServeHTTP(w, req)
 		cs := w.Result().Cookies()
 		if len(cs) != 1 {
 			t.Error("cookie count")
 			continue
 		}
 		cookie := cs[0]
-		checks := map[string]bool{"sameSiteLax": cookie.SameSite == http.SameSiteLaxMode, "httpOnly": cookie.HttpOnly, "secureUnchanged": cookie.Secure == mode.secure, "hostOnly": cookie.Domain == "", "pathRoot": cookie.Path == "/", "ttl24h": cookie.MaxAge == 86400}
+		checks := map[string]bool{"sameSiteLax": cookie.SameSite == http.SameSiteLaxMode, "httpOnly": cookie.HttpOnly, "secureOnlyForVerifiedHTTPS": cookie.Secure == mode.secure, "hostOnly": cookie.Domain == "", "pathRoot": cookie.Path == "/", "ttl24h": cookie.MaxAge == 86400}
 		ledger["cookieObservations"] = append(ledger["cookieObservations"].([]any), map[string]any{"mode": mode.name, "literalSetCookie": w.Header().Get("Set-Cookie"), "checks": checks})
 		for n, v := range checks {
 			if !v {
@@ -222,5 +229,5 @@ func TestOpenTokenCORSHeadersAndAuth(t *testing.T) {
 	}
 	ledger["requestCases"] = len(ledger["observations"].([]any))
 	ledger["forbiddenDialCalls"] = dialCalls
-	t.Logf("OPEN_TOKEN_HEADER_AUTH requests=%d cookies=3 noBrowserCSRFProof=true", ledger["requestCases"])
+	t.Logf("OPEN_TOKEN_HEADER_AUTH requests=%d cookies=%d noBrowserCSRFProof=true", ledger["requestCases"], len(ledger["cookieObservations"].([]any)))
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
+	"github.com/itihey/tikuAdapter/internal/tikuindex"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"net/http"
@@ -218,30 +219,41 @@ func GetQuestions(c *gin.Context) {
 
 	tx := dao.Tiku.WithContext(dbqueue.WithPriority(databaseRequestContext(c), dbqueue.PriorityLow)).Order(dao.Tiku.ID.Desc())
 	if searchValue.Question != "" {
-		tx.Where(dao.Tiku.Question.Like("%" + searchValue.Question + "%"))
+		if keys, ok := tikuindex.CandidateIDs(databaseRequestContext(c), dao.Tiku.UnderlyingDB(), searchValue.Question, "tiku", true); ok {
+			ids := make([]int32, len(keys))
+			for i, id := range keys {
+				ids[i] = int32(id)
+			}
+			if len(ids) == 0 {
+				tx = tx.Where(dao.Tiku.ID.IsNull())
+			} else {
+				tx = tx.Where(dao.Tiku.ID.In(ids...))
+			}
+		}
+		tx = tx.Where(dao.Tiku.Question.Like("%" + searchValue.Question + "%"))
 	}
 	if searchValue.Extra != "" {
-		tx.Where(dao.Tiku.Extra.Like(searchValue.Extra))
+		tx = tx.Where(dao.Tiku.Extra.Like(searchValue.Extra))
 	}
 
 	if searchValue.CourseName != "" {
-		tx.Where(dao.Tiku.CourseName.Eq(searchValue.CourseName))
+		tx = tx.Where(dao.Tiku.CourseName.Eq(searchValue.CourseName))
 	}
 
 	if searchValue.Source != 0 {
 		if searchValue.Source == 1 {
-			tx.Where(dao.Tiku.SourceName.Eq("人工导入"))
+			tx = tx.Where(dao.Tiku.SourceName.Eq("人工导入"))
 		} else if searchValue.Source == 2 {
-			tx.Where(dao.Tiku.SourceName.Neq("人工导入"))
+			tx = tx.Where(dao.Tiku.SourceName.Neq("人工导入"))
 		}
 	}
 
 	if searchValue.Type != -1 {
-		tx.Where(dao.Tiku.Type.Eq(searchValue.Type))
+		tx = tx.Where(dao.Tiku.Type.Eq(searchValue.Type))
 	}
 
 	if searchValue.OnlyShowEmptyAnswer {
-		tx.Where(dao.Tiku.Answer.Eq("[]"))
+		tx = tx.Where(dao.Tiku.Answer.Eq("[]"))
 	}
 
 	items, total, err := tx.FindByPage(searchValue.PageNo*searchValue.PageSize, searchValue.PageSize)

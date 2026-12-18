@@ -26,11 +26,9 @@ func TestSearchWannengClient_SearchAnswer(t *testing.T) {
 	useProviderFixture(t, providerFixture{name: "wanneng", scheme: "http", host: "lyck6.cn", path: "/scriptService/api/autoFreeAnswer", method: http.MethodPost, query: url.Values{}, jsonBody: fixtureJSON(t, req), headers: map[string]string{"Content-Type": "application/json"}, response: `{"code":0,"result":{"success":true,"answers":[0]}}`})
 	client := search.WannengClient{Enable: true}
 	got, err := client.SearchAnswer(req)
-	want := make([][]string, 10)
-	for i := range want {
-		want[i] = []string{"选项一"}
-	}
-	assertProviderAnswers(t, got, err, want)
+	// The response has a single answer vector. Artificially multiplying
+	// its weight would make the aggregate depend on the provider.
+	assertProviderAnswers(t, got, err, [][]string{{"选项一"}})
 }
 
 func TestSearchEnncyClient_SearchAnswer(t *testing.T) {
@@ -56,12 +54,11 @@ func TestBuguake_SearchAnswer(t *testing.T) {
 func TestAidian_SearchAnswer(t *testing.T) {
 	req := model.SearchRequest{Question: "LOCAL_FIXTURE_AIDIAN", Type: 0}
 	useProviderFixture(t, providerFixture{name: "aidian", scheme: "http", host: "new.api.51aidian.com", path: "/publics/newapi/freedirect", method: http.MethodPost, query: url.Values{}, jsonBody: fixtureJSON(t, map[string]string{"question": req.Question, "token": ""}), response: `{"code":200,"qlist":[{"question":"LOCAL_FIXTURE_AIDIAN","options":["A. 正确","B. 错误"],"answer":["A"]}]}`})
-	// Preserve and expose the current inverted Enable behavior, not a product fix.
-	original := search.AidianClient{Enable: true}
-	got, err := original.SearchAnswer(req)
+	disabled := search.AidianClient{}
+	got, err := disabled.SearchAnswer(req)
 	assertProviderAnswers(t, got, err, [][]string{})
-	assertNoProviderRequests(t, "aidian Enable=true current original branch")
-	client := search.AidianClient{Enable: false}
+	assertNoProviderRequests(t, "aidian disabled")
+	client := search.AidianClient{Enable: true}
 	got, err = client.SearchAnswer(req)
 	assertProviderAnswers(t, got, err, [][]string{{"正确"}})
 }
@@ -80,4 +77,17 @@ func TestSearchTikuhaiClient_SearchAnswer(t *testing.T) {
 	client := search.TikuhaiClient{Enable: true, Token: syntheticProviderToken}
 	got, err := client.SearchAnswer(req)
 	assertProviderAnswers(t, got, err, [][]string{{"甲"}})
+}
+
+func TestSearchWannengRejectsPartialOrOutOfRangeGroup(t *testing.T) {
+	for _, entry := range []string{"null", "-1", "1.5", "5"} {
+		t.Run(entry, func(t *testing.T) {
+			req := model.SearchRequest{Question: "LOCAL_INVALID_WANNENG", Options: []string{"甲", "乙"}, Type: 1}
+			useProviderFixture(t, providerFixture{name: "wanneng", scheme: "http", host: "lyck6.cn", path: "/scriptService/api/autoFreeAnswer", method: http.MethodPost, query: url.Values{}, jsonBody: fixtureJSON(t, req), headers: map[string]string{"Content-Type": "application/json"}, response: `{"code":0,"result":{"success":true,"answers":[0,` + entry + `]}}`})
+			client := search.WannengClient{Enable: true}
+			if got, err := client.SearchAnswer(req); err == nil || len(got) > 0 {
+				t.Fatalf("malformed answer group became a hit: %v, %v", got, err)
+			}
+		})
+	}
 }

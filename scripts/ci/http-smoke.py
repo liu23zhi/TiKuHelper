@@ -75,8 +75,9 @@ def main():
    log_dir.mkdir(parents=True,exist_ok=True)
    with tempfile.TemporaryDirectory(prefix='tiku-ci-runtime-') as temp:
     cwd=pathlib.Path(temp);(cwd/'data').mkdir()
-    (cwd/'config.yaml').write_text('jwtSecret: ""\nlimit:\n  enable: true\n  duration: 60\n  requests: 120\nmysql: ""\ndatabase:\n  path: "data/tiku.db"\napi: []\nelasticsearch:\n  url: ""\nrecordEmptyAnswer: false\n')
-    env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'GIN_MODE':'release','JWT_SECRET':'CI-ONLY-SYNTHETIC-JWT-SECRET-DO-NOT-DEPLOY','TIKU_ADMIN_PASSWORD':'CI-Only-Synthetic-Password-261013','TRUSTED_PROXIES':'127.0.0.1,::1','EXTENSION_UPDATE_ENABLED':'false','EXTENSION_EDGE_ID':'','EXTENSION_CHROME_ID':''}
+    env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'GIN_MODE':'release',
+         'SQL_DSN':'sqlite:data/tiku.db','TIKU_LISTEN_ADDRESS':'127.0.0.1:8060',
+         'EXTENSION_UPDATE_ENABLED':'false','EXTENSION_EDGE_ID':'','EXTENSION_CHROME_ID':''}
     with (log_dir/'service.stdout.txt').open('wb') as out,(log_dir/'service.stderr.txt').open('wb') as err:
      process=subprocess.Popen([str(binary),'-log-dir',str(log_dir/'files')],cwd=cwd,env=env,stdout=out,stderr=err)
      try:

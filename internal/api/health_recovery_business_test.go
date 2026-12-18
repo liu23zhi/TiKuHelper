@@ -3,11 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +28,6 @@ import (
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
-	"github.com/spf13/viper"
 	"gorm.io/gorm"
 	glog "gorm.io/gorm/logger"
 )
@@ -83,16 +80,7 @@ func TestTasklistAPIHealthRecoveryWithRealPublicBusiness(t *testing.T) {
 			t.Fatal("cannot create owned child directories")
 		}
 	}
-	seed := make([]byte, 32)
-	if _, err := rand.Read(seed); err != nil {
-		t.Fatal("cannot prepare synthetic JWT material")
-	}
-	jwt := hex.EncodeToString(seed)
 	dbPath := filepath.Join(dir, "b03-only-fixture.sqlite")
-	config := fmt.Sprintf("jwtSecret: %q\nmysql: \"\"\ndatabase:\n  path: %q\nelasticsearch:\n  addresses: []\noss:\n  endpoint: \"\"\n  accessKeyID: \"\"\n  accessKeySecret: \"\"\n  bucketName: \"\"\napi: []\nsqpProxy:\n  enabled: false\nlimit:\n  enable: true\n  duration: 60\n  requests: 120\n", jwt, dbPath)
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config), 0600); err != nil {
-		t.Fatal("cannot write owned synthetic configuration")
-	}
 	if err := os.WriteFile(filepath.Join(dir, ".b03-owned"), []byte("B03_OWNED_ONLY\n"), 0600); err != nil {
 		t.Fatal("cannot mark owned child directory")
 	}
@@ -127,8 +115,20 @@ func TestTasklistAPIHealthRecoveryWithRealPublicBusiness(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	child.Stdout, child.Stderr = &stdout, &stderr
 	err = child.Run()
+	// Check the actual generated signing value without printing it.
+	var jwt string
+	if err == nil {
+		db, e := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?mode=ro")
+		if e != nil {
+			t.Fatal("cannot open the owned signing store")
+		}
+		defer db.Close()
+		if e = db.QueryRow("SELECT value FROM system_settings WHERE key='jwt_secret'").Scan(&jwt); e != nil || len(jwt) < 32 {
+			t.Fatal("missing generated key")
+		}
+	}
 	for _, stream := range [][]byte{stdout.Bytes(), stderr.Bytes()} {
-		if bytes.Contains(stream, []byte(b03RecoveryPassword)) || bytes.Contains(stream, []byte(jwt)) {
+		if bytes.Contains(stream, []byte(b03RecoveryPassword)) || (jwt != "" && bytes.Contains(stream, []byte(jwt))) {
 			t.Fatal("child stream exposed fixture-only private material; raw stream suppressed")
 		}
 	}
@@ -225,9 +225,10 @@ func b03RecoveryRunChild(t *testing.T) {
 	http.DefaultClient = &http.Client{Transport: transport}
 	// Keep deny installed until child exit; do not reopen a cleanup network window.
 	gin.SetMode(gin.TestMode)
-	viper.Reset()
 	*logger.LogDir = filepath.Join(root, "logs")
 	dbPath := filepath.Join(root, "b03-only-fixture.sqlite")
+	t.Setenv("SQL_DSN", "sqlite:"+dbPath)
+	t.Setenv("TIKU_SQP_ENABLED", "false")
 	f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		t.Fatal("cannot create exclusive owned SQLite")

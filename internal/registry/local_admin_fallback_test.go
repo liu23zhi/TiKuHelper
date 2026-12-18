@@ -10,8 +10,8 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/util"
 )
 
-func TestFreshAdministratorUsesConfiguredOrFactoryCredentialWithoutFiles(t *testing.T) {
-	for _, tc := range []struct{ name, environment, want string }{{"unset", "", "123456"}, {"explicit_default", "123456", "123456"}, {"explicit_placeholder", "ChangeMe", "ChangeMe"}, {"chosen", "ChosenFixture-209!", "ChosenFixture-209!"}} {
+func TestFreshAdministratorUsesFactoryCredentialWithoutFiles(t *testing.T) {
+	for _, tc := range []struct{ name, environment, want string }{{"unset", "", "123456"}, {"explicit_default", "123456", "123456"}, {"explicit_placeholder", "ChangeMe", "123456"}, {"chosen", "ChosenFixture-209!", "123456"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetRegistryDBState(t)
 			dir := t.TempDir()

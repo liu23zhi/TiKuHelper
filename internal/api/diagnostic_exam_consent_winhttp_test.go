@@ -40,35 +40,29 @@ const (
 	winHTTPFixtureExe       = "T07_WINHTTP_FIXTURE_EXE"
 	winHTTPFixtureTLS       = "T07_WINHTTP_FIXTURE_TLS_DIR"
 	winHTTPFixtureWorkspace = "T07_WINHTTP_FIXTURE_WORKSPACE"
-	winHTTPFixtureConfig    = `{"database":{"path":"t07-winhttp-fixture.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+	winHTTPFixtureDSN       = "sqlite:t07-winhttp-fixture.db"
 )
 
 func winHTTPFixtureChild(t *testing.T) bool {
-	return t07IsolatedFixtureChild(t, winHTTPFixtureWorkspace, winHTTPFixtureConfig, "T07_WINHTTP_STAGE ")
+	return t07IsolatedFixtureChild(t, winHTTPFixtureWorkspace, winHTTPFixtureDSN, "T07_WINHTTP_STAGE ")
 }
 
-func t07IsolatedFixtureChild(t *testing.T, workspaceKey, fixtureConfig, traceMarker string) bool {
+func t07IsolatedFixtureChild(t *testing.T, workspaceKey, fixtureDSN, traceMarker string) bool {
 	t.Helper()
 	if dir := os.Getenv(workspaceKey); dir != "" {
 		cwd, err := os.Getwd()
 		entries, listErr := os.ReadDir(".")
 		if err != nil || !strings.EqualFold(cwd, dir) || !filepath.IsAbs(dir) || listErr != nil ||
-			len(entries) != 1 || entries[0].Name() != "config.yaml" || !entries[0].Type().IsRegular() || os.Getenv("SQL_DSN") != "" ||
+			len(entries) != 0 || os.Getenv("SQL_DSN") != fixtureDSN ||
 			os.Getenv("TIKU_TICKET_ATTACHMENT_KEY") != "" || os.Getenv("TIKU_REFUND_PROOF_KEY") != "" {
 			t.Fatal("T07 fixture requires a fresh, private SQLite workspace")
-		}
-		if config, err := os.ReadFile("config.yaml"); err != nil || string(config) != fixtureConfig {
-			t.Fatal("T07 fixture requires its fixed SQLite configuration")
 		}
 		return true
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(fixtureConfig), 0600); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
-	child := t07FixtureCommand(ctx, t.Name(), dir, workspaceKey)
+	child := t07FixtureCommand(ctx, t.Name(), dir, workspaceKey, fixtureDSN)
 	out, err := child.CombinedOutput()
 	if err != nil {
 		t.Fatalf("private T07 fixture: %v\n%s", err, out)
@@ -81,7 +75,7 @@ func t07IsolatedFixtureChild(t *testing.T, workspaceKey, fixtureConfig, traceMar
 	return false
 }
 
-func t07FixtureCommand(ctx context.Context, testName, dir, workspaceKey string) *exec.Cmd {
+func t07FixtureCommand(ctx context.Context, testName, dir, workspaceKey, fixtureDSN string) *exec.Cmd {
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+testName+"$", "-test.timeout=90s", "-test.v")
 	child.Dir = dir
 	for _, env := range os.Environ() {
@@ -92,8 +86,7 @@ func t07FixtureCommand(ctx context.Context, testName, dir, workspaceKey string) 
 		}
 		child.Env = append(child.Env, env)
 	}
-	child.Env = append(child.Env, workspaceKey+"="+dir, "SQL_DSN=", "TIKU_APP_MODE=production",
-		"TIKU_ADMIN_PASSWORD=T07WinHTTPOwnedFixture246!", "JWT_SECRET=T07WinHTTPOwnedSession246!ABC",
+	child.Env = append(child.Env, workspaceKey+"="+dir, "SQL_DSN="+fixtureDSN, "TIKU_APP_MODE=production",
 		"EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
 	return child
 }
@@ -261,7 +254,7 @@ func runExamDiagnosticConsentFixture(t *testing.T, exe string, ownedPipe, coldRe
 		if d16Visible {
 			workspace, marker = "T07_D16_VISIBLE_PIPE_WORKSPACE", "T07_D16_VISIBLE_PIPE "
 		}
-		if !t07IsolatedFixtureChild(t, workspace, winHTTPFixtureConfig, marker) {
+		if !t07IsolatedFixtureChild(t, workspace, winHTTPFixtureDSN, marker) {
 			return
 		}
 		// The receipt journal and cold JSONL views need an owner-only root.

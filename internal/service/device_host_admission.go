@@ -35,8 +35,8 @@ func withDeviceRegistrationWrite(db *gorm.DB, userID int32, deviceID string, str
 }
 
 func withDeviceRegistrationWriteUsing(db *gorm.DB, userID int32, deviceID string, strict bool, transact deviceTransaction, action func(*gorm.DB) error) error {
-	isMySQL := db.Dialector.Name() == "mysql"
-	if !isMySQL {
+	usesRowLocks := db.Dialector.Name() != "sqlite"
+	if !usesRowLocks {
 		lock := sqliteDeviceAccountLock(userID)
 		lock.Lock()
 		defer lock.Unlock()
@@ -50,7 +50,7 @@ func withDeviceRegistrationWriteUsing(db *gorm.DB, userID int32, deviceID string
 		transact = withSQLiteHostTransaction
 	}
 	return withDeviceLifecycleWriteUsing(db, deviceID, transact, func(tx *gorm.DB) error {
-		if isMySQL && hasUserTable {
+		if usesRowLocks && hasUserTable {
 			var owner struct{ ID int32 }
 			err := devicePoolSession(tx).Table(entity.TableNameUser).
 				Select("id").Where("id = ?", userID).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&owner).Error

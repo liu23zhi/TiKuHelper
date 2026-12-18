@@ -16,7 +16,7 @@ func ReadScriptLongAddress(c *gin.Context) {
 		return
 	}
 	u := c.Request.URL
-	id, valid := service.ParseScriptLongAddressPath(u.Path)
+	id, linkID, valid := service.ParseScriptLongAddressPath(u.Path)
 	if !valid || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery {
 		c.Status(http.StatusNotFound)
 		return
@@ -26,7 +26,7 @@ func ReadScriptLongAddress(c *gin.Context) {
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
-	view, err := service.ReadScriptLongAddressWithDB(db.WithContext(c.Request.Context()), operator, id)
+	view, err := service.ReadScriptLongAddressWithDB(db.WithContext(c.Request.Context()), operator, id, linkID)
 	switch {
 	case errors.Is(err, service.ErrScriptNotFound):
 		c.Status(http.StatusNotFound)

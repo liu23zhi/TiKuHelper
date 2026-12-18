@@ -137,7 +137,7 @@ func ensureDevicePoolBindingSchema(db *gorm.DB) error {
 		if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, spec.column) {
 			continue
 		}
-		if err := db.Exec("ALTER TABLE " + entity.TableNameAccountDeviceBinding + " ADD COLUMN " + spec.ddl).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, "ALTER TABLE "+entity.TableNameAccountDeviceBinding+" ADD COLUMN "+spec.ddl)).Error; err != nil {
 			return fmt.Errorf("add %s.%s fail: %w", entity.TableNameAccountDeviceBinding, spec.column, err)
 		}
 		logger.SysLog(fmt.Sprintf("已为 %s 补上列 %s（设备体系 A1）", entity.TableNameAccountDeviceBinding, spec.column))
@@ -172,7 +172,7 @@ func ensureUserDeviceBlockIndexes(db *gorm.DB) error {
 	if statement == "" {
 		return fmt.Errorf("不支持的数据库方言 %q：无法为 %s 建索引 %s", db.Dialector.Name(), spec.table, spec.name)
 	}
-	if err := db.Exec(statement).Error; err != nil {
+	if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 		// 并发启动的两个实例可能同时判定「索引不存在」，其中一个会撞 already exists。
 		if db.Migrator().HasIndex(spec.table, spec.name) {
 			return nil

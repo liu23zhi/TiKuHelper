@@ -64,20 +64,9 @@ func hostAdmissionChild(t *testing.T) bool {
 		return true
 	}
 	dir := t.TempDir()
-	config, err := json.Marshal(map[string]any{
-		"database": map[string]any{"path": filepath.Join(dir, "host-admission.db")},
-		"limit":    map[string]any{"enable": true, "duration": 60, "requests": 120},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), config, 0600); err != nil {
-		t.Fatal(err)
-	}
 	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout=45s", "-test.v")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "HOST_ADMISSION_FIXTURE_CHILD=1", "SQL_DSN=", "JWT_SECRET=HostAdmissionContractSynthetic246!ABC",
-		"TIKU_ADMIN_PASSWORD=HostAdmissionFixture246!", "TIKU_APP_MODE=production", "EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
+	cmd.Env = append(os.Environ(), "HOST_ADMISSION_FIXTURE_CHILD=1", "SQL_DSN=sqlite:"+filepath.Join(dir, "host-admission.db"), "TIKU_APP_MODE=production", "EXTENSION_UPDATE_ENABLED=false", "EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("isolated real host route: %v\n%s", err, out)

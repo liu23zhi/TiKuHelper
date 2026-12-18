@@ -81,7 +81,7 @@ func ensureAccessTokenQuotaEpochUniqueIndex(db *gorm.DB) error {
 		"CREATE UNIQUE INDEX %s ON %s (token_id, epoch)",
 		indexName, entity.TableNameAccessTokenQuotaEpoch,
 	)
-	if err := db.Exec(statement).Error; err != nil {
+	if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 		return fmt.Errorf("create unique index %s fail: %w", indexName, err)
 	}
 	logger.SysLog("已为 access_token_quota_epochs 补上唯一索引 (token_id, epoch)")

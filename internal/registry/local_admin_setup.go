@@ -24,12 +24,14 @@ func CompleteLocalAdminSetup(config configs.Config, current, replacement string)
 		return errors.New("请输入当前初始化口令和不同的非公共新密码（最多 72 个 UTF-8 字节）")
 	}
 	var dialector gorm.Dialector
-	dsn, _ := resolveDatabaseDSN(config.Mysql, os.Getenv("SQL_DSN"))
-	if dsn != "" {
-		normalized, _ := normalizeMySQLDSN(dsn)
-		dialector = openMySQLDialector(normalized)
+	database, err := ParseDatabase(os.Getenv("SQL_DSN"), config.Database)
+	if err != nil {
+		return err
+	}
+	if database.Driver != "sqlite" {
+		dialector = ServerDialector(database)
 	} else {
-		configured := config.Database.Path
+		configured := database.Path
 		if configured == "" {
 			configured = "tiku.db"
 		}
@@ -38,7 +40,7 @@ func CompleteLocalAdminSetup(config configs.Config, current, replacement string)
 			return errors.New("SQLite 数据库配置无效")
 		}
 		if memory {
-			return errors.New("内存库不能从其他进程初始化；请在启动服务时设置 TIKU_ADMIN_PASSWORD")
+			return errors.New("内存库不能从其他进程初始化，请登录后修改密码")
 		}
 		absolute, err := filepath.Abs(filename)
 		if err != nil {

@@ -538,7 +538,7 @@ test('SS_PRINCIPAL exact settings payload preserves low-frequency fields, v2, pr
   w.vm.formState.newUserBonusAmount = 0.1234567; w.vm.formState.minRechargeAmount = 2.349
   w.vm.formState.epayVersion = 'v1'; w.vm.formState.uapiApiKey = ''; w.vm.formState.smsbaoSecret = '__CLEAR__'
   click(w, '保存'); await settle()
-  const expected = { ...detail('A'), siteName: 'SYNTHETIC_EDITED_SITE', newUserBonusAmount: 0.123457, minRechargeAmount: 2.35, epayVersion: 'v2', uapiApiKey: '', smsbaoSecret: '__CLEAR__' }
+  const expected = { ...detail('A'), trustedProxies: [], siteHosts: [], recordEmptyAnswer: false, siteName: 'SYNTHETIC_EDITED_SITE', newUserBonusAmount: 0.123457, minRechargeAmount: 2.35, epayVersion: 'v2', uapiApiKey: '', smsbaoSecret: '__CLEAR__' }
   assert.equal(calls.updateSystemSettings.length, 1)
   assert.deepEqual(calls.updateSystemSettings[0].payload, expected, 'EXACT_FULL_SETTINGS_PAYLOAD')
   calls.updateSystemSettings[0].resolve({ status: 200, data: expected }); await settle()

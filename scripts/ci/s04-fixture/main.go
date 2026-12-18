@@ -429,7 +429,7 @@ func ownershipEntries(p string, uid, gid int, fixedRoot string) ([]ownershipEntr
 			allowed = info.IsDir()
 		case len(parts) == 1:
 			switch relative {
-			case ".s04-fixture", ".s04-host-owner.json", "config.yaml":
+			case ".s04-fixture", ".s04-host-owner.json":
 				allowed = info.Mode().IsRegular()
 			case "data", "logs":
 				allowed = info.IsDir()

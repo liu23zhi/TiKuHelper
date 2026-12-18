@@ -216,7 +216,7 @@ func TestAnnouncementIndexDDLPerDialect(t *testing.T) {
 	if mysqlDDL == "" {
 		t.Fatal("mysql DDL 不该为空")
 	}
-	if unknown := announcementIndexDDL("postgres", spec); unknown != "" {
+	if unknown := announcementIndexDDL("unsupported", spec); unknown != "" {
 		t.Fatalf("未知方言必须返回空串让调用方报错，实际 %q", unknown)
 	}
 }

@@ -12,9 +12,7 @@ import (
 // # 为什么需要源码级断言
 //
 // gin v1.12 的 engine.Routes() 返回的 RouteInfo **不含中间件链**，纯黑盒无法区分
-// 「挂了 Auth」与「挂了 Auth + RequireAdmin」。而完全走 SetAPIRouter 发真实请求
-// 也不可行：全局链里的 GlobalAPIRateLimit 直接解引用 manager.GetManager()，
-// 单测无 manager 会 nil panic（本仓 ip_segment_middleware_test.go:34-35 已记录）。
+// 「挂了 Auth」与「挂了 Auth + RequireAdmin」。
 //
 // 所以这里用源码级断言，精确命中两个真实缺陷形态：
 //  1. 有人「顺手补一个管理员校验」→ 普通用户看不到警告（功能失效）；

@@ -31,30 +31,10 @@ func TestConfigureJWTUsesExplicitSecret(t *testing.T) {
 	}
 }
 
-func TestConfigureJWTFallsBackToEnvironmentSecret(t *testing.T) {
+func TestConfigureJWTIgnoresEnvironment(t *testing.T) {
 	t.Setenv("JWT_SECRET", "env-secret-0123456789abcdef-0123456789")
-
-	if err := ConfigureJWT(""); err != nil {
-		t.Fatalf("configure jwt from env: %v", err)
-	}
-
-	token := GenerateJwt(7)
-	if token == "" {
-		t.Fatal("expected generated token")
-	}
-
-	claims, err := ParseJwtWithClaims(token)
-	if err != nil {
-		t.Fatalf("parse jwt: %v", err)
-	}
-
-	subject, err := claims.GetSubject()
-	if err != nil {
-		t.Fatalf("get subject: %v", err)
-	}
-
-	if subject != "7" {
-		t.Fatalf("expected subject 7, got %s", subject)
+	if ConfigureJWT("") == nil {
+		t.Fatal("unexpected JWT environment fallback")
 	}
 }
 

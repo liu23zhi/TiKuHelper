@@ -18,7 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/configs"
 	"github.com/itihey/tikuAdapter/internal/middleware"
-	"github.com/spf13/viper"
+	"github.com/itihey/tikuAdapter/internal/registry"
 )
 
 type sqpTestTransport func(*http.Request) (*http.Response, error)
@@ -55,18 +55,17 @@ func TestSQPBoundedConfiguration(t *testing.T) {
 	if o.enabled || o.timeout != 3*time.Second || o.maxConcurrent != 2 {
 		t.Fatalf("explicit config not applied: %+v", o)
 	}
-	v := viper.New()
-	v.SetConfigType("yaml")
-	if err := v.ReadConfig(strings.NewReader("sqpProxy:\n  enabled: false\n  timeoutSeconds: 3\n  maxConcurrent: 2\n")); err != nil {
-		t.Fatal(err)
-	}
-	var cfg configs.Config
-	if err := v.Unmarshal(&cfg); err != nil {
+	t.Setenv("SQL_DSN", "sqlite::memory:")
+	t.Setenv("TIKU_SQP_ENABLED", "false")
+	t.Setenv("TIKU_SQP_TIMEOUT_SECONDS", "3")
+	t.Setenv("TIKU_SQP_MAX_CONCURRENT", "2")
+	cfg, err := registry.ConfigWithError()
+	if err != nil {
 		t.Fatal(err)
 	}
 	o = resolveSQPOptions(cfg.SQPProxy)
 	if o.enabled || o.timeout != 3*time.Second || o.maxConcurrent != 2 {
-		t.Fatalf("actual Viper config binding: %+v", o)
+		t.Fatalf("actual environment binding: %+v", o)
 	}
 }
 
@@ -86,7 +85,7 @@ func TestSQPBoundedThreeWires(t *testing.T) {
 				if req.Method != tc.method || req.Header.Get("Content-Type") != tc.ctype {
 					t.Error("method/content-type drift")
 				}
-				if req.Header.Get("Authorization") != "" || req.Header.Get("Proxy-Authorization") != "" || req.Header.Get("Cookie") != "UID=1" {
+				if req.Header.Get("Authorization") != "" || req.Header.Get("Proxy-Authorization") != "" || req.Header.Get(VerifiedClientHeader) != "" || req.Header.Get(localAgreementGatewayHeader) != "" || req.Header.Get("Cookie") != "UID=1" {
 					t.Error("credential strip drift")
 				}
 				var b []byte
@@ -103,6 +102,8 @@ func TestSQPBoundedThreeWires(t *testing.T) {
 			req.Header.Set("Content-Type", tc.ctype)
 			req.Header.Set("Authorization", "SYNTHETIC_AUTH")
 			req.Header.Set("Proxy-Authorization", "SYNTHETIC_PROXY")
+			req.Header.Set(VerifiedClientHeader, "198.51.100.22")
+			req.Header.Set(localAgreementGatewayHeader, "synthetic-internal-assertion")
 			req.Header.Set("Cookie", "tiku_token=SYNTHETIC_COOKIE")
 			before := req.Header.Clone()
 			query := req.URL.RawQuery

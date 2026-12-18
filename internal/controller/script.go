@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -44,16 +43,12 @@ func ScriptProxyHTTPS(proxies []string) gin.HandlerFunc {
 		}
 	}
 	return func(c *gin.Context) {
-		if strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https") {
-			host, _, err := net.SplitHostPort(c.Request.RemoteAddr)
-			if err == nil {
-				if peer, err := netip.ParseAddr(host); err == nil {
-					for _, network := range trusted {
-						if network.Contains(peer.Unmap()) {
-							c.Set(scriptProxyHTTPSKey, true)
-							break
-						}
-					}
+		if len(c.Request.Header.Values("X-Forwarded-Proto")) == 1 && strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https") {
+			peer := agreementPeer(c.Request.RemoteAddr)
+			for _, network := range trusted {
+				if network.Contains(peer) {
+					c.Set(scriptProxyHTTPSKey, true)
+					break
 				}
 			}
 		}
@@ -112,6 +107,11 @@ func ScriptDomainSettings(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本域名设置失败"})
 		return
 	}
+	settings.ReservedSiteHosts, err = service.SiteHostsWithDB(scriptDB())
+	if err != nil {
+		c.JSON(500, gin.H{"message": "保留站点读取失败"})
+		return
+	}
 	c.JSON(http.StatusOK, settings)
 }
 
@@ -131,6 +131,11 @@ func UpdateScriptDomainSettings(c *gin.Context) {
 			return
 		}
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+	settings.ReservedSiteHosts, err = service.SiteHostsWithDB(scriptDB())
+	if err != nil {
+		c.JSON(500, gin.H{"message": "保留站点读取失败"})
 		return
 	}
 	c.JSON(http.StatusOK, settings)
@@ -157,6 +162,8 @@ func ScriptDomainFormats(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本域名格式失败"})
 		return
 	}
+	fallback := settings.ShortFallbackAllowed(c.Request.Host)
+	settings.Domains = settings.AllowedShortDomains()
 	formats := settings.Formats()
 	type formatView struct {
 		Raw  string `json:"raw"`
@@ -176,7 +183,7 @@ func ScriptDomainFormats(c *gin.Context) {
 		views = append(views, formatView{Raw: format.Raw, Host: format.Host, Kind: format.Kind, Slot: slot, Pattern: format.Raw})
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"formats":               views,
+		"formats": views, "allowCurrentHostFallback": fallback,
 		"serverAddress":         settings.ServerAddress,
 		"reservedPrefixes":      service.ScriptReservedPrefixes(),
 		"allowFullNeverExpire":  settings.AllowFullNeverExpire,
@@ -968,7 +975,7 @@ func writeScriptError(c *gin.Context, err error, fallback string) {
 		} else {
 			status, message = http.StatusNotFound, service.ErrScriptNotFound.Error()
 		}
-	case errors.Is(err, service.ErrScriptShortAddressInUse):
+	case errors.Is(err, service.ErrLinkReplacementRequired), errors.Is(err, service.ErrScriptShortAddressInUse):
 		status, message = http.StatusConflict, err.Error()
 	case errors.Is(err, service.ErrScriptShortDurationInvalid), errors.Is(err, service.ErrScriptFullNeverExpireDisabled), errors.Is(err, service.ErrScriptShortAddressInvalid), errors.Is(err, service.ErrScriptReservedPrefix), errors.Is(err, service.ErrScriptAuthorizationLimitInvalid), errors.Is(err, service.ErrScriptAuthorizationWindowInvalid):
 		status, message = http.StatusBadRequest, err.Error()
@@ -1032,4 +1039,26 @@ func safeScriptDownloadName(name string) string {
 		return "script.exe"
 	}
 	return strings.ReplaceAll(name, `"`, "")
+}
+
+func ReplaceScriptLink(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	id, e := strconv.ParseInt(c.Param("id"), 10, 32)
+	var input service.ReplaceScriptLinkInput
+	if e != nil || id <= 0 || c.ShouldBindJSON(&input) != nil {
+		c.JSON(400, gin.H{"message": "请求参数无效"})
+		return
+	}
+	input.RequestHost = c.Request.Host
+	input.RequestHTTPS = c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey)
+	result, e := service.ReplaceScriptLinkWithDB(scriptDB(), operator, int32(id), input)
+	if e != nil {
+		writeScriptError(c, e, "链接更换失败")
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }

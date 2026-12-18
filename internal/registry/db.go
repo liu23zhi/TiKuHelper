@@ -623,55 +623,33 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	once.Do(func() {
 		var err error
 		var conn gorm.Dialector
-		sqlDSN := os.Getenv("SQL_DSN")
-		// 环境变量最高优先级：SQL_DSN > config.yaml 的 mysql > SQLite。
-		mysqlDSN, dsnSource := resolveDatabaseDSN(config.Mysql, sqlDSN)
-		if mysqlDSN != "" {
-			// 补齐 parseTime/loc/charset，避免时间列扫描失败引发启动即崩（见 dsn.go）。
-			normalizedDSN, dsnFixes := normalizeMySQLDSN(mysqlDSN)
-			conn = openMySQLDialector(normalizedDSN)
-			logger.SysLog("数据库连接来源：" + dsnSource)
-			if len(dsnFixes) > 0 {
-				logger.SysLog("MySQL DSN 已补齐参数：" + strings.Join(dsnFixes, ", ") +
-					"（缺少 parseTime 会让时间列无法扫描并导致服务反复重启）")
+		database := config.Database
+		if database.Driver == "sqlite" {
+			path, memory, err := sqliteFilesystemPath(database.Path)
+			if err != nil {
+				logger.FatalLog(err)
+				return
 			}
-			if strings.TrimSpace(sqlDSN) != "" && strings.TrimSpace(config.Mysql) != "" && strings.TrimSpace(config.Mysql) != strings.TrimSpace(sqlDSN) {
-				logger.SysWarn("SQL_DSN 环境变量与 config.yaml 的 mysql 同时存在且不一致，已按环境变量生效")
-			}
-		} else {
-			// 使用 SQLite，从配置读取路径，默认为 tiku.db（向后兼容）
-			dbPath := config.Database.Path
-			if dbPath == "" {
-				dbPath = "tiku.db"
-			}
-
-			// 确保数据库文件所在目录存在
-			dbDir := filepath.Dir(dbPath)
-			if dbDir != "." && dbDir != "" {
-				if err := os.MkdirAll(dbDir, 0755); err != nil {
-					logger.FatalLog(fmt.Errorf("create database directory fail: %w", err))
+			if !memory {
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					logger.FatalLog(fmt.Errorf("create database directory: %w", err))
+					return
 				}
 			}
-
-			// 包一层：SQLite 下不再让 AutoMigrate 逐列 AlterColumn（每次都会整表重建），
-			// 详见 sqlite_migrate.go。
-			conn = sqliteQuietDialector{Dialector: sqlite.Open(sqliteProductionDSN(dbPath))}
+			conn = sqliteQuietDialector{Dialector: sqlite.Open(sqliteProductionDSN(database.Path))}
+		} else {
+			conn = ServerDialector(database)
 		}
-		prepareStmt := prepareStatementsFor(config.Mysql, sqlDSN)
+		logger.SysLog("数据库驱动：" + database.Driver)
+		prepareStmt := database.Driver == "mysql"
 		db, err = gorm.Open(conn, &gorm.Config{
 			PrepareStmt: prepareStmt,
 			Logger:      newDatabaseLogger(),
 		})
 		if err != nil {
-			logger.FatalLog(fmt.Errorf("open db fail: %w", err))
+			logger.FatalLog(errors.New("数据库连接失败，请核对 SQL_DSN、数据库权限和服务状态"))
 		}
 		maxActive := 1
-		// SQLite 启动警告（task_doc/108:297、109:474）。
-		//
-		// 位置在这里而不是 registerPreparedDB 的开头：必须等 gorm.Open 成功、
-		// Dialector 已确定之后判定 —— 用连接事实（Dialector.Name()）而不是
-		// 「mysqlDSN 是否为空」推断，否则 SQL_DSN 与 config.yaml 互相覆盖时会判错。
-		// 放在连接池配置**之前**：先告知风险，再做后续动作，日志顺序符合阅读直觉。
 		WarnIfSQLiteStorage(db)
 		if db.Dialector.Name() == "sqlite" {
 			if err := configureSQLiteConnection(db, config.Database.Path); err != nil {
@@ -680,10 +658,10 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 		} else {
 			poolSettings, poolErr := configureMySQLConnection(db, config.Database.MySQLPool)
 			if poolErr != nil {
-				logger.FatalLog(fmt.Errorf("configure mysql connection pool fail: %w", poolErr))
+				logger.FatalLog(fmt.Errorf("configure database connection pool fail: %w", poolErr))
 			}
 			maxActive = poolSettings.MaxOpenConns
-			logger.SysLog(fmt.Sprintf("MySQL 连接池：最大连接=%d，最大空闲=%d，连接最长存活=%s，最大空闲时长=%s",
+			logger.SysLog(fmt.Sprintf(database.Driver+" 连接池：最大连接=%d，最大空闲=%d，连接最长存活=%s，最大空闲时长=%s",
 				poolSettings.MaxOpenConns, poolSettings.MaxIdleConns, poolSettings.ConnMaxLifetime, poolSettings.ConnMaxIdleTime))
 		}
 		databaseScheduler = dbqueue.NewScheduler(maxActive)
@@ -738,6 +716,9 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	// before its AutoMigrate can convert the column to DECIMAL(18,6) on MySQL.
 	if err := db.AutoMigrate(&entity.SystemSetting{}); err != nil {
 		logger.FatalLog(fmt.Errorf("auto migrate system settings fail: %w", err))
+	}
+	if err := service.MigrateSearchChannelsWithDB(db); err != nil {
+		logger.FatalLog(fmt.Errorf("migrate search channels: %w", err))
 	}
 	if err := runStartupMigration("ensureAgreementSchema", func() error { return EnsureAgreementSchema(db) }); err != nil {
 		logger.FatalLog(fmt.Errorf("prepare agreement schema fail: %w", err))
@@ -816,6 +797,9 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	}
 	if err := runStartupMigration("backfillScriptAddressReservations", func() error { return service.BackfillScriptAddressReservationsWithDB(db) }); err != nil {
 		logger.FatalLog(fmt.Errorf("backfill script address reservations: %w", err))
+	}
+	if err := service.PauseLegacyScriptLinks(db); err != nil {
+		logger.FatalLog(fmt.Errorf("pause legacy script links: %w", err))
 	}
 	if err := runStartupMigration("ensureAIOCRCacheIDs", func() error { return ensureAIOCRCacheIDs(db) }); err != nil {
 		logger.SysLog(fmt.Sprintf("OCR 缓存 ID 回填失败（不影响启动，将在下次启动重试）：%v", err))
@@ -1239,6 +1223,14 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	}
 
 	ensureAccountDomainDefaults(db)
+	if db.Dialector.Name() == "postgres" {
+		// The built-in admin has explicit id=1. Do not rewind sequences imported from other databases.
+		if err := db.Exec(`SELECT setval(pg_get_serial_sequence('users','id'),
+            (SELECT MAX(id) FROM users), true)
+            WHERE COALESCE(pg_sequence_last_value(pg_get_serial_sequence('users','id')::regclass),0) < (SELECT MAX(id) FROM users)`).Error; err != nil {
+			logger.FatalLog(err)
+		}
+	}
 	if idempotencyCleanupStop == nil {
 		idempotencyCleanupStop = service.StartIdempotencyCleanup(db, time.Hour)
 	}

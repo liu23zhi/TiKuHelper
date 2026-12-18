@@ -43,7 +43,7 @@ func TestScriptDeepThinkingSearchHonorsPersistedOffAndKeepsManagedDefault(t *tes
 			withStubSearchDependencies(t, nil,
 				func(string, string, url.Values) (resolvedSearchRequestContext, error) {
 					policy, _, err := checkResolvedScriptSpendingAdmission(db, user, token, session)
-					return resolvedSearchRequestContext{ScriptBilling: policy, RequestID: "fixture-search", SearchMode: searchModeAI}, err
+					return resolvedSearchRequestContext{ScriptBilling: policy, RequestID: "fixture-search", SearchMode: searchModeAI, AIConfig: service.AISearchRequestConfig{BaseURL: "https://stub.invalid", APIKey: "stub", Model: "stub"}}, err
 				}, nil,
 				func(_ resolvedSearchRequestContext, req model.SearchRequest) ([][]string, search.AISearchUsage, error) {
 					requests <- req.DeepThinking

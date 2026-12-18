@@ -200,7 +200,10 @@ const portraitRegionIPLimit = 500
 // It keeps empty series empty and uses the same user scope as the rest of the portrait.
 func fillPortraitDailyAndAccounts(db *gorm.DB, scope PortraitScope, portrait *UserPortrait) error {
 	dateExpr := "DATE(created_at)"
-	if portraitDialect(db) == "sqlite" {
+	switch portraitDialect(db) {
+	case "postgres":
+		dateExpr = "TO_CHAR(created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD')"
+	case "sqlite":
 		dateExpr = "strftime('%Y-%m-%d', created_at, '+8 hours')"
 	}
 	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
@@ -309,6 +312,9 @@ func portraitDialect(db *gorm.DB) string {
 // CI 跑 UTC、开发机跑 CST，同一份数据得出不同分布 —— 比偏移更难查。
 // 固定 +8 让结果与部署环境无关（画像的时段定义本身就是用户所在时区）。
 func portraitHourExpr(db *gorm.DB) string {
+	if portraitDialect(db) == "postgres" {
+		return "CAST(EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Shanghai') AS INTEGER)"
+	}
 	if portraitDialect(db) == "mysql" {
 		return "HOUR(created_at)"
 	}
@@ -320,6 +326,9 @@ func portraitHourExpr(db *gorm.DB) string {
 // 与 portraitHourExpr 同源同理：星期也会因 8 小时偏移在**跨日界**的行上算错
 // （实测 1/53 行）。修法一致。
 func portraitWeekdayExpr(db *gorm.DB) string {
+	if portraitDialect(db) == "postgres" {
+		return "CAST(EXTRACT(DOW FROM created_at AT TIME ZONE 'Asia/Shanghai') AS INTEGER)"
+	}
 	if portraitDialect(db) == "mysql" {
 		// MySQL 的 DAYOFWEEK 是 1=周日 … 7=周六，减 1 对齐 SQLite 的 %w。
 		return "(DAYOFWEEK(created_at) - 1)"

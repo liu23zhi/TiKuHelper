@@ -1,39 +1,70 @@
 package proxysource
 
 import (
-	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/glebarez/sqlite"
+	"github.com/itihey/tikuAdapter/internal/entity"
+	"gorm.io/gorm"
 )
 
-func TestReadProxySources(t *testing.T) {
-	t.Chdir(t.TempDir())
-	write := func(f, s string) {
-		t.Helper()
-		if err := os.WriteFile(f, []byte(s), 0600); err != nil {
+func TestLoadProxyPolicy(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := db.DB()
+	defer conn.Close()
+	if _, err := Load(db); err == nil {
+		t.Fatal("missing schema was treated as empty policy")
+	}
+	if err := db.AutoMigrate(&entity.SystemSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	if values, err := Load(db); err != nil || values == nil || len(values) > 0 {
+		t.Fatal(values, err)
+	}
+	row := entity.SystemSetting{Key: SettingKey}
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{"[]", []string{}},
+		{`["192.0.2.0-192.0.2.3","fd12::1","fd12::1"]`, []string{"192.0.2.0/30", "fd12::1"}},
+		{`["192.0.2.44","not-ip"]`, nil},
+		{"null", nil},
+		{"", nil},
+		{`["0.0.0.0/0"]`, nil},
+	} {
+		row.Value = tc.raw
+		if err := db.Save(&row).Error; err != nil {
 			t.Fatal(err)
 		}
+		got, err := Load(db)
+		if (err == nil) != (tc.want != nil) || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("raw %q got %v %v", tc.raw, got, err)
+		}
 	}
-	write("explicit.txt", "198.51.100.2")
+}
+
+func TestStatusTracksBothListeners(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proxy.status")
+	desired := []string{"2001:db8::/48"}
+	s := state{gateway: true, digest: digest(desired)}
 	for _, tc := range []struct {
-		desc, env, path, file, want string
-		bad                         bool
+		policy []string
+		bad    bool
+		want   string
 	}{
-		{"absent default is empty", "", "", "", "", false},
-		{"default is used", "", "", "\ufeff# trusted\r\n 192.0.2.44 # edge\n", "192.0.2.44", false},
-		{"only comments are empty", "", "", "\ufeff# template\r\n // example\n\n", "", false},
-		{"file overrides default", "", "explicit.txt", "192.0.2.44", "198.51.100.2", false},
-		{"env wins despite absent named file", "203.0.113.3", "absent.txt", "192.0.2.44", "203.0.113.3", false},
-		{"explicit absence is an error", "", "absent.txt", "192.0.2.44", "", true},
-		{"unparseable content is not silently empty", "", "", "bad input", "bad input", false},
+		{nil, false, "saved"}, {desired, true, "failed"}, {desired, false, "active"},
 	} {
-		t.Run(tc.desc, func(t *testing.T) {
-			if tc.file != "" {
-				write(DefaultFile, tc.file)
-			}
-			got, _, err := Read(tc.env, tc.path)
-			if (err != nil) != tc.bad || got != tc.want {
-				t.Fatalf("value=%q err=%v; want=%q bad=%v", got, err, tc.want, tc.bad)
-			}
-		})
+		if err := ReportGateway(path, tc.policy, tc.bad); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.status(desired, path); got != tc.want {
+			t.Fatalf("got %s want %s", got, tc.want)
+		}
 	}
 }

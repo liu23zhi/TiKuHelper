@@ -28,7 +28,7 @@ import (
 // 分工（122 决策 6 = 选项 A）：
 //
 //	Go      → 只负责造源库（本文件）
-//	python  → migrate_sqlite_to_mysql.py / verify_sqlite_mysql_migration.py（ci.yml 的 step）
+//	python  → tools/数据库迁移工具.py migrate / verify（CI 分两次调用）
 //
 // 为什么不把 python 塞进 Go：Go 侧一旦依赖 python 环境，本地就跑不了，
 // 而本地跑不了的东西等于没有回归保护。这里的分工让**源库构造**在本地就能验证。
@@ -224,12 +224,12 @@ func seedMariaDBSource(t *testing.T, database *gorm.DB) {
 	}
 }
 
-// mustPassMigrateToolGates 断言源库能通过 migrate_sqlite_to_mysql.py 的结构性拒绝闸。
+// mustPassMigrateToolGates 断言源库能通过 中文迁移入口的结构预检。
 //
-// 逐条对应 tools/migrate_sqlite_to_mysql.py 的 raise：
+// 与 tools/migration/adapters/catalog.py 的 SQLite 结构检查保持同步。
 //
-//	L590 视图/触发器；L595 CHECK 约束；L597 非 BINARY COLLATE；
-//	L601 外键；L603 生成列/隐藏列。
+//	视图、触发器、CHECK 约束、非 BINARY COLLATE、
+//	外键、生成列和隐藏列。
 //
 // 为什么在 Go 侧复刻一遍：这些是**源库自身的属性**，与目标库无关，
 // 所以本地（无 MariaDB）也能验；而 workflow 里的 python 步骤只能验「当时那份

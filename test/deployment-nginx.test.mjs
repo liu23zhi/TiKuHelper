@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile, rename, access, chmod, stat, symlink } from 'node:fs/promises';
 import http from 'node:http';
@@ -59,7 +60,7 @@ test('Nginx access log only keeps paths under reserved API prefixes', async () =
 });
 
 test('single-container Compose preserves mounts, ports, and graceful shutdown', (t) => {
-  const result = execute('docker', ['compose', '-f', join(run, 'docker-compose.yml'), 'config', '--format', 'json'], { env: { ...process.env, TRUSTED_PROXIES: 'none', TRUSTED_PROXIES_FILE: '' } });
+  const result = execute('docker', ['compose', '-f', join(run, 'docker-compose.yml'), 'config', '--format', 'json']);
   if (result.error?.code === 'ENOENT') return t.skip('Docker Compose CLI is unavailable');
   const compose = JSON.parse(successful(result));
   assert.equal(compose.name, 'tikuhelper');
@@ -68,23 +69,22 @@ test('single-container Compose preserves mounts, ports, and graceful shutdown', 
   assert.equal(backend.stop_grace_period, '30s');
   assert.deepEqual(backend.ports.map(({ host_ip, target, published }) => ({ host_ip, target, published })), [
     { host_ip: '127.0.0.1', target: 8060, published: '8060' },
+    { host_ip: '::1', target: 8060, published: '8060' },
     { host_ip: undefined, target: 8680, published: '8680' },
     { host_ip: undefined, target: 9043, published: '9043' },
   ]);
-  for (const [source, target] of [['data', '/app/data'], ['logs', '/app/logs'], ['config.yaml', '/app/config.yaml'], ['trusted_proxies.txt', '/app/trusted_proxies.txt'], ['nginx/extra-config', '/app/nginx-extra'], ['nginx/ssl', '/etc/nginx/ssl'], ['nginx/html', '/usr/share/nginx/html'], ['nginx/logs', '/var/log/nginx']]) {
+  for (const [source, target] of [['data', '/app/data'], ['logs', '/app/logs'], ['nginx/extra-config', '/app/nginx-extra'], ['nginx/ssl', '/etc/nginx/ssl'], ['nginx/html', '/usr/share/nginx/html'], ['nginx/logs', '/var/log/nginx']]) {
     assert.ok(backend.volumes.some((mount) => mount.target === target && resolve(mount.source) === join(run, source)), target);
   }
   const logMount = backend.volumes.find(mount => mount.target === '/app/logs');
-  assert.equal(logMount.bind.create_host_path, false, 'Docker must not create the private log root with uncontrolled permissions');
+  assert.equal(logMount.type, 'bind');
+  assert.deepEqual(backend.volumes.filter(m => m.type === 'volume').map(m => [m.source, m.target]),
+    [['tiku-esdata', '/var/lib/tiku-elasticsearch']]);
+  assert.equal(backend.volumes.some(m => /config[.]yaml|trusted_proxies[.]txt/.test(m.target)), false);
   assert.equal(backend.volumes.some((mount) => mount.target === '/usr/share/nginx/html/Wechat_qc_code.jpg'), false, '二维码必须随 html 目录挂载，避免缺失单文件源被 Docker 创建为目录');
   assert.equal(backend.volumes.some((mount) => mount.target === '/etc/nginx/conf.d'), false);
   assert.deepEqual(backend.healthcheck.test, ['CMD', '/app/container-gateway', '--healthcheck']);
-  assert.equal(backend.environment.TIKU_APP_MODE, '');
-  assert.equal(backend.environment.JWT_SECRET, '');
-  assert.equal(backend.environment.TIKU_ADMIN_PASSWORD, '');
-  assert.equal(backend.environment.TRUSTED_PROXIES, '');
-  assert.equal(backend.environment.TRUSTED_PROXIES_FILE, '');
-  assert.equal(backend.environment.TZ, 'Asia/Shanghai');
+  assert.deepEqual(backend.environment, {TIKU_APP_MODE: '', SQL_DSN: 'sqlite:data/tiku.db', TZ: 'Asia/Shanghai'});
   assert.ok(!Object.keys(backend.environment).some((key) => key.startsWith('EXTENSION_')));
 });
 
@@ -139,9 +139,8 @@ test('Windows and Linux Compose both bind logs directly without a diagnostic vol
   if (result.error?.code === 'ENOENT') return t.skip('Docker Compose CLI is unavailable');
   const compose = JSON.parse(successful(result));
   const backend = compose.services.tikuhelper;
-  assert.equal(backend.environment.TIKU_DIAGNOSTIC_STORAGE, '');
   assert.equal(backend.volumes.some(m => m.target === '/app/diagnostics'), false);
-  assert.equal(backend.volumes.some(m => m.type === 'volume'), false);
+  assert.equal(backend.volumes.some(m => m.type === 'volume' && m.target.startsWith('/app/')), false);
   for (const dir of ['logs', 'data']) {
     const mount = backend.volumes.find(m => m.target === '/app/' + dir);
     assert.equal(mount.type, 'bind');
@@ -156,13 +155,11 @@ test('diagnostic volume imports a shared bind once and survives container replac
   const name = 'tiku-diag-' + process.pid + '-' + Date.now();
   const settings = join(directory, 'logs/extension/settings.json');
   const policy = '{"enabled":false,"retention_days":0,"max_size":0,"max_unit":"TB"}';
-  const config = join(directory, 'config.yaml');
   await mkdir(dirname(settings), { recursive: true });
   // The application rotates its own logs on restart. Leave the directory
   // owned by the test runner so the fixture can remove its archive.
   await mkdir(join(directory, 'logs/archive'));
   await chmod(join(directory, 'logs/archive'), 0o777);
-  await writeFile(config, 'siteHosts: []\ndatabase:\n  path: data/fixture.db\napi: []\nlimit:\n  enable: false\n');
   await writeFile(settings, policy);
   await chmod(join(directory, 'logs'), 0o777);
   successful(execute('docker', ['volume', 'create', name]));
@@ -171,12 +168,8 @@ test('diagnostic volume imports a shared bind once and survives container replac
     successful(execute('docker', ['volume', 'rm', name]));
     await rm(directory, { recursive: true, force: true });
   });
-  const args = ['--network', 'none', '--pull=never', '-e', 'TIKU_DIAGNOSTIC_STORAGE=volume',
-    '--tmpfs', '/app/data', '-v', config + ':/app/config.yaml:ro', '-v', join(directory, 'logs') + ':/app/logs'];
-  // A missing volume must not silently place receipts in the container layer.
-  const missing = execute('docker', ['run', '--rm', '--name', name, ...args, '--entrypoint', '/app/tiku-adapter', image]);
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /cannot initialize diagnostic volume/);
+  const args = ['--network', 'none', '--pull=never', '-e', 'SQL_DSN=sqlite:data/fixture.db',
+    '--tmpfs', '/app/data', '-v', join(directory, 'logs') + ':/app/logs'];
   const exec = (...cmd) => successful(execute('docker', ['exec', name, ...cmd]));
   const copy = '/app/diagnostics/store/extension/settings.json';
   for (const cold of [false, true]) {
@@ -277,8 +270,9 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
   await mkdir(extra); await mkdir(certs);
   const fixture = join(directory, process.platform === 'win32' ? 'fixture.exe' : 'fixture');
   const backend = join(directory, 'backend');
-  successful(execute('go', ['build', '-buildvcs=false', '-o', fixture, './internal/gateway/testdata/probe']));
-  successful(execute('go', ['build', '-buildvcs=false', '-o', backend, './internal/gateway/testdata/probe'], { env: { ...process.env, GOOS: 'linux', GOARCH: 'amd64', CGO_ENABLED: '0' } }));
+  const arch = successful(execute('docker', ['image', 'inspect', '--format', '{{.Architecture}}', image]));
+  successful(execute('go', ['build', '-buildvcs=false', '-o', fixture, './internal/gateway/testdata/probe'], { timeout: 150000 }));
+  successful(execute('go', ['build', '-buildvcs=false', '-o', backend, './internal/gateway/testdata/probe'], { timeout: 150000, env: { ...process.env, GOOS: 'linux', GOARCH: arch, CGO_ENABLED: '0' } }));
   let running = false;
   let ports = [];
   const ownedPorts = [];
@@ -308,8 +302,9 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
     }
     await rm(directory, { recursive: true, force: true });
   });
-  const start = async (trusted) => {
-    successful(execute('docker', ['run', '-d', '--pull=never', '--name', name, '--tmpfs', '/app/data', '--env', `TRUSTED_PROXIES=${trusted}`,
+  const setProxyPolicy = raw => successful(execute('docker', ['exec', name, '/app/tiku-adapter', 'set-fixture-proxies', raw]));
+  const start = async () => {
+    successful(execute('docker', ['run', '-d', '--pull=never', '--name', name, '--tmpfs', '/app/data', '--env', 'SQL_DSN=sqlite:/app/data/proxy-test.db',
       '--mount', `type=bind,source=${extra},target=/app/nginx-extra,readonly`,
       '--mount', `type=bind,source=${qr},target=/usr/share/nginx/html/Wechat_qc_code.jpg,readonly`,
       '--mount', `type=bind,source=${certs},target=/etc/nginx/ssl,readonly`,
@@ -319,12 +314,25 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
     await readPorts();
   };
   const certificate = (stem, names, before, after, serial, kind = 'ec') => successful(execute(fixture, ['cert', certs, stem, names, before, after, kind, String(serial)]));
-  await start('none');
+  await start();
   try {
-    await eventually(() => request(ports[0]), 'HTTP-only gateway start');
+    await eventually(() => request(ports[0]), 'HTTP-only direct start');
+    assert.equal((await request(ports[0])).listen, 8060);
+    const direct = await request(ports[0], false, {}, '/api/direct-probe');
+    assert.equal(direct.headers.Forwarded, undefined);
+    assert.equal(direct.headers['X-Forwarded-For'], undefined);
+    await eventually(async () => {
+      const data = await request(ports[1], false, { 'X-Forwarded-For':'198.51.100.99' });
+      assert.equal(data.headers['X-Forwarded-For'][0], '198.51.100.99');
+    }, 'gateway reads its first empty proxy policy from SQLite');
+    const accessLog = () => successful(execute('docker', ['exec', name, 'cat', '/var/log/nginx/access.log']));
+    assert.doesNotMatch(accessLog(), /direct-probe/);
+    await request(ports[1], false, {}, '/api/proxy-probe');
+    assert.match(accessLog(), /proxy-probe/);
     assert.match(successful(execute('docker', ['exec', name, '/app/container-gateway', '--healthcheck'])), /HTTP ready; HTTPS 未启用/);
     await eventually(() => assert.rejects(request(ports[2], true)), 'empty certificate directory does not start TLS');
-    for (const port of ports.slice(0, 2)) {
+    {
+      const port = ports[1];
       const data = await request(port, false, { Host: 'scripts.example:8680', 'X-Forwarded-For': '198.51.100.99, 203.0.113.7', 'X-Forwarded-Proto': 'https', Forwarded: 'for=spoof' });
       assert.equal(data.host, 'scripts.example:8680');
       // Even a mounted QR is decided by the application's Host policy, never Nginx.
@@ -350,7 +358,7 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
         assert.equal((await request(port, false, {}, path)).headers.Forwarded, undefined);
       }
       assert.equal((await request(port, false, {}, '/api/extension-logs/status/sibling', 'POST')).headers.Forwarded, undefined);
-      assert.equal(data.listen, '127.0.0.1:8061'); assert.equal(data.gateway, '1');
+      assert.equal(data.listen, 8061);
     }
     assert.equal(await websocket(ports[1]), 101);
     certificate('old', 'one.example,*.wild.example', '-2h', '2h', 11, 'rsa');
@@ -395,8 +403,16 @@ test('container gateway forwards headers and WebSocket, safely rotates SNI snaps
     removeGateway();
     await rm(certs, { recursive: true }); await mkdir(certs);
     certificate('short-lived', 'expiry.example', '-1m', '10s', 44);
-    await start(gateway);
-    await eventually(() => request(ports[1]), 'gateway with explicit trusted peer');
+    await start();
+    await eventually(() => request(ports[1]), 'gateway with database fixture');
+    setProxyPolicy(JSON.stringify([gateway]));
+    const forwardedHTTPS = async () => (await request(ports[1], false, { 'X-Forwarded-Proto': 'https' })).headers['X-Forwarded-Proto'][0];
+    await eventually(async () => assert.equal(await forwardedHTTPS(), 'https'), 'gateway applies explicitly trusted peer');
+    setProxyPolicy('malformed');
+    await eventually(() => assert.equal(successful(execute('docker', ['exec', name, 'cat', '/run/tiku-gateway/proxy.status'])), 'failed'),
+      'invalid database value reported');
+    assert.equal(await forwardedHTTPS(), 'https', 'failed reload retains the previous worker policy');
+    setProxyPolicy(JSON.stringify([gateway]));
     const forwarded = await request(ports[1], false, { 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '203.0.113.9' });
     assert.equal(forwarded.headers['X-Forwarded-Proto'][0], 'https');
     assert.equal(forwarded.headers['X-Forwarded-For'][0], '203.0.113.9');
@@ -452,31 +468,36 @@ test('production gateway starts a private real backend, preserves admin initiali
   }));
   const picture = join(directory, 'Wechat_qc_code.jpg'); await writeFile(picture, '');
   const certs = join(directory, 'ssl'); await mkdir(certs);
-  const marker = join(directory, 'fixture-marker'); const config = join(directory, 'config.yaml');
+  const marker = join(directory, 'fixture-marker');
   await writeFile(marker, 'tikuhelper-s04-synthetic-only\n');
-  await writeFile(config, 'siteHosts: []\ndatabase:\n  path: data/fixture.db\napi: []\nlimit:\n  enable: false\n');
-  for (const mode of ['environment', 'local']) {
+  for (const mode of ['default', 'local']) {
     const name = `tiku-gateway-admin-${mode}-${process.pid}-${Date.now()}`;
     // The built-in S04 helper accepts only a marked synthetic data/fixture.db and compares bcrypt internally.
     const fixturePassword = 'S04-New-Fixture!2026';
     successful(execute('docker', ['run', '-d', '--pull=never', '--network', 'none', '--name', name,
-      '--env', 'TIKU_APP_MODE=production', '--env', `TIKU_ADMIN_PASSWORD=${mode === 'environment' ? fixturePassword : ''}`,
+      '--env', 'TIKU_APP_MODE=production', '--env', 'SQL_DSN=sqlite:data/fixture.db',
       '--env', 'EXTENSION_UPDATE_ENABLED=false', '--env', 'EXTENSION_EDGE_ID=', '--env', 'EXTENSION_CHROME_ID=',
-      '--tmpfs', '/app/data', '--mount', `type=bind,source=${config},target=/app/config.yaml,readonly`,
+      '--tmpfs', '/app/data',
       '--mount', `type=bind,source=${certs},target=/etc/nginx/ssl,readonly`,
       '--mount', `type=bind,source=${originProbe},target=/origin-probe,readonly`,
       '--mount', `type=bind,source=${picture},target=/usr/share/nginx/html/Wechat_qc_code.jpg,readonly`,
       '--mount', `type=bind,source=${marker},target=/app/.s04-fixture,readonly`,
       '--mount', `type=bind,source=${probe},target=/fixture-probe,readonly`,
-      '--mount', `type=bind,source=${join(run, 'trusted_proxies.txt')},target=/app/trusted_proxies.txt,readonly`, image]));
+      image]));
     try {
       assert.equal(successful(execute('docker', ['inspect', '--format', '{{.HostConfig.NetworkMode}}', name])), 'none');
       const exec = (cmd, options = {}) => successful(execute('docker', ['exec', name, ...cmd], options));
       const ready = (port) => JSON.parse(exec(['wget', '-qO-', `http://127.0.0.1:${port}/readyz`]));
       await eventually(() => assert.equal(ready(8061).status, 'ready'), 'private standalone backend readiness', 200);
       assert.equal(ready(8060).status, 'ready');
+      assert.equal(ready(8680).status, 'ready');
+      const publicRoute = '/api/public/register-status';
+      exec(['wget', '-qO-', 'http://127.0.0.1:8060' + publicRoute]);
+      assert.ok(!exec(['cat', '/var/log/nginx/access.log']).includes(publicRoute), 'direct request reached Nginx');
+      exec(['wget', '-qO-', 'http://127.0.0.1:8680' + publicRoute]);
+      assert.ok(exec(['cat', '/var/log/nginx/access.log']).includes(publicRoute), 'Nginx missed public request');
       assert.match(exec(['/app/container-gateway', '--healthcheck']), /HTTP ready; HTTPS 未启用/);
-      if (mode === 'environment') {
+      if (mode === 'default') {
         const seeded = JSON.parse(exec(['/fixture-probe', 'seed-gateway-hosts', '--db', '/app/data/fixture.db']));
         assert.equal(seeded.ok, true);
         const generated = execute('docker', ['exec', name, '/origin-probe', 'qr-fixture'], { encoding: null });
@@ -514,7 +535,7 @@ test('production gateway starts a private real backend, preserves admin initiali
         successful(setup); // The CLI intentionally writes prompts and its success message to stderr.
         assert.match(setup.stderr, /管理员初始设置完成/);
       }
-      db('verify-new');
+      db(mode === 'local' ? 'verify-new' : 'verify-default');
       exec(['sh', '-ec', 'test -s /var/log/nginx/access.log; grep -Fq "[public-entry]" /var/log/nginx/access.log; grep -q . /app/logs/Tiku*.txt']);
       successful(execute('docker', ['stop', '--time', '25', name], { timeout: 60000 }));
       assert.equal(successful(execute('docker', ['inspect', '--format', '{{.State.ExitCode}}', name])), '0');
@@ -522,5 +543,99 @@ test('production gateway starts a private real backend, preserves admin initiali
     } finally {
       successful(execute('docker', ['rm', '-fv', name], { timeout: 90000 }));
     }
+  }
+});
+
+// Docker Desktop can report two different ephemeral ::1 bindings for one
+// target when -p uses an omitted host port. Reserve a shared port per target,
+// as in Compose, and verify the complete set of bindings before connecting.
+async function dualLoopbackPorts(targets) {
+  const reservations = [];
+  const ports = new Map();
+  const reserve = async (host, port) => {
+    const server = http.createServer();
+    reservations.push(server);
+    server.listen({ host, port, ipv6Only: host === '::1' });
+    await once(server, 'listening');
+    return server.address().port;
+  };
+  try {
+    for (const target of targets) {
+      for (let attempt = 0; ; attempt++) {
+        const port = await reserve('127.0.0.1', 0);
+        try {
+          await reserve('::1', port);
+          ports.set(target, port);
+          break;
+        } catch (error) {
+          if (error.code !== 'EADDRINUSE' || attempt >= 4) throw error;
+        }
+      }
+    }
+    return ports;
+  } finally {
+    await Promise.all(reservations.filter(s => s.listening).map(s => new Promise(done => s.close(done))));
+  }
+}
+
+async function startDualLoopback(t, image, name) {
+  // WSL and the host OS have different port reservations. Retry only if
+  // Docker explicitly rejected the port allocation before the app started.
+  for (let attempt = 0; ; attempt++) {
+    const ports = await dualLoopbackPorts([8060, 8680]);
+    const publish = [...ports].flatMap(([target, port]) => [
+      '-p', `127.0.0.1:${port}:${target}`, '-p', `[::1]:${port}:${target}`,
+    ]);
+    const container = successful(execute('docker', ['create', '--pull=never', '--name', name,
+      '--env', 'SQL_DSN=sqlite:data/fixture.db', '--env', 'EXTENSION_UPDATE_ENABLED=false',
+      '--env', 'EXTENSION_EDGE_ID=', '--env', 'EXTENSION_CHROME_ID=', '--env', 'TIKU_SQP_ENABLED=false',
+      '--tmpfs', '/app/data', ...publish, image], { timeout: 60000 }));
+    const remove = () => successful(execute('docker', ['rm', '-fv', container], { timeout: 90000 }));
+    const start = execute('docker', ['start', container], { timeout: 60000 });
+    if (start.status === 0) {
+      t.after(remove);
+      return { container, ports };
+    }
+    remove();
+    if (start.error || attempt >= 4 || !/ports are not available|port is already allocated|address already in use/i.test(start.stderr)) {
+      successful(start);
+    }
+    t.diagnostic('Docker could not reserve the host port pair. Selecting fresh loopback ports.');
+  }
+}
+
+test('host IPv4 and IPv6 loopback publishing reaches Go directly and preserves HTTP boundaries', { timeout: 180000 }, async t => {
+  const image = process.env.TIKU_GATEWAY_TEST_IMAGE;
+  if (!image) return t.skip('Set TIKU_GATEWAY_TEST_IMAGE to verify dual-stack Docker publication');
+  const name = `tiku-dual-stack-${process.pid}-${Date.now()}`;
+  const { container, ports } = await startDualLoopback(t, image, name);
+  const bindings = JSON.parse(successful(execute('docker', ['inspect', '--format', '{{json .NetworkSettings.Ports}}', container])));
+  for (const port of [8061, 9200, 9300]) assert.equal(bindings[port + '/tcp']?.length || 0, 0);
+  const access = () => successful(execute('docker', ['exec', container, 'cat', '/var/log/nginx/access.log']));
+  const status = (hostname, port, headers = {}) => new Promise((resolveStatus, reject) => {
+    const req = http.get({ hostname, port, headers, path: '/api/search/health', timeout: 2500, agent: false }, res => {
+      res.resume();
+      res.on('end', () => resolveStatus(res.statusCode));
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('loopback request timed out')));
+  });
+  for (const [target, port] of ports) {
+    assert.deepEqual(bindings[target + '/tcp'].map(b => [b.HostIp, Number(b.HostPort)]).sort(),
+      [['127.0.0.1', port], ['::1', port]]);
+    for (const host of ['127.0.0.1', '::1']) {
+      // The unauthenticated private client reaches token validation. A public
+      // Host or caller-supplied proxy chain is refused at the transport layer.
+      await eventually(async () => assert.equal(await status(host, port), 401), host + ' listener ' + target, 200);
+      assert.equal(await status(host, port, { Host: 'public.example.test' }), 403);
+      assert.equal(await status(host, port, { 'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Proto': 'https',
+        Forwarded: 'by=_tiku_agreement_gateway', 'X-Tiku-Local-Agreement': '0'.repeat(64) }), 403);
+    }
+    // Host IPv6 publication may be forwarded to an IPv4 container address.
+    // Check the real IPv6 socket separately from inside the container.
+    const ready = successful(execute('docker', ['exec', container, 'wget', '--no-proxy', '-qO-', `http://[::1]:${target}/readyz`]));
+    assert.equal(JSON.parse(ready).status, 'ready');
+    assert.equal(access().includes('/api/search/health'), target === 8680);
+    t.diagnostic(`IPv4/IPv6 loopback :${port} -> :${target}: private 401, public/spoof 403, container [::1] ready`);
   }
 });

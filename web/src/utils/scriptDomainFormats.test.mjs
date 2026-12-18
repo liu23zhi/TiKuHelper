@@ -194,7 +194,7 @@ test('the long address setting rejects paths, URL decorations, templates and amb
 
 test('only return an API-provided long status address for this exact script and origin', () => {
   const origin = 'https://[2001:db8::8]:8443'
-  const longAddress = origin + '/api/scripts/123/long-address'
+  const longAddress = origin + '/api/script-long-addresses/123/0123456789abcdef0123456789abcdef'
   const row = { id: 123, longAddress }
   assert.equal(readScriptLongAddress(row), longAddress)
   assert.equal(readScriptLongAddress(row, origin), longAddress)
@@ -202,7 +202,7 @@ test('only return an API-provided long status address for this exact script and 
   assert.equal(readScriptLongAddress({ ...row, id: 12 }), '')
   assert.equal(readScriptLongAddress({ id: 123, downloadUrl: longAddress, command: longAddress }), '')
   for (const invalid of [
-    longAddress + '?key=ignore', longAddress + '#note', longAddress.replace('/123/', '/0123/'),
+    origin + '/api/scripts/123/long-address', longAddress.slice(0,-1), longAddress + '?key=ignore', longAddress + '#note', longAddress.replace('/123/', '/0123/'),
     longAddress.replace('https:', 'http:'), longAddress.replace('https://', 'https://user@'),
     longAddress.replace('/api/', '/other/'), longAddress.replace('/api/', '/./api/'),
   ]) assert.equal(readScriptLongAddress({ id: 123, longAddress: invalid }), '')

@@ -83,10 +83,10 @@ func ensureAdminScriptActivationCodeIndexes(db *gorm.DB) error {
 			unique = "UNIQUE "
 		}
 		statement := fmt.Sprintf(
-			"CREATE %sINDEX IF NOT EXISTS %s ON %s (%s)",
+			"CREATE %sINDEX %s ON %s (%s)",
 			unique, index.name, table, index.column,
 		)
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(statement).Error; err != nil && !db.Migrator().HasIndex(table, index.name) {
 			return fmt.Errorf("create index %s on %s fail: %w", index.name, table, err)
 		}
 	}

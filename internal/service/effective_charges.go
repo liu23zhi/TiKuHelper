@@ -15,15 +15,21 @@ type effectiveBillRow struct {
 	Diagnostic, Escrow        bool
 }
 
-// Read native numeric values (MySQL DECIMAL bytes or SQLite integer/real)
-// directly. Do not let a DB SUM cast or an ORM float turn micro-units into
-// binary approximations. No text, addresses or callback payloads leave SQL.
+func escrowChargeSQL(db *gorm.DB) string {
+	if db.Dialector.Name() == "postgres" {
+		return "access_token_id>0 AND STRPOS(unit_price_snapshot,' script_mode=escrow script_multiplier=')>0"
+	}
+	return "access_token_id>0 AND INSTR(unit_price_snapshot,' script_mode=escrow script_multiplier=')>0"
+}
+
+// Scan native values directly to retain the original monetary precision.
+// No text, addresses or callback payloads leave SQL.
 func chargeProjection(db *gorm.DB) *gorm.DB {
 	gift, principal := "0", "0"
 	if db.Migrator().HasColumn(&entity.BillingRecord{}, "gift_charged") && db.Migrator().HasColumn(&entity.BillingRecord{}, "principal_charged") {
 		gift, principal = "gift_charged", "principal_charged"
 	}
-	return db.Model(&entity.BillingRecord{}).Select("id,user_id,TRIM(type) AS kind,amount," + gift + " AS gift," + principal + " AS principal,balance_before AS wallet_before,balance_after AS wallet_after," + chargeOriginSQL + " AS diagnostic,CASE WHEN access_token_id>0 AND INSTR(unit_price_snapshot,' script_mode=escrow script_multiplier=')>0 THEN 1 ELSE 0 END AS escrow").Where("amount>0")
+	return db.Model(&entity.BillingRecord{}).Select("id,user_id,TRIM(type) AS kind,amount," + gift + " AS gift," + principal + " AS principal,balance_before AS wallet_before,balance_after AS wallet_after," + chargeOriginSQL + " AS diagnostic,CASE WHEN " + escrowChargeSQL(db) + " THEN 1 ELSE 0 END AS escrow").Where("amount>0")
 }
 func billProjectionQuery(db *gorm.DB, uid int32) *gorm.DB {
 	return chargeProjection(db).Where("user_id = ? AND TRIM(type) IN ? AND ("+chargeOriginSQL+")=0", uid, []string{normalSearchBillingRecordType, ScriptActivationPurchaseBillingType})
@@ -76,8 +82,8 @@ func (p *effectiveProjection) billSource(db *gorm.DB, uid, id int32) (*effective
 	return s, nil
 }
 func (batch ledgerBatch) readCharges(db *gorm.DB, ids []int32) error {
-	if db.Dialector.Name() == "mysql" {
-		return batch.readMariaCharges(db, ids)
+	if db.Dialector.Name() == "mysql" || db.Dialector.Name() == "postgres" {
+		return batch.readDecimalCharges(db, ids)
 	}
 	q := chargeProjection(db).Where("user_id IN ?", ids)
 	rows, e := q.Rows()
@@ -114,18 +120,23 @@ func (batch ledgerBatch) readCharges(db *gorm.DB, ids []int32) error {
 	return rows.Err()
 }
 
-// MariaDB has native fixed DECIMAL arithmetic: aggregate in SQL, bind integer
+// MySQL, MariaDB and PostgreSQL have native fixed DECIMAL arithmetic: aggregate in SQL, bind integer
 // unit sums as text, and parse with big.Int. Hundreds of thousands of bill
 // details need not traverse the DB connection to render one summary. SQLite
 // uses the streaming path because SUM(REAL) and SUM(INTEGER) can lose precision
 // or overflow, and an old REAL may not retain its original granularity.
-func (batch ledgerBatch) readMariaCharges(db *gorm.DB, ids []int32) error {
+func (batch ledgerBatch) readDecimalCharges(db *gorm.DB, ids []int32) error {
 	split := ""
 	if db.Migrator().HasColumn(&entity.BillingRecord{}, "gift_charged") && db.Migrator().HasColumn(&entity.BillingRecord{}, "principal_charged") {
 		split = " WHEN gift_charged < 0 OR principal_charged < 0 THEN NULL WHEN gift_charged+principal_charged>0 THEN ROUND(gift_charged+principal_charged,6)"
 	}
-	d := "(CASE WHEN access_token_id>0 AND INSTR(unit_price_snapshot,' script_mode=escrow script_multiplier=')>0 THEN ROUND(amount,6)" + split + " WHEN balance_before>balance_after THEN ROUND(balance_before-balance_after,6) ELSE NULL END)"
+	d := "(CASE WHEN " + escrowChargeSQL(db) + " THEN ROUND(amount,6)" + split + " WHEN balance_before>balance_after THEN ROUND(balance_before-balance_after,6) ELSE NULL END)"
 	proven := "(CASE WHEN ABS(" + d + "-amount)<=0.00000201 THEN " + d + " ELSE NULL END)"
+	textType := "CHAR"
+	if db.Dialector.Name() == "postgres" {
+		// PostgreSQL CHAR without an explicit length is one character.
+		textType = "TEXT"
+	}
 	var groups []struct {
 		UserID                      int32
 		Kind                        string
@@ -133,7 +144,7 @@ func (batch ledgerBatch) readMariaCharges(db *gorm.DB, ids []int32) error {
 		N, Proven                   int64
 		NominalOctos, ChargedMicros string
 	}
-	e := db.Model(&entity.BillingRecord{}).Select("user_id,TRIM(type) AS kind,"+chargeOriginSQL+" AS diagnostic,COUNT(*) AS n,COUNT("+proven+") AS proven,CAST(SUM(ROUND(amount*100000000,0)) AS CHAR) AS nominal_octos,CAST(COALESCE(SUM(ROUND("+proven+"*1000000,0)),0) AS CHAR) AS charged_micros").Where("user_id IN ? AND amount>0", ids).Group("user_id,TRIM(type)," + chargeOriginSQL).Scan(&groups).Error
+	e := db.Model(&entity.BillingRecord{}).Select("user_id,TRIM(type) AS kind,"+chargeOriginSQL+" AS diagnostic,COUNT(*) AS n,COUNT("+proven+") AS proven,CAST(SUM(ROUND(amount*100000000,0)) AS "+textType+") AS nominal_octos,CAST(COALESCE(SUM(ROUND("+proven+"*1000000,0)),0) AS "+textType+") AS charged_micros").Where("user_id IN ? AND amount>0", ids).Group("user_id,TRIM(type)," + chargeOriginSQL).Scan(&groups).Error
 	if e != nil {
 		return e
 	}

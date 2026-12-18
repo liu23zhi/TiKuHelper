@@ -35,11 +35,55 @@ func BuildUAPISearchToolWithDB(db *gorm.DB) internalsearch.AISearchTool {
 		SetMaxRetries(0)
 }
 
+// Legacy read-only field on AI settings. The script base price still uses
+// GetTikuSearchPricePerCallWithDB, which intentionally reads the direct price.
+func getAILocalLookupPrice(db *gorm.DB) float64 {
+	var local entity.SearchAccountConfig
+	if db == nil || db.Where("provider = ?", "local").Limit(1).Find(&local).Error != nil {
+		return 0
+	}
+	if local.AICallEnabled == nil {
+		return NormalizeSearchAccountFlatPrice(local.FlatPrice)
+	}
+	return NormalizeSearchAccountFlatPrice(local.AIFlatPrice)
+}
+
 func BuildAITikuSearchToolWithDB(db *gorm.DB) internalsearch.AITikuSearchTool {
-	if db == nil || !IsSearchProviderCallEnabledWithDB(db, "local") || !db.Migrator().HasTable(&entity.Tiku{}) {
+	if db == nil {
 		return nil
 	}
-	return internalsearch.NewDBTikuSearchTool(db)
+	rows, err := ListSearchAccountConfigsWithDB(db)
+	if err != nil {
+		return nil
+	}
+	return BuildAITikuChannels(db, rows)
+}
+
+func BuildAITikuChannels(db *gorm.DB, rows []SearchAccountConfigView) internalsearch.AITikuSearchTool {
+	var channels []internalsearch.AITikuChannel
+	for _, v := range rows {
+		if !v.AICallEnabled || v.Provider == aiSearchAccountProvider || (v.TokenKey != "" && strings.TrimSpace(v.TokenValue) == "") {
+			continue
+		}
+		spec := internalsearch.AITikuChannel{Provider: v.Provider, Label: v.ProviderLabel, Price: v.AIFlatPrice, Limit: v.AIMaxCallsPerQuestion}
+		if v.Provider == "local" {
+			if db == nil || !db.Migrator().HasTable(&entity.Tiku{}) {
+				continue
+			}
+			spec.Tool = internalsearch.NewDBTikuSearchTool(db)
+		} else {
+			lookup := internalsearch.RemoteChannel(v.Provider, v.TokenValue, v.Template, v.ConfirmedOrigin)
+			if lookup == nil {
+				continue
+			}
+			if v.Template != nil {
+				spec.Validate = v.Template.ValidateRequest
+			}
+			spec.Tool = internalsearch.NewRemoteTikuTool(lookup, v.ProviderLabel)
+		}
+		channels = append(channels, spec)
+	}
+	return internalsearch.NewAITikuChannels(channels)
 }
 
 // BuildUAPIImageOCRProviderWithDB creates the optional auxiliary OCR provider.
@@ -281,7 +325,7 @@ func GetAISearchConfigWithDB(db *gorm.DB) (AISearchConfigView, error) {
 			MaxAIWebReads:                    getPositiveIntSystemSetting(db, MaxAIWebReadsSettingKey, DefaultMaxAIWebReads),
 			WebReadPricePerCall:              GetWebReadPricePerCallWithDB(db),
 			ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
-			TikuSearchPricePerCall:           GetTikuSearchPricePerCallWithDB(db),
+			TikuSearchPricePerCall:           getAILocalLookupPrice(db),
 			EnableAIStagedTokenBilling:       stagedBilling.Enabled,
 			SmoothAIStagedTokenMultiplier:    stagedBilling.SmoothFactor,
 			StagedTokenMultiplierPoints:      cloneAIStagedTokenMultiplierPoints(stagedBilling.MultiplierPoints),
@@ -406,7 +450,7 @@ func BuildAISearchRequestConfigWithDB(db *gorm.DB, query url.Values, allowDefaul
 			MaxAIWebReads:                    getPositiveIntSystemSetting(db, MaxAIWebReadsSettingKey, DefaultMaxAIWebReads),
 			WebReadPricePerCall:              GetWebReadPricePerCallWithDB(db),
 			ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
-			TikuSearchPricePerCall:           GetTikuSearchPricePerCallWithDB(db),
+			TikuSearchPricePerCall:           getAILocalLookupPrice(db),
 			ContextCompressionEnabled:        compression.Enabled,
 			UseRemoteContextCompression:      compression.UseRemote,
 			ContextCompressionTriggerPercent: compression.TriggerPercent,
@@ -544,7 +588,7 @@ func buildAISearchConfigView(db *gorm.DB, config entity.AISearchConfig) (AISearc
 		MaxAIWebReads:                    getPositiveIntSystemSetting(db, MaxAIWebReadsSettingKey, DefaultMaxAIWebReads),
 		WebReadPricePerCall:              GetWebReadPricePerCallWithDB(db),
 		ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
-		TikuSearchPricePerCall:           GetTikuSearchPricePerCallWithDB(db),
+		TikuSearchPricePerCall:           getAILocalLookupPrice(db),
 		EnableAIStagedTokenBilling:       stagedBilling.Enabled,
 		SmoothAIStagedTokenMultiplier:    stagedBilling.SmoothFactor,
 		StagedTokenMultiplierPoints:      cloneAIStagedTokenMultiplierPoints(stagedBilling.MultiplierPoints),

@@ -180,7 +180,7 @@ func purchaseScriptActivationCodeWithDB(db *gorm.DB, userID int32, idempotencyKe
 			if quotedMicros != nil && row.PurchasePrice != float64(*quotedMicros)/scriptActivationMicrosPerYuan {
 				return ErrScriptActivationPriceChanged
 			}
-			code, err := recoverScriptActivationCode(row, signingKey)
+			code, err := recoverPurchasedCode(tx, row, signingKey)
 			if err != nil {
 				return err
 			}

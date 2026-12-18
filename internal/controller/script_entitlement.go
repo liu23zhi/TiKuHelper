@@ -97,16 +97,14 @@ func PurchaseScriptActivationCode(c *gin.Context) {
 	c.JSON(http.StatusOK, purchase)
 }
 
-// Read the JWT secret that startup actually resolved and persisted rather
-// than the unprocessed configuration field. Never generate or rotate a
-// signing key in a purchase request. The service domain-separates its HMAC.
+// Purchases use a dedicated secret. Changing the login key cannot invalidate receipts.
 func scriptActivationPurchaseSigningKeyWithDB(db *gorm.DB) ([]byte, error) {
 	if db == nil {
 		return nil, service.ErrScriptActivationSalesDisabled
 	}
 	var setting entity.SystemSetting
 	err := db.Session(&gorm.Session{NewDB: true}).Select("value").
-		Where(map[string]any{"key": registry.JWTSecretSettingKey}).First(&setting).Error
+		Where(map[string]any{"key": registry.ActivationSigningKey}).First(&setting).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, service.ErrScriptActivationSalesDisabled
 	}

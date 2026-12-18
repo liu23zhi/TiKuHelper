@@ -92,13 +92,16 @@ type UserScript struct {
 	ReservedFee           float64 `gorm:"column:reserved_fee;type:decimal(18,6);not null;default:10" json:"reservedFee"`
 	// Full and short entry budgets are independent; legacy full commands remain
 	// enabled with no time/count limit until the owner explicitly configures them.
-	LauncherDisabled   bool       `gorm:"column:launcher_disabled;not null;default:false" json:"-"`
-	LauncherGeneration int64      `gorm:"column:launcher_generation;not null;default:0" json:"-"`
-	LauncherStartsAt   *time.Time `gorm:"column:launcher_starts_at" json:"-"`
-	LauncherExpiresAt  *time.Time `gorm:"column:launcher_expires_at" json:"-"`
-	LauncherWindows    string     `gorm:"column:launcher_windows;type:text" json:"-"`
-	LauncherMaxUses    int64      `gorm:"column:launcher_max_uses;not null;default:0" json:"-"`
-	LauncherUsedCount  int64      `gorm:"column:launcher_used_count;not null;default:0" json:"-"`
+	LongAddressID              string     `gorm:"column:long_address_id;type:varchar(32);not null;default:''" json:"-"`
+	ShortEntryNeedsReplacement bool       `gorm:"column:short_entry_needs_replacement;not null;default:false" json:"-"`
+	LauncherNeedsReplacement   bool       `gorm:"column:launcher_needs_replacement;not null;default:false" json:"-"`
+	LauncherDisabled           bool       `gorm:"column:launcher_disabled;not null;default:false" json:"-"`
+	LauncherGeneration         int64      `gorm:"column:launcher_generation;not null;default:0" json:"-"`
+	LauncherStartsAt           *time.Time `gorm:"column:launcher_starts_at" json:"-"`
+	LauncherExpiresAt          *time.Time `gorm:"column:launcher_expires_at" json:"-"`
+	LauncherWindows            string     `gorm:"column:launcher_windows;type:text" json:"-"`
+	LauncherMaxUses            int64      `gorm:"column:launcher_max_uses;not null;default:0" json:"-"`
+	LauncherUsedCount          int64      `gorm:"column:launcher_used_count;not null;default:0" json:"-"`
 	// NULL retires the short entry; its reservation is freed only on deletion.
 	ShortEntryAddress    string     `gorm:"column:short_entry_address;type:varchar(512);not null;default:''" json:"-"`
 	ShortEntryAddressKey *string    `gorm:"column:short_entry_address_key;type:char(64);uniqueIndex:ux_user_scripts_short_entry" json:"-"`

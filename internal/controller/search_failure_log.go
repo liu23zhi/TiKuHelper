@@ -129,10 +129,12 @@ func addSearchFailuresToAudit(audit searchAuditMetadata, status string, failures
 	raw, err := json.Marshal(struct {
 		model.SearchResponse
 		Status        string                  `json:"status"`
+		HitProviders  []string                `json:"hitProviders,omitempty"`
+		HitProvider   string                  `json:"hitProvider,omitempty"`
 		Failures      []searchProviderFailure `json:"failures,omitempty"`
 		AIRoute       string                  `json:"aiRoute,omitempty"`
 		AISearchTrace []search.AISearchTrace  `json:"aiSearchTrace,omitempty"`
-	}{SearchResponse: resp, Status: status, Failures: failures, AIRoute: audit.AIRoute, AISearchTrace: audit.AISearchTrace})
+	}{SearchResponse: resp, Status: status, HitProviders: audit.HitProviders, HitProvider: audit.HitProvider, Failures: failures, AIRoute: audit.AIRoute, AISearchTrace: audit.AISearchTrace})
 	if err == nil {
 		audit.RawResponse = string(raw)
 	}

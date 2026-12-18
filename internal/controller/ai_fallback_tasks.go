@@ -242,6 +242,8 @@ func CreateAIFallbackTask(c *gin.Context) {
 	}
 	userID := currentAIFallbackUserID(c)
 	actorScope := scriptRunActorScope(c)
+	cacheScope := fallbackCacheScope(c)
+	record := c.Query("noRecord") == ""
 	fingerprint := ""
 	if idempotencyKey != "" {
 		value := strings.Join([]string{c.Request.Method, c.Request.URL.EscapedPath(), c.Request.URL.RawQuery, rawBody}, "\n")
@@ -291,6 +293,7 @@ func CreateAIFallbackTask(c *gin.Context) {
 	auditIdentity := newAIFallbackAuditIdentity(c)
 	session := aIFallbackVerifiedScriptSession(c)
 	req := model.SearchRequest{
+		CourseName:       input.CourseName,
 		Question:         strings.TrimSpace(input.Question),
 		Type:             input.Type,
 		Options:          input.Options,
@@ -332,10 +335,11 @@ func CreateAIFallbackTask(c *gin.Context) {
 		currentBillingCtx.ClientIP = billingCtx.ClientIP
 		req.DeepThinking = currentBillingCtx.ScriptBilling.resolveDeepThinking(input.DeepThinking)
 
+		cacheEpoch := fallbackResultCache.currentEpoch()
 		// 缓存命中：与搜题一致 —— 不再调用 AI、不再计费。
 		// 只有显式 skipCache:true 才跳过读取；跳过读仍会把新结果写回（刷新语义）。
 		if !shouldBypassFallbackResultCache(req) {
-			if cached, ok := loadCachedAIFallbackResult(billingCtx.UserID, req, actorScope); ok {
+			if cached, ok := loadCachedAIFallbackResult(billingCtx.UserID, req, cacheScope); ok {
 				logger.SysLog(fmt.Sprintf("AI 兜底缓存命中 taskId=%s requestId=%s", taskID, requestID))
 				auditResult("result", cached)
 				return cached
@@ -345,8 +349,13 @@ func CreateAIFallbackTask(c *gin.Context) {
 		// 并发合并：兜底同样是「一次上游调用 = 一次计费」，缓存写入又在上游返回之后，
 		// 因此并发提交完全相同题目的请求会各自调用一次 AI 并各自扣费。
 		// 只有「用户 + 题目 + 类型 + 选项」完全一致才合并。
-		flightKey := buildFallbackFlightKey(billingCtx.UserID, req, actorScope)
+		flightKey := buildFallbackFlightKey(billingCtx.UserID, req, cacheScope)
 		isLeader, borrowed, leader := beginFallbackFlight(flightKey)
+		if !isLeader && borrowed == nil {
+			failure := service.BuildAIFallbackUnavailableResult()
+			auditResult("result", failure)
+			return failure
+		}
 		if !isLeader && borrowed != nil {
 			// 搭车：复用他人结果，**不重复计费**（费用已由发起者结算）。
 			// 整份拷贝而不是逐字段复制：AIFallbackResult 后续新增字段时
@@ -387,6 +396,9 @@ func CreateAIFallbackTask(c *gin.Context) {
 			if strings.TrimSpace(warning) != "" {
 				result.Warnings = append(result.Warnings, warning)
 			}
+			if record {
+				collectFallbackAnswer(req, result)
+			}
 			if isLeader {
 				finishFallbackFlight(flightKey, leader, &result)
 			}
@@ -406,7 +418,10 @@ func CreateAIFallbackTask(c *gin.Context) {
 		if strings.TrimSpace(warning) != "" {
 			result.Warnings = append(result.Warnings, warning)
 		}
-		storeCachedAIFallbackResult(billingCtx.UserID, req, result, actorScope)
+		storeFallbackForEpoch(billingCtx.UserID, req, result, cacheScope, cacheEpoch)
+		if record {
+			collectFallbackAnswer(req, result)
+		}
 		if isLeader {
 			finishFallbackFlight(flightKey, leader, &result)
 		}

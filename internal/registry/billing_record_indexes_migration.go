@@ -52,7 +52,7 @@ func ensureBillingRecordIndexes(db *gorm.DB) error {
 			quotedColumns[i] = quoteBillingIdentifier(column)
 		}
 		statement := fmt.Sprintf("CREATE INDEX %s ON %s (%s)", quoteBillingIdentifier(index.name), quoteBillingIdentifier(entity.TableNameBillingRecord), strings.Join(quotedColumns, ", "))
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			return fmt.Errorf("创建账单复合索引 %s 失败: %w", index.name, err)
 		}
 	}
@@ -60,6 +60,16 @@ func ensureBillingRecordIndexes(db *gorm.DB) error {
 }
 
 func billingRecordIndexColumns(db *gorm.DB, name string) ([]string, error) {
+	if db.Dialector.Name() == "postgres" {
+		var names []string
+		err := db.Raw(`SELECT a.attname FROM pg_index idx
+            JOIN pg_class t ON t.oid=idx.indrelid JOIN pg_namespace ns ON ns.oid=t.relnamespace
+            JOIN pg_class i ON i.oid=idx.indexrelid
+            CROSS JOIN LATERAL unnest(idx.indkey) WITH ORDINALITY AS c(attnum,seq)
+            JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.attnum
+            WHERE ns.nspname=current_schema() AND t.relname=? AND i.relname=? ORDER BY c.seq`, entity.TableNameBillingRecord, name).Scan(&names).Error
+		return names, err
+	}
 	if strings.EqualFold(db.Dialector.Name(), "sqlite") {
 		var rows []struct {
 			Seq  int    `gorm:"column:seqno"`

@@ -267,7 +267,7 @@ func resolveScriptSession(db *gorm.DB, authorization, identity string, allowEnde
 	if !scriptAgreementSigned(script) || !allowEnded && !scriptAgreementCurrent(freshDB, script) {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本未签收协议，请重新创建")
 	}
-	if err := validateScriptLauncherDomainWithDB(freshDB, script, session.LaunchAddress); err != nil {
+	if err := validateExistingLeaseDomain(freshDB, script, session); err != nil {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本域名不可用")
 	}
 	var accessToken entity.AccessToken

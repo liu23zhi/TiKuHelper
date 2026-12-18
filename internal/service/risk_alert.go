@@ -984,6 +984,9 @@ func riskBehaviorSubject(ruleID, scope string, windowStart time.Time) string {
 // MySQL 的时间列是真 DATETIME（无偏移后缀），不需要也不应该做文本换算。
 // 因此按方言返回不同的表达式。
 func riskWindowColumnExpr(db *gorm.DB, column string) string {
+	if db.Dialector.Name() == "postgres" {
+		return "(" + column + " AT TIME ZONE 'Asia/Shanghai')"
+	}
 	if strings.EqualFold(db.Dialector.Name(), "sqlite") {
 		return "datetime(" + column + ", '+8 hours')"
 	}
@@ -1883,6 +1886,9 @@ func riskAuxiliaryThreshold(db *gorm.DB, key string, fallback float64) float64 {
 // 直接用 strftime('%H', col) 会按 UTC 解析，凌晨判据整体偏 8 小时
 // （本仓 user_portrait 就踩过这个：峰值 15 点 vs 正确 23 点）。
 func riskOffhoursHourExpr(db *gorm.DB, column string) string {
+	if db.Dialector.Name() == "postgres" {
+		return "CAST(EXTRACT(HOUR FROM " + riskWindowColumnExpr(db, column) + ") AS INTEGER)"
+	}
 	if strings.EqualFold(db.Dialector.Name(), "sqlite") {
 		return "CAST(strftime('%H', " + riskWindowColumnExpr(db, column) + ") AS INTEGER)"
 	}
@@ -1950,6 +1956,7 @@ var riskBindingChurnSources = []string{
 //     `released_at` —— 被作废的行仍带着原来的释放时间，不排除就会被当成一次换绑。
 //  3. `release_source` 白名单见风险 riskBindingChurnSources 的注释。
 func collectBindingChurnCandidates(db *gorm.DB, rule entity.RiskRule, now time.Time) ([]riskWarningCandidate, error) {
+	now = now.In(logger.ShanghaiLocation())
 	threshold := riskRuleThreshold(db, rule, riskDefaultThreshold(rule.RuleID))
 	if threshold <= 0 {
 		return nil, nil
@@ -1963,9 +1970,13 @@ func collectBindingChurnCandidates(db *gorm.DB, rule entity.RiskRule, now time.T
 	sinceText := since.Format("2006-01-02 15:04:05")
 	nowText := now.Format("2006-01-02 15:04:05")
 
+	kinds := "GROUP_CONCAT(DISTINCT kind)"
+	if db.Dialector.Name() == "postgres" {
+		kinds = "STRING_AGG(DISTINCT kind, ',' ORDER BY kind)"
+	}
 	var groups []RiskBindingChurnGroup
 	query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.UserBindingRecord{}).
-		Select("user_id AS user_id, COUNT(*) AS churn, GROUP_CONCAT(DISTINCT kind) AS kinds").
+		Select("user_id AS user_id, COUNT(*) AS churn, "+kinds+" AS kinds").
 		Where("state <> ?", entity.BindingStateVoided).
 		Where("release_source IN ?", riskBindingChurnSources).
 		Where(releasedExpr+" IS NOT NULL").
@@ -2307,6 +2318,7 @@ const riskImpossibleTravelLookbackDays = 7
 // 依赖 `idx_logs_user_time(user_id, create_time)` 复合索引（见
 // registry.ensureLogsUserTimeIndex）。没有它也能跑，但会退化成内存排序。
 func collectImpossibleTravelCandidates(db *gorm.DB, rule entity.RiskRule, now time.Time) ([]riskWarningCandidate, error) {
+	now = now.In(logger.ShanghaiLocation())
 	threshold := riskRuleThreshold(db, rule, riskDefaultThreshold(rule.RuleID))
 	if threshold <= 0 {
 		return nil, nil
@@ -2516,6 +2528,7 @@ const riskCredentialStuffingWindow = 30 * time.Minute
 // 建索引会在长度维度被撑爆且选择性极差。查询只按 `(client_ip, created_at)`
 // 过滤（该复合索引已建），username 只参与 `COUNT(DISTINCT)` 的内存聚合。
 func collectCredentialStuffingCandidates(db *gorm.DB, rule entity.RiskRule, now time.Time) ([]riskWarningCandidate, error) {
+	now = now.In(logger.ShanghaiLocation())
 	threshold := riskRuleThreshold(db, rule, riskDefaultThreshold(rule.RuleID))
 	if threshold <= 0 {
 		return nil, nil

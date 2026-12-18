@@ -17,6 +17,7 @@ import (
 	searchpkg "github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/model"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -288,6 +289,11 @@ func TestSearchBillingRetryClassifiesOnlyTransientPersistence(t *testing.T) {
 		{"mysql-lock-timeout", &mysqldriver.MySQLError{Number: 1205}, true},
 		{"mysql-deadlock", fmt.Errorf("wrapped: %w", &mysqldriver.MySQLError{Number: 1213}), true},
 		{"mysql-connection-lost", &mysqldriver.MySQLError{Number: 2013}, true},
+		{"postgres-serialization", &pgconn.PgError{Code: "40001"}, true},
+		{"postgres-lock-timeout", &pgconn.PgError{Code: "55P03"}, true},
+		{"postgres-deadlock", fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: "40P01"}), true},
+		{"postgres-unique-constraint", &pgconn.PgError{Code: "23505"}, false},
+		{"postgres-cancelled", &pgconn.PgError{Code: "57014"}, false},
 		{"bad-connection", driver.ErrBadConn, true},
 		{"statement-deadline", context.DeadlineExceeded, true},
 		{"sqlite-constraint", billingRetrySQLiteCodeError(19), false},

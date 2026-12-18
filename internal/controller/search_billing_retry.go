@@ -16,6 +16,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -75,6 +76,17 @@ func retryableSearchBillingPersistenceError(err error) bool {
 	if errors.As(err, &mysqlError) {
 		switch mysqlError.Number {
 		case 1205, 1213, 2006, 2013: // lock timeout/deadlock/server connection lost
+			return true
+		default:
+			return false
+		}
+	}
+	// PostgreSQL aborts a transaction on lock timeout, serialization failure
+	// or deadlock. Retry the entire idempotent charge batch on a fresh transaction.
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) {
+		switch pgError.Code {
+		case "40001", "40P01", "55P03", "08003", "08006", "57P01", "57P02", "57P03":
 			return true
 		default:
 			return false
