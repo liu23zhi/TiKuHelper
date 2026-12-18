@@ -5,7 +5,7 @@ COPY ./web .
 RUN npm ci && npm run build
 
 
-FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS builder2
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS builder2
 ENV GO111MODULE=on \
     CGO_ENABLED=0 \
     GOOS=linux
@@ -31,7 +31,7 @@ RUN go build -ldflags "-s -w -extldflags '-static'" -o tiku-adapter ./cmd/adapte
  && go build -ldflags "-s -w" -o container-gateway ./cmd/container-gateway
 
 
-FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ENV TZ=Asia/Shanghai TIKU_BUNDLED=1
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates tzdata nginx wget \
