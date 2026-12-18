@@ -50,12 +50,16 @@ func escrowSettlementDB(ctx context.Context, tracked bool) (*gorm.DB, context.Ca
 }
 
 func completeSettledEscrowExecution(tx *gorm.DB, ctx searchBillingContext) error {
-	if !ctx.escrowWorkTracked || ctx.escrowWorkUncertain {
+	if !ctx.escrowWorkTracked {
 		return nil
 	}
 	if ctx.ScriptBilling.mode != entity.ScriptBillingModeEscrow {
 		return service.ErrScriptEscrowInvalid
 	}
+	// Once this transaction commits known charges, the request has finished
+	// and no later charge can arrive. Requests with an uncertain provider
+	// outcome and no known charge never reach this billing transaction; they
+	// keep their hold pending instead of being treated as zero-cost.
 	return service.CompleteScriptEscrowWorkInTx(tx, ctx.ScriptID, ctx.RequestID)
 }
 

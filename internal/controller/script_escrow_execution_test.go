@@ -201,6 +201,60 @@ func TestEscrowExecutionAIClaimsAndDistinguishesUncertainResults(t *testing.T) {
 	}
 }
 
+func TestEscrowExecutionUncertainKnownChargesCompletesWorkAndReleasesOnClose(t *testing.T) {
+	db, user, token, session := newScriptRuntimeBillingFixture(t, entity.ScriptBillingModeEscrow, 0)
+	if err := db.AutoMigrate(&entity.ScriptEscrowWork{}, &entity.ScriptAddressReservation{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.UserScript{}).Where("id = ?", session.ScriptID).Update("escrow_work_tracked", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.ScriptEscrow{ScriptID: session.ScriptID, UserID: user.ID, AvailableMicros: 80_000_000, Revision: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := loadAIFallbackBillingContextWithDB(db, user.ID, token.ID, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.escrowWorkTracked, ctx.RequestID = true, "fixture-uncertain-known-charge"
+	ctx.escrowWorkUncertain = true
+	if err := service.BeginScriptEscrowWorkWithDB(db, session.ScriptID, ctx.RequestID, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	charges := []searchBillingCharge{{Provider: "ai", Amount: 0.5, Snapshot: "provider=ai"}}
+	if err := persistSearchBillingRecordsWithDB(db, ctx, charges); err != nil {
+		t.Fatal(err)
+	}
+	if loadEscrowWork(t, db, session.ScriptID, ctx.RequestID).DoneAt == nil {
+		t.Fatal("a committed billing transaction must complete the work row even when the provider outcome was uncertain")
+	}
+	var escrowBefore entity.ScriptEscrow
+	if err := db.Where("script_id = ?", session.ScriptID).Take(&escrowBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	if escrowBefore.AvailableMicros <= 0 || escrowBefore.AvailableMicros >= 80_000_000 {
+		t.Fatalf("expected known charge to reduce escrow, got %d", escrowBefore.AvailableMicros)
+	}
+	closeResult, err := service.CloseUserScriptWithDB(db, user, session.ScriptID, session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeResult.Status != service.ScriptCloseStatusRefunded || closeResult.RefundedMicros != escrowBefore.AvailableMicros {
+		t.Fatalf("close did not release residual escrow: %+v (want refund %d)", closeResult, escrowBefore.AvailableMicros)
+	}
+	var escrowAfter entity.ScriptEscrow
+	if err := db.Where("script_id = ?", session.ScriptID).Take(&escrowAfter).Error; err != nil {
+		t.Fatal(err)
+	}
+	var wallet entity.User
+	if err := db.Take(&wallet, user.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if escrowAfter.AvailableMicros != 0 || wallet.Balance != service.ScriptEscrowYuan(escrowBefore.AvailableMicros) {
+		t.Fatalf("escrow/wallet mismatch after close: escrow=%d wallet=%.6f", escrowAfter.AvailableMicros, wallet.Balance)
+	}
+}
+
 func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

@@ -1254,7 +1254,8 @@ func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQue
 	ctx.captureActivationAnswer(deliveredAnswer, req.Question)
 	// Provider timeouts or malformed responses may not reveal the complete
 	// upstream outcome. Do not treat absent usage in those cases as proof
-	// of zero cost. Known charges may still settle without clearing the hold.
+	// of zero cost. Known charges still settle; once that billing transaction
+	// commits, the execution is terminal and completes its work row.
 	ctx.escrowWorkUncertain = len(audit.Failures) > 0
 	if !ctx.Billable && !ctx.activationAnswered && (!ctx.escrowWorkTracked || ctx.escrowWorkUncertain) {
 		return nil, "", writeCompletedSearchAuditLog(resolved, useQuery, result, "", clientIP, audit)
