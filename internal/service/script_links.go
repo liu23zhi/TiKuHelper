@@ -137,11 +137,14 @@ func pauseConflictingShortLinks(tx *gorm.DB, hosts []string) error {
 // The existing lease remains bound to its original origin and identity.
 // Explicit administrator denials still apply to running clients.
 func validateExistingLeaseDomain(db *gorm.DB, script entity.UserScript, session entity.ScriptRunSession) error {
+	if session.EndOriginHash == "" || session.SourceZoneHash == "" {
+		return validateScriptLauncherDomainWithDB(db, script, session.LaunchAddress)
+	}
 	settings, err := GetScriptDomainSettingsWithDB(db)
 	if err != nil {
 		return err
 	}
-	if err = settings.validateLauncherDomain(script); err != nil {
+	if err = settings.validateIssuerDomain(script); err != nil {
 		return err
 	}
 	if session.LaunchAddress != "" {
@@ -149,10 +152,10 @@ func validateExistingLeaseDomain(db *gorm.DB, script entity.UserScript, session 
 		if e != nil || u.Host == "" {
 			return ErrScriptDomainUnavailable
 		}
-		if session.LeaseSlot != nil && scriptEndOriginHash(session.LaunchAddress) == session.EndOriginHash {
-			return settings.validateHostNotDenied(u.Host)
+		if scriptEndOriginHash(session.LaunchAddress) != session.EndOriginHash {
+			return ErrScriptDomainUnavailable
 		}
-		return settings.validateAddressNotDenied(session.LaunchAddress)
+		return settings.validateHostNotDenied(u.Host)
 	}
 	return nil
 }
@@ -194,9 +197,6 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 			if !script.Enabled || script.EscrowClosingAt != nil || normalizeScriptScheme(script.Scheme) != "https" {
 				return ErrScriptNotFound
 			}
-			if e := validateScriptLaunchActorWithDB(tx, script); e != nil {
-				return e
-			}
 			short := input.Kind == "short"
 			if !short && input.Kind != "launcher" {
 				return ErrScriptShortAddressInvalid
@@ -227,6 +227,9 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 				if address == script.ShortEntryAddress {
 					return ErrScriptShortAddressInUse
 				}
+				if e := validateScriptLaunchActorWithDB(tx, script, address); e != nil {
+					return e
+				}
 				updates["short_entry_address"] = address
 				if script.ShortEntryAddressKey != nil {
 					updates["short_entry_address_key"] = key
@@ -239,6 +242,9 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 					return e
 				}
 				script.LauncherLocator = &locator
+				if e := validateScriptLaunchActorWithDB(tx, script); e != nil {
+					return e
+				}
 				updates["launcher_locator"], updates["launcher_bearer_enabled"] = locator, true
 				updates["instruction"] = BuildScriptCommandURL(script)
 				updates["launcher_generation"] = script.LauncherGeneration + 1

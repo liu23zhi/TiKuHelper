@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/proxysource"
 	"github.com/itihey/tikuAdapter/internal/registry"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
@@ -28,6 +29,24 @@ var updateSystemSettingDetail = func(input service.UpdateSystemSettingInput) (se
 
 func SystemSettingDetail(c *gin.Context) {
 	if !requireAdmin(c) {
+		return
+	}
+	// Proxy propagation is asynchronous. Polling must not read or return the
+	// full settings form (including unrelated payment and service secrets).
+	if c.Query("view") == "trusted-proxies-status" {
+		c.Header("Cache-Control", "no-store")
+		mg := manager.GetManager()
+		if mg == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "暂时无法核对代理状态"})
+			return
+		}
+		db := withDatabasePriority(mg.GetDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+		proxies, err := proxysource.Load(db)
+		if err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "暂时无法核对代理状态"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"trustedProxies": proxies, "trustedProxiesStatus": proxysource.Status(proxies)})
 		return
 	}
 	detail, err := loadSystemSettingDetail()

@@ -223,7 +223,7 @@ func executeAIToolCall(c *gin.Context, input aiToolTestInput, uploaded *ocrUploa
 			testPrompt, _ = search.BuildAIToolTestPrompt(input.Tool, target)
 		}
 		query := url.Values{"url": {input.BaseURL}, "key": {input.APIKey}, "model": {input.Model}}
-		resolved, err := service.BuildAISearchRequestConfigWithDB(db, query, true)
+		resolved, err := service.BuildAIAdminPreviewWithDB(db, query)
 		if err != nil || !service.IsAISearchConfigUsable(resolved.Config) {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "请先配置 AI 地址、密钥及测试模型"})
 			return

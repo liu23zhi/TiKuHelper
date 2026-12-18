@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/proxysource"
 	"github.com/itihey/tikuAdapter/internal/registry"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
@@ -52,6 +53,28 @@ func TestRuntimeSettingsAndRotation(t *testing.T) {
 	if e := json.Unmarshal([]byte(call("GET", "/api/system-settings", nil, 200)), &settings); e != nil || len(settings.SiteHosts) != 2 || len(settings.TrustedProxies) != 2 || !settings.RecordEmptyAnswer {
 		t.Fatal("lost runtime settings")
 	}
+	const proxyURL = "/api/system-settings?view=trusted-proxies-status"
+	checkProxy := func(want string) {
+		t.Helper()
+		var result map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(call("GET", proxyURL, nil, 200)), &result); err != nil || len(result) != 2 ||
+			string(result["trustedProxies"]) != `["203.0.113.7","2001:db8::1"]` || string(result["trustedProxiesStatus"]) != `"`+want+`"` {
+			t.Fatalf("expected only the current proxy list and status %s", want)
+		}
+	}
+	proxysource.ReportDirect(nil, false, false)
+	checkProxy("saved")
+	proxysource.ReportDirect(nil, true, false)
+	checkProxy("failed")
+	proxysource.ReportDirect(settings.TrustedProxies, false, false)
+	checkProxy("active")
+	if err := d.Model(&entity.SystemSetting{}).Where(map[string]any{"key": proxysource.SettingKey}).Update("value", "invalid").Error; err != nil {
+		t.Fatal(err)
+	}
+	call("GET", proxyURL, nil, 503)
+	if err := d.Model(&entity.SystemSetting{}).Where(map[string]any{"key": proxysource.SettingKey}).Update("value", "[]").Error; err != nil {
+		t.Fatal(err)
+	}
 	server := "https://tiku.example.test"
 	resp := call("PUT", "/api/script-domain-settings", map[string]any{"serverAddress": server, "deniedDomains": []string{"denied.example.test"}, "reservedSiteHosts": []string{"forged.test"}, "domains": []string{"*.example.test", "tiku.example.test/*"}}, 200)
 	if strings.Contains(resp, "forged.test") || !strings.Contains(resp, "reservedSiteHosts") || !strings.Contains(resp, "tiku.example.test") {
@@ -65,6 +88,7 @@ func TestRuntimeSettingsAndRotation(t *testing.T) {
 	d.Where(map[string]any{"key": registry.JWTSecretSettingKey}).First(&previous)
 	rotate := call("POST", "/api/admin/system-settings/rotate-jwt-secret", nil, 200)
 	call("GET", "/api/system-settings", nil, 401)
+	call("GET", proxyURL, nil, 401)
 	token = util.GenerateJwtForUser(1, admin.Password)
 	read := call("GET", "/api/system-settings", nil, 200)
 	var current entity.SystemSetting
@@ -72,10 +96,18 @@ func TestRuntimeSettingsAndRotation(t *testing.T) {
 	if previous.Value == current.Value || strings.Contains(rotate+read, current.Value) || strings.Contains(rotate+read, previous.Value) {
 		t.Fatal("rotation failed or leaked credentials")
 	}
-	call("POST", "/api/admin/initial-password", map[string]any{"password": "New-Synthetic-Password1"}, 200)
+	for _, invalid := range []string{"   ", " 123456 ", " " + strings.Repeat("字", 24)} {
+		call("POST", "/api/admin/initial-password", map[string]any{"password": invalid}, 400)
+	}
+	// Login uses the original submitted bytes, including password-manager whitespace.
+	const chosen = " New-Synthetic-Password1!　"
+	call("POST", "/api/admin/initial-password", map[string]any{"password": chosen}, 200)
 	call("GET", "/api/user/info", nil, 401)
 	d.First(&admin, 1)
-	if match, _ := util.VerifyPassword(admin.Password, "New-Synthetic-Password1"); !match {
-		t.Fatal("new password not persisted")
+	if match, _ := util.VerifyPassword(admin.Password, chosen); !match {
+		t.Fatal("new password not persisted verbatim")
+	}
+	if match, _ := util.VerifyPassword(admin.Password, strings.TrimSpace(chosen)); match {
+		t.Fatal("trimmed password accepted")
 	}
 }

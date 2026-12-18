@@ -181,6 +181,13 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 				c.AbortWithStatus(http.StatusServiceUnavailable)
 				return
 			}
+			ending := route == "/api/script-command/:shortCode/end"
+			if !ok && (ending || route == "/api/script-command/:shortCode/heartbeat") &&
+				c.Request.Method == http.MethodPost && len(c.Request.Header.Values("Authorization")) == 1 &&
+				len(c.Request.Header.Values("X-Script-Identity")) == 1 {
+				ok = service.ScriptLeaseOwnsRetiredHostWithDB(db, c.Request.Host, c.Param("shortCode"),
+					c.GetHeader("Authorization"), c.GetHeader("X-Script-Identity"), c.ClientIP(), ending)
+			}
 			if ok {
 				c.Next()
 				return

@@ -138,6 +138,7 @@ func ConfigureScriptLauncherAuthorizationWithDB(db *gorm.DB, operator entity.Use
 			return err
 		}
 		result = *scriptLauncherAuthorizationView(script)
+		result.LinkRevision = scriptLinkRevision(script)
 		return nil
 	})
 	return result, err

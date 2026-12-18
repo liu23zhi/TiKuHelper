@@ -37,8 +37,8 @@
         </a-form-item>
         <a-form-item label="可信代理 IP" :html-for="fieldId('trustedProxies')">
           <a-textarea :id="fieldId('trustedProxies')" :rows="3" :value="formState.trustedProxies" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'trustedProxies') }" placeholder="每行一个 IP、CIDR 或地址段，例如 10.1.0.0/16" />
-          <a-tag :color="proxyStatus === 'active' ? 'green' : proxyStatus === 'failed' ? 'red' : 'gold'">{{ {active:'已生效', failed:'加载失败，沿用上次配置', saved:'已保存，等待生效'}[proxyStatus] || '等待加载' }}</a-tag>
-          <div class="hint">留空时信任任意来源的 X-Forwarded-For，来源 IP 可能被伪造。填写后自动补充本机和私网段。HTTPS 转发头只信任显式填写的代理。</div>
+          <a-tag data-trusted-proxy-status role="status" :color="proxyStatus === 'active' ? 'green' : proxyStatus === 'failed' ? 'red' : 'gold'">{{ proxyStatusLabel }}</a-tag>
+          <div class="hint">状态仅反映已保存的名单。留空时信任任意来源的 X-Forwarded-For，来源 IP 可能被伪造。填写后自动补充本机和私网段。HTTPS 转发头只信任显式填写的代理。</div>
         </a-form-item>
         <a-form-item label="记录无答案的问题" :html-for="fieldId('recordEmptyAnswer')">
           <a-switch :id="fieldId('recordEmptyAnswer')" :checked="formState.recordEmptyAnswer" v-on="{ 'update:checked': settingsEntry.bind(updateSetting, 'recordEmptyAnswer') }" />
@@ -388,7 +388,7 @@ import { message, Modal } from 'ant-design-vue';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue';
 import { inheritTransportRequestId } from '@/utils/requestHelpers.mjs';
 import { inheritRequestFailureView } from '@/utils/requestFailureView.mjs';
-import { useCurrentUserDisplay, isAdminUser, clearStoredCurrentUser, getCurrentUserLogoutEpoch } from '@/utils/currentUser'
+import { useCurrentUserDisplay, isAdminUser, clearStoredCurrentUser, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import PaymentMethodPanel from './PaymentMethodPanel.vue';
 import RefundAgreementPanel from './RefundAgreementPanel.vue';
@@ -400,7 +400,7 @@ import {
   createPaymentMethod,
   deletePaymentMethod,
   getPaymentMethods,
-  getSystemSettings, checkSiteHostConflicts, rotateJWTSecret,
+  getSystemSettings, getTrustedProxiesStatus, checkSiteHostConflicts, rotateJWTSecret,
   updatePaymentMethod,
   updateSystemSettings,
 } from '@/api/TikuComponentApi';
@@ -886,6 +886,51 @@ export default defineComponent({
     })
     const rotating = ref(false)
     const proxyStatus = ref('')
+    const proxyStatusLabel = computed(() => ({
+      active: '已生效',
+      failed: '加载失败，沿用上次配置',
+      saved: '已保存，等待生效',
+      unknown: '暂时无法核对代理状态',
+      changed: '已保存的名单有变化，请刷新核对',
+    })[proxyStatus.value] || '等待加载')
+    let stopProxyPolling = () => {}
+    // Capture only the normalized list from the server and a short-lived
+    // owner. Never apply settings or mark the draft saved from a poll.
+    const followProxyStatus = (status, entries) => {
+      stopProxyPolling()
+      proxyStatus.value = status || ''
+      if (!['saved', 'failed'].includes(status)) return
+      const expected = JSON.stringify(entries)
+      const owns = captureOwner()
+      const session = getCurrentSessionRevision()
+      const controller = new AbortController()
+      const current = () => !controller.signal.aborted && owns() && session === getCurrentSessionRevision()
+      let timer
+      stopProxyPolling = () => {
+        window.clearTimeout(timer)
+        controller.abort()
+        stopProxyPolling = () => {}
+      }
+      const poll = async () => {
+        if (!current()) return
+        let res
+        try { res = await getTrustedProxiesStatus(controller.signal) } catch { /* retry a transient read below */ }
+        if (!current()) return
+        const next = res?.data?.trustedProxiesStatus
+        if (res?.status !== 200 || !Array.isArray(res.data?.trustedProxies) || !['active', 'saved', 'failed'].includes(next)) {
+          proxyStatus.value = 'unknown'
+          if (res?.status === 401 || res?.status === 403) return
+        } else if (JSON.stringify(res.data.trustedProxies) !== expected) {
+          proxyStatus.value = 'changed'
+          return
+        } else {
+          proxyStatus.value = next
+          if (next === 'active') return
+        }
+        timer = window.setTimeout(poll, proxyStatus.value === 'saved' ? 3000 : 10000)
+      }
+      timer = window.setTimeout(poll, 3000)
+    }
     const searchIndex = ref({})
     const indexLabel = computed(() => ({ ready: 'Elasticsearch 正常', disabled: '数据库检索', fallback: '已回退数据库', building: '正在构建', syncing: '正在同步' })[searchIndex.value.state] || '数据库检索')
     const splitLines = value => [...new Set(String(value || '').split(/[\n,，;；]/).map(s => s.trim()).filter(Boolean))]
@@ -908,7 +953,7 @@ export default defineComponent({
       savedHosts = formState.siteHosts = (data.siteHosts || []).join('\n')
       formState.trustedProxies = (data.trustedProxies || []).join('\n')
       formState.recordEmptyAnswer = data.recordEmptyAnswer === true
-      proxyStatus.value = data.trustedProxiesStatus || ''
+      followProxyStatus(data.trustedProxiesStatus, data.trustedProxies || [])
       searchIndex.value = data.searchIndex || {}
       formState.siteName = data.siteName || '题库'
       const maxLogSize = splitMaxLogSizeBytes(data.maxLogSizeBytes)
@@ -1157,7 +1202,7 @@ export default defineComponent({
         if (!owns() || ticket !== settingsWrite || res?.cancelled) return
         if (res?.status === 200) {
           savedHosts = formState.siteHosts
-          proxyStatus.value = res.data?.trustedProxiesStatus || proxyStatus.value
+          followProxyStatus(res.data?.trustedProxiesStatus, res.data?.trustedProxies || payload.trustedProxies)
           searchIndex.value = res.data?.searchIndex || searchIndex.value
           try { window.localStorage.setItem('tiku-site-hosts-revision', String(Date.now())) } catch { /* focus refresh also checks for changes */ }
           message.success('保存成功')
@@ -1292,6 +1337,8 @@ export default defineComponent({
         .finally(() => { if (owns() && paymentMethodDeleting.value === id) paymentMethodDeleting.value = null })
     }
     const retireScope = () => {
+      stopProxyPolling()
+      proxyStatus.value = ''
       clearPaymentListFailure()
       clearPaymentDeleteFailure()
       clearSettingsReadFailure()
@@ -1343,7 +1390,7 @@ export default defineComponent({
       paymentSaveFailure, paymentSaveFailureContextKey, paymentSaveFailureText, isCurrentPaymentSaveFailure,
       settingsReadFailure, settingsReadFailureContextKey, isCurrentSettingsReadFailure,
       settingsSaveFailure, settingsSaveFailureContextKey, isCurrentSettingsSaveFailure,
-      fieldId, rotating, rotateKey, searchIndex, proxyStatus, indexLabel,
+      fieldId, rotating, rotateKey, searchIndex, proxyStatus, proxyStatusLabel, indexLabel,
       paymentMethodIconCatalogId, settingsEntry, paymentPanelEntry, paymentDialogEntry, paymentMethodAfterClose,
       settingsForm, settingsFormMounted, settingsFormKey, settingsDraining,
       paymentMethodForm, paymentMethodMounted, paymentMethodKey, paymentMethodDeleting,

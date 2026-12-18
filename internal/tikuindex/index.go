@@ -109,9 +109,8 @@ func (i *index) report(state, msg string) {
 	i.status.Store(&Status{State: state, Indexed: i.count.Load(), Pending: pending, Error: msg})
 }
 func (i *index) run(ctx context.Context) {
-	ready := false
 	for ctx.Err() == nil {
-		err := i.sync(ctx, &ready)
+		err := i.sync(ctx)
 		pause := time.Second
 		if err != nil {
 			if ctx.Err() != nil {
@@ -196,43 +195,18 @@ func (i *index) initialize() error {
 		return errUnavailable
 	}
 	i.alias = "tiku-" + id.String()
-	var pending int64
-	if err := i.db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": pendingRebuild}).Count(&pending).Error; err != nil {
-		return errUnavailable
-	}
-	if pending > 0 {
-		if err := i.rebuild(i.db.Statement.Context); err != nil {
-			return err
-		}
-		return i.db.Where(map[string]any{"key": pendingRebuild}).Delete(&entity.SystemSetting{}).Error
-	}
 	return nil
 }
-func (i *index) sync(ctx context.Context, ready *bool) error {
+
+func (i *index) sync(ctx context.Context) error {
 	if i.alias == "" {
 		if err := i.initialize(); err != nil {
-			i.alias = ""
 			return err
 		}
 	}
-	// Only consume change records through an alias. A deleted index must
-	// never be silently auto-created as a partial projection.
-	err := i.request(ctx, "HEAD", "_alias/"+i.alias, nil, nil)
-	if errors.Is(err, errMissing) {
-		*ready = false
-		if err = i.rebuild(ctx); err != nil {
-			return err
-		}
-	} else if err != nil {
+	state, err := i.reconcile(ctx)
+	if err != nil {
 		return err
-	}
-	if !*ready {
-		var answer struct{ Count int64 }
-		if e := i.request(ctx, "GET", i.alias+"/_count", nil, &answer); e != nil {
-			return e
-		}
-		i.count.Store(answer.Count)
-		*ready = true
 	}
 	for ctx.Err() == nil {
 		var changes []change
@@ -280,14 +254,14 @@ func (i *index) sync(ctx context.Context, ready *bool) error {
 		if e := i.bulk(ctx, i.alias+"/_bulk?refresh=wait_for&require_alias=true", &bulk, expected); e != nil {
 			return e
 		}
-		if e := i.db.Where("id IN ?", keys).Delete(&change{}).Error; e != nil {
+		next, err := i.readProjection(ctx, i.alias)
+		if err != nil || next.indexID != state.indexID || next.seq <= state.seq {
 			return errUnavailable
 		}
-		var response struct{ Count int64 }
-		if err := i.request(ctx, "GET", i.alias+"/_count", nil, &response); err != nil {
+		if err := i.acknowledge(next, keys); err != nil {
 			return err
 		}
-		i.count.Store(response.Count)
+		state = next
 	}
 	return ctx.Err()
 }

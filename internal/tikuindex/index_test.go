@@ -123,7 +123,7 @@ func TestMissingTriggersKeepRebuildPendingWhenOffline(t *testing.T) {
 	d := fixture(t)
 	i := index{db: d, addr: "http://127.0.0.1:0", client: http.DefaultClient}
 	for range 2 {
-		if err := i.initialize(); err == nil {
+		if err := i.sync(context.Background()); err == nil {
 			t.Fatal("missing rebuild")
 		}
 		var n int64

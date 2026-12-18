@@ -1,10 +1,12 @@
 package service
 
 import (
-	"github.com/itihey/tikuAdapter/internal/entity"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/itihey/tikuAdapter/internal/entity"
 )
 
 func TestScriptLinkUpgradeAndSitePrecedence(t *testing.T) {
@@ -164,5 +166,110 @@ func TestReissueDoesNotRenewExpiredOrRevokedGrants(t *testing.T) {
 	}
 	if err := checkScriptAddressAvailable(db, "https://expired.muioi.com", scriptAddressShort, 0); err == nil {
 		t.Fatal("retired short URL was recycled")
+	}
+}
+
+func TestShortReissueOnFallbackConsole(t *testing.T) {
+	db, owner, _, version := newManagedScriptFixture(t, 500)
+	const host = "console.example:8443"
+	origin := "https://" + host
+	settings, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{ServerAddress: &origin, Domains: []string{}})
+	if err != nil || !settings.ShortFallbackAllowed(host) {
+		t.Fatal(err)
+	}
+	script, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "fallback", VersionID: version.ID, BillingMode: entity.ScriptBillingModeEscrow, LauncherOrigin: &ScriptLauncherOrigin{Host: host, HTTPS: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: host + "/old", RequestHost: host, RequestHTTPS: true, DurationMinutes: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = PauseLegacyScriptLinks(db); err != nil {
+		t.Fatal(err)
+	}
+	item, err := loadScriptListItemWithDB(db, script.ID, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := ReplaceScriptLinkInput{Kind: "short", Revision: item.LinkRevision, RequestHost: host, RequestHTTPS: true}
+	for _, invalid := range []string{"console.example/*", "other.example:8443/*", "*.example", "console.example:8443/nested/*"} {
+		input.DomainFormat = invalid
+		if _, err := ReplaceScriptLinkWithDB(db, owner, script.ID, input); err == nil {
+			t.Fatalf("foreign fallback %q accepted", invalid)
+		}
+	}
+	input.DomainFormat = host + "/*"
+	input.RequestHTTPS = false
+	if _, err := ReplaceScriptLinkWithDB(db, owner, script.ID, input); err == nil {
+		t.Fatal("insecure fallback accepted")
+	}
+	input.RequestHTTPS = true
+	for _, format := range []string{host + "/*", ""} {
+		input.DomainFormat = format
+		after, err := ReplaceScriptLinkWithDB(db, owner, script.ID, input)
+		if err != nil || !strings.HasPrefix(after.ShortEntryAddress, origin+"/s-") || !after.ShortEntryExpiresAt.Equal(*old.ExpiresAt) {
+			t.Fatal("failed to replace on own host", err)
+		}
+		input.Revision = after.LinkRevision
+	}
+}
+
+func TestReservedLauncherRootPreservesLeaseAndIndependentShortEntry(t *testing.T) {
+	db, owner, _, version := newManagedScriptFixture(t, 500)
+	t.Cleanup(func() { _ = ConfigureSiteHosts(nil) })
+	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"*.lease.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	item, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "full lease", VersionID: version.ID, BillingMode: entity.ScriptBillingModeEscrow, LauncherOrigin: &ScriptLauncherOrigin{Host: "site.example", HTTPS: true}, DomainFormat: "*.lease.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := url.Parse(item.DownloadURL)
+	if err != nil || root.Host == "" {
+		t.Fatal("missing launcher")
+	}
+	grant, err := IssuePublicScriptExchangeTokenByLocatorWithDB(db, root.Host, "/", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange, err := ExchangeScriptTokenWithDB(db, item.ShortCode, grant.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ip = "127.0.0.1"
+	id := strings.Repeat("a", 64)
+	activate := func() (ScriptRunSessionGrant, error) {
+		return ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, exchange.ActivationToken, id, ip, 10)
+	}
+	lease, err := activate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := []string{root.Host}
+	if _, err = UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{SiteHosts: &hosts}); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := activate(); err != nil || replay.Token != lease.Token {
+		t.Fatal("lost activation response cannot be retried", err)
+	}
+	if _, err = HeartbeatScriptRunSessionWithDB(db, item.ShortCode, "Bearer "+lease.Token, id, ip); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IssuePublicScriptExchangeTokenByLocatorWithDB(db, root.Host, "/", 0); err == nil {
+		t.Fatal("reserved launcher still routable")
+	}
+	if err = EndScriptRunSessionWithDB(db, item.ShortCode, "Bearer "+lease.Token, id, ip, root.Host); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "short.lease.example", DurationMinutes: 15}); err != nil {
+		t.Fatal(err)
+	}
+	_, short, err := IssueScriptShortExchangeTokenWithDB(db, "short.lease.example", "/")
+	if err != nil {
+		t.Fatal("independent short host blocked", err)
+	}
+	if _, err = ExchangeScriptTokenWithDB(db, short.ShortCode, short.Token); err != nil {
+		t.Fatal("independent ticket lost", err)
 	}
 }

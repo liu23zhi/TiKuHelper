@@ -1051,6 +1051,17 @@ export function getSystemSettings(feedback) {
   return request(config)
 }
 
+export function getTrustedProxiesStatus(signal) {
+  return request({
+    url: '/api/system-settings?view=trusted-proxies-status',
+    method: 'get',
+    retryPolicy: 'single',
+    errorFeedback: 'local',
+    timeout: 5000,
+    signal,
+  })
+}
+
 export function updateSystemSettings(data, feedback) {
   const config = {
     url: `/api/system-settings`,

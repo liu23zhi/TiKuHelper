@@ -1557,7 +1557,7 @@ async function replaceLink(record, kind, manual = false) {
   try {
     const data = { kind, revision: record.linkRevision }
     if (kind === 'short') {
-      data.domainFormat = shortAuthorizationForm.domainFormat
+      if (domainFormatOptions.value.length) data.domainFormat = shortAuthorizationForm.domainFormat
       if (manual === true) data.address = authorizationAddress.value
     }
     const res = await replaceScriptLink(record.id, data)
@@ -1710,6 +1710,7 @@ async function saveShortAuthorization(enabled) {
     const response = await (full ? configureScriptLauncherAuthorization : configureScriptShortAuthorization)(record.id, payload)
     if (!current()) return
     if (response?.status !== 200 || !response.data?.status) { authorizationError.value = response?.data?.message || '命令授权结果未确认，请刷新核对。'; message.error(authorizationError.value); return }
+    if (response.data.linkRevision) record.linkRevision = response.data.linkRevision
     record[full ? 'launcherAuthorization' : 'shortAuthorization'] = response.data
     if (full) {
       record.command = response.data.command || ''; record.instruction = record.command

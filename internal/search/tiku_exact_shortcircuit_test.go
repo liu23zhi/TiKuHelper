@@ -370,3 +370,36 @@ func TestExactPoolSkipsOppositePolarityAndFallsBackToFuzzy(t *testing.T) {
 		t.Fatalf("应返回同极性 fuzzy 候选的答案 [正确的答案]，got %v", got)
 	}
 }
+
+func TestExactPlaceholderDoesNotDisplaceUsableFuzzyAnswer(t *testing.T) {
+	db := newTikuSearchTestDB(t)
+	const question = "中华人民共和国的首都是哪个城市"
+	const nearby = "中华人民共和国的首都是哪座城市"
+	options := []string{"北京", "上海"}
+	add := func(q, course, answer string) {
+		t.Helper()
+		row := entity.Tiku{Question: q, Options: `["北京","上海"]`, Type: 0, Answer: answer, CourseName: course, Hash: util.BuildTikuHashCandidates(q, options, 0)[0]}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(nearby, "有效候选", `["北京"]`)
+	for i, answer := range []string{`["NO_ANSWER"]`, `["无法回答"]`, `[" "]`, `["A"]`, `["未知城市"]`, `["北京",""]`, `["北京","上海"]`} {
+		add(question, string(rune('a'+i)), answer)
+	}
+	tool := NewDBTikuSearchTool(db)
+	req := model.SearchRequest{Question: question, Type: 0, Options: options}
+	rows, err := tool.exactRows(db, req)
+	if err != nil || len(rows) <= aiTikuMaxCandidates {
+		t.Fatalf("fixture must exceed exact shortlist: %d %v", len(rows), err)
+	}
+	result, err := tool.SearchTiku(t.Context(), req)
+	if err != nil || result.MatchKind != "fuzzy" || len(result.Candidates) != 1 || result.Candidates[0].Question != nearby {
+		t.Fatalf("valid fuzzy answer lost behind unusable rows: %+v %v", result, err)
+	}
+	add(question, "有效精确", `["北京"]`)
+	result, err = tool.SearchTiku(t.Context(), req)
+	if err != nil || result.MatchKind != "exact" || len(result.Candidates) != 1 || result.Candidates[0].CourseName != "有效精确" || result.Ambiguous {
+		t.Fatalf("invalid exact answers occupied the shortlist: %+v %v", result, err)
+	}
+}

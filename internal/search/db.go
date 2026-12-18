@@ -10,6 +10,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"github.com/itihey/tikuAdapter/pkg/util"
+	"gorm.io/gen/field"
 )
 
 // DB 按题目哈希精确检索
@@ -51,13 +52,6 @@ func (in *dBSearch) SearchAnswer(req model.SearchRequest) (answer [][]string, er
 	if err != nil {
 		return nil, err
 	}
-	// 如果数据库中没有extra那么自动补全他
-	if len(find) == 1 && find[0].Extra == "" && req.Extra != "" {
-		_, err1 := tiku.WithContext(ctx).Where(tiku.ID.Eq(find[0].ID)).Update(tiku.Extra, req.Extra)
-		if err1 != nil {
-			log.Println("更新extra失败", err1)
-		}
-	}
 	for i := range find {
 		var answers []string // 最后所有的答案的二维数组
 		err := json.Unmarshal([]byte(find[i].Answer), &answers)
@@ -66,6 +60,15 @@ func (in *dBSearch) SearchAnswer(req model.SearchRequest) (answer [][]string, er
 		}
 		if len(answers) > 0 {
 			answer = append(answer, answers)
+		}
+	}
+	// Only enrich an unambiguous, usable local hit. Final misses and
+	// external answers go through the controller's collection policy.
+	if len(find) == 1 && find[0].Extra == "" && req.Extra != "" {
+		if usable, _ := UsableChannelAnswers(req, answer); len(usable) > 0 {
+			if _, err := tiku.WithContext(ctx).Where(tiku.ID.Eq(find[0].ID), field.Or(tiku.Extra.Eq(""), tiku.Extra.IsNull())).Update(tiku.Extra, req.Extra); err != nil {
+				log.Println("更新extra失败", err)
+			}
 		}
 	}
 	return answer, nil

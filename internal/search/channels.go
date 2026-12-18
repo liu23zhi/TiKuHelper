@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -36,6 +37,29 @@ func RemoteChannel(provider, token string, template *API, confirmedOrigin string
 		return (&AidianClient{Enable: true, YToken: token}).SearchAnswer
 	case "lemon":
 		return (&LemonClient{Enable: true, Token: token}).SearchAnswer
+	}
+	return nil
+}
+
+// Preserve HTTP throttling in channel diagnostics, including when a client
+// returns a response together with a transport error.
+func channelHTTPFailure(resp *resty.Response) error {
+	if resp != nil && resp.StatusCode() == http.StatusTooManyRequests {
+		return pkgerrors.ErrTargetAPIFlow
+	}
+	return pkgerrors.ErrTargetServerError
+}
+
+// Several built-ins use HTTP 200 for a business error. Only classify known
+// failure signals here. Each adapter retains its own success and miss codes.
+func channelBusinessFailure(code int, message string) error {
+	switch {
+	case code == http.StatusTooManyRequests, strings.Contains(message, "触发流控限制"),
+		strings.Contains(message, "IP超出每日限额"), strings.Contains(message, "已限流"),
+		strings.Contains(message, "请求过于频繁"), strings.Contains(message, "请求频率过高"):
+		return pkgerrors.ErrTargetAPIFlow
+	case code == http.StatusUnauthorized, code == http.StatusForbidden, code >= 500 && code < 600:
+		return pkgerrors.ErrTargetServerError
 	}
 	return nil
 }

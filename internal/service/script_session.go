@@ -85,9 +85,9 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 			if err := validateIssuedScriptAuthorization(script, activation, now); err != nil {
 				return err
 			}
-		}
-		if err := validateScriptLauncherDomainWithDB(tx, script, activation.LaunchAddress); err != nil {
-			return err
+			if err := validateScriptLauncherDomainWithDB(tx, script, activation.LaunchAddress); err != nil {
+				return err
+			}
 		}
 		if script.AccessTokenID <= 0 {
 			return ErrScriptTokenInvalid
@@ -126,6 +126,9 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 					subtle.ConstantTimeCompare([]byte(prior.SourceZoneHash), []byte(zoneHash)) != 1 ||
 					subtle.ConstantTimeCompare([]byte(prior.IdentityHash), []byte(hashScriptSecret(identity))) != 1 {
 					return ErrScriptTokenInvalid
+				}
+				if err := validateExistingLeaseDomain(tx, script, prior); err != nil {
+					return err
 				}
 				result = scriptRunLeaseGrant(prior, plainSessionToken, shortCode)
 				return nil

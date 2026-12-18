@@ -17,6 +17,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/service"
+	pkgerrors "github.com/itihey/tikuAdapter/pkg/errors"
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
@@ -226,6 +227,8 @@ func TestSearchChannelNoAnswerGate(t *testing.T) {
 		ask("明确不记录", "&noRecord=1")
 		failure = errors.New("upstream unavailable")
 		ask("上游异常", "")
+		failure = pkgerrors.ErrTargetAPIFlow
+		ask("题库流控", "")
 		failure = nil
 		answer = [][]string{{"无法回答"}}
 		ask("明确拒绝回答", "")
@@ -250,5 +253,114 @@ func TestSearchChannelLegacyScriptGetsOneDirectTariffPlusRealTools(t *testing.T)
 	charges, _, err := resolveCompletedSearchBillingCharges(db, input, "", model.SearchRequest{}, usage, false, true)
 	if err != nil || len(charges) != 2 || charges[0].Provider != "script_answer" || charges[0].Amount != .05 || charges[1].Provider != "tiku_search" || charges[1].Amount != .005 {
 		t.Fatalf("unexpected legacy tariff %+v, err=%v", charges, err)
+	}
+}
+
+func TestSearchUsesCredentialSourceForModelFees(t *testing.T) {
+	db := newSearchControllerTestDB(t)
+	token := seedControllerAccessToken(t, db, "byok-owner")
+	const endpoint = "https://model.fixture.invalid/v1"
+	const modelID = "gpt-4o-mini"
+	if _, err := service.UpdateAISearchConfigWithDB(db, service.UpdateAISearchConfigInput{Enabled: true, BaseURL: endpoint, Model: modelID, APIKey: "fixture-system"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.EnsureDefaultAIModelPricesWithDB(db); err != nil {
+		t.Fatal(err)
+	}
+	priorResolve, priorAI := resolveSearchRequestContext, searchAIAnswer
+	resolveSearchRequestContext = func(_ context.Context, auth, ip string, q url.Values) (resolvedSearchRequestContext, error) {
+		return resolveSearchRequestContextWithDB(db, auth, ip, q)
+	}
+	t.Cleanup(func() {
+		resolveSearchRequestContext, searchAIAnswer = priorResolve, priorAI
+		invalidateSearchResultCaches("")
+	})
+	searchAIAnswer = func(r resolvedSearchRequestContext, _ model.SearchRequest) ([][]string, search.AISearchUsage, error) {
+		if r.AIConfig.BaseURL != endpoint || r.AIConfig.Model != modelID {
+			return nil, search.AISearchUsage{}, errors.New("wrong model settings")
+		}
+		if r.AIConfig.APIKey != "fixture-client" && r.AIConfig.APIKey != "fixture-system" {
+			return nil, search.AISearchUsage{}, errors.New("wrong model credential")
+		}
+		return [][]string{{"答案"}}, search.AISearchUsage{InputTokens: 100000, TotalTokens: 100000, TikuSearchCalls: []search.AITikuSearchCallUsage{{Provider: "local", Status: "success", Delivered: 1, UnitPrice: .005}}}, nil
+	}
+	for i, query := range []string{"&key=fixture-client", "&key=fixture-client&model=" + modelID, "&key=fixture-client&url=" + url.QueryEscape(endpoint), "&key=fixture-client&url=" + url.QueryEscape(endpoint) + "&model=" + modelID, ""} {
+		res := performSearchRequest(t, "/api/search?use=ai&noRecord=1"+query, `{"question":"费用来源","type":4,"skipCache":true}`, "Basic byok-owner")
+		if res.Answer.AnswerText != "答案" {
+			t.Fatalf("case %d unexpected result: %+v", i, res)
+		}
+		var bills []entity.BillingRecord
+		if err := db.Order("id").Find(&bills).Error; err != nil {
+			t.Fatal(err)
+		}
+		modelCount, bankCount := 0, 0
+		for _, bill := range bills {
+			switch bill.Provider {
+			case "ai":
+				modelCount++
+			case "tiku_search":
+				bankCount++
+			default:
+				t.Fatalf("unexpected provider %q", bill.Provider)
+			}
+		}
+		wantModel := 0
+		if query == "" {
+			wantModel = 1
+		}
+		if modelCount != wantModel || bankCount != i+1 {
+			t.Fatalf("case %d: got %d model and %d bank entries, want %d and %d", i, modelCount, bankCount, wantModel, i+1)
+		}
+		var user entity.User
+		if err := db.First(&token, token.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.First(&user, token.UserID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if query != "" {
+			want := util.RoundMoney(float64(i+1) * .005)
+			if token.TotalAmountUsed != want || user.Balance != util.RoundMoney(100-want) {
+				t.Fatalf("own model key charged extra: used %.6f balance %.6f", token.TotalAmountUsed, user.Balance)
+			}
+		} else if token.TotalAmountUsed <= .025 {
+			t.Fatal("system model usage was not charged")
+		}
+	}
+}
+
+func TestLocalExtraFollowsRecordingPolicy(t *testing.T) {
+	db := newSearchControllerTestDB(t)
+	seedControllerAccessToken(t, db, "extra-owner")
+	prior := resolveSearchRequestContext
+	resolveSearchRequestContext = func(_ context.Context, auth, ip string, q url.Values) (resolvedSearchRequestContext, error) {
+		return resolveSearchRequestContextWithDB(db, auth, ip, q)
+	}
+	t.Cleanup(func() { resolveSearchRequestContext = prior; invalidateSearchResultCaches("") })
+	for _, tc := range []struct {
+		name     string
+		answers  []string
+		noRecord bool
+		want     string
+	}{
+		{"empty-no-record", []string{}, true, ""},
+		{"empty-recording-off", []string{}, false, ""},
+		{"unmappable", []string{"不存在"}, false, ""},
+		{"hit-no-record", []string{"甲"}, true, ""},
+		{"hit-record", []string{"甲"}, false, "允许补充"},
+	} {
+		row := seedControllerLocalTiku(t, db, tc.name, []string{"甲", "乙"}, tc.answers, "记录测试", "", "")
+		target := "/api/search?use=local"
+		if tc.noRecord {
+			target += "&noRecord=1"
+		}
+		body := fmt.Sprintf(`{"question":%q,"type":0,"options":["甲","乙"],"courseName":"记录测试","extra":"允许补充"}`, tc.name)
+		performSearchRequest(t, target, body, "Basic extra-owner")
+		if err := db.First(&row, row.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.Extra != tc.want {
+			t.Errorf("%s: stored Extra=%q, want %q", tc.name, row.Extra, tc.want)
+		}
 	}
 }

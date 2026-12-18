@@ -83,6 +83,7 @@ func TestMain(m *testing.M) {
 
 // aiUpstream 是一个 OpenAI 兼容的假上游：按题型返回对应的 JSON 答案。
 type aiUpstream struct {
+	key    string
 	server *httptest.Server
 	mu     sync.Mutex
 	calls  int
@@ -97,14 +98,16 @@ func (u *aiUpstream) callCount() int {
 func newAIUpstream(t *testing.T) *aiUpstream {
 	t.Helper()
 
-	upstream := &aiUpstream{}
+	// Each case starts a separate upstream on a new port. Bind its test
+	// credential to that fixture, even when the manager DB is reused.
+	upstream := &aiUpstream{key: fmt.Sprintf("sk-fixture-%x", sha256.Sum256([]byte(t.Name())))}
 	upstream.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/responses" && r.URL.Path != "/responses" {
 			http.NotFound(w, r)
 			return
 		}
-		if got := r.Header.Get("Authorization"); got != "Bearer sk-chaoxing-plus-upstream" {
-			http.Error(w, "unexpected upstream key: "+got, http.StatusUnauthorized)
+		if got := r.Header.Get("Authorization"); got != "Bearer "+upstream.key {
+			http.Error(w, "unexpected upstream key", http.StatusUnauthorized)
 			return
 		}
 		upstream.mu.Lock()
@@ -307,7 +310,7 @@ func newCompatHarness(t *testing.T) *compatHarness {
 	if _, err := service.UpdateAISearchConfigWithDB(db, service.UpdateAISearchConfigInput{
 		Enabled: true,
 		BaseURL: upstream.server.URL,
-		APIKey:  "sk-chaoxing-plus-upstream",
+		APIKey:  upstream.key,
 		Model:   "GPT-5.6 Sol",
 	}); err != nil {
 		t.Fatalf("seed ai search config: %v", err)

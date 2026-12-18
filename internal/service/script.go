@@ -973,6 +973,11 @@ func DeleteUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32) e
 }
 
 func IssueScriptExchangeTokenWithDB(db *gorm.DB, operator entity.User, scriptID int32, ttl time.Duration) (ScriptExchangeGrant, error) {
+	return issueScriptExchangeTokenAt(db, operator, scriptID, ttl, "")
+}
+
+// shortAddress is populated only by the locked short-address resolver.
+func issueScriptExchangeTokenAt(db *gorm.DB, operator entity.User, scriptID int32, ttl time.Duration, shortAddress string) (ScriptExchangeGrant, error) {
 	if ttl <= 0 || ttl > ScriptExchangeTokenTTL {
 		ttl = ScriptExchangeTokenTTL
 	}
@@ -1002,7 +1007,7 @@ func IssueScriptExchangeTokenWithDB(db *gorm.DB, operator entity.User, scriptID 
 		if !strings.EqualFold(strings.TrimSpace(user.Status), "enabled") {
 			return ErrScriptTokenInvalid
 		}
-		if err := validateScriptLaunchKeyWithDB(tx, script); err != nil {
+		if err := validateScriptLaunchKeyWithDB(tx, script, shortAddress); err != nil {
 			return err
 		}
 		if err := validateScriptEntitlementUnusedWithDB(tx, script); err != nil {
@@ -1353,6 +1358,9 @@ func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) Scri
 	item.LongAddress = settings.LongAddress(item.ID, item.LongAddressID)
 	item.LongAddressPaused = item.LongAddressID == ""
 	item.LinkRevision = scriptLinkRevision(item.UserScript)
+	// A reserved wildcard root cannot host a launcher. Present the existing
+	// reissue action without disabling unrelated short entries or the API.
+	item.LauncherNeedsReplacement = item.LauncherNeedsReplacement || scriptLauncherRootReserved(item.UserScript)
 	item.AgreementSigned = scriptAgreementSigned(item.UserScript)
 	item.Command = BuildScriptCommand(item.UserScript)
 	item.CompatibilityCommand = BuildScriptCompatibilityCommand(item.UserScript)

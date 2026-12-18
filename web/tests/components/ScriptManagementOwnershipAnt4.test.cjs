@@ -67,6 +67,7 @@ api.exports = {
   },
   getScriptDomainSettings: async () => okay({ domains: ['*.example.test'] }),
   getScriptDomainFormats: async () => okay({ allowCurrentHostFallback: window.location.host === 'console.example.test', formats: domainFormatsFixture.map(raw => ({ raw })), allowFullNeverExpire, allowShortNeverExpire, reservedPrefixes: reservedPrefixesFixture }),
+  replaceScriptLink(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, kind: 'replace', resolve })) },
   configureScriptShortAuthorization(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, resolve })) },
   configureScriptLauncherAuthorization(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, kind: 'full', resolve })) },
   getScriptEscrowPolicy: async () => okay({ targetMicros: 80000000, minimumMicros: 60000000, multiplierMicros: 1000000 }),
@@ -716,6 +717,34 @@ test('paused short addresses require a replacement instead of a keep-existing op
   assert.equal(state.authorizationAddress, 'https://new.example.test')
 })
 
+test('random short replacement only sends an administrator-configured domain format', async t => {
+  const previousURL = window.location.href
+  t.after(() => setDocumentURL(previousURL))
+  setDocumentURL('https://console.example.test/adapter/scripts')
+  domainFormatsFixture = []
+  listFixture = [{ ...row('旧入口', 111), linkRevision: 'old', shortAuthorization: { status: 'replacement_required' } }]
+  const { state } = await open(admin, 'self')
+  state.openShortAuthorization(state.rows[0])
+  await settle()
+  assert.equal(state.shortAuthorizationForm.domainFormat, 'console.example.test/*')
+  const random = () => [...document.querySelectorAll('.ant-modal button')].find(b => b.textContent.trim() === '随机重新生成')
+  assert.equal(random().disabled, false)
+  random().click()
+  await settle()
+  assert.equal(shortWrites[0].kind, 'replace')
+  assert.deepEqual(shortWrites[0].payload, { kind: 'short', revision: 'old' })
+  domainFormatsFixture = ['*.example.test']
+  shortWrites[0].resolve(okay({})); await settle()
+  window.dispatchEvent(new window.Event('focus'))
+  await settle()
+  state.openShortAuthorization(state.rows[0]); await settle()
+  assert.equal(state.shortAuthorizationForm.domainFormat, '*.example.test')
+  random().click()
+  await settle()
+  assert.deepEqual(shortWrites[1].payload, { kind: 'short', revision: 'old', domainFormat: '*.example.test' })
+  shortWrites[1].resolve(okay({})); await settle()
+})
+
 test('empty allowed formats retain the same-site custom path fallback and reject invalid slots', async t => {
   const previousURL = window.location.href
   t.after(() => setDocumentURL(previousURL))
@@ -738,7 +767,8 @@ test('empty allowed formats retain the same-site custom path fallback and reject
   assert.equal(shortWrites.length, 1)
   assert.equal(shortWrites[0].id, 7)
   assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://console.example.test/team/run', durationMinutes: 5, startsAt: null, maxUses: 1 })
-  shortWrites[0].resolve(okay({ status: 'active', address: 'https://console.example.test/team/run' })); await operation
+  shortWrites[0].resolve(okay({ status: 'active', address: 'https://console.example.test/team/run', linkRevision: 'new-revision' })); await operation
+  assert.equal(state.rows[0].linkRevision, 'new-revision')
   assert.equal(state.rows[0].shortAuthorization.address, 'https://console.example.test/team/run')
 })
 

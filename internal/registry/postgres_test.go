@@ -61,8 +61,18 @@ func TestPostgresBootstrapAndLogin(t *testing.T) {
 		}
 		if i == 0 {
 			next := entity.User{Username: "unprivileged_pg_test", Password: "fixture", Nickname: "测试"}
-			if e := d.Create(&next).Error; e != nil || next.ID < 2 {
-				t.Fatal("sequence not advanced", e)
+			if e := d.Create(&next).Error; e != nil || next.ID != 2 {
+				t.Fatalf("bootstrap next id=%d, want 2: %v", next.ID, e)
+			}
+			// The migration tool preserves an allocated high-water mark even
+			// when the rows with higher user IDs have since been removed.
+			if e := d.Exec("SELECT setval(pg_get_serial_sequence('users','id'),101,false)").Error; e != nil {
+				t.Fatal(e)
+			}
+		} else {
+			next := entity.User{Username: "after_migration", Password: "fixture"}
+			if e := d.Create(&next).Error; e != nil || next.ID != 101 {
+				t.Fatalf("migrated next id=%d, want 101: %v", next.ID, e)
 			}
 		}
 		if e := CloseDB(); e != nil {

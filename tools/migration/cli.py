@@ -255,7 +255,8 @@ def dispatch(args):
         if args.dry_run or not preview["add"] or (not args.yes and ask("输入 yes 导入，回车取消> ") != "yes"):
             return preview
         return legacy.apply(target, entries, write=True)
-    with connect(resolve(args, "source"), install=install) as source:
+    source_spec = resolve(args, "source")
+    with connect(source_spec, install=install) as source:
         if action == "compare-schema":
             with connect(target, install=install) as dest:
                 a, b = catalog(source), catalog(dest)
@@ -277,14 +278,26 @@ def dispatch(args):
         )
         if action == "preflight":
             return {**preview, "result": "只读检查通过，未创建目标对象"}
-        if not args.yes and ask("请确认已停止源库写入。输入 yes 开始迁移，回车取消> ") != "yes":
-            return {"result": "已取消，未创建目标对象"}
-        tables = migrate(source, target, args.batch_size, args.keep_staging_on_error)
-        return {
-            "result": "迁移及发布后全量核对通过。请另行更新 SQL_DSN 后重建容器，上传文件、证书和诊断卷另行备份。",
-            "tables": tables,
-            "target": preview["target"],
-        }
+        if args.yes:
+            return publish(source, target, args, preview)
+
+    # Close the preview transaction before waiting. The final writes made while
+    # the operator stops the service must be included in BOTH copy and verify.
+    if ask("请确认已停止源库写入。输入 yes 开始迁移，回车取消> ") != "yes":
+        return {"result": "已取消，未创建目标对象"}
+    with connect(source_spec, install=install) as source:
+        final = preflight(source, target, args.batch_size, install)
+        print(f"停写后已重新检查，共 {len(final['tables'])} 张业务表、{final['rows']} 行。", file=sys.stderr)
+        return publish(source, target, args, final)
+
+
+def publish(source, target, args, preview):
+    tables = migrate(source, target, args.batch_size, args.keep_staging_on_error)
+    return {
+        "result": "迁移及发布后全量核对通过。请另行更新 SQL_DSN 后重建容器，上传文件、证书和诊断卷另行备份。",
+        "tables": tables,
+        "target": preview["target"],
+    }
 
 
 def main(argv=None):

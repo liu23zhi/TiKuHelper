@@ -443,10 +443,11 @@ func executeSearch(c *gin.Context) {
 		resolved.escrowWorkTracked = tracked
 	}
 
+	record := query.Get("noRecord") == ""
 	logSearchRoutingDecision(c, query, resolved, aiEnabled)
 	logger.SysLog(fmt.Sprintf("搜题请求摘要 requestId=%s %s", strings.TrimSpace(resolved.RequestID), buildSearchRequestDebugSummary(req)))
 	if !usedSearchResultCache {
-		out := runSearchProviders(resolved, req, useQuery, aiEnabled, failureCollector)
+		out := runSearchProviders(resolved, req, useQuery, aiEnabled, record, failureCollector)
 		result, aiUsage, usedLocalSearch, auditHitProvider, refused = out.answers, out.usage, out.local, out.source, out.refused
 		resolved.ScriptHadNormalAnswer = len(out.direct) > 0
 		resolved.DirectHits, resolved.HitProviders = out.direct, out.hits
@@ -501,7 +502,7 @@ func executeSearch(c *gin.Context) {
 	// 旁路任务据此跳过回写，而不是一直等到超时。
 	sensitiveCheck.attachLogID(auditLogID)
 
-	if !usedSearchResultCache && !usedLocalSearch && c.Query("noRecord") == "" && (len(resp.Answer.BestAnswer) > 0 || status == "no_answer" && !refused) {
+	if !usedSearchResultCache && !usedLocalSearch && record && (len(resp.Answer.BestAnswer) > 0 || status == "no_answer" && !refused) {
 		source := audit.HitProvider
 		if channel, ok := resolved.channel(source); ok && channel.Template != nil {
 			source = channel.ProviderLabel

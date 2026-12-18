@@ -87,28 +87,72 @@ def sqlite_destination(spec: Connection):
         raise Blocked("目标文件的父目录不存在或不可写。")
 
 
+# Exact service-owned definitions from internal/tikuindex/outbox.go. Ignore
+# formatting only, never comments, extra statements, timing or event changes.
+OUTBOX_TRIGGERS = {
+    "tiku_es_" + kind + "_" + operation.lower(): (table, kind, operation)
+    for kind, table in (("tiku", "tiku"), ("evidence", "tiku_answer_evidence"))
+    for operation in ("INSERT", "UPDATE", "DELETE")
+}
+PG_OUTBOX_BODY = """
+BEGIN
+ IF TG_OP = 'DELETE' THEN
+   INSERT INTO tiku_index_changes(kind,row_id) VALUES(TG_ARGV[0], OLD.id);
+ ELSE
+   INSERT INTO tiku_index_changes(kind,row_id) VALUES(TG_ARGV[0], NEW.id);
+ END IF;
+ RETURN NULL;
+END;
+"""
+
+
+def canonical_trigger(sql):
+    return re.sub(r"\s*([(),;])\s*", r"\1", " ".join((sql or "").split()))
+
+
 def check_triggers(db):
     if db.kind == "sqlite":
         found = db.run("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger'")
     elif db.kind == "postgres":
-        found = db.run("""SELECT g.tgname, c.relname, pg_get_triggerdef(g.oid) FROM pg_trigger g
-                JOIN pg_class c ON c.oid=g.tgrelid WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
-                AND NOT g.tgisinternal""")
+        # Inspect the actual function OID, not its unqualified display name.
+        # tgtype encodes row-level, timing and the event mask. No qualifiers,
+        # column subset, alternate search path or privilege switch are allowed.
+        found = db.run("""SELECT g.tgname, c.relname, p.prosrc, g.tgtype, g.tgargs,
+                g.tgenabled='O' AND g.tgqual IS NULL AND g.tgconstraint=0 AND g.tgnargs=1
+                AND g.tgattr::text='' AND g.tgoldtable IS NULL AND g.tgnewtable IS NULL
+                AND p.pronamespace=c.relnamespace AND p.proname='tiku_es_capture'
+                AND l.lanname='plpgsql' AND p.pronargs=0 AND NOT p.prosecdef AND p.proconfig IS NULL
+                FROM pg_trigger g JOIN pg_class c ON c.oid=g.tgrelid
+                JOIN pg_proc p ON p.oid=g.tgfoid JOIN pg_language l ON l.oid=p.prolang
+                WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema())) AND NOT g.tgisinternal""")
     else:
-        found = db.run("""SELECT trigger_name,event_object_table,action_statement
+        found = db.run("""SELECT trigger_name,event_object_table,action_statement,
+                                 action_timing,event_manipulation,action_orientation
                           FROM information_schema.triggers WHERE trigger_schema=database()""")
-    internal = {
-        ("tiku_es_" + kind + "_" + op, table)
-        for kind, table in (("tiku", "tiku"), ("evidence", "tiku_answer_evidence"))
-        for op in ("insert", "update", "delete")
-    }
-    for name, table, sql in found:
-        if (
-            (name, table) not in internal
-            or not sql
-            or ("tiku_es_capture(" if db.kind == "postgres" else "tiku_index_changes") not in sql
-        ):
+    for name, table, sql, *details in found:
+        spec = OUTBOX_TRIGGERS.get(name)
+        if not spec or spec[0] != table:
             raise Blocked("源库包含用户自定义触发器，无法等价迁移。")
+        _, kind, operation = spec
+        row = "OLD" if operation == "DELETE" else "NEW"
+        body = f"INSERT INTO tiku_index_changes(kind,row_id) VALUES ('{kind}', {row}.id)"
+        if db.kind == "sqlite":
+            expected = f"CREATE TRIGGER {name} AFTER {operation} ON {table} FOR EACH ROW BEGIN {body}; END"
+        elif db.kind == "postgres":
+            mask, args, valid = details
+            if (
+                not valid
+                or mask != {"INSERT": 5, "UPDATE": 17, "DELETE": 9}[operation]
+                or bytes(args) != kind.encode() + b"\0"
+            ):
+                raise Blocked("题库索引触发器属性与内置定义不一致。")
+            expected = PG_OUTBOX_BODY
+        else:
+            if details != ["AFTER", operation, "ROW"]:
+                raise Blocked("题库索引触发器属性与内置定义不一致。")
+            expected = body
+        if canonical_trigger(sql) != canonical_trigger(expected):
+            raise Blocked("题库索引触发器或函数内容已修改，无法等价迁移。")
 
 
 def sqlite_catalog(db):

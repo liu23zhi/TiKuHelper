@@ -301,10 +301,10 @@ func compatibleTikuRow(req model.SearchRequest, question string, row tikuCandida
 	if !compatibleTikuOptions(req.Options, decodeTikuStrings(row.Options)) {
 		return false
 	}
-	if len(decodeTikuStrings(row.Answer)) == 0 {
-		return false
-	}
-	return true
+	// Apply the same answer contract before choosing exact over fuzzy and
+	// before the shortlist is ranked, truncated, or marked ambiguous.
+	usable, _ := UsableChannelAnswers(req, [][]string{decodeTikuStrings(row.Answer)})
+	return len(usable) > 0
 }
 
 // hasUsableTikuRow 判断一批候选行里是否存在**至少一条可用行**。

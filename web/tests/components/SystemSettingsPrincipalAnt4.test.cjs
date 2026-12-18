@@ -613,3 +613,117 @@ test('SS_PRINCIPAL unmounted A promises cannot alter remounted B form/payment/bu
   assert.equal(w.vm.tabLoading, false); assert.equal(w.vm.paymentMethodLoading, false)
   console.log('SS_PRINCIPAL_WITNESS actualVue=true actualAntd=true actualChildren=true syntheticTransportOnly=true providerCalls=0 databaseCalls=0 paymentProviderCalls=0')
 })
+
+// Drive only the proxy timer. Antd animations and other panels keep their native clocks.
+function proxyPollFixture(t) {
+  const requests = [], timers = new Map()
+  const schedule = window.setTimeout.bind(window), cancel = window.clearTimeout.bind(window)
+  t.mock.method(window, 'setTimeout', (fn, delay, ...rest) => {
+    if (fn.name !== 'poll' || ![3000, 10000].includes(delay)) return schedule(fn, delay, ...rest)
+    const handle = -(requests.length + 1)
+    timers.set(handle, fn)
+    return handle
+  })
+  t.mock.method(window, 'clearTimeout', handle => { if (!timers.delete(handle)) cancel(handle) })
+  api.exports.getTrustedProxiesStatus = signal => {
+    const req = { ...deferred(), signal }
+    requests.push(req)
+    return req.promise
+  }
+  t.after(() => { delete api.exports.getTrustedProxiesStatus })
+  function next() {
+    assert.equal(timers.size, 1)
+    const [handle, run] = timers.entries().next().value
+    timers.delete(handle)
+    void run()
+    assert.equal(timers.size, 0)
+    return requests.at(-1)
+  }
+  return { next, timers, requests }
+}
+
+function proxyReply(status, entries = ['203.0.113.7']) {
+  return { status: 200, data: { trustedProxies: entries, trustedProxiesStatus: status } }
+}
+
+test('SS_PROXY delayed status follows saved, temporary failure and recovery without reading or replacing private drafts', async t => {
+  const clock = proxyPollFixture(t)
+  const w = await mountPage(A)
+  const field = w.get('textarea[placeholder*="CIDR"]')
+  await field.setValue('203.0.113.7')
+  await settle()
+  click(w, '保存'); await settle()
+  assert.deepEqual(calls.updateSystemSettings.at(-1).payload.trustedProxies, ['203.0.113.7'])
+  calls.updateSystemSettings.at(-1).resolve(proxyReply('saved'))
+  await settle()
+  const reads = readCounts()
+  const label = () => w.get('[data-trusted-proxy-status]').text()
+  assert.match(label(), /等待生效/)
+  await field.setValue('2001:db8::7')
+  await siteInput(w, 'SYNTHETIC_UNSAVED_SITE')
+  w.vm.formState.uapiApiKey = 'SYNTHETIC_UNSAVED_KEY'
+  const before = JSON.stringify(w.vm.formState)
+  clock.next().resolve(proxyReply('saved'))
+  await settle()
+  clock.next().resolve(proxyReply('failed'))
+  await settle()
+  assert.match(label(), /加载失败/)
+  clock.next().reject(new Error('SYNTHETIC_NOT_TO_BE_SHOWN'))
+  await settle()
+  assert.match(label(), /暂时无法核对/)
+  assert.equal(w.text().includes('SYNTHETIC_NOT_TO_BE_SHOWN'), false)
+  clock.next().resolve({ status: 200, data: { ...proxyReply('active').data, ...detail('UNRELATED'), trustedProxies: ['203.0.113.7'] } })
+  await settle()
+  assert.match(label(), /已生效/)
+  assert.equal(clock.timers.size, 0)
+  assert.deepEqual(readCounts(), reads)
+  assert.equal(JSON.stringify(w.vm.formState) === before, true)
+  assert.equal(w.vm.hasUnsavedChanges, true)
+  assert.equal(field.element.value, '2001:db8::7')
+})
+
+test('SS_PROXY a replacement read, actor switch and unmount retire in-flight responses and pending timers', async t => {
+  const clock = proxyPollFixture(t)
+  const w = await mountPage(A, false)
+  const load = async (status, tag = 'A') => {
+    calls.getSystemSettings.at(-1).resolve({ status: 200, data: { ...detail(tag), ...proxyReply(status).data } })
+    finishLatest(tag)
+    await settle()
+  }
+  await load('saved')
+  const initial = clock.next()
+  w.vm.loadSettings(); await settle(); await load('failed')
+  assert.equal(initial.signal.aborted, true)
+  initial.resolve(proxyReply('active')); await settle()
+  assert.equal(w.vm.proxyStatus, 'failed')
+  const previous = clock.next()
+  user.setStoredCurrentUser(B); await settle()
+  assert.equal(previous.signal.aborted, true)
+  await load('saved', 'B')
+  previous.resolve(proxyReply('active')); await settle()
+  assert.equal(w.vm.proxyStatus, 'saved')
+  const current = clock.next()
+  current.resolve(proxyReply('active', ['203.0.113.88'])); await settle()
+  assert.equal(w.vm.proxyStatus, 'changed')
+  assert.equal(clock.timers.size, 0)
+  assert.equal(w.vm.formState.trustedProxies, '203.0.113.7')
+  w.vm.loadSettings(); await settle(); await load('saved', 'B')
+  const last = clock.next()
+  w.unmount()
+  assert.equal(last.signal.aborted, true)
+  last.resolve(proxyReply('saved')); await settle()
+  assert.equal(clock.timers.size, 0)
+})
+
+test('SS_PROXY a new session in another tab cannot publish the preceding session status', async t => {
+  const clock = proxyPollFixture(t)
+  const w = await mountPage(A, false)
+  calls.getSystemSettings.at(-1).resolve({ status: 200, data: { ...detail('A'), ...proxyReply('saved').data } })
+  finishLatest('A')
+  await settle()
+  const req = clock.next()
+  user.advanceCurrentSessionRevision()
+  req.resolve(proxyReply('active')); await settle()
+  assert.equal(w.vm.proxyStatus, 'saved')
+  assert.equal(clock.timers.size, 0)
+})

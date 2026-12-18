@@ -1,17 +1,16 @@
 package controller
 
 import (
-	"github.com/itihey/tikuAdapter/internal/service"
-	"gorm.io/gorm/clause"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
+	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // securityStatusDB 返回当前数据库句柄；未初始化时返回 nil（调用方降级）。
@@ -101,8 +100,9 @@ func InitialAdminPassword(c *gin.Context) {
 	}
 	var hash string
 	if !input.Skip {
-		password := strings.TrimSpace(input.Password)
-		if validateAdminManagedPassword(password) != nil || util.IsPublicAdminSetupPassword(password) {
+		// Login verifies the exact submitted bytes, including any surrounding whitespace.
+		password := input.Password
+		if validateAdminManagedPassword(password) != nil || util.ValidateBcryptPasswordBytes(password) != nil || util.IsPublicAdminSetupPassword(password) {
 			c.JSON(400, gin.H{"message": "请输入不同于初始密码的新密码，最多 72 字节"})
 			return
 		}

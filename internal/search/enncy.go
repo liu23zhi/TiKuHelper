@@ -31,7 +31,7 @@ func (in *EnncyClient) SearchAnswer(req model.SearchRequest) (answer [][]string,
 		SetQueryParam("title", req.Question).
 		Get("https://tk.enncy.cn/query")
 	if err != nil || post.StatusCode() != 200 {
-		return nil, errors.ErrTargetServerError
+		return nil, channelHTTPFailure(post)
 	}
 	var response enncyResponse
 	err = json.Unmarshal(post.Body(), &response)
@@ -41,6 +41,9 @@ func (in *EnncyClient) SearchAnswer(req model.SearchRequest) (answer [][]string,
 	if response.Code == 1 {
 		ans := strings.Split(response.Data.Answer, "#")
 		return [][]string{ans}, nil
+	}
+	if err := channelBusinessFailure(response.Code, response.Message); err != nil {
+		return nil, err
 	}
 	return nil, errors.ErrTargetNoAnswer
 }

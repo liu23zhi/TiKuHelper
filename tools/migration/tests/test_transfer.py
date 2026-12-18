@@ -6,14 +6,15 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from migration import legacy
+from migration import cli, legacy
 from migration.adapters import Blocked, Connection, Difference, connect
 from migration.adapters.catalog import Column, catalog, sqlite_destination
 from migration.schema import MANIFEST, manifest, validate
@@ -67,7 +68,13 @@ recordEmptyAnswer: true
 jwtSecret: private-marker
 mysql: private-marker
 api:
- - {name: 样例接口 表单请求, enable: false, url: 'https://cx.icodef.com/wyn-nb?v=4', answer: data}
+ - name: 样例接口 表单请求
+   enable: false
+   url: https://cx.icodef.com/wyn-nb?v=4
+   method: POST
+   headers: [{key: Content-Type, value: application/x-www-form-urlencoded}]
+   body: 'question=${question}'
+   answer: data
  - {name: 内网, enable: true, url: 'http://192.168.8.2/q', answer: result.answers.0}
  - {name: 联网, enable: true, url: 'https://qa.example.org/search', answer: data}
 """,
@@ -97,6 +104,102 @@ api:
                 {"内网": 0, "联网": 1},
             )
             self.assertEqual(db.scalar("SELECT count(*) FROM search_account_configs WHERE ai_call_enabled"), 0)
+
+    def test_only_unchanged_disabled_examples_are_skipped(self):
+        config = self.dir / "edited.yaml"
+        for sample in legacy.SAMPLES:
+            self.assertIsNone(legacy.channel(sample))
+            for change in [
+                {"headers": [{"key": "Authorization", "value": "private-marker"}]},
+                {"body": "text=${question}"},
+                {"answer": "answer.0"},
+                {"method": "GET"},
+                {"enable": True},
+            ]:
+                with self.subTest(sample=sample["name"], field=list(change)):
+                    changed = legacy.channel({**sample, **change})
+                    self.assertIsNotNone(changed)
+                    self.assertEqual(changed["direct_enabled"], change.get("enable", False))
+        edited = [
+            {**sample, "headers": [{"key": "Authorization", "value": "private-marker"}]}
+            for sample in legacy.SAMPLES
+        ]
+        config.write_text(json.dumps({"api": edited}), encoding="utf8")
+        entries = legacy.load_rows(config)
+        report = legacy.apply(self.target, entries, write=True)
+        self.assertEqual(report["disabledChannels"], 2)
+        self.assertNotIn("private-marker", json.dumps(report))
+        self.assertFalse(legacy.apply(self.target, entries, write=True)["add"])
+        with connect(self.target) as db:
+            saved = db.run(
+                "SELECT custom_template, direct_enabled, ai_call_enabled FROM search_account_configs"
+            )
+            self.assertEqual(len(saved), 2)
+            for template, direct, ai in saved:
+                self.assertEqual(json.loads(template)["headers"], edited[0]["headers"])
+                self.assertFalse(direct or ai)
+
+    def test_interactive_confirmation_rechecks_source_before_copy(self):
+        # Keep the real SQLite snapshot lifecycle; stub only the other engine.
+        options = cli.parser().parse_args(
+            [
+                "migrate",
+                "--source",
+                "sqlite:" + self.source.database,
+                "--target",
+                "postgresql://localhost/unused",
+            ]
+        )
+        with closing(sqlite3.connect(self.source.database)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("INSERT INTO system_settings(key,value) VALUES('handoff','before')")
+            db.commit()
+        snapshots = []
+
+        def preflight_read(source, *_):
+            checked = validate(source)
+            snapshots.append(source.scalar("SELECT value FROM system_settings WHERE key='handoff'"))
+            return {"source": "sqlite", "target": "fixture", "tables": checked, "rows": 1, "rules": ""}
+
+        def stop_writes(_):
+            with connect(self.source, readonly=False) as db:
+                db.run("UPDATE system_settings SET value='after' WHERE key='handoff'")
+                db.finish(commit=True)
+            return "yes"
+
+        def copy(source, *_):
+            self.assertEqual(source.scalar("SELECT value FROM system_settings WHERE key='handoff'"), "after")
+            return {}
+
+        with (
+            patch.object(cli, "preflight", preflight_read),
+            patch.object(cli, "ask", stop_writes),
+            patch.object(cli, "migrate", copy),
+            redirect_stderr(StringIO()),
+        ):
+            cli.dispatch(options)
+        self.assertEqual(snapshots, ["before", "after"])
+
+    def test_interactive_recheck_blocks_unexpected_schema(self):
+        options = cli.parser().parse_args(
+            [
+                "migrate",
+                "--source",
+                "sqlite:" + self.source.database,
+                "--target",
+                "postgresql://localhost/unused",
+            ]
+        )
+        preview = {"source": "sqlite", "target": "fixture", "tables": {}, "rows": 0, "rules": ""}
+        with (
+            patch.object(cli, "preflight", side_effect=[preview, Blocked("结构变化")]),
+            patch.object(cli, "ask", return_value="yes"),
+            patch.object(cli, "migrate") as copy,
+            redirect_stderr(StringIO()),
+            self.assertRaisesRegex(Blocked, "结构变化"),
+        ):
+            cli.dispatch(options)
+        copy.assert_not_called()
 
     def test_invalid_old_settings_rejected(self):
         for raw in ("0.0.0.0/0", "garbage", "127.0.0.1, bad", "0.0.0.0/1,128.0.0.0/1"):
@@ -179,6 +282,21 @@ api:
             db.run("CREATE TRIGGER custom AFTER INSERT ON tiku BEGIN SELECT 1; END")
             with self.assertRaises(Blocked):
                 catalog(db)
+
+    def test_outbox_names_do_not_exempt_custom_logic(self):
+        for timing, extra in [
+            ("AFTER INSERT", "UPDATE system_settings SET value='modified' WHERE key='handoff';"),
+            ("BEFORE INSERT", ""),
+            ("AFTER UPDATE", ""),
+        ]:
+            with self.subTest(timing=timing), connect(self.source, readonly=False) as db:
+                db.run("CREATE TABLE tiku_index_changes(kind text,row_id int)")
+                db.run(
+                    f"CREATE TRIGGER tiku_es_tiku_insert {timing} ON tiku FOR EACH ROW "
+                    f"BEGIN INSERT INTO tiku_index_changes(kind,row_id) VALUES('tiku',NEW.id); {extra} END"
+                )
+                with self.assertRaisesRegex(Blocked, "触发器"):
+                    validate(db)
 
     def test_sqlite_publication_and_interrupt(self):
         target = Connection("sqlite", str(self.dir / "new.db"))

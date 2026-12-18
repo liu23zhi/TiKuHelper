@@ -59,7 +59,7 @@ func (in *TikuhaiClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 		Post("https://api.tikuhai.com/search")
 
 	if err != nil || resp.StatusCode() != 200 {
-		return nil, errors.ErrTargetServerError
+		return nil, channelHTTPFailure(resp)
 	}
 
 	var res tikuhaiResponse
@@ -69,6 +69,11 @@ func (in *TikuhaiClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 		return nil, errors.ErrParserJSON
 	}
 
+	if res.Code != 200 {
+		if err := channelBusinessFailure(res.Code, res.Msg); err != nil {
+			return nil, err
+		}
+	}
 	switch {
 	case res.Code == 200:
 		var result tikuhaiResult

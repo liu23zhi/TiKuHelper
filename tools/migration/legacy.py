@@ -13,10 +13,29 @@ from urllib.parse import urlsplit
 from .adapters import Blocked, connect, dependency
 from .transfer import clock
 
-SAMPLES = {
-    ("样例接口 json 请求", "http://lyck6.cn/scriptService/api/autoFreeAnswer"),
-    ("样例接口 表单请求", "https://cx.icodef.com/wyn-nb?v=4"),
-}
+# Only the two complete, unmodified templates shipped in both old config.yaml
+# files may be omitted. Never infer that a credential-bearing entry is a sample
+# from its label and endpoint alone.
+SAMPLES = (
+    {
+        "name": "样例接口 json 请求",
+        "enable": False,
+        "url": "http://lyck6.cn/scriptService/api/autoFreeAnswer",
+        "method": "POST",
+        "headers": [{"key": "Content-Type", "value": "application/json"}],
+        "body": '{"question":"${question}"}',
+        "answer": "result.answers.0.0",
+    },
+    {
+        "name": "样例接口 表单请求",
+        "enable": False,
+        "url": "https://cx.icodef.com/wyn-nb?v=4",
+        "method": "POST",
+        "headers": [{"key": "Content-Type", "value": "application/x-www-form-urlencoded"}],
+        "body": "question=${question}",
+        "answer": "data",
+    },
+)
 
 
 def read(path):
@@ -101,7 +120,7 @@ def channel(row):
     enabled = row.get("enable", False)
     if not isinstance(enabled, bool) or not label or len(label) > 128 or re.search(r"[\x00-\x1f]", label):
         raise Blocked("旧渠道名称或启用状态无效。")
-    if not enabled and (label, url) in SAMPLES:
+    if not enabled and row in SAMPLES:
         return None
     u = urlsplit(url)
     if (

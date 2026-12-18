@@ -1110,3 +1110,134 @@ func TestBuildAISearchRequestConfigWithDBSkipsDisabledDefault(t *testing.T) {
 		t.Fatalf("expected disabled default config to be ignored, got %+v", resolved.Config)
 	}
 }
+
+func TestAIKeyFallbackRequiresMatchingServiceEndpoint(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	const base = "https://model.fixture.invalid:9443/service"
+	const model = "test-model"
+	backup := "test-backup"
+	if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{Enabled: true, BaseURL: base + "/", APIKey: "system-key", Model: model, BackupModel: &backup}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, url, key, model, wantKey string
+		system, hasBackup              bool
+	}{
+		{"default", "", "", "", "system-key", true, true},
+		{"normalized endpoint", base + "/", SecretMask, "", "system-key", true, true},
+		{"compatible suffix", base + "/v1/", "", "", "system-key", true, true},
+		{"other host", "https://other.fixture.invalid:9443/service", "", "", "", false, false},
+		{"prefilled key on other host", "https://other.fixture.invalid:9443/service", "system-key", "test-model", "", false, false},
+		{"other path", base + "/other", SecretMask, "", "", false, false},
+		{"other port", "https://model.fixture.invalid/service", "", "", "", false, false},
+		{"other scheme", "http://model.fixture.invalid:9443/service", "", "", "", false, false},
+		{"own key, default parameters", "", "client-key", "", "client-key", false, false},
+		{"own key, other endpoint", "https://other.fixture.invalid", "client-key", "", "client-key", false, false},
+		{"only model override", "", "", "different", "system-key", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := BuildAISearchRequestConfigWithDB(db, url.Values{"url": {tc.url}, "key": {tc.key}, "model": {tc.model}}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Config.APIKey != tc.wantKey || got.UsedDefaultAccount != tc.system || (got.Config.BackupModel != "") != tc.hasBackup || IsAISearchConfigUsable(got.Config) != (tc.wantKey != "") {
+				t.Fatal("unexpected credential source, availability, or backup model")
+			}
+		})
+	}
+}
+
+func TestAIEndpointEditDoesNotSilentlyMoveStoredKey(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	input := UpdateAISearchConfigInput{Enabled: true, BaseURL: "https://a.fixture.invalid/v1", APIKey: "original", Model: "alpha"}
+	if _, err := UpdateAISearchConfigWithDB(db, input); err != nil {
+		t.Fatal(err)
+	}
+	input.BaseURL = "https://b.fixture.invalid/v1"
+	for _, key := range []string{"", SecretMask, "original"} {
+		input.APIKey = key
+		if _, err := UpdateAISearchConfigWithDB(db, input); err != ErrAISearchEndpointKey {
+			t.Fatalf("changing endpoint silently reused stored key: %v", err)
+		}
+	}
+	existing, err := GetAISearchConfigWithDB(db)
+	if err != nil || existing.BaseURL != "https://a.fixture.invalid/v1" || existing.APIKey != "original" {
+		t.Fatal("rejected edit altered the stored account")
+	}
+	input.APIKey = "replacement"
+	if saved, err := UpdateAISearchConfigWithDB(db, input); err != nil || saved.APIKey != "replacement" || saved.BaseURL != input.BaseURL {
+		t.Fatal("explicitly supplied replacement did not take effect")
+	}
+	input.BaseURL = "https://c.fixture.invalid/v1"
+	input.APIKey = ClearSecret
+	if saved, err := UpdateAISearchConfigWithDB(db, input); err != nil || saved.APIKey != "" {
+		t.Fatal("explicit clear failed")
+	}
+}
+
+func TestAIModelDiscoveryDoesNotFollowRedirectOrReuseKeyAcrossEndpoints(t *testing.T) {
+	t.Setenv("TIKU_ALLOW_PRIVATE_OUTBOUND", "true")
+	db := newSearchAccountConfigTestDB(t)
+	var redirected, original atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirected.Add(1)
+		w.Write([]byte(`{"data":[{"id":"unexpected"}]}`))
+	}))
+	defer other.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		original.Add(1)
+		http.Redirect(w, r, other.URL+"/models", http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+	if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{Enabled: true, BaseURL: origin.URL, APIKey: "original", Model: "alpha", ManualModels: []string{"alpha"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []url.Values{{}, {"url": {other.URL}}, {"url": {other.URL}, "key": {"original"}}} {
+		got, err := ListAISearchModelsWithDB(db, q)
+		if err != nil || !reflect.DeepEqual(got, []string{"alpha"}) {
+			t.Fatalf("manual model fallback unavailable: %v", err)
+		}
+	}
+	if original.Load() != 1 || redirected.Load() != 0 {
+		t.Fatalf("model discovery reached the wrong endpoint: original=%d redirected=%d", original.Load(), redirected.Load())
+	}
+}
+
+func TestAIAdminCanChangePathAndModelOnSavedService(t *testing.T) {
+	t.Setenv("TIKU_ALLOW_PRIVATE_OUTBOUND", "true")
+	db := newSearchAccountConfigTestDB(t)
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer original" {
+			t.Error("missing credential for the configured origin")
+		}
+		switch r.URL.Path {
+		case "/compat/models":
+			http.Redirect(w, r, "/compat/v1/models", http.StatusTemporaryRedirect)
+		case "/compat/v1/models":
+			hits.Add(1)
+			w.Write([]byte(`{"data":[{"id":"beta"}]}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	input := UpdateAISearchConfigInput{Enabled: true, BaseURL: server.URL + "/v1", APIKey: "original", Model: "alpha"}
+	if _, err := UpdateAISearchConfigWithDB(db, input); err != nil {
+		t.Fatal(err)
+	}
+	input.BaseURL, input.Model, input.APIKey = server.URL+"/compat", "beta", SecretMask
+	query := url.Values{"url": {input.BaseURL}, "model": {input.Model}, "key": {input.APIKey}}
+	preview, err := BuildAIAdminPreviewWithDB(db, query)
+	if err != nil || preview.Config.APIKey != "original" || preview.Config.BaseURL != input.BaseURL || preview.Config.Model != input.Model {
+		t.Fatal("same-service test request failed")
+	}
+	models, err := ListAISearchModelsWithDB(db, query)
+	if err != nil || !reflect.DeepEqual(models, []string{"beta"}) || hits.Load() != 1 {
+		t.Fatalf("unexpected models %v, calls %d, error %v", models, hits.Load(), err)
+	}
+	saved, err := UpdateAISearchConfigWithDB(db, input)
+	if err != nil || saved.APIKey != "original" || saved.Model != "beta" || saved.BaseURL != input.BaseURL {
+		t.Fatal("same-service save failed")
+	}
+}

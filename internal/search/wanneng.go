@@ -64,7 +64,7 @@ func (in *WannengClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 		SetBody(req).
 		Post(url)
 	if err != nil || resp.StatusCode() != 200 {
-		return nil, errors.ErrTargetServerError
+		return nil, channelHTTPFailure(resp)
 	}
 
 	var res wapiResponse
@@ -73,10 +73,12 @@ func (in *WannengClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 		return nil, errors.ErrTargetServerError
 	}
 	// 不等于0就是请求失败
-	if res.Code != 0 {
-		if res.Code == 429 {
-			return nil, errors.ErrTargetAPIFlow
+	if !res.Result.Success || res.Code != 0 {
+		if err := channelBusinessFailure(res.Code, res.Message); err != nil {
+			return nil, err
 		}
+	}
+	if res.Code != 0 {
 		return nil, errors.ErrTargetServerError
 	}
 	if res.Result.Success {

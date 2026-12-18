@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
@@ -173,6 +174,26 @@ func ScriptCodeOwnsWebHostWithDB(db *gorm.DB, authority, code string) (bool, err
 	return scriptOwnsWebHost(db, host, script)
 }
 
+// A rotated or retired root no longer maps to the current launcher or
+// short URL. Only the original lease may heartbeat/end there. A repeated
+// end can acknowledge a lost response, but can never renew the lease.
+func ScriptLeaseOwnsRetiredHostWithDB(db *gorm.DB, authority, code, authorization, identity, ip string, ending bool) bool {
+	host := normalizeScriptLauncherHost(authority)
+	if host == "" || !isScriptShortCodeSegment(code) || !validScriptLeaseIdentity(identity) {
+		return false
+	}
+	_, lease, err := resolveScriptSession(db, authorization, identity, ending, ip)
+	if err != nil || lease.SourceZoneHash == "" || lease.EndOriginHash != scriptEndOriginHash("https://"+host) {
+		return false
+	}
+	settings, err := GetScriptDomainSettingsWithDB(db)
+	if err != nil || settings.validateHostNotDenied(host) != nil {
+		return false
+	}
+	var matches int64
+	return db.Model(&entity.UserScript{}).Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", lease.ScriptID, code, true).Count(&matches).Error == nil && matches == 1
+}
+
 func ScriptSessionOwnsWebHostWithDB(db *gorm.DB, authority, authorization, identity, ip string) bool {
 	if db == nil || identity == "" {
 		return false
@@ -202,7 +223,7 @@ func scriptOwnsWebHost(db *gorm.DB, host string, script entity.UserScript) (bool
 	if err != nil {
 		return false, err
 	}
-	if settings.validateHostNotDenied(host) != nil || settings.validateLauncherDomain(script) != nil {
+	if settings.validateHostNotDenied(host) != nil || settings.validateIssuerDomain(script) != nil {
 		return false, nil
 	}
 	sameHost := func(address string) bool {
@@ -252,7 +273,19 @@ func ScriptWebHostHasAssignmentWithDB(db *gorm.DB, authority string) (bool, erro
 		return false, err
 	}
 	if owner.ID > 0 {
-		return scriptOwnsWebHost(db, host, owner)
+		if ok, err := scriptOwnsWebHost(db, host, owner); ok || err != nil {
+			return ok, err
+		}
+	}
+	// A browser can still preflight on the pinned origin after replacement.
+	// The actual request must supply the matching lease and identity.
+	var occupied int
+	now := time.Now()
+	check := fresh.Model(&entity.ScriptRunSession{}).Select("1").
+		Where("lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ? AND last_heartbeat_at > ? AND end_origin_hash = ?",
+			now, now.Add(-ScriptHeartbeatTimeout), scriptEndOriginHash("https://"+host)).Limit(1).Scan(&occupied)
+	if check.Error != nil || occupied == 1 {
+		return occupied == 1, check.Error
 	}
 	label, _, _ := strings.Cut(host, ".")
 	if ok, err := ScriptCodeOwnsWebHostWithDB(db, host, label); ok || err != nil {

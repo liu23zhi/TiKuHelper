@@ -39,15 +39,16 @@ type ConfigureScriptShortAuthorizationInput struct {
 }
 
 type ScriptShortAuthorizationView struct {
-	Address   string                      `json:"address"`
-	Command   string                      `json:"command"`
-	Status    string                      `json:"status"`
-	ExpiresAt *time.Time                  `json:"expiresAt,omitempty"`
-	UsedAt    *time.Time                  `json:"usedAt,omitempty"`
-	StartsAt  *time.Time                  `json:"startsAt,omitempty"`
-	MaxUses   int64                       `json:"maxUses"`
-	UsedCount int64                       `json:"usedCount"`
-	Windows   []ScriptAuthorizationWindow `json:"windows,omitempty"`
+	LinkRevision string                      `json:"linkRevision,omitempty"`
+	Address      string                      `json:"address"`
+	Command      string                      `json:"command"`
+	Status       string                      `json:"status"`
+	ExpiresAt    *time.Time                  `json:"expiresAt,omitempty"`
+	UsedAt       *time.Time                  `json:"usedAt,omitempty"`
+	StartsAt     *time.Time                  `json:"startsAt,omitempty"`
+	MaxUses      int64                       `json:"maxUses"`
+	UsedCount    int64                       `json:"usedCount"`
+	Windows      []ScriptAuthorizationWindow `json:"windows,omitempty"`
 }
 
 func scriptShortAuthorizationView(script entity.UserScript) *ScriptShortAuthorizationView {
@@ -161,7 +162,18 @@ func allocateScriptShortAddress(tx *gorm.DB, scriptID int32, input ConfigureScri
 	if err != nil {
 		return "", "", err
 	}
-	if len(settings.Domains) > 0 {
+	if len(settings.Domains) == 0 {
+		// Older consoles send their synthetic same-host path template.
+		// It is never authority to select a different host or protocol.
+		if input.DomainFormat != "" {
+			authority, ok := strings.CutSuffix(input.DomainFormat, "/*")
+			host := normalizeScriptLauncherHost(authority)
+			if !ok || host == "" || host != normalizeScriptLauncherHost(origin.Host) {
+				return "", "", ErrScriptDomainUnavailable
+			}
+			input.DomainFormat = ""
+		}
+	} else {
 		settings.Domains = settings.AllowedShortDomains()
 		if len(settings.Domains) == 0 {
 			return "", "", ErrScriptDomainDenied
@@ -232,9 +244,6 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 			if !script.Enabled || script.EscrowClosingAt != nil || normalizeScriptScheme(script.Scheme) != "https" {
 				return ErrScriptNotFound
 			}
-			if err := validateScriptLaunchActorWithDB(tx, script); err != nil {
-				return err
-			}
 			if err := preservePreviousScriptAddress(tx, script.ShortEntryAddress, scriptAddressShort, script.ID); err != nil {
 				return err
 			}
@@ -261,6 +270,9 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 			if err != nil {
 				return err
 			}
+			if err := validateScriptLaunchActorWithDB(tx, script, address); err != nil {
+				return err
+			}
 			updates["short_entry_address"], updates["short_entry_address_key"], updates["short_entry_expires_at"] = address, key, expires
 			updates["short_entry_starts_at"], updates["short_entry_max_uses"], updates["short_entry_used_count"], updates["short_entry_used_at"] = starts, input.MaxUses, 0, nil
 			updates["short_entry_windows"] = windows
@@ -279,6 +291,7 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 		} else {
 			result.Status = "disabled"
 		}
+		result.LinkRevision = scriptLinkRevision(script)
 		return nil
 	})
 	return result, err
@@ -352,7 +365,7 @@ func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath s
 		if err := tx.First(&owner, script.UserID).Error; err != nil {
 			return err
 		}
-		grant, err = IssueScriptExchangeTokenWithDB(tx, owner, script.ID, ScriptExchangeTokenTTL)
+		grant, err = issueScriptExchangeTokenAt(tx, owner, script.ID, ScriptExchangeTokenTTL, address)
 		if err != nil {
 			return err
 		}

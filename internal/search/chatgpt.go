@@ -623,9 +623,40 @@ func EffectiveAISearchPrompt(prompt string) string {
 	return trimmed
 }
 
+// SameModelOrigin allows compatible paths on a service without treating a
+// different port, scheme or subdomain as the same credential destination.
+func SameModelOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil || a.User != nil || b.User != nil || a.Hostname() == "" || (a.Scheme != "https" && a.Scheme != "http") || a.Scheme != b.Scheme || !strings.EqualFold(a.Hostname(), b.Hostname()) {
+		return false
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if u.Scheme == "https" {
+			return "443"
+		}
+		return "80"
+	}
+	return port(a) == port(b)
+}
+
+// NewModelHTTPClient keeps model discovery and generation on the selected
+// origin. Preserve the standard redirect limit for same-service redirects.
+func NewModelHTTPClient(timeout time.Duration) *http.Client {
+	client := util.NewSafeHTTPClient(timeout)
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || !SameModelOrigin(req.URL, via[0].URL) {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	return client
+}
+
 // getHTTPClient returns an HTTP client without a response deadline for the AI stream.
 func (in *ChatGptClient) getHTTPClient() *resty.Client {
-	client := util.NewSafeHTTPClient(0)
+	client := NewModelHTTPClient(0)
 	if transport, ok := client.Transport.(*http.Transport); ok {
 		transport.ResponseHeaderTimeout = aiSearchFirstTokenTimeout
 	}

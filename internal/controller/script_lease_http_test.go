@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -95,4 +96,119 @@ func TestManagedScriptTLSActivationAndHeartbeatWire(t *testing.T) {
 	if response.StatusCode != 401 {
 		t.Fatalf("wrong run identity returned %d", response.StatusCode)
 	}
+}
+
+func TestLeaseSurvivesDifferentReservedLauncherAndRotatedShortHost(t *testing.T) {
+	db := newSearchControllerTestDB(t)
+	t.Cleanup(func() { _ = service.ConfigureSiteHosts(nil) })
+	owner := seedControllerUser(t, db, 0, "lease-root-owner", "user")
+	admin := seedControllerUser(t, db, 0, "lease-root-admin", "admin")
+	if err := db.Model(&owner).Updates(map[string]any{"balance": 100, "phone": "13800000000", "wechat_id": "lease-root-owned-fixture"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	version, err := service.UploadScriptVersionWithDB(db, admin, "test", "fixture.exe", []byte("MZsynthetic"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := service.ScriptDomainSettings{Domains: []string{"*.lease.example"}}
+	if _, err = service.UpdateScriptDomainSettingsWithDB(db, policy); err != nil {
+		t.Fatal(err)
+	}
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{Name: "lease root", VersionID: version.ID, DomainFormat: "*.lease.example", LauncherOrigin: &service.ScriptLauncherOrigin{Host: "console.example", HTTPS: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, _ := url.Parse(item.DownloadURL)
+	const host = "entry.lease.example"
+	view, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, service.ConfigureScriptShortAuthorizationInput{Enabled: true, Address: host, DurationMinutes: 15, MaxUses: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, grant, err := service.IssueScriptShortExchangeTokenWithDB(db, host, "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchange, err := service.ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := strings.Repeat("3", 64)
+	lease, err := service.ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, exchange.ActivationToken, identity, "127.0.0.1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := scriptDB
+	scriptDB = func() *gorm.DB { return db }
+	t.Cleanup(func() { scriptDB = previous })
+	r := gin.New()
+	r.Use(ScriptHostBoundary(db))
+	r.POST("/api/script-command/:shortCode/heartbeat", HeartbeatScriptRunSession)
+	r.POST("/api/script-command/:shortCode/end", EndScriptRunSession)
+	post := func(code, action, id string, want int) {
+		t.Helper()
+		q := httptest.NewRequest("POST", "https://"+host+"/api/script-command/"+code+"/"+action, nil)
+		q.RemoteAddr = "127.0.0.1:1024"
+		q.Header.Set("Authorization", "Bearer "+lease.Token)
+		q.Header.Set("X-Script-Identity", id)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, q)
+		if rec.Code != want {
+			t.Fatalf("%s received %d, want %d", action, rec.Code, want)
+		}
+	}
+	post(item.ShortCode, "heartbeat", identity, 200)
+	hosts := []string{full.Host}
+	if _, err = service.UpdateSystemSettingDetailWithDB(db, service.UpdateSystemSettingInput{SiteHosts: &hosts}); err != nil {
+		t.Fatal(err)
+	}
+	post(item.ShortCode, "heartbeat", identity, 200)
+	if _, err := service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, full.Host, "/", 0); err == nil {
+		t.Fatal("reserved root started a new client")
+	}
+	rows, err := service.ListUserScriptsWithDB(db, owner, false)
+	if err != nil || len(rows) != 1 || rows[0].LauncherAuthorization.Status != "replacement_required" || rows[0].ShortAuthorization.Status != "active" {
+		t.Fatal("wrong link paused", err)
+	}
+	if view.LinkRevision == "" || view.LinkRevision != rows[0].LinkRevision {
+		t.Fatal("stale revision after configuration")
+	}
+	fresh, err := service.ReplaceScriptLinkWithDB(db, owner, item.ID, service.ReplaceScriptLinkInput{Kind: "launcher", Revision: view.LinkRevision})
+	if err != nil || fresh.DownloadURL == item.DownloadURL || fresh.DownloadURL == "" || fresh.ShortEntryUsedCount != 1 {
+		t.Fatal("launcher replacement failed", err)
+	}
+	if _, err = service.ReplaceScriptLinkWithDB(db, owner, item.ID, service.ReplaceScriptLinkInput{Kind: "short", Revision: fresh.LinkRevision, Address: "new.lease.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = service.IssueScriptShortExchangeTokenWithDB(db, host, "/"); err == nil {
+		t.Fatal("old short host can start a new client")
+	}
+	preflight := func(want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodOptions, "https://"+host+"/api/search/health", nil)
+		req.Header.Set("Origin", "https://console.example")
+		req.Header.Set("Access-Control-Request-Method", http.MethodGet)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("lease preflight got %d, want %d", rec.Code, want)
+		}
+	}
+	preflight(204)
+	post(item.ShortCode, "heartbeat", identity, 200)
+	post("other", "heartbeat", identity, 404)
+	post(item.ShortCode, "heartbeat", strings.Repeat("4", 64), 404)
+	post(item.ShortCode, "end", strings.Repeat("4", 64), 404)
+	policy.DeniedDomains = []string{host}
+	if _, err = service.UpdateScriptDomainSettingsWithDB(db, policy); err != nil {
+		t.Fatal(err)
+	}
+	post(item.ShortCode, "heartbeat", identity, 404)
+	policy.DeniedDomains = []string{}
+	if _, err = service.UpdateScriptDomainSettingsWithDB(db, policy); err != nil {
+		t.Fatal(err)
+	}
+	post(item.ShortCode, "end", identity, 204)
+	post(item.ShortCode, "end", identity, 204)
+	post(item.ShortCode, "heartbeat", identity, 404)
+	preflight(404)
 }

@@ -60,11 +60,16 @@ type channelOutcome struct {
 
 // Execute requests concurrently but aggregate in configuration order. A
 // provider can contribute multiple complete groups and only one direct fee.
-func runSearchProviders(resolved resolvedSearchRequestContext, req model.SearchRequest, use string, aiEnabled bool, failures *searchFailureCollector) channelOutcome {
+func runSearchProviders(resolved resolvedSearchRequestContext, req model.SearchRequest, use string, aiEnabled, record bool, failures *searchFailureCollector) channelOutcome {
 	out := channelOutcome{direct: []string{}}
 	if resolved.AccessTokenID > 0 && shouldEnableNormalSearchProvider(resolved, use, searchBillingProviderLocal) {
 		failures.beginAttempt()
-		local, err := defaultDBSearchProvider()(req)
+		localReq := req
+		if !record {
+			// The local adapter may enrich an existing row with Extra on a hit.
+			localReq.Extra = ""
+		}
+		local, err := defaultDBSearchProvider()(localReq)
 		if err != nil {
 			failures.record(resolved, searchBillingProviderLocal, err)
 		} else {

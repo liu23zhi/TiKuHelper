@@ -185,7 +185,12 @@ func validateScriptLauncherDomainWithDB(db *gorm.DB, script entity.UserScript, l
 	if err != nil {
 		return err
 	}
-	if err := settings.validateLauncherDomain(script); err != nil {
+	if len(launchAddresses) == 0 || launchAddresses[0] == "" {
+		return settings.validateLauncherDomain(script)
+	}
+	// A distinct short entry is subject to its own site reservation.
+	// Keep the issuer allow-list and explicit administrator denials.
+	if err := settings.validateIssuerDomain(script); err != nil {
 		return err
 	}
 	for _, address := range launchAddresses {
@@ -199,7 +204,28 @@ func validateScriptLauncherDomainWithDB(db *gorm.DB, script entity.UserScript, l
 }
 
 func (settings ScriptDomainSettings) validateLauncherDomain(script entity.UserScript) error {
-	if err := settings.validateAddressNotDenied(BuildScriptCommandURL(script)); err != nil {
+	if scriptLauncherRootReserved(script) {
+		return fmt.Errorf("%w：主站域名保留，不能分配为脚本子域名", ErrScriptDomainDenied)
+	}
+	return settings.validateIssuerDomain(script)
+}
+
+func scriptLauncherRootReserved(script entity.UserScript) bool {
+	if !script.UseWildcardDomain || SiteHostsEmpty() {
+		return false
+	}
+	origin, err := url.Parse(ScriptCommandOrigin(script))
+	return err == nil && IsConfiguredSiteAuthority(origin.Host)
+}
+
+// Only initiating a new run on the launcher root needs ownership of that
+// root. A reservation is not an administrative ban or a lease revocation.
+func (settings ScriptDomainSettings) validateIssuerDomain(script entity.UserScript) error {
+	address, err := url.Parse(BuildScriptCommandURL(script))
+	if err != nil || address.Host == "" {
+		return ErrScriptDomainUnavailable
+	}
+	if err := settings.validateHostNotDenied(address.Host); err != nil {
 		return err
 	}
 	if script.LauncherLocator == nil {
@@ -208,10 +234,6 @@ func (settings ScriptDomainSettings) validateLauncherDomain(script entity.UserSc
 	formats := settings.issuerPolicy().Formats()
 	if len(formats) == 0 {
 		return nil
-	}
-	address, err := url.Parse(BuildScriptCommandURL(script))
-	if err != nil {
-		return ErrScriptDomainUnavailable
 	}
 	for _, format := range formats {
 		if scriptDomainEntryCovers(format, address.Host, address.Path) {

@@ -53,13 +53,16 @@ func (in *AidianClient) SearchAnswer(req model.SearchRequest) (answer [][]string
 		Post(url)
 
 	if err != nil || resp.StatusCode()/100 != 2 {
-		return nil, errors.ErrTargetServerError
+		return nil, channelHTTPFailure(resp)
 	}
 	var res response
 
 	err = json.Unmarshal(resp.Body(), &res)
 	if err != nil {
 		return answer, errors.ErrParserJSON
+	}
+	if err := channelBusinessFailure(res.Code, res.Msg); err != nil {
+		return nil, err
 	}
 	for _, q := range res.QList {
 		q.Options = util.FormatOptions(q.Options, req.Type)

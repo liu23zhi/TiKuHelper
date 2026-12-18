@@ -35,7 +35,8 @@ func TestDBTikuSearchToolReturnsCoexistingUnverifiedEvidence(t *testing.T) {
 	question := "光合作用的主要产物是什么？"
 	options := []string{"A. 氧气", "B. 二氧化碳", "C. 氮气"}
 	encodedOptions, _ := json.Marshal(options)
-	encodedAnswer, _ := json.Marshal([]string{"A"})
+	// A single bare letter is intentionally ambiguous for single choice.
+	encodedAnswer, _ := json.Marshal([]string{"氧气"})
 	hash := util.BuildTikuHashCandidates(question, options, 0)[0]
 	if err := db.Create(&entity.Tiku{Question: question, Type: 0, Options: string(encodedOptions), Answer: string(encodedAnswer), Hash: hash, SourceName: "AI 搜索"}).Error; err != nil {
 		t.Fatal(err)

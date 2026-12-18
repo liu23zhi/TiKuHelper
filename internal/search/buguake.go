@@ -35,7 +35,7 @@ func (in *BuguakeClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 		SetQueryParam("pn", "0").
 		Get("https://easylearn.baidu.com/edu-web-go/bgk/searchlist")
 	if err != nil || resp.StatusCode()/100 != 2 {
-		return answer, errors.ErrTargetServerError
+		return answer, channelHTTPFailure(resp)
 	}
 
 	if !gjson.ValidBytes(resp.Body()) {

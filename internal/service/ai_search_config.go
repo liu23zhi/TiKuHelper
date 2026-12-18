@@ -340,6 +340,8 @@ func GetAISearchConfigWithDB(db *gorm.DB) (AISearchConfigView, error) {
 	return buildAISearchConfigView(db, config)
 }
 
+var ErrAISearchEndpointKey = errors.New("更换 AI 服务地址时，请为新地址填写密钥或明确清空旧密钥")
+
 func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (AISearchConfigView, error) {
 	if err := validateAISearchCountInputs(input.MaxAISearchModelCalls, input.MaxAISearches, input.MaxAISearchRetries, input.MaxAIWebReads); err != nil {
 		return AISearchConfigView{}, err
@@ -352,6 +354,21 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 		if price < 0 || math.IsNaN(price) || math.IsInf(price, 0) {
 			return AISearchConfigView{}, errors.New("联网搜索单价必须是大于或等于 0 的有效金额")
 		}
+	}
+	config, _, err := getAISearchConfigRecord(db)
+	if err != nil {
+		return AISearchConfigView{}, err
+	}
+	if config.Provider == "" {
+		config.Provider = aiSearchAccountProvider
+	}
+	// Validate before changing any prices. Blank and masked inputs preserve
+	// credentials only when editing the same normalized service endpoint.
+	endpoint := normalizeAISearchBaseURL(input.BaseURL)
+	key := mergeSecretInput(input.APIKey, config.APIKey)
+	preserveKey := key != "" && strings.TrimSpace(key) == strings.TrimSpace(config.APIKey)
+	if preserveKey && endpoint != normalizeAISearchBaseURL(config.BaseURL) && !sameAISearchEndpoint(endpoint, config.BaseURL, true) {
+		return AISearchConfigView{}, ErrAISearchEndpointKey
 	}
 	if input.WebReadPricePerCall != nil {
 		if err := SetWebReadPricePerCallWithDB(db, *input.WebReadPricePerCall); err != nil {
@@ -368,13 +385,6 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 	if err := SetAIStagedTokenBillingSettingsWithDB(db, input.EnableAIStagedTokenBilling, input.SmoothAIStagedTokenMultiplier, input.StagedTokenMultiplierPoints); err != nil {
 		return AISearchConfigView{}, err
 	}
-	config, _, err := getAISearchConfigRecord(db)
-	if err != nil {
-		return AISearchConfigView{}, err
-	}
-	if config.Provider == "" {
-		config.Provider = aiSearchAccountProvider
-	}
 
 	manualModels := normalizeAISearchManualModels(input.ManualModels)
 	manualModelsJSON, err := marshalAISearchManualModels(manualModels)
@@ -383,8 +393,8 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 	}
 
 	config.Enabled = input.Enabled
-	config.BaseURL = normalizeAISearchBaseURL(input.BaseURL)
-	config.APIKey = mergeSecretInput(input.APIKey, config.APIKey)
+	config.BaseURL = endpoint
+	config.APIKey = key
 	config.Model = strings.TrimSpace(input.Model)
 	if input.BackupModel != nil {
 		config.BackupModel = strings.TrimSpace(*input.BackupModel)
@@ -432,7 +442,35 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 	return buildAISearchConfigView(db, config)
 }
 
+// Admins can change the compatible API path on their configured service.
+// Ordinary requests may only inherit a key for the original API base (with
+// the same optional /v1 suffix supported by the inference and model clients).
+func sameAISearchEndpoint(target, saved string, adminPreview bool) bool {
+	a, err := url.Parse(target)
+	if err != nil {
+		return false
+	}
+	b, err := url.Parse(saved)
+	if err != nil || !internalsearch.SameModelOrigin(a, b) {
+		return false
+	}
+	base := func(u *url.URL) string { return strings.TrimSuffix(strings.TrimRight(u.EscapedPath(), "/"), "/v1") }
+	return adminPreview || (base(a) == base(b) && a.RawQuery == b.RawQuery && a.Fragment == b.Fragment)
+}
+
+func BuildAIAdminPreviewWithDB(db *gorm.DB, query url.Values) (ResolvedAISearchConfig, error) {
+	return buildAISearchRequestConfig(db, query, true, true, true)
+}
+
 func BuildAISearchRequestConfigWithDB(db *gorm.DB, query url.Values, allowDefaultAccount bool, explicitConfigAllowed ...bool) (ResolvedAISearchConfig, error) {
+	allowExplicit := allowDefaultAccount
+	if len(explicitConfigAllowed) > 0 {
+		allowExplicit = explicitConfigAllowed[0]
+	}
+	return buildAISearchRequestConfig(db, query, allowDefaultAccount, allowExplicit, false)
+}
+
+func buildAISearchRequestConfig(db *gorm.DB, query url.Values, allowDefaultAccount, allowExplicitConfig, adminPreview bool) (ResolvedAISearchConfig, error) {
 	if !IsSearchProviderCallEnabledWithDB(db, aiSearchAccountProvider) {
 		return ResolvedAISearchConfig{}, nil
 	}
@@ -459,10 +497,6 @@ func BuildAISearchRequestConfigWithDB(db *gorm.DB, query url.Values, allowDefaul
 			ContextCompressionOrder:          append([]string(nil), compression.Order...),
 		},
 	}
-	allowExplicitConfig := allowDefaultAccount
-	if len(explicitConfigAllowed) > 0 {
-		allowExplicitConfig = explicitConfigAllowed[0]
-	}
 	if allowExplicitConfig {
 		resolved.Config.BaseURL = normalizeAISearchBaseURL(query.Get("url"))
 		resolved.Config.APIKey = normalizeAISearchSecretInput(query.Get("key"))
@@ -473,38 +507,30 @@ func BuildAISearchRequestConfigWithDB(db *gorm.DB, query url.Values, allowDefaul
 	if err != nil {
 		return resolved, err
 	}
-	if !exists || !defaultConfig.Enabled {
-		return resolved, nil
+	savedEndpoint := normalizeAISearchBaseURL(defaultConfig.BaseURL)
+	matches := resolved.Config.BaseURL == "" || sameAISearchEndpoint(resolved.Config.BaseURL, savedEndpoint, adminPreview)
+	// The admin form can submit the key it just loaded while previewing
+	// a different endpoint. Do not treat that value as a new credential.
+	if !matches && resolved.Config.APIKey == strings.TrimSpace(defaultConfig.APIKey) {
+		resolved.Config.APIKey = ""
 	}
-	if !allowDefaultAccount {
+	if !exists || !defaultConfig.Enabled || !allowDefaultAccount {
 		return resolved, nil
 	}
 
-	usedDefault := false
+	// Only the source of the credential determines who pays the model.
+	// Never send a stored credential to a caller-selected service or API path.
 	if resolved.Config.BaseURL == "" {
-		resolved.Config.BaseURL = normalizeAISearchBaseURL(defaultConfig.BaseURL)
-		if resolved.Config.BaseURL != "" {
-			usedDefault = true
-		}
+		resolved.Config.BaseURL = savedEndpoint
 	}
-	if resolved.Config.APIKey == "" {
+	if resolved.Config.APIKey == "" && savedEndpoint != "" && matches {
 		resolved.Config.APIKey = strings.TrimSpace(defaultConfig.APIKey)
-		if resolved.Config.APIKey != "" {
-			usedDefault = true
-		}
+		resolved.UsedDefaultAccount = resolved.Config.APIKey != ""
 	}
 	if resolved.Config.Model == "" {
 		resolved.Config.Model = strings.TrimSpace(defaultConfig.Model)
-		if resolved.Config.Model != "" {
-			usedDefault = true
-		}
 	}
-	// A backup model belongs to the saved account. Explicit endpoint/key
-	// overrides must not silently inherit it from another provider account.
-	storedAccount := normalizeAISearchBaseURL(resolved.Config.BaseURL) == normalizeAISearchBaseURL(defaultConfig.BaseURL) &&
-		strings.TrimSpace(resolved.Config.APIKey) == strings.TrimSpace(defaultConfig.APIKey) &&
-		strings.TrimSpace(resolved.Config.Model) == strings.TrimSpace(defaultConfig.Model)
-	if storedAccount {
+	if resolved.UsedDefaultAccount && resolved.Config.Model == strings.TrimSpace(defaultConfig.Model) {
 		resolved.Config.BackupModel = strings.TrimSpace(defaultConfig.BackupModel)
 		if resolved.Config.BackupModel == resolved.Config.Model {
 			resolved.Config.BackupModel = ""
@@ -513,7 +539,6 @@ func BuildAISearchRequestConfigWithDB(db *gorm.DB, query url.Values, allowDefaul
 	resolved.Config.Prompt = internalsearch.EffectiveAISearchPrompt(defaultConfig.Prompt)
 	resolved.Config.Temperature = 0
 	resolved.Config.TopP = 0
-	resolved.UsedDefaultAccount = usedDefault
 
 	return resolved, nil
 }
@@ -531,7 +556,7 @@ func IsAISearchConfigUsable(config AISearchRequestConfig) bool {
 }
 
 func ListAISearchModelsWithDB(db *gorm.DB, query url.Values) ([]string, error) {
-	resolved, err := BuildAISearchRequestConfigWithDB(db, query, true)
+	resolved, err := BuildAIAdminPreviewWithDB(db, query)
 	if err != nil {
 		return nil, err
 	}
@@ -691,7 +716,7 @@ func requestRemoteAISearchModels(endpoint string, apiKey string) ([]string, int,
 		httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(apiKey))
 	}
 
-	httpClient := util.NewSafeHTTPClient(15 * time.Second)
+	httpClient := internalsearch.NewModelHTTPClient(15 * time.Second)
 	resp, err := util.DoReadOnlyWithRetry(httpClient, httpReq)
 	if err != nil {
 		return nil, 0, err
@@ -701,7 +726,7 @@ func requestRemoteAISearchModels(endpoint string, apiKey string) ([]string, int,
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, resp.StatusCode, errors.New("remote ai models endpoint not found")
 	}
-	if resp.StatusCode >= http.StatusBadRequest {
+	if resp.StatusCode/100 != 2 {
 		return nil, resp.StatusCode, errors.New("remote ai models request failed")
 	}
 

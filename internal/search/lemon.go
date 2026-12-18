@@ -39,7 +39,7 @@ func (in *LemonClient) SearchAnswer(req model.SearchRequest) (answer [][]string,
 		}).
 		Post("https://api.lemtk.xyz/api/v1/mcx")
 	if err != nil || post.StatusCode() != 200 {
-		return nil, errors.ErrTargetServerError
+		return nil, channelHTTPFailure(post)
 	}
 
 	var response lemonResp
@@ -50,6 +50,9 @@ func (in *LemonClient) SearchAnswer(req model.SearchRequest) (answer [][]string,
 	if response.Code == 1000 {
 		ans := strings.Split(response.Data.Answer, "#")
 		return [][]string{ans}, nil
+	}
+	if err := channelBusinessFailure(response.Code, response.Msg); err != nil {
+		return nil, err
 	}
 	return nil, errors.ErrTargetNoAnswer
 }

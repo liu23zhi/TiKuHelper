@@ -127,3 +127,19 @@ func TestAISearchConfigTestReturnsDebugPayloadForAdmin(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", response.Usage)
 	}
 }
+
+func TestAISearchConnectivityDoesNotReportMissingCredentialsAsSuccess(t *testing.T) {
+	prior := runAISearchDebug
+	t.Cleanup(func() { runAISearchDebug = prior })
+	runAISearchDebug = func(aiSearchTestInput) ([][]string, internalsearch.AISearchDebugResult, error) {
+		return nil, internalsearch.AISearchDebugResult{}, errAITestAccount
+	}
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/ai-search-config/test", bytes.NewBufferString(`{"baseUrl":"https://new.fixture.invalid/v1"}`))
+	ctx.Set("user", &entity.User{ID: 1, Role: "admin", Status: "enabled"})
+	TestAISearchConfig(ctx)
+	if recorder.Code != http.StatusBadRequest || !bytes.Contains(recorder.Body.Bytes(), []byte(errAITestAccount.Error())) {
+		t.Fatalf("missing key incorrectly reported as success: %d", recorder.Code)
+	}
+}

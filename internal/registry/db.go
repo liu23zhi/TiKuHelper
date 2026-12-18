@@ -1224,10 +1224,7 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 
 	ensureAccountDomainDefaults(db)
 	if db.Dialector.Name() == "postgres" {
-		// The built-in admin has explicit id=1. Do not rewind sequences imported from other databases.
-		if err := db.Exec(`SELECT setval(pg_get_serial_sequence('users','id'),
-            (SELECT MAX(id) FROM users), true)
-            WHERE COALESCE(pg_sequence_last_value(pg_get_serial_sequence('users','id')::regclass),0) < (SELECT MAX(id) FROM users)`).Error; err != nil {
+		if err := advancePostgresUserSequence(db); err != nil {
 			logger.FatalLog(err)
 		}
 	}

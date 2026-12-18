@@ -28,6 +28,8 @@ type aiSearchTestInput struct {
 	requestContext context.Context
 }
 
+var errAITestAccount = errors.New("请为当前 AI 服务地址填写密钥和测试模型")
+
 var runAISearchDebug = func(input aiSearchTestInput) ([][]string, internalsearch.AISearchDebugResult, error) {
 	query := url.Values{}
 	if strings.TrimSpace(input.BaseURL) != "" {
@@ -40,9 +42,14 @@ var runAISearchDebug = func(input aiSearchTestInput) ([][]string, internalsearch
 		query.Set("model", strings.TrimSpace(input.Model))
 	}
 
-	resolved, err := service.BuildAISearchRequestConfigWithDB(withDatabasePriority(manager.GetManager().GetDB(), input.requestContext, dbqueue.PriorityLow), query, true)
+	resolved, err := service.BuildAIAdminPreviewWithDB(withDatabasePriority(manager.GetManager().GetDB(), input.requestContext, dbqueue.PriorityLow), query)
 	if err != nil {
 		return nil, internalsearch.AISearchDebugResult{}, err
+	}
+	// An incomplete client returns an empty result without dispatching.
+	// Never report that as a successful connectivity check.
+	if !service.IsAISearchConfigUsable(resolved.Config) {
+		return nil, internalsearch.AISearchDebugResult{}, errAITestAccount
 	}
 	client := &internalsearch.ChatGptClient{
 		Context:               input.requestContext,
@@ -142,6 +149,10 @@ func TestAISearchConfig(c *gin.Context) {
 	clearAIResponseWriteDeadline(c)
 	input.requestContext = c.Request.Context()
 	answers, debug, err := runAISearchDebug(input)
+	if errors.Is(err, errAITestAccount) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
 	note := ""
 	if err != nil {
 		if !errors.Is(err, pkgerrors.ErrTargetNoAnswer) {
@@ -199,7 +210,7 @@ func UpdateAISearchConfig(c *gin.Context) {
 
 	config, err := updateAISearchConfig(input)
 	if err != nil {
-		if errors.Is(err, service.ErrAIContextCompressionSettingsInvalid) || errors.Is(err, service.ErrInvalidAISearchCount) {
+		if errors.Is(err, service.ErrAIContextCompressionSettingsInvalid) || errors.Is(err, service.ErrInvalidAISearchCount) || errors.Is(err, service.ErrAISearchEndpointKey) {
 			c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 			return
 		}

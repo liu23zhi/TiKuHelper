@@ -45,12 +45,16 @@ func (in *IcodefClient) SearchAnswer(req model.SearchRequest) (answer [][]string
 		return answer, nil
 	}
 
-	post, err := channelRequest(in.getHTTPClient(), req).
+	return queryIcodef(in.getHTTPClient(), req)
+}
+
+func queryIcodef(client *resty.Client, req model.SearchRequest) ([][]string, error) {
+	post, err := channelRequest(client, req).
 		SetFormData(map[string]string{
 			"question": req.Question,
 		}).Post("https://cx.icodef.com/wyn-nb?v=4")
 	if err != nil || post.StatusCode()/100 != 2 {
-		return nil, errors.ErrTargetServerError
+		return nil, channelHTTPFailure(post)
 	}
 
 	var r iapiResponse
@@ -59,6 +63,9 @@ func (in *IcodefClient) SearchAnswer(req model.SearchRequest) (answer [][]string
 		return nil, errors.ErrTargetServerError
 	}
 	if r.Code != 1 {
+		if err := channelBusinessFailure(r.Code, r.Msg); err != nil {
+			return nil, err
+		}
 		return nil, errors.ErrTargetNoAnswer
 	}
 	ans := strings.Split(r.Data, "#")

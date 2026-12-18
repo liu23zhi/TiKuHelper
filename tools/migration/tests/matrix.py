@@ -11,10 +11,12 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
-from migration.adapters import Connection, connect
+from migration import cli as entrypoint
+from migration.adapters import Blocked, Connection, connect
 from migration.schema import validate
 
 KINDS = ("sqlite", "mysql", "mariadb", "postgres")
@@ -71,6 +73,11 @@ def fresh(kind, work):
 def seed(dsn):
     with connect(Connection.parse(dsn), readonly=False) as db:
         validate(db)
+        # Force a difference between MAX(id) and the actual allocation boundary.
+        db.run("INSERT INTO users(username,password) VALUES('deleted_user','test-only')")
+        if db.scalar("SELECT id FROM users WHERE username='deleted_user'") != 2:
+            raise AssertionError("首次注册自增值应为 2")
+        db.run("DELETE FROM users WHERE username='deleted_user'")
         db.run("UPDATE users SET balance=-1.250001,gift_balance=2.1,nickname='测试🥭' WHERE id=1")
         db.run(
             "INSERT INTO access_tokens(user_id,name,token_hash,token_prefix,total_quota_limit) "
@@ -98,6 +105,54 @@ def seed(dsn):
         db.finish(commit=True)
 
 
+def interactive_handoff(source, target, work):
+    # Use a separate target. The source is this test's SQLite WAL fixture.
+    # Commit an update between the preview and the stop confirmation.
+    def stop_writes(prompt):
+        if "停止源库写入" not in prompt:
+            raise AssertionError("未进入停写确认")
+        with connect(Connection.parse(source), readonly=False) as writer:
+            if writer.scalar("PRAGMA journal_mode").lower() != "wal":
+                raise AssertionError("停写测试需使用 WAL 数据库")
+            writer.run("UPDATE users SET nickname='已停写' WHERE id=1")
+            writer.finish(commit=True)
+        return "yes"
+
+    with patch.dict(os.environ, SOURCE=source, TARGET=target), patch.object(entrypoint, "ask", stop_writes):
+        args = entrypoint.parser().parse_args(["migrate", "--source-env", "SOURCE", "--target-env", "TARGET"])
+        report = entrypoint.dispatch(args)
+    with connect(Connection.parse(target)) as db:
+        if db.scalar("SELECT nickname FROM users WHERE id=1") != "已停写":
+            raise AssertionError("确认停写前的最后更新丢失")
+    cli(work, "verify", source, target, "--source-env", "SOURCE", "--target-env", "TARGET")
+    print(f"交互预览后提交更新、确认停写、独立复验 {len(report['tables'])} 表通过", flush=True)
+
+
+def check_modified_triggers(sources):
+    # Mutate only the matrix's disposable source databases after all copies.
+    for kind, dsn in sources.items():
+        with connect(Connection.parse(dsn), readonly=False) as db:
+            if kind == "postgres":
+                db.run("""CREATE OR REPLACE FUNCTION tiku_es_capture() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                    INSERT INTO tiku_index_changes(kind,row_id) VALUES(TG_ARGV[0], NEW.id);
+                    UPDATE users SET nickname='modified' WHERE id=1;
+                    RETURN NULL; END; $$""")
+            else:
+                db.run("DROP TRIGGER tiku_es_tiku_insert")
+                db.run("""CREATE TRIGGER tiku_es_tiku_insert AFTER INSERT ON tiku FOR EACH ROW BEGIN
+                    INSERT INTO tiku_index_changes(kind,row_id) VALUES ('tiku', NEW.id);
+                    UPDATE users SET nickname='modified' WHERE id=1; END""")
+            try:
+                validate(db)
+            except Blocked as exc:
+                if "触发器" not in str(exc):
+                    raise
+            else:
+                raise AssertionError(f"{kind} 未拒绝同名自定义触发器或函数")
+    print("四种数据库均拒绝同名且带额外写入的触发器或函数", flush=True)
+
+
 def run(binary, work):
     settings = work / "旧设置.yaml"
     settings.write_text(
@@ -109,6 +164,13 @@ api:
    url: http://192.168.1.3/api
    enable: true
    method: GET
+   answer: data
+ - name: 样例接口 表单请求
+   enable: false
+   url: https://cx.icodef.com/wyn-nb?v=4
+   method: POST
+   headers: [{key: Authorization, value: sensitive-fixture}]
+   body: 'question=${question}'
    answer: data
 """,
         encoding="utf8",
@@ -135,6 +197,8 @@ api:
         check=True,
     )
 
+    interactive_handoff(sources["sqlite"], fresh("postgres", work), work)
+
     def exercise(pair):
         src, tgt = pair
         source = sources[src]
@@ -149,7 +213,9 @@ api:
         if not any(w in duplicate["error"] for w in ["不是空库", "已存在"]):
             raise AssertionError("目标非空应被拒绝。")
         with connect(Connection.parse(target)) as db:
-            if db.scalar(f"SELECT COUNT(*) FROM system_settings WHERE {db.quote('key')}='tiku_index_namespace_v1'"):
+            if db.scalar(
+                f"SELECT COUNT(*) FROM system_settings WHERE {db.quote('key')}='tiku_index_namespace_v1'"
+            ):
                 raise AssertionError("不能复制旧 ES 实例状态")
         with connect(Connection.parse(target), readonly=False) as db:
             db.run("UPDATE users SET balance = balance + 1 WHERE id = 1")
@@ -160,6 +226,7 @@ api:
         with connect(Connection.parse(target), readonly=False) as db:
             db.run("UPDATE users SET balance = -1.250001 WHERE id = 1")
             db.finish(commit=True)
+
         def key_state(dsn):
             with connect(Connection.parse(dsn)) as db:
                 keys = db.run(
@@ -176,6 +243,11 @@ api:
             invoke(binary, work, target, insert=i == 1)
             if expected_keys != key_state(target):
                 raise AssertionError("同版本迁移或重启更改了密钥")
+        with connect(Connection.parse(target), readonly=False) as db:
+            db.run("INSERT INTO users(username,password) VALUES('after_restart','test-only')")
+            if db.scalar("SELECT id FROM users WHERE username='after_restart'") != 3:
+                raise AssertionError("重启后复用了已经删除的用户 ID")
+            db.finish(commit=True)
         imp = ("--target-env", "TARGET", "--config", str(settings))
         dry = cli(work, "import-settings", source, target, *imp, "--dry-run")
         added = cli(work, "import-settings", source, target, *imp, "--yes")
@@ -190,6 +262,14 @@ api:
                 != 1
             ):
                 raise AssertionError("未确认内网渠道必须导入且保持关闭")
+            templates = db.run(
+                "SELECT custom_template FROM search_account_configs "
+                "WHERE NOT direct_enabled AND NOT ai_call_enabled AND provider_label='样例接口 表单请求'"
+            )
+            if len(templates) != 1 or json.loads(templates[0][0])["headers"] != [
+                {"key": "Authorization", "value": "sensitive-fixture"}
+            ]:
+                raise AssertionError("修改过的出厂模板或自定义凭据未被保留")
         print(
             f"{src} → {tgt}，{len(report['tables'])} 表全量复制、校验、拒绝重复迁移、双重启写入和配置导入通过",
             flush=True,
@@ -200,6 +280,7 @@ api:
         outcomes = set(workers.map(exercise, itertools.permutations(KINDS, 2)))
         if len(outcomes) != 12:
             raise AssertionError("迁移方向覆盖不足。")
+    check_modified_triggers(sources)
 
 
 if __name__ == "__main__":

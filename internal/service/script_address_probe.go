@@ -145,10 +145,13 @@ func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) 
 				if err != nil {
 					return result, err
 				}
-				if settings.validateLauncherDomain(script) != nil {
-					break // No activation ticket for this launcher can be used.
+				if settings.validateIssuerDomain(script) != nil {
+					break
 				}
 				currentPolicy = &settings
+			}
+			if ticket.LaunchAddress == "" && scriptLauncherRootReserved(script) {
+				continue
 			}
 			if ticket.LaunchAddress != "" && currentPolicy.validateAddressNotDenied(ticket.LaunchAddress) != nil {
 				continue
