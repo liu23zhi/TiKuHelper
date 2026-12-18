@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/go-resty/resty/v2"
 	pkgerrors "github.com/itihey/tikuAdapter/pkg/errors"
@@ -19,6 +20,22 @@ import (
 type ChannelLookup func(model.SearchRequest) ([][]string, error)
 
 func RemoteChannel(provider, token string, template *API, confirmedOrigin string) ChannelLookup {
+	lookup := remoteLookup(provider, token, template, confirmedOrigin)
+	if lookup == nil {
+		return nil
+	}
+	return func(req model.SearchRequest) ([][]string, error) {
+		var written atomic.Bool
+		req.RequestContext = observeWrites(req.RequestContext, &written)
+		result, err := lookup(req)
+		if err != nil && !written.Load() {
+			err = noChargeFailure(err)
+		}
+		return result, err
+	}
+}
+
+func remoteLookup(provider, token string, template *API, confirmedOrigin string) ChannelLookup {
 	if template != nil {
 		return func(req model.SearchRequest) ([][]string, error) { return template.Search(req, confirmedOrigin) }
 	}
@@ -44,8 +61,13 @@ func RemoteChannel(provider, token string, template *API, confirmedOrigin string
 // Preserve HTTP throttling in channel diagnostics, including when a client
 // returns a response together with a transport error.
 func channelHTTPFailure(resp *resty.Response) error {
-	if resp != nil && resp.StatusCode() == http.StatusTooManyRequests {
-		return pkgerrors.ErrTargetAPIFlow
+	if resp != nil {
+		if resp.StatusCode() == http.StatusTooManyRequests {
+			return pkgerrors.ErrTargetAPIFlow
+		}
+		if rejectedWithoutExecution(resp.StatusCode()) {
+			return noChargeFailure(pkgerrors.ErrTargetServerError)
+		}
 	}
 	return pkgerrors.ErrTargetServerError
 }
@@ -58,7 +80,9 @@ func channelBusinessFailure(code int, message string) error {
 		strings.Contains(message, "IP超出每日限额"), strings.Contains(message, "已限流"),
 		strings.Contains(message, "请求过于频繁"), strings.Contains(message, "请求频率过高"):
 		return pkgerrors.ErrTargetAPIFlow
-	case code == http.StatusUnauthorized, code == http.StatusForbidden, code >= 500 && code < 600:
+	case code == http.StatusUnauthorized, code == http.StatusForbidden:
+		return noChargeFailure(pkgerrors.ErrTargetServerError)
+	case code >= 500 && code < 600:
 		return pkgerrors.ErrTargetServerError
 	}
 	return nil

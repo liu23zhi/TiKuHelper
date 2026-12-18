@@ -21,10 +21,11 @@ const (
 var ErrScriptActiveCloseConfirmationRequired = errors.New("脚本客户端正在运行，需要再次确认关闭")
 
 type ScriptCloseResult struct {
-	Status              string `json:"status"`
-	RefundedMicros      int64  `json:"refundedMicros"`
-	ActiveRunSessionID  int64  `json:"activeRunSessionId,omitempty"`
-	NeedsReconciliation bool   `json:"needsReconciliation,omitempty"`
+	Status                string `json:"status"`
+	RefundedMicros        int64  `json:"refundedMicros"`
+	ActiveRunSessionID    int64  `json:"activeRunSessionId,omitempty"`
+	NeedsReconciliation   bool   `json:"needsReconciliation,omitempty"`
+	EscrowSettlementState string `json:"escrowSettlementState,omitempty"`
 }
 
 // CloseUserScriptWithDB serializes close with runtime activation and paid work
@@ -94,8 +95,10 @@ func CloseUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, co
 			// failure. Settle only after this transaction has committed.
 			if script.EscrowWorkTracked {
 				settleOwnerID = script.UserID
+				result = pendingEscrowResult(entity.EscrowWorkRetry)
+			} else {
+				result = pendingEscrowResult(escrowLegacy)
 			}
-			result = ScriptCloseResult{Status: ScriptCloseStatusSettling, NeedsReconciliation: !script.EscrowWorkTracked}
 			return nil
 		}
 		result, err = finalizeEscrowScriptInTx(tx, script, now)
@@ -116,6 +119,8 @@ func CloseUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, co
 		defer cancel()
 		if settled, settleErr := tryFinalizeClosingScriptEscrowWithDB(db.WithContext(ctx), scriptID, settleOwnerID); settleErr == nil {
 			result = settled
+		} else if escrowJournalConflict(settleErr) {
+			result = pendingEscrowResult(entity.EscrowWorkConflict)
 		}
 	}
 	return result, err
@@ -240,7 +245,6 @@ func finalizeEscrowScriptInTx(tx *gorm.DB, script entity.UserScript, now time.Ti
 	if script.EscrowClosingAt == nil || script.DeletedAt != nil || script.BillingMode != entity.ScriptBillingModeEscrow {
 		return pending, ErrScriptEscrowClosePending
 	}
-	fresh := tx.Session(&gorm.Session{NewDB: true})
 	hadRun, err := scriptCloseHasRunInTx(tx, script.ID)
 	if err != nil {
 		return pending, err
@@ -248,20 +252,18 @@ func finalizeEscrowScriptInTx(tx *gorm.DB, script entity.UserScript, now time.Ti
 	if hadRun && !script.EscrowWorkTracked {
 		// A pre-journal run can have a late provider result that cannot be
 		// inferred from lease expiry or an empty work table.
-		pending.NeedsReconciliation = true
-		return pending, nil
+		return pendingEscrowResult(escrowLegacy), nil
 	}
 	if script.EscrowWorkTracked {
-		// Admission and close serialize on script. An ordinary snapshot read
-		// here may only conservatively see a still-pending row; it never waits
-		// for a billing transaction that holds a wallet lock.
-		var work entity.ScriptEscrowWork
-		err := fresh.Select("script_id").Where("script_id = ? AND done_at IS NULL", script.ID).Take(&work).Error
-		if err == nil {
-			return pending, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := recoverHistoricalEscrowWorkInTx(tx, script); err != nil {
 			return pending, err
+		}
+		states, err := pendingEscrowStates(tx, []int32{script.ID}, now)
+		if err != nil {
+			return pending, err
+		}
+		if state := states[script.ID]; state != "" {
+			return pendingEscrowResult(state), nil
 		}
 	}
 	// Tombstone and money movement are atomic. Never let the ordinary delete
@@ -291,32 +293,84 @@ func scriptCloseHasRunInTx(tx *gorm.DB, scriptID int32) (bool, error) {
 	return err == nil, err
 }
 
-// FinalizeClosingScriptEscrowsWithDB is safe to call repeatedly from a periodic
-// worker. It selects only bounded candidates, then rechecks each under lock.
+// A sweep has a fixed upper bound so newly arriving higher IDs cannot
+// indefinitely delay a retry of a lower ID. A cursor is only a scheduling
+// hint: every eligibility and refund decision is rechecked under lock.
+type escrowCloseCursor struct{ after, through int32 }
+
+// FinalizeClosingScriptEscrowsWithDB preserves progress across repeated
+// maintenance passes on this DB handle, without global cross-database state.
 func FinalizeClosingScriptEscrowsWithDB(db *gorm.DB, limit int) error {
-	if db == nil {
+	if db == nil || db.Statement == nil {
 		return ErrScriptEscrowInvalid
 	}
+	const key = "tiku:escrow-close-cursor"
+	stored, _ := db.Statement.Settings.Load(key)
+	cursor, _ := stored.(escrowCloseCursor)
+	err := cursor.finalizeBatch(db, limit)
+	db.Statement.Settings.Store(key, cursor)
+	return err
+}
+
+func (cursor *escrowCloseCursor) candidates(db *gorm.DB, limit int) ([]int32, error) {
+	fresh := func() *gorm.DB { return db.Session(&gorm.Session{NewDB: true}) }
+	closing := func() *gorm.DB {
+		return fresh().Model(&entity.UserScript{}).
+			Where("billing_mode = ? AND escrow_closing_at IS NOT NULL AND deleted_at IS NULL", entity.ScriptBillingModeEscrow)
+	}
+	runs := fresh().Model(&entity.ScriptRunSession{}).Select("1").Where("script_id = user_scripts.id")
+	pending := func() *gorm.DB {
+		return fresh().Model(&entity.ScriptEscrowWork{}).Select("1").Where("script_id = user_scripts.id AND done_at IS NULL")
+	}
+	historical := pending().Where("state IN ?", []string{"", entity.EscrowWorkDone})
+	// Wrap once if the previous sweep's remaining rows have disappeared.
+	for range 2 {
+		if cursor.after >= cursor.through {
+			cursor.after = 0
+			if err := closing().Select("COALESCE(MAX(id), 0)").Scan(&cursor.through).Error; err != nil {
+				return nil, err
+			}
+			if cursor.through == 0 {
+				return nil, nil
+			}
+		}
+		var ids []int32
+		err := closing().Where("id > ? AND id <= ?", cursor.after, cursor.through).
+			Where("escrow_work_tracked = ? OR NOT EXISTS (?)", true, runs).
+			Where("NOT EXISTS (?) OR (escrow_work_tracked = ? AND EXISTS (?))", pending(), true, historical).
+			Order("id").Limit(limit).Pluck("id", &ids).Error
+		if err != nil || len(ids) > 0 {
+			return ids, err
+		}
+		wrapped := cursor.after == 0
+		*cursor = escrowCloseCursor{}
+		if wrapped {
+			break
+		}
+	}
+	return nil, nil
+}
+
+func (cursor *escrowCloseCursor) finalizeBatch(db *gorm.DB, limit int) error {
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
-	fresh := db.Session(&gorm.Session{NewDB: true})
-	runs := fresh.Model(&entity.ScriptRunSession{}).Select("1").Where("script_id = user_scripts.id")
-	work := db.Session(&gorm.Session{NewDB: true}).Model(&entity.ScriptEscrowWork{}).
-		Select("1").Where("script_id = user_scripts.id AND done_at IS NULL")
-	var ids []int32
-	err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.UserScript{}).
-		Where("billing_mode = ? AND escrow_closing_at IS NOT NULL AND deleted_at IS NULL", entity.ScriptBillingModeEscrow).
-		Where("escrow_work_tracked = ? OR NOT EXISTS (?)", true, runs).
-		Where("NOT EXISTS (?)", work).Order("id").Limit(limit).Pluck("id", &ids).Error
+	ids, err := cursor.candidates(db, limit)
 	if err != nil {
 		return err
 	}
 	var result error
 	for _, id := range ids {
-		err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		if err := db.Statement.Context.Err(); err != nil {
+			return errors.Join(result, err)
+		}
+		// Advance only for an attempted row, including errors or a lock wait
+		// that consumes the batch deadline. Never skip the unvisited suffix.
+		cursor.after = id
+		ctx, cancel := context.WithTimeout(db.Statement.Context, 750*time.Millisecond)
+		err := db.Session(&gorm.Session{NewDB: true, Context: ctx}).Transaction(func(tx *gorm.DB) error {
 			var script entity.UserScript
-			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND escrow_closing_at IS NOT NULL AND deleted_at IS NULL", id).Take(&script).Error
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND billing_mode = ? AND escrow_closing_at IS NOT NULL AND deleted_at IS NULL", id, entity.ScriptBillingModeEscrow).Take(&script).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil
 			}
@@ -326,6 +380,7 @@ func FinalizeClosingScriptEscrowsWithDB(db *gorm.DB, limit int) error {
 			_, err = finalizeEscrowScriptInTx(tx, script, time.Now())
 			return err
 		})
+		cancel()
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("finalize script %d: %w", id, err))
 		}

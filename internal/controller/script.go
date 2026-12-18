@@ -331,9 +331,12 @@ func DeleteScript(c *gin.Context) {
 	if result.Status == service.ScriptCloseStatusSettling {
 		message := "Key 已吊销，正在等待在途请求结清"
 		if result.NeedsReconciliation {
-			message = "Key 已吊销；历史运行缺少完整结算记录，冻结金待核对"
+			message = "Key 已吊销，冻结金暂未释放，需人工核对结算记录"
+		} else if result.EscrowSettlementState == entity.EscrowWorkRetry {
+			message = "Key 已吊销，系统将自动重试结算"
 		}
-		c.JSON(http.StatusAccepted, gin.H{"state": "settling", "message": message, "needsReconciliation": result.NeedsReconciliation})
+		c.JSON(http.StatusAccepted, gin.H{"state": "settling", "message": message,
+			"needsReconciliation": result.NeedsReconciliation, "escrowSettlementState": result.EscrowSettlementState})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"state": "closed", "message": "脚本已关闭", "refundedMicros": result.RefundedMicros})

@@ -244,7 +244,7 @@
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
               <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag></div>
-              <p v-if="isEscrowClosing(record) && record.escrowNeedsReconciliation" class="table-hint">历史结算记录不完整，剩余冻结金待人工核对。</p>
+              <p v-if="isEscrowClosing(record)" data-escrow-settlement class="table-hint">{{ settlementHint(record) }}</p>
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
             </template>
             <span v-else-if="column.key === 'owner'">{{ record.ownerName || '-' }}</span>
@@ -703,6 +703,19 @@ const routeViewMode = computed(() => {
 const isAdministrator = computed(() => isAdminUser(currentUser.value))
 const isAdmin = computed(() => routeViewMode.value !== 'self' && isAdministrator.value)
 const rows = ref([])
+function settlementHint(record) {
+  if (record.escrowNeedsReconciliation) {
+    switch (record.escrowSettlementState) {
+      case 'unknown': return '尚无法确认请求的实际费用，冻结金待人工核对。'
+      case 'rejected': return '计费未通过额度或账号校验，冻结金待人工核对。'
+      case 'conflict': return '结算凭据缺失或不一致，冻结金待人工核对。'
+      default: return '历史结算记录不完整，剩余冻结金待人工核对。'
+    }
+  }
+  return record.escrowSettlementState === 'retry'
+    ? '系统正在自动重试结算，请勿重复提交。'
+    : '正在等待已受理的请求完成结算。'
+}
 const hasClosingScripts = computed(() => rows.value.some(row => isEscrowClosing(row) && !row.escrowNeedsReconciliation))
 // 通知区数据（2026-11-17）。从 rows 派生而不是独立请求：
 //   1. 撤销状态本来就随列表一起返回（后端 revokeNotice 字段），再查一次会不一致；
@@ -1520,11 +1533,14 @@ async function submitScriptClose(record, owns, confirmActiveSessionId) {
     if (!owns()) return
     const state = response?.data?.state
     if (record.billingMode === 'escrow' && [200, 202].includes(response?.status) && state === 'settling') {
-      const escrowNeedsReconciliation = response.data.needsReconciliation === true
+      const closing = {
+        escrowNeedsReconciliation: response.data.needsReconciliation === true,
+        escrowSettlementState: response.data.escrowSettlementState,
+      }
       rows.value = rows.value.map(item => item.id === record.id
-        ? { ...item, enabled: false, escrowClosingAt: item.escrowClosingAt || true, escrowNeedsReconciliation }
+        ? { ...item, enabled: false, escrowClosingAt: item.escrowClosingAt || true, ...closing }
         : item)
-      message.info(escrowNeedsReconciliation ? '脚本已停止接单，历史结算记录待人工核对。' : '脚本已停止接单，冻结金待结算。')
+      message.info('脚本已停止接单。' + settlementHint(closing))
     } else if (response?.status === 200 && (record.billingMode !== 'escrow' || state === 'closed')) {
       message.success(record.billingMode === 'escrow' ? '脚本已关闭，结算完成。' : '脚本已删除')
     } else {

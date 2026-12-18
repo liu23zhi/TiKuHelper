@@ -1223,6 +1223,31 @@ test('a closing script disappears only after automatic authoritative list refres
   assert.equal(deletes.length, 1, 'automatic refresh only reads the list')
 })
 
+test('closing scripts explain recovery and stop polling after a review decision', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const closing = { ...escrowRow(), enabled: false, escrowClosingAt: '2026-12-06T00:00:00Z' }
+  listFixture = [{ ...closing, escrowSettlementState: 'retry' }]
+  const { page } = await open()
+  assert.match(page.get('[data-escrow-settlement]').text(), /自动重试/)
+  listFixture = ['unknown', 'rejected', 'conflict', 'legacy'].map((escrowSettlementState, i) => ({
+    ...closing, id: i + 1, escrowSettlementState, escrowNeedsReconciliation: true,
+  }))
+  t.mock.timers.tick(5000)
+  await settle()
+  const explanations = page.findAll('[data-escrow-settlement]').map(p => p.text())
+  assert.equal(explanations.length, 4)
+  assert.match(explanations[0], /尚无法确认请求的实际费用/)
+  assert.match(explanations[1], /额度或账号校验/)
+  assert.match(explanations[2], /凭据缺失或不一致/)
+  assert.match(explanations[3], /历史结算记录不完整/)
+  assert.ok(explanations.every(text => text.includes('待人工核对')))
+  holdReads = true
+  t.mock.timers.tick(15000)
+  await settle()
+  assert.equal(reads.length, 0)
+  assert.equal(deletes.length, 0)
+})
+
 test('closing legacy reconciliation is distinct and not repeatedly polled', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   listFixture = [{ ...escrowRow(), enabled: false, escrowClosingAt: '2026-12-06T00:00:00Z',

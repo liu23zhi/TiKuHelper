@@ -914,20 +914,23 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: PostgreSQL 真库初始化、登录和重启
+      - name: PostgreSQL 真库初始化、登录、重启和托管结算重试
         run: |
           set -euo pipefail
           export TIKU_TEST_POSTGRES_DSN="$MATRIX_POSTGRES_DSN"
           go test -count=1 -v ./internal/registry -run 'Postgres' | tee "$RUNNER_TEMP/pg.log"
           grep -q '^--- PASS: TestPostgresBootstrapAndLogin ' "$RUNNER_TEMP/pg.log"
+          grep -q '^--- PASS: TestPostgresEscrowWalletTransfers ' "$RUNNER_TEMP/pg.log"
           go test -count=1 -v ./internal/service -run '^TestPostgresReports$' | tee "$RUNNER_TEMP/pg-reports.log"
           grep -q '^--- PASS: TestPostgresReports ' "$RUNNER_TEMP/pg-reports.log"
           go test -count=1 -v ./internal/controller -run '^TestPostgresSearchChannelBilling$' | tee "$RUNNER_TEMP/pg-channels.log"
           grep -q '^--- PASS: TestPostgresSearchChannelBilling ' "$RUNNER_TEMP/pg-channels.log"
-      - name: 通过中文入口预检、迁移、校验、重启两次及验证自增主键
+      - name: 通过中文入口验证旧托管任务升级、四库迁移、双重启和自增主键
         run: |
+          set -euo pipefail
           python -m pip install --quiet -r tools/migration/requirements.txt
-          python tools/migration/tests/matrix.py
+          python tools/migration/tests/matrix.py | tee "$RUNNER_TEMP/migration-matrix.log"
+          grep -q '^四库旧托管任务升级、12 个方向重试批次校验和双重启通过$' "$RUNNER_TEMP/migration-matrix.log"
 
   summary:
     name: 持续集成摘要

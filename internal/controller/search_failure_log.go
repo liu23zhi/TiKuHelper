@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -18,9 +17,12 @@ import (
 )
 
 type searchProviderFailure struct {
-	Provider string `json:"provider"`
-	Code     string `json:"code"`
-	Error    string `json:"error"`
+	// A failed lookup is not necessarily an unsettled charge. This decision
+	// is made while the typed cause is still available, never from audit text.
+	confirmedNoCharge bool
+	Provider          string `json:"provider"`
+	Code              string `json:"code"`
+	Error             string `json:"error"`
 }
 
 type searchFailureCollector struct {
@@ -51,10 +53,21 @@ func (s *searchFailureCollector) record(resolved resolvedSearchRequestContext, p
 		secrets = append(secrets, token)
 	}
 	s.failures = append(s.failures, searchProviderFailure{
+		confirmedNoCharge: provider == searchBillingProviderLocal || search.KnownNoChargeFailure(err) || errors.Is(err, uapi.ErrRateLimited) ||
+			(provider == searchModeAI && search.AIProviderTimeout(err)),
 		Provider: strings.TrimSpace(provider),
 		Code:     searchFailureCode(err),
 		Error:    logger.RedactSecrets(err.Error(), secrets...),
 	})
+}
+
+func hasUnconfirmedSearchFailure(failures []searchProviderFailure) bool {
+	for _, f := range failures {
+		if !f.confirmedNoCharge {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *searchFailureCollector) snapshot(hasAnswer bool, unavailableAI bool) (string, []searchProviderFailure) {
@@ -91,14 +104,10 @@ func searchFailureCode(err error) string {
 		return "RATE_LIMITED"
 	case errors.Is(err, pkgerrors.ErrParserJSON):
 		return "INVALID_RESPONSE"
-	case errors.Is(err, context.DeadlineExceeded):
+	case search.AIProviderTimeout(err):
 		return "REQUEST_TIMEOUT"
 	case errors.Is(err, context.Canceled):
 		return "REQUEST_CANCELED"
-	}
-	var networkErr net.Error
-	if errors.As(err, &networkErr) && networkErr.Timeout() {
-		return "REQUEST_TIMEOUT"
 	}
 	var apiErr *uapi.APIError
 	if errors.As(err, &apiErr) && strings.TrimSpace(apiErr.Code) != "" {

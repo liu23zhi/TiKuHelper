@@ -60,7 +60,7 @@ func BeginScriptEscrowWorkWithDB(db *gorm.DB, scriptID int32, requestID string, 
 			return err
 		}
 		return tx.Create(&entity.ScriptEscrowWork{
-			ScriptID: scriptID, RequestID: requestID, SessionID: sessionID, CreatedAt: now,
+			ScriptID: scriptID, RequestID: requestID, SessionID: sessionID, CreatedAt: now, State: entity.EscrowWorkRunning,
 		}).Error
 	})
 }
@@ -74,7 +74,9 @@ func CompleteScriptEscrowWorkInTx(tx *gorm.DB, scriptID int32, requestID string)
 	}
 	result := tx.Model(&entity.ScriptEscrowWork{}).
 		Where("script_id = ? AND request_id = ? AND done_at IS NULL", scriptID, requestID).
-		UpdateColumn("done_at", time.Now())
+		UpdateColumns(map[string]any{
+			"done_at": time.Now(), "state": entity.EscrowWorkDone, "retry_payload": nil, "next_attempt_at": nil,
+		})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -102,4 +104,22 @@ func CompleteScriptEscrowWorkWithDB(db *gorm.DB, scriptID int32, requestID strin
 	return db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		return CompleteScriptEscrowWorkInTx(tx, scriptID, requestID)
 	})
+}
+
+// MarkEscrowWorkReviewInTx keeps the release gate closed. Only named outcomes
+// are persisted; neither raw provider errors nor connection strings are stored.
+// A late failure must not overwrite a completed receipt or a later decision.
+func MarkEscrowWorkReviewInTx(tx *gorm.DB, scriptID int32, requestID, state string) error {
+	if tx == nil || !validScriptWorkRequest(scriptID, requestID) {
+		return ErrScriptEscrowWorkMissing
+	}
+	switch state {
+	case entity.EscrowWorkUnknown, entity.EscrowWorkConflict, entity.EscrowWorkRejected:
+	default:
+		return ErrScriptEscrowInvalid
+	}
+	return tx.Model(&entity.ScriptEscrowWork{}).
+		Where("script_id = ? AND request_id = ? AND done_at IS NULL", scriptID, requestID).
+		Where("state IN ?", []string{"", entity.EscrowWorkRunning, entity.EscrowWorkRetry, entity.EscrowWorkDone}).
+		UpdateColumns(map[string]any{"state": state, "next_attempt_at": nil}).Error
 }

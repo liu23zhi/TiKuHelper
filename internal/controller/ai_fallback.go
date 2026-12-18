@@ -134,7 +134,7 @@ func AIFallback(c *gin.Context) {
 				panic(recovered)
 			}
 		}()
-		return runAIFallbackService(req)
+		return executeAdmittedFallback(billingCtx, req)
 	}()
 	warning, billedResult, err := persistAIFallbackBillingWithWarning(billingCtx, requestID, req, result)
 	if err != nil {
@@ -155,6 +155,21 @@ func AIFallback(c *gin.Context) {
 	finishFallbackFlight(flightKey, leader, &result)
 	writeAIFallbackAuditLog(newAIFallbackAuditIdentity(c), requestID, "", "result", "sync", req, result)
 	writeAIFallbackResult(c, result)
+}
+
+// Both handlers recover or audit panics outside this call. Record the
+// unresolved work first, then preserve the existing public error behavior.
+func executeAdmittedFallback(ctx searchBillingContext, req model.SearchRequest) service.AIFallbackResult {
+	if ctx.escrowWorkTracked {
+		ctx.RequestID = req.RequestID
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				markEscrowForReview(ctx, entity.EscrowWorkUnknown)
+				panic(recovered)
+			}
+		}()
+	}
+	return runAIFallbackService(req)
 }
 
 func fallbackCacheScope(c *gin.Context) string {
@@ -439,6 +454,7 @@ func persistAIFallbackBilling(billingCtx searchBillingContext, requestID string,
 // persistAIFallbackBillingWithWarning 落账 AI 兜底计费，并回报「模型未配置价格」的情况。
 // 未定价时按 0 计费，不阻断答案返回，只把提示交给调用方。
 func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, requestID string, req model.SearchRequest, result service.AIFallbackResult) (string, service.AIFallbackResult, error) {
+	billingCtx.RequestID = strings.TrimSpace(requestID)
 	usage := result.Usage
 	billingCtx.escrowWorkUncertain = aiFallbackEscrowOutcomeUncertain(result)
 	billingCtx.captureScriptExecutionUsage(usage)
@@ -449,15 +465,16 @@ func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, reques
 	// The existing atomic settlement retains Key limits and money precision.
 	if !hasAISearchUsage(usage) && !billingCtx.activationAnswered &&
 		(!billingCtx.escrowWorkTracked || billingCtx.escrowWorkUncertain) {
+		markEscrowForReview(billingCtx, entity.EscrowWorkUnknown)
 		return "", result, nil
 	}
 	db, cancel := escrowSettlementDB(context.Background(), billingCtx.escrowWorkTracked)
 	defer cancel()
 	if db == nil {
+		markEscrowForReview(billingCtx, entity.EscrowWorkConflict)
 		return "", result, errors.New("AI 兜底计费失败，请稍后重试")
 	}
 
-	billingCtx.RequestID = strings.TrimSpace(requestID)
 	billingCtx.DeepThinking = req.DeepThinking
 	billingCtx.AIRoute = strings.TrimSpace(result.Usage.Route)
 	resolved := resolvedSearchRequestContext{
@@ -472,6 +489,7 @@ func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, reques
 		resolvedCharge, err := resolveCompletedAIBillingCharge(db, resolved, req, usage)
 		if err != nil {
 			if billingCtx.ScriptBilling.mode != entity.ScriptBillingModeActivation || !billingCtx.hasActivationExecution() {
+				markEscrowForReview(billingCtx, entity.EscrowWorkConflict)
 				return "", result, err
 			}
 			logger.SysError(fmt.Sprintf("激活码脚本 AI 兜底价格读取失败 requestId=%s: %s", billingCtx.RequestID, logger.RedactSecrets(err.Error())))
@@ -489,6 +507,7 @@ func persistAIFallbackBillingWithWarning(billingCtx searchBillingContext, reques
 	charges = appendAIToolBillingCharges(charges, db, req, usage)
 	if len(charges) == 0 && !billingCtx.hasActivationExecution() &&
 		(!billingCtx.escrowWorkTracked || billingCtx.escrowWorkUncertain) {
+		markEscrowForReview(billingCtx, entity.EscrowWorkUnknown)
 		return warning, result, nil
 	}
 	queued, err := persistSearchBillingRecordsWithRetry(db, billingCtx, charges, searchBillingRetries)

@@ -49,22 +49,26 @@ func escrowSettlementDB(ctx context.Context, tracked bool) (*gorm.DB, context.Ca
 	return withDatabasePriority(resolveSearchPersistenceDB(), ctx, dbqueue.PriorityHigh), cancel
 }
 
-func completeSettledEscrowExecution(tx *gorm.DB, ctx searchBillingContext) error {
+func completeSettledEscrowExecution(tx *gorm.DB, ctx searchBillingContext, chargedMicros int64) error {
 	if !ctx.escrowWorkTracked {
 		return nil
 	}
 	if ctx.ScriptBilling.mode != entity.ScriptBillingModeEscrow {
 		return service.ErrScriptEscrowInvalid
 	}
-	// Once this transaction commits known charges, the request has finished
-	// and no later charge can arrive. Requests with an uncertain provider
-	// outcome and no known charge never reach this billing transaction; they
-	// keep their hold pending instead of being treated as zero-cost.
+	// A free hit by itself cannot settle a different, unresolved provider.
+	// An AI timeout is an explicit failure, not an unknown outcome.
+	if ctx.escrowWorkUncertain && chargedMicros == 0 {
+		return service.MarkEscrowWorkReviewInTx(tx, ctx.ScriptID, ctx.RequestID, entity.EscrowWorkUnknown)
+	}
 	return service.CompleteScriptEscrowWorkInTx(tx, ctx.ScriptID, ctx.RequestID)
 }
 
 func aiFallbackEscrowOutcomeUncertain(result service.AIFallbackResult) bool {
-	if result.Success || result.FailedBeforeProviderDispatch() {
+	if result.Usage.UncertainDispatch {
+		return true
+	}
+	if result.Success || result.FailedBeforeProviderDispatch() || result.ConfirmedNoCharge() {
 		return false
 	}
 	if result.Error == nil {

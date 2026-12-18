@@ -39,7 +39,7 @@ type API struct {
 
 const customResponseLimit = 1 << 20
 
-var errChannelDestination = errors.New("题库地址不允许访问")
+var errChannelDestination = noChargeFailure(errors.New("题库地址不允许访问"))
 
 func (in API) Validate() (string, error) {
 	u, err := url.Parse(in.URL)
@@ -246,7 +246,7 @@ func (in API) Search(req model.SearchRequest, confirmedOrigin string) ([][]strin
 	}
 	request, err := in.render(req)
 	if err != nil {
-		return nil, err
+		return nil, noChargeFailure(err)
 	}
 	res, err := channelHTTPClient(origin == confirmedOrigin).Do(request)
 	if err != nil {
@@ -258,6 +258,9 @@ func (in API) Search(req model.SearchRequest, confirmedOrigin string) ([][]strin
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusTooManyRequests {
 		return nil, pkgerrors.ErrTargetAPIFlow
+	}
+	if rejectedWithoutExecution(res.StatusCode) {
+		return nil, noChargeFailure(pkgerrors.ErrTargetServerError)
 	}
 	if res.StatusCode/100 != 2 {
 		return nil, pkgerrors.ErrTargetServerError

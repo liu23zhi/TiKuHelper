@@ -1,15 +1,18 @@
 package service
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
 	"math"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"weak"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
@@ -206,7 +209,7 @@ func EnsureDefaultAIModelPricesWithDB(db *gorm.DB) error {
 
 	// 默认表内容未变化时跳过逐行同步，避免每次启动都做一轮全表比较。
 	if current := aimodelPriceDefaultsFingerprint(); aimodelPriceSeededMarker(db) == current {
-		aimodelPriceSeeded.Store(cacheKey, struct{}{})
+		rememberAIModelPriceSeed(db, cacheKey)
 		return nil
 	}
 
@@ -219,7 +222,7 @@ func EnsureDefaultAIModelPricesWithDB(db *gorm.DB) error {
 		return err
 	}
 
-	aimodelPriceSeeded.Store(cacheKey, struct{}{})
+	rememberAIModelPriceSeed(db, cacheKey)
 	return nil
 }
 
@@ -375,14 +378,27 @@ func storeAIModelPriceCatalog(db *gorm.DB, known map[string]bool) error {
 	return storeAIModelPriceSetting(db, aimodelPriceCatalogSettingKey, string(payload))
 }
 
-// aimodelPriceCacheKey 用底层连接池指针区分不同数据库（生产库与测试内存库）。
-// 只用于进程内的「已初始化」快路径，真正的幂等性由 system_settings 标记保证。
-func aimodelPriceCacheKey(db *gorm.DB) string {
-	sqlDB, err := db.DB()
-	if err != nil || sqlDB == nil {
-		return "default"
+// A pool can be collected and a different DB can reuse its address. A
+// weak pointer identifies the pool for its actual lifetime without keeping
+// closed connections alive. Unresolvable pools never share a fallback key.
+func aimodelPriceCacheKey(db *gorm.DB) weak.Pointer[sql.DB] {
+	pool, err := db.DB()
+	if err != nil {
+		return weak.Pointer[sql.DB]{}
 	}
-	return fmt.Sprintf("%p", sqlDB)
+	return weak.Make(pool)
+}
+
+func rememberAIModelPriceSeed(db *gorm.DB, key weak.Pointer[sql.DB]) {
+	// A nested transaction may still be rolled back by the caller.
+	if _, transactional := db.Statement.ConnPool.(gorm.TxCommitter); transactional {
+		return
+	}
+	if pool := key.Value(); pool != nil {
+		if _, loaded := aimodelPriceSeeded.LoadOrStore(key, struct{}{}); !loaded {
+			runtime.AddCleanup(pool, func(k weak.Pointer[sql.DB]) { aimodelPriceSeeded.Delete(k) }, key)
+		}
+	}
 }
 
 func aimodelPriceTableReady(db *gorm.DB) (bool, error) {

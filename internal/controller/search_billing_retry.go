@@ -103,10 +103,11 @@ func retryableSearchBillingPersistenceError(err error) bool {
 }
 
 func persistSearchBillingRecordsWithRetry(db *gorm.DB, ctx searchBillingContext, charges []searchBillingCharge, queue *searchBillingRetryQueue) (bool, error) {
-	err := persistSearchBillingRecordsWithDB(db, ctx, charges)
+	err := persistBillingAttempt(db, ctx, charges)
 	if err == nil {
 		return false, nil
 	}
+	retainEscrowFailure(db, ctx, charges, err, 1)
 	if !retryableSearchBillingPersistenceError(err) || queue == nil || db == nil || ctx.UserID <= 0 || strings.TrimSpace(ctx.RequestID) == "" {
 		return false, err
 	}
@@ -145,6 +146,15 @@ func (queue *searchBillingRetryQueue) enqueue(job *searchBillingRetryJob) {
 		return
 	}
 	queue.mu.Lock()
+	// SQL recovery and the immediate error path can observe the same batch.
+	if job.ctx.escrowWorkTracked {
+		for _, old := range queue.jobs {
+			if old.ctx.escrowWorkTracked && old.ctx.ScriptID == job.ctx.ScriptID && old.ctx.RequestID == job.ctx.RequestID {
+				queue.mu.Unlock()
+				return
+			}
+		}
+	}
 	if len(queue.jobs) == 0 && queue.active == 0 {
 		queue.idle = make(chan struct{})
 	}
@@ -197,9 +207,12 @@ func (queue *searchBillingRetryQueue) processDue(ctx context.Context, now time.T
 		return true
 	}
 	attemptContext, cancel := context.WithTimeout(ctx, searchBillingRetryAttemptLimit)
-	retryDB := job.db.Session(&gorm.Session{NewDB: true}).WithContext(dbqueue.WithPriority(attemptContext, dbqueue.PriorityLow))
-	err := persistSearchBillingRecordsWithDB(retryDB, job.ctx, job.charges)
+	retryDB := withDatabasePriority(job.db, attemptContext, dbqueue.PriorityLow)
+	err := persistBillingAttempt(retryDB, job.ctx, job.charges)
 	cancel()
+	if err != nil && ctx.Err() == nil {
+		retainEscrowFailure(job.db, job.ctx, job.charges, err, job.attempts+1)
+	}
 	if err == nil {
 		logger.SysLog(fmt.Sprintf("search_billing_retry_succeeded requestId=%s userId=%d attempts=%d",
 			strings.TrimSpace(job.ctx.RequestID), job.ctx.UserID, job.attempts+1))
@@ -290,25 +303,40 @@ func searchBillingRetryBackoff(attempt int) time.Duration {
 }
 
 func RunSearchBillingRetryWorker(ctx context.Context) error {
-	return searchBillingRetries.run(ctx)
+	return searchBillingRetries.runWithEscrow(ctx, resolveSearchPersistenceDB())
 }
 
 func (queue *searchBillingRetryQueue) run(ctx context.Context) error {
+	return queue.runWithEscrow(ctx, nil)
+}
+
+func (queue *searchBillingRetryQueue) runWithEscrow(ctx context.Context, db *gorm.DB) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	var nextRecovery time.Time
 	for {
 		if ctx.Err() != nil {
 			pending := queue.pendingCount()
 			if pending > 0 {
-				logger.SysWarn(fmt.Sprintf("search_billing_retry_worker_stopped pending=%d; queued retries are held in memory and will not survive restart", pending))
+				logger.SysWarn(fmt.Sprintf("search_billing_retry_worker_stopped pending=%d; non-escrow retries are volatile; persisted escrow batches resume on startup", pending))
 			}
 			return nil
+		}
+		now := time.Now()
+		if db != nil && !now.Before(nextRecovery) {
+			if err := queue.recoverEscrowBatches(ctx, db, now); err != nil && ctx.Err() == nil {
+				logger.SysWarn("暂时无法读取脚本托管待重试批次，稍后重试")
+			}
+			nextRecovery = time.Now().Add(2 * time.Second)
 		}
 		if queue.processDue(ctx, time.Now()) {
 			continue
 		}
 		delay := queue.nextWait(time.Now())
+		if db != nil {
+			delay = min(delay, time.Until(nextRecovery))
+		}
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():

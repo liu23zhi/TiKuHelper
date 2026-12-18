@@ -399,7 +399,7 @@ func (manager *aiContextCompactor) requestEndpoint(ctx context.Context, endpoint
 	req.Header.Set("Content-Type", "application/json")
 	started := time.Now()
 	manager.summaryRequests++
-	resp, err := manager.client.getHTTPClient().GetClient().Do(req)
+	resp, err := manager.client.doModelRequest(req)
 	status := 0
 	var raw []byte
 	if err == nil {

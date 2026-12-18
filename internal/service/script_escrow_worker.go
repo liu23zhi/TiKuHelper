@@ -18,6 +18,7 @@ func StartScriptEscrowCloseWorker(ctx context.Context, db *gorm.DB) <-chan struc
 		if db == nil {
 			return
 		}
+		var cursor escrowCloseCursor
 		timer := time.NewTimer(0)
 		defer timer.Stop()
 		for {
@@ -29,7 +30,7 @@ func StartScriptEscrowCloseWorker(ctx context.Context, db *gorm.DB) <-chan struc
 					return
 				}
 				batch, cancel := context.WithTimeout(ctx, 4*time.Second)
-				err := FinalizeClosingScriptEscrowsWithDB(db.WithContext(batch), 32)
+				err := cursor.finalizeBatch(db.WithContext(batch), 32)
 				cancel()
 				if err != nil && ctx.Err() == nil {
 					logger.SysWarn("脚本关停结算暂未完成，将重试")

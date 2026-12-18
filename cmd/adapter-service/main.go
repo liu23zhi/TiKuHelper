@@ -319,7 +319,7 @@ func shutdownHTTPServerOnCancel(shutdownContext context.Context, servers ...*htt
 			logger.SysError("敏感词打标任务尚未完成，服务关闭预算已结束")
 		}
 		if err := controller.WaitForSearchBillingRetries(ctx); err != nil {
-			logger.SysError("搜题待结算重试尚未排空，服务关闭预算已结束；内存队列不保证跨进程恢复")
+			logger.SysError("搜题计费重试尚未排空，已持久化的脚本托管批次将在重启后继续，其他内存任务可能丢失")
 		}
 	}()
 	return shutdownDone

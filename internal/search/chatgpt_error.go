@@ -196,5 +196,9 @@ func (in *ChatGptClient) upstreamError(stage string, statusCode int, body string
 		}
 		text = text[:end] + "..."
 	}
-	return &AIUpstreamError{Stage: stage, StatusCode: statusCode, Detail: text, cause: cause}
+	failure := &AIUpstreamError{Stage: stage, StatusCode: statusCode, Detail: text, cause: cause}
+	if in.attempts != nil && !KnownNoChargeFailure(failure) && !AIProviderTimeout(failure) {
+		in.attempts.uncertain.Store(true)
+	}
+	return failure
 }

@@ -14,7 +14,8 @@ import (
 
 // Run inside a new disposable schema so this test can exercise real DDL
 // without dropping or writing into a caller's existing tables.
-func TestPostgresBootstrapAndLogin(t *testing.T) {
+func usePostgresTestSchema(t *testing.T) {
+	t.Helper()
 	raw := os.Getenv("TIKU_TEST_POSTGRES_DSN")
 	if raw == "" {
 		t.Skip("TIKU_TEST_POSTGRES_DSN is unset")
@@ -28,17 +29,25 @@ func TestPostgresBootstrapAndLogin(t *testing.T) {
 		t.Fatal("cannot connect to test server")
 	}
 	base, _ := root.DB()
-	defer base.Close()
+	t.Cleanup(func() { _ = base.Close() })
 	sc := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if e = root.Exec("CREATE SCHEMA " + sc).Error; e != nil {
 		t.Fatal(e)
 	}
-	defer root.Exec("DROP SCHEMA " + sc + " CASCADE")
+	t.Cleanup(func() {
+		if err := root.Exec("DROP SCHEMA " + sc + " CASCADE").Error; err != nil {
+			t.Error(err)
+		}
+	})
 	q := u.Query()
 	q.Set("search_path", sc)
 	u.RawQuery = q.Encode()
 	t.Setenv("SQL_DSN", u.String())
 	t.Setenv("TIKU_APP_MODE", "production")
+}
+
+func TestPostgresBootstrapAndLogin(t *testing.T) {
+	usePostgresTestSchema(t)
 	for i := 0; i < 2; i++ {
 		resetRegistryDBState(t)
 		c, e := ConfigWithError()

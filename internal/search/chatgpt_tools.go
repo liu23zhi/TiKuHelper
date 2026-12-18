@@ -894,7 +894,7 @@ func (in *ChatGptClient) requestAIToolRound(ctx context.Context, endpoint string
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(in.APIKey))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := in.getHTTPClient().GetClient().Do(req)
+	resp, err := in.doModelRequest(req)
 	if err != nil {
 		return aiToolStreamResult{}, 0, in.upstreamError("tool_network", 0, "", err)
 	}

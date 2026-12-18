@@ -443,19 +443,23 @@ type scriptEscrowWallet struct {
 	enabled bool
 }
 
+// walletBalanceTextSQL keeps the stored decimal exact for locked reads and
+// compare-and-swap writes. PostgreSQL's CAST(... AS CHAR) truncates to CHAR(1).
+func walletBalanceTextSQL(tx *gorm.DB) string {
+	if tx.Dialector.Name() == "mysql" {
+		return "CAST(balance AS CHAR) AS balance_text"
+	}
+	return "CAST(balance AS TEXT) AS balance_text"
+}
+
 func lockScriptEscrowWallet(tx *gorm.DB, ownerID int32) (scriptEscrowWallet, error) {
-	// Reading the SQL decimal as text avoids losing the sixth decimal via
-	// the model's float64 on MySQL. SQLite's dynamic numeric column is read
-	// back again after update, and rejects unsupported magnitudes.
+	// Avoid rounding the sixth decimal via the user model's float64.
+	// Verify every write, including SQLite's dynamically typed balances.
 	var projection struct {
 		BalanceText sql.NullString
 		Status      string
 	}
-	balanceCast := "CAST(balance AS CHAR) AS balance_text"
-	if tx.Dialector.Name() == "sqlite" {
-		balanceCast = "CAST(balance AS TEXT) AS balance_text"
-	}
-	err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).Select(balanceCast+", status").
+	err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).Select(walletBalanceTextSQL(tx)+", status").
 		Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", ownerID).Take(&projection).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return scriptEscrowWallet{}, ErrScriptEscrowMissing

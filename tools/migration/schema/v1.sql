@@ -204,7 +204,8 @@ CREATE INDEX `idx_script_address_reservations_script_id` ON `script_address_rese
 CREATE TABLE `script_escrow_entries` (`id` integer PRIMARY KEY AUTOINCREMENT,`script_id` integer NOT NULL,`user_id` integer NOT NULL,`operation_hash` char(64) NOT NULL,`kind` varchar(16) NOT NULL,`amount_micros` integer NOT NULL,`escrow_before_micros` integer NOT NULL,`escrow_after_micros` integer NOT NULL,`wallet_before_micros` integer NOT NULL,`wallet_after_micros` integer NOT NULL,`created_at` datetime);
 CREATE INDEX `idx_script_escrow_entries_user_id` ON `script_escrow_entries`(`user_id`);
 CREATE UNIQUE INDEX `idx_script_escrow_operation` ON `script_escrow_entries`(`script_id`,`operation_hash`);
-CREATE TABLE `script_escrow_work` (`script_id` integer,`request_id` varchar(64),`session_id` integer NOT NULL,`created_at` datetime,`done_at` datetime,PRIMARY KEY (`script_id`,`request_id`));
+CREATE TABLE `script_escrow_work` (`script_id` integer,`request_id` varchar(64),`session_id` integer NOT NULL,`created_at` datetime,`state` varchar(16) NOT NULL DEFAULT "",`retry_payload` longtext,`next_attempt_at` datetime,`retry_count` integer NOT NULL DEFAULT 0,`done_at` datetime,PRIMARY KEY (`script_id`,`request_id`));
+CREATE INDEX `idx_escrow_work_retry` ON `script_escrow_work`(`state`,`next_attempt_at`);
 CREATE INDEX `idx_script_escrow_pending` ON `script_escrow_work`(`script_id`,`done_at`);
 CREATE TABLE `script_escrows` (`script_id` integer,`user_id` integer NOT NULL,`available_micros` integer NOT NULL,`revision` integer NOT NULL,`created_at` datetime,`updated_at` datetime,PRIMARY KEY (`script_id`));
 CREATE INDEX `idx_script_escrows_user_id` ON `script_escrows`(`user_id`);

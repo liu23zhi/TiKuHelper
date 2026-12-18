@@ -160,7 +160,8 @@ type ScriptListItem struct {
 	EscrowBalance         string                        `json:"escrowBalance,omitempty"`
 	RunConsumedAt         *time.Time                    `gorm:"-" json:"runConsumedAt,omitempty"`
 
-	EscrowNeedsReconciliation bool `gorm:"-" json:"escrowNeedsReconciliation,omitempty"`
+	EscrowNeedsReconciliation bool   `gorm:"-" json:"escrowNeedsReconciliation,omitempty"`
+	EscrowSettlementState     string `gorm:"-" json:"escrowSettlementState,omitempty"`
 
 	// RevokeNotice 是「我的脚本」通知区的一条提示；nil = 无需提示。
 	//
@@ -652,6 +653,9 @@ func loadScriptListItemWithDB(db *gorm.DB, scriptID, userID int32) (ScriptListIt
 	if err := attachScriptRunConsumption(db, items); err != nil {
 		return ScriptListItem{}, err
 	}
+	if err := attachEscrowSettlementStates(db, items); err != nil {
+		return ScriptListItem{}, err
+	}
 	return items[0], nil
 }
 
@@ -720,6 +724,9 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 	if err := attachScriptRunConsumption(db, result); err != nil {
 		return nil, err
 	}
+	if err := attachEscrowSettlementStates(db, result); err != nil {
+		return nil, err
+	}
 	// 撤销通知（2026-11-17）：一次批量查询覆盖全部脚本，不做 N+1。
 	//
 	// 只取**最近一条**会话（按 id 倒序）作为该脚本的当前状态：
@@ -762,10 +769,6 @@ func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 		if !ok {
 			continue
 		}
-		// Just like the close guard, any historical run is enough: its outcome
-		// cannot be inferred when the script predates durable work tracking.
-		items[i].EscrowNeedsReconciliation = items[i].BillingMode == entity.ScriptBillingModeEscrow &&
-			items[i].EscrowClosingAt != nil && !items[i].EscrowWorkTracked
 		notice := BuildScriptRevokeNotice(ScriptRevokeNoticeInput{
 			RevokedAt:     session.RevokedAt,
 			RevokedReason: session.RevokedReason,

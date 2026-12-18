@@ -40,11 +40,12 @@ import (
 
 // ChatGptClient AI 搜题客户端
 type ChatGptClient struct {
-	Context context.Context
-	Enable  bool
-	APIKey  string
-	BaseURL string
-	Model   string
+	attempts *modelAttempts
+	Context  context.Context
+	Enable   bool
+	APIKey   string
+	BaseURL  string
+	Model    string
 	// BackupModel is used only after the primary model exhausts retries for a
 	// safety-policy rejection. Other upstream errors keep the existing retry
 	// and failure behavior.
@@ -70,6 +71,9 @@ type ChatGptClient struct {
 }
 
 type AISearchUsage struct {
+	// Internal evidence is not part of the model usage or diagnostics wire format.
+	UncertainDispatch bool `json:"-"`
+
 	// Route identifies the effective execution path for this request.
 	// normal is the one-shot model path; deep_native and deep_mcp are the
 	// two deep-thinking tool orchestration paths.
@@ -729,6 +733,16 @@ func (in *ChatGptClient) SearchAnswerDebug(req model.SearchRequest) (answer [][]
 }
 
 func (in *ChatGptClient) SearchAnswerWithUsage(req model.SearchRequest) (answer [][]string, usage AISearchUsage, err error) {
+	// Keep observations per execution even if callers reuse a client.
+	scoped := *in
+	scoped.attempts = &modelAttempts{}
+	in = &scoped
+	defer func() {
+		usage.UncertainDispatch = in.attempts.uncertain.Load()
+		if err != nil && !in.attempts.sent.Load() && !usage.UncertainDispatch {
+			err = noChargeFailure(err)
+		}
+	}()
 	ctx, cancel := withAITotalTimeout(in.requestContext())
 	defer cancel()
 	if req.DeepThinking && (in.SearchTool != nil || in.TikuSearchTool != nil) {
@@ -1727,7 +1741,7 @@ func (in *ChatGptClient) executeAISearchStreamRequest(parentCtx context.Context,
 	httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(in.APIKey))
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := in.getHTTPClient().GetClient().Do(httpReq)
+	resp, err := in.doModelRequest(httpReq)
 	if err != nil {
 		// 请求可能已被模型执行；响应丢失时无法证明不会重复付费。
 		return "", AISearchUsage{}, 0, "", false, in.upstreamError("network", 0, "", err)

@@ -39,6 +39,7 @@ type AIFallbackResult struct {
 	// This is internal proof from the pre-dispatch branch, not a deduction
 	// from an upstream error or absence of measured usage.
 	failedBeforeProviderDispatch bool
+	confirmedNoCharge            bool
 
 	// UnpricedModel 表示本次回答所用模型没有配置价格（按 0 计费）。
 	// 调用方据此提示管理员去价格表补价，但答案本身照常返回，不阻断流程。
@@ -54,6 +55,10 @@ type AIFallbackResult struct {
 func (r AIFallbackResult) FailedBeforeProviderDispatch() bool {
 	return r.failedBeforeProviderDispatch
 }
+
+// ConfirmedNoCharge reports typed provider rejections or preflight errors.
+// It cannot override another attempt with an unknown cost in the same run.
+func (r AIFallbackResult) ConfirmedNoCharge() bool { return r.confirmedNoCharge }
 
 type AIFallbackAnswer struct {
 	Question string   `json:"question,omitempty"`
@@ -103,6 +108,7 @@ func SearchAIFallbackWithContext(ctx context.Context, db *gorm.DB, req model.Sea
 	if err := ctx.Err(); err != nil {
 		result := buildAIFallbackErrorResult(AIFallbackErrorCodeUpstreamError, "AI 上游请求失败")
 		result.FailureDetail = err.Error()
+		result.failedBeforeProviderDispatch = true
 		return result
 	}
 	question := strings.TrimSpace(req.Question)
@@ -157,6 +163,7 @@ func SearchAIFallbackWithContext(ctx context.Context, db *gorm.DB, req model.Sea
 			return buildAIFallbackErrorResultWithUsage(AIFallbackErrorCodeNoAnswer, "未找到可用答案", usage, resolved.Config.Model)
 		}
 		result := buildAIFallbackErrorResultWithUsage(AIFallbackErrorCodeUpstreamError, "AI 上游请求失败", usage, resolved.Config.Model)
+		result.confirmedNoCharge = internalsearch.KnownNoChargeFailure(searchErr) || internalsearch.AIProviderTimeout(searchErr)
 		// 调用方取消时，真正的原因就是取消。上游可能在取消的同时恰好返回了
 		// HTTP 429/5xx，两者谁先到是竞态；把取消优先写进私有诊断，避免同一次
 		// 取消在 CI 里时而记成上游限流，让排障方向被带偏。

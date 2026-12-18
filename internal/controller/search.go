@@ -441,6 +441,17 @@ func executeSearch(c *gin.Context) {
 			return
 		}
 		resolved.escrowWorkTracked = tracked
+		if tracked {
+			// Only guard the interval before the billing pipeline takes ownership.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					if resolved.escrowWorkTracked {
+						markEscrowForReview(buildSearchBillingContext(resolved, useQuery, aiEnabled, usedLocalSearch), entity.EscrowWorkUnknown)
+					}
+					panic(recovered)
+				}
+			}()
+		}
 	}
 
 	record := query.Get("noRecord") == ""
@@ -483,6 +494,7 @@ func executeSearch(c *gin.Context) {
 		// and a request with no executed usage creates no model charge.
 		deliveredAnswer := resp.Error == nil && len(resp.Answer.BestAnswer) > 0
 		billingErr, warning, writtenLogID := persistCompletedSearchBilling(resolved, useQuery, aiEnabled, req, result, deliveredAnswer, aiUsage, usedLocalSearch, c.ClientIP(), audit)
+		resolved.escrowWorkTracked = false
 		auditLogID = writtenLogID
 		if billingErr != nil {
 			sensitiveCheck.attachLogID(auditLogID)
@@ -1139,18 +1151,18 @@ func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQue
 	ctx.AIRoute = strings.TrimSpace(aiUsage.Route)
 	ctx.captureScriptExecutionUsage(aiUsage)
 	ctx.captureActivationAnswer(deliveredAnswer, req.Question)
-	// Provider timeouts or malformed responses may not reveal the complete
-	// upstream outcome. Do not treat absent usage in those cases as proof
-	// of zero cost. Known charges still settle; once that billing transaction
-	// commits, the execution is terminal and completes its work row.
-	ctx.escrowWorkUncertain = len(audit.Failures) > 0
+	// Local failures, rejected requests and skipped dispatches have no
+	// cost. Earlier ambiguous attempts survive a later retry or fallback.
+	ctx.escrowWorkUncertain = aiUsage.UncertainDispatch || hasUnconfirmedSearchFailure(audit.Failures)
 	if !ctx.Billable && !ctx.activationAnswered && (!ctx.escrowWorkTracked || ctx.escrowWorkUncertain) {
+		markEscrowForReview(ctx, entity.EscrowWorkUnknown)
 		return nil, "", writeCompletedSearchAuditLog(resolved, useQuery, result, "", clientIP, audit)
 	}
 
 	db, cancel := escrowSettlementDB(resolved.Context, ctx.escrowWorkTracked)
 	defer cancel()
 	if db == nil {
+		markEscrowForReview(ctx, entity.EscrowWorkConflict)
 		logger.SysError(fmt.Sprintf("搜索计费落账失败：数据库不可用 requestId=%s", resolved.RequestID))
 		return nil, "", writeCompletedSearchAuditLog(resolved, useQuery, result, "billing_db_unavailable", clientIP, audit)
 	}
@@ -1164,6 +1176,7 @@ func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQue
 	if err != nil {
 		logger.SysError(fmt.Sprintf("搜索计费落账失败：%s requestId=%s", err.Error(), resolved.RequestID))
 		if ctx.ScriptBilling.mode != entity.ScriptBillingModeActivation || !ctx.hasActivationExecution() {
+			markEscrowForReview(ctx, entity.EscrowWorkConflict)
 			return nil, warning, writeCompletedSearchAuditLog(resolved, useQuery, result, "billing_charge_resolve_failed", clientIP, audit)
 		}
 		// Preserve executed usage even if a standard price cannot be read.
@@ -1172,6 +1185,7 @@ func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQue
 	}
 	applyAIStagedBillingToSearchAudit(&audit, aiUsage.Trace, charges)
 	if len(charges) == 0 && !ctx.hasActivationExecution() && (!ctx.escrowWorkTracked || ctx.escrowWorkUncertain) {
+		markEscrowForReview(ctx, entity.EscrowWorkUnknown)
 		return nil, warning, writeCompletedSearchAuditLog(resolved, useQuery, result, "billing_zero_amount", clientIP, audit)
 	}
 
@@ -1884,6 +1898,7 @@ func persistSearchBillingRecordsWithDB(db *gorm.DB, ctx searchBillingContext, ch
 		ctx.RequestID == "" || ctx.RequestID != strings.TrimSpace(ctx.RequestID) || len(ctx.RequestID) > 64) {
 		return service.ErrScriptEscrowInvalid
 	}
+	originalCharges := charges
 	var escrowChargeMicros []int64
 	var escrowTotalMicros int64
 	if ctx.ScriptBilling.mode == entity.ScriptBillingModeEscrow {
@@ -1906,12 +1921,32 @@ func persistSearchBillingRecordsWithDB(db *gorm.DB, ctx searchBillingContext, ch
 		}
 
 		if ctx.ScriptBilling.mode != entity.ScriptBillingModeActivation {
+			var done bool
+			if ctx.escrowWorkTracked {
+				var err error
+				done, err = lockEscrowBatch(tx, ctx, originalCharges)
+				if err != nil {
+					return err
+				}
+			}
 			alreadyPersisted, err := searchBillingRetryBatchAlreadyPersisted(tx, ctx, charges)
 			if err != nil {
 				return err
 			}
 			if alreadyPersisted {
-				return completeSettledEscrowExecution(tx, ctx)
+				if ctx.escrowWorkTracked {
+					ok, e := service.EscrowSettlementMatchesInTx(tx, ctx.ScriptID, ctx.UserID, ctx.RequestID, escrowTotalMicros)
+					if e != nil {
+						return e
+					}
+					if !ok {
+						return errSearchBillingRetryConflict
+					}
+				}
+				return completeSettledEscrowExecution(tx, ctx, escrowTotalMicros)
+			}
+			if done && len(charges) != 0 {
+				return errSearchBillingRetryConflict
 			}
 		}
 
@@ -1923,7 +1958,7 @@ func persistSearchBillingRecordsWithDB(db *gorm.DB, ctx searchBillingContext, ch
 			totalCharged = 0
 		}
 		if len(charges) == 0 && !ctx.hasActivationExecution() {
-			return completeSettledEscrowExecution(tx, ctx)
+			return completeSettledEscrowExecution(tx, ctx, 0)
 		}
 		// Recheck authoritative rows inside the same transaction as every bill.
 		// MySQL row locks serialize writers; conditional updates also fail closed
@@ -2058,7 +2093,7 @@ func persistSearchBillingRecordsWithDB(db *gorm.DB, ctx searchBillingContext, ch
 		if ctx.ScriptBilling.mode == entity.ScriptBillingModeEscrow {
 			// Resolve the work atomically with the escrow journal, Key usage,
 			// and these billing rows. Refund remains outside this transaction.
-			return completeSettledEscrowExecution(tx, ctx)
+			return completeSettledEscrowExecution(tx, ctx, escrowTotalMicros)
 		}
 		// 双桶模型：两个桶分别落库。赠金 clamp 到 0（不可能为负），本金允许变负。
 		balanceAfter := util.RoundMoney(exactBalance)

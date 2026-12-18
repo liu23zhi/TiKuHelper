@@ -34,14 +34,29 @@ type ScriptEscrowEntry struct {
 
 func (*ScriptEscrowEntry) TableName() string { return "script_escrow_entries" }
 
+// An empty state is reserved for work admitted before outcome tracking.
+// DoneAt remains authoritative for the release gate on every schema version.
+const (
+	EscrowWorkRunning  = "running"
+	EscrowWorkRetry    = "retry"
+	EscrowWorkUnknown  = "unknown"
+	EscrowWorkConflict = "conflict"
+	EscrowWorkRejected = "rejected"
+	EscrowWorkDone     = "done"
+)
+
 // ScriptEscrowWork is written before an admitted execution can call a provider.
 // It survives process loss; a missing outcome never implies a zero charge.
 type ScriptEscrowWork struct {
-	ScriptID  int32  `gorm:"column:script_id;primaryKey;autoIncrement:false;index:idx_script_escrow_pending,priority:1"`
-	RequestID string `gorm:"column:request_id;type:varchar(64);primaryKey"`
-	SessionID int64  `gorm:"column:session_id;not null"`
-	CreatedAt time.Time
-	DoneAt    *time.Time `gorm:"column:done_at;index:idx_script_escrow_pending,priority:2"`
+	ScriptID      int32  `gorm:"column:script_id;primaryKey;autoIncrement:false;index:idx_script_escrow_pending,priority:1"`
+	RequestID     string `gorm:"column:request_id;type:varchar(64);primaryKey"`
+	SessionID     int64  `gorm:"column:session_id;not null"`
+	CreatedAt     time.Time
+	State         string     `gorm:"column:state;type:varchar(16);not null;default:'';index:idx_escrow_work_retry,priority:1" json:"-"`
+	RetryPayload  string     `gorm:"column:retry_payload;type:longtext" json:"-"`
+	NextAttemptAt *time.Time `gorm:"column:next_attempt_at;index:idx_escrow_work_retry,priority:2" json:"-"`
+	RetryCount    int        `gorm:"column:retry_count;not null;default:0" json:"-"`
+	DoneAt        *time.Time `gorm:"column:done_at;index:idx_script_escrow_pending,priority:2"`
 }
 
 func (*ScriptEscrowWork) TableName() string { return "script_escrow_work" }

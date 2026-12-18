@@ -381,7 +381,7 @@ func CreateAIFallbackTask(c *gin.Context) {
 		}
 		currentBillingCtx.escrowWorkTracked = tracked
 
-		result = runAIFallbackService(req)
+		result = executeAdmittedFallback(currentBillingCtx, req)
 		if !result.Success {
 			warning, billedResult, err := persistAIFallbackBillingWithWarning(currentBillingCtx, requestID, req, result)
 			if err != nil {

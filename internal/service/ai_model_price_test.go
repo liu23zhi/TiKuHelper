@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -628,5 +630,54 @@ func TestEnsureDefaultAIModelPricesWithDBCreatesTableWhenMissing(t *testing.T) {
 	}
 	if count != int64(len(defaultAIModelPrices)) {
 		t.Fatalf("expected %d seeded rows after auto-create, got %d", len(defaultAIModelPrices), count)
+	}
+}
+
+func TestModelPriceCacheIsScopedToLivePool(t *testing.T) {
+	// Short-lived databases can reuse the same allocator slot. Verify each
+	// new pool gets its own catalog, irrespective of whether reuse occurs.
+	for range 6 {
+		func() {
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			if _, seen := aimodelPriceSeeded.Load(aimodelPriceCacheKey(db)); seen {
+				t.Fatal("new database inherited another pool's seed marker")
+			}
+			price, found, err := ResolveAIModelTokenPriceWithDB(db, "gpt-4o-mini")
+			if err != nil || !found || price.InputPrice <= 0 {
+				t.Fatalf("new database lacks the paid model: %v", err)
+			}
+			if _, seen := aimodelPriceSeeded.Load(aimodelPriceCacheKey(db)); !seen {
+				t.Fatal("live pool did not cache committed seed")
+			}
+		}()
+		runtime.GC()
+	}
+}
+
+func TestModelPriceSeedDoesNotOutliveRollback(t *testing.T) {
+	db := newAIModelPriceTestDB(t)
+	rollback := errors.New("rollback test seed")
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := EnsureDefaultAIModelPricesWithDB(tx); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	if _, ok := aimodelPriceSeeded.Load(aimodelPriceCacheKey(db)); ok {
+		t.Fatal("rolled-back seed cached as complete")
+	}
+	if _, found, err := ResolveAIModelTokenPriceWithDB(db, "gpt-4o-mini"); err != nil || !found {
+		t.Fatalf("catalog unavailable after rollback: %v", err)
 	}
 }

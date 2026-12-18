@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/service"
 	pkgerrors "github.com/itihey/tikuAdapter/pkg/errors"
 	"github.com/itihey/tikuAdapter/pkg/model"
@@ -260,10 +261,20 @@ func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
 		name       string
 		async      bool
 		configFail bool
+		status     int
+		unknown    bool
+		toolUsed   bool
 	}{
 		{name: "sync local config failure", configFail: true},
 		{name: "async local config failure", async: true, configFail: true},
-		{name: "dispatched upstream failure"},
+		{name: "sync rejected before inference", status: http.StatusBadRequest},
+		{name: "async rate limited", async: true, status: http.StatusTooManyRequests},
+		{name: "sync request timeout", status: http.StatusRequestTimeout},
+		{name: "async AI gateway timeout", async: true, status: http.StatusGatewayTimeout},
+		{name: "sync timeout after paid tool", status: http.StatusGatewayTimeout, toolUsed: true},
+		{name: "async timeout after paid tool", async: true, status: http.StatusGatewayTimeout, toolUsed: true},
+		{name: "dispatched outcome unknown", status: http.StatusServiceUnavailable, unknown: true},
+		{name: "async dispatched outcome unknown", async: true, status: http.StatusServiceUnavailable, unknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// This isolated provider is intentionally loopback; no service
@@ -280,7 +291,7 @@ func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
 			var requests, configFaults atomic.Int32
 			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				http.Error(w, "synthetic upstream rejected", http.StatusBadRequest)
+				http.Error(w, "synthetic response", tc.status)
 			}))
 			t.Cleanup(provider.Close)
 			for _, row := range []any{
@@ -314,7 +325,11 @@ func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
 			called := make(chan string, 1)
 			runAIFallbackService = func(req model.SearchRequest) service.AIFallbackResult {
 				called <- req.RequestID
-				return service.SearchAIFallbackWithDB(db, req)
+				result := service.SearchAIFallbackWithDB(db, req)
+				if tc.toolUsed {
+					result.Usage.TikuSearchCalls = []search.AITikuSearchCallUsage{{Status: "success", Provider: "local", Delivered: 1, UnitPrice: .01}}
+				}
+				return result
 			}
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
@@ -361,22 +376,32 @@ func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
 				t.Fatal("negative control must actually reach the loopback mock provider")
 			}
 			work := loadEscrowWork(t, db, session.ScriptID, requestID)
-			if (work.DoneAt != nil) != tc.configFail {
+			wantState := entity.EscrowWorkDone
+			if tc.unknown {
+				wantState = entity.EscrowWorkUnknown
+			}
+			if work.State != wantState {
+				t.Fatalf("work state=%q want %q", work.State, wantState)
+			}
+			if (work.DoneAt == nil) != tc.unknown {
 				t.Fatalf("work done=%v after %d local config faults and %d provider calls", work.DoneAt != nil, configFaults.Load(), requests.Load())
 			}
-			var charges int64
-			if err := db.Model(&entity.BillingRecord{}).Count(&charges).Error; err != nil || charges != 0 {
-				t.Fatalf("failure fixtures should have no committed provider charge: %d (%v)", charges, err)
+			var charges, wantCharges, paidMicros int64
+			if tc.toolUsed {
+				wantCharges, paidMicros = 1, 10_000
+			}
+			if err := db.Model(&entity.BillingRecord{}).Count(&charges).Error; err != nil || charges != wantCharges {
+				t.Fatalf("committed bills=%d want=%d err=%v", charges, wantCharges, err)
 			}
 			closeResult, err := service.CloseUserScriptWithDB(db, user, session.ScriptID, session.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !tc.configFail && closeResult.Status != service.ScriptCloseStatusSettling {
+			if tc.unknown && closeResult.Status != service.ScriptCloseStatusSettling {
 				t.Fatalf("an unverified upstream outcome must block close, got %+v", closeResult)
 			}
-			if tc.configFail && closeResult.Status != service.ScriptCloseStatusSettling &&
-				(closeResult.Status != service.ScriptCloseStatusRefunded || closeResult.RefundedMicros != reserved) {
+			if !tc.unknown && closeResult.Status != service.ScriptCloseStatusSettling &&
+				(closeResult.Status != service.ScriptCloseStatusRefunded || closeResult.RefundedMicros != reserved-paidMicros) {
 				t.Fatalf("expected closing or immediate confirmed full refund, got %+v", closeResult)
 			}
 			for i := 0; i < 2; i++ {
@@ -389,7 +414,7 @@ func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantBalance := int64(reserved)
-			if tc.configFail {
+			if !tc.unknown {
 				wantBalance = 0
 			}
 			if escrow.AvailableMicros != wantBalance {
@@ -399,7 +424,7 @@ func TestEscrowAIConfigFailureSettlesBeforeAnyProviderDispatch(t *testing.T) {
 			if err := db.Take(&wallet, user.ID).Error; err != nil {
 				t.Fatal(err)
 			}
-			if wallet.Balance != 1+service.ScriptEscrowYuan(reserved-wantBalance) {
+			if wallet.Balance != 1+service.ScriptEscrowYuan(reserved-wantBalance-paidMicros) {
 				t.Fatalf("close sweep moved wallet by the wrong amount: %v", wallet.Balance)
 			}
 			t.Logf("config faults=%d; provider calls=%d; bills=%d; work done=%t; close=%s; escrow=%d; wallet=%.2f",

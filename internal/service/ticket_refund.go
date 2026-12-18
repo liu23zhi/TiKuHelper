@@ -1110,11 +1110,7 @@ func lockTicketRefundWallet(tx *gorm.DB, userID int32) (ticketRefundWallet, erro
 		BalanceText sql.NullString
 		Status      string
 	}
-	expr := "CAST(balance AS CHAR) AS balance_text"
-	if tx.Dialector.Name() == "sqlite" {
-		expr = "CAST(balance AS TEXT) AS balance_text"
-	}
-	err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).Select(expr+", status").
+	err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).Select(walletBalanceTextSQL(tx)+", status").
 		Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", userID).Take(&value).Error
 	if err != nil {
 		return ticketRefundWallet{}, err

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
 import itertools
 import json
 import os
@@ -70,9 +72,97 @@ def fresh(kind, work):
     return root.replace("/tiku_ci", "/" + name)
 
 
+WORK_TIME = dt.datetime(2026, 3, 16, 1, 2, 3, 123000, tzinfo=dt.timezone.utc)
+LOCAL_ZONE = dt.timezone(dt.timedelta(hours=8))
+
+
+def fixture_time(db, instant):
+    # PostgreSQL's test session uses UTC, MySQL and naive SQLite use UTC+8.
+    zone = dt.timezone.utc if db.kind == "postgres" else LOCAL_ZONE
+    return instant.astimezone(zone).replace(tzinfo=None).isoformat(sep=" ", timespec="milliseconds")
+
+
+def read_time(value):
+    if isinstance(value, str):
+        value = dt.datetime.fromisoformat(value)
+    if value is None or value.tzinfo:
+        return value
+    return value.replace(tzinfo=LOCAL_ZONE)
+
+
+def seed_legacy_work(dsn):
+    # Reproduce the old composite-key table before the server adds retry
+    # metadata. Only the isolated server fixture may upgrade this source.
+    spec = Connection.parse(dsn)
+    if spec.driver == "sqlite":
+        Path(spec.database).touch(exist_ok=False)
+    with connect(spec, readonly=False) as db:
+        stamp = {"sqlite": "datetime", "postgres": "timestamptz"}.get(db.kind, "datetime(3)")
+        session_type = "integer" if db.kind == "sqlite" else "bigint"
+        db.run(
+            "CREATE TABLE script_escrow_work (script_id integer, request_id varchar(64),"
+            f"session_id {session_type} NOT NULL, created_at {stamp}, done_at {stamp},"
+            "PRIMARY KEY (script_id,request_id))"
+        )
+        db.run("CREATE INDEX idx_script_escrow_pending ON script_escrow_work(script_id,done_at)")
+        started = fixture_time(db, WORK_TIME)
+        db.run(
+            "INSERT INTO script_escrow_work(script_id,request_id,session_id,created_at,done_at) VALUES "
+            f"(17,'old-open',29,{db.param},NULL),"
+            f"(17,'old-closed',29,{db.param},{db.param})",
+            (started, started, fixture_time(db, WORK_TIME + dt.timedelta(seconds=1))),
+        )
+        db.finish(commit=True)
+
+
+def retry_batch():
+    # v1 stores the SHA-256 of the raw UTF-8 JSON. Cross 64 KiB to catch a
+    # longtext downgrade and include ordered Unicode snapshots.
+    batch = {
+        "ScriptID": 17,
+        "RequestID": "retry",
+        "SessionID": 29,
+        "UserID": 1,
+        "AccessTokenID": 1,
+        "MultiplierMicros": 1000000,
+        "Lines": [
+            {"Provider": "local", "Amount": 0.123456, "Snapshot": f"测试🥭 sensitive-fixture {n}"}
+            for n in range(1024)
+        ],
+    }
+    body = json.dumps(batch, ensure_ascii=False, separators=(",", ":"))
+    return "v1:" + hashlib.sha256(body.encode()).hexdigest() + ":" + body
+
+
+def check_escrow_work(db):
+    old = db.run(
+        "SELECT request_id,session_id,state,retry_count,retry_payload,next_attempt_at,created_at,done_at "
+        "FROM script_escrow_work WHERE script_id=17 AND request_id LIKE 'old-%' ORDER BY request_id"
+    )
+    if [(*row[:6], read_time(row[6]), read_time(row[7])) for row in old] != [
+        ("old-closed", 29, "", 0, None, None, WORK_TIME, WORK_TIME + dt.timedelta(seconds=1)),
+        ("old-open", 29, "", 0, None, None, WORK_TIME, None),
+    ]:
+        raise AssertionError(f"{db.kind} 升级或迁移丢失了旧托管任务或结算状态")
+    rows = db.run(
+        "SELECT session_id,state,retry_count,retry_payload,next_attempt_at,done_at "
+        "FROM script_escrow_work WHERE script_id=17 AND request_id='retry'"
+    )
+    if len(rows) != 1 or rows[0][:4] != (29, "retry", 3, retry_batch()) or rows[0][5] is not None:
+        raise AssertionError(f"{db.kind} 托管重试批次或状态改变")
+    if read_time(rows[0][4]) != WORK_TIME:
+        raise AssertionError(f"{db.kind} 重试时间改变")
+
+
 def seed(dsn):
     with connect(Connection.parse(dsn), readonly=False) as db:
         validate(db)
+        db.run(
+            "INSERT INTO script_escrow_work(script_id,request_id,session_id,state,retry_count,"
+            f"retry_payload,next_attempt_at) VALUES (17,'retry',29,'retry',3,{db.param},{db.param})",
+            (retry_batch(), fixture_time(db, WORK_TIME)),
+        )
+        check_escrow_work(db)
         # Force a difference between MAX(id) and the actual allocation boundary.
         db.run("INSERT INTO users(username,password) VALUES('deleted_user','test-only')")
         if db.scalar("SELECT id FROM users WHERE username='deleted_user'") != 2:
@@ -178,14 +268,18 @@ api:
     sources = {}
     for kind in KINDS:
         sources[kind] = fresh(kind, work)
+        seed_legacy_work(sources[kind])
         invoke(binary, work, sources[kind])
         seed(sources[kind])
 
+    # ALTER TABLE appends columns in a different order from a new installation.
+    pristine = fresh("sqlite", work)
+    invoke(binary, work, pristine)
     subprocess.run(
         [
             sys.executable,
             str(TOOLS / "migration" / "schema" / "generate.py"),
-            Connection.parse(sources["sqlite"]).database,
+            Connection.parse(pristine).database,
             "--check",
             "--mysql-env",
             "MYSQL_FIXTURE",
@@ -213,6 +307,7 @@ api:
         if not any(w in duplicate["error"] for w in ["不是空库", "已存在"]):
             raise AssertionError("目标非空应被拒绝。")
         with connect(Connection.parse(target)) as db:
+            check_escrow_work(db)
             if db.scalar(
                 f"SELECT COUNT(*) FROM system_settings WHERE {db.quote('key')}='tiku_index_namespace_v1'"
             ):
@@ -227,8 +322,25 @@ api:
             db.run("UPDATE users SET balance = -1.250001 WHERE id = 1")
             db.finish(commit=True)
 
+        if src == "sqlite" and tgt == "postgres":
+            with connect(Connection.parse(target), readonly=False) as db:
+                db.run(
+                    "UPDATE script_escrow_work SET retry_payload=%s WHERE request_id='retry'",
+                    (retry_batch().replace("sensitive-fixture", "sensitive-fixturE", 1),),
+                )
+                db.finish(commit=True)
+            changed = cli(work, "verify", source, target, *options, expect=1)
+            if "script_escrow_work" not in changed.get("error", ""):
+                raise AssertionError("未发现同长度托管重试批次被篡改")
+            with connect(Connection.parse(target), readonly=False) as db:
+                db.run(
+                    "UPDATE script_escrow_work SET retry_payload=%s WHERE request_id='retry'", (retry_batch(),)
+                )
+                db.finish(commit=True)
+
         def key_state(dsn):
             with connect(Connection.parse(dsn)) as db:
+                check_escrow_work(db)
                 keys = db.run(
                     f"SELECT value FROM system_settings WHERE {db.quote('key')} IN "
                     "('jwt_secret','activation_signing_key','web_browser_key','registration_browser_key') "
@@ -281,6 +393,7 @@ api:
         if len(outcomes) != 12:
             raise AssertionError("迁移方向覆盖不足。")
     check_modified_triggers(sources)
+    print("四库旧托管任务升级、12 个方向重试批次校验和双重启通过", flush=True)
 
 
 if __name__ == "__main__":
