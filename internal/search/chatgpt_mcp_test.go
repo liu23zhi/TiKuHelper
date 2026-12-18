@@ -121,7 +121,7 @@ func TestMCPDoesNotRestartAfterLocalTikuLookup(t *testing.T) {
 	}
 }
 
-func TestSearchAnswerWithMCPSharesWebAndTikuBudgetWithoutBillingCacheHits(t *testing.T) {
+func TestSearchAnswerWithMCPSeparatesWebAndTikuBudgetWithoutBillingCacheHits(t *testing.T) {
 	webTool := &testAISearchTool{}
 	tikuTool := &testAITikuSearchTool{result: AITikuSearchResult{MatchKind: "exact", CandidateCount: 1, Candidates: []AITikuSearchCandidate{{Question: "2+2=?", Type: -1, Answers: []string{"4"}, Source: "Chaoxing", Status: "unverified", Evidence: `{"page":"review"}`, Score: 1}}}}
 	modelCalls := 0
@@ -150,8 +150,8 @@ func TestSearchAnswerWithMCPSharesWebAndTikuBudgetWithoutBillingCacheHits(t *tes
 			}
 			writeMCPTextStream(w, `{"action":"web_search","arguments":{"query":"addition proof"}}`, 10)
 		case 5:
-			if !strings.Contains(string(encoded), "这是最后一轮") || !strings.Contains(string(encoded), "web_search/tiku_search 共用 0 次") {
-				t.Errorf("shared search budget must be exhausted before final answer: %s", encoded)
+			if !strings.Contains(string(encoded), "web_search 剩余 0 次") || !strings.Contains(string(encoded), "本轮可以使用 tiku_search") {
+				t.Errorf("local lookups must not consume web search budget: %s", encoded)
 			}
 			writeMCPTextStream(w, `{"answers":["4"]}`, 10)
 		default:
@@ -160,13 +160,13 @@ func TestSearchAnswerWithMCPSharesWebAndTikuBudgetWithoutBillingCacheHits(t *tes
 		}
 	}))
 	defer server.Close()
-	client := &ChatGptClient{Enable: true, BaseURL: server.URL + "/v1", APIKey: "sk-test", Model: "test-model", SearchTool: webTool, TikuSearchTool: tikuTool, MaxAISearchModelCalls: 6, MaxAISearches: 3, MaxAISearchRetries: 1}
+	client := &ChatGptClient{Enable: true, BaseURL: server.URL + "/v1", APIKey: "sk-test", Model: "test-model", SearchTool: webTool, TikuSearchTool: tikuTool, MaxAISearchModelCalls: 6, MaxAISearches: 2, MaxAISearchRetries: 1}
 	answers, debug, err := client.searchAnswerWithMCP(t.Context(), model.SearchRequest{Question: "2+2=?", Type: -1, Options: []string{"4"}, DeepThinking: true})
 	if err != nil || !reflect.DeepEqual(answers, [][]string{{"4"}}) {
 		t.Fatalf("answers=%v err=%v", answers, err)
 	}
 	if modelCalls != 5 || len(webTool.queries) != 2 || tikuTool.calls != 1 || len(debug.Usage.TikuSearchCalls) != 1 || debug.Usage.TikuSearchCalls[0].Status != "success" {
-		t.Fatalf("unexpected shared-budget/cache usage: models=%d web=%v localCalls=%d usage=%+v", modelCalls, webTool.queries, tikuTool.calls, debug.Usage)
+		t.Fatalf("unexpected independent-budget/cache usage: models=%d web=%v localCalls=%d usage=%+v", modelCalls, webTool.queries, tikuTool.calls, debug.Usage)
 	}
 	starts := 0
 	for _, trace := range debug.Usage.Trace {

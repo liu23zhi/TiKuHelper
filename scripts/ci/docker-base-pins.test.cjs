@@ -3,10 +3,11 @@ const assert=require('node:assert/strict')
 const fs=require('node:fs'),path=require('node:path')
 const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
 const source=fs.readFileSync(path.join(root,'Dockerfile'),'utf8')
+const {checksums, packageRun, elasticRun} = require('./docker-runtime-contract.cjs')
 const expected={
   "node:26-alpine": "sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5",
   "golang:1.27.4": "sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666",
-  "alpine:3.24": "sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+  "ubuntu:24.04": "sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
 }
 const froms=source.split(/\r?\n/).filter(line=>/^FROM /i.test(line))
 for(const [i,[tag,digest]] of Object.entries(expected).entries()) {
@@ -38,8 +39,10 @@ const approvedInstructions = [
     "RUN go build -ldflags \"-s -w -extldflags '-static'\" -o tiku-adapter ./cmd/adapter-service  && go build -ldflags \"-s -w\" -o container-gateway ./cmd/container-gateway"
   ],
   [
-    "RUN apk update  && apk upgrade  && apk add --no-cache ca-certificates tzdata nginx  && update-ca-certificates",
-    "ENV TZ=Asia/Shanghai",
+    "ENV TZ=Asia/Shanghai TIKU_BUNDLED=1",
+    packageRun,
+    "ARG TARGETARCH",
+    elasticRun,
     "COPY --from=builder2 /build/tiku-adapter /app/tiku-adapter",
     "COPY --from=builder2 /build/container-gateway /app/container-gateway",
     "RUN mkdir -p /app/nginx-extra /etc/nginx/ssl /usr/share/nginx/html /var/log/nginx /run/tiku-gateway",
@@ -62,4 +65,13 @@ test('pinned stages retain their reviewed build, embed and runtime instructions 
   else { assert.ok(stages.length, 'instruction before first stage'); stages.at(-1).push(line) }
  }
  assert.deepEqual(stages, approvedInstructions)
+})
+
+test('both bundled ES archives have distinct SHA-512 pins and stay off the exposed port list', () => {
+  assert.notEqual(checksums.amd64, checksums.arm64)
+  for (const [arch, pin] of Object.entries(checksums)) {
+    assert.match(pin, /^[0-9a-f]{128}$/)
+    assert.ok(source.includes(arch + ') arch=' + (arch === 'amd64' ? 'x86_64' : 'aarch64') + '; sha=' + pin))
+  }
+  assert.doesNotMatch(source, /^EXPOSE .*\b(?:8061|9200|9300)\b/m)
 })

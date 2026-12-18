@@ -156,7 +156,7 @@ func addTicketAttachmentBlobLinkColumn(db *gorm.DB) error {
 	}
 	if strings.EqualFold(db.Dialector.Name(), "sqlite") {
 		statement := "ALTER TABLE " + entity.TableNameTicketAttachment + " ADD COLUMN " + ticketAttachmentBlobLinkSQLiteDDL
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			// 并发启动或方言差异：列已经在了就当成功。
 			if db.Migrator().HasColumn(entity.TableNameTicketAttachment, ticketAttachmentBlobLinkColumn) {
 				return nil
@@ -202,7 +202,7 @@ func ensureTicketAttachmentBlobIndexes(db *gorm.DB) error {
 		}
 		var statement string
 		switch dialect {
-		case "sqlite":
+		case "sqlite", "postgres":
 			statement = fmt.Sprintf("CREATE INDEX IF NOT EXISTS `%s` ON `%s` (`%s`)", spec.name, spec.table, spec.column)
 		case "mysql":
 			statement = fmt.Sprintf("CREATE INDEX `%s` ON `%s` (`%s`)", spec.name, spec.table, spec.column)
@@ -210,7 +210,7 @@ func ensureTicketAttachmentBlobIndexes(db *gorm.DB) error {
 			logger.SysLog(fmt.Sprintf("未知数据库方言 %q，跳过 %s 索引 %s", db.Dialector.Name(), spec.table, spec.name))
 			continue
 		}
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			if db.Migrator().HasIndex(spec.table, spec.name) {
 				continue
 			}

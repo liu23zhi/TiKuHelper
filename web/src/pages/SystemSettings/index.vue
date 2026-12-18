@@ -31,6 +31,28 @@
           <div class="hint">用于浏览器标题、页头品牌和登录页名称，留空时恢复为“题库”。</div>
         </a-form-item>
 
+        <a-form-item label="保留站点 Host" :html-for="fieldId('siteHosts')">
+          <a-textarea :id="fieldId('siteHosts')" :rows="3" :value="formState.siteHosts" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'siteHosts') }" placeholder="每行一个主机名或 IP，例如 tiku.example.test" />
+          <div class="hint">留空时信任所有未被独立脚本占用的站点。填写后将同步到禁止域名顶部，所有端口和路径都不能分配短地址。长地址 API 仍可使用。</div>
+        </a-form-item>
+        <a-form-item label="可信代理 IP" :html-for="fieldId('trustedProxies')">
+          <a-textarea :id="fieldId('trustedProxies')" :rows="3" :value="formState.trustedProxies" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'trustedProxies') }" placeholder="每行一个 IP、CIDR 或地址段，例如 10.1.0.0/16" />
+          <a-tag :color="proxyStatus === 'active' ? 'green' : proxyStatus === 'failed' ? 'red' : 'gold'">{{ {active:'已生效', failed:'加载失败，沿用上次配置', saved:'已保存，等待生效'}[proxyStatus] || '等待加载' }}</a-tag>
+          <div class="hint">留空时信任任意来源的 X-Forwarded-For，来源 IP 可能被伪造。填写后自动补充本机和私网段。HTTPS 转发头只信任显式填写的代理。</div>
+        </a-form-item>
+        <a-form-item label="记录无答案的问题" :html-for="fieldId('recordEmptyAnswer')">
+          <a-switch :id="fieldId('recordEmptyAnswer')" :checked="formState.recordEmptyAnswer" v-on="{ 'update:checked': settingsEntry.bind(updateSetting, 'recordEmptyAnswer') }" />
+          <div class="hint">将未找到可用答案的题目收录到题库，后续可补充答案。渠道故障或未执行的请求不收录。</div>
+        </a-form-item>
+        <a-form-item label="搜索索引">
+          <a-tag :color="searchIndex.state === 'ready' ? 'green' : 'default'">{{ indexLabel }}</a-tag>
+          <span v-if="searchIndex.state && searchIndex.state !== 'disabled'"> 已索引 {{ searchIndex.indexed }} 条，待同步 {{ searchIndex.pending >= 0 ? searchIndex.pending : '未知' }} 条</span>
+          <div v-if="searchIndex.error" class="hint">{{ searchIndex.error }}</div>
+        </a-form-item>
+        <a-form-item label="JWT 签名密钥" :html-for="fieldId('rotateJWT')">
+          <a-button :id="fieldId('rotateJWT')" danger :loading="rotating" :disabled="hasUnsavedChanges || saving || !settingsLoaded" :onClick="settingsEntry.bind(rotateKey)">更换 JWT 密钥</a-button>
+          <div class="hint">系统自动生成并保存。更换后所有网页登录立即失效，访问令牌、脚本与设备绑定不受影响。</div>
+        </a-form-item>
         <a-form-item label="最大日志大小" :html-for="fieldId('maxLogSizeValue')">
           <div class="log-size-controls">
           <span class="log-size-control">
@@ -366,7 +388,7 @@ import { message, Modal } from 'ant-design-vue';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue';
 import { inheritTransportRequestId } from '@/utils/requestHelpers.mjs';
 import { inheritRequestFailureView } from '@/utils/requestFailureView.mjs';
-import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch } from '@/utils/currentUser'
+import { useCurrentUserDisplay, isAdminUser, clearStoredCurrentUser, getCurrentUserLogoutEpoch } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import PaymentMethodPanel from './PaymentMethodPanel.vue';
 import RefundAgreementPanel from './RefundAgreementPanel.vue';
@@ -378,7 +400,7 @@ import {
   createPaymentMethod,
   deletePaymentMethod,
   getPaymentMethods,
-  getSystemSettings,
+  getSystemSettings, checkSiteHostConflicts, rotateJWTSecret,
   updatePaymentMethod,
   updateSystemSettings,
 } from '@/api/TikuComponentApi';
@@ -511,7 +533,7 @@ export default defineComponent({
     const fieldId = field => `${settingsFormId}-${field}`
 
     const defaults = () => ({
-      siteName: '题库',
+      siteName: '题库', siteHosts: '', trustedProxies: '', recordEmptyAnswer: false,
       maxLogSizeValue: DEFAULT_MAX_LOG_SIZE_BYTES / LOG_SIZE_UNIT_MAP.GB.bytes,
       maxLogSizeUnit: 'GB',
       registerEnabled: false,
@@ -780,7 +802,7 @@ export default defineComponent({
       else dialogPrompt = null
       prompt.resolve(false); prompt.modal?.destroy()
     }
-    const confirmOwned = (name, title, owns) => {
+    const confirmOwned = (name, title, owns, content = '放弃将清除当前未保存的编辑。', okText = '放弃更改') => {
       closeOwnedPrompt(name)
       if (!owns()) return Promise.resolve(false)
       return new Promise(resolve => {
@@ -793,7 +815,7 @@ export default defineComponent({
           else dialogPrompt = null
           resolve(Boolean(allow && owns())); prompt.modal?.destroy()
         }
-        prompt.modal = Modal.confirm({ title, content: '放弃将清除当前未保存的编辑。', okText: '放弃更改', cancelText: '保留编辑',
+        prompt.modal = Modal.confirm({ title, content, okText, cancelText: okText === '放弃更改' ? '保留编辑' : '取消',
           autoFocusButton: 'cancel', focusTriggerAfterClose: false, onOk: () => settle(true), onCancel: () => settle(false) })
       })
     }
@@ -862,7 +884,32 @@ export default defineComponent({
       const unit = LOG_SIZE_UNIT_MAP[formState.maxLogSizeUnit] || LOG_SIZE_UNIT_MAP.GB
       return Math.ceil(MIN_LOG_SIZE_BYTES / unit.bytes)
     })
+    const rotating = ref(false)
+    const proxyStatus = ref('')
+    const searchIndex = ref({})
+    const indexLabel = computed(() => ({ ready: 'Elasticsearch 正常', disabled: '数据库检索', fallback: '已回退数据库', building: '正在构建', syncing: '正在同步' })[searchIndex.value.state] || '数据库检索')
+    const splitLines = value => [...new Set(String(value || '').split(/[\n,，;；]/).map(s => s.trim()).filter(Boolean))]
+    let savedHosts = ''
+    const rotateKey = async () => {
+      if (rotating.value || !settingsLoaded.value || !canManageSettings() || hasUnsavedChanges.value) return
+      const owns = captureOwner()
+      if (!await confirmOwned('dialog', '更换 JWT 签名密钥？', owns, '所有网页登录（包括当前管理员）将立即失效，需要重新登录。', '确认更换') || !owns()) return
+      rotating.value = true
+      try {
+        const res = await rotateJWTSecret()
+        if (!owns()) return
+        if (res.status !== 200) { message.error('更换失败，请刷新核对'); return }
+        clearStoredCurrentUser()
+        window.location.replace('/login')
+      } catch { if (owns()) message.error('未能确认更换结果，请刷新核对') }
+      finally { rotating.value = false }
+    }
     const applyDetail = (data = {}) => {
+      savedHosts = formState.siteHosts = (data.siteHosts || []).join('\n')
+      formState.trustedProxies = (data.trustedProxies || []).join('\n')
+      formState.recordEmptyAnswer = data.recordEmptyAnswer === true
+      proxyStatus.value = data.trustedProxiesStatus || ''
+      searchIndex.value = data.searchIndex || {}
       formState.siteName = data.siteName || '题库'
       const maxLogSize = splitMaxLogSizeBytes(data.maxLogSizeBytes)
       formState.maxLogSizeValue = maxLogSize.value
@@ -1043,6 +1090,7 @@ export default defineComponent({
       }
       const payload = {
         siteName: normalizeString(formState.siteName || '题库'),
+        siteHosts: splitLines(formState.siteHosts), trustedProxies: splitLines(formState.trustedProxies), recordEmptyAnswer: formState.recordEmptyAnswer,
         maxLogSizeBytes,
         registerEnabled: !!formState.registerEnabled,
         newUserBonusAmount: normalizeBonusAmount(formState.newUserBonusAmount),
@@ -1090,22 +1138,34 @@ export default defineComponent({
       // Supersede older reads before writing a fully captured payload. An executed
       // request is not cancelled; only this page's stale display authority retires.
       settingsRead += 1; tabLoading.value = false; saving.value = true
-      return Promise.resolve().then(() => {
+      return Promise.resolve().then(async () => {
         if (!owns()) return null
+        if (formState.siteHosts !== savedHosts && payload.siteHosts.length) {
+          const preview = await checkSiteHostConflicts(payload.siteHosts)
+          if (!owns() || ticket !== settingsWrite) return null
+          if (preview?.status !== 200) { message.error(preview?.message || '无法核对站点占用'); return { cancelled: true } }
+          const count = Number(preview.data?.count)
+          if (count > 0 && !await confirmOwned('dialog', '保留站点将暂停 ' + count + ' 个短地址', owns, '保存后需要更换或重新生成短地址。已建立的租约继续有效。', '确认保存')) return { cancelled: true }
+        }
+        if (!owns() || ticket !== settingsWrite) return null
         return updateSystemSettings(payload, { errorFeedback: 'local' }).catch(error => {
           // Only this PUT rejection may project metadata; local processing errors may not.
           if (owns() && ticket === settingsWrite) failure = projectSettingsSaveFailure(error)
           throw error
         })
       }).then(res => {
-        if (!owns() || ticket !== settingsWrite) return
+        if (!owns() || ticket !== settingsWrite || res?.cancelled) return
         if (res?.status === 200) {
+          savedHosts = formState.siteHosts
+          proxyStatus.value = res.data?.trustedProxiesStatus || proxyStatus.value
+          searchIndex.value = res.data?.searchIndex || searchIndex.value
+          try { window.localStorage.setItem('tiku-site-hosts-revision', String(Date.now())) } catch { /* focus refresh also checks for changes */ }
           message.success('保存成功')
           // Do not GET over a newer draft or read back secrets into a retired form.
           markSettingsDraftSaved(snapshot)
         } else {
           showSettingsSaveFailure(projectSettingsSaveFailure(res), ownsFailure)
-          message.error('保存失败，请重试；未保存的更改仍保留。')
+          message.error(res?.status === 400 && res.message ? res.message : '保存失败，请重试；未保存的更改仍保留。')
         }
       }).catch(() => {
         if (owns() && ticket === settingsWrite) {
@@ -1283,7 +1343,7 @@ export default defineComponent({
       paymentSaveFailure, paymentSaveFailureContextKey, paymentSaveFailureText, isCurrentPaymentSaveFailure,
       settingsReadFailure, settingsReadFailureContextKey, isCurrentSettingsReadFailure,
       settingsSaveFailure, settingsSaveFailureContextKey, isCurrentSettingsSaveFailure,
-      fieldId,
+      fieldId, rotating, rotateKey, searchIndex, proxyStatus, indexLabel,
       paymentMethodIconCatalogId, settingsEntry, paymentPanelEntry, paymentDialogEntry, paymentMethodAfterClose,
       settingsForm, settingsFormMounted, settingsFormKey, settingsDraining,
       paymentMethodForm, paymentMethodMounted, paymentMethodKey, paymentMethodDeleting,

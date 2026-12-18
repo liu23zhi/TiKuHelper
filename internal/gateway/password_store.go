@@ -11,9 +11,10 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/itihey/tikuAdapter/configs"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/proxysource"
 	"github.com/itihey/tikuAdapter/internal/registry"
 	"github.com/itihey/tikuAdapter/internal/service"
-	"gorm.io/driver/mysql"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -48,6 +49,32 @@ func (p *DatabasePasswordProvider) closeLocked() error {
 	return sqlDB.Close()
 }
 
+// NewDatabaseProviders shares a read-only connection between gateway polls.
+func NewDatabaseProviders() (*DatabasePasswordProvider, error) {
+	config, err := registry.ConfigWithError()
+	if err != nil {
+		return nil, err
+	}
+	return &DatabasePasswordProvider{config: config, sqlDSN: strings.TrimSpace(os.Getenv("SQL_DSN"))}, nil
+}
+
+func (p *DatabasePasswordProvider) LoadTrustedProxies() ([]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.db == nil {
+		db, err := p.open()
+		if err != nil {
+			return nil, errors.New("读取可信代理的数据库不可用")
+		}
+		p.db = db
+	}
+	entries, err := proxysource.Load(p.db)
+	if err != nil {
+		_ = p.closeLocked()
+	}
+	return entries, err
+}
+
 // NewDatabasePasswordProvider loads the same config/env sources as the main
 // service. The returned callback is suitable for Manager.PasswordProvider.
 func NewDatabasePasswordProvider() func() ([]string, error) {
@@ -66,16 +93,16 @@ func NewDatabasePasswordProviderWithConfig(config configs.Config, sqlDSN string)
 }
 
 func (p *DatabasePasswordProvider) open() (*gorm.DB, error) {
-	configuredDSN := strings.TrimSpace(p.sqlDSN)
-	if configuredDSN == "" {
-		configuredDSN = strings.TrimSpace(p.config.Mysql)
+	database, err := registry.ParseDatabase(p.sqlDSN, p.config.Database)
+	if err != nil {
+		return nil, err
 	}
-	if configuredDSN != "" {
-		return gorm.Open(mysql.Open(configuredDSN), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if database.Driver != "sqlite" {
+		return gorm.Open(registry.ServerDialector(database), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	}
-	path := strings.TrimSpace(p.config.Database.Path)
-	if path == "" {
-		path = "tiku.db"
+	path, err := registry.SQLiteReadOnlyPath(database.Path)
+	if err != nil {
+		return nil, err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -84,7 +111,7 @@ func (p *DatabasePasswordProvider) open() (*gorm.DB, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("certificate password database path is not a regular file")
 	}
-	return gorm.Open(sqlite.Open(path), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	return gorm.Open(sqlite.Open(registry.SQLiteReadOnlyURI(path)), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 }
 
 // Load returns a normalized, de-duplicated candidate list. Empty candidates
@@ -102,7 +129,7 @@ func (p *DatabasePasswordProvider) Load() ([]string, error) {
 	var setting entity.SystemSetting
 	// Select only the value column so MySQL connections without parseTime=true
 	// still work; this read path does not need audit timestamps.
-	err := p.db.Select("value").Where("key = ?", service.GatewayCertificatePasswordsSettingKey).First(&setting).Error
+	err := p.db.Select("value").Where(map[string]any{"key": service.GatewayCertificatePasswordsSettingKey}).First(&setting).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return []string{}, nil
 	}

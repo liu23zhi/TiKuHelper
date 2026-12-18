@@ -33,13 +33,13 @@ import (
 )
 
 const (
-	modeRestartDir    = "T07_MODE_RESTART_WORKSPACE"
-	modeRestartPhase  = "T07_MODE_RESTART_PHASE"
-	modeRestartDB     = "t07-restart-fixture.db"
-	modeRestartConfig = `{"database":{"path":"t07-restart-fixture.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
-	modeRestartProof  = "t07-restart-observation.json"
-	modeAdminList     = "/api/admin/extension-logs/receipts"
-	modeAdminExport   = modeAdminList + "/export"
+	modeRestartDir   = "T07_MODE_RESTART_WORKSPACE"
+	modeRestartPhase = "T07_MODE_RESTART_PHASE"
+	modeRestartDB    = "t07-restart-fixture.db"
+	modeRestartDSN   = "sqlite:" + modeRestartDB
+	modeRestartProof = "t07-restart-observation.json"
+	modeAdminList    = "/api/admin/extension-logs/receipts"
+	modeAdminExport  = modeAdminList + "/export"
 )
 
 type diagnosticModeRestartScope struct {
@@ -71,13 +71,10 @@ func TestDiagnosticThreeModeColdHTTPRestart(t *testing.T) {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(modeRestartConfig), 0600); err != nil {
-			t.Fatal(err)
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 		defer cancel()
 		for _, stage := range []string{"write", "restart"} {
-			command := t07FixtureCommand(ctx, t.Name(), dir, modeRestartDir)
+			command := t07FixtureCommand(ctx, t.Name(), dir, modeRestartDir, modeRestartDSN)
 			command.Env = append(command.Env, modeRestartPhase+"="+stage)
 			out, err := command.CombinedOutput() // Run and fully reap writer before starting reader.
 			if err != nil {
@@ -141,18 +138,17 @@ func checkDiagnosticRestartWorkspace(t *testing.T, fresh bool) {
 	root, statErr := os.Lstat(".")
 	entries, listErr := os.ReadDir(".")
 	if err != nil || !filepath.IsAbs(cwd) || cwd != os.Getenv(modeRestartDir) || statErr != nil || !root.IsDir() ||
-		root.Mode().Perm() != 0700 || listErr != nil || os.Getenv("SQL_DSN") != "" ||
+		root.Mode().Perm() != 0700 || listErr != nil || os.Getenv("SQL_DSN") != modeRestartDSN ||
 		os.Getenv("TIKU_TICKET_ATTACHMENT_KEY") != "" || os.Getenv("TIKU_REFUND_PROOF_KEY") != "" {
 		t.Fatal("three-mode restart requires a private SQLite fixture workspace")
 	}
-	for _, entry := range entries {
-		if (entry.Name() == "config.yaml" && !entry.Type().IsRegular()) ||
-			(strings.HasPrefix(strings.ToLower(entry.Name()), "config.") && entry.Name() != "config.yaml") {
-			t.Fatal("unexpected configuration source in private restart fixture")
-		}
+	if fresh && len(entries) != 0 {
+		t.Fatal("restart writer requires an empty private workspace")
 	}
-	if cfg, err := os.ReadFile("config.yaml"); err != nil || string(cfg) != modeRestartConfig || (fresh && len(entries) != 1) {
-		t.Fatal("restart stage did not get its exact private fixture config")
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 || strings.HasPrefix(strings.ToLower(entry.Name()), "config.") {
+			t.Fatal("unexpected file in private restart fixture")
+		}
 	}
 	if !fresh {
 		for _, name := range []string{modeRestartDB, modeRestartProof} {

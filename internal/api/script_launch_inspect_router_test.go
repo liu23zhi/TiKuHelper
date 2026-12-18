@@ -176,7 +176,7 @@ func TestScriptLaunchInspectRealRoute(t *testing.T) {
 	// The local address check passes the pasted API path as data to the
 	// configured service. The host can be another site alias or an IP.
 	for _, alias := range []string{"https://other.fixture.invalid", "https://192.0.2.8:8443", "https://[2001:db8::10]"} {
-		apiAddress := alias + service.ScriptLongAddressPath(item.ID)
+		apiAddress := alias + service.ScriptLongAddressPath(item.ID, item.LongAddressID)
 		check(post(apiAddress, ownerKey, http.StatusOK), "active", "free", long.ExpiresAt)
 		post(apiAddress, otherKey, http.StatusNotFound)
 		post(apiAddress, scriptKey, http.StatusUnauthorized)

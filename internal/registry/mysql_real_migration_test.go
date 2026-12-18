@@ -52,9 +52,8 @@ func TestMariaDBServerIsActuallyMariaDB(t *testing.T) {
 		t.Fatalf("目标库版本 %q 不含 MariaDB：本作业的结论只对 MariaDB 成立，DSN 可能指向了别的库", version)
 	}
 
-	// 迁移工具的分支判据（tools/migrate_sqlite_to_mysql.py:472）依赖 11.4 >= 10.2.2。
-	// 版本号解析失败时工具会走「旧版本」分支并因 767 字节索引上限误报，
-	// 所以这里把「版本可解析且足够新」也钉住。
+	// 迁移工具的分支判据（tools/migration/adapters/catalog.py 的原子改名检查）依赖 11.4 >= 10.6.1。
+	// 目标版本不可识别时，工具在建表前拒绝迁移。
 	var parsed struct {
 		Major int `gorm:"column:major"`
 		Minor int `gorm:"column:minor"`
@@ -67,8 +66,8 @@ func TestMariaDBServerIsActuallyMariaDB(t *testing.T) {
 	).Scan(&parsed).Error; err != nil {
 		t.Fatalf("解析版本号失败：%v", err)
 	}
-	if parsed.Major < 10 || (parsed.Major == 10 && parsed.Minor < 2) || (parsed.Major == 10 && parsed.Minor == 2 && parsed.Patch < 2) {
-		t.Fatalf("MariaDB 版本 %d.%d.%d 低于迁移工具门槛 10.2.2", parsed.Major, parsed.Minor, parsed.Patch)
+	if parsed.Major < 10 || (parsed.Major == 10 && parsed.Minor < 6) || (parsed.Major == 10 && parsed.Minor == 6 && parsed.Patch < 1) {
+		t.Fatalf("MariaDB 版本 %d.%d.%d 低于迁移工具门槛 10.6.1", parsed.Major, parsed.Minor, parsed.Patch)
 	}
 }
 

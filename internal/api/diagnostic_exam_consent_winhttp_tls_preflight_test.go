@@ -74,13 +74,10 @@ func TestExamDiagnosticConsentWinHTTPTLSPreflight(t *testing.T) {
 				t.Fatal(err)
 			}
 			writePEM("server-key.pem", "PRIVATE KEY", keyDER)
-			if err := os.WriteFile(filepath.Join(workspace, "config.yaml"), []byte(winHTTPFixtureConfig), 0600); err != nil {
-				t.Fatal(err)
-			}
 			missing := filepath.Join(tlsDir, "intentionally-missing-fixture.exe")
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			cmd := t07FixtureCommand(ctx, "TestExamDiagnosticConsentWinHTTPFixture", workspace, winHTTPFixtureWorkspace)
+			cmd := t07FixtureCommand(ctx, "TestExamDiagnosticConsentWinHTTPFixture", workspace, winHTTPFixtureWorkspace, winHTTPFixtureDSN)
 			cmd.Env = append(cmd.Env, winHTTPFixtureTLS+"="+tlsDir, winHTTPFixtureExe+"="+missing)
 			output, err := cmd.CombinedOutput()
 			if err == nil || ctx.Err() != nil {

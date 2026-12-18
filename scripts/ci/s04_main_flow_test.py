@@ -71,23 +71,23 @@ class S04MainFlowContracts(unittest.TestCase):
             fixture = Path(directory)
             good = {'Config': {'Labels': {flow.LABEL: 'owned'}, 'User': '1000:1000',
                               'WorkingDir': '/fixture', 'Entrypoint': ['/tikuhelper'], 'Tty': False,
-                              'Env': ['SQL_DSN=', 'GIN_MODE=release']},
+                              'Env': ['SQL_DSN=' + flow.FIXTURE_DSN, 'GIN_MODE=release']},
                     'HostConfig': {'NetworkMode': 'none', 'ReadonlyRootfs': True, 'Privileged': False,
                                    'PortBindings': {}, 'CapDrop': ['ALL'], 'SecurityOpt': ['no-new-privileges']},
                     'Mounts': [{'Type': 'bind', 'Source': str(fixture), 'Destination': '/fixture', 'RW': True}],
                     'NetworkSettings': {'Ports': {}}}
-            self.assertTrue(flow.check_container(good, 'owned', fixture, {'SQL_DSN': '', 'GIN_MODE': 'release'})['readOnlyRootfs'])
+            self.assertTrue(flow.check_container(good, 'owned', fixture, {'SQL_DSN': flow.FIXTURE_DSN, 'GIN_MODE': 'release'})['readOnlyRootfs'])
             for key, value in [('NetworkMode', 'bridge'), ('ReadonlyRootfs', False), ('Privileged', True), ('PortBindings', {'8060/tcp': []})]:
                 bad = copy.deepcopy(good)
                 bad['HostConfig'][key] = value
                 with self.subTest(key=key), self.assertRaises(AssertionError):
-                    flow.check_container(bad, 'owned', fixture, {'SQL_DSN': '', 'GIN_MODE': 'release'})
+                    flow.check_container(bad, 'owned', fixture, {'SQL_DSN': flow.FIXTURE_DSN, 'GIN_MODE': 'release'})
             with self.assertRaises(AssertionError):
-                flow.check_container(good, 'different', fixture, {'SQL_DSN': '', 'GIN_MODE': 'release'})
+                flow.check_container(good, 'different', fixture, {'SQL_DSN': flow.FIXTURE_DSN, 'GIN_MODE': 'release'})
             bad = copy.deepcopy(good)
             bad['Config']['Env'].append('TIKU_APP_MODE=production')
             with self.assertRaises(AssertionError):
-                flow.check_container(bad, 'owned', fixture, {'SQL_DSN': '', 'GIN_MODE': 'release'})
+                flow.check_container(bad, 'owned', fixture, {'SQL_DSN': flow.FIXTURE_DSN, 'GIN_MODE': 'release'})
 
     def test_client_ip_comes_only_from_actual_gin_log_shape_not_observer_echo(self):
         line = '[GIN] 2026/10/29 - 18:33:00 | 200 | 254.869µs |       {ip} | GET      "{path}"\n'

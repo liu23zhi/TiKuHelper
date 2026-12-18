@@ -115,7 +115,7 @@ func mountLoopbackAgreementTestRoutes(router *gin.Engine) {
 func setTestLoopbackGatewayHeaders(q *http.Request) {
 	q.Header.Set(localAgreementGatewayHeader, testLoopbackGatewayProof)
 	q.Header.Set("Forwarded", agreementGatewayMark)
-	q.Header.Set("X-Forwarded-For", "192.0.2.43")
+	q.Header.Set("X-Forwarded-For", "192.168.2.43")
 	q.Header.Set("X-Forwarded-Proto", "http")
 }
 
@@ -175,10 +175,10 @@ func TestOrdinaryLoopbackAgreementBoundary(t *testing.T) {
 			q.Header.Set("Access-Control-Request-Headers", "x-agreement-device, x-script-identity")
 		}, want: 404},
 		{name: "managed gateway enrollment", method: "POST", target: addresses, router: bundled, prepare: setTestLoopbackGatewayHeaders, want: 201},
-		{name: "managed gateway unchanged audit verification", router: bundled, prepare: func(q *http.Request) {
+		{name: "gateway missing source cannot attest a private client", router: bundled, prepare: func(q *http.Request) {
 			setTestLoopbackGatewayHeaders(q)
 			q.Header.Del("X-Forwarded-For")
-		}, want: 503},
+		}, want: 404},
 		{name: "gateway cannot treat its own peer as direct browser", router: bundled, want: 404},
 		{name: "stale or wrong marker", router: bundled, prepare: func(q *http.Request) {
 			setTestLoopbackGatewayHeaders(q)
@@ -191,7 +191,7 @@ func TestOrdinaryLoopbackAgreementBoundary(t *testing.T) {
 		{name: "missing configured marker", router: noProof, prepare: setTestLoopbackGatewayHeaders, want: 404},
 		{name: "malformed configured marker", router: badConfiguredProof, prepare: setTestLoopbackGatewayHeaders, want: 404},
 		{name: "nonloopback gateway peer", peer: "192.0.2.2:50300", router: bundled, prepare: setTestLoopbackGatewayHeaders, want: 404},
-		{name: "gateway only on named ingress port", host: "127.0.0.1:8680", router: bundled, prepare: setTestLoopbackGatewayHeaders, want: 404},
+		{name: "gateway on loopback 8680", host: "127.0.0.1:8680", router: bundled, prepare: setTestLoopbackGatewayHeaders, want: 401},
 		{name: "D04 local HTTP not allowed", method: "POST", target: d04, router: router, want: 404},
 		{name: "D04 gateway-local HTTP not allowed", method: "POST", target: d04, router: bundled, prepare: setTestLoopbackGatewayHeaders, want: 404},
 		{name: "private receipt policy still requires credentials", target: "/api/extension-logs/receipt-policy", router: router, want: 401},

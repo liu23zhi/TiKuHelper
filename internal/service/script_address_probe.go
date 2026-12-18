@@ -77,7 +77,7 @@ func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (Scr
 	// See the ticket and lease in one snapshot: activation consumes its
 	// ticket and creates the lease in the same transaction.
 	var opts []*sql.TxOptions
-	if db.Dialector.Name() == "mysql" {
+	if db.Dialector.Name() != "sqlite" {
 		opts = append(opts, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	}
 	err = db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
@@ -95,10 +95,10 @@ func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) 
 	var script entity.UserScript
 	var short bool
 	var address string
-	if id, ok := ParseScriptLongAddressPath(path); ok {
+	if id, linkID, ok := ParseScriptLongAddressPath(path); ok {
 		// This is a read-only resource. Never accept it in the anonymous
 		// locator resolver or treat the submitted host as a service origin.
-		err := fresh.Where("id = ? AND user_id = ? AND enabled = ? AND deleted_at IS NULL", id, userID, true).Take(&script).Error
+		err := fresh.Where("id = ? AND long_address_id = ? AND user_id = ? AND enabled = ? AND deleted_at IS NULL", id, linkID, userID, true).Take(&script).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return result, ErrScriptNotFound
 		}

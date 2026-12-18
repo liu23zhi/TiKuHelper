@@ -212,7 +212,12 @@ func withStubSearchDependencies(
 		for idx := range clients {
 			provider := fmt.Sprintf("stub-%d", idx)
 			if useQuery != "" {
-				provider = strings.TrimSpace(strings.Split(useQuery, ",")[0])
+				for _, id := range strings.Split(useQuery, ",") {
+					if strings.TrimSpace(id) != "ai" {
+						provider = strings.TrimSpace(id)
+						break
+					}
+				}
 			}
 			bindings = append(bindings, searchClientBinding{
 				Provider: provider,
@@ -425,7 +430,7 @@ func TestSearchReportsCompletedNormalDefaultBillingContext(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["答案A","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			ctx.Request = request
 
@@ -599,7 +604,7 @@ func TestSearchPersistsBillingRecordAndAccessTokenUsageForDefaultProvider(t *tes
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["答案A","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			ctx.Request = request
 
@@ -690,7 +695,7 @@ func TestSearchPersistsZeroAmountBillingRecordForFreeDefaultProvider(t *testing.
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"免费渠道题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"免费渠道题目","options":["免费渠道答案","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			ctx.Request = request
 
@@ -764,7 +769,7 @@ func TestSearchPersistsBillingRecordAndAccessTokenUsageForLocalSearch(t *testing
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=local&noRecord=1", bytes.NewReader([]byte(`{"question":"本地题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=local&noRecord=1", bytes.NewReader([]byte(`{"question":"本地题目","options":["本地答案","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Basic search-local-billing-token")
 			ctx.Request = request
@@ -909,6 +914,7 @@ func TestSearchPersistsAIBillingDuringDefaultMixedSearch(t *testing.T) {
 				UsedDefaultSearchProviders: []string{"icodef"},
 				UsedDefaultAI:              true,
 				EnabledSearchProviders:     []string{"icodef"},
+				Tokens:                     map[string]string{"icodef": "test-token"},
 				UserID:                     user.ID,
 				AccessTokenID:              token.ID,
 				RequestID:                  "req-search-ai-mixed-billing",
@@ -934,7 +940,7 @@ func TestSearchPersistsAIBillingDuringDefaultMixedSearch(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef,ai&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["普通答案","AI答案"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			ctx.Request = request
 
@@ -1273,37 +1279,18 @@ func TestResolveCompletedSearchBillingChargesAddsSuccessfulOCRIncludingCachedRes
 	}
 }
 
-func TestResolveCompletedSearchBillingChargesSuccessfulTikuLookupIncludingNoHit(t *testing.T) {
+func TestResolveCompletedSearchBillingChargesOnlyBillsDeliveredCandidatesAtCapturedPrice(t *testing.T) {
 	db := newSearchControllerTestDB(t)
-	if err := service.SetTikuSearchPricePerCallWithDB(db, 0.2); err != nil {
-		t.Fatal(err)
-	}
 	usage := searchpkg.AISearchUsage{TikuSearchCalls: []searchpkg.AITikuSearchCallUsage{
-		{Query: "命中题", Status: "success", MatchKind: "exact", CandidateCount: 2},
-		{Query: "无命中题", Status: "success", MatchKind: "none", CandidateCount: 0},
-		{Query: "失败题", Status: "error", Error: "db down"},
+		{Provider: "local", Query: "命中", Status: "success", MatchKind: "exact", CandidateCount: 2, Delivered: 1, UnitPrice: 0.2},
+		{Provider: "local", Query: "无命中", Status: "success", MatchKind: "none"},
+		{Provider: "local", Query: "全部裁剪", Status: "success", CandidateCount: 3},
+		{Provider: "local", Query: "失败", Status: "error", Error: "db down"},
+		{Provider: "custom_free", ProviderLabel: "免费题库", Query: "免费", Status: "success", CandidateCount: 1, Delivered: 1},
 	}}
-	charges, _, err := resolveCompletedSearchBillingCharges(db, resolvedSearchRequestContext{SearchMode: searchModeAI}, "ai", model.SearchRequest{Question: "原题"}, usage, false, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(charges) != 2 {
-		t.Fatalf("expected hit and no-hit lookups to be charged, got %+v", charges)
-	}
-	for index, charge := range charges {
-		if charge.Provider != "tiku_search" || charge.Amount != 0.2 {
-			t.Fatalf("unexpected charge %d: %+v", index, charge)
-		}
-	}
-	if got := service.ExtractBillingSnapshotField(charges[1].Snapshot, "candidate_count"); got != "0" {
-		t.Fatalf("no-hit count missing: %q", got)
-	}
-	if err := service.SetTikuSearchPricePerCallWithDB(db, 0); err != nil {
-		t.Fatal(err)
-	}
-	charges, _, err = resolveCompletedSearchBillingCharges(db, resolvedSearchRequestContext{SearchMode: searchModeAI}, "ai", model.SearchRequest{Question: "原题"}, usage, false, true)
-	if err != nil || len(charges) != 2 || charges[0].Amount != 0 {
-		t.Fatalf("zero-price successful lookup must remain visible: %+v err=%v", charges, err)
+	charges, _, err := resolveCompletedSearchBillingCharges(db, resolvedSearchRequestContext{SearchMode: searchModeAI}, "ai", model.SearchRequest{Question: "原题"}, usage, false, false)
+	if err != nil || len(charges) != 2 || charges[0].Amount != 0.2 || charges[1].Amount != 0 || !strings.Contains(charges[0].Snapshot, "candidate_count=1") || !strings.Contains(charges[1].Snapshot, "channel=custom_free") {
+		t.Fatalf("unexpected AI fees: %+v err=%v", charges, err)
 	}
 }
 
@@ -1539,7 +1526,7 @@ func TestSearchRejectsFinalChargeBeyondAccessTokenQuota(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"额度边界题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"额度边界题目","options":["超出令牌额度也应记账的答案","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Basic search-quota-boundary-token")
 			ctx.Request = request
@@ -1590,7 +1577,7 @@ func TestSearchPersistsCachedSourceNameInLocalBillingSnapshot(t *testing.T) {
 	}
 	token := seedControllerTokenForUser(t, db, user, "search-local-source-token", 0)
 	seedControllerDefaultSearchProviderConfig(t, db, "local", 0.6)
-	seedControllerLocalTiku(t, db, "本地缓存题目", []string{"A", "B"}, []string{"缓存答案"}, "", "", "万能题库")
+	seedControllerLocalTiku(t, db, "本地缓存题目", []string{"缓存答案", "干扰项"}, []string{"缓存答案"}, "", "", "万能题库")
 
 	withStubSearchDependencies(t,
 		searchpkg.GetDBSearch().SearchAnswer,
@@ -1614,7 +1601,7 @@ func TestSearchPersistsCachedSourceNameInLocalBillingSnapshot(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=local&noRecord=1", bytes.NewReader([]byte(`{"question":"本地缓存题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=local&noRecord=1", bytes.NewReader([]byte(`{"question":"本地缓存题目","options":["缓存答案","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Basic search-local-source-token")
 			ctx.Request = request
@@ -1674,7 +1661,7 @@ func TestSearchPersistsQuestionTextForPersonalUsageRecords(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"这是 带空格 的题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"这是 带空格 的题目","options":["答案A","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Basic search-question-text-token")
 			ctx.Request = request
@@ -1701,7 +1688,7 @@ func TestSearchPersistsQuestionTextForPersonalUsageRecords(t *testing.T) {
 func TestSearchWritesLocalQuestionIDIntoAuditLog(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newSearchControllerTestDB(t)
-	localQuestion := seedControllerLocalTiku(t, db, "本地日志题目", []string{"A", "B"}, []string{"本地答案"}, "", "", "万能题库")
+	localQuestion := seedControllerLocalTiku(t, db, "本地日志题目", []string{"本地答案", "干扰项"}, []string{"本地答案"}, "", "", "万能题库")
 	user := seedControllerUser(t, db, 215, "search-local-log-user", "user")
 	if err := db.Model(&entity.User{}).Where("id = ?", user.ID).Update("balance", 10).Error; err != nil {
 		t.Fatalf("seed user balance: %v", err)
@@ -1731,7 +1718,7 @@ func TestSearchWritesLocalQuestionIDIntoAuditLog(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=local&noRecord=1", bytes.NewReader([]byte(`{"question":"本地日志题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=local&noRecord=1", bytes.NewReader([]byte(`{"question":"本地日志题目","options":["本地答案","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Basic search-local-log-token")
 			ctx.Request = request
@@ -1789,7 +1776,7 @@ func TestSearchPersistsBillingForAdminAccessToken(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["答案A","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			ctx.Request = request
 
@@ -2040,7 +2027,7 @@ func TestSearchRejectsDisabledLocalSearchEvenForAuthenticatedRequests(t *testing
 func TestSearchAllowsAnonymousRemoteSearchWithoutBillingAndWritesFullAuditLog(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newSearchControllerTestDB(t)
-	rawBody := `{"question":"匿名远程题目","options":["A","B"]}`
+	rawBody := `{"question":"匿名远程题目","options":["远程答案","干扰项"]}`
 
 	withStubSearchDependencies(t,
 		(&stubSearchClient{}).SearchAnswer,
@@ -2149,7 +2136,7 @@ func TestSearchWritesActualHitProviderIntoAuditLogAndBillsExplicitProviderSearch
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?use=wanneng&wannengToken=request-provider-token&noRecord=1", bytes.NewReader([]byte(`{"question":"显式渠道题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?use=wanneng&wannengToken=request-provider-token&noRecord=1", bytes.NewReader([]byte(`{"question":"显式渠道题目","options":["显式渠道答案","干扰项"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Basic search-hit-provider-token")
 			ctx.Request = request
@@ -2744,8 +2731,8 @@ func TestShouldUseAISearchRequiresUsableConfigAndAllowsDefaultSearchMix(t *testi
 	if !shouldUseAISearch("", config) {
 		t.Fatal("expected empty use query to enable ai search when config is usable")
 	}
-	if !shouldUseAISearch("icodef", config) {
-		t.Fatal("expected normal provider use query to keep ai search enabled for mixed search")
+	if shouldUseAISearch("icodef", config) || !shouldUseAISearch("icodef,ai", config) {
+		t.Fatal("explicit provider selection must opt in to AI")
 	}
 	if !shouldUseAISearch("ai", config) {
 		t.Fatal("expected explicit ai use query to enable ai search")
@@ -2784,7 +2771,7 @@ func TestSearchUsesAIFlowDuringDefaultSearchWhenConfigUsable(t *testing.T) {
 		func() {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
-			request := httptest.NewRequest(http.MethodPost, "/api/search?noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["A","B"]}`)))
+			request := httptest.NewRequest(http.MethodPost, "/api/search?noRecord=1", bytes.NewReader([]byte(`{"question":"题目","options":["普通答案","AI答案"]}`)))
 			request.Header.Set("Content-Type", "application/json")
 			ctx.Request = request
 

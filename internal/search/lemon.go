@@ -29,7 +29,7 @@ func (in *LemonClient) SearchAnswer(req model.SearchRequest) (answer [][]string,
 		return answer, nil
 	}
 
-	post, err := in.getHTTPClient().R().
+	post, err := channelRequest(in.getHTTPClient(), req).
 		SetHeader("Authorization", "Bearer "+in.Token).
 		SetHeader("content-type", "application/json").
 		SetBody(map[string]string{

@@ -454,7 +454,7 @@ function buildBillingRecordFeeItemTitle(item) {
     return '联网搜索'
   }
   if (item?.provider === 'tiku_search') {
-    return `本地题库检索${callSuffix}`
+    return `${category || (item?.providerLabel !== 'tiku_search' && item?.providerLabel) || '本地题库检索'}${callSuffix}`
   }
   if (item?.provider === 'script_answer') {
     return `脚本答题${callSuffix}`

@@ -7,8 +7,6 @@ import (
 	"github.com/itihey/tikuAdapter/internal/registry"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
-	"github.com/itihey/tikuAdapter/pkg/ratelimit"
-	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
 
@@ -16,20 +14,16 @@ var defaultManager *Manager
 
 // Manager 所有的组件都注册到这里
 type Manager struct {
-	db        *gorm.DB
-	config    configs.Config
-	ipLimiter *ratelimit.IPRateLimiter
-	es        service.Elasticsearch
-	bucket    *oss.Bucket
+	db     *gorm.DB
+	config configs.Config
+	bucket *oss.Bucket
 }
 
 // RegistryManagerInterface manager interface
 type RegistryManagerInterface interface {
 	CloseManager() error
 	GetDB() *gorm.DB
-	GetIPLimiter() *ratelimit.IPRateLimiter
 	GetConfig() configs.Config
-	GetEs() *service.Elasticsearch
 }
 
 // GetManager get manager
@@ -58,20 +52,14 @@ func CreateManager() (*Manager, error) {
 	} else if err := logger.SetMaxTotalLogBytes(settings.MaxLogSizeBytes); err != nil {
 		logger.SysWarn("应用日志大小设置失败，继续使用当前限制：" + err.Error())
 	}
-	jwtSecret, err := registry.ResolveJWTSecretForDB(db, config.JWTSecret)
-	if err != nil {
+	if err := registry.InitializeSigningKeys(db); err != nil {
 		return nil, err
 	}
-	if err := util.ConfigureJWT(jwtSecret); err != nil {
+	if err := service.LoadSiteHosts(db); err != nil {
 		return nil, err
 	}
 
-	defaultManager = &Manager{
-		db:        db,
-		config:    config,
-		ipLimiter: registry.Limit(config),
-		es:        registry.RegisterEs(config),
-	}
+	defaultManager = &Manager{db: db, config: config}
 
 	// 可选 注册oss
 	if config.OSS.EndPoint != "" && config.OSS.AccessKeyID != "" && config.OSS.AccessKeySecret != "" && config.OSS.BucketName != "" {
@@ -99,19 +87,9 @@ func (m Manager) GetDB() *gorm.DB {
 	return m.db
 }
 
-// GetIPLimiter get ip limiter
-func (m Manager) GetIPLimiter() *ratelimit.IPRateLimiter {
-	return m.ipLimiter
-}
-
 // GetConfig get config
 func (m Manager) GetConfig() configs.Config {
 	return m.config
-}
-
-// GetEs get es
-func (m Manager) GetEs() service.Elasticsearch {
-	return m.es
 }
 
 // GetBucket get bucket

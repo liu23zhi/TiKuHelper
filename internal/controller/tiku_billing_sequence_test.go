@@ -11,7 +11,7 @@ import (
 func TestLocalTikuBillingSequenceSkipsInvalidAttemptsWithoutLosingOrder(t *testing.T) {
 	db := newSearchControllerTestDB(t)
 	usage := searchpkg.AISearchUsage{
-		TikuSearchCalls: []searchpkg.AITikuSearchCallUsage{{Status: "error"}, {Status: "success", Query: "有效题目", MatchKind: "none"}},
+		TikuSearchCalls: []searchpkg.AITikuSearchCallUsage{{Status: "error"}, {Status: "success", Query: "有效题目", MatchKind: "exact", CandidateCount: 1, Delivered: 1}},
 		Trace:           []searchpkg.AISearchTrace{{Stage: "本地题库检索未执行"}, {Stage: "模型响应", ModelCallIndex: 1}, {Stage: "本地题库检索开始"}},
 	}
 	charges := appendAIToolBillingCharges(nil, db, model.SearchRequest{Question: "有效题目"}, usage)

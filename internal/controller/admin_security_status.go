@@ -1,7 +1,10 @@
 package controller
 
 import (
+	"github.com/itihey/tikuAdapter/internal/service"
+	"gorm.io/gorm/clause"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -23,7 +26,7 @@ var securityStatusDB = func() *gorm.DB {
 const defaultAdminPassword = util.FactoryAdminPassword
 
 // AdminSecurityStatus 保留既有管理接口，只读查询管理员是否在使用默认密码；
-// 这个状态不限制启动或登录，WebUI 不显示首次设置提示。
+// 这个状态不限制启动或登录，WebUI 可通过 prompt=1 查询一次性提示。
 //
 //	GET /adapter-service/admin/security-status   （Auth + RequireAdmin）
 //
@@ -65,7 +68,85 @@ func AdminSecurityStatus(c *gin.Context) {
 	if row.Password != "" {
 		if matched, _ := util.VerifyPassword(row.Password, defaultAdminPassword); matched {
 			response["defaultAdminCredential"] = true
+			if c.Query("prompt") == "1" {
+				var n int64
+				if err := db.Model(&entity.SystemSetting{}).Where(map[string]any{"key": adminPasswordPromptSetting}).Count(&n).Error; err != nil || n != 0 {
+					response["defaultAdminCredential"] = false
+				}
+			}
 		}
 	}
 	c.JSON(http.StatusOK, response)
+}
+
+const adminPasswordPromptSetting = "admin_password_prompt_seen"
+
+func InitialAdminPassword(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	current, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	if current.ID != 1 || !isAdminUser(&current) {
+		c.Status(http.StatusForbidden)
+		return
+	}
+	var input struct {
+		Skip     bool   `json:"skip"`
+		Password string `json:"password"`
+	}
+	if c.ShouldBindJSON(&input) != nil || (input.Skip && input.Password != "") {
+		c.JSON(400, gin.H{"message": "参数无效"})
+		return
+	}
+	var hash string
+	if !input.Skip {
+		password := strings.TrimSpace(input.Password)
+		if validateAdminManagedPassword(password) != nil || util.IsPublicAdminSetupPassword(password) {
+			c.JSON(400, gin.H{"message": "请输入不同于初始密码的新密码，最多 72 字节"})
+			return
+		}
+		var err error
+		hash, err = util.HashPassword(password)
+		if err != nil {
+			c.Status(500)
+			return
+		}
+	}
+	db := securityStatusDB()
+	if db == nil {
+		c.Status(503)
+		return
+	}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var admin entity.User
+		if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&admin, 1).Error; e != nil {
+			return e
+		}
+		if same, _ := util.VerifyPassword(admin.Password, defaultAdminPassword); !same || admin.Password != current.Password || admin.LoginSessionID != current.LoginSessionID || !isAdminUser(&admin) {
+			return gorm.ErrRecordNotFound
+		}
+		if !input.Skip {
+			res := tx.Model(&entity.User{}).Where("id=? AND password=?", 1, admin.Password).Update("password", hash)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+			if err := service.RevokeUserLoginSessionWithDB(tx, admin.ID, admin.LoginSessionID); err != nil {
+				return err
+			}
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.SystemSetting{Key: adminPasswordPromptSetting, Value: "true", Remark: "内置管理员已处理首次密码提醒"}).Error
+	})
+	if err != nil {
+		c.JSON(409, gin.H{"message": "账号状态已变更，请刷新重试"})
+		return
+	}
+	if !input.Skip {
+		clearAuthCookie(c)
+		recordAccountAudit(c, &current, "user", 14, "内置管理员修改初始密码", map[string]any{"status": "success"})
+	}
+	c.JSON(200, gin.H{"changed": !input.Skip})
 }

@@ -54,7 +54,7 @@ func TestTextQuestionDoesNotAdvertiseEmptyImageEvidence(t *testing.T) {
 	}
 }
 
-func TestLocalTikuSearchSharesBudgetCachesQueriesAndRecordsFailures(t *testing.T) {
+func TestLocalTikuSearchIndependentBudgetCachesQueriesAndRecordsFailures(t *testing.T) {
 	tool := &testAITikuSearchTool{result: AITikuSearchResult{MatchKind: "none", Candidates: []AITikuSearchCandidate{}}}
 	client := &ChatGptClient{TikuSearchTool: tool}
 	web, local := 1, 0
@@ -71,12 +71,13 @@ func TestLocalTikuSearchSharesBudgetCachesQueriesAndRecordsFailures(t *testing.T
 	}
 	call.Function.Arguments = `{"question":"另一个题目","type":-1,"options":[]}`
 	_, abort = client.executeAITikuSearchTool(context.Background(), call, &web, &local, 2, cache, nil, &usage)
-	if !abort || tool.calls != 1 || local != 1 {
-		t.Fatal("web and local calls must share search budget")
+	if abort || tool.calls != 2 || local != 2 || web != 1 {
+		t.Fatal("local calls cannot consume web search budget")
 	}
+	call.Function.Arguments = `{"question":"失败题","type":-1,"options":[]}`
 	tool.err = errors.New("isolated database error")
 	_, _ = client.executeAITikuSearchTool(context.Background(), call, &web, &local, 3, cache, nil, &usage)
-	if tool.calls != 2 || usage.TikuSearchCalls[len(usage.TikuSearchCalls)-1].Status != "error" {
+	if tool.calls != 3 || usage.TikuSearchCalls[len(usage.TikuSearchCalls)-1].Status != "error" {
 		t.Fatal("database failure must be recorded as nonbillable error")
 	}
 }

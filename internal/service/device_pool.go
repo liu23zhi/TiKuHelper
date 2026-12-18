@@ -364,7 +364,7 @@ func readDeviceSlotUsage(db *gorm.DB, userID int32, deviceID string, lockRows bo
 	}
 	query := devicePoolSession(db).Model(&entity.AccountDeviceBinding{}).Where("user_id = ?", userID)
 	query = ActiveOrdinaryDeviceBindings(db, query)
-	if lockRows && db.Dialector.Name() == "mysql" {
+	if lockRows && db.Dialector.Name() != "sqlite" {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	columns := []string{"id"}
@@ -670,7 +670,7 @@ func deviceLevelLimit(db *gorm.DB, userID int32, lockLevel bool) (int32, string,
 		DeviceLimit int32 `gorm:"column:device_limit"`
 	}
 	q := devicePoolSession(db).Table(entity.TableNameUserLevel).Select("device_limit AS device_limit").Where("id = ?", levelID)
-	if lockLevel && db.Dialector.Name() == "mysql" {
+	if lockLevel && db.Dialector.Name() != "sqlite" {
 		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
 	if err := q.Take(&levelRow).Error; err != nil {

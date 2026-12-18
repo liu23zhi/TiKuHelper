@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,9 +44,8 @@ func TestOrdinaryNativePresetProductionRoutes(t *testing.T) {
 	if err != nil || root != os.Getenv(worker) {
 		t.Fatal("not in owned fixture directory")
 	}
-	if err := os.WriteFile("config.yaml", []byte(fmt.Sprintf("database:\n  path: %q\nmysql: \"\"\napi: []\nelasticsearch:\n  addresses: []\noss: {}\nlimit:\n  enable: false\njwtSecret: \"T24_OWNED_FIXTURE_ONLY\"\n", filepath.Join(root, "preset.db"))), 0600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SQL_DSN", "sqlite:"+filepath.Join(root, "preset.db"))
+
 	*logger.LogDir = filepath.Join(root, "logs")
 	mgr, err := manager.CreateManager()
 	if err != nil {

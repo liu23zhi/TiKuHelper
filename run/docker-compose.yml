@@ -1,11 +1,6 @@
-# 单容器运行 Nginx 与 Go；不需要独立 Nginx 服务。
-#
-# 网关进程是容器 PID 1：Go 只监听容器内的 127.0.0.1:8061，Nginx 对外
-# 提供 8060/8680/9043。任一子进程异常退出都会结束容器，由 restart 策略恢复。
-# 启动后可通过 http://localhost:8680 访问 WebUI/API；启用脚本泛域不会关闭此本机入口。
-# HTTPS 可选：首次没有有效配对证书时保留 HTTP，9043 不监听；证书到位后自动启用。
-# 证书来源暂时缺失或损坏时保留仍有效的私有快照，快照全部过期后关闭 HTTPS。
-#
+# 单容器运行 Go、Nginx 和 Elasticsearch。8060 仅向宿主回环发布。
+# 8680 提供 WebUI / API。证书与私钥配对后自动启用 9043。
+# Nginx 或 Go 异常退出会触发容器恢复。索引服务不可用时由数据库继续答题。
 # 从旧版「Go + 独立 Nginx」升级时，先执行：
 #   docker compose up -d --build --remove-orphans
 # --remove-orphans 会移除旧的 tikuhelper-nginx 容器，避免它继续占用 8680/9043。
@@ -23,39 +18,30 @@ services:
     # 网关停止时先等待 Nginx 和 Go 排空请求，再结束容器。
     stop_grace_period: 30s
     ports:
-      # 兼容本机直接访问 API；只绑定回环地址，不暴露给局域网。
+      # 本机 IPv4 / IPv6 直接访问 Go，不经过 Nginx。
       - "127.0.0.1:8060:8060"
-      # HTTP 公网入口；本机可访问 http://localhost:8680。脚本地址仍由服务端按 HTTPS 生成。
+      - "[::1]:8060:8060"
+      # Nginx HTTP 入口。局域网会话请使用本机的私网 IP 和 8680 端口。
       - "8680:8680"
-      # 可选 HTTPS 公网入口。仅在有有效证书/私钥配对快照时实际监听。
+      # Nginx HTTPS 入口。有效证书与私钥就绪后启用。
       - "9043:9043"
     environment:
-      # 仅当上面的 8060 发布严格绑定宿主 127.0.0.1 时保留；允许本机普通扩展使用 HTTP 协议。
-      TIKU_LOCAL_AGREEMENT_PUBLISHED: "1"
-      # 可选值只有 production / development；空值按 production 处理。
-      # Compose 不读取宿主环境，需要开发模式时直接把本行改为 "development"。
+      # 运行模式可选 production 或 development，留空使用 production。
       TIKU_APP_MODE: ""
-      # 自动识别 Windows 共享盘。DrvFS 支持 metadata 时只收紧匹配的 0777 根目录。
-      # 无法保留私有权限且盘符未识别时，可按 README 配置 "windows-bind"。
-      TIKU_DIAGNOSTIC_STORAGE: ""
-      # 可选；空值由服务端生成并持久化随机 JWT 密钥。
-      # 手动填写时至少 32 个 UTF-8 字节，没有最大长度或字符集限制，可使用特殊符号。
-      # 首尾空白会被裁剪，YAML 特殊字符请保留引号；更换值会使旧 JWT 失效。
-      JWT_SECRET: ""
-      # 可选；首次建库时为空则创建 admin，密码为 123456，可直接网页登录。
-      # 手动填写时最多 72 个 UTF-8 字节，可使用特殊符号；生产模式建议至少 8 个字符并含
-      # 大写、小写、数字、特殊字符。不符合强度时记录警告但仍启动，已有密码不会被重置。
-      TIKU_ADMIN_PASSWORD: ""
-      # 可选；非空时优先使用逗号分隔的 IP/CIDR（也支持项目现有地址段写法）。
-      # 空值或 none 表示信任所有来源的 X-Forwarded-For；具体列表会额外补入本地/私网段。
-      # HTTPS 协议头只信任显式列出的上游；Nginx 直接 TLS 请求始终识别为 HTTPS。
-      TRUSTED_PROXIES: ""
-      # 可选文件路径；空值仍尝试读取 /app/trusted_proxies.txt（工作目录默认路径）。
-      # 默认文件不存在或为空且 TRUSTED_PROXIES 为空时信任所有；明确填写的文件路径不存在，或文件含无效条目，则启动失败。
-      # 需要使用其它文件时直接填写容器内路径，不从宿主环境插值读取。
-      TRUSTED_PROXIES_FILE: ""
-      # 固定上海时区，不通过宿主环境覆盖；修改后需重建/重启容器才会生效。
-      TZ: Asia/Shanghai
+      # 数据库只改 SQL_DSN 这一行，以下示例任选一种，保留引号。
+      # SQLite 默认值为 sqlite:data/tiku.db，数据保存在宿主机 ./data/tiku.db。
+      # 如需更换文件名，可填 sqlite:data/other.db。容器内留空仍用默认库。
+      # MySQL / MariaDB 使用 用户名:密码@tcp(主机:端口)/库名
+      # 示例 tiku:CHANGE_ME@tcp(mysql.example.com:3306)/tiku
+      # PostgreSQL 使用 postgresql://用户名:密码@主机:端口/库名
+      # 示例 postgresql://tiku:CHANGE_ME@pg.example.com:5432/tiku?sslmode=verify-full
+      # 外部库须提前建库并授权。替换示例主机、用户名、密码和库名。
+      # PostgreSQL 地址中的密码按 URI 规则编码。使用私有 CA 时需挂载可信证书。
+      # Compose 值中的字面美元符号写成 $$。不要提交含真实密码的配置。
+      # 修改后重建容器使配置生效。仅修改连接串不会自动搬迁旧数据。
+      SQL_DSN: "sqlite:data/tiku.db"
+      # 固定业务时区，修改后重建容器。
+      TZ: "Asia/Shanghai"
     volumes:
       # 持久化 SQLite 数据库、上传内容、扩展缓存和系统设置；升级时不要加 -v。
       - ./data:/app/data
@@ -63,10 +49,8 @@ services:
       # Windows 和 Linux 均直接挂载 logs。Windows 建好目录并核对访问权限，
       # Linux 可运行 prepare-log-storage.sh。避免由 Docker 自动创建宿主目录。
       - ./logs:/app/logs
-      # 运行配置只读挂载；修改后按 README 说明重启或等待网关热加载。
-      - ./config.yaml:/app/config.yaml:ro
-      # 代理来源名单只读挂载；TRUSTED_PROXIES_FILE 为空时也会按默认路径主动读取。
-      - ./trusted_proxies.txt:/app/trusted_proxies.txt:ro
+      # 题库索引可重建，不向宿主机发布搜索引擎端口。
+      - tiku-esdata:/var/lib/tiku-elasticsearch
       # 可选 Nginx 扩展配置只读挂载；基础配置始终来自镜像内置模板。
       # 冲突或语法错误的单个文件会被记录并跳过，不影响基础入口。
       - ./nginx/extra-config:/app/nginx-extra:ro
@@ -79,10 +63,13 @@ services:
       # Nginx 访问日志目录；证书、私钥和日志不会被打进镜像。
       - ./nginx/logs:/var/log/nginx
     healthcheck:
-      # 同时检查 Nginx 配置、Go /readyz 和经 Nginx 转发的 /readyz。
+      # 同时检查 Nginx 配置、Go 两个监听器和经 Nginx 转发的 /readyz。
       test: ["CMD", "/app/container-gateway", "--healthcheck"]
       # 启动期间给数据库初始化和网关首轮证书扫描留出时间。
       interval: 30s
       timeout: 15s
       start_period: 30s
       retries: 3
+
+volumes:
+  tiku-esdata:

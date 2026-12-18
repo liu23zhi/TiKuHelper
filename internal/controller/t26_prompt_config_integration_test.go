@@ -42,7 +42,7 @@ func TestT26PromptConfigChain(t *testing.T) {
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestT26PromptConfigChain$", "-test.v")
 		cmd.Dir = t.TempDir()
 		cmd.Env = append(cmd.Environ(),
-			t26FixtureChild+"=1", "SQL_DSN=", "TIKU_ADMIN_PASSWORD=IsolatedT26AdminOnly123!",
+			t26FixtureChild+"=1", "SQL_DSN=sqlite:t26-fixture.db",
 			"TIKU_ALLOW_PRIVATE_OUTBOUND=true", "HTTP_PROXY=", "HTTPS_PROXY=", "ALL_PROXY=",
 			"http_proxy=", "https_proxy=", "all_proxy=")
 		out, err := cmd.CombinedOutput()

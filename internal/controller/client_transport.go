@@ -8,6 +8,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// VerifiedClientHeader is replaced before Gin handles each request. Strip
+// it from external reverse proxy calls along with the internal attestation.
+const VerifiedClientHeader = "X-Tiku-Verified-Client-IP"
+
 // Only the host boundary may set these flags. Neither changes the scheme
 // seen by script launchers, status/D04, admin pages or login cookies.
 const (
@@ -16,17 +20,30 @@ const (
 )
 
 func privateClientIP(ip netip.Addr) bool {
-	return ip.Is4() && (ip.IsPrivate() || ip.As4() == [4]byte{127, 0, 0, 1})
+	if ip.Is4() {
+		return ip.IsPrivate() || ip.As4() == [4]byte{127, 0, 0, 1}
+	}
+	return ip.Is6() && !ip.Is4In6() && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
 }
 
-// Authorities must be canonical IPv4 literals, with an optional nonzero
-// decimal port. Do not resolve names or trust a proxy-supplied Host.
+// Match the raw authority without DNS. Only bracketed IPv6 literals are
+// valid in a URL. Zone IDs belong to the client interface, never to Host.
 func privateClientHost(host string) bool {
+	if strings.Contains(host, "%") {
+		return false
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		addr, err := netip.ParseAddr(host[1 : len(host)-1])
+		return err == nil && addr.Is6() && privateClientIP(addr)
+	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		return privateClientIP(addr)
+		return addr.Is4() && privateClientIP(addr)
 	}
 	target, err := netip.ParseAddrPort(host)
-	return err == nil && target.Port() != 0 && host == target.String() && privateClientIP(target.Addr())
+	if err != nil || target.Port() == 0 || !privateClientIP(target.Addr()) {
+		return false
+	}
+	return host[strings.LastIndexByte(host, ':')+1] != '0'
 }
 
 func privateClientSource(r *http.Request, bundled bool, proof string) bool {
@@ -41,7 +58,7 @@ func privateClientSource(r *http.Request, bundled bool, proof string) bool {
 		return privateClientIP(peer.Addr()) && directClientHeaders(r.Header)
 	}
 	// The managed gateway strips caller-supplied markers. It checks the
-	// socket peer before realip, then forwards that single IPv4 address.
+	// socket peer before realip, then forwards that single address.
 	if !peer.Addr().IsLoopback() || !validLocalAgreementGatewayProof(r.Header, proof) ||
 		!singleHeader(r.Header, "Forwarded", agreementGatewayMark) ||
 		(!singleHeader(r.Header, "X-Forwarded-Proto", "http") && !singleHeader(r.Header, "X-Forwarded-Proto", "https")) {
@@ -52,7 +69,7 @@ func privateClientSource(r *http.Request, bundled bool, proof string) bool {
 		return false
 	}
 	origin, e := netip.ParseAddr(ips[0])
-	if e != nil || !privateClientIP(origin) {
+	if e != nil || origin.Zone() != "" || !privateClientIP(origin) {
 		return false
 	}
 	for name := range r.Header {

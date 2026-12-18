@@ -26,7 +26,7 @@ func (in *EnncyClient) SearchAnswer(req model.SearchRequest) (answer [][]string,
 	if !in.Enable || in.Token == "" {
 		return answer, nil
 	}
-	post, err := in.getHTTPClient().R().
+	post, err := channelRequest(in.getHTTPClient(), req).
 		SetQueryParam("token", in.Token).
 		SetQueryParam("title", req.Question).
 		Get("https://tk.enncy.cn/query")

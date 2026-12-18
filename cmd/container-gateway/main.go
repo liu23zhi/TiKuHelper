@@ -62,29 +62,27 @@ func run(args []string) error {
 		command.Stderr = os.Stderr
 		return command.Run()
 	}
-	proxyConfig, err := loadGatewayProxyConfig()
+	settings, err := gateway.NewDatabaseProviders()
 	if err != nil {
-		return err
+		return fmt.Errorf("网关数据库配置无效")
 	}
+	defer settings.Close()
 	localAgreementProof, err := newLocalAgreementProof()
 	if err != nil {
 		return err
 	}
 	manager := &gateway.Manager{Root: runtimeRoot, CertificateDir: "/etc/nginx/ssl", ConfigDir: "/app/nginx-extra",
-		ProxyConfig: proxyConfig, LocalAgreementProof: localAgreementProof, LocalAgreementPeer: localAgreementPublishedPeer(),
+		ProxyConfig: gateway.StrictProxyConfig(), LocalAgreementProof: localAgreementProof,
 		Report: func(s string) { log.Print(s) }}
-	manager.PasswordProvider = gateway.NewDatabasePasswordProvider()
+	manager.PasswordProvider = settings.Load
 	manager.Check = func(path string) error { return nginxCommand("-t", "-c", path) }
-	if _, err = manager.Refresh(time.Now()); err != nil {
-		// Restart during a renewal/config edit can still use the last accepted
-		// private generation, after independently validating its complete config.
-		if _, stateErr := gateway.CurrentTLSStatus(runtimeRoot, time.Now()); stateErr != nil {
-			return err
-		}
-		if previousErr := manager.Check(manager.ActiveConfig()); previousErr != nil {
-			return fmt.Errorf("candidate failed: %v; previous configuration invalid: %w", err, previousErr)
-		}
-		log.Printf("startup candidate rejected; using previous private configuration: %v", err)
+	refresh := func() error {
+		return refreshGateway(manager, settings.LoadTrustedProxies, proxysource.GatewayStatusFile)
+	}
+	// Never start with a previous process's trust policy or private proof.
+	// Manager restores the last accepted certificate snapshots independently.
+	if err = refresh(); err != nil {
+		return err
 	}
 	// active.conf may remain after a container restart, but no master exists yet.
 	manager.Reload = func() error { return reloadNginx(manager.ActiveConfig()) }
@@ -98,15 +96,35 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer stop()
-	return supervise(ctx, backend, nginx, 3*time.Second, func() error { _, e := manager.Refresh(time.Now()); return e }, 10*time.Second)
+	stopES := startEmbeddedES(context.WithoutCancel(ctx))
+	defer stopES()
+	return supervise(ctx, backend, nginx, 3*time.Second, refresh, 10*time.Second)
 }
 
-func loadGatewayProxyConfig() (string, error) {
-	raw, _, err := proxysource.Read(os.Getenv("TRUSTED_PROXIES"), os.Getenv("TRUSTED_PROXIES_FILE"))
-	if err != nil {
-		return "", err
+// Keep the last accepted policy during DB outages. Rejected configurations
+// must not be retained for a later, unrelated certificate refresh.
+func refreshGateway(m *gateway.Manager, load func() ([]string, error), statusPath string) error {
+	entries, readErr := load()
+	previous := m.ProxyConfig
+	if readErr == nil {
+		candidate, err := gateway.ProxyConfig(strings.Join(entries, ","))
+		if err != nil {
+			readErr = err
+		} else {
+			m.ProxyConfig = candidate
+		}
 	}
-	return gateway.ProxyConfig(raw)
+	_, err := m.Refresh(time.Now())
+	if err != nil {
+		m.ProxyConfig = previous
+	}
+	if reportErr := proxysource.ReportGateway(statusPath, entries, err != nil || readErr != nil); reportErr != nil {
+		return errors.Join(err, reportErr)
+	}
+	if readErr != nil {
+		log.Print("可信代理暂不可用，保留网关已生效配置；首次加载前仅使用真实连接来源")
+	}
+	return err
 }
 
 func nginxCommand(args ...string) error {
@@ -171,7 +189,7 @@ func healthcheck() error {
 		return err
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	for _, url := range []string{"http://127.0.0.1:8061/readyz", "http://127.0.0.1:8060/readyz"} {
+	for _, url := range []string{"http://127.0.0.1:8061/readyz", "http://127.0.0.1:8060/readyz", "http://127.0.0.1:8680/readyz"} {
 		response, err := client.Get(url)
 		if err != nil {
 			return err

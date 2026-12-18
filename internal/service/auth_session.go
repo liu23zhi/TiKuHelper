@@ -47,6 +47,8 @@ func IssueUserLoginJWTWithDB(db *gorm.DB, user *entity.User, requestIP, password
 		switch tx.Dialector.Name() {
 		case "sqlite":
 			passwordPredicate = "CAST(password AS BLOB) = CAST(? AS BLOB)"
+		case "postgres":
+			passwordPredicate = "password = ?"
 		case "mysql":
 			passwordPredicate = "CAST(password AS BINARY) = CAST(? AS BINARY)"
 		default:

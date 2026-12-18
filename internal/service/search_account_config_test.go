@@ -142,7 +142,7 @@ func TestUpdateSearchAccountConfigWithDBCreatesRecord(t *testing.T) {
 	}
 }
 
-func TestUpdateSearchAccountConfigWithDBAllowsDisablingDefaultAccount(t *testing.T) {
+func TestRetiredDefaultFlagCannotDisableStoredCredentials(t *testing.T) {
 	db := newSearchAccountConfigTestDB(t)
 
 	_, err := UpdateSearchAccountConfigWithDB(db, "icodef", UpdateSearchAccountConfigInput{
@@ -172,7 +172,11 @@ func TestUpdateSearchAccountConfigWithDBAllowsDisablingDefaultAccount(t *testing
 	}
 
 	if saved.Enabled {
-		t.Fatalf("expected saved config to be disabled, got %+v", saved)
+		t.Fatal("legacy value was not preserved")
+	}
+	tokens, err := BuildSearchTokensWithDB(db, url.Values{}, true)
+	if err != nil || tokens.Tokens["icodef"] != "db-token" {
+		t.Fatalf("retired setting unexpectedly blocked credentials: %v", err)
 	}
 }
 
@@ -285,7 +289,7 @@ func TestBuildSearchTokensWithDBRejectsDefaultFallbackForAnonymousRequests(t *te
 	}
 }
 
-func TestBuildSearchTokensWithDBDoesNotInjectDisabledProviderDefaultForExplicitUse(t *testing.T) {
+func TestBuildSearchTokensWithDBUsesSavedTokenDespiteRetiredEnabledFlag(t *testing.T) {
 	db := newSearchAccountConfigTestDB(t)
 
 	_, err := UpdateSearchAccountConfigWithDB(db, "icodef", UpdateSearchAccountConfigInput{
@@ -310,14 +314,14 @@ func TestBuildSearchTokensWithDBDoesNotInjectDisabledProviderDefaultForExplicitU
 		t.Fatalf("build tokens: %v", err)
 	}
 
-	if resolved.Tokens["icodef"] != "" {
-		t.Fatalf("expected disabled icodef default not to be injected, got %q", resolved.Tokens["icodef"])
+	if resolved.Tokens["icodef"] != "system-icodef-token" {
+		t.Fatalf("expected saved icodef default to be injected, got %q", resolved.Tokens["icodef"])
 	}
 	if resolved.Tokens["wanneng"] != "system-wanneng-token" {
 		t.Fatalf("expected other enabled default token to remain injectable under current rules, got %q", resolved.Tokens["wanneng"])
 	}
-	if len(resolved.UsedDefaultProviders) != 1 || resolved.UsedDefaultProviders[0] != "wanneng" {
-		t.Fatalf("expected only wanneng default usage to be recorded, got %v", resolved.UsedDefaultProviders)
+	if len(resolved.UsedDefaultProviders) != 2 || resolved.UsedDefaultProviders[0] != "icodef" || resolved.UsedDefaultProviders[1] != "wanneng" {
+		t.Fatalf("expected both defaults to be available, got %v", resolved.UsedDefaultProviders)
 	}
 }
 

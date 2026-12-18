@@ -2,7 +2,6 @@ package search
 
 import (
 	"encoding/json"
-	"fmt"
 	"github.com/go-resty/resty/v2"
 	"github.com/itihey/tikuAdapter/pkg/errors"
 	"github.com/itihey/tikuAdapter/pkg/logger"
@@ -33,7 +32,7 @@ func (in *IcodefClient) getHTTPClient() *resty.Client {
 			return err == nil && r != nil && strings.Contains(r.String(), "触发流控限制") && !strings.Contains(r.String(), "IP超出每日限额")
 		}).
 		AddRetryHook(func(r *resty.Response, err error) {
-			logger.SysError(fmt.Sprintf("iCodef触发流控限制，正在重试...%s", r.String()))
+			logger.SysError("iCodef 触发流控限制，正在重试")
 		}).
 		SetRetryMaxWaitTime(10*time.Second).
 		SetHeader("Authorization", in.Token)
@@ -46,11 +45,11 @@ func (in *IcodefClient) SearchAnswer(req model.SearchRequest) (answer [][]string
 		return answer, nil
 	}
 
-	post, err := in.getHTTPClient().R().
+	post, err := channelRequest(in.getHTTPClient(), req).
 		SetFormData(map[string]string{
 			"question": req.Question,
 		}).Post("https://cx.icodef.com/wyn-nb?v=4")
-	if err != nil {
+	if err != nil || post.StatusCode()/100 != 2 {
 		return nil, errors.ErrTargetServerError
 	}
 

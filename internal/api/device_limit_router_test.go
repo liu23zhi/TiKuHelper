@@ -18,7 +18,6 @@ package api
 //	② 真实路由 —— 走一遍 SetAPIRouter 确认没有 gin panic，且挂载点数量与位置符合预期
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -285,13 +284,7 @@ func TestRouterSourceIsReadable(t *testing.T) {
 //
 // # 为什么必须走子进程
 //
-// 真实 SetAPIRouter 的全局链里有 GlobalAPIRateLimit，它直接解引用
-// manager.GetManager()（middleware/rate_limit.go:51）。单测进程没有 manager
-// 会 nil panic —— 这是**既有**约束，与本次改动无关
-// （storage_status_router_test.go:16-18 与 ip_segment_middleware_test.go:34-35 都记着）。
-//
-// 本仓已有可用的解法：upstream_routes_auth_test.go 用子进程 +
-// manager.CreateManager() + 合成临时库跑真实路由。这里照抄该形态。
+// 用子进程隔离 manager、DAO 与合成数据库，避免影响本包其他路由测试。
 //
 // # 为什么不断言 200
 //
@@ -301,22 +294,10 @@ func TestRouterSourceIsReadable(t *testing.T) {
 func TestDeviceLimitOnRealRouterDoesNotBlockSearch(t *testing.T) {
 	if os.Getenv("DEVICE_LIMIT_ROUTER_CHILD") != "1" {
 		dir := t.TempDir()
-		config, err := json.Marshal(map[string]any{
-			"database": map[string]any{"path": filepath.Join(dir, "synthetic.db")},
-			"limit":    map[string]any{"enable": true, "duration": 60, "requests": 120},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), config, 0600); err != nil {
-			t.Fatal(err)
-		}
 		cmd := exec.Command(os.Args[0], "-test.run=^TestDeviceLimitOnRealRouterDoesNotBlockSearch$", "-test.v")
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
-			"DEVICE_LIMIT_ROUTER_CHILD=1", "SQL_DSN=",
-			"JWT_SECRET=DeviceLimitRouteContract246!ABC",
-			"TIKU_ADMIN_PASSWORD=DeviceLimitFixture246!",
+			"DEVICE_LIMIT_ROUTER_CHILD=1", "SQL_DSN=sqlite:"+filepath.Join(dir, "synthetic.db"),
 			"TIKU_APP_MODE=production",
 			"EXTENSION_UPDATE_ENABLED=false",
 			"EXTENSION_EDGE_ID=", "EXTENSION_CHROME_ID=",

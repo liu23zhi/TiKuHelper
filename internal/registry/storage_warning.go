@@ -44,8 +44,9 @@ import (
 // 用字面量而非 gorm 的 dialector 名直接透出：后端内部名（"sqlite"/"mysql"）
 // 恰好一致，但一旦上游改名，前端契约不该跟着漂。这里显式钉住契约值。
 const (
-	StorageDriverSQLite = "sqlite"
-	StorageDriverMySQL  = "mysql"
+	StorageDriverSQLite   = "sqlite"
+	StorageDriverMySQL    = "mysql"
+	StorageDriverPostgres = "postgres"
 )
 
 // sqliteStorageWarning 是 SQLite 启动警告的**唯一文案来源**（日志与端点共用）。
@@ -57,7 +58,7 @@ const (
 //
 // 不写「性能差」这类模糊说法 —— 文档的处置是「冻结（不再优化）」，
 // 承诺具体的性能结论会与实际不符。
-const sqliteStorageWarning = "当前使用 SQLite 存储，仅供测试用途（已冻结，不再做性能优化）。生产环境请改用 MySQL / MariaDB。"
+const sqliteStorageWarning = "当前使用 SQLite 存储，仅供测试用途（已冻结，不再做性能优化）。生产环境请改用 MySQL / MariaDB / PostgreSQL。"
 
 // StorageStatus 是 GET /api/system/storage-status 的响应体。
 //
@@ -81,6 +82,9 @@ type StorageStatus struct {
 // 会让所有用户看到一条假警告；报成 mysql 只是不警告（而未知驱动在本仓不可能是
 // sqlite，因为 sqlite 是显式分支）。
 func normalizeStorageDriver(dialectorName string) string {
+	if strings.EqualFold(strings.TrimSpace(dialectorName), "postgres") {
+		return StorageDriverPostgres
+	}
 	if strings.EqualFold(strings.TrimSpace(dialectorName), "sqlite") {
 		return StorageDriverSQLite
 	}

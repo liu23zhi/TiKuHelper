@@ -25,7 +25,7 @@ func TestIntegrationConfigStartupBeforeDB(t *testing.T) {
 	for _, c := range []struct {
 		name, raw     string
 		missing, fail bool
-	}{{name: "invalid_yaml", raw: "limit: [\n", fail: true}, {name: "invalid_type", raw: "limit:\n  duration: [1,2]\n", fail: true}, {name: "missing_uses_defaults", missing: true}, {name: "valid", raw: "limit:\n  requests: 120\n"}} {
+	}{{name: "ignored_invalid_yaml", raw: "limit: [\n"}, {name: "ignored_invalid_type", raw: "limit:\n  duration: [1,2]\n"}, {name: "missing_uses_defaults", missing: true}, {name: "valid", raw: "limit:\n  requests: 120\n"}} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if !c.missing {

@@ -1,118 +1,67 @@
 package registry
 
 import (
-	"fmt"
-	"testing"
-
 	"github.com/glebarez/sqlite"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
+	"path/filepath"
+	"testing"
+	"time"
 )
 
-func newJWTSecretTestDB(t *testing.T) *gorm.DB {
-	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:jwt-secret-%s?mode=memory&cache=shared", t.Name())), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open jwt secret test db: %v", err)
+func TestSystemManagedSigningKeyLifecycle(t *testing.T) {
+	d, e := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "keys.db")), &gorm.Config{})
+	if e != nil {
+		t.Fatal(e)
 	}
-	if err := db.AutoMigrate(&entity.SystemSetting{}); err != nil {
-		t.Fatalf("migrate jwt secret test db: %v", err)
+	if e = d.AutoMigrate(&entity.SystemSetting{}); e != nil {
+		t.Fatal(e)
 	}
-	return db
-}
-
-func readStoredJWTSecret(t *testing.T, db *gorm.DB) string {
-	t.Helper()
-	secret, err := loadStoredJWTSecret(db)
-	if err != nil {
-		t.Fatalf("load stored jwt secret: %v", err)
+	old := "synthetic-legacy-key-for-upgrade-tests-only"
+	t.Setenv("JWT_SECRET", old)
+	if e = saveSigningKey(d, JWTSecretSettingKey, old); e != nil {
+		t.Fatal(e)
 	}
-	return secret
-}
-
-func TestResolveJWTSecretPrefersEnvironmentAndPersistsIt(t *testing.T) {
-	db := newJWTSecretTestDB(t)
-	envSecret := "env-secret-0123456789abcdef-0123456789"
-	configuredSecret := "configured-secret-0123456789abcdef"
-
-	got, err := resolveJWTSecret(db, configuredSecret, envSecret)
-	if err != nil {
-		t.Fatalf("resolve jwt secret: %v", err)
+	util.ConfigureJWT(old)
+	oldToken := util.GenerateJwt(1)
+	now := time.Now()
+	util.ConfigureBrowserKeys(old, old, "", now)
+	cookie, _ := util.NewWebAgreementBrowserCookie(now)
+	if e = InitializeSigningKeys(d); e != nil {
+		t.Fatal(e)
 	}
-	if got != envSecret {
-		t.Fatalf("expected environment secret, got %q", got)
+	if _, e := util.ParseJwtWithClaims(oldToken); e == nil {
+		t.Fatal("old login accepted")
 	}
-	if stored := readStoredJWTSecret(t, db); stored != envSecret {
-		t.Fatalf("expected environment secret persisted, got %q", stored)
+	if digest, _ := util.WebAgreementBrowserProof(cookie, now.Add(time.Second)); digest == "" {
+		t.Fatal("lost consent cookie")
 	}
-}
-
-func TestResolveJWTSecretUsesConfiguredValueWhenEnvironmentIsEmpty(t *testing.T) {
-	db := newJWTSecretTestDB(t)
-	configuredSecret := "configured-secret-0123456789abcdef"
-
-	got, err := resolveJWTSecret(db, configuredSecret, "")
-	if err != nil {
-		t.Fatalf("resolve jwt secret: %v", err)
+	current, _ := readSigningSetting(d, JWTSecretSettingKey)
+	activation, _ := readSigningSetting(d, ActivationSigningKey)
+	if current == old || activation == current || !generatedKeyOK(current) || !generatedKeyOK(activation) {
+		t.Fatal("no independent keys")
 	}
-	if got != configuredSecret {
-		t.Fatalf("expected configured secret, got %q", got)
+	token := util.GenerateJwt(1)
+	if e = InitializeSigningKeys(d); e != nil {
+		t.Fatal(e)
 	}
-	if stored := readStoredJWTSecret(t, db); stored != configuredSecret {
-		t.Fatalf("expected configured secret persisted, got %q", stored)
+	if _, e := util.ParseJwtWithClaims(token); e != nil {
+		t.Fatal("restart rotated key")
 	}
-}
-
-func TestResolveJWTSecretReusesStoredSecretWhenEnvironmentIsEmpty(t *testing.T) {
-	db := newJWTSecretTestDB(t)
-	storedSecret := "stored-secret-0123456789abcdef-0123456789"
-	if _, err := persistJWTSecret(db, storedSecret); err != nil {
-		t.Fatalf("persist stored jwt secret: %v", err)
+	if e = RotateJWT(d); e != nil {
+		t.Fatal(e)
 	}
-
-	got, err := resolveJWTSecret(db, "", "")
-	if err != nil {
-		t.Fatalf("resolve jwt secret: %v", err)
+	if _, e := util.ParseJwtWithClaims(token); e == nil {
+		t.Fatal("token survived rotation")
 	}
-	if got != storedSecret {
-		t.Fatalf("expected stored secret, got %q", got)
+	if next, _ := readSigningSetting(d, ActivationSigningKey); next != activation {
+		t.Error("receipt key changed")
 	}
-}
-
-func TestResolveJWTSecretGeneratesWhenEnvironmentIsInvalid(t *testing.T) {
-	db := newJWTSecretTestDB(t)
-	if _, err := persistJWTSecret(db, "stored-secret-0123456789abcdef-0123456789"); err != nil {
-		t.Fatalf("persist stored jwt secret: %v", err)
+	if e := saveSigningKey(d, JWTSecretSettingKey, "corrupted"); e != nil {
+		t.Fatal(e)
 	}
-
-	got, err := resolveJWTSecret(db, "", "invalid")
-	if err != nil {
-		t.Fatalf("resolve jwt secret: %v", err)
-	}
-	if got == "invalid" {
-		t.Fatal("expected invalid environment secret to be replaced")
-	}
-	if err := util.ValidateJWTSecret(got); err != nil {
-		t.Fatalf("generated secret should be valid: %v", err)
-	}
-	if stored := readStoredJWTSecret(t, db); stored != got {
-		t.Fatalf("expected generated secret persisted, got %q", stored)
-	}
-}
-
-func TestResolveJWTSecretGeneratesAndReusesWhenNoSecretExists(t *testing.T) {
-	db := newJWTSecretTestDB(t)
-
-	first, err := resolveJWTSecret(db, "", "")
-	if err != nil {
-		t.Fatalf("generate jwt secret: %v", err)
-	}
-	second, err := resolveJWTSecret(db, "", "")
-	if err != nil {
-		t.Fatalf("reload jwt secret: %v", err)
-	}
-	if first != second {
-		t.Fatalf("expected generated secret to be reused, first=%q second=%q", first, second)
+	if InitializeSigningKeys(d) == nil {
+		t.Error("silent reinitialization")
 	}
 }

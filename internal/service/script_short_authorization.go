@@ -56,6 +56,10 @@ func scriptShortAuthorizationView(script entity.UserScript) *ScriptShortAuthoriz
 	}
 	view := &ScriptShortAuthorizationView{Address: script.ShortEntryAddress, ExpiresAt: script.ShortEntryExpiresAt, StartsAt: script.ShortEntryStartsAt, UsedAt: script.ShortEntryUsedAt, MaxUses: script.ShortEntryMaxUses, UsedCount: script.ShortEntryUsedCount}
 	view.Status, view.Windows = storedScriptAuthorizationStatus(script, true, time.Now())
+	if script.ShortEntryNeedsReplacement {
+		view.Address = ""
+		return view
+	}
 	if script.ShortEntryMaxUses > 0 && script.ShortEntryUsedCount >= script.ShortEntryMaxUses {
 		view.Status = "exhausted"
 	}
@@ -111,8 +115,8 @@ func validateScriptShortAddressForUseWithDB(db *gorm.DB, address, fallbackHost s
 	if err != nil {
 		return "", "", err
 	}
-	if IsReservedScriptHostRoot(host, path) {
-		return "", "", fmt.Errorf("%w：主站域名保留，不能分配为脚本子域名", ErrScriptDomainDenied)
+	if IsConfiguredSiteAuthority(host) || IsReservedScriptHostRoot(host, path) {
+		return "", "", fmt.Errorf("%w：该 Host 已保留给站点，请更换短地址域名", ErrScriptDomainDenied)
 	}
 	if err := settings.validateHostNotDenied(host); err != nil {
 		return "", "", err
@@ -157,6 +161,12 @@ func allocateScriptShortAddress(tx *gorm.DB, scriptID int32, input ConfigureScri
 	if err != nil {
 		return "", "", err
 	}
+	if len(settings.Domains) > 0 {
+		settings.Domains = settings.AllowedShortDomains()
+		if len(settings.Domains) == 0 {
+			return "", "", ErrScriptDomainDenied
+		}
+	}
 	domain, wildcard, err := selectScriptAddressDomain(settings, input.DomainFormat, origin, len(prefix)+2*entropyBytes)
 	if err != nil {
 		return "", "", err
@@ -167,6 +177,12 @@ func allocateScriptShortAddress(tx *gorm.DB, scriptID int32, input ConfigureScri
 			return "", "", err
 		}
 		address := scriptAddressWithSlot(domain, prefix+hex.EncodeToString(secret[:]), wildcard)
+		if parsed, e := url.Parse(address); e != nil || IsConfiguredSiteAuthority(parsed.Host) {
+			if wildcard {
+				continue
+			}
+			return "", "", fmt.Errorf("%w：该 Host 已保留给站点，请更换短地址域名", ErrScriptDomainDenied)
+		}
 		if err := settings.validateAddressNotDenied(address); err != nil {
 			return "", "", err
 		}
@@ -193,6 +209,8 @@ func allocateScriptShortAddress(tx *gorm.DB, scriptID int32, input ConfigureScri
 // still manage scripts through the normal endpoints, which never grant them
 // another owner's launcher capability.
 func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, scriptID int32, input ConfigureScriptShortAuthorizationInput) (ScriptShortAuthorizationView, error) {
+	linkPolicyMu.RLock()
+	defer linkPolicyMu.RUnlock()
 	var result ScriptShortAuthorizationView
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var script entity.UserScript
@@ -201,6 +219,9 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 				return ErrScriptNotFound
 			}
 			return err
+		}
+		if script.ShortEntryNeedsReplacement && input.Enabled {
+			return ErrLinkReplacementRequired
 		}
 		updates := map[string]any{"short_entry_address_key": nil, "short_entry_generation": gorm.Expr("short_entry_generation + 1")}
 		if input.Enabled {

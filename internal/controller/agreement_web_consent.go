@@ -46,7 +46,7 @@ func WebAccountAgreement(c *gin.Context) {
 func handleWebAgreement(c *gin.Context, userID int32) {
 	const op = "web_agreement"
 	c.Header("Cache-Control", "no-store")
-	if !cookieRequestContextAllowed(c.Request) {
+	if !cookieRequestContextAllowed(c) {
 		c.JSON(http.StatusForbidden, gin.H{"operation": op, "code": "same_origin_required"})
 		return
 	}

@@ -197,6 +197,8 @@ func (p *sqpProxy) serve(c *gin.Context) {
 		req.Header.Del("Authorization")
 		req.Header.Del("Proxy-Authorization")
 		req.Header.Del(agreementDeviceHeader)
+		req.Header.Del(VerifiedClientHeader)
+		req.Header.Del(localAgreementGatewayHeader)
 		req.Header.Set("Cookie", "UID=1")
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {

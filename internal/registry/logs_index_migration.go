@@ -50,7 +50,7 @@ func ensureLogsUserTimeIndex(db *gorm.DB) error {
 		"CREATE INDEX %s ON %s (user_id, create_time)",
 		indexName, entity.TableNameLog,
 	)
-	if err := db.Exec(statement).Error; err != nil {
+	if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 		return fmt.Errorf("创建 %s 索引失败: %w", indexName, err)
 	}
 	logger.SysLog(fmt.Sprintf(

@@ -30,11 +30,9 @@ func TestWindowsDesktopMetadataMount(t *testing.T) {
 		{"/app/logs ", "/app/logs/sub ", false},
 	} {
 		data := strings.Replace(line, tc.replace, tc.value, 1)
-		for _, explicit := range []bool{false, true} {
-			matched, metadata := findWindowsShare(data, dockerLogBind, 887, explicit)
-			if metadata != tc.want || metadata && !matched {
-				t.Fatalf("replacement %q explicit=%v: matched=%v metadata=%v", tc.value, explicit, matched, metadata)
-			}
+		matched, metadata := findWindowsShare(data, dockerLogBind, 887)
+		if metadata != tc.want || metadata && !matched {
+			t.Fatalf("replacement %q: matched=%v metadata=%v", tc.value, matched, metadata)
 		}
 	}
 }
@@ -54,7 +52,7 @@ func TestDrvfsPreparationCannotChangeAnOrdinaryDirectory(t *testing.T) {
 	if err := prepareDrvfsRoot(dir, before); !errors.Is(err, ErrReceiptPath) {
 		t.Fatalf("expected a pinned mount check, got %v", err)
 	}
-	if shared, err := detectWindowsShare(dir, false, true); shared != nil || err != nil {
+	if shared, err := detectWindowsShare(dir, true); shared != nil || err != nil {
 		t.Fatalf("unexpected share %v, error %v", shared, err)
 	}
 	if info, err := os.Lstat(dir); err != nil || info.Mode().Perm() != 0777 {
@@ -66,29 +64,25 @@ func TestWindowsShareRequiresExactMountAndDrive(t *testing.T) {
 	const head = "334 222 0:72 /Temp/owned /app/logs rw,noatime - "
 	const drv = `9p C:\134 rw,aname=drvfs;path=C:\;uid=1000;gid=1000`
 	for _, tc := range []struct {
-		name, input    string
-		explicit, want bool
+		name, input string
+		want        bool
 	}{
-		{"Windows drive", head + drv, false, true},
-		{"desktop virtio", strings.Replace(head, "/Temp/owned", "/run/desktop/mnt/host/d/logs", 1) + "virtiofs shared rw", false, true},
-		{"generic 9p", head + "9p data rw", false, false},
-		{"wrong source", head + "9p data rw,aname=drvfs", false, false},
-		{"Linux native", head + "ext4 /dev/sdd rw", false, false},
-		{"forced Linux native", head + "ext4 /dev/sdd rw", true, false},
-		{"temporary", head + "tmpfs tmpfs rw", true, false},
-		{"unrecognized share", head + "virtiofs shared rw", false, false},
-		{"explicit share", head + "virtiofs shared rw", true, true},
-		{"other mount", strings.Replace(head, "/app/logs", "/app/logs-other", 1) + drv, true, false},
-		{"other ID", strings.Replace(head, "334", "337", 1) + drv, true, false},
+		{"Windows drive", head + drv, true},
+		{"desktop virtio", strings.Replace(head, "/Temp/owned", "/run/desktop/mnt/host/d/logs", 1) + "virtiofs shared rw", true},
+		{"generic 9p", head + "9p data rw", false},
+		{"wrong source", head + "9p data rw,aname=drvfs", false},
+		{"Linux native", head + "ext4 /dev/sdd rw", false},
+		{"network share", head + "cifs data rw", false},
+		{"temporary", head + "tmpfs tmpfs rw", false},
+		{"unrecognized share", head + "virtiofs shared rw", false},
+		{"other mount", strings.Replace(head, "/app/logs", "/app/logs-other", 1) + drv, false},
+		{"other ID", strings.Replace(head, "334", "337", 1) + drv, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, _ := findWindowsShare(tc.input, dockerLogBind, 334, tc.explicit); got != tc.want {
+			if got, _ := findWindowsShare(tc.input, dockerLogBind, 334); got != tc.want {
 				t.Fatalf("approved=%v", got)
 			}
 		})
-	}
-	if shared, err := detectWindowsShare(t.TempDir(), true, true); shared != nil || err == nil {
-		t.Fatal("accepted a plain directory in explicit mode")
 	}
 }
 

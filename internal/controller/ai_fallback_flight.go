@@ -40,6 +40,8 @@ var observeFallbackFlightFollower func(string, *flightCall[fallbackFlightPayload
 // 哈希只用于压缩 key，不影响「完全一致才合并」的语义。
 func buildFallbackFlightKey(userID int32, req model.SearchRequest, actorScope ...string) string {
 	payload, err := json.Marshal(struct {
+		Epoch            uint64                  `json:"epoch"`
+		CourseName       string                  `json:"courseName"`
 		UserID           int32                   `json:"userId"`
 		ActorScope       string                  `json:"actorScope,omitempty"`
 		Question         string                  `json:"question"`
@@ -48,6 +50,8 @@ func buildFallbackFlightKey(userID int32, req model.SearchRequest, actorScope ..
 		Options          []string                `json:"options"`
 		QuestionEvidence *model.QuestionEvidence `json:"questionEvidence,omitempty"`
 	}{
+		Epoch:            fallbackResultCache.currentEpoch(),
+		CourseName:       req.CourseName,
 		UserID:           userID,
 		ActorScope:       firstAIFallbackActorScope(actorScope),
 		Question:         strings.TrimSpace(req.Question),
@@ -69,7 +73,7 @@ func buildFallbackFlightKey(userID int32, req model.SearchRequest, actorScope ..
 //
 //   - isLeader=true：调用方必须执行兜底查询，完成后调用 finishFallbackFlight 广播。
 //   - isLeader=false 且 borrowed 非 nil：复用了他人结果，**不要再计费**。
-//   - isLeader=false 且 borrowed 为 nil：等待超时或发起者无结果，调用方自行继续。
+//   - isLeader=false 且 borrowed 为 nil：等待超时或发起者无结果，返回不可用，避免重复执行收费操作。
 func beginFallbackFlight(key string) (isLeader bool, borrowed *service.AIFallbackResult, call *flightCall[fallbackFlightPayload]) {
 	leader, shared := fallbackFlights.begin(key)
 	if leader != nil {

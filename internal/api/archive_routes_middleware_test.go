@@ -24,8 +24,7 @@ import (
 // # 为什么是源码级断言
 //
 // gin v1.12 的 engine.Routes() 返回的 RouteInfo 只有 Method/Path/Handler/HandlerFunc，
-// 不暴露每路由的中间件链；而完全走 SetAPIRouter 发真实请求不可行
-// （全局链的 GlobalAPIRateLimit 需进程级初始化，单测调用会 nil panic，已实测）。
+// 不暴露每路由的中间件链。
 //
 // 因此这里退一步读 router.go 源码做正则断言。它是弱验证，但精确命中
 // 「有人摘掉中间件」这一形态，填补现有 9+ 条行为测试的空白。

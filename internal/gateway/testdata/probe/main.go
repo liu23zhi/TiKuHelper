@@ -8,9 +8,11 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	_ "github.com/glebarez/go-sqlite"
 	"math/big"
 	"net"
 	"net/http"
@@ -20,7 +22,29 @@ import (
 	"time"
 )
 
+// This stub backend writes only its own tmpfs database. It exposes no HTTP
+// mutation endpoint; policy changes are made by docker exec in the test.
+func applyFixturePolicy(raw string) {
+	const path = "/app/data/proxy-test.db"
+	if os.Getenv("SQL_DSN") != "sqlite:"+path {
+		panic("unexpected fixture database")
+	}
+	db, err := sql.Open("sqlite", path)
+	must(err)
+	defer db.Close()
+	_, err = db.Exec("CREATE TABLE IF NOT EXISTS system_settings (id INTEGER PRIMARY KEY, key TEXT UNIQUE, value TEXT)")
+	must(err)
+	if raw != "" {
+		_, err = db.Exec("INSERT INTO system_settings(key,value) VALUES('trusted_proxies',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", raw)
+		must(err)
+	}
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "set-fixture-proxies" {
+		applyFixturePolicy(os.Args[2])
+		return
+	}
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case "host-matrix":
@@ -77,6 +101,7 @@ func main() {
 		must(os.WriteFile(filepath.Join(dir, stem+".private"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600))
 		return
 	}
+	applyFixturePolicy("")
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/exit" {
 			os.Exit(7)
@@ -90,8 +115,9 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"host": r.Host, "headers": r.Header, "listen": os.Getenv("TIKU_LISTEN_ADDRESS"), "gateway": os.Getenv("TIKU_INTERNAL_GATEWAY")})
+		_ = json.NewEncoder(w).Encode(map[string]any{"host": r.Host, "headers": r.Header, "listen": r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr).Port})
 	})
+	go func() { must(http.ListenAndServe(":8060", nil)) }()
 	must(http.ListenAndServe("127.0.0.1:8061", nil))
 }
 func must(err error) {

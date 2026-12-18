@@ -72,7 +72,7 @@ func ensureLoginFailureEventIndexes(db *gorm.DB) error {
 		"CREATE INDEX %s ON %s (client_ip, created_at)",
 		indexName, entity.TableNameLoginFailureEvent,
 	)
-	if err := db.Exec(statement).Error; err != nil {
+	if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 		return fmt.Errorf("创建 %s 索引失败: %w", indexName, err)
 	}
 	logger.SysLog(fmt.Sprintf(

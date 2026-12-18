@@ -1037,7 +1037,7 @@ func ticketRefundActor(db *gorm.DB, id int32, requireAdmin, lock bool) (entity.U
 
 func ticketRefundTransaction(db *gorm.DB, mutate func(*gorm.DB) error) error {
 	session := db.Session(&gorm.Session{NewDB: true})
-	if db.Dialector.Name() == "mysql" {
+	if db.Dialector.Name() != "sqlite" {
 		// Gift consumption is aggregated after acquiring the wallet lock. It
 		// must include any spend committed while waiting to acquire that lock.
 		return session.Transaction(mutate, &sql.TxOptions{Isolation: sql.LevelReadCommitted})

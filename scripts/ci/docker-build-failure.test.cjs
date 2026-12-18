@@ -1,51 +1,96 @@
-const {test}=require('node:test')
-const assert=require('node:assert/strict')
-const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
-const {spawnSync}=require('node:child_process')
-const {createHash}=require('node:crypto')
-const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
-const dockerfile=fs.readFileSync(path.join(root,'Dockerfile'),'utf8')
-// Execute the production shell-form RUN, not a second copy of its &&/|| logic.
-const runtimeStage=dockerfile.replace(/\\\r?\n/g,'').split(/^\s*FROM\s+/im).at(-1)
-const packageRuns=runtimeStage.split(/\r?\n/).filter(line=>/^\s*RUN\s+/.test(line)&&/\bapk\s+(?:update|upgrade|add)\b/.test(line))
-assert.equal(packageRuns.length,1,'expected one runtime package-install RUN')
-const command=packageRuns[0].replace(/^\s*RUN\s+/,'')
-const fixture=`#!/bin/sh
-case "\${0##*/}" in
- apk) step="apk $*" ;;
- update-ca-certificates) step="update-ca-certificates" ;;
- *) exit 90 ;;
-esac
-printf 'E02_STEP=%s\\n' "$step"
-case "$step" in
- 'apk update') failure=41 ;;
- 'apk upgrade') failure=42 ;;
- 'apk add --no-cache ca-certificates tzdata nginx') failure=43 ;;
- 'update-ca-certificates') failure=44 ;;
- *) printf 'unexpected package command: %s\\n' "$step" >&2; exit 91 ;;
-esac
-if [ "$TIKU_DOCKER_FAILURE_STEP" = "$step" ]; then
- printf 'E02_INJECTED_FAILURE=%s exit=%s\\n' "$step" "$failure" >&2
- exit "$failure"
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawnSync } = require('node:child_process')
+const { checksums, packageRun, elasticRun } = require('./docker-runtime-contract.cjs')
+
+const root = process.env.TIKU_PROJECT_ROOT || path.resolve(__dirname, '../..')
+const source = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8')
+const runtime = source.replace(/\\\r?\n[ \t]*/g, ' ').split(/^FROM /im).at(-1).split(/\r?\n/)
+
+// There is no inherited PATH. Every external command, including cleanup, is a
+// fixture shell containing only builtins. -f also keeps the apt glob literal.
+const stub = `#!/bin/sh
+set -eu
+program=\${0##*/}
+if [ "$program" = sha512sum ]; then
+  read -r digest file
+  [ "$digest" = "$EXPECTED_HASH" ] && [ "$file" = /tmp/es.tgz ] || exit 89
+fi
+if [ "$program" = apt-get ] && [ "$1" = install ]; then
+  [ "$DEBIAN_FRONTEND" = noninteractive ] || exit 90
+fi
+step=$program
+if [ "$#" -gt 0 ]; then step="$program $*"; fi
+printf '%s\\n' "$step"
+if [ "$step" = "$BREAK_AT" ]; then
+  printf 'injected failure: %s\\n' "$step" >&2
+  exit 41
 fi
 `
-const cases=[
- {step:'apk update',status:41,stdout:'E02_STEP=apk update\n'},
- {step:'apk upgrade',status:42,stdout:'E02_STEP=apk update\nE02_STEP=apk upgrade\n'},
- {step:'apk add --no-cache ca-certificates tzdata nginx',status:43,stdout:'E02_STEP=apk update\nE02_STEP=apk upgrade\nE02_STEP=apk add --no-cache ca-certificates tzdata nginx\n'},
- {step:'update-ca-certificates',status:44,stdout:'E02_STEP=apk update\nE02_STEP=apk upgrade\nE02_STEP=apk add --no-cache ca-certificates tzdata nginx\nE02_STEP=update-ca-certificates\n'},
- {step:'none',status:0,stdout:'E02_STEP=apk update\nE02_STEP=apk upgrade\nE02_STEP=apk add --no-cache ca-certificates tzdata nginx\nE02_STEP=update-ca-certificates\n'}
-]
-for(const input of cases) test(input.status?`runtime package RUN fails closed at ${input.step} without executing later steps`:'runtime package RUN succeeds when all required steps succeed',t=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tiku-docker-failure-'))
- try{
-  for(const file of ['apk','update-ca-certificates']) fs.writeFileSync(path.join(dir,file),fixture,{mode:0o755})
-  const result=spawnSync('/bin/sh',['-c',command],{encoding:'utf8',timeout:10000,env:{...process.env,PATH:`${dir}:${process.env.PATH||'/usr/bin:/bin'}`,TIKU_DOCKER_FAILURE_STEP:input.step}})
-  t.diagnostic(JSON.stringify({dockerfileSha256:createHash('sha256').update(dockerfile).digest('hex'),argv:['/bin/sh','-c',command],input:input.step,stdout:result.stdout,stderr:result.stderr,exitStatus:result.status,error:result.error?.message}))
-  assert.ifError(result.error)
-  assert.equal(result.signal,null)
-  assert.equal(result.status,input.status,'the production RUN must propagate the failing required command')
-  assert.equal(result.stdout,input.stdout,'later required commands must not execute after failure')
-  assert.equal(result.stderr,input.status?`E02_INJECTED_FAILURE=${input.step} exit=${input.status}\n`:'','required-command diagnostics must remain visible')
- }finally{fs.rmSync(dir,{recursive:true,force:true})}
+
+function simulate(approved, arch, failure = '') {
+  const matches = runtime.filter(line => line === approved)
+  assert.equal(matches.length, 1, 'refuse to execute an unreviewed or missing Dockerfile command')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tiku-docker-failure-'))
+  try {
+    for (const name of ['apt-get', 'update-ca-certificates', 'rm', 'wget', 'sha512sum', 'mkdir', 'tar', 'groupadd', 'useradd', 'chown']) {
+      fs.writeFileSync(path.join(dir, name), stub, { mode: 0o700 })
+    }
+    const result = spawnSync('/bin/sh', ['-f', '-c', matches[0].slice(4)], {
+      cwd: dir, encoding: 'utf8', timeout: 10000,
+      env: { PATH: dir, BREAK_AT: failure, TARGETARCH: arch, EXPECTED_HASH: checksums[arch] || '' },
+    })
+    assert.ifError(result.error)
+    assert.equal(result.signal, null)
+    return result
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function verify(name, command, arch, steps) {
+  for (const [i, step] of steps.entries()) {
+    test(name + ' stops on ' + step, () => {
+      const result = simulate(command, arch, step)
+      assert.equal(result.status, 41)
+      assert.equal(result.stdout, steps.slice(0, i + 1).join('\n') + '\n')
+      assert.equal(result.stderr, 'injected failure: ' + step + '\n')
+    })
+  }
+  test(name + ' succeeds in the reviewed order', () => {
+    const result = simulate(command, arch)
+    assert.equal(result.status, 0)
+    assert.equal(result.stdout, steps.join('\n') + '\n')
+    assert.equal(result.stderr, '')
+  })
+}
+
+verify('Ubuntu runtime', packageRun, 'amd64', [
+  'apt-get update',
+  'apt-get install -y --no-install-recommends ca-certificates tzdata nginx wget',
+  'update-ca-certificates',
+  'rm -rf /var/lib/apt/lists/*',
+])
+for (const [arch, suffix] of [['amd64', 'x86_64'], ['arm64', 'aarch64']]) {
+  verify('Elasticsearch ' + arch, elasticRun, arch, [
+    'wget -q -O /tmp/es.tgz https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-8.19.26-linux-' + suffix + '.tar.gz',
+    'sha512sum --check -',
+    'mkdir -p /opt/elasticsearch /var/lib/tiku-elasticsearch',
+    'tar -xzf /tmp/es.tgz --no-same-owner --strip-components=1 -C /opt/elasticsearch',
+    'rm /tmp/es.tgz',
+    'mkdir -p /opt/elasticsearch/logs',
+    'groupadd --gid 10001 elasticsearch',
+    'useradd --uid 10001 --gid 10001 --home-dir /opt/elasticsearch --no-create-home elasticsearch',
+    'chown -R 10001:10001 /opt/elasticsearch/config /opt/elasticsearch/logs /var/lib/tiku-elasticsearch',
+  ])
+}
+
+test('unsupported architecture fails before any download or filesystem command', () => {
+  const result = simulate(elasticRun, 'unsupported')
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, 'unsupported architecture: unsupported\n')
 })

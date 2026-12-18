@@ -47,7 +47,7 @@ const (
 	ordinaryBrowserRetry   = "T08_ORDINARY_BROWSER_RETRY"
 	ordinaryBrowserDenial  = "T08_ORDINARY_BROWSER_DENIAL"
 	ordinaryBrowserDir     = "T07_ORDINARY_BROWSER_WORKSPACE"
-	ordinaryBrowserConfig  = `{"database":{"path":"t07-ordinary-browser.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+	ordinaryBrowserDSN     = "sqlite:t07-ordinary-browser.db"
 )
 
 var ordinaryBrowserOrigin = regexp.MustCompile(`^chrome-extension://[a-p]{32}$`)
@@ -227,7 +227,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	if runtime.GOOS != "linux" || !filepath.IsAbs(driver) || filepath.Ext(driver) != ".mjs" {
 		t.Fatal("select the local ordinary-browser fixture in Linux/WSL")
 	}
-	if !t07IsolatedFixtureChild(t, ordinaryBrowserDir, ordinaryBrowserConfig, "T07_ORDINARY_CHROME_STAGE ") {
+	if !t07IsolatedFixtureChild(t, ordinaryBrowserDir, ordinaryBrowserDSN, "T07_ORDINARY_CHROME_STAGE ") {
 		return
 	}
 	const primary, competing = int32(942), int32(943)

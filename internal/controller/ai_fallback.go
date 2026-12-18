@@ -13,18 +13,21 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/middleware"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	internalsearch "github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/model"
+	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
 
 const aiFallbackAuditModule = "ai_fallback"
 
 type aiFallbackInput struct {
+	CourseName       string                  `json:"courseName"`
 	Question         string                  `json:"question"`
 	Type             int                     `json:"type"`
 	Options          []string                `json:"options"`
@@ -76,6 +79,7 @@ func AIFallback(c *gin.Context) {
 	requestID := uuid.NewString()
 	req := model.SearchRequest{
 		RequestContext:   ownerContext,
+		CourseName:       input.CourseName,
 		Question:         strings.TrimSpace(input.Question),
 		Type:             input.Type,
 		Options:          input.Options,
@@ -85,7 +89,8 @@ func AIFallback(c *gin.Context) {
 		RequestID:        requestID,
 	}
 
-	actorScope := scriptRunActorScope(c)
+	actorScope := fallbackCacheScope(c)
+	cacheEpoch := fallbackResultCache.currentEpoch()
 
 	// 缓存命中：与搜题一致 —— 不再调用 AI、不再计费。
 	// 只有显式 skipCache:true 才跳过读取；跳过读仍会把新结果写回（刷新语义）。
@@ -97,6 +102,20 @@ func AIFallback(c *gin.Context) {
 			return
 		}
 	}
+
+	flightKey := buildFallbackFlightKey(billingCtx.UserID, req, actorScope)
+	isLeader, borrowed, leader := beginFallbackFlight(flightKey)
+	if !isLeader {
+		if borrowed == nil {
+			writeAIFallbackResult(c, service.BuildAIFallbackUnavailableResult())
+			return
+		}
+		result := cloneAIFallbackResult(*borrowed)
+		writeAIFallbackAuditLog(newAIFallbackAuditIdentity(c), requestID, "", "result", "sync", req, result)
+		writeAIFallbackResult(c, result)
+		return
+	}
+	defer finishFallbackFlight(flightKey, leader, nil)
 
 	tracked, err := beginScriptEscrowExecution(ownerContext, billingCtx.ScriptBilling,
 		billingCtx.ScriptID, aIFallbackVerifiedScriptSession(c).ID, requestID)
@@ -117,36 +136,50 @@ func AIFallback(c *gin.Context) {
 		}()
 		return runAIFallbackService(req)
 	}()
-	if !result.Success {
-		warning, billedResult, billingErr := persistAIFallbackBillingWithWarning(billingCtx, requestID, req, result)
-		if billingErr != nil {
-			failure := buildAIFallbackBillingFailureResult(billingErr)
-			writeAIFallbackAuditLog(newAIFallbackAuditIdentity(c), requestID, "", "billing", "sync", req, failure)
-			writeAIFallbackResult(c, failure)
-			return
-		}
-		result = billedResult
-		if strings.TrimSpace(warning) != "" {
-			result.Warnings = append(result.Warnings, warning)
-		}
-		writeAIFallbackAuditLog(newAIFallbackAuditIdentity(c), requestID, "", "result", "sync", req, result)
-		writeAIFallbackResult(c, result)
-		return
-	}
 	warning, billedResult, err := persistAIFallbackBillingWithWarning(billingCtx, requestID, req, result)
 	if err != nil {
 		failure := buildAIFallbackBillingFailureResult(err)
+		finishFallbackFlight(flightKey, leader, &failure)
 		writeAIFallbackAuditLog(newAIFallbackAuditIdentity(c), requestID, "", "billing", "sync", req, failure)
 		writeAIFallbackResult(c, failure)
 		return
 	}
 	result = billedResult
-	if strings.TrimSpace(warning) != "" {
+	if warning != "" {
 		result.Warnings = append(result.Warnings, warning)
 	}
-	storeCachedAIFallbackResult(billingCtx.UserID, req, result, actorScope)
+	storeFallbackForEpoch(billingCtx.UserID, req, result, actorScope, cacheEpoch)
+	if c.Query("noRecord") == "" {
+		collectFallbackAnswer(req, result)
+	}
+	finishFallbackFlight(flightKey, leader, &result)
 	writeAIFallbackAuditLog(newAIFallbackAuditIdentity(c), requestID, "", "result", "sync", req, result)
 	writeAIFallbackResult(c, result)
+}
+
+func fallbackCacheScope(c *gin.Context) string {
+	scope := scriptRunActorScope(c)
+	if auth := strings.TrimSpace(c.GetHeader("Authorization")); auth != "" {
+		scope += ":" + digestString(auth)
+	}
+	return scope
+}
+
+func collectFallbackAnswer(req model.SearchRequest, result service.AIFallbackResult) {
+	if !result.Success {
+		if result.Error == nil || result.Error.Code != service.AIFallbackErrorCodeNoAnswer {
+			return
+		}
+		middleware.CollectAnswer(util.FillAnswerResponse(nil, &req), req.CourseName, "", "")
+		return
+	}
+	if result.Result == nil {
+		return
+	}
+	answers, _ := internalsearch.UsableChannelAnswers(req, [][]string{result.Result.Answers})
+	if len(answers) > 0 {
+		middleware.CollectAnswer(util.FillAnswerResponse(answers, &req), req.CourseName, "", "ai")
+	}
 }
 
 func writeAIFallbackResult(c *gin.Context, result service.AIFallbackResult) {

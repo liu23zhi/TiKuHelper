@@ -28,7 +28,7 @@ type b04RouteObservation struct {
 }
 
 // The real API group requires its production Manager. A subprocess ensures
-// Manager, Viper, JWT, logger and DAO state cannot escape this temporary fixture.
+// Manager, JWT, logger and DAO state cannot escape this temporary fixture.
 func b04RunIsolatedManager(t *testing.T) bool {
 	t.Helper()
 	if os.Getenv("B04_METRICS_CHILD") == t.Name() {
@@ -45,13 +45,9 @@ func b04RunIsolatedManager(t *testing.T) bool {
 		return false
 	}
 	dir := t.TempDir()
-	config := fmt.Sprintf("database:\n  path: %q\nlimit:\n  enable: false\n", filepath.Join(dir, "b04-only-fixture.sqlite"))
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(config), 0600); err != nil {
-		t.Fatal(err)
-	}
 	child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v")
 	child.Dir = dir
-	child.Env = append(os.Environ(), "B04_METRICS_CHILD="+t.Name(), "TIKU_APP_MODE=production", "TIKU_ADMIN_PASSWORD=B04SyntheticPassword!29", "SQL_DSN=")
+	child.Env = append(os.Environ(), "B04_METRICS_CHILD="+t.Name(), "TIKU_APP_MODE=production", "SQL_DSN=sqlite:"+filepath.Join(dir, "b04-only-fixture.sqlite"))
 	output, err := child.CombinedOutput()
 	fmt.Print(string(output))
 	if err != nil {

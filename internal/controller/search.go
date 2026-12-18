@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -68,6 +67,7 @@ type searchUnauthorizedAuditSnapshot struct {
 }
 
 type searchAuditMetadata struct {
+	HitProviders    []string
 	HitProvider     string
 	AIRoute         string
 	Status          string
@@ -80,6 +80,9 @@ type searchAuditMetadata struct {
 }
 
 type resolvedSearchRequestContext struct {
+	Channels                   []service.SearchAccountConfigView
+	DirectHits                 []string
+	HitProviders               []string
 	Context                    context.Context
 	Tokens                     map[string]string
 	EnabledSearchProviders     []string
@@ -180,7 +183,7 @@ func shouldEnableNormalSearchProvider(resolved resolvedSearchRequestContext, use
 		}
 	}
 	if strings.TrimSpace(useQuery) != "" {
-		if !strings.Contains(useQuery, trimmedProvider) {
+		if !selectedProvider(useQuery, trimmedProvider) {
 			return false
 		}
 		if trimmedProvider == searchBillingProviderLocal {
@@ -194,70 +197,20 @@ func shouldEnableNormalSearchProvider(resolved resolvedSearchRequestContext, use
 		}
 		return isNormalSearchProviderEnabledBySystem(resolved, trimmedProvider)
 	}
-	if trimmedProvider == searchBillingProviderLocal {
+	if trimmedProvider == searchBillingProviderLocal && resolved.AccessTokenID == 0 {
 		return false
 	}
 	return isNormalSearchProviderEnabledBySystem(resolved, trimmedProvider)
 }
 
 var buildSearchClientBindings = func(resolved resolvedSearchRequestContext, useQuery string) []searchClientBinding {
-	clients := []searchClientBinding{
-		{
-			Provider: "buguake",
-			Search: (&search.BuguakeClient{
-				Enable: shouldEnableNormalSearchProvider(resolved, useQuery, "buguake"),
-			}).SearchAnswer,
-		},
-		{
-			Provider: "icodef",
-			Search: (&search.IcodefClient{
-				Token:  resolved.Tokens["icodef"],
-				Enable: shouldEnableNormalSearchProvider(resolved, useQuery, "icodef"),
-			}).SearchAnswer,
-		},
-		{
-			Provider: "wanneng",
-			Search: (&search.WannengClient{
-				Token:  resolved.Tokens["wanneng"],
-				Enable: shouldEnableNormalSearchProvider(resolved, useQuery, "wanneng"),
-			}).SearchAnswer,
-		},
-		{
-			Provider: "tikuhai",
-			Search: (&search.TikuhaiClient{
-				Enable: shouldEnableNormalSearchProvider(resolved, useQuery, "tikuhai"),
-				Token:  resolved.Tokens["tikuhai"],
-			}).SearchAnswer,
-		},
-		{
-			Provider: "enncy",
-			Search: (&search.EnncyClient{
-				Token:  resolved.Tokens["enncy"],
-				Enable: shouldEnableNormalSearchProvider(resolved, useQuery, "enncy"),
-			}).SearchAnswer,
-		},
-		{
-			Provider: "aidian",
-			Search: (&search.AidianClient{
-				Enable: shouldEnableNormalSearchProvider(resolved, useQuery, "aidian"),
-				YToken: resolved.Tokens["aidian"],
-			}).SearchAnswer,
-		},
-		{
-			Provider: "lemon",
-			Search: (&search.LemonClient{
-				Enable: shouldEnableNormalSearchProvider(resolved, useQuery, "lemon"),
-				Token:  resolved.Tokens["lemon"],
-			}).SearchAnswer,
-		},
-	}
-	cfg := manager.GetManager().GetConfig()
-	for _, api := range cfg.API {
-		if strings.Contains(useQuery, api.Name) {
-			clients = append(clients, searchClientBinding{
-				Provider: strings.TrimSpace(api.Name),
-				Search:   api.SearchAnswer,
-			})
+	clients := make([]searchClientBinding, 0, len(resolved.Channels))
+	for _, channel := range resolved.Channels {
+		if !shouldEnableNormalSearchProvider(resolved, useQuery, channel.Provider) {
+			continue
+		}
+		if lookup := search.RemoteChannel(channel.Provider, resolved.Tokens[channel.Provider], channel.Template, channel.ConfirmedOrigin); lookup != nil {
+			clients = append(clients, searchClientBinding{Provider: channel.Provider, Search: lookup})
 		}
 	}
 	return clients
@@ -273,6 +226,7 @@ var buildSearchClients = func(resolved resolvedSearchRequestContext, useQuery st
 }
 
 var searchAIAnswer = func(resolved resolvedSearchRequestContext, req model.SearchRequest) ([][]string, search.AISearchUsage, error) {
+	toolDB := withDatabasePriority(resolveSearchPersistenceDB(), resolved.Context, dbqueue.PriorityHigh)
 	client := &search.ChatGptClient{
 		Context:               resolved.Context,
 		Enable:                shouldUseAISearch("ai", resolved.AIConfig),
@@ -287,11 +241,11 @@ var searchAIAnswer = func(resolved resolvedSearchRequestContext, req model.Searc
 		MaxAISearches:         resolved.AIConfig.MaxAISearches,
 		MaxAISearchRetries:    resolved.AIConfig.MaxAISearchRetries,
 		MaxAIWebReads:         resolved.AIConfig.MaxAIWebReads,
-		SearchTool:            service.BuildUAPISearchToolWithDB(withDatabasePriority(manager.GetManager().GetDB(), resolved.Context, dbqueue.PriorityHigh)),
-		TikuSearchTool:        service.BuildAITikuSearchToolWithDB(withDatabasePriority(manager.GetManager().GetDB(), resolved.Context, dbqueue.PriorityHigh)),
-		OCRCacheProvider:      service.BuildCachedUAPIImageOCRProviderWithDB(withDatabasePriority(manager.GetManager().GetDB(), resolved.Context, dbqueue.PriorityHigh)),
+		SearchTool:            service.BuildUAPISearchToolWithDB(toolDB),
+		TikuSearchTool:        service.BuildAITikuChannels(toolDB, resolved.Channels),
+		OCRCacheProvider:      service.BuildCachedUAPIImageOCRProviderWithDB(toolDB),
 		OCRAPI:                "https://uapis.cn/api/v1/image/ocr",
-		ContextCompression:    service.BuildAIContextCompressionConfigWithDB(withDatabasePriority(manager.GetManager().GetDB(), resolved.Context, dbqueue.PriorityHigh), resolved.AIConfig),
+		ContextCompression:    service.BuildAIContextCompressionConfigWithDB(toolDB, resolved.AIConfig),
 		RequestID:             resolved.RequestID,
 	}
 	logger.SysLog(fmt.Sprintf("AI搜题开始 requestId=%s %s", strings.TrimSpace(resolved.RequestID), buildSearchRequestDebugSummary(req)))
@@ -332,7 +286,11 @@ func executeSearch(c *gin.Context) {
 	}
 
 	query := c.Request.URL.Query()
-	useQuery := query.Get("use")
+	useQuery := requestedProviders(query)
+	if query.Has("use") && useQuery == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请指定有效题库渠道"})
+		return
+	}
 	var resolveResult resolvedSearchRequestContext
 	var resolveErr error
 	identity := strings.TrimSpace(c.GetHeader("X-Script-Identity"))
@@ -347,33 +305,29 @@ func executeSearch(c *gin.Context) {
 			writeSearchUnauthorized(c, resolveErr, rawBody)
 			return
 		}
-		logger.SysError(fmt.Sprintf("构建搜题请求上下文失败：%s", resolveErr.Error()))
-		if identity != "" {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "脚本搜题服务暂不可用"})
-			return
-		}
-		resolveResult = resolvedSearchRequestContext{
-			Tokens:     service.BuildRequestSearchTokens(query),
-			RequestID:  uuid.NewString(),
-			SearchMode: detectSearchMode(query),
-			AIConfig: service.AISearchRequestConfig{
-				BaseURL: strings.TrimSpace(query.Get("url")),
-				APIKey:  strings.TrimSpace(query.Get("key")),
-				Model:   strings.TrimSpace(query.Get("model")),
-			},
+		logger.SysError("读取搜题配置失败，已阻止渠道调用")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "搜题服务暂不可用"})
+		return
+	}
+	if useQuery != "" && resolveResult.Channels != nil {
+		for _, provider := range strings.Split(useQuery, ",") {
+			if _, known := resolveResult.channel(provider); !known {
+				c.JSON(http.StatusBadRequest, gin.H{"message": "未知题库渠道"})
+				return
+			}
 		}
 	}
-	if strings.Contains(useQuery, searchBillingProviderLocal) && resolveResult.AccessTokenID == 0 {
+	if selectedProvider(useQuery, searchBillingProviderLocal) && resolveResult.AccessTokenID == 0 {
 		writeSearchUnauthorized(c, fmt.Errorf("%w: 匿名请求不能使用本地题库，请提供有效访问令牌", service.ErrInvalidAccessTokenAuthorization), rawBody)
 		return
 	}
 	for _, disabled := range resolveResult.DisabledSearchProviders {
-		if strings.Contains(useQuery, disabled) {
+		if selectedProvider(useQuery, disabled) {
 			writeSearchUnauthorized(c, fmt.Errorf("%w: %s已禁止调用，请联系管理员", service.ErrInvalidAccessTokenAuthorization, service.ResolveSearchAccountProviderLabel(disabled)), rawBody)
 			return
 		}
 	}
-	if strings.Contains(useQuery, searchBillingProviderLocal) && !shouldEnableNormalSearchProvider(resolveResult, useQuery, searchBillingProviderLocal) {
+	if selectedProvider(useQuery, searchBillingProviderLocal) && !shouldEnableNormalSearchProvider(resolveResult, useQuery, searchBillingProviderLocal) {
 		writeSearchUnauthorized(c, fmt.Errorf("%w: 本地题库未启用，请先在默认账号配置中启用后再调用", service.ErrInvalidAccessTokenAuthorization), rawBody)
 		return
 	}
@@ -383,8 +337,8 @@ func executeSearch(c *gin.Context) {
 	req.RequestID = strings.TrimSpace(resolved.RequestID)
 	req.DeepThinking = resolved.ScriptBilling.resolveDeepThinking(req.DeepThinking)
 
-	var result [][]string      // 最后所有的答案的二维数组
-	var localAnswer [][]string // 本地答案
+	var result [][]string // 最后所有的答案的二维数组
+	refused := false
 	failureCollector := &searchFailureCollector{}
 	aiEnabled := shouldUseAISearch(useQuery, resolved.AIConfig)
 	if aiEnabled {
@@ -392,7 +346,7 @@ func executeSearch(c *gin.Context) {
 	}
 	aiUsage := search.AISearchUsage{}
 	usedLocalSearch := false
-	hadNormalAnswer := false
+
 	usedSearchResultCache := false
 	auditHitProvider := ""
 	cacheEligible := canUseSearchResultCache(resolved, useQuery)
@@ -491,90 +445,12 @@ func executeSearch(c *gin.Context) {
 
 	logSearchRoutingDecision(c, query, resolved, aiEnabled)
 	logger.SysLog(fmt.Sprintf("搜题请求摘要 requestId=%s %s", strings.TrimSpace(resolved.RequestID), buildSearchRequestDebugSummary(req)))
-	if !usedSearchResultCache && strings.Contains(useQuery, "local") { // 使用本地题库的话
-		failureCollector.beginAttempt()
-		localAnswer, err = defaultDBSearchProvider()(req)
-		if err != nil {
-			failureCollector.record(resolved, searchBillingProviderLocal, err)
-		}
-		logger.SysLog(fmt.Sprintf("本地搜题结果 requestId=%s answers=%s error=%t", strings.TrimSpace(resolved.RequestID), buildSearchAnswerGroupsDebugSummary(localAnswer), err != nil))
-		if len(localAnswer) > 0 {
-			usedLocalSearch = true
-			hadNormalAnswer = true
-			auditHitProvider = searchBillingProviderLocal
-		}
-		result = append(result, localAnswer...)
+	if !usedSearchResultCache {
+		out := runSearchProviders(resolved, req, useQuery, aiEnabled, failureCollector)
+		result, aiUsage, usedLocalSearch, auditHitProvider, refused = out.answers, out.usage, out.local, out.source, out.refused
+		resolved.ScriptHadNormalAnswer = len(out.direct) > 0
+		resolved.DirectHits, resolved.HitProviders = out.direct, out.hits
 	}
-
-	// 再查询第三方
-	if !usedSearchResultCache && len(result) == 0 {
-		if resolved.SearchMode == searchModeAI {
-			failureCollector.beginAttempt()
-			aiResult, usage, aiErr := searchAIAnswer(resolved, req)
-			aiUsage = usage
-			if aiErr != nil {
-				failureCollector.record(resolved, searchModeAI, aiErr)
-			} else if len(aiResult) == 0 {
-				logger.SysLog(fmt.Sprintf("AI独占搜题无结果 requestId=%s", strings.TrimSpace(resolved.RequestID)))
-			} else {
-				result = append(result, aiResult...)
-				aiUsage = usage
-				auditHitProvider = searchModeAI
-			}
-		} else {
-			clientBindings := buildSearchClientBindings(resolved, useQuery)
-			if aiEnabled {
-				clientBindings = append(clientBindings, searchClientBinding{
-					Provider: searchModeAI,
-					Search: func(req model.SearchRequest) ([][]string, error) {
-						answers, usage, err := searchAIAnswer(resolved, req)
-						if hasAISearchUsage(usage) {
-							aiUsage = usage
-						}
-						return answers, err
-					},
-				})
-			}
-
-			var wg sync.WaitGroup
-			var mu sync.Mutex
-
-			for i := range clientBindings {
-				binding := clientBindings[i]
-				provider := strings.TrimSpace(binding.Provider)
-				if provider != searchModeAI && !shouldEnableNormalSearchProvider(resolved, useQuery, provider) {
-					continue
-				}
-				wg.Add(1)
-				failureCollector.beginAttempt()
-				go func(binding searchClientBinding) {
-					defer wg.Done()
-					res, err := binding.Search(req)
-					provider := strings.TrimSpace(binding.Provider)
-					if err != nil {
-						failureCollector.record(resolved, provider, err)
-						return
-					}
-					if len(res) == 0 {
-						logger.SysLog(fmt.Sprintf("渠道搜题无结果 requestId=%s provider=%s", strings.TrimSpace(resolved.RequestID), provider))
-						return
-					}
-					logger.SysLog(fmt.Sprintf("渠道搜题命中 requestId=%s provider=%s answers=%s", strings.TrimSpace(resolved.RequestID), provider, buildSearchAnswerGroupsDebugSummary(res)))
-					mu.Lock()
-					defer mu.Unlock()
-					if auditHitProvider == "" {
-						auditHitProvider = provider
-					}
-					if provider != searchModeAI {
-						hadNormalAnswer = true
-					}
-					result = append(result, res...)
-				}(clientBindings[i])
-			}
-			wg.Wait()
-		}
-	}
-	resolved.ScriptHadNormalAnswer = hadNormalAnswer
 	resp := util.FillAnswerResponse(result, &req)
 	// 故障公告在这里挂载：答案已经算完、响应体已经成型，本步骤只多一次
 	// 轻量查询（最多 10 行），且查不到就当作没有（ActiveIncidentsOrEmpty）。
@@ -625,8 +501,12 @@ func executeSearch(c *gin.Context) {
 	// 旁路任务据此跳过回写，而不是一直等到超时。
 	sensitiveCheck.attachLogID(auditLogID)
 
-	if !usedSearchResultCache && len(localAnswer) == 0 && c.Query("noRecord") == "" {
-		if collected := middleware.CollectAnswer(resp, req.CourseName, req.Extra, audit.HitProvider); collected.ID > 0 {
+	if !usedSearchResultCache && !usedLocalSearch && c.Query("noRecord") == "" && (len(resp.Answer.BestAnswer) > 0 || status == "no_answer" && !refused) {
+		source := audit.HitProvider
+		if channel, ok := resolved.channel(source); ok && channel.Template != nil {
+			source = channel.ProviderLabel
+		}
+		if collected := middleware.CollectAnswer(resp, req.CourseName, req.Extra, source); collected.ID > 0 {
 			backfillSearchAuditLocalQuestionID(resolved, collected.ID)
 		}
 	}
@@ -648,7 +528,7 @@ func executeSearch(c *gin.Context) {
 }
 
 func shouldUseAISearch(useQuery string, config service.AISearchRequestConfig) bool {
-	return service.IsAISearchConfigUsable(config)
+	return (strings.TrimSpace(useQuery) == "" || selectedProvider(useQuery, searchModeAI)) && service.IsAISearchConfigUsable(config)
 }
 
 func logSearchRoutingDecision(c *gin.Context, query url.Values, resolved resolvedSearchRequestContext, aiEnabled bool) {
@@ -769,7 +649,7 @@ func buildAISearchUsageDebugSummary(usage search.AISearchUsage) string {
 		fmt.Sprintf("searchCallCount=%d", len(usage.SearchCalls)),
 		fmt.Sprintf("webReadCallCount=%d", len(usage.WebReadCalls)),
 		fmt.Sprintf("ocrCallCount=%d", len(usage.OCRCalls)),
-		fmt.Sprintf("tikuSearchCallCount=%d", len(usage.TikuSearchCalls)),
+		fmt.Sprintf("tikuSearchCallCount=%d", usage.TikuLookupAttempts()),
 	}
 	for index, call := range usage.SearchCalls {
 		if index >= 10 {
@@ -789,7 +669,7 @@ func buildAISearchUsageDebugSummary(usage search.AISearchUsage) string {
 }
 
 func buildAISearchUsageBasicSummary(usage search.AISearchUsage) string {
-	return fmt.Sprintf("inputTokens=%d outputTokens=%d totalTokens=%d modelTraceCount=%d searchCallCount=%d webReadCallCount=%d ocrCallCount=%d tikuSearchCallCount=%d", usage.InputTokens, usage.OutputTokens, usage.TotalTokens, len(usage.Trace), len(usage.SearchCalls), len(usage.WebReadCalls), len(usage.OCRCalls), len(usage.TikuSearchCalls))
+	return fmt.Sprintf("inputTokens=%d outputTokens=%d totalTokens=%d modelTraceCount=%d searchCallCount=%d webReadCallCount=%d ocrCallCount=%d tikuSearchCallCount=%d", usage.InputTokens, usage.OutputTokens, usage.TotalTokens, len(usage.Trace), len(usage.SearchCalls), len(usage.WebReadCalls), len(usage.OCRCalls), usage.TikuLookupAttempts())
 }
 
 func hasAISearchUsage(usage search.AISearchUsage) bool {
@@ -993,7 +873,7 @@ func buildSearchAuditMetadata(c *gin.Context, resolved resolvedSearchRequestCont
 	}
 
 	hitProvider := strings.TrimSpace(auditHitProvider)
-	if hitProvider == "" {
+	if hitProvider == "" && len(result) > 0 && resolved.DirectHits == nil {
 		hitProvider = resolveSearchAuditHitProvider(useQuery, resolved.UsedDefaultSearchProviders, usedLocalSearch, aiEnabled, len(result) > 0)
 	}
 
@@ -1005,6 +885,7 @@ func buildSearchAuditMetadata(c *gin.Context, resolved resolvedSearchRequestCont
 
 	return searchAuditMetadata{
 		HitProvider:     hitProvider,
+		HitProviders:    resolved.HitProviders,
 		RawRequest:      buildSearchAuditRawRequest(c, query, rawBody, resolved.AccessTokenID == 0),
 		RawResponse:     string(responsePayload),
 		Anonymous:       resolved.AccessTokenID == 0,
@@ -1060,7 +941,7 @@ func resolveExplicitNormalSearchProvider(useQuery string) string {
 	trimmedUse := strings.TrimSpace(useQuery)
 	knownProviders := []string{"icodef", "wanneng", "tikuhai", "enncy", "aidian", "lemon", "buguake"}
 	for _, provider := range knownProviders {
-		if strings.Contains(trimmedUse, provider) {
+		if selectedProvider(trimmedUse, provider) {
 			return provider
 		}
 	}
@@ -1171,7 +1052,7 @@ func didUseDefaultNormalSearchProvider(useQuery string, defaultProviders []strin
 		return true
 	}
 	for _, provider := range defaultProviders {
-		if strings.Contains(useQuery, provider) {
+		if selectedProvider(useQuery, provider) {
 			return true
 		}
 	}
@@ -1208,7 +1089,7 @@ func buildSearchBillingContext(resolved resolvedSearchRequestContext, useQuery s
 		hasExplicitProviderToken := explicitProvider != "" && (strings.TrimSpace(resolved.Tokens[explicitProvider]) != "" || !service.SearchAccountProviderRequiresToken(explicitProvider))
 		usedDefaultNormal := didUseDefaultNormalSearchProvider(useQuery, resolved.UsedDefaultSearchProviders)
 		ctx.UsedDefaultAccount = usedDefaultNormal || usedDefaultAI
-		ctx.Billable = usedLocalSearch || usedDefaultNormal || usedDefaultAI || hasExplicitProviderToken
+		ctx.Billable = len(resolved.DirectHits) > 0 || usedLocalSearch || usedDefaultNormal || usedDefaultAI || hasExplicitProviderToken
 	}
 	return ctx
 }
@@ -1247,6 +1128,11 @@ func reportCompletedSearchBilling(resolved resolvedSearchRequestContext, useQuer
 // 「审计行没写成功」，与计费结果无关，调用方不得据此改变答题行为。
 func persistCompletedSearchBilling(resolved resolvedSearchRequestContext, useQuery string, aiEnabled bool, req model.SearchRequest, result [][]string, deliveredAnswer bool, aiUsage search.AISearchUsage, usedLocalSearch bool, clientIP string, audit searchAuditMetadata) (error, string, int32) {
 	ctx := buildCompletedSearchBillingContext(resolved, useQuery, aiEnabled, result, hasAISearchUsage(aiUsage), usedLocalSearch)
+	// A client-provided model key exempts the model only, never a system
+	// channel which returned usable evidence on its behalf.
+	if ctx.AccessTokenID > 0 && (len(aiUsage.TikuSearchCalls) > 0 || len(aiUsage.SearchCalls) > 0 || len(aiUsage.WebReadCalls) > 0 || len(aiUsage.OCRCalls) > 0) {
+		ctx.Billable = true
+	}
 	ctx.ClientIP = strings.TrimSpace(clientIP)
 	ctx.DeepThinking = req.DeepThinking
 	ctx.AIRoute = strings.TrimSpace(aiUsage.Route)
@@ -1334,19 +1220,27 @@ func resolveCompletedSearchBillingCharges(db *gorm.DB, resolved resolvedSearchRe
 	if !resolved.ScriptBilling.managed() && resolved.ScriptID > 0 && resolved.ScriptTariff != nil && resolved.ScriptTariff.enabled && hasSearchAnswer && resolved.ScriptHadNormalAnswer {
 		charges = append(charges, resolved.ScriptTariff.charge(req))
 	} else if resolved.SearchMode == searchModeNormal && hasSearchAnswer && (resolved.ScriptID == 0 || resolved.ScriptHadNormalAnswer) {
-		provider := resolveCompletedSearchBillingProvider(useQuery, resolved.UsedDefaultSearchProviders, usedLocalSearch)
-		if provider != "" {
-			var config entity.SearchAccountConfig
-			if err := db.Where("provider = ?", provider).First(&config).Error; err != nil {
-				return nil, warning, err
+		providers := resolved.DirectHits
+		// Older internal callers only supplied a single resolved source.
+		if providers == nil {
+			if id := resolveCompletedSearchBillingProvider(useQuery, resolved.UsedDefaultSearchProviders, usedLocalSearch); id != "" {
+				providers = []string{id}
 			}
-
-			amount := util.RoundMoney(service.NormalizeSearchAccountFlatPrice(config.FlatPrice))
-			charges = append(charges, searchBillingCharge{
-				Provider: provider,
-				Amount:   amount,
-				Snapshot: buildCompletedSearchBillingSnapshot(db, provider, amount, req, usedLocalSearch),
-			})
+		}
+		for i, provider := range providers {
+			row, ok := resolved.channel(provider)
+			if !ok {
+				var stored entity.SearchAccountConfig
+				if err := db.Where("provider = ?", provider).First(&stored).Error; err != nil {
+					return nil, warning, err
+				}
+				row.FlatPrice, row.ProviderLabel = stored.FlatPrice, service.ResolveSearchAccountProviderLabel(provider)
+			}
+			price := service.NormalizeSearchAccountFlatPrice(row.FlatPrice)
+			amount := util.RoundMoney(price)
+			snapshot := buildCompletedSearchBillingSnapshot(db, provider, price, req, usedLocalSearch)
+			snapshot += fmt.Sprintf(" channel=%s channelLabel=%s purpose=direct directCall=%d hit=true amount=%.6f", url.QueryEscape(provider), url.QueryEscape(row.ProviderLabel), i+1, amount)
+			charges = append(charges, searchBillingCharge{Provider: provider, Amount: amount, Snapshot: snapshot})
 		}
 	}
 
@@ -1450,11 +1344,11 @@ func appendAIToolBillingCharges(charges []searchBillingCharge, db *gorm.DB, req 
 		})
 	}
 
-	tikuPrice := service.GetTikuSearchPricePerCallWithDB(db)
 	for index, call := range usage.TikuSearchCalls {
-		if strings.TrimSpace(call.Status) != "success" {
+		if strings.TrimSpace(call.Status) != "success" || call.Delivered <= 0 {
 			continue
 		}
+		tikuPrice := service.NormalizeSearchAccountFlatPrice(call.UnitPrice)
 		amount := util.RoundMoney(tikuPrice)
 		charges = append(charges, searchBillingCharge{
 			Provider: "tiku_search", Amount: amount,
@@ -1469,8 +1363,9 @@ func buildAITikuSearchBillingSnapshot(req model.SearchRequest, call search.AITik
 		"provider=tiku_search", fmt.Sprintf("tikuSearchCall=%d", index), fmt.Sprintf("feeSequence=%d", sequence),
 		"query=" + url.QueryEscape(strings.TrimSpace(call.Query)),
 		"matchKind=" + url.QueryEscape(strings.TrimSpace(call.MatchKind)),
-		fmt.Sprintf("candidate_count=%d", call.CandidateCount),
-		fmt.Sprintf("unitPrice=%.6f", util.RoundMoney(price)), fmt.Sprintf("amount=%.6f", util.RoundMoney(amount)),
+		fmt.Sprintf("candidate_count=%d", call.Delivered),
+		"channel=" + url.QueryEscape(call.Provider), "channelLabel=" + url.QueryEscape(call.ProviderLabel), "purpose=ai", "hit=true",
+		fmt.Sprintf("unitPrice=%.8f", price), fmt.Sprintf("amount=%.6f", util.RoundMoney(amount)),
 	}
 	if question := strings.TrimSpace(req.Question); question != "" {
 		parts = append(parts, "question="+url.QueryEscape(question))
@@ -1866,7 +1761,7 @@ func buildAIModelPriceTableBillingSnapshot(resolved resolvedSearchRequestContext
 }
 
 func buildCompletedSearchBillingSnapshot(db *gorm.DB, provider string, amount float64, req model.SearchRequest, usedLocalSearch bool) string {
-	parts := []string{fmt.Sprintf("provider=%s", provider), fmt.Sprintf("flatPrice=%.2f", amount)}
+	parts := []string{fmt.Sprintf("provider=%s", provider), fmt.Sprintf("flatPrice=%.8f", amount)}
 	if questionText := strings.TrimSpace(req.Question); questionText != "" {
 		parts = append(parts, fmt.Sprintf("question=%s", url.QueryEscape(questionText)))
 	}
@@ -1948,7 +1843,7 @@ func resolveCompletedSearchBillingProvider(useQuery string, defaultProviders []s
 		if trimmedProvider == "" {
 			continue
 		}
-		if strings.Contains(useQuery, trimmedProvider) {
+		if selectedProvider(useQuery, trimmedProvider) {
 			return trimmedProvider
 		}
 	}
@@ -2221,6 +2116,9 @@ func writeCompletedSearchAuditLog(resolved resolvedSearchRequestContext, useQuer
 	if audit.HitProvider != "" {
 		descriptionParts = append(descriptionParts, fmt.Sprintf("hitProvider=%s", audit.HitProvider))
 	}
+	if len(audit.HitProviders) > 0 {
+		descriptionParts = append(descriptionParts, "hitProviders="+strings.Join(audit.HitProviders, ","))
+	}
 	if audit.AIRoute != "" {
 		descriptionParts = append(descriptionParts, fmt.Sprintf("aiRoute=%s", audit.AIRoute))
 	}
@@ -2255,8 +2153,12 @@ func backfillSearchAuditLocalQuestionID(resolved resolvedSearchRequestContext, q
 	}
 	var entry entity.Log
 	requestMarker := "requestId=" + strings.TrimSpace(resolved.RequestID)
+	matches := "INSTR(COALESCE(description, ''), ?) > 0"
+	if db.Dialector.Name() == "postgres" {
+		matches = "STRPOS(COALESCE(description, ''), ?) > 0"
+	}
 	query := db.Model(&entity.Log{}).
-		Where("module = ? AND user_id = ? AND INSTR(COALESCE(description, ''), ?) > 0", searchAuditModule, resolved.UserID, requestMarker).
+		Where("module = ? AND user_id = ? AND "+matches, searchAuditModule, resolved.UserID, requestMarker).
 		Order("id DESC")
 	if err := query.First(&entry).Error; err != nil {
 		return
@@ -2274,12 +2176,7 @@ func backfillSearchAuditLocalQuestionID(resolved resolvedSearchRequestContext, q
 	})
 }
 
-func hasExplicitAIMode(query url.Values) bool {
-	if strings.Contains(strings.TrimSpace(query.Get("use")), "ai") {
-		return true
-	}
-	return strings.EqualFold(strings.TrimSpace(query.Get("mode")), searchModeAI)
-}
+func hasExplicitAIMode(query url.Values) bool { return requestedProviders(query) == searchModeAI }
 
 func detectSearchMode(query url.Values) string {
 	if hasExplicitAIMode(query) {
@@ -2346,6 +2243,7 @@ func resolveSearchRequestContextWithDBAndIdentity(db *gorm.DB, authorization str
 		return resolved, err
 	}
 	resolved.Tokens = resolvedTokens.Tokens
+	resolved.Channels = resolvedTokens.Channels
 	resolved.EnabledSearchProviders = resolvedTokens.EnabledProviders
 	resolved.DisabledSearchProviders = resolvedTokens.DisabledProviders
 	resolved.UsedDefaultSearch = resolvedTokens.UsedDefaultAccount

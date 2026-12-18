@@ -430,12 +430,12 @@ test('AISearchConfig page exposes configurable model and search budgets', async 
   assert.doesNotMatch(content, /网页读取工具（web_read）/);
   assert.doesNotMatch(advancedContent, /网页读取工具（web_read）/);
   assert.match(advancedContent, /label="模型最大调用次数"/);
-  assert.match(advancedContent, /label="最大搜索次数"/);
+  assert.match(advancedContent, /label="联网搜索最大次数"/);
   assert.match(advancedContent, /label="每轮重试次数"/);
   assert.match(advancedContent, /每一轮提示中都会告知模型剩余调用次数/);
   assert.match(advancedContent, /每一轮模型调用前都会告知剩余搜索次数/);
   assert.match(content, /模型最大调用次数必须是/);
-  assert.match(content, /最大搜索次数必须是/);
+  assert.match(content, /联网搜索最大次数必须是/);
   assert.match(content, /每轮重试次数必须是/);
   assert.match(helperContent, /maxAISearchModelCalls: positiveCount\(formState\?\.maxAISearchModelCalls, 4/);
   assert.match(helperContent, /maxAISearches: positiveCount\(formState\?\.maxAISearches, 3/);

@@ -161,7 +161,7 @@ func applyTicketRefundTicketSchema(db *gorm.DB) (bool, error) {
 	if !db.Migrator().HasColumn(table, "ticket_id") {
 		// 不带 NOT NULL / DEFAULT：老行在补列瞬间是 NULL，正是「未关联」这个语义。
 		statement := "ALTER TABLE `" + table + "` ADD COLUMN `ticket_id` bigint"
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			if !db.Migrator().HasColumn(table, "ticket_id") {
 				return false, fmt.Errorf("add %s.ticket_id fail: %w", table, err)
 			}
@@ -187,7 +187,7 @@ func ensureTicketRefundTicketIndex(db *gorm.DB) error {
 	dialect := strings.ToLower(strings.TrimSpace(db.Dialector.Name()))
 	var statement string
 	switch dialect {
-	case "sqlite":
+	case "sqlite", "postgres":
 		statement = fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS `%s` ON `%s` (`ticket_id`)", name, table)
 	case "mysql":
 		statement = fmt.Sprintf("CREATE UNIQUE INDEX `%s` ON `%s` (`ticket_id`)", name, table)
@@ -195,7 +195,7 @@ func ensureTicketRefundTicketIndex(db *gorm.DB) error {
 		logger.SysLog(fmt.Sprintf("未知数据库方言 %q，跳过 %s 索引 %s", db.Dialector.Name(), table, name))
 		return nil
 	}
-	if err := db.Exec(statement).Error; err != nil {
+	if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 		if db.Migrator().HasIndex(table, name) {
 			return nil
 		}
@@ -309,7 +309,7 @@ func ensureTicketTypeIndexes(db *gorm.DB) error {
 		}
 		var statement string
 		switch dialect {
-		case "sqlite":
+		case "sqlite", "postgres":
 			statement = fmt.Sprintf("CREATE INDEX IF NOT EXISTS `%s` ON %s (`%s`)", name, table, column)
 		case "mysql":
 			statement = fmt.Sprintf("CREATE INDEX `%s` ON %s (`%s`)", name, table, column)
@@ -317,7 +317,7 @@ func ensureTicketTypeIndexes(db *gorm.DB) error {
 			logger.SysLog(fmt.Sprintf("未知数据库方言 %q，跳过 %s 索引 %s", db.Dialector.Name(), entity.TableNameTicket, name))
 			continue
 		}
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			if db.Migrator().HasIndex(entity.TableNameTicket, name) {
 				continue
 			}

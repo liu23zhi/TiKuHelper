@@ -579,6 +579,15 @@ func ListOrphanDeviceBansWithDB(db *gorm.DB, now time.Time, limit int) ([]Orphan
 	return listOrphanDeviceBansWithKeyword(db, now, limit, "")
 }
 
+// The column is a fixed internal identifier, never a search term.
+func deviceTextMatch(db *gorm.DB, column string) string {
+	search := "INSTR"
+	if db.Dialector.Name() == "postgres" {
+		search = "STRPOS"
+	}
+	return search + "(LOWER(" + column + "), LOWER(?)) > 0"
+}
+
 func listOrphanDeviceBansWithKeyword(db *gorm.DB, now time.Time, limit int, keyword string) ([]OrphanDeviceBan, error) {
 	out := []OrphanDeviceBan{}
 	if db == nil {
@@ -603,7 +612,7 @@ func listOrphanDeviceBansWithKeyword(db *gorm.DB, now time.Time, limit int, keyw
 		query = query.Where("NOT EXISTS (?)", sub)
 	}
 	if keyword != "" {
-		query = query.Where("INSTR(LOWER(pattern), LOWER(?)) > 0", keyword)
+		query = query.Where(deviceTextMatch(db, "pattern"), keyword)
 	}
 	var rows []entity.BlacklistEntry
 	if err := query.Order("id desc").Limit(limit).Find(&rows).Error; err != nil {
@@ -817,11 +826,11 @@ func listAdminDeviceBindings(db *gorm.DB, query AdminDeviceListQuery, page int, 
 
 	// 关键词：device_id 子串 OR username 子串（后者走 users 子查询）。
 	if keyword := strings.TrimSpace(query.Keyword); keyword != "" {
-		clause := "INSTR(LOWER(device_id), LOWER(?)) > 0"
+		clause := deviceTextMatch(db, "device_id")
 		args := []any{keyword}
 		if db.Migrator().HasTable(entity.TableNameUser) &&
 			db.Migrator().HasColumn(entity.TableNameUser, "username") {
-			clause += " OR user_id IN (SELECT id FROM users WHERE INSTR(LOWER(username), LOWER(?)) > 0)"
+			clause += " OR user_id IN (SELECT id FROM users WHERE " + deviceTextMatch(db, "username") + ")"
 			args = append(args, keyword)
 		}
 		base = base.Where("("+clause+")", args...)

@@ -46,7 +46,7 @@ func TestRefreshJwtRenewsWhenPastHalfLife(t *testing.T) {
 		"jti": randomToken(16),
 		"sid": "sid-a",
 	}
-	old, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtKey)
+	old, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtKey.Load().key)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestRefreshJwtDoesNotReviveExpiredToken(t *testing.T) {
 		"nbf": now.Add(-2 * time.Hour).Unix(),
 		"exp": now.Add(-time.Minute).Unix(),
 	}
-	expired, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtKey)
+	expired, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(jwtKey.Load().key)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}

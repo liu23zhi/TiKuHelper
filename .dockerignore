@@ -4,6 +4,7 @@
 .claude
 .codex
 .github
+**/__pycache__
 web/node_modules
 web/dist
 run/data

@@ -1,14 +1,12 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -314,10 +312,12 @@ func CreateSearchTask(c *gin.Context) {
 	}
 	scope := scriptRunActorScope(c)
 	fingerprint := fingerprintSearchTaskRequestWithActor(c.Request, rawBody, scope)
-	requestSnapshot := cloneSearchTaskRequest(c.Request, rawBody)
+	// Retain the verified listener and resolved IP. A fresh Gin test engine
+	// would interpret the original XFF again using its default proxy policy.
+	worker, recorder, _ := snapshotSearchExecution(c, rawBody, context.WithoutCancel(c.Request.Context()))
 	userID := currentSearchTaskUserID(c)
 	taskID, _, err := defaultSearchTaskStore.createWithActorAdmission(userID, scope, idempotencyKey, fingerprint, func() error { return checkNewSearchTaskSpending(c) }, func() (model.SearchResponse, error) {
-		return executeSearchTask(requestSnapshot)
+		return runDetachedSearch(worker, recorder)
 	})
 	if errors.Is(err, errSearchTaskIdempotencyConflict) {
 		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
@@ -377,10 +377,7 @@ func GetSearchTaskStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, buildSearchTaskResponse(task))
 }
 
-func executeSearchTask(request *http.Request) (model.SearchResponse, error) {
-	recorder := httptest.NewRecorder()
-	ctx, _ := gin.CreateTestContext(recorder)
-	ctx.Request = request
+func runDetachedSearch(ctx *gin.Context, recorder *httptest.ResponseRecorder) (model.SearchResponse, error) {
 	executeSearch(ctx)
 	if recorder.Code < http.StatusOK || recorder.Code >= http.StatusMultipleChoices {
 		var unauthorized searchUnauthorizedResponse
@@ -394,18 +391,6 @@ func executeSearchTask(request *http.Request) (model.SearchResponse, error) {
 		return model.SearchResponse{}, fmt.Errorf("decode search response: %w", err)
 	}
 	return result, nil
-}
-
-func cloneSearchTaskRequest(request *http.Request, rawBody string) *http.Request {
-	cloned := request.Clone(context.Background())
-	urlCopy := *request.URL
-	cloned.URL = &urlCopy
-	cloned.Header = request.Header.Clone()
-	cloned.Body = io.NopCloser(bytes.NewReader([]byte(rawBody)))
-	cloned.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader([]byte(rawBody))), nil
-	}
-	return cloned
 }
 
 func fingerprintSearchTaskRequest(request *http.Request, rawBody string) string {

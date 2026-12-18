@@ -23,7 +23,7 @@
         <div class="hint">每次 AI 搜索最多执行的模型逻辑轮次，默认 4 轮，范围 1～20 轮。同一轮内的失败重试不额外占用轮次，切换备用地址会占用一轮。每一轮提示中都会告知模型剩余调用次数。</div>
       </a-form-item>
 
-      <a-form-item label="最大搜索次数" :html-for="`${sectionId}-maxAISearches`">
+      <a-form-item label="联网搜索最大次数" :html-for="`${sectionId}-maxAISearches`">
         <a-input-number :id="`${sectionId}-maxAISearches`"
           :value="formValue.maxAISearches" @update:value="updateField('maxAISearches', $event)"
           :min="limits.minSearches"
@@ -63,7 +63,7 @@
         <div class="hint">默认 0 元。每次成功完成联网搜索 API 调用都会单独记一条账单，单价为 0 时也会保留 0 元明细；命中本次 AI 搜索内的相同查询缓存不会重复计价。</div>
       </a-form-item>
 
-      <a-alert type="info" show-icon class="full-width" message="本地题库的调用权限与单价统一在「默认账号配置」维护，普通搜题、AI 本地检索和脚本基价使用同一配置。" />
+      <a-alert type="info" show-icon class="full-width" message="在「默认账号配置」中分别设置各题库的直接答题和 AI 检索权限、单价及每题调用上限。题库检索不占用联网搜索次数，脚本基价取本地题库直接单价。" />
 
       <a-divider orientation="left" class="full-width">网页读取</a-divider>
 

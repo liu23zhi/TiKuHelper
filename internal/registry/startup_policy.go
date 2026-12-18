@@ -13,7 +13,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
-	"gorm.io/driver/mysql"
+
 	"gorm.io/gorm"
 )
 
@@ -38,37 +38,8 @@ type adminBootstrapPlan struct {
 
 const adminDefaultCredentialWarning = "内置管理员使用公共初始口令，可直接网页登录；请登录后及时修改密码。"
 
-// Keep the same 8-rune/ASCII four-category policy as account password changes.
-// bcrypt's separate 72-byte boundary must be checked before hashing.
-func validateBootstrapPassword(password string) error {
-	if len(password) > 72 {
-		return errors.New("admin password exceeds bcrypt's 72-byte limit")
-	}
-	if len([]rune(password)) < 8 {
-		return errors.New("admin bootstrap password requires at least 8 characters and upper/lower/digit/special")
-	}
-	var upper, lower, digit, special bool
-	for _, ch := range password {
-		switch {
-		case ch >= 'A' && ch <= 'Z':
-			upper = true
-		case ch >= 'a' && ch <= 'z':
-			lower = true
-		case ch >= '0' && ch <= '9':
-			digit = true
-		default:
-			special = true
-		}
-	}
-	if !upper || !lower || !digit || !special {
-		return errors.New("admin bootstrap password requires at least 8 characters and upper/lower/digit/special")
-	}
-	return nil
-}
-
-// resolveAdminBootstrap only reads the database. TIKU_ADMIN_PASSWORD (or the
-// default when unset) seeds a missing credential; it never replaces a saved one.
-func resolveAdminBootstrap(database *gorm.DB, mode, environment string) (adminBootstrapPlan, error) {
+// resolveAdminBootstrap reads the existing credential before any schema writes.
+func resolveAdminBootstrap(database *gorm.DB) (adminBootstrapPlan, error) {
 	var plan adminBootstrapPlan
 	if database != nil && database.Migrator().HasTable(entity.TableNameUser) {
 		var row struct{ Password string }
@@ -93,21 +64,9 @@ func resolveAdminBootstrap(database *gorm.DB, mode, environment string) (adminBo
 		plan.password = hashed
 		return plan, nil
 	}
-	password := strings.TrimSpace(environment)
-
 	plan.initial = true
-	if password == "" {
-		password = util.FactoryAdminPassword
-	}
-	if util.IsPublicAdminSetupPassword(password) {
-		logger.SysWarn(adminDefaultCredentialWarning)
-	} else if mode == "production" {
-		if err := validateBootstrapPassword(password); err != nil {
-			logger.SysLog("[WARN] 初始管理员密码强度不足（" + err.Error() +
-				"），已照常启动；请登录后立即在「个人资料」里修改密码。")
-		}
-	}
-	hashed, err := util.HashPassword(password)
+	logger.SysWarn(adminDefaultCredentialWarning)
+	hashed, err := util.HashPassword(util.FactoryAdminPassword)
 	if err != nil {
 		return plan, fmt.Errorf("hash admin bootstrap credential: %w", err)
 	}
@@ -139,6 +98,8 @@ func writeAdminBootstrap(database *gorm.DB, plan adminBootstrapPlan) error {
 		switch database.Dialector.Name() {
 		case "sqlite":
 			predicate = "CAST(password AS BLOB) = CAST(? AS BLOB)"
+		case "postgres":
+			predicate = "password = ?"
 		case "mysql":
 			predicate = "CAST(password AS BINARY) = CAST(? AS BINARY)"
 		default:
@@ -194,33 +155,33 @@ func sqliteFilesystemPath(configured string) (string, bool, error) {
 
 // Inspect existing SQLite credentials through mode=ro. Absent databases are not
 // created (nor their directories) until bootstrap validation succeeds.
-func preflightAdminBootstrap(config configs.Config, mode, environment string) (adminBootstrapPlan, error) {
+func preflightAdminBootstrap(config configs.Config) (adminBootstrapPlan, error) {
 	if db != nil {
-		return resolveAdminBootstrap(db, mode, environment)
+		return resolveAdminBootstrap(db)
 	}
-	dsn, _ := resolveDatabaseDSN(config.Mysql, os.Getenv("SQL_DSN"))
+
 	var conn gorm.Dialector
-	if dsn != "" {
-		conn = mysql.Open(dsn)
+	if config.Database.Driver != "sqlite" {
+		conn = ServerDialector(config.Database)
 	} else {
 		path := config.Database.Path
 		if path == "" {
 			path = "tiku.db"
 		}
 		if path == ":memory:" {
-			return resolveAdminBootstrap(nil, mode, environment)
+			return resolveAdminBootstrap(nil)
 		}
 		filename, memory, err := sqliteFilesystemPath(path)
 		if err != nil {
 			return adminBootstrapPlan{}, err
 		}
 		if memory {
-			return resolveAdminBootstrap(nil, mode, environment)
+			return resolveAdminBootstrap(nil)
 		}
 		path = filename
 		_, err = os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
-			return resolveAdminBootstrap(nil, mode, environment)
+			return resolveAdminBootstrap(nil)
 		}
 		if err != nil {
 			return adminBootstrapPlan{}, errors.New("cannot inspect SQLite database path")
@@ -241,16 +202,20 @@ func preflightAdminBootstrap(config configs.Config, mode, environment string) (a
 		return adminBootstrapPlan{}, errors.New("cannot access admin credential preflight")
 	}
 	defer sqlDB.Close()
-	return resolveAdminBootstrap(inspection, mode, environment)
+	return resolveAdminBootstrap(inspection)
 }
 
 // RegisterDBWithError returns policy failures before the legacy migration path.
 func RegisterDBWithError(config configs.Config) (*gorm.DB, error) {
-	mode, err := ResolveApplicationMode(os.Getenv("TIKU_APP_MODE"))
+	_, err := ResolveApplicationMode(os.Getenv("TIKU_APP_MODE"))
 	if err != nil {
 		return nil, err
 	}
-	plan, err := preflightAdminBootstrap(config, mode, os.Getenv("TIKU_ADMIN_PASSWORD"))
+	config.Database, err = ParseDatabase(os.Getenv("SQL_DSN"), config.Database)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := preflightAdminBootstrap(config)
 	if err != nil {
 		return nil, err
 	}
@@ -298,3 +263,12 @@ func sqliteFileURI(absolute string) *url.URL {
 	}
 	return &url.URL{Scheme: "file", Path: slashed}
 }
+
+func SQLiteReadOnlyPath(path string) (string, error) {
+	filename, memory, err := sqliteFilesystemPath(path)
+	if err != nil || memory {
+		return "", errors.New("需要持久化 SQLite 数据库")
+	}
+	return filepath.Abs(filename)
+}
+func SQLiteReadOnlyURI(path string) string { return sqliteReadOnlyFileURI(path) }

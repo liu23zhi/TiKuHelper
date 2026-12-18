@@ -279,7 +279,7 @@ func Auth(c *gin.Context) {
 		c.AbortWithStatusJSON(401, gin.H{"message": "账号已在其他设备登录，请重新登录"})
 		return
 	}
-	if cookieCredential && !cookieRequestContextAllowed(c.Request) {
+	if cookieCredential && !cookieRequestContextAllowed(c) {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"message": "不支持跨源或跨站 Cookie 请求"})
 		return
 	}
@@ -1310,7 +1310,7 @@ func UserLogout(c *gin.Context) {
 		// Cookie-selected session must obey the same origin boundary as Auth.
 		// Explicit Authorization retains precedence and extension compatibility.
 		if strings.TrimSpace(c.GetHeader("Authorization")) == "" {
-			if value, err := c.Cookie(authCookieName); err == nil && strings.TrimSpace(value) != "" && !cookieRequestContextAllowed(c.Request) {
+			if value, err := c.Cookie(authCookieName); err == nil && strings.TrimSpace(value) != "" && !cookieRequestContextAllowed(c) {
 				c.JSON(http.StatusForbidden, gin.H{"message": "不支持跨源或跨站 Cookie 请求"})
 				return
 			}
@@ -1381,7 +1381,7 @@ func UserList(c *gin.Context) {
 	// Count and rows share the ban snapshot, and wallet and escrow must not
 	// straddle a transfer. MariaDB may default to READ COMMITTED; SQLite has snapshot reads.
 	var err error
-	if db.Dialector.Name() == "mysql" {
+	if db.Dialector.Name() != "sqlite" {
 		err = db.Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	} else {
 		err = db.Transaction(read)
@@ -1865,7 +1865,7 @@ func requestIsHTTPS(c *gin.Context) bool {
 	if c.Request.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https")
+	return c.GetBool(scriptProxyHTTPSKey)
 }
 
 // stripBearerTokenPrefix 让 controller.Auth 同时接受裸 token 与 `Bearer <token>`
@@ -1928,12 +1928,13 @@ func tokenLoginSessionMatches(claims jwt.Claims, currentSessionID string) bool {
 
 // cookieRequestContextAllowed applies only after actual Cookie credential selection
 // and existing authentication. Missing context keeps approved legacy compatibility.
-// Forwarded headers are intentionally ignored. Without direct TLS, public scheme
-// may be hidden by a TLS terminator: only host/port are established in that case.
-func cookieRequestContextAllowed(request *http.Request) bool {
-	if request == nil {
+// Only TLS and positively verified proxy schemes establish HTTPS. Without
+// either, preserve the existing same-host compatibility for TLS terminators.
+func cookieRequestContextAllowed(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
 		return false
 	}
+	request := c.Request
 	for _, value := range request.Header.Values("Sec-Fetch-Site") {
 		for _, site := range strings.Split(value, ",") {
 			site = strings.TrimSpace(site)
@@ -1976,7 +1977,7 @@ func cookieRequestContextAllowed(request *http.Request) bool {
 	if !ok || originHost != targetHost {
 		return false
 	}
-	if request.TLS != nil {
+	if requestIsHTTPS(c) {
 		if targetPort == "" {
 			targetPort = "443"
 		}

@@ -29,7 +29,6 @@ import (
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
-	"github.com/spf13/viper"
 )
 
 const chaoxingPlusAccessToken = "TK_CHAOXING_PLUS_COMPAT_2024"
@@ -228,16 +227,11 @@ type compatHarness struct {
 
 // newCompatHarness 启动一套完整可用的 tikuAdapter，并配置好 chaoxing_plus 会使用的凭据。
 //
-// 这里走与 cmd/adapter-service 完全一致的初始化路径（manager.CreateManager），
-// 这样限流等依赖全局 manager 的中间件才能正常工作。
+// 与实际服务共用初始化路径，所有用例绑定同一份隔离数据库。
 func newCompatHarness(t *testing.T) *compatHarness {
 	t.Helper()
-	// 本地协议 fixture 仍使用 production 默认；仅为合成新库显式提供强管理员密码。
-	t.Setenv("TIKU_ADMIN_PASSWORD", "IntegrationCompatAdmin261025!")
-
-	// 用 viper 指定临时 SQLite 路径，让 registry.Config() 读到它。
-	viper.Set("database.path", filepath.Join(compatWorkDir, "chaoxing-plus-compat.db"))
-	viper.Set("limit.enable", false)
+	t.Setenv("SQL_DSN", "sqlite:"+filepath.Join(compatWorkDir, "chaoxing-plus-compat.db"))
+	t.Setenv("TIKU_APP_MODE", "production")
 
 	managerOnce.Do(func() {
 		managerErr = func() error {

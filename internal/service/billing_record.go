@@ -751,6 +751,13 @@ func decorateBillingRecord(record BillingRecordListItem) BillingRecordListItem {
 	case "ai_ocr":
 		record.ProviderLabel = "图片 OCR"
 	}
+	if label := ExtractBillingSnapshotField(record.UnitPriceSnapshot, "channelLabel"); label != "" {
+		if record.Provider == "tiku_search" {
+			record.ProviderLabel = "AI 题库检索 · " + label
+		} else if customChannelID.MatchString(record.Provider) {
+			record.ProviderLabel = label
+		}
+	}
 	if strings.TrimSpace(record.Provider) == "system" {
 		record.ProviderLabel = "系统赠送"
 	}
@@ -798,7 +805,7 @@ func buildBillingRecordFeeDetails(record BillingRecordListItem) []BillingRecordF
 		category = "网页转Markdown"
 		callIndex = parseBillingSnapshotInt(snapshot, "webReadCall")
 	case "tiku_search":
-		category = "本地题库检索"
+		category = record.ProviderLabel
 		callIndex = parseBillingSnapshotInt(snapshot, "tikuSearchCall")
 	case "script_answer":
 		category = "脚本答题"
@@ -927,6 +934,7 @@ func buildBillingRecordFeeDetail(provider string, snapshot string) string {
 		appendField("耗时", "webReadDurationMs")
 		appendField("错误", "webReadError")
 	} else if strings.TrimSpace(provider) == "tiku_search" {
+		appendField("题库", "channelLabel")
 		appendField("检索词", "query")
 		appendField("匹配", "matchKind")
 		appendField("候选数", "candidate_count")

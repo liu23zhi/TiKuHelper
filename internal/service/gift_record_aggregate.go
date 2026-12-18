@@ -100,6 +100,20 @@ const (
 		"' AND " + adminGiftAfterSQL + " < " + adminGiftBeforeSQL + " THEN -billing_records.amount ELSE billing_records.amount END"
 )
 
+// PostgreSQL rejects a numeric cast on malformed text. Keep the cast inside a
+// guarded expression even when the optimizer rearranges the surrounding WHERE.
+func giftRecordSQL(db *gorm.DB) (condition, amount string) {
+	if db.Dialector.Name() != "postgres" {
+		return adminGiftRecordCondition, giftRecordAmountSQL
+	}
+	const number = "[-]{0,1}[0-9]{1,12}([.][0-9]{1,6}){0,1}"
+	const valid = adminGiftSnapshot + " ~ '^walletBucket=gift giftBalanceBefore=" + number + " giftBalanceAfter=" + number + "$'"
+	const delta = "(CASE WHEN " + valid + " THEN CAST(split_part(" + adminGiftSnapshot + ", '=', 4) AS numeric) - CAST(split_part(split_part(" + adminGiftSnapshot + ", '=', 3), ' ', 1) AS numeric) ELSE NULL END)"
+	condition = "billing_records.type = '" + balanceAdjustmentBillingRecordType + "' AND billing_records.provider = 'admin' AND billing_records.amount > 0 AND " + delta + " <> 0"
+	amount = "CASE WHEN billing_records.type = '" + balanceAdjustmentBillingRecordType + "' AND " + delta + " < 0 THEN -billing_records.amount ELSE billing_records.amount END"
+	return condition, amount
+}
+
 // GiftRecordListQuery 是赠送记录的筛选条件。
 //
 // 用户与时间范围是「管理员对账」的刚需：按人查「这个月到底送了多少」、
@@ -222,11 +236,12 @@ func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pa
 	// JOIN 放进基础查询构造器：Count / 汇总 / 取数三处必须共用同一套条件。
 	base := db.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
 		Joins("LEFT JOIN users AS gift_users ON gift_users.id = billing_records.user_id")
+	adminCondition, amountSQL := giftRecordSQL(db)
 	switch source {
 	case "":
-		base = base.Where("(billing_records.type IN ? OR ("+adminGiftRecordCondition+"))", giftRecordGrantSources)
+		base = base.Where("(billing_records.type IN ? OR ("+adminCondition+"))", giftRecordGrantSources)
 	case GiftRecordSourceAdminAdjustment:
-		base = base.Where(adminGiftRecordCondition)
+		base = base.Where(adminCondition)
 	default:
 		base = base.Where("billing_records.type = ?", source)
 	}
@@ -251,7 +266,7 @@ func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pa
 	}
 	var aggregates []giftAggregateRow
 	if err := base.Session(&gorm.Session{}).
-		Select(giftRecordSourceSQL + " AS source, COALESCE(SUM(" + giftRecordAmountSQL + "), 0) AS total, COUNT(*) AS row_count").
+		Select(giftRecordSourceSQL + " AS source, COALESCE(SUM(" + amountSQL + "), 0) AS total, COUNT(*) AS row_count").
 		Group("source").
 		Scan(&aggregates).Error; err != nil {
 		return GiftRecordListResult{}, err
@@ -276,7 +291,7 @@ func ListGiftRecordsWithDB(db *gorm.DB, filter GiftRecordListQuery, page int, pa
 	}
 
 	if err := base.Session(&gorm.Session{}).
-		Select("billing_records.id, billing_records.user_id, " + giftRecordSourceSQL + " AS source, " + giftRecordAmountSQL + " AS amount, " +
+		Select("billing_records.id, billing_records.user_id, " + giftRecordSourceSQL + " AS source, " + amountSQL + " AS amount, " +
 			"billing_records.balance_before, billing_records.balance_after, billing_records.unit_price_snapshot, " +
 			"billing_records.request_id, billing_records.remark, billing_records.related_order_id, billing_records.created_at, " +
 			"COALESCE(gift_users.username, '') AS username").

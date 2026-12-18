@@ -86,7 +86,7 @@ func TestSearchDoesNotReuseCachedResultAcrossUsers(t *testing.T) {
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					upstreamCalls++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},
@@ -101,8 +101,8 @@ func TestSearchDoesNotReuseCachedResultAcrossUsers(t *testing.T) {
 		})
 }
 
-// 缓存按用户隔离，因此同一用户名下的多把令牌应复用同一份结果。
-func TestSearchReusesCachedResultAcrossTokensOfSameUser(t *testing.T) {
+// 同一用户名下的不同访问令牌也要隔离缓存。
+func TestSearchSeparatesCachedResultsAcrossTokensOfSameUser(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	upstreamCalls := 0
@@ -125,7 +125,7 @@ func TestSearchReusesCachedResultAcrossTokensOfSameUser(t *testing.T) {
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					upstreamCalls++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},
@@ -134,8 +134,8 @@ func TestSearchReusesCachedResultAcrossTokensOfSameUser(t *testing.T) {
 			performSearchRequest(t, "/api/search?use=icodef&noRecord=1", `{"question":"同一道题","options":["A","B"]}`, "Basic token-a")
 			performSearchRequest(t, "/api/search?use=icodef&noRecord=1", `{"question":"同一道题","options":["A","B"]}`, "Basic token-b")
 
-			if upstreamCalls != 1 {
-				t.Fatalf("expected the same user's second token to reuse the cache, got %d upstream calls", upstreamCalls)
+			if upstreamCalls != 2 {
+				t.Fatalf("expected separate token identities, got %d upstream calls", upstreamCalls)
 			}
 		})
 }
@@ -157,7 +157,7 @@ func TestSearchDoesNotCacheAnonymousRequests(t *testing.T) {
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					upstreamCalls++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},
@@ -378,7 +378,7 @@ func TestSearchDoesNotReuseCachedResultForDifferentQuestionsOrOptions(t *testing
 					return []func(model.SearchRequest) ([][]string, error){
 						func(model.SearchRequest) ([][]string, error) {
 							upstreamCalls++
-							return [][]string{{"缓存答案"}}, nil
+							return [][]string{{"A"}}, nil
 						},
 					}
 				},
@@ -414,7 +414,7 @@ func TestSearchResultCacheExpiresAfterTTL(t *testing.T) {
 			return []func(model.SearchRequest) ([][]string, error){
 				func(model.SearchRequest) ([][]string, error) {
 					upstreamCalls++
-					return [][]string{{"缓存答案"}}, nil
+					return [][]string{{"A"}}, nil
 				},
 			}
 		},
@@ -459,7 +459,7 @@ func TestSearchCacheHitSkipsBillingReporter(t *testing.T) {
 		},
 		func(resolvedSearchRequestContext, string) []func(model.SearchRequest) ([][]string, error) {
 			return []func(model.SearchRequest) ([][]string, error){
-				(&stubSearchClient{enable: true, answer: [][]string{{"缓存答案"}}}).SearchAnswer,
+				(&stubSearchClient{enable: true, answer: [][]string{{"A"}}}).SearchAnswer,
 			}
 		},
 		nil,

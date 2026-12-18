@@ -33,7 +33,10 @@ class HTTPMainWorkerIsolation(unittest.TestCase):
         self.assertEqual(environment.get('EXTENSION_UPDATE_ENABLED'), 'false')
         self.assertEqual(environment.get('EXTENSION_EDGE_ID'), '')
         self.assertEqual(environment.get('EXTENSION_CHROME_ID'), '')
-        self.assertEqual(environment['TRUSTED_PROXIES'], '127.0.0.1,::1')
+        self.assertEqual(environment['SQL_DSN'], 'sqlite:data/tiku.db')
+        self.assertEqual(environment['TIKU_LISTEN_ADDRESS'], '127.0.0.1:8060')
+        self.assertEqual(set(environment), {'PATH', 'GIN_MODE', 'SQL_DSN', 'TIKU_LISTEN_ADDRESS',
+                                           'EXTENSION_UPDATE_ENABLED', 'EXTENSION_EDGE_ID', 'EXTENSION_CHROME_ID'})
 
 
 if __name__ == '__main__':

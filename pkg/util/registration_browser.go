@@ -14,10 +14,10 @@ import (
 const RegistrationBrowserTTL = 24 * time.Hour
 const registrationBrowserPayloadSize = 8 + 16 // issuance second + 128 random bits
 
-// The key is configured once at startup by ConfigureJWT and shared by replicas.
+// This signing key is independent of the login JWT key.
 // This signed value has a separate purpose/domain; it is never an auth token.
-func registrationBrowserMAC(payload []byte) []byte {
-	mac := hmac.New(sha256.New, jwtKey)
+func registrationBrowserMAC(payload, key []byte) []byte {
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("tiku:registration-browser:v1\x00"))
 	mac.Write(payload)
 	return mac.Sum(nil)
@@ -29,7 +29,7 @@ func NewRegistrationBrowserCookieValue(now time.Time) (string, error) {
 	if _, err := rand.Read(payload[8:]); err != nil {
 		return "", err
 	}
-	raw := append(payload[:], registrationBrowserMAC(payload[:])...)
+	raw := append(payload[:], registrationBrowserMAC(payload[:], browserSigning.Load().registration)...)
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
@@ -44,7 +44,9 @@ func RegistrationBrowserHash(value string, now time.Time) string {
 		return ""
 	}
 	payload := raw[:registrationBrowserPayloadSize]
-	if !hmac.Equal(raw[registrationBrowserPayloadSize:], registrationBrowserMAC(payload)) {
+	keys := browserSigning.Load()
+	tag := raw[len(payload):]
+	if !hmac.Equal(tag, registrationBrowserMAC(payload, keys.registration)) && !(len(keys.legacy) >= 32 && now.Before(keys.migrated.Add(RegistrationBrowserTTL)) && hmac.Equal(tag, registrationBrowserMAC(payload, keys.legacy))) {
 		return ""
 	}
 	issued := int64(binary.BigEndian.Uint64(payload[:8]))

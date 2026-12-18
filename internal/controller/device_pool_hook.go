@@ -193,10 +193,8 @@ func recordAccountDeviceBinding(c *gin.Context, userID int32) error {
 
 // devicePoolClientIP 取本次请求的来源 IP（归一化后；采不到返回空串）。
 //
-// 用 gin 的 c.ClientIP() 而不是自己解析 X-Forwarded-For / X-Real-IP：
-// 它已经处理了「哪些代理可信」（见 cmd/adapter-service/trusted_proxies.go 的
-// SetTrustedProxies 与 TRUSTED_PROXIES 配置）。自己解析等于绕过可信代理名单，
-// 客户端随便塞一个 X-Forwarded-For 就能伪造 IP。
+// 入口按系统设置中的可信代理名单解析，覆盖由客户端提供的内部地址头。
+// 下游统一使用 Gin 识别的来源，避免重复信任未经核验的转发头。
 func devicePoolClientIP(c *gin.Context) string {
 	if c == nil || c.Request == nil {
 		return ""

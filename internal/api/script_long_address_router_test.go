@@ -32,7 +32,8 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 	db := mgr.GetDB()
 	const site = "web-ui.example.test"
 	const dedicated = "dedicated.fixture.test"
-	const path = "/api/scripts/9123/long-address"
+	const linkID = "0123456789abcdef0123456789abcdef"
+	const path = "/api/script-long-addresses/9123/" + linkID
 	if err := service.ConfigureSiteHosts([]string{site}); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,8 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 	owner, other, admin := account(771, "user"), account(772, "user"), account(773, "admin")
 	call := func(method, host, route, token string, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, "https://"+host+route, nil)
+		req := httptest.NewRequest("GET", "https://"+host+route, nil)
+		req.Method = method
 		if token != "" {
 			req.Header.Set("Sec-Fetch-Site", "same-origin")
 			req.AddCookie(&http.Cookie{Name: "tiku_token", Value: token})
@@ -76,7 +78,13 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 		}
 		return w
 	}
+	preflight := call("OPTIONS", site, path, "", 204)
+	if !strings.Contains(preflight.Header().Get("Access-Control-Allow-Methods"), "PATCH") {
+		t.Fatal("preflight omitted a supported method")
+	}
+	call("PROPFIND", site, path, "", 401)
 	call("GET", site, path, "", 401)
+	call("PROPFIND", site, path, owner, 403)
 	call("GET", site, path, owner, 403)
 	signWebUIForTest(t, router, 771, owner)
 	signWebUIForTest(t, router, 772, other)
@@ -92,7 +100,7 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := entity.UserScript{
-		ID: 9123, UserID: 771, Name: "private-name", Description: "private-description",
+		ID: 9123, LongAddressID: linkID, UserID: 771, Name: "private-name", Description: "private-description",
 		Parameters: "private-settings", AccessKey: "private-value", Instruction: "private-instruction",
 		BaseDomain: "unrelated.fixture.test", ShortCode: "synthetic9123", Enabled: true,
 		LauncherWindows: string(windows), LauncherExpiresAt: &lastEnd, LauncherMaxUses: 3, LauncherUsedCount: 1,
@@ -100,7 +108,7 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 	if err := db.Create(&script).Error; err != nil {
 		t.Fatal(err)
 	}
-	if service.ScriptLongAddressPath(script.ID) != path || !service.IsReservedScriptEntryPath(path) {
+	if service.ScriptLongAddressPath(script.ID, linkID) != path || !service.IsReservedScriptEntryPath(path) {
 		t.Fatal("the long-address route must stay under the reserved API prefix")
 	}
 	snapshot := func() entity.UserScript {
@@ -167,7 +175,7 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 	checkDisplay("https://192.0.2.7:10443")
 	for _, host := range []string{site, "other.fixture.invalid", "display.fixture.test:8443", "short.fixture.test", "192.0.2.7",
 		"10.3.2.1:8060", "127.0.0.1:8060", "[2001:db8::7]", "[::1]:9443"} {
-		for _, method := range []string{"GET", "HEAD"} {
+		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "TRACE", "CONNECT", "PROPFIND"} {
 			w := call(method, host, path, owner, 200)
 			if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" ||
 				!strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
@@ -193,18 +201,19 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 	if adminView := call("GET", site, path, admin, 200); adminView.Body.String() != call("GET", site, path, owner, 200).Body.String() {
 		t.Fatal("administrator and owner should see the same limited fields")
 	}
-	for _, method := range []string{"GET", "HEAD"} {
+	for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "TRACE", "CONNECT", "PROPFIND"} {
 		call(method, dedicated, path, admin, 404)
 		call(method, site, path, other, 404)
 		call(method, site, "/api/scripts/10001/long-address", owner, 404)
 		for _, id := range []string{"0", "-1", "+9123", "09123", "9123.0", "2147483648", "%39123"} {
-			call(method, site, "/api/scripts/"+id+"/long-address", owner, 404)
+			call(method, site, "/api/script-long-addresses/"+id+"/"+linkID, owner, 404)
 		}
 		for _, decorated := range []string{path + "/", path + "?", path + "?scope=all", path + "/more", strings.Replace(path, "long", "%6cong", 1)} {
 			call(method, site, decorated, owner, 404)
 		}
 	}
-	call("POST", site, path, owner, 404)
+	call("GET", site, "/api/scripts/9123/long-address", owner, 404)
+	call("POST", site, "/api/script-long-addresses/9123/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", owner, 404)
 	// A different site may host the same route, but a browser is not
 	// permitted to send an authenticated cross-origin cookie request.
 	cross := httptest.NewRequest("GET", "https://"+site+path, nil)

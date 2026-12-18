@@ -27,7 +27,7 @@ const (
 	nativeDeviceWireExe         = "T07_NATIVE_DEVICE_WIRE_EXE"
 	nativeDeviceConflictWireExe = "T07_NATIVE_DEVICE_CONFLICT_WIRE_EXE"
 	nativeDeviceWireWorkspace   = "T07_NATIVE_DEVICE_WIRE_WORKSPACE"
-	nativeDeviceWireConfig      = `{"database":{"path":"t07-native-device-wire.db"},"limit":{"enable":true,"duration":60,"requests":120}}`
+	nativeDeviceWireDSN         = "sqlite:t07-native-device-wire.db"
 	nativeDeviceWireKey         = "tk_t07-owned-native-host-wire"
 	nativeDeviceWireAdmission   = "/api/user/device-admission"
 	nativeDeviceWireHeartbeat   = "/api/user/device-sessions"
@@ -76,7 +76,7 @@ func testWindowsNativeDeviceHostWireFixture(t *testing.T, key string, conflict b
 	if !pe32 || machine != pe.IMAGE_FILE_MACHINE_I386 {
 		t.Fatal("owned fixture must be Windows PE32 x86")
 	}
-	if !t07IsolatedFixtureChild(t, nativeDeviceWireWorkspace, nativeDeviceWireConfig, "T07_NATIVE_DEVICE_WIRE ") {
+	if !t07IsolatedFixtureChild(t, nativeDeviceWireWorkspace, nativeDeviceWireDSN, "T07_NATIVE_DEVICE_WIRE ") {
 		return
 	}
 	work, err := os.MkdirTemp(filepath.Dir(exe), "t07-device-host-wire-")

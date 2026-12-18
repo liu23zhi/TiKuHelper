@@ -62,11 +62,10 @@ func TestReviewRebateScreenshotProductionRoute(t *testing.T) {
 	})
 	gin.SetMode(gin.TestMode)
 	dbPath := filepath.Join(root, "claims.db")
-	if err := os.WriteFile("config.yaml", []byte(fmt.Sprintf("database:\n  path: %q\nmysql: \"\"\napi: []\nelasticsearch:\n  addresses: []\noss: {}\nlimit:\n  enable: false\njwtSecret: \"REVIEW_REBATE_SCREENSHOT_TEST_FIXTURE_ONLY\"\n", dbPath)), 0600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SQL_DSN", "sqlite:"+dbPath)
+
 	cfg, err := registry.ConfigWithError()
-	if err != nil || cfg.Database.Path != dbPath || cfg.Mysql != "" {
+	if err != nil || cfg.Database.Path != dbPath || cfg.Database.Driver != "sqlite" {
 		t.Fatal("unexpected test database configuration")
 	}
 	seed, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})

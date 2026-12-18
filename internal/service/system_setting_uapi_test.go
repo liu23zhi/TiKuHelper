@@ -1,6 +1,7 @@
 package service
 
 import (
+	"reflect"
 	"testing"
 )
 
@@ -49,7 +50,7 @@ func TestRedactSystemSettingDetailReturnsAllSecretsInPlainText(t *testing.T) {
 
 	redacted := RedactSystemSettingDetail(detail)
 
-	if redacted != detail {
+	if !reflect.DeepEqual(redacted, detail) {
 		t.Fatalf("expected no field to be redacted, got %+v", redacted)
 	}
 	for name, got := range map[string]string{

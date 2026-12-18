@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/url"
@@ -60,37 +61,40 @@ func normalizeScriptServerAddress(raw string) (string, error) {
 	return "https://" + authority, nil
 }
 
-// ScriptLongAddressPath names the API independently of its presentation origin.
-func ScriptLongAddressPath(id int32) string {
-	if id <= 0 {
-		return ""
+const LongAddressPrefix = "/api/script-long-addresses/"
+
+func validLongAddressID(value string) bool {
+	if len(value) != 32 || value != strings.ToLower(value) {
+		return false
 	}
-	return "/api/scripts/" + strconv.FormatInt(int64(id), 10) + "/long-address"
+	_, err := hex.DecodeString(value)
+	return err == nil
 }
 
-// ParseScriptLongAddressPath accepts only the canonical decimal API path.
-// The same parser serves an authenticated request or a pasted address.
-func ParseScriptLongAddressPath(path string) (int32, bool) {
-	raw, ok := strings.CutPrefix(path, "/api/scripts/")
-	if !ok {
-		return 0, false
-	}
-	raw, ok = strings.CutSuffix(raw, "/long-address")
-	if !ok {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(raw, 10, 32)
-	if err != nil || n <= 0 || path != ScriptLongAddressPath(int32(n)) {
-		return 0, false
-	}
-	return int32(n), true
-}
-
-// LongAddress is an authenticated API location. It deliberately carries
-// neither the launcher's locator nor a signed command, even on a site alias.
-func (settings ScriptDomainSettings) LongAddress(id int32) string {
-	if id < 1 || settings.ServerAddress == nil || *settings.ServerAddress == "" {
+func ScriptLongAddressPath(id int32, linkID string) string {
+	if id <= 0 || !validLongAddressID(linkID) {
 		return ""
 	}
-	return *settings.ServerAddress + ScriptLongAddressPath(id)
+	return LongAddressPrefix + strconv.FormatInt(int64(id), 10) + "/" + linkID
+}
+
+func ParseScriptLongAddressPath(path string) (int32, string, bool) {
+	raw, ok := strings.CutPrefix(path, LongAddressPrefix)
+	if !ok {
+		return 0, "", false
+	}
+	id, link, ok := strings.Cut(raw, "/")
+	n, e := strconv.ParseInt(id, 10, 32)
+	if !ok || e != nil || n <= 0 || path != ScriptLongAddressPath(int32(n), link) {
+		return 0, "", false
+	}
+	return int32(n), link, true
+}
+
+func (settings ScriptDomainSettings) LongAddress(id int32, linkID string) string {
+	path := ScriptLongAddressPath(id, linkID)
+	if path == "" || settings.ServerAddress == nil || *settings.ServerAddress == "" {
+		return ""
+	}
+	return *settings.ServerAddress + path
 }

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,15 +67,13 @@ func TestNginxLocalAgreementOverwritesForeignAttestation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trust, err := localAgreementProxyConfig(proof, netip.MustParseAddr("172.19.0.1"))
+	trust, err := localAgreementProxyConfig(proof)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Use only isolated listeners and an inert local backend. Treat a synthetic
 	// loopback alias as a denied raw ingress so the XFF test needs no external NIC.
-	trust = strings.Replace(trust, "127.0.0.0/8 1;", "127.0.0.0/8 1;\n 127.0.0.3/32 0;", 1)
-	mainConfig := strings.Replace(string(main), ":8060:127.0.0.1:8060", fmt.Sprintf(":%d:127.0.0.1:8060", localAddr.Port), 1)
-	mainConfig = strings.Replace(mainConfig, "server 127.0.0.1:8061;", "server "+strings.TrimPrefix(backend.URL, "http://")+";", 1)
+	mainConfig := strings.Replace(string(main), "server 127.0.0.1:8061;", "server "+strings.TrimPrefix(backend.URL, "http://")+";", 1)
 	write("adapter.conf", mainConfig)
 	write("proxy.inc", string(include))
 	write("nginx.conf", fmt.Sprintf(`pid nginx.pid;
@@ -141,11 +138,11 @@ http {
 	}{
 		{"private agreement", "POST", "/api/agreements/decisions", "192.168.102.10:8680", "trusted", true, false, nil},
 		{"private package latest", "GET", "/api/extension-test/latest", "10.1.2.3:8680", "trusted", true, false, nil},
-		{"loopback package download", "GET", "/api/extension-test/download?sha256=" + strings.Repeat("a", 64), "127.0.0.1:8060", "trusted", false, false, nil},
+		{"loopback package download", "GET", "/api/extension-test/download?sha256=" + strings.Repeat("a", 64), "127.0.0.1:8680", "trusted", false, false, nil},
 		{"public package strips spoofed marker", "GET", "/api/extension-test/latest", "public.example.test", "absent", true, false, map[string]string{"X-Tiku-Local-Agreement": proof}},
 		{"private package cannot use a rewritten address", "GET", "/api/extension-test/latest", "10.0.0.5:8680", "absent", true, true, map[string]string{"X-Forwarded-For": "10.0.0.7"}},
 		{"private receipt policy", "GET", "/api/extension-logs/receipt-policy?mode=extension", "192.168.88.1:8680", "trusted", true, false, nil},
-		{"loopback receipt", "POST", "/api/extension-logs/batches", "127.0.0.1:8060", "trusted", false, false, nil},
+		{"loopback receipt", "POST", "/api/extension-logs/batches", "127.0.0.1:8680", "trusted", false, false, nil},
 		{"private switch", "POST", "/api/extension-logs/switch-state", "172.31.1.2", "trusted", true, false, nil},
 		{"private session", "POST", "/api/user/device-sessions", "10.20.30.40:8680", "trusted", true, false, nil},
 		{"private quota", "GET", "/api/user/device-quota", "10.20.30.40:8680", "trusted", true, false, nil},
@@ -158,25 +155,29 @@ http {
 		{"foreign peer private host", "GET", "/api/search/health", "172.16.0.1", "absent", true, true, nil},
 		{"private D04 remains pinned", "POST", "/api/extension-logs/status/admission", "172.16.0.1", "absent", true, false, nil},
 		{"private script launch remains pinned", "POST", "/api/script-launch/inspect", "172.16.0.1", "absent", true, false, nil},
-		{"local status", "GET", "/api/agreements/status", "127.0.0.1:8060", "trusted", false, false, nil},
-		{"local preflight", "OPTIONS", "/api/agreements/decisions", "127.0.0.1:8060", "trusted", false, false, nil},
-		{"local enrollment overwrites inbound", "POST", "/api/agreements/devices", "127.0.0.1:8060", "trusted", false, false,
+		{"local status", "GET", "/api/agreements/status", "127.0.0.1:8680", "trusted", false, false, nil},
+		{"local preflight", "OPTIONS", "/api/agreements/decisions", "127.0.0.1:8680", "trusted", false, false, nil},
+		{"local enrollment overwrites inbound", "POST", "/api/agreements/devices", "127.0.0.1:8680", "trusted", false, false,
 			map[string]string{"X-Tiku-Local-Agreement": "tampered"}},
-		{"public listener strips correct synthetic inbound", "GET", "/api/agreements/status", "127.0.0.1:8060", "absent", true, false,
+		{"IPv6 loopback", "GET", "/api/agreements/status", "[::1]:8680", "trusted", true, false, nil},
+		{"IPv6 ULA", "POST", "/api/search", "[fd00::1]:8680", "trusted", true, false, nil},
+		{"IPv6 link local", "POST", "/api/search", "[fe80::1]:8680", "trusted", true, false, nil},
+		{"IPv6 public", "POST", "/api/search", "[2001:db8::1]:8680", "absent", true, false, nil},
+		{"public peer strips correct synthetic inbound", "GET", "/api/agreements/status", "127.0.0.1:8680", "absent", true, true,
 			map[string]string{"X-Tiku-Local-Agreement": proof}},
 		{"wrong Host", "GET", "/api/agreements/status", "localhost:8060", "absent", false, false, nil},
-		{"forwarded HTTPS claim denied", "GET", "/api/agreements/status", "127.0.0.1:8060", "absent", false, false,
+		{"forwarded HTTPS claim denied", "GET", "/api/agreements/status", "127.0.0.1:8680", "absent", false, false,
 			map[string]string{"X-Forwarded-Proto": "https"}},
-		{"realip cannot impersonate peer", "GET", "/api/agreements/status", "127.0.0.1:8060", "absent", false, true,
+		{"realip cannot impersonate peer", "GET", "/api/agreements/status", "127.0.0.1:8680", "absent", false, true,
 			map[string]string{"X-Forwarded-For": "127.0.0.1", "X-Tiku-Local-Agreement": proof}},
-		{"D04 route never attested", "POST", "/api/extension-logs/status", "127.0.0.1:8060", "absent", false, false, nil},
-		{"private script readiness attests only transport", "POST", "/api/extension-logs/script-ready", "127.0.0.1:8060", "trusted:by=_tiku_agreement_gateway:127.0.0.1", false, false, nil},
+		{"D04 route never attested", "POST", "/api/extension-logs/status", "127.0.0.1:8680", "absent", false, false, nil},
+		{"private script readiness attests only transport", "POST", "/api/extension-logs/script-ready", "127.0.0.1:8680", "trusted:by=_tiku_agreement_gateway:127.0.0.1", false, false, nil},
 		{"script policy single source", "GET", "/api/extension-logs/script-ready", "fixture.invalid", "absent:by=_tiku_agreement_gateway:192.0.2.4", true, false,
 			map[string]string{"X-Forwarded-For": "192.0.2.4", "Forwarded": "for=untrusted"}},
 		{"script upload rejects forwarded chains", "POST", "/api/extension-logs/script-ready", "fixture.invalid", "absent:by=_tiku_agreement_gateway:", true, false,
 			map[string]string{"X-Forwarded-For": "192.0.2.4, 192.0.2.8"}},
-		{"admin route never attested", "GET", "/api/admin/agreements/drafts", "127.0.0.1:8060", "absent", false, false, nil},
-		{"method outside ordinary path allowlist", "PUT", "/api/agreements/status", "127.0.0.1:8060", "absent", false, false, nil},
+		{"admin route never attested", "GET", "/api/admin/agreements/drafts", "127.0.0.1:8680", "absent", false, false, nil},
+		{"method outside ordinary path allowlist", "PUT", "/api/agreements/status", "127.0.0.1:8680", "absent", false, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			addr := localAddr

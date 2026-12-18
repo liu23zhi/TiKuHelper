@@ -308,8 +308,7 @@ func TestOrdinaryBrowserColdLogReader(t *testing.T) {
 	if err != nil || cwd != os.Getenv(ordinaryBrowserDir) {
 		t.Fatal("cold reader requires its private fixture directory")
 	}
-	config, err := os.ReadFile("config.yaml")
-	if err != nil || string(config) != ordinaryBrowserConfig {
+	if os.Getenv("SQL_DSN") != ordinaryBrowserDSN {
 		t.Fatal("cold reader requires its fixed SQLite fixture configuration")
 	}
 	var expected ordinaryBrowserColdInput

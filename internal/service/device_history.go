@@ -56,7 +56,7 @@ func withDeviceLifecycleWriteUsing(db *gorm.DB, deviceID string, transact device
 // read snapshot. MariaDB may be configured for READ COMMITTED, so request
 // repeatable reads explicitly for this transaction. SQLite has snapshot reads.
 func ReadDeviceHistorySnapshot(db *gorm.DB, read func(*gorm.DB) error) error {
-	if db.Dialector.Name() == "mysql" {
+	if db.Dialector.Name() != "sqlite" {
 		return db.Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	}
 	return db.Transaction(read)

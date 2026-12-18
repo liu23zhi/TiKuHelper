@@ -12,13 +12,16 @@ import (
 	"gorm.io/gorm"
 )
 
-// Deployment aliases are exact names (never wildcards). Snapshot once at startup;
+// Deployment aliases are exact names (never wildcards). Publish at startup and after each successful settings transaction;
 // the independently editable script-domain policy is read from the database.
 var siteHostConfig atomic.Pointer[map[string]bool]
 
 func ConfigureSiteHosts(values []string) error {
 	hosts := make(map[string]bool, len(values))
 	for _, v := range values {
+		if ip := net.ParseIP(v); ip != nil && strings.Contains(v, ":") {
+			v = "[" + v + "]"
+		}
 		host := normalizeScriptLauncherHost(strings.TrimSpace(v))
 		if host == "" {
 			return fmt.Errorf("siteHosts 包含无效主机名；只允许精确的 DNS 名称或 IP")
@@ -185,6 +188,11 @@ func ScriptSessionOwnsWebHostWithDB(db *gorm.DB, authority, authorization, ident
 	var script entity.UserScript
 	if db.Session(&gorm.Session{NewDB: true}).Where("id = ? AND enabled = ? AND deleted_at IS NULL", lease.ScriptID, true).First(&script).Error != nil {
 		return false
+	}
+	// Rotating an entry does not change an active lease's original HTTPS origin.
+	if lease.EndOriginHash != "" && scriptEndOriginHash("https://"+host) == lease.EndOriginHash {
+		settings, e := GetScriptDomainSettingsWithDB(db)
+		return e == nil && settings.validateHostNotDenied(host) == nil
 	}
 	ok, _ := scriptOwnsWebHost(db, host, script)
 	return ok

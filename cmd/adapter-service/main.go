@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -21,7 +22,6 @@ import (
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
-	"github.com/itihey/tikuAdapter/internal/timer"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 )
 
@@ -85,7 +85,6 @@ func main() {
 	if err != nil {
 		logger.FatalLog(err)
 	}
-	trustedProxies := httpRuntime.Proxies
 	mg, err := manager.CreateManager()
 	if err != nil {
 		logger.FatalLog(err)
@@ -98,21 +97,7 @@ func main() {
 	}(mg)
 
 	server := gin.New()
-	server.Use(logger.AccessLogger(), logger.HTTPRecovery())
-	if err := server.SetTrustedProxies(trustedProxies.List); err != nil {
-		logger.FatalLog(err)
-	}
-	logTrustedProxies(trustedProxies)
-	server.Use(controller.ScriptProxyHTTPS(trustedProxies.List[:trustedProxies.ConfiguredCount]))
-	if err := service.ConfigureSiteHosts(mg.GetConfig().SiteHosts); err != nil {
-		logger.FatalLog(err)
-	}
-	gatewayAgreementProof := ""
-	if httpRuntime.InternalGateway {
-		gatewayAgreementProof = os.Getenv("TIKU_INTERNAL_LOOPBACK_AGREEMENT_PROOF")
-	}
-	server.Use(controller.ScriptHostBoundaryWithGateway(mg.GetDB(), httpRuntime.InternalGateway, gatewayAgreementProof))
-	server.Use(controller.AgreementSourcePolicy(trustedProxies.List[:trustedProxies.ConfiguredCount], httpRuntime.InternalGateway))
+	installIngress(server)
 	api.SetAPIRouter(server)
 	healthDB, err := mg.GetDB().DB()
 	if err != nil {
@@ -140,15 +125,33 @@ func main() {
 	})
 	stopWechatRegisterCleanup := service.DefaultWechatRegisterFlowStore.StartCleanup(time.Minute)
 	defer stopWechatRegisterCleanup()
-	timer.StartTimer(mg.GetDB(), mg.GetEs(), mg.GetConfig().Elasticsearch.Addresses)
-	httpServer := &http.Server{
-		Addr:              httpRuntime.Address,
-		Handler:           server,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      210 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+	stopIndex := service.StartTikuIndex(shutdownContext, mg.GetDB())
+	defer stopIndex()
+	direct := &directPolicies{bundled: httpRuntime.InternalGateway}
+	proxyDone := direct.start(shutdownContext, mg.GetDB())
+	defer func() { stop(); <-proxyDone }()
+	newServer := func(address string, handler http.Handler) *http.Server {
+		return &http.Server{
+			Addr:              address,
+			Handler:           handler,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      210 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			MaxHeaderBytes:    1 << 20,
+		}
+	}
+	directHandler := withIngress(server, direct.current.Load)
+	var servers []*http.Server
+	if httpRuntime.InternalGateway {
+		local := []string{"127.0.0.1/32", "::1/128"}
+		gatewayPolicy := newIngressPolicy(mg.GetDB(), true, os.Getenv("TIKU_INTERNAL_LOOPBACK_AGREEMENT_PROOF"), local, local)
+		servers = []*http.Server{
+			newServer(httpRuntime.Address, withIngress(server, func() *ingressPolicy { return gatewayPolicy })),
+			newServer(":8060", hostLoopbackPublication(directHandler, localAgreementPublishedPeers())),
+		}
+	} else {
+		servers = []*http.Server{newServer(httpRuntime.Address, directHandler)}
 	}
 	notificationWorkerDone := service.StartTicketNotificationWorker(shutdownContext, mg.GetDB())
 	// 工单图片的敏感检测：上传只标 pending，检测在此异步完成（上游故障/无密钥 → fail-closed）。
@@ -248,14 +251,21 @@ func main() {
 	billingRetryContext, cancelBillingRetries := context.WithCancel(context.Background())
 	defer cancelBillingRetries()
 	billingRetryWorkerDone := controller.StartSearchBillingRetryWorker(billingRetryContext)
-	shutdownDone := shutdownHTTPServerOnCancel(shutdownContext, httpServer)
-	logger.SysLog("Tiku 服务启动 address=" + httpServer.Addr)
+	shutdownDone := shutdownHTTPServerOnCancel(shutdownContext, servers...)
 	logTimeBase()
-	err = httpServer.ListenAndServe()
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.FatalLog(err)
+	exits := make(chan error, len(servers))
+	for _, srv := range servers {
+		logger.SysLog("Tiku 服务启动 address=" + srv.Addr)
+		go func() { exits <- srv.ListenAndServe() }()
 	}
-	stop()
+	var serveErr error
+	for range servers {
+		err := <-exits
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && serveErr == nil {
+			serveErr = err
+		}
+		stop()
+	}
 	<-shutdownDone
 	cancelBillingRetries()
 	<-extensionDone
@@ -264,6 +274,9 @@ func main() {
 	<-scriptEscrowWorkerDone
 	<-ticketBlobPurgeDone
 	<-billingRetryWorkerDone
+	if serveErr != nil {
+		logger.FatalLog(serveErr)
+	}
 	logger.SysLog("Tiku 服务已停止")
 }
 
@@ -276,17 +289,25 @@ func startExtensionUpdates(ctx context.Context, run func(context.Context, func(s
 	return done
 }
 
-func shutdownHTTPServerOnCancel(shutdownContext context.Context, httpServer *http.Server) <-chan struct{} {
+func shutdownHTTPServerOnCancel(shutdownContext context.Context, servers ...*http.Server) <-chan struct{} {
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)
 		<-shutdownContext.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := httpServer.Shutdown(ctx); err != nil {
-			logger.SysError("HTTP 服务关闭失败：" + err.Error())
-			_ = httpServer.Close()
+		var shuttingDown sync.WaitGroup
+		for _, httpServer := range servers {
+			shuttingDown.Add(1)
+			go func() {
+				defer shuttingDown.Done()
+				if err := httpServer.Shutdown(ctx); err != nil {
+					logger.SysError("HTTP 服务关闭失败：" + err.Error())
+					_ = httpServer.Close()
+				}
+			}()
 		}
+		shuttingDown.Wait()
 		// Detached HTTP observers no longer hold their admitted producer open in
 		// Shutdown. Drain those owners before DB/log close, within this same 10s.
 		if err := controller.WaitForSearchExecutions(ctx); err != nil {

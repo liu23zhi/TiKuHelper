@@ -213,7 +213,7 @@ func TestAccountDeviceBindingIndexDDLPerDialect(t *testing.T) {
 	if mysqlDDL == "" {
 		t.Fatal("mysql DDL 不该为空")
 	}
-	if unknown := accountDeviceBindingIndexDDL("postgres", spec); unknown != "" {
+	if unknown := accountDeviceBindingIndexDDL("unsupported", spec); unknown != "" {
 		t.Fatalf("未知方言必须返回空串让调用方报错，实际 %q", unknown)
 	}
 }

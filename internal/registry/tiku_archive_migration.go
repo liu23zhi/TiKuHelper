@@ -73,7 +73,7 @@ func ensureTikuArchiveColumns(db *gorm.DB) error {
 			continue
 		}
 		statement := "ALTER TABLE " + entity.TableNameTiku + " ADD COLUMN " + column.Name + " " + column.Type
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			// 并发启动的另一个实例可能刚好补上了同名列：复查一次再决定是否是真失败。
 			if db.Migrator().HasColumn(entity.TableNameTiku, column.Name) {
 				continue
@@ -97,7 +97,7 @@ func ensureTikuArchiveDeletedAtIndex(db *gorm.DB) error {
 	}
 	// 不同库对索引名的长度限制不同，但 idx_tikus_deleted_at（20 字符）在两处都安全。
 	statement := "CREATE INDEX " + entity.TikuArchiveDeletedAtIndex + " ON " + entity.TableNameTiku + " (deleted_at)"
-	if err := db.Exec(statement).Error; err != nil {
+	if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 		if isIndexAlreadyExistsError(err) || db.Migrator().HasIndex(entity.TableNameTiku, entity.TikuArchiveDeletedAtIndex) {
 			return nil
 		}

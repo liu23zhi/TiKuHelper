@@ -166,7 +166,7 @@ func (ctx *searchBillingContext) captureScriptExecutionUsage(usage search.AISear
 		CachedInputTokens: usage.CachedInputTokens, OutputTokens: usage.OutputTokens,
 		TotalTokens: usage.TotalTokens, SearchCalls: len(usage.SearchCalls),
 		WebReadCalls: len(usage.WebReadCalls), OCRCalls: len(usage.OCRCalls),
-		TikuSearchCalls: len(usage.TikuSearchCalls),
+		TikuSearchCalls: usage.TikuLookupAttempts(),
 	}
 }
 

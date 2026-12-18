@@ -14,7 +14,7 @@ import (
 
 func checkInitialAdminRace(t *testing.T, d *gorm.DB) {
 	t.Helper()
-	plan, err := resolveAdminBootstrap(d, "production", "")
+	plan, err := resolveAdminBootstrap(d)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,7 +56,7 @@ func UnbanDeviceAndRestoreWithAudit(db *gorm.DB, deviceID string, target DeviceR
 	}}
 	hash := BlacklistPatternHashHex(normalized)
 	var transact deviceTransaction
-	if db.Dialector.Name() == "mysql" {
+	if db.Dialector.Name() != "sqlite" {
 		// A heartbeat may commit while the locking quota read is waiting. In
 		// MariaDB with snapshot isolation enabled, mixing a prior repeatable
 		// snapshot with a current read can instead return error 1020.

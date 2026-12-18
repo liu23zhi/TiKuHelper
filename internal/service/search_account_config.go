@@ -1,15 +1,20 @@
 package service
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/search"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrUnsupportedSearchAccountProvider = errors.New("不支持的题库 provider")
@@ -28,30 +33,42 @@ type SearchAccountProviderMeta struct {
 }
 
 type SearchAccountConfigView struct {
-	Provider      string  `json:"provider"`
-	ProviderLabel string  `json:"providerLabel"`
-	TokenKey      string  `json:"tokenKey"`
-	TokenValue    string  `json:"tokenValue"`
-	Enabled       bool    `json:"enabled"`
-	CallEnabled   bool    `json:"callEnabled"`
-	Remark        string  `json:"remark"`
-	FlatPrice     float64 `json:"flatPrice"`
+	Provider              string      `json:"provider"`
+	ProviderLabel         string      `json:"providerLabel"`
+	TokenKey              string      `json:"tokenKey"`
+	TokenValue            string      `json:"tokenValue"`
+	Enabled               bool        `json:"-"`
+	CallEnabled           bool        `json:"callEnabled"`
+	Remark                string      `json:"remark"`
+	FlatPrice             float64     `json:"flatPrice"`
+	AICallEnabled         bool        `json:"aiCallEnabled"`
+	AIFlatPrice           float64     `json:"aiFlatPrice"`
+	AIMaxCallsPerQuestion int         `json:"aiMaxCallsPerQuestion"`
+	Template              *search.API `json:"template,omitempty"`
+	ConfirmedOrigin       string      `json:"confirmedOrigin,omitempty"`
 }
 
 type UpdateSearchAccountConfigInput struct {
-	TokenValue  string  `json:"tokenValue"`
-	Enabled     bool    `json:"enabled"`
-	CallEnabled *bool   `json:"callEnabled,omitempty"`
-	Remark      string  `json:"remark"`
-	FlatPrice   float64 `json:"flatPrice"`
+	TokenValue            string      `json:"tokenValue"`
+	Enabled               bool        `json:"enabled"`
+	CallEnabled           *bool       `json:"callEnabled,omitempty"`
+	Remark                string      `json:"remark"`
+	FlatPrice             float64     `json:"flatPrice"`
+	AICallEnabled         *bool       `json:"aiCallEnabled,omitempty"`
+	AIFlatPrice           *float64    `json:"aiFlatPrice,omitempty"`
+	AIMaxCallsPerQuestion *int        `json:"aiMaxCallsPerQuestion,omitempty"`
+	ProviderLabel         string      `json:"providerLabel,omitempty"`
+	Template              *search.API `json:"template,omitempty"`
+	ConfirmedOrigin       string      `json:"confirmedOrigin,omitempty"`
 }
 
 type ResolvedSearchTokens struct {
-	Tokens               map[string]string `json:"tokens"`
-	UsedDefaultAccount   bool              `json:"usedDefaultAccount"`
-	UsedDefaultProviders []string          `json:"usedDefaultProviders"`
-	EnabledProviders     []string          `json:"enabledProviders"`
-	DisabledProviders    []string          `json:"disabledProviders"`
+	Channels             []SearchAccountConfigView `json:"-"`
+	Tokens               map[string]string         `json:"tokens"`
+	UsedDefaultAccount   bool                      `json:"usedDefaultAccount"`
+	UsedDefaultProviders []string                  `json:"usedDefaultProviders"`
+	EnabledProviders     []string                  `json:"enabledProviders"`
+	DisabledProviders    []string                  `json:"disabledProviders"`
 }
 
 type AccessTokenAuthContext struct {
@@ -71,153 +88,304 @@ var supportedSearchAccountProviders = []SearchAccountProviderMeta{
 	{Provider: "buguake", ProviderLabel: "不挂科题库", TokenKey: ""},
 }
 
-// Channel permission is independent of default credentials. Existing clients
-// may bring their own credentials, but cannot bypass an explicit channel ban.
-func IsSearchProviderCallEnabledWithDB(db *gorm.DB, provider string) bool {
-	if db == nil {
-		return true
-	}
+var (
+	ErrSearchChannelInput = errors.New("渠道配置无效")
+	customChannelID       = regexp.MustCompile(`^custom_[a-z0-9_]{1,57}$`)
+)
+
+const permissionPrefix = "search_provider_call_enabled_"
+
+// isLegacyCallAllowed preserves explicit bans, including for providers without saved credentials.
+func isLegacyCallAllowed(db *gorm.DB, provider string, config entity.SearchAccountConfig) (bool, error) {
 	var setting entity.SystemSetting
-	if err := db.Where("`key` = ?", "search_provider_call_enabled_"+strings.TrimSpace(provider)).Limit(1).Find(&setting).Error; err != nil {
-		return false
+	if err := db.Where(map[string]any{"key": permissionPrefix + provider}).Limit(1).Find(&setting).Error; err != nil {
+		return false, err
 	}
-	if setting.Key == "" && provider == "local" {
-		var config entity.SearchAccountConfig
-		if err := db.Where("provider = ?", provider).Limit(1).Find(&config).Error; err != nil {
-			return false
-		}
-		if config.Provider != "" {
-			return config.Enabled
-		}
+	if setting.Key == "" && provider == "local" && config.Provider != "" {
+		return config.Enabled, nil
 	}
-	return !strings.EqualFold(strings.TrimSpace(setting.Value), "false")
+	return !strings.EqualFold(strings.TrimSpace(setting.Value), "false"), nil
 }
 
-func setSearchProviderCallEnabledWithDB(db *gorm.DB, provider string, enabled bool) error {
-	return saveSystemSettingValue(db, "search_provider_call_enabled_"+provider, strconv.FormatBool(enabled), "题库渠道是否允许调用")
+func IsSearchProviderCallEnabledWithDB(db *gorm.DB, provider string) bool {
+	if db == nil {
+		return false
+	}
+	var row entity.SearchAccountConfig
+	if provider != aiSearchAccountProvider {
+		if err := db.Where("provider = ?", provider).Limit(1).Find(&row).Error; err != nil {
+			return false
+		}
+		if row.DirectEnabled != nil {
+			return *row.DirectEnabled
+		}
+		if _, ok := getSearchAccountProviderMeta(provider); !ok {
+			return false
+		}
+	}
+	allowed, err := isLegacyCallAllowed(db, provider, row)
+	return err == nil && allowed
+}
+
+// A nullable direct_enabled is the per-row migration marker. A subsequent restart
+// must never copy a later direct price or permission back over a saved AI value.
+func MigrateSearchChannelsWithDB(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var rows []entity.SearchAccountConfig
+		if err := tx.Where("direct_enabled IS NULL").Find(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			enabled, err := isLegacyCallAllowed(tx, row.Provider, row)
+			if err != nil {
+				return err
+			}
+			if _, known := getSearchAccountProviderMeta(row.Provider); !known {
+				enabled = false
+			}
+			changes := map[string]any{"direct_enabled": enabled, "ai_call_enabled": enabled && row.Provider == "local"}
+			if row.Provider == "local" {
+				changes["ai_flat_price"] = row.FlatPrice
+			}
+			if err := tx.Model(&entity.SearchAccountConfig{}).Where("id = ? AND direct_enabled IS NULL", row.ID).Updates(changes).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func ListSearchAccountConfigsWithDB(db *gorm.DB) ([]SearchAccountConfigView, error) {
-	var configs []entity.SearchAccountConfig
-	if err := db.Find(&configs).Error; err != nil {
+	var rows []entity.SearchAccountConfig
+	if err := db.Order("id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-
-	configMap := make(map[string]entity.SearchAccountConfig, len(configs))
-	for _, config := range configs {
-		configMap[config.Provider] = config
+	meta := append([]SearchAccountProviderMeta(nil), supportedSearchAccountProviders...)
+	configs := make(map[string]entity.SearchAccountConfig, len(rows))
+	for _, row := range rows {
+		configs[row.Provider] = row
+		if customChannelID.MatchString(row.Provider) {
+			meta = append(meta, SearchAccountProviderMeta{Provider: row.Provider, ProviderLabel: row.ProviderLabel})
+		}
 	}
-
-	aiConfig, aiExists, err := getAISearchConfigRecord(db)
+	ai, _, err := getAISearchConfigRecord(db)
 	if err != nil {
 		return nil, err
 	}
-
-	views := make([]SearchAccountConfigView, 0, len(supportedSearchAccountProviders))
-	for _, meta := range supportedSearchAccountProviders {
-		view := SearchAccountConfigView{
-			Provider:      meta.Provider,
-			ProviderLabel: meta.ProviderLabel,
-			TokenKey:      meta.TokenKey,
-			CallEnabled:   IsSearchProviderCallEnabledWithDB(db, meta.Provider),
-		}
-
-		if meta.Provider == aiSearchAccountProvider {
-			if aiExists {
-				view.Enabled = aiConfig.Enabled
-				view.Remark = aiConfig.Remark
-			}
-			views = append(views, view)
-			continue
-		}
-
-		config, ok := configMap[meta.Provider]
-		if ok {
-			view.TokenValue = config.TokenValue
-			view.Enabled = config.Enabled
-			view.Remark = config.Remark
-			view.FlatPrice = config.FlatPrice
-		}
-		views = append(views, view)
+	// Fetch permissions in a single query, including old installations with no channel rows.
+	keys := make([]string, 0, len(meta))
+	for _, m := range meta {
+		keys = append(keys, permissionPrefix+m.Provider)
 	}
-
+	var settings []entity.SystemSetting
+	if err := db.Where(map[string]any{"key": keys}).Find(&settings).Error; err != nil {
+		return nil, err
+	}
+	permissions := make(map[string]bool, len(settings))
+	for _, setting := range settings {
+		permissions[strings.TrimPrefix(setting.Key, permissionPrefix)] = !strings.EqualFold(strings.TrimSpace(setting.Value), "false")
+	}
+	views := make([]SearchAccountConfigView, 0, len(meta))
+	for _, m := range meta {
+		row := configs[m.Provider]
+		enabled, explicit := permissions[m.Provider]
+		if !explicit {
+			enabled = m.Provider != "local" || row.Provider == "" || row.Enabled
+		}
+		if row.DirectEnabled != nil && m.Provider != aiSearchAccountProvider {
+			enabled = *row.DirectEnabled
+		}
+		v := SearchAccountConfigView{
+			Provider: m.Provider, ProviderLabel: m.ProviderLabel, TokenKey: m.TokenKey,
+			TokenValue: row.TokenValue, Enabled: row.Enabled, CallEnabled: enabled, Remark: row.Remark,
+			FlatPrice:             NormalizeSearchAccountFlatPrice(row.FlatPrice),
+			AIFlatPrice:           NormalizeSearchAccountFlatPrice(row.AIFlatPrice),
+			AIMaxCallsPerQuestion: row.AIMaxCallsPerQuestion,
+		}
+		if m.Provider == aiSearchAccountProvider {
+			v.Enabled, v.Remark = ai.Enabled, ai.Remark
+		} else if row.AICallEnabled != nil {
+			v.AICallEnabled = *row.AICallEnabled
+		} else if m.Provider == "local" {
+			v.AICallEnabled, v.AIFlatPrice = enabled, v.FlatPrice
+		}
+		if customChannelID.MatchString(m.Provider) {
+			var tpl search.API
+			if err := json.Unmarshal([]byte(row.CustomTemplate), &tpl); err != nil {
+				return nil, ErrSearchChannelInput
+			}
+			if row.DirectEnabled == nil {
+				v.CallEnabled = false
+			}
+			v.Template, v.ConfirmedOrigin = &tpl, row.ConfirmedOrigin
+		}
+		views = append(views, v)
+	}
 	return views, nil
 }
 
-func UpdateSearchAccountConfigWithDB(db *gorm.DB, provider string, input UpdateSearchAccountConfigInput) (SearchAccountConfigView, error) {
-	meta, ok := getSearchAccountProviderMeta(provider)
-	if !ok {
-		return SearchAccountConfigView{}, fmt.Errorf("%w: %s", ErrUnsupportedSearchAccountProvider, provider)
+func validateChannelPrices(input UpdateSearchAccountConfigInput) error {
+	if err := validateSearchAccountFlatPrice(input.FlatPrice); err != nil {
+		return err
 	}
-	if provider != aiSearchAccountProvider {
-		if err := validateSearchAccountFlatPrice(input.FlatPrice); err != nil {
-			return SearchAccountConfigView{}, err
+	if input.AIFlatPrice != nil {
+		if err := validateSearchAccountFlatPrice(*input.AIFlatPrice); err != nil {
+			return err
 		}
 	}
-	if input.CallEnabled != nil {
-		if err := setSearchProviderCallEnabledWithDB(db, provider, *input.CallEnabled); err != nil {
-			return SearchAccountConfigView{}, err
-		}
+	if input.AIMaxCallsPerQuestion != nil && (*input.AIMaxCallsPerQuestion < 0 || *input.AIMaxCallsPerQuestion > math.MaxInt32) {
+		return fmt.Errorf("%w，AI 每题上限应为非负整数", ErrSearchChannelInput)
 	}
+	return nil
+}
 
-	if provider == aiSearchAccountProvider {
-		if input.CallEnabled != nil {
-			rows, err := ListSearchAccountConfigsWithDB(db)
-			if err != nil {
-				return SearchAccountConfigView{}, err
-			}
-			for _, row := range rows {
-				if row.Provider == provider {
-					return row, nil
-				}
-			}
-		}
-		config, err := upsertAISearchAccountConfig(db, input)
-		if err != nil {
-			return SearchAccountConfigView{}, err
-		}
-
-		return SearchAccountConfigView{
-			Provider:      meta.Provider,
-			ProviderLabel: meta.ProviderLabel,
-			TokenKey:      meta.TokenKey,
-			Enabled:       config.Enabled,
-			CallEnabled:   IsSearchProviderCallEnabledWithDB(db, provider),
-			Remark:        config.Remark,
-		}, nil
+func saveCustomTemplate(row *entity.SearchAccountConfig, input UpdateSearchAccountConfigInput) error {
+	label := strings.TrimSpace(input.ProviderLabel)
+	if input.Template == nil || label == "" || len([]rune(label)) > 128 || strings.ContainsAny(label, "\n\r\x00") {
+		return fmt.Errorf("%w，请填写名称和请求模板", ErrSearchChannelInput)
 	}
-
-	var config entity.SearchAccountConfig
-	if err := db.Where("provider = ?", provider).First(&config).Error; err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return SearchAccountConfigView{}, err
-		}
-		config.Provider = provider
+	origin, err := input.Template.Validate()
+	if err != nil {
+		return fmt.Errorf("%w，%s", ErrSearchChannelInput, err)
 	}
-
-	config.TokenKey = meta.TokenKey
-	config.Enabled = input.Enabled
-	config.Remark = input.Remark
-	config.FlatPrice = input.FlatPrice
-	if config.Provider == "" {
-		config.Provider = provider
+	if input.ConfirmedOrigin != "" && input.ConfirmedOrigin != origin {
+		return fmt.Errorf("%w，地址变更后请重新确认内网访问", ErrSearchChannelInput)
 	}
-	config.TokenValue = mergeSecretInput(input.TokenValue, config.TokenValue)
+	row.ProviderLabel = label
+	row.ConfirmedOrigin = input.ConfirmedOrigin
+	encoded, err := json.Marshal(input.Template)
+	if err != nil || len(encoded) > 60000 {
+		return fmt.Errorf("%w，请求模板过长", ErrSearchChannelInput)
+	}
+	row.CustomTemplate = string(encoded)
+	return nil
+}
 
-	if err := db.Save(&config).Error; err != nil {
+func CreateSearchAccountConfigWithDB(db *gorm.DB, input UpdateSearchAccountConfigInput) (SearchAccountConfigView, error) {
+	if err := validateChannelPrices(input); err != nil {
 		return SearchAccountConfigView{}, err
 	}
-
+	off := false
+	row := entity.SearchAccountConfig{
+		Provider:      "custom_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
+		DirectEnabled: &off, AICallEnabled: &off, Remark: input.Remark, FlatPrice: input.FlatPrice,
+	}
+	if input.AIFlatPrice != nil {
+		row.AIFlatPrice = *input.AIFlatPrice
+	}
+	if input.AIMaxCallsPerQuestion != nil {
+		row.AIMaxCallsPerQuestion = *input.AIMaxCallsPerQuestion
+	}
+	if err := saveCustomTemplate(&row, input); err != nil {
+		return SearchAccountConfigView{}, err
+	}
+	if err := db.Create(&row).Error; err != nil {
+		return SearchAccountConfigView{}, err
+	}
 	return SearchAccountConfigView{
-		Provider:      meta.Provider,
-		ProviderLabel: meta.ProviderLabel,
-		TokenKey:      meta.TokenKey,
-		TokenValue:    config.TokenValue,
-		Enabled:       config.Enabled,
-		CallEnabled:   IsSearchProviderCallEnabledWithDB(db, provider),
-		Remark:        config.Remark,
-		FlatPrice:     config.FlatPrice,
+		Provider: row.Provider, ProviderLabel: row.ProviderLabel, Template: input.Template, ConfirmedOrigin: row.ConfirmedOrigin,
+		FlatPrice: row.FlatPrice, AIFlatPrice: row.AIFlatPrice, AIMaxCallsPerQuestion: row.AIMaxCallsPerQuestion, Remark: row.Remark,
 	}, nil
+}
+
+func DeleteSearchAccountConfigWithDB(db *gorm.DB, provider string) error {
+	if !customChannelID.MatchString(provider) {
+		return ErrUnsupportedSearchAccountProvider
+	}
+	result := db.Where("provider = ?", provider).Delete(&entity.SearchAccountConfig{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrUnsupportedSearchAccountProvider
+	}
+	return nil
+}
+
+func UpdateSearchAccountConfigWithDB(db *gorm.DB, provider string, input UpdateSearchAccountConfigInput) (view SearchAccountConfigView, err error) {
+	meta, builtin := getSearchAccountProviderMeta(provider)
+	if !builtin && !customChannelID.MatchString(provider) {
+		return view, ErrUnsupportedSearchAccountProvider
+	}
+	if provider != aiSearchAccountProvider {
+		if err := validateChannelPrices(input); err != nil {
+			return view, err
+		}
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if provider == aiSearchAccountProvider {
+			if input.CallEnabled != nil {
+				if e := saveSystemSettingValue(tx, permissionPrefix+provider, strconv.FormatBool(*input.CallEnabled), "AI 模型是否允许调用"); e != nil {
+					return e
+				}
+			} else if _, e := upsertAISearchAccountConfig(tx, input); e != nil {
+				return e
+			}
+		} else {
+			var row entity.SearchAccountConfig
+			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("provider = ?", provider).Limit(1).Find(&row).Error; e != nil {
+				return e
+			}
+			if !builtin {
+				if row.Provider == "" {
+					return ErrUnsupportedSearchAccountProvider
+				}
+				if input.Template != nil {
+					if e := saveCustomTemplate(&row, input); e != nil {
+						return e
+					}
+				}
+			}
+			if row.DirectEnabled == nil {
+				enabled, e := isLegacyCallAllowed(tx, provider, row)
+				if e != nil {
+					return e
+				}
+				if row.Provider == "" && provider == "local" && input.CallEnabled == nil {
+					enabled = input.Enabled
+				}
+				row.DirectEnabled = &enabled
+				if provider == "local" {
+					row.AICallEnabled = &enabled
+					row.AIFlatPrice = row.FlatPrice
+					if row.Provider == "" {
+						row.AIFlatPrice = input.FlatPrice
+					}
+				}
+			}
+			row.Provider, row.TokenKey, row.Enabled, row.Remark, row.FlatPrice = provider, meta.TokenKey, input.Enabled, input.Remark, input.FlatPrice
+			if input.CallEnabled != nil {
+				row.DirectEnabled = input.CallEnabled
+			}
+			if input.AICallEnabled != nil {
+				row.AICallEnabled = input.AICallEnabled
+			}
+			if input.AIFlatPrice != nil {
+				row.AIFlatPrice = *input.AIFlatPrice
+			}
+			if input.AIMaxCallsPerQuestion != nil {
+				row.AIMaxCallsPerQuestion = *input.AIMaxCallsPerQuestion
+			}
+			if meta.TokenKey != "" {
+				row.TokenValue = mergeSecretInput(input.TokenValue, row.TokenValue)
+			}
+			if e := tx.Save(&row).Error; e != nil {
+				return e
+			}
+		}
+		rows, e := ListSearchAccountConfigsWithDB(tx)
+		if e != nil {
+			return e
+		}
+		for _, v := range rows {
+			if v.Provider == provider {
+				view = v
+				return nil
+			}
+		}
+		return ErrUnsupportedSearchAccountProvider
+	})
+	return view, err
 }
 
 func validateSearchAccountFlatPrice(price float64) error {
@@ -245,50 +413,53 @@ func BuildRequestSearchTokens(query url.Values) map[string]string {
 }
 
 func BuildSearchTokensWithDB(db *gorm.DB, query url.Values, allowDefaultAccount bool) (ResolvedSearchTokens, error) {
-	resolved := ResolvedSearchTokens{
-		Tokens: BuildRequestSearchTokens(query),
-	}
-
-	var configs []entity.SearchAccountConfig
-	if err := db.Find(&configs).Error; err != nil {
+	resolved := ResolvedSearchTokens{Tokens: BuildRequestSearchTokens(query)}
+	rows, err := ListSearchAccountConfigsWithDB(db)
+	if err != nil {
 		return resolved, err
 	}
-
-	configMap := make(map[string]entity.SearchAccountConfig, len(configs))
-	for _, config := range configs {
-		configMap[config.Provider] = config
-	}
-
-	for _, meta := range supportedSearchAccountProviders {
-		if !IsSearchProviderCallEnabledWithDB(db, meta.Provider) {
-			resolved.DisabledProviders = append(resolved.DisabledProviders, meta.Provider)
-			delete(resolved.Tokens, meta.Provider)
-			continue
-		}
-		config, ok := configMap[meta.Provider]
-		if (ok && config.Enabled) || meta.Provider == "local" {
-			resolved.EnabledProviders = append(resolved.EnabledProviders, meta.Provider)
-		}
+	for i := range rows {
+		v := &rows[i]
 		if !allowDefaultAccount {
+			v.TokenValue = ""
+			v.AICallEnabled = false
+			if v.Template != nil {
+				v.Template = nil
+				v.CallEnabled = false
+			}
+		}
+		explicit := strings.TrimSpace(resolved.Tokens[v.Provider])
+		if v.TokenKey != "" && explicit != "" {
+			v.TokenValue = explicit
+		}
+		if !v.CallEnabled {
+			resolved.DisabledProviders = append(resolved.DisabledProviders, v.Provider)
+			delete(resolved.Tokens, v.Provider)
 			continue
 		}
-		if resolved.Tokens[meta.Provider] != "" {
+		if v.Provider == aiSearchAccountProvider {
 			continue
 		}
-		if !ok {
-			continue
+		if v.TokenKey != "" {
+			if explicit != "" {
+				resolved.Tokens[v.Provider] = explicit
+			} else if strings.TrimSpace(v.TokenValue) != "" {
+				resolved.Tokens[v.Provider] = v.TokenValue
+				resolved.UsedDefaultAccount = true
+				resolved.UsedDefaultProviders = append(resolved.UsedDefaultProviders, v.Provider)
+			} else {
+				continue
+			}
 		}
-		if !config.Enabled {
-			continue
+		if v.Template != nil {
+			resolved.UsedDefaultAccount = true
+			resolved.UsedDefaultProviders = append(resolved.UsedDefaultProviders, v.Provider)
 		}
-		if strings.TrimSpace(config.TokenValue) == "" {
-			continue
+		if v.Provider != "local" || allowDefaultAccount {
+			resolved.EnabledProviders = append(resolved.EnabledProviders, v.Provider)
 		}
-		resolved.Tokens[meta.Provider] = config.TokenValue
-		resolved.UsedDefaultAccount = true
-		resolved.UsedDefaultProviders = append(resolved.UsedDefaultProviders, meta.Provider)
 	}
-
+	resolved.Channels = rows
 	return resolved, nil
 }
 

@@ -269,7 +269,7 @@ func GetLogRetentionSettingsWithDB(db *gorm.DB) LogRetentionSettings {
 	// 系统设置与后台日志清理共用同一总量来源，避免定时清理覆盖刚保存的上限。
 	if db != nil {
 		var legacy entity.SystemSetting
-		if db.Where("`key` = ?", MaxLogSizeBytesSettingKey).First(&legacy).Error == nil {
+		if db.Where(map[string]any{"key": MaxLogSizeBytesSettingKey}).First(&legacy).Error == nil {
 			if total, err := strconv.ParseInt(legacy.Value, 10, 64); err == nil && total > 0 {
 				settings.MaxTotalBytes = total
 			}

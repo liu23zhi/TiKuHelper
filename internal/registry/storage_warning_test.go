@@ -80,7 +80,7 @@ func TestNormalizeStorageDriverNeverMislabelsUnknownAsSQLite(t *testing.T) {
 		" sqlite ": StorageDriverSQLite,
 		"mysql":    StorageDriverMySQL,
 		"":         StorageDriverMySQL,
-		"postgres": StorageDriverMySQL,
+		"postgres": StorageDriverPostgres,
 	}
 	for input, want := range cases {
 		if got := normalizeStorageDriver(input); got != want {

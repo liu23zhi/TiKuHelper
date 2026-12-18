@@ -79,7 +79,7 @@ func TestScriptActivationHTTPChecksFreshAdminAndKeepsPurchaseOwnerWithSeparateRe
 	}
 	request(http.MethodPost, purchaseURL, "owner", "unit-test-purchase", "", http.StatusServiceUnavailable)
 	signingKey := "synthetic-jwt-activation-key-do-not-deploy"
-	if err := db.Create(&entity.SystemSetting{Key: registry.JWTSecretSettingKey, Value: signingKey}).Error; err != nil {
+	if err := db.Create(&entity.SystemSetting{Key: registry.ActivationSigningKey, Value: signingKey}).Error; err != nil {
 		t.Fatal(err)
 	}
 	request(http.MethodPost, purchaseURL, "owner", "", "", http.StatusBadRequest)

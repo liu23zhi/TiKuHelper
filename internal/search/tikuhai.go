@@ -54,7 +54,7 @@ func (in *TikuhaiClient) SearchAnswer(req model.SearchRequest) (answer [][]strin
 		"questionData": "",
 	}
 
-	resp, err := in.getHTTPClient().R().
+	resp, err := channelRequest(in.getHTTPClient(), req).
 		SetBody(body).
 		Post("https://api.tikuhai.com/search")
 

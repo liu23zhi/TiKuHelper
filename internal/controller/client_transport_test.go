@@ -12,12 +12,12 @@ import (
 )
 
 func TestPrivateClientAddresses(t *testing.T) {
-	for _, host := range []string{"127.0.0.1", "127.0.0.1:8060", "10.0.0.0:1", "10.255.255.255:65535", "172.16.0.1", "172.31.255.254:8680", "192.168.0.1"} {
+	for _, host := range []string{"127.0.0.1", "127.0.0.1:8060", "[::1]", "[::1]:8060", "[fd00::1]:8060", "[fC01::ff:2]", "[fe80::e02]:8680", "[febf::100]:8680", "10.0.0.0:1", "10.255.255.255:65535", "172.16.0.1", "172.31.255.254:8680", "192.168.0.1"} {
 		if !privateClientHost(host) {
 			t.Errorf("private host rejected: %s", host)
 		}
 	}
-	for _, host := range []string{"localhost", "internal.lan", "private.invalid", "127.0.0.2", "127.1", "::1", "[::1]:8060", "[::ffff:127.0.0.1]:8060", "[fd00::1]:8060", "10.00.0.1", "10.0.0.1:00080", "10.0.0.1:65536", "10.0.0.1:0", "10.0.0.1.", "10.0.0.1:", "10.0.0.1@evil.invalid", "10.0.0.1.evil.invalid", "0.0.0.0", "169.254.23.45", "100.64.0.1", "172.15.255.255", "172.32.0.1", "192.169.0.1", "203.0.113.123"} {
+	for _, host := range []string{"localhost", "internal.lan", "private.invalid", "127.0.0.2", "127.1", "::1", "[::ffff:127.0.0.1]:8060", "[fe80::1%25eth0]", "[2001:db8::2]", "[fec0::2]:8060", "[ff00::2]:8680", "[::1]:0080", "[::]:8060", "10.00.0.1", "10.0.0.1:00080", "10.0.0.1:65536", "10.0.0.1:0", "10.0.0.1.", "10.0.0.1:", "10.0.0.1@evil.invalid", "10.0.0.1.evil.invalid", "0.0.0.0", "169.254.23.45", "100.64.0.1", "172.15.255.255", "172.32.0.1", "192.169.0.1", "203.0.113.123"} {
 		if privateClientHost(host) {
 			t.Errorf("invalid host accepted: %s", host)
 		}
@@ -125,7 +125,21 @@ func TestPrivateClientTransport(t *testing.T) {
 		}, 403},
 		{"ambiguous recovered peer", "GET", lan, gatewayPeer, testPkg, bundled, func(r *http.Request) { gatewayHeaders(r); r.Header.Set("X-Real-IP", "10.0.0.1") }, 403},
 		{"link-local", "GET", lan, "169.254.1.1:123", testPkg, direct, nil, 403},
-		{"IPv6", "GET", lan, "[::1]:123", testPkg, direct, nil, 403},
+		{"IPv6 loopback", "GET", "[::1]:8060", "[::1]:123", testPkg, direct, nil, 204},
+		{"IPv6 LAN", "GET", "[fd00::2]:8680", "[fc00::3]:123", quota, direct, nil, 204},
+		{"IPv6 link local", "GET", "[fe80::1]:8680", "[fe80::2%eth0]:123", quota, direct, nil, 204},
+		{"IPv6 link local agreement", "GET", "[fe80::1]:8680", "[fe80::2%eth0]:123", decisions, direct, nil, 204},
+		{"IPv6 public TCP peer", "GET", "[fd00::2]:8680", "[2001:db8::2]:80", quota, direct, nil, 403},
+		{"IPv6 gateway proof", "POST", "[fd00::6]:8680", gatewayPeer, "/api/search", bundled, func(r *http.Request) {
+			gatewayHeaders(r)
+			r.Header.Set("X-Forwarded-For", "fd12::1")
+			r.Header.Set("X-Real-IP", "fd12::1")
+		}, 204},
+		{"IPv6 no D04", "POST", "[::1]:8060", "[::1]:234", "/api/extension-logs/status", direct, nil, 404},
+		{"duplicate HTTPS claim", "GET", site, "203.0.113.10:6333", quota, direct, func(r *http.Request) {
+			r.Header.Add("X-Forwarded-Proto", "https")
+			r.Header.Add("X-Forwarded-Proto", "http")
+		}, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := httptest.NewRequest(tc.method, "http://"+tc.host+tc.path, nil)
@@ -137,6 +151,9 @@ func TestPrivateClientTransport(t *testing.T) {
 			tc.router.ServeHTTP(w, q)
 			if w.Code != tc.want {
 				t.Fatalf("got %d want %d", w.Code, tc.want)
+			}
+			if tc.name == "IPv6 link local agreement" && w.Header().Get("Verified-Peer") != "fe80::2" {
+				t.Fatal("missing verified link-local peer")
 			}
 			if tc.router == bundled && tc.want == 204 && agreementRoute(tc.path) && w.Header().Get("Verified-Peer") != "172.18.0.4" {
 				t.Fatal("lost authenticated peer")

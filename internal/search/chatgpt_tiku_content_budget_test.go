@@ -155,7 +155,7 @@ func TestReleaseNativeTikuCannotRunBeforeItWasOffered(t *testing.T) {
 		rejected := false
 		for _, item := range payload.Messages {
 			output, _ := item.Output.(string)
-			if item.CallID == "local" && strings.Contains(output, "本轮未提供本地题库检索工具") {
+			if item.CallID == "local" && strings.Contains(output, "本轮未提供题库检索工具") {
 				rejected = true
 			}
 		}

@@ -175,3 +175,35 @@ func TestScriptActivationCodeConcurrentClaimsHaveOneWinner(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviousSigningKeyRecoversOnlyAuthenticPurchasedCodes(t *testing.T) {
+	db, buyer := activationEntitlementFixture(t)
+	setSyntheticActivationPrice(t, db, "2.5")
+	old, err := PurchaseScriptActivationCodeWithDB(db, buyer.ID, "before-upgrade", syntheticActivationSigningKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSystemSettingValue(db, "legacy_signing_key", string(syntheticActivationSigningKey), "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	current := []byte("independent-activation-test-key-version-two")
+	replay, err := PurchaseScriptActivationCodeWithDB(db, buyer.ID, "before-upgrade", current)
+	if err != nil || replay.Code != old.Code || replay.EntitlementID != old.EntitlementID {
+		t.Fatal("legacy receipt retry", err)
+	}
+	fresh, err := PurchaseScriptActivationCodeWithDB(db, buyer.ID, "after-upgrade", current)
+	if err != nil || fresh.Code == old.Code {
+		t.Fatal("new purchase", err)
+	}
+	history, err := ListScriptActivationCodePurchasesWithDB(db, buyer.ID, current, 1, 10)
+	if err != nil || history.Total != 2 || history.Items[0].Code != fresh.Code || history.Items[1].Code != old.Code {
+		t.Fatal("mixed key history", err)
+	}
+	if err := db.Model(&entity.ScriptActivationEntitlement{}).Where("id = ?", old.EntitlementID).Update("code_hash", hashScriptSecret("invalid")).Error; err != nil {
+		t.Fatal(err)
+	}
+	history, err = ListScriptActivationCodePurchasesWithDB(db, buyer.ID, current, 1, 10)
+	if err != nil || history.Items[0].Code != fresh.Code || history.Items[1].Code != "" || history.Items[1].ReceiptError == "" {
+		t.Fatal("modified receipt accepted", err)
+	}
+}

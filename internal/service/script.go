@@ -143,8 +143,10 @@ type UpdateUserScriptInput struct {
 }
 
 type ScriptListItem struct {
-	LongAddress     string `gorm:"-" json:"longAddress"`
-	AgreementSigned bool   `gorm:"-" json:"agreementSigned"`
+	LongAddress       string `gorm:"-" json:"longAddress"`
+	LongAddressPaused bool   `gorm:"-" json:"longAddressPaused"`
+	LinkRevision      string `gorm:"-" json:"linkRevision"`
+	AgreementSigned   bool   `gorm:"-" json:"agreementSigned"`
 	entity.UserScript
 	Username              string                        `json:"username,omitempty"`
 	Version               string                        `json:"version"`
@@ -488,7 +490,11 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		if err != nil {
 			return err
 		}
-		script := entity.UserScript{UserID: user.ID, VersionID: version.ID, Name: name, Parameters: string(parameters), Description: strings.TrimSpace(input.Description), BaseDomain: baseDomain, Scheme: normalizeScriptScheme(input.Scheme), UseWildcardDomain: useWildcard, LauncherLocator: locator, LauncherBearerEnabled: locator != nil, Enabled: true, BillingEnabled: true, UseTikuPrice: true, AnswerPriceMultiplier: util.RoundMoney(multiplier), AnswerPrice: util.RoundMoney(input.AnswerPrice), ShortCode: shortCode, AccessKey: key, ReservedFee: ScriptReservationFee}
+		linkID, err := randomScriptSecret(16)
+		if err != nil {
+			return err
+		}
+		script := entity.UserScript{LongAddressID: linkID, UserID: user.ID, VersionID: version.ID, Name: name, Parameters: string(parameters), Description: strings.TrimSpace(input.Description), BaseDomain: baseDomain, Scheme: normalizeScriptScheme(input.Scheme), UseWildcardDomain: useWildcard, LauncherLocator: locator, LauncherBearerEnabled: locator != nil, Enabled: true, BillingEnabled: true, UseTikuPrice: true, AnswerPriceMultiplier: util.RoundMoney(multiplier), AnswerPrice: util.RoundMoney(input.AnswerPrice), ShortCode: shortCode, AccessKey: key, ReservedFee: ScriptReservationFee}
 		if !*authorizationSettings.AllowFullNeverExpire {
 			expires := time.Now().Add(24 * time.Hour)
 			script.LauncherExpiresAt = &expires
@@ -1283,7 +1289,7 @@ func BuildScriptCommand(script entity.UserScript) string {
 	if !strings.HasPrefix(commandURL, "https://") || capability == "" {
 		return ""
 	}
-	if script.LauncherDisabled || strings.ContainsAny(commandURL, "'\";`$\\\r\n") {
+	if script.LauncherNeedsReplacement || script.LauncherDisabled || strings.ContainsAny(commandURL, "'\";`$\\\r\n") {
 		return ""
 	}
 	if script.LauncherLocator == nil || !script.LauncherBearerEnabled {
@@ -1301,7 +1307,7 @@ func buildScriptAddressCommand(address string) string {
 func BuildScriptCompatibilityCommand(script entity.UserScript) string {
 	commandURL := BuildScriptCommandURL(script)
 	capability := scriptLauncherCapability(script)
-	if script.LauncherDisabled || !strings.HasPrefix(commandURL, "https://") || capability == "" {
+	if script.LauncherNeedsReplacement || script.LauncherDisabled || !strings.HasPrefix(commandURL, "https://") || capability == "" {
 		return ""
 	}
 	commandURL = strings.ReplaceAll(commandURL, "'", "''")
@@ -1344,11 +1350,16 @@ func scriptDisplaySettings(db *gorm.DB) ScriptDomainSettings {
 }
 
 func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) ScriptListItem {
-	item.LongAddress = settings.LongAddress(item.ID)
+	item.LongAddress = settings.LongAddress(item.ID, item.LongAddressID)
+	item.LongAddressPaused = item.LongAddressID == ""
+	item.LinkRevision = scriptLinkRevision(item.UserScript)
 	item.AgreementSigned = scriptAgreementSigned(item.UserScript)
 	item.Command = BuildScriptCommand(item.UserScript)
 	item.CompatibilityCommand = BuildScriptCompatibilityCommand(item.UserScript)
 	item.DownloadURL = BuildScriptCommandURL(item.UserScript)
+	if status, _ := storedScriptAuthorizationStatus(item.UserScript, false, time.Now()); status != "active" && status != "scheduled" && status != "paused" {
+		item.DownloadURL, item.Command, item.CompatibilityCommand = "", "", ""
+	}
 	item.Instruction = item.Command
 	return item
 }
@@ -1393,7 +1404,7 @@ func ResolvePublicScriptWithDB(db *gorm.DB, requestHost, requestPath string) (en
 		if err != nil {
 			return entity.UserScript{}, err
 		}
-		if !script.Enabled || script.DeletedAt != nil {
+		if script.LauncherNeedsReplacement || !script.Enabled || script.DeletedAt != nil {
 			return entity.UserScript{}, ErrScriptNotFound
 		}
 		if err := validateScriptLauncherDomainWithDB(db, script); err != nil {
@@ -1412,7 +1423,7 @@ func ResolvePublicScriptWithDB(db *gorm.DB, requestHost, requestPath string) (en
 		}
 	}
 	var script entity.UserScript
-	if err := db.Session(&gorm.Session{NewDB: true}).Where("short_code = ? AND launcher_locator IS NULL AND use_wildcard_domain = ? AND deleted_at IS NULL AND enabled = ?", shortCode, wildcard, true).First(&script).Error; err != nil {
+	if err := db.Session(&gorm.Session{NewDB: true}).Where("short_code = ? AND launcher_locator IS NULL AND use_wildcard_domain = ? AND deleted_at IS NULL AND enabled = ? AND launcher_needs_replacement = ?", shortCode, wildcard, true, false).First(&script).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return entity.UserScript{}, ErrScriptNotFound
 		}

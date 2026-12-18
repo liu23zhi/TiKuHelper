@@ -160,7 +160,7 @@ func TestWhitelistIndexDDLBothDialects(t *testing.T) {
 		t.Fatalf("MySQL 唯一索引 DDL 必须含 UNIQUE INDEX：%s", mysqlDDL)
 	}
 
-	if got := blacklistIndexDDL("postgres", spec); got != "" {
+	if got := blacklistIndexDDL("unsupported", spec); got != "" {
 		t.Fatalf("未知方言应返回空串，got %q", got)
 	}
 }

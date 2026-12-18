@@ -60,8 +60,14 @@ func TestAISearchLocalTariffUsesDefaultAccountAndIgnoresLegacyPayload(t *testing
 	if _, err := UpdateSearchAccountConfigWithDB(db, "local", UpdateSearchAccountConfigInput{CallEnabled: &blocked}); err != nil {
 		t.Fatal(err)
 	}
+	if BuildAITikuSearchToolWithDB(db) == nil {
+		t.Fatal("direct ban must not disable local AI search")
+	}
+	if _, err := UpdateSearchAccountConfigWithDB(db, "local", UpdateSearchAccountConfigInput{AICallEnabled: &blocked}); err != nil {
+		t.Fatal(err)
+	}
 	if BuildAITikuSearchToolWithDB(db) != nil {
-		t.Fatal("disabled local channel still exposed its AI tool")
+		t.Fatal("AI ban must hide the local tool")
 	}
 }
 

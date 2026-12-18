@@ -31,16 +31,27 @@ RUN go build -ldflags "-s -w -extldflags '-static'" -o tiku-adapter ./cmd/adapte
  && go build -ldflags "-s -w" -o container-gateway ./cmd/container-gateway
 
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+ENV TZ=Asia/Shanghai TIKU_BUNDLED=1
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates tzdata nginx wget \
+    && update-ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN apk update \
-    && apk upgrade \
-    && apk add --no-cache ca-certificates tzdata nginx \
-    && update-ca-certificates
-
-# 时区固定上海：镜像默认 TZ=UTC 会让 Gin 访问日志/GORM 时间变 UTC，
-# 与业务日志（固定 +8）差 8 小时。程序启动时也会强制 time.Local。
-ENV TZ=Asia/Shanghai
+# Official archives include a matching JDK. Never execute ES as root.
+ARG TARGETARCH
+RUN set -eu; case "$TARGETARCH" in \
+    amd64) arch=x86_64; sha=2c1f137ba37355f653401dfb71a761f0a20c92ac65707035c118130bc7ca6892406705f9b9d48a53dc44be41a6fa437be05c6405f357622807043b82c2d97ce4 ;; \
+    arm64) arch=aarch64; sha=6f574cbf19cd2f83590f72805f37f5b0f8344fef2970a087738e1da80f4c279476fce123cfa72f017239cb17e44c4c5127d587ba2deaad8ca9bbee339c5921f5 ;; \
+    *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; esac; \
+    wget -q -O /tmp/es.tgz "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-8.19.26-linux-$arch.tar.gz"; \
+    echo "$sha  /tmp/es.tgz" | sha512sum --check -; \
+    mkdir -p /opt/elasticsearch /var/lib/tiku-elasticsearch; \
+    tar -xzf /tmp/es.tgz --no-same-owner --strip-components=1 -C /opt/elasticsearch; \
+    rm /tmp/es.tgz; mkdir -p /opt/elasticsearch/logs; \
+    groupadd --gid 10001 elasticsearch; \
+    useradd --uid 10001 --gid 10001 --home-dir /opt/elasticsearch --no-create-home elasticsearch; \
+    chown -R 10001:10001 /opt/elasticsearch/config /opt/elasticsearch/logs /var/lib/tiku-elasticsearch
 
 COPY --from=builder2 /build/tiku-adapter /app/tiku-adapter
 COPY --from=builder2 /build/container-gateway /app/container-gateway

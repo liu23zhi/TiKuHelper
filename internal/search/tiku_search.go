@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/tikuindex"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/model"
 	"github.com/itihey/tikuAdapter/pkg/util"
@@ -190,16 +191,28 @@ func (tool *DBTikuSearchTool) fuzzyRows(db *gorm.DB, question string) ([]tikuCan
 		return nil, nil
 	}
 	query := func(table string, evidence bool) ([]tikuCandidateRow, error) {
+		kind := "tiku"
+		if evidence {
+			kind = "evidence"
+		}
+		ids, accelerated := tikuindex.CandidateIDs(db.Statement.Context, db, question, kind, false)
+		if accelerated && len(ids) == 0 {
+			return nil, nil
+		}
 		condition := strings.Builder{}
 		args := make([]any, 0, len(terms))
 		matches := make([]string, 0, len(terms))
+		position := "INSTR(LOWER(question), LOWER(?)) > 0"
+		if db.Dialector.Name() == "postgres" {
+			position = "STRPOS(LOWER(question), LOWER(?)) > 0"
+		}
 		for index, term := range terms {
 			if index > 0 {
 				condition.WriteString(" OR ")
 			}
-			condition.WriteString("INSTR(LOWER(question), LOWER(?)) > 0")
+			condition.WriteString(position)
 			args = append(args, term)
-			matches = append(matches, "CASE WHEN INSTR(LOWER(question), LOWER(?)) > 0 THEN 1 ELSE 0 END")
+			matches = append(matches, "CASE WHEN "+position+" THEN 1 ELSE 0 END")
 		}
 		// Rank the bounded SQL shortlist before limiting it. Recency alone can
 		// hide an older near-exact question behind newer common-prefix rows.
@@ -212,6 +225,9 @@ func (tool *DBTikuSearchTool) fuzzyRows(db *gorm.DB, question string) ([]tikuCan
 		orderArgs = append(orderArgs, args...)
 		orderArgs = append(orderArgs, len([]rune(question)))
 		shortlist := db.Table(table).Where(condition.String(), args...).Clauses(clause.OrderBy{Expression: clause.Expr{SQL: orderSQL, Vars: orderArgs}}).Limit(200)
+		if accelerated {
+			shortlist = db.Table(table).Where("id IN ?", ids).Order("id DESC")
+		}
 		if !evidence {
 			// ⚠️ 题库归档（软删除）后，已归档题**不得参与搜题匹配**（Q77-1 影响面 1）。
 			// 这里是 Table(...) 裸查询：即使 GORM 会按目标结构体的 gorm.DeletedAt 自动加条件，
@@ -632,7 +648,7 @@ func (in *ChatGptClient) executeAITikuSearchTool(ctx context.Context, call openA
 	executed := false
 	finish := func() {
 		if !executed {
-			in.appendAISearchTrace(usage, AISearchTrace{Stage: "本地题库检索未执行", Query: callUsage.Query, Error: callUsage.Error})
+			in.appendAISearchTrace(usage, AISearchTrace{Stage: "题库检索未执行", SearchAPI: callUsage.Provider, Query: callUsage.Query, Error: callUsage.Error})
 		}
 		callUsage.DurationMs = time.Since(started).Milliseconds()
 		if usage != nil {
@@ -640,16 +656,17 @@ func (in *ChatGptClient) executeAITikuSearchTool(ctx context.Context, call openA
 		}
 	}
 	if call.Type != "function" || call.Function.Name != "tiku_search" || in.TikuSearchTool == nil {
-		callUsage.Error = "本地题库检索工具不可用"
+		callUsage.Error = "题库检索工具不可用"
 		finish()
 		return failure(callUsage.Error), false
 	}
 	if len(call.Function.Arguments) > aiToolArgumentLimit("tiku_search") {
-		callUsage.Error = "本地题库检索参数超过大小限制"
+		callUsage.Error = "题库检索参数超过大小限制"
 		finish()
 		return failure(callUsage.Error), false
 	}
 	var input struct {
+		Provider   string   `json:"provider"`
 		Question   string   `json:"question"`
 		Type       *int     `json:"type"`
 		Options    []string `json:"options"`
@@ -658,13 +675,13 @@ func (in *ChatGptClient) executeAITikuSearchTool(ctx context.Context, call openA
 	decoder := json.NewDecoder(strings.NewReader(call.Function.Arguments))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		callUsage.Error = "本地题库检索参数不是有效JSON"
+		callUsage.Error = "题库检索参数不是有效JSON"
 		finish()
 		return failure(callUsage.Error), false
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
-		callUsage.Error = "本地题库检索参数包含多份JSON"
+		callUsage.Error = "题库检索参数包含多份JSON"
 		finish()
 		return failure(callUsage.Error), false
 	}
@@ -679,9 +696,34 @@ func (in *ChatGptClient) executeAITikuSearchTool(ctx context.Context, call openA
 	if input.Type != nil {
 		questionType = *input.Type
 	}
+	input.Provider = strings.TrimSpace(input.Provider)
+	if input.Provider == "" {
+		input.Provider = "local"
+	}
+	callUsage.Provider = input.Provider
+	lookup := in.TikuSearchTool
+	var channel *aiChannelState
+	if set, ok := lookup.(*aiTikuChannels); ok {
+		channel = set.find(input.Provider)
+	} else if input.Provider == "local" {
+		channel = &aiChannelState{AITikuChannel: AITikuChannel{Provider: "local", Label: "本地题库", Tool: lookup}, cache: cache}
+	}
+	if channel == nil {
+		callUsage.Error = errChannelUnavailable.Error()
+		finish()
+		return failure(callUsage.Error), false
+	}
+	channel.mu.Lock()
+	defer channel.mu.Unlock()
+	lookup = channel.Tool
+	cache = channel.cache
+	callUsage.ProviderLabel, callUsage.UnitPrice = channel.Label, channel.Price
+	input.Type = &questionType
+	input.Options = append([]string{}, input.Options...)
+	request := model.SearchRequest{Question: input.Question, Type: questionType, Options: input.Options, CourseName: input.CourseName}
 	encoded, _ := json.Marshal(input)
 	cacheKey := string(encoded)
-	budgetFailure := failure("本地题库结果超过累计资料预算，请根据已有资料直接作答。")
+	budgetFailure := failure("题库结果超过累计资料预算，请根据已有资料直接作答。")
 	if previous, exists := cache[cacheKey]; exists {
 		if previous == budgetFailure || !consumeAIToolContentBudget(previous, contentBytes) {
 			return budgetFailure, true
@@ -691,14 +733,24 @@ func (in *ChatGptClient) executeAITikuSearchTool(ctx context.Context, call openA
 	if contentBytes != nil && *contentBytes >= aiToolMaxContentBytes {
 		return budgetFailure, true
 	}
-	if *webSearches+*localSearches >= maxSearches {
-		callUsage.Error = "搜索调用预算已用尽"
+	if ctx.Err() != nil || (channel.Validate != nil && channel.Validate(request) != nil) {
+		callUsage.Error = "题库请求无效或已取消"
 		finish()
-		return failure(callUsage.Error), true
+		return failure(callUsage.Error), false
 	}
-	*localSearches++
+	before := channel.used
+	if !channel.reserve() {
+		callUsage.Error = errChannelBudget.Error()
+		finish()
+		return failure(callUsage.Error), false
+	}
 	executed = true
-	trace := AISearchTrace{Stage: "本地题库检索开始", Query: input.Question, SearchCount: *webSearches + *localSearches, SearchBudget: maxSearches, RemainingSearches: maxSearches - *webSearches - *localSearches}
+	ctx = context.WithValue(ctx, retryBudgetKey{}, channel.reserve)
+	stage := "本地题库检索开始"
+	if input.Provider != "local" {
+		stage = "外部题库检索开始"
+	}
+	trace := AISearchTrace{Stage: stage, SearchAPI: input.Provider, Query: input.Question, SearchCount: *webSearches, SearchBudget: maxSearches, RemainingSearches: maxSearches - *webSearches}
 	if len(roundContext) > 0 {
 		trace.Round, trace.ModelCallCount = roundContext[0], roundContext[0]
 	}
@@ -707,12 +759,25 @@ func (in *ChatGptClient) executeAITikuSearchTool(ctx context.Context, call openA
 		trace.RemainingModelCalls = roundContext[1] - trace.ModelCallCount
 	}
 	in.appendAISearchTrace(usage, trace)
-	result, err := in.TikuSearchTool.SearchTiku(ctx, model.SearchRequest{Question: input.Question, Type: questionType, Options: input.Options, CourseName: input.CourseName})
+	result, err := lookup.SearchTiku(ctx, request)
+	if err == errChannelDestination {
+		channel.used = before
+	}
+	callUsage.Attempts = channel.used - before
+	*localSearches += callUsage.Attempts
 	if err != nil {
 		callUsage.Error = logger.RedactSecrets(err.Error(), in.APIKey)
 		finish()
-		return failure("本地题库检索失败，请根据已有依据作答。"), true
+		return failure("题库检索失败，请根据已有依据或选择其他渠道作答。"), false
 	}
+	valid := make([]AITikuSearchCandidate, 0, len(result.Candidates))
+	for _, candidate := range result.Candidates {
+		if answers, _ := UsableChannelAnswers(request, [][]string{candidate.Answers}); len(answers) > 0 {
+			valid = append(valid, candidate)
+		}
+	}
+	result.Candidates = valid
+	result.CandidateCount = len(valid)
 	callUsage.Status = "success"
 	callUsage.MatchKind = result.MatchKind
 	callUsage.CandidateCount = result.CandidateCount
@@ -753,13 +818,13 @@ func (in *ChatGptClient) executeAITikuSearchTool(ctx context.Context, call openA
 			candidate.Answers[answerIndex] = truncateAITikuText(candidate.Answers[answerIndex], 2048)
 		}
 	}
-	// This completed query remains billable even if its evidence must be
-	// trimmed or omitted. Never represent omitted candidates as a real miss.
-	finish()
+	// Only the usable candidates actually delivered after trimming are billable.
+	defer finish()
 	for {
 		result.CandidateCount = len(result.Candidates)
 		content := marshalAITikuSearchResult(result)
 		if consumeAIToolContentBudget(content, contentBytes) {
+			callUsage.Delivered = result.CandidateCount
 			cache[cacheKey] = content
 			return content, false
 		}

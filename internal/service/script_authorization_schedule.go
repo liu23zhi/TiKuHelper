@@ -35,6 +35,9 @@ func configureScriptAuthorizationSchedule(db *gorm.DB, input ConfigureScriptShor
 }
 
 func storedScriptAuthorizationStatus(script entity.UserScript, short bool, now time.Time) (string, []ScriptAuthorizationWindow) {
+	if (short && script.ShortEntryNeedsReplacement) || (!short && script.LauncherNeedsReplacement) {
+		return "replacement_required", nil
+	}
 	starts, expires, raw := script.LauncherStartsAt, script.LauncherExpiresAt, script.LauncherWindows
 	maximum, used := script.LauncherMaxUses, script.LauncherUsedCount
 	enabled := !script.LauncherDisabled

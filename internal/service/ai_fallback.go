@@ -145,6 +145,7 @@ func SearchAIFallbackWithContext(ctx context.Context, db *gorm.DB, req model.Sea
 
 	answers, usage, searchErr := runAIFallbackSearchWithUsage(client, model.SearchRequest{
 		Question:         question,
+		CourseName:       req.CourseName,
 		Options:          req.Options,
 		Type:             req.Type,
 		DeepThinking:     req.DeepThinking,

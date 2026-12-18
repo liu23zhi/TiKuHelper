@@ -135,7 +135,7 @@ func ensureUserBindingRecordVoidColumns(db *gorm.DB) error {
 		}
 		statement := "ALTER TABLE " + entity.TableNameUserBindingRecord +
 			" ADD COLUMN " + spec.name + " " + spec.ddl
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			// 并发启动的另一实例可能刚好补上：复查一次再决定是否真失败。
 			if db.Migrator().HasColumn(entity.TableNameUserBindingRecord, spec.name) {
 				continue
@@ -197,7 +197,7 @@ func ensureUserBindingRecordIndexes(db *gorm.DB) error {
 		}
 		var statement string
 		switch dialect {
-		case "sqlite":
+		case "sqlite", "postgres":
 			statement = fmt.Sprintf("CREATE %sINDEX IF NOT EXISTS `%s` ON %s (%s)",
 				uniqueKeyword, spec.name, table, spec.columns)
 		case "mysql":
@@ -208,7 +208,7 @@ func ensureUserBindingRecordIndexes(db *gorm.DB) error {
 				db.Dialector.Name(), spec.name))
 			continue
 		}
-		if err := db.Exec(statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
 			if db.Migrator().HasIndex(entity.TableNameUserBindingRecord, spec.name) {
 				continue
 			}

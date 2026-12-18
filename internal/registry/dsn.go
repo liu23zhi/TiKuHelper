@@ -21,7 +21,7 @@ import (
 //	system_settings 读取失败 → 迁移标记读不到（每次启动重跑）→
 //	loadStoredJWTSecret 报错 → CreateManager 返回错误 → FatalLog → 容器重启循环
 //
-// 这里在建立连接前把必需参数补齐，任何来源（SQL_DSN / config.yaml）的 DSN
+// 这里在建立连接前把必需参数补齐，SQL_DSN 中的 MySQL 连接串
 // 都不再因为漏参数而炸。
 
 // dsnQueryParams 返回 DSN 查询串里出现过的参数名（小写）。

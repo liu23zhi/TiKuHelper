@@ -245,11 +245,33 @@ func TestDiagnosticVolumeEmptyAndUnrecognizedDestination(t *testing.T) {
 	}
 }
 
-func TestDiagnosticStorageModeIsExplicit(t *testing.T) {
-	for _, tc := range []struct{ mode, path string }{{"", "/app/logs"}, {"windows-bind", "/app/logs"}, {"volume", "/app/diagnostics/store"}, {"../other", ""}} {
-		t.Setenv("TIKU_DIAGNOSTIC_STORAGE", tc.mode)
-		if got, err := ContainerLogRoot(); got != tc.path || (err != nil) != (tc.path == "") {
-			t.Fatalf("mode=%q got %q, %v", tc.mode, got, err)
-		}
+func TestMountedLogRootDistinguishesSharedAndIndependentHistory(t *testing.T) {
+	source, volume := newPrivateStoreDir(t), newPrivateStoreDir(t)
+	s := New(source)
+	batch := receiptFixtureBatch(919, receiptFixtureEvent(1, fixtureTime))
+	if _, err := s.AppendReceipt(t.Context(), 31, receiptFixtureMeta(), batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := initializeVolume(source, volume); err != nil {
+		t.Fatal(err)
+	}
+	expected := filepath.Join(volume, "store")
+	if got, err := mountedLogRoot(source, volume); err != nil || got != expected {
+		t.Fatalf("import not recognized %q %v", got, err)
+	}
+	if _, err := s.AppendReceipt(t.Context(), 31, receiptFixtureMeta(), receiptFixtureBatch(920, receiptFixtureEvent(2, fixtureTime))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := mountedLogRoot(source, volume); err == nil || got != "" {
+		t.Fatal("independent history silently selected", got, err)
+	}
+	if got, err := mountedLogRoot(newPrivateStoreDir(t), volume); err != nil || got != expected {
+		t.Fatal("failed to use existing volume", got, err)
+	}
+	if err := os.Remove(filepath.Join(expected, importedHistory)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := mountedLogRoot(source, volume); err == nil || got != "" {
+		t.Fatal("assumed unverified histories were related")
 	}
 }

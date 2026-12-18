@@ -66,7 +66,7 @@ api.exports = {
     return okay(payload)
   },
   getScriptDomainSettings: async () => okay({ domains: ['*.example.test'] }),
-  getScriptDomainFormats: async () => okay({ formats: domainFormatsFixture.map(raw => ({ raw })), allowFullNeverExpire, allowShortNeverExpire, reservedPrefixes: reservedPrefixesFixture }),
+  getScriptDomainFormats: async () => okay({ allowCurrentHostFallback: window.location.host === 'console.example.test', formats: domainFormatsFixture.map(raw => ({ raw })), allowFullNeverExpire, allowShortNeverExpire, reservedPrefixes: reservedPrefixesFixture }),
   configureScriptShortAuthorization(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, resolve })) },
   configureScriptLauncherAuthorization(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, kind: 'full', resolve })) },
   getScriptEscrowPolicy: async () => okay({ targetMicros: 80000000, minimumMicros: 60000000, multiplierMicros: 1000000 }),
@@ -704,12 +704,13 @@ test('short address chooses an allowed format and edits only its subdomain or pa
   assert.equal(document.querySelector('[data-script-short-address]').value, 'team/run')
 })
 
-test('a stored short address outside changed rules remains visible until an explicit format switch', async () => {
-  listFixture = [{ ...row('旧地址脚本', 111), shortAuthorization: { status: 'active', address: 'https://old.other.test', expiresAt: null } }]
+test('paused short addresses require a replacement instead of a keep-existing option', async () => {
+  listFixture = [{ ...row('旧地址脚本', 111), shortAuthorization: { status: 'replacement_required', address: '', expiresAt: null } }]
   const { state } = await open(admin, 'self')
   state.openShortAuthorization(state.rows[0]); await settle()
-  assert.match(document.querySelector('[data-script-short-existing]').textContent, /https:\/\/old\.other\.test/)
-  assert.equal(state.authorizationAddress, 'https://old.other.test')
+  assert.equal(document.querySelector('[data-script-short-existing]'), null)
+  assert.equal(state.authorizationAddress, '')
+  assert.ok(!state.authorizationFormatChoices.some(f => f.value === '__existing__'))
   state.setShortAuthorizationField('domainFormat', '*.example.test'); await settle()
   state.setShortAuthorizationField('slot', 'new'); await settle()
   assert.equal(state.authorizationAddress, 'https://new.example.test')
@@ -745,14 +746,11 @@ test('empty allowed formats cannot allocate a non-root short address on localhos
   domainFormatsFixture = []
   const { state } = await open(admin, 'self')
   state.openShortAuthorization(state.rows[0]); await settle()
-  assert.equal(state.shortAuthorizationForm.domainFormat, 'localhost/*')
-  const input = document.querySelector('[data-script-short-address]')
-  input.value = 'team/run'; input.dispatchEvent(new Event('input', { bubbles: true })); await settle()
-  assert.equal(document.querySelector('[data-script-short-preview] code').textContent, 'https://localhost/team/run')
-  assert.match(document.querySelector('.ant-modal .form-error[role="alert"]').textContent, /localhost、回环地址和未指定地址不能分配给脚本，但仍可用于访问 WebUI\/API。/)
+  assert.equal(state.shortAuthorizationForm.domainFormat, '')
+  assert.equal(document.querySelector('[data-script-short-address]'), null)
+  assert.match(document.querySelector('.ant-modal .form-error[role="alert"]').textContent, /暂无可用短地址域名/)
   await state.saveShortAuthorization(true)
-  assert.equal(shortWrites.length, 0, 'a built-in hostname restriction applies to non-root paths too')
-  assert.equal(input.disabled, false)
+  assert.equal(shortWrites.length, 0)
 })
 
 test('reserved path prefixes from the service and fallback are rejected immediately without disabling editing', async () => {
@@ -1893,8 +1891,8 @@ test('script interaction settings let a user explicitly choose if the read fails
 
 test('a read-only long address is independent from commands, including on other owners and a consumed record', async () => {
   const origin = 'https://192.0.2.12:8443'
-  const mine = origin + '/api/scripts/7/long-address', other = origin + '/api/scripts/8/long-address'
-  const consumed = origin + '/api/scripts/9/long-address'
+  const mine = origin + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef', other = origin + '/api/script-long-addresses/8/0123456789abcdef0123456789abcdef'
+  const consumed = origin + '/api/script-long-addresses/9/0123456789abcdef0123456789abcdef'
   listFixture = [
     { ...row('本人', 111), longAddress: mine },
     { ...row('他人', 222), id: 8, longAddress: other, downloadUrl: 'https://private.example.test' },
@@ -1918,7 +1916,7 @@ test('a read-only long address is independent from commands, including on other 
 })
 
 test('my scripts copy only the supplied matching long address and reject retired handlers', async () => {
-  const longAddress = 'https://localhost:8443/api/scripts/7/long-address'
+  const longAddress = 'https://localhost:8443/api/script-long-addresses/7/0123456789abcdef0123456789abcdef'
   listFixture = [{ ...row('本人', 111), longAddress }]
   const copies = []
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })

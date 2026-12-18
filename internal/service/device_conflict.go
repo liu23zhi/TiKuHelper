@@ -434,7 +434,7 @@ func ReportDeviceSessionCount(db *gorm.DB, userID int32, deviceID string, count 
 
 	// SQLite 与同账号登记共用串行区间，避免在最后一个名额的检查与
 	// 写入之间插入心跳。MariaDB 的登记事务已锁定参与统计的行。
-	if db.Dialector.Name() != "mysql" {
+	if db.Dialector.Name() == "sqlite" {
 		lock := sqliteDeviceAccountLock(userID)
 		lock.Lock()
 		defer lock.Unlock()

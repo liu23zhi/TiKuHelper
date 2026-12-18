@@ -52,8 +52,6 @@ func withStorageStatusDB(t *testing.T, db *gorm.DB) {
 
 // callStorageStatus 直接调 handler（不经过路由中间件），返回状态码与解析后的 body。
 //
-// 刻意不走 SetAPIRouter：那条链里有 GlobalAPIRateLimit，它直接解引用
-// manager.GetManager()，单测无 manager 会 nil panic（本仓既有注释已记录）。
 // 「路由是否挂了正确中间件」由 internal/api 的源码级用例负责。
 func callStorageStatus(t *testing.T, actor any) (int, map[string]any) {
 	t.Helper()

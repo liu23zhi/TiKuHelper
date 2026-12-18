@@ -190,7 +190,7 @@ func TestRegisterDBUsesDefaultAdminPasswordWhenEnvironmentIsEmpty(t *testing.T) 
 	}
 }
 
-func TestRegisterDBUsesConfiguredAdminPasswordOnBootstrap(t *testing.T) {
+func TestRegisterDBIgnoresLegacyAdminPasswordOnBootstrap(t *testing.T) {
 	t.Setenv("TIKU_ADMIN_PASSWORD", "Admin123!")
 	openRegistryTestDB(t)
 
@@ -198,8 +198,8 @@ func TestRegisterDBUsesConfiguredAdminPasswordOnBootstrap(t *testing.T) {
 	if err := db.Where("id = ?", 1).First(&admin).Error; err != nil {
 		t.Fatalf("load configured admin: %v", err)
 	}
-	if matched, _ := util.VerifyPassword(admin.Password, "Admin123!"); !matched {
-		t.Fatalf("expected configured admin password, got %q", admin.Password)
+	if matched, _ := util.VerifyPassword(admin.Password, util.FactoryAdminPassword); !matched {
+		t.Fatal("legacy password override applied")
 	}
 }
 

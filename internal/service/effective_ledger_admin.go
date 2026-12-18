@@ -106,7 +106,7 @@ func ReviewEffectiveLedger(db *gorm.DB, actor entity.User, uid, beforeBill int32
 	// Totals, audit and the selected bill page must come from one snapshot,
 	// even when MariaDB's session default is READ COMMITTED.
 	var opts *sql.TxOptions
-	if db.Dialector.Name() == "mysql" {
+	if db.Dialector.Name() == "mysql" || db.Dialector.Name() == "postgres" {
 		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
 	}
 	err := userLevelSession(db).Transaction(func(tx *gorm.DB) error {

@@ -14,8 +14,8 @@ const WebAgreementBrowserTTL = 30 * 24 * time.Hour
 
 const webAgreementBrowserPayloadSize = 8 + 16 // issuance second + random nonce
 
-func webAgreementBrowserMAC(payload []byte) []byte {
-	mac := hmac.New(sha256.New, jwtKey)
+func webAgreementBrowserMAC(payload, key []byte) []byte {
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte("tiku:web-agreement-browser:v1\x00"))
 	mac.Write(payload)
 	return mac.Sum(nil)
@@ -27,7 +27,7 @@ func NewWebAgreementBrowserCookie(now time.Time) (string, error) {
 	if _, err := rand.Read(payload[8:]); err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(append(payload[:], webAgreementBrowserMAC(payload[:])...)), nil
+	return base64.RawURLEncoding.EncodeToString(append(payload[:], webAgreementBrowserMAC(payload[:], browserSigning.Load().web)...)), nil
 }
 
 // WebAgreementBrowserProof recognizes only signed, unexpired browser identities.
@@ -41,7 +41,9 @@ func WebAgreementBrowserProof(cookie string, now time.Time) (digest string, expi
 		return "", time.Time{}
 	}
 	payload := raw[:webAgreementBrowserPayloadSize]
-	if !hmac.Equal(raw[webAgreementBrowserPayloadSize:], webAgreementBrowserMAC(payload)) {
+	keys := browserSigning.Load()
+	tag := raw[len(payload):]
+	if !hmac.Equal(tag, webAgreementBrowserMAC(payload, keys.web)) && !(len(keys.legacy) >= 32 && now.Before(keys.migrated.Add(WebAgreementBrowserTTL)) && hmac.Equal(tag, webAgreementBrowserMAC(payload, keys.legacy))) {
 		return "", time.Time{}
 	}
 	issued := time.Unix(int64(binary.BigEndian.Uint64(payload[:8])), 0).UTC()

@@ -10,6 +10,7 @@
     <StorageWarning :status="storageStatus" :session-revision="storageWarningRevision"
                     @dismiss="onStorageWarningDismissed" />
     <PageHeader :hasLogout="true" />
+    <InitialAdminPassword v-if="isAdmin && Number(currentUser?.id) === 1 && !accountBanned" :key="storageWarningRevision" />
     <div v-if="isMobile" class="mobile-navigation-bar">
       <a-button ref="mobileMenuButton" class="mobile-menu-button" aria-label="打开导航"
         aria-controls="mobile-portal-navigation" :aria-expanded="drawerVisible" @click="openMobileMenu">
@@ -54,6 +55,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Drawer, message } from 'ant-design-vue'
 import { CloseOutlined, MenuOutlined } from '@ant-design/icons-vue'
+import InitialAdminPassword from '../components/InitialAdminPassword.vue'
 import PageHeader from '../components/PageHeader'
 import SiderMenu from '../components/SiderMenu'
 import StorageWarning from '../components/StorageWarning'
@@ -65,7 +67,7 @@ import { checkUserSession } from '../api/TikuComponentApi'
 
 export default {
   name: 'AdapterLayout',
-  components: { PageHeader, SiderMenu, StorageWarning, ADrawer: Drawer, MenuOutlined, CloseOutlined },
+  components: { InitialAdminPassword, PageHeader, SiderMenu, StorageWarning, ADrawer: Drawer, MenuOutlined, CloseOutlined },
   setup() {
     const router = useRouter()
     const phoneQuery = window.matchMedia('(max-width: 767px)')

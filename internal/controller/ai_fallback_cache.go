@@ -32,6 +32,7 @@ var fallbackResultCache = newResultCache[fallbackCachedValue](defaultResultCache
 // 兜底入参只有 question / type / options（没有渠道与平台概念），
 // 因此键维度相应更少。
 type fallbackResultCacheKey struct {
+	CourseName       string                  `json:"courseName,omitempty"`
 	Epoch            uint64                  `json:"epoch"`
 	UserID           int32                   `json:"userId"`
 	ActorScope       string                  `json:"actorScope,omitempty"`
@@ -49,6 +50,7 @@ func buildFallbackResultCacheKey(userID int32, req model.SearchRequest, actorSco
 
 	key, ok := marshalCacheKey(fallbackResultCacheKey{
 		Epoch:            epoch,
+		CourseName:       req.CourseName,
 		UserID:           userID,
 		ActorScope:       firstAIFallbackActorScope(actorScope),
 		Question:         strings.TrimSpace(req.Question),
@@ -142,11 +144,17 @@ func fallbackCachedValueUsable(value fallbackCachedValue) bool {
 // **只缓存成功结果**：失败（AI_UNAVAILABLE / NO_ANSWER / UPSTREAM_ERROR）不入缓存，
 // 否则一次网络抖动会被固化 10 分钟，用户在此期间怎么重试都拿不到答案。
 func storeCachedAIFallbackResult(userID int32, req model.SearchRequest, result service.AIFallbackResult, actorScope ...string) {
+	storeFallbackForEpoch(userID, req, result, firstAIFallbackActorScope(actorScope), fallbackResultCache.currentEpoch())
+}
+
+func storeFallbackForEpoch(userID int32, req model.SearchRequest, result service.AIFallbackResult, actorScope string, admitted uint64) {
 	if !result.Success {
 		return
 	}
-
-	key, epoch, ok := buildFallbackResultCacheKey(userID, req, actorScope...)
+	key, epoch, ok := buildFallbackResultCacheKey(userID, req, actorScope)
+	if epoch != admitted {
+		return
+	}
 	if !ok {
 		return
 	}

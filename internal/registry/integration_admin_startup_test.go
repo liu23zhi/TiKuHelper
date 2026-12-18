@@ -44,10 +44,10 @@ func TestIntegrationAdminBootstrap(t *testing.T) {
 	}{
 		{name: "missing_production_password_uses_default", expected: util.FactoryAdminPassword, defaultWarning: true},
 		{name: "explicit_default_password_is_stored", password: util.FactoryAdminPassword, expected: util.FactoryAdminPassword, defaultWarning: true},
-		{name: "explicit_placeholder_is_stored", password: "changeme", expected: "changeme", defaultWarning: true},
-		{name: "operator_weak_non_placeholder_is_not_rejected", password: "mine", expected: "mine"},
+		{name: "explicit_placeholder_is_stored", password: "changeme", expected: util.FactoryAdminPassword, defaultWarning: true},
+		{name: "operator_weak_non_placeholder_is_not_rejected", password: "mine", expected: util.FactoryAdminPassword, defaultWarning: true},
 		{name: "explicit_development_compat", mode: "development", expected: util.FactoryAdminPassword, defaultWarning: true},
-		{name: "strong_production_bootstrap", password: "Create#123", expected: "Create#123"},
+		{name: "strong_production_bootstrap", password: "Create#123", expected: util.FactoryAdminPassword, defaultWarning: true},
 		{name: "legacy_same_secret_upgrade_not_environment_reset", password: "Replace#456", seed: "Original#123", expected: "Original#123"},
 		{name: "known_default_existing_accepted_not_reset", password: "Replace#456", seed: util.FactoryAdminPassword, expected: util.FactoryAdminPassword, defaultWarning: true},
 	}
