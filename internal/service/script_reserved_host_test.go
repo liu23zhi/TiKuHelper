@@ -7,6 +7,31 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 )
 
+func TestSiteHostsEmptyTrustsAllWithoutWeakeningExactMembership(t *testing.T) {
+	if err := ConfigureSiteHosts(nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ConfigureSiteHosts(nil) })
+	if !SiteHostsEmpty() {
+		t.Fatal("empty siteHosts should be reported as trusting all site hosts")
+	}
+	if IsConfiguredSiteAuthority("unlisted.example.test") {
+		t.Fatal("empty siteHosts must not report an exact host membership")
+	}
+	if err := ConfigureSiteHosts([]string{"platform.example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	if SiteHostsEmpty() {
+		t.Fatal("non-empty siteHosts must stay an explicit host allow-list")
+	}
+	if !IsConfiguredSiteAuthority("platform.example.test:10086") {
+		t.Fatal("configured site host must match regardless of explicit port")
+	}
+	if IsConfiguredSiteAuthority("unlisted.example.test") {
+		t.Fatal("unlisted host must not match a non-empty siteHosts list")
+	}
+}
+
 func TestPlatformLabelCannotBeAssignedAsWildcardShortHost(t *testing.T) {
 	db, _, _, _ := newManagedScriptFixture(t, 100)
 	if err := ConfigureSiteHosts(nil); err != nil {

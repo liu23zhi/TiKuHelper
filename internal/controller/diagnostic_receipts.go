@@ -217,7 +217,7 @@ func UploadDiagnosticReceiptBatch(c *gin.Context) {
 // use UploadDiagnosticReceiptBatch and never mounts this handler.
 func DiagnosticOwnedReadinessBatchHandler(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if !service.IsConfiguredSiteAuthority(c.Request.Host) {
+	if !service.SiteHostsEmpty() && !service.IsConfiguredSiteAuthority(c.Request.Host) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}

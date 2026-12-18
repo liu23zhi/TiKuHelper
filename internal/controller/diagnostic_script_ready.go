@@ -23,7 +23,7 @@ type scriptReadyInput struct {
 func ScriptDiagnosticReady(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	r := c.Request
-	if !service.IsConfiguredSiteAuthority(r.Host) && !c.GetBool(scriptReadyLeaseHostKey) {
+	if !service.SiteHostsEmpty() && !service.IsConfiguredSiteAuthority(r.Host) && !c.GetBool(scriptReadyLeaseHostKey) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}

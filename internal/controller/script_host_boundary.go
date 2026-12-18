@@ -58,11 +58,13 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 		agreement := !adminAgreement && agreementRoute(c.Request.URL.Path)
 		privateHTTP := c.GetBool(privateClientHTTPKey)
 		localAgreement := agreement && (ordinaryLoopbackAgreement(c, bundledGateway, gatewayProof) || (privateHTTP && c.Request.URL.Path != scriptReadyPath))
-		if agreement && !localAgreement && !service.IsConfiguredSiteAuthority(c.Request.Host) {
-			// A script can be issued on its own HTTPS origin. Only the two
-			// native readiness methods may use that origin, and only for the
-			// matching live lease. The handler still checks the issued origin,
-			// verified peer, script signature, current release and policy.
+		siteHostsEmpty := service.SiteHostsEmpty()
+		siteAuthority := localAgreement || service.IsConfiguredSiteAuthority(c.Request.Host)
+		// A script can be issued on its own HTTPS origin. Only the two native
+		// readiness methods may use that origin, and only for the matching live
+		// lease. The handler still checks the issued origin, verified peer,
+		// script signature, current release and policy.
+		allowLeasedScriptReady := func() bool {
 			r := c.Request
 			if c.FullPath() != scriptReadyPath || r.URL.Path != scriptReadyPath ||
 				(r.Method != http.MethodGet && r.Method != http.MethodPost) ||
@@ -70,16 +72,31 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 				len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Script-Identity")) != 1 ||
 				len(r.Header.Values(agreementDeviceHeader)) != 0 ||
 				!service.ScriptSessionOwnsWebHostWithDB(db, r.Host, c.GetHeader("Authorization"), c.GetHeader("X-Script-Identity"), c.ClientIP()) {
-				reject()
-				return
+				return false
 			}
 			c.Set(scriptReadyLeaseHostKey, true)
 			c.Next()
+			return true
+		}
+		if agreement && !siteAuthority && !siteHostsEmpty {
+			if allowLeasedScriptReady() {
+				return
+			}
+			reject()
 			return
 		}
 		role, err := service.ScriptWebHostRoleWithDB(db, c.Request.Host)
 		if err != nil {
 			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		if agreement && !siteAuthority && siteHostsEmpty && role == service.EntryOnlyWebHost {
+			// 留空的 siteHosts 信任所有普通未占用站点；已分配给独立脚本的主机
+			// 仍保持隔离，只保留上述已核验租约的 readiness 例外。
+			if allowLeasedScriptReady() {
+				return
+			}
+			reject()
 			return
 		}
 		// Preserve registered HEAD routes and require a verified HTTPS scheme. No
@@ -97,7 +114,8 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 		}
 		// Device credentials and their preflight must not be served on
 		// standalone aliases or dedicated script origins.
-		if agreement && role != service.PlatformWebHost && !(localAgreement && role == service.StandaloneWebHost) {
+		if agreement && role != service.PlatformWebHost && !(localAgreement && role == service.StandaloneWebHost) &&
+			!(siteHostsEmpty && role == service.StandaloneWebHost) {
 			reject()
 			return
 		}

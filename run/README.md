@@ -90,7 +90,7 @@ docker compose exec -T tikuhelper /app/container-gateway --repair-log-storage
 以自有域 `example.test` 为例：将 `tiku.example.test` 与脚本泛域指向此入口；使用 HTTPS 时，证书须覆盖相应主机名。下面是配置示例，不会自动修改 DNS 或签发证书。
 
 - 在管理员脚本域名配置中允许 `*.example.test`，为一个脚本分配标签 `a`。访问 `https://a.example.test/` 时，后端按 Nginx 透传的原始 Host 定位已分配的短地址，不需要再拼 `/aaa`。域名不代替既有的授权状态、时段、次数和会话校验。
-- `tiku.example.test` 未被独立脚本占用时可访问普通 WebUI/API。`siteHosts` 可留空；它不是平台访问白名单，只用于保护明确列出的根地址 Host 不被脚本占用。需要保护 `tiku.example.test` 时，将它加入 `siteHosts` 或脚本禁止名单 `DeniedDomains`。
+- `tiku.example.test` 未被独立脚本占用时可访问普通 WebUI/API。`siteHosts` 可留空；它不是平台访问白名单，只用于保护明确列出的根地址 Host 不被脚本占用。留空时原生设备协议端点、脚本就绪与启动地址检查也信任所有普通未占用主机（含内建本机名）；填写后这些站点能力只接受列出的精确 Host，独立脚本主机仍保持隔离。需要保护 `tiku.example.test` 时，将它加入 `siteHosts` 或脚本禁止名单 `DeniedDomains`。
 - 启用泛域后，未被独立脚本占用的 Host 均可访问普通 WebUI/API，包括尚未分配的泛域子域，无需逐一加入 `siteHosts`。管理员自定义脚本禁止名单 `DeniedDomains` 只禁止脚本使用，不会让未占用的 Host 失去平台访问。
 - `localhost`、`*.localhost`、回环地址（如 `127.0.0.1`、`::1`）和未指定地址（如 `0.0.0.0`、`::`）内置禁止分配给脚本，这些请求 Host 仍可访问普通 WebUI/API，清空可编辑的禁止名单也不能释放它们供脚本使用。
 - 已占用的独立脚本 Host 不提供普通站页面或普通 API；脚本迁移、改名后的历史独立地址仍保留占用。路径型脚本只占用对应路径，不独占整个 Host，原来明确配置并且仍获授权的路径型短地址可继续使用。

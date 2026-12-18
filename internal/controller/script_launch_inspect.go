@@ -15,7 +15,7 @@ const scriptLaunchInspectPath = "/api/script-launch/inspect"
 
 func scriptLaunchInspectTransportAllowed(c *gin.Context) bool {
 	return (c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey)) &&
-		service.IsConfiguredSiteAuthority(c.Request.Host)
+		(service.SiteHostsEmpty() || service.IsConfiguredSiteAuthority(c.Request.Host))
 }
 
 // InspectScriptLaunch accepts only first-party ordinary API credentials; the

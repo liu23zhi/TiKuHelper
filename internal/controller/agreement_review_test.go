@@ -95,9 +95,14 @@ func TestAgreementPlatformOriginWithProductionHostBoundary(t *testing.T) {
 	old := agreementDB
 	agreementDB = func() *gorm.DB { return db }
 	defer func() { agreementDB = old }()
+	oldBudget := enrollmentBudget
+	enrollmentBudget = newAgreementEnrollmentBudget()
+	defer func() { enrollmentBudget = oldBudget }()
 	r := gin.New()
 	r.Use(ScriptProxyHTTPS(nil), ScriptHostBoundary(db), middleware.CORS)
 	r.GET("/api/agreements/current", CurrentAgreement)
+	r.POST("/api/agreements/devices", EnrollAgreementDevice)
+	r.GET(scriptReadyPath, func(c *gin.Context) { c.String(http.StatusOK, "script ready handler") })
 	for _, test := range []struct {
 		host     string
 		get, opt int
@@ -129,17 +134,71 @@ func TestAgreementPlatformOriginWithProductionHostBoundary(t *testing.T) {
 			}
 		}
 	}
+	post := func(host string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "https://"+host+"/api/agreements/devices", nil)
+		req.RemoteAddr = "192.0.2.40:8443"
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	if w := post("platform.example.test"); w.Code != 201 {
+		t.Errorf("configured site host enrollment: %d want 201: %s", w.Code, w.Body)
+	}
+	if w := post("unlisted.fixture.test"); w.Code != 404 {
+		t.Errorf("unlisted host enrollment under configured siteHosts: %d want 404", w.Code)
+	}
+	if w := post("dedicated.fixture.test"); w.Code != 404 {
+		t.Errorf("dedicated script host enrollment: %d want 404", w.Code)
+	}
 	if e := service.ConfigureSiteHosts(nil); e != nil {
 		t.Fatal(e)
 	}
-	for _, method := range []string{"GET", "OPTIONS"} {
-		req := httptest.NewRequest(method, "https://platform.example.test/api/agreements/current", nil)
-		req.Header.Set("Origin", "https://platform.example.test")
-		req.Header.Set("Access-Control-Request-Method", "GET")
+	// 留空的 siteHosts 不再限制站点 Host：普通未占用主机与内建本机名均可访问
+	// 协议端点，但已分配给独立脚本的主机仍保持隔离。
+	for _, test := range []struct {
+		host     string
+		get, opt int
+	}{
+		{"platform.example.test", 200, 204}, {"unlisted.fixture.test", 200, 204},
+		{"localhost", 200, 204}, {"127.0.0.1", 200, 204},
+		{"dedicated.fixture.test", 404, 404},
+	} {
+		for _, method := range []string{"GET", "OPTIONS"} {
+			req := httptest.NewRequest(method, "https://"+test.host+"/api/agreements/current", nil)
+			req.Header.Set("Origin", "https://platform.example.test")
+			req.Header.Set("Access-Control-Request-Method", "GET")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			want := test.get
+			if method == "OPTIONS" {
+				want = test.opt
+			}
+			if w.Code != want {
+				t.Errorf("empty siteHosts %s %s: %d want %d", test.host, method, w.Code, want)
+			}
+			if (want == 200) != strings.Contains(w.Body.String(), "first-party text") {
+				t.Error("empty siteHosts published body exposure mismatch")
+			}
+		}
+	}
+	if w := post("unlisted.fixture.test"); w.Code != 201 {
+		t.Errorf("empty siteHosts unlisted host enrollment: %d want 201: %s", w.Code, w.Body)
+	}
+	if w := post("localhost:8060"); w.Code != 201 {
+		t.Errorf("empty siteHosts builtin host enrollment: %d want 201: %s", w.Code, w.Body)
+	}
+	if w := post("dedicated.fixture.test"); w.Code != 404 {
+		t.Errorf("empty siteHosts dedicated host enrollment: %d want 404", w.Code)
+	}
+	for _, tc := range []struct {
+		host string
+		want int
+	}{{"unlisted.fixture.test", 200}, {"dedicated.fixture.test", 404}} {
+		req := httptest.NewRequest("GET", "https://"+tc.host+scriptReadyPath, nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != 404 || w.Header().Get("Access-Control-Allow-Headers") != "" {
-			t.Fatalf("empty siteHosts %s got %d", method, w.Code)
+		if w.Code != tc.want {
+			t.Errorf("empty siteHosts script-ready on %s: %d want %d", tc.host, w.Code, tc.want)
 		}
 	}
 

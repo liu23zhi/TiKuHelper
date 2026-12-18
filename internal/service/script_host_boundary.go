@@ -40,6 +40,14 @@ func IsConfiguredSiteAuthority(authority string) bool {
 	return host != "" && declaredPlatformHost(normalizePublicScriptHost(host))
 }
 
+// SiteHostsEmpty reports that siteHosts was left empty. An empty list is not
+// a host allow-list: ordinary unoccupied site hosts stay trusted, while hosts
+// permanently assigned to independent scripts keep their isolation.
+func SiteHostsEmpty() bool {
+	h := siteHostConfig.Load()
+	return h == nil || len(*h) == 0
+}
+
 // IsLocalSiteAuthority recognizes the actual Host only, never a forwarding header.
 func IsLocalSiteAuthority(authority string) bool {
 	h := normalizePublicScriptHost(normalizeScriptLauncherHost(authority))
