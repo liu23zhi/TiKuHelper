@@ -9,7 +9,8 @@ import (
 
 func EndScriptRunSession(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if c.Request.TLS == nil && !c.GetBool(scriptProxyHTTPSKey) {
+	secure := c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey)
+	if !secure && !service.IsPrivateScriptHost(c.Request.Host) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
@@ -26,8 +27,12 @@ func EndScriptRunSession(c *gin.Context) {
 		c.AbortWithStatus(http.StatusServiceUnavailable)
 		return
 	}
+	requestScheme := "https"
+	if !secure {
+		requestScheme = "http"
+	}
 	err := service.EndScriptRunSessionWithDB(db.WithContext(c.Request.Context()), c.Param("shortCode"), c.GetHeader("Authorization"),
-		c.GetHeader("X-Script-Identity"), c.ClientIP(), c.Request.Host)
+		c.GetHeader("X-Script-Identity"), c.ClientIP(), c.Request.Host, requestScheme)
 	if err != nil {
 		writeScriptError(c, err, "无法结束当前运行会话")
 		return

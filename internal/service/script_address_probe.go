@@ -62,7 +62,8 @@ func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (Scr
 		return result, ErrScriptInspectAddress
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Opaque != "" {
+	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && IsPrivateScriptHost(u.Host))) {
 		return result, ErrScriptInspectAddress
 	}
 	host := normalizeScriptLauncherHost(u.Host)
@@ -218,7 +219,11 @@ func findScriptAddressProbe(fresh *gorm.DB, host, path string) (script entity.Us
 			return script, false, "", err
 		}
 		// Legacy addresses requiring a separate header cannot be tested by URL alone.
-		if script.LauncherLocator == nil || !script.LauncherBearerEnabled || BuildScriptCommandURL(script) != address {
+		expected := BuildScriptCommandURL(script)
+		if scriptLauncherLocalHTTP(script) && expected == "http://"+host+path {
+			address = expected
+		}
+		if script.LauncherLocator == nil || !script.LauncherBearerEnabled || expected != address {
 			return script, false, "", ErrScriptNotFound
 		}
 	default:

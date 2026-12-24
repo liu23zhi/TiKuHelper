@@ -42,7 +42,7 @@ func resolveScriptLaunch(db *gorm.DB) gin.HandlerFunc {
 		}
 		if err != nil || address.Hostname() == "" || address.User != nil ||
 			address.RawPath != "" || address.ForceQuery || address.RawQuery != "" || strings.Contains(input.Address, "#") ||
-			address.Scheme != scheme || (scheme == "http" && !service.IsLocalSiteAuthority(address.Host)) {
+			address.Scheme != scheme || (scheme == "http" && !service.IsPrivateScriptHost(address.Host)) {
 			c.JSON(http.StatusBadRequest, gin.H{"message": "无效的脚本地址"})
 			return
 		}

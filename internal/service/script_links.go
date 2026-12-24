@@ -194,7 +194,9 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 			}
 			updates["long_address_id"] = key
 		} else {
-			if !script.Enabled || script.EscrowClosingAt != nil || normalizeScriptScheme(script.Scheme) != "https" {
+			if !script.Enabled || script.EscrowClosingAt != nil ||
+				(input.Kind == "short" && normalizeScriptScheme(script.Scheme) != "https") ||
+				!scriptLauncherSchemeAllowed(script) {
 				return ErrScriptNotFound
 			}
 			short := input.Kind == "short"

@@ -27,7 +27,11 @@ func rotateScriptLocatorInTx(tx *gorm.DB, script entity.UserScript) (string, err
 		candidate := script
 		candidate.LauncherLocator = &value
 		address := BuildScriptCommandURL(candidate)
-		if err := settings.validateAddressNotDenied(address); err != nil {
+		if scriptLauncherLocalHTTP(candidate) {
+			if err := settings.validateLocalHTTPLauncherAddress(address); err != nil {
+				return "", err
+			}
+		} else if err := settings.validateAddressNotDenied(address); err != nil {
 			return "", err
 		}
 		if err := checkScriptAddressAvailable(tx, address, scriptAddressFull, 0); err != nil {

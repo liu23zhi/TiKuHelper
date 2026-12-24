@@ -956,6 +956,29 @@ test('native window controls add, edit and delete dated rows, and switching to f
   shortWrites[0].resolve(okay({ status: 'active', command: ownerCommand })); await operation
 })
 
+test('private HTTP automatic launchers expose the long command and long authorization without enabling short commands', async () => {
+  const address = 'http://127.0.0.1:8060/123e4567-e89b-12d3-a456-426614174000'
+  const command = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
+  listFixture = [{
+    ...row('本地 HTTP 脚本', 111), scheme: 'http', baseDomain: '127.0.0.1:8060', useWildcardDomain: false,
+    command, downloadUrl: address,
+    launcherAuthorization: { status: 'active', address, command, maxUses: 0, usedCount: 0, expiresAt: null },
+  }]
+  const { state, page } = await open(admin, 'self')
+  assert.equal(state.mayCopyCommand(state.rows[0]), true)
+  assert.match(page.find('.command-cell').text(), /powershell -c "iex\(irm http:\/\/127\.0\.0\.1:8060\//)
+  assert.doesNotMatch(page.find('.command-cell').text(), /授权指令仅支持 HTTPS/)
+  const button = label => page.find('.command-cell').findAll('button').find(entry => entry.text().includes(label))
+  assert.equal(button('复制长命令').element.disabled, false)
+  assert.equal(button('长命令授权设置').element.disabled, false)
+  assert.equal(button('生成短命令').element.disabled, true)
+  state.openShortAuthorization(state.rows[0], 'full'); await settle()
+  assert.ok(document.querySelector('.ant-modal'), 'local HTTP automatic launchers can open long authorization settings')
+  state.closeShortAuthorization(); await settle()
+  state.openShortAuthorization(state.rows[0], 'short'); await settle()
+  assert.equal(document.querySelector('.ant-modal'), null, 'local HTTP automatic launchers still cannot open short authorization')
+})
+
 test('consumed activation scripts show the one-run state without disabling the existing client or exposing usable command actions', async () => {
   listFixture = [{
     ...row('一次性脚本', 111), billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z',

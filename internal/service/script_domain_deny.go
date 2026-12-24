@@ -46,19 +46,13 @@ func normalizeScriptDeniedDomains(values []string) []string {
 	return result
 }
 
-// validateHostNotDenied accepts an actual host (including a development port).
-// Matching ignores ports, so :443/:8443 cannot bypass a prohibition.
-// Callers share their loaded settings with allow checks to avoid extra queries.
-func (settings ScriptDomainSettings) validateHostNotDenied(host string) error {
+func (settings ScriptDomainSettings) validateExplicitHostDenied(host string) error {
 	normalized := normalizeScriptLauncherHost(host)
 	parsed, err := url.Parse("https://" + normalized)
 	if err != nil || normalized == "" {
 		return nil // The existing address/allow validator handles invalid syntax.
 	}
 	hostname := parsed.Hostname()
-	if isBuiltinReservedScriptHostname(hostname) {
-		return fmt.Errorf("%w：本机名称、回环和未指定地址不能用于脚本", ErrScriptDomainDenied)
-	}
 	for _, rule := range settings.DeniedDomains {
 		matches := hostname == rule
 		if strings.HasPrefix(rule, "*.") {
@@ -69,6 +63,39 @@ func (settings ScriptDomainSettings) validateHostNotDenied(host string) error {
 		}
 	}
 	return nil
+}
+
+// validateHostNotDenied accepts an actual host (including a development port).
+// Matching ignores ports, so :443/:8443 cannot bypass a prohibition.
+// Callers share their loaded settings with allow checks to avoid extra queries.
+func (settings ScriptDomainSettings) validateHostNotDenied(host string) error {
+	normalized := normalizeScriptLauncherHost(host)
+	parsed, err := url.Parse("https://" + normalized)
+	if err != nil || normalized == "" {
+		return nil // The existing address/allow validator handles invalid syntax.
+	}
+	if isBuiltinReservedScriptHostname(parsed.Hostname()) {
+		return fmt.Errorf("%w：本机名称、回环和未指定地址不能用于脚本", ErrScriptDomainDenied)
+	}
+	return settings.validateExplicitHostDenied(normalized)
+}
+
+// validateLocalHTTPLauncherAddress is callable only for the generated,
+// high-entropy launcher path. It still honours explicit administrator deny
+// rules and root reservations; only the built-in localhost/loopback site rule
+// is lifted for this loopback/private HTTP exception.
+func (settings ScriptDomainSettings) validateLocalHTTPLauncherAddress(address string) error {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Host == "" {
+		return ErrScriptDomainUnavailable
+	}
+	if parsed.Scheme != "http" || !IsPrivateScriptHost(parsed.Host) {
+		return settings.validateAddressNotDenied(address)
+	}
+	if IsReservedScriptHostRoot(parsed.Host, parsed.Path) {
+		return fmt.Errorf("%w：主站域名保留，不能分配为脚本子域名", ErrScriptDomainDenied)
+	}
+	return settings.validateExplicitHostDenied(parsed.Host)
 }
 
 func (settings ScriptDomainSettings) validateAddressNotDenied(address string) error {

@@ -69,30 +69,34 @@ type ScriptLauncherOrigin struct {
 
 // Commands keep the existing issuer policy. Neither the display URL
 // nor edits to the new short templates select a credential destination.
-func generateScriptLauncherAddress(db *gorm.DB, settings ScriptDomainSettings, requestedFormat string, origin ScriptLauncherOrigin) (string, *string, bool, error) {
+func generateScriptLauncherAddress(db *gorm.DB, settings ScriptDomainSettings, requestedFormat string, origin ScriptLauncherOrigin) (string, *string, bool, string, error) {
 	domain, wildcard, err := selectScriptAddressDomain(settings.issuerPolicy(), requestedFormat, origin, 36)
 	if err != nil {
-		return "", nil, false, err
+		return "", nil, false, "", err
+	}
+	scheme := "https"
+	if !origin.HTTPS && IsPrivateScriptHost(domain) {
+		scheme = "http"
 	}
 	for i := 0; i < 10; i++ {
 		id, err := uuid.NewRandom()
 		if err != nil {
-			return "", nil, false, err
+			return "", nil, false, "", err
 		}
 		locator := id.String()
-		address := scriptAddressWithSlot(domain, locator, wildcard)
-		if err := settings.validateAddressNotDenied(address); err != nil {
-			return "", nil, false, err
+		address := scriptAddressWithScheme(scheme, domain, locator, wildcard)
+		if err := settings.validateLocalHTTPLauncherAddress(address); err != nil {
+			return "", nil, false, "", err
 		}
 		if err := checkScriptAddressAvailable(db, address, scriptAddressFull, 0); err != nil {
 			if errors.Is(err, ErrScriptShortAddressInUse) {
 				continue
 			}
-			return "", nil, false, err
+			return "", nil, false, "", err
 		}
-		return domain, &locator, wildcard, nil
+		return domain, &locator, wildcard, scheme, nil
 	}
-	return "", nil, false, ErrScriptShortAddressInUse
+	return "", nil, false, "", ErrScriptShortAddressInUse
 }
 
 func selectScriptAddressDomain(settings ScriptDomainSettings, requestedFormat string, origin ScriptLauncherOrigin, slotLength int) (string, bool, error) {
@@ -104,7 +108,7 @@ func selectScriptAddressDomain(settings ScriptDomainSettings, requestedFormat st
 	var domain string
 	var wildcard bool
 	if len(formats) == 0 && !specified {
-		if !origin.HTTPS {
+		if !origin.HTTPS && !IsPrivateScriptHost(origin.Host) {
 			return "", false, ErrScriptLauncherHTTPSRequired
 		}
 		domain = normalizeScriptLauncherHost(origin.Host)
@@ -123,10 +127,14 @@ func selectScriptAddressDomain(settings ScriptDomainSettings, requestedFormat st
 }
 
 func scriptAddressWithSlot(domain, slot string, wildcard bool) string {
+	return scriptAddressWithScheme("https", domain, slot, wildcard)
+}
+
+func scriptAddressWithScheme(scheme, domain, slot string, wildcard bool) string {
 	if wildcard {
-		return "https://" + slot + "." + domain
+		return scheme + "://" + slot + "." + domain
 	}
-	return "https://" + domain + "/" + slot
+	return scheme + "://" + domain + "/" + slot
 }
 
 func normalizeScriptLauncherHost(raw string) string {
@@ -195,6 +203,12 @@ func validateScriptLauncherDomainWithDB(db *gorm.DB, script entity.UserScript, l
 	}
 	for _, address := range launchAddresses {
 		if address != "" {
+			if scriptLauncherLocalHTTP(script) && address == BuildScriptCommandURL(script) {
+				if err := settings.validateLocalHTTPLauncherAddress(address); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := settings.validateAddressNotDenied(address); err != nil {
 				return err
 			}
@@ -225,11 +239,20 @@ func (settings ScriptDomainSettings) validateIssuerDomain(script entity.UserScri
 	if err != nil || address.Host == "" {
 		return ErrScriptDomainUnavailable
 	}
-	if err := settings.validateHostNotDenied(address.Host); err != nil {
+	if scriptLauncherLocalHTTP(script) {
+		if err := settings.validateExplicitHostDenied(address.Host); err != nil {
+			return err
+		}
+	} else if err := settings.validateHostNotDenied(address.Host); err != nil {
 		return err
 	}
 	if script.LauncherLocator == nil {
 		return settings.validateDomainAllowed(script.BaseDomain)
+	}
+	// The automatic local/LAN fallback has no administrator domain templates;
+	// keep that explicit local exception valid even if templates are added later.
+	if scriptLauncherLocalHTTP(script) {
+		return nil
 	}
 	formats := settings.issuerPolicy().Formats()
 	if len(formats) == 0 {

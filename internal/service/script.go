@@ -450,15 +450,17 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		}
 		var locator *string
 		var useWildcard bool
+		launcherScheme := normalizeScriptScheme(input.Scheme)
 		authorizationSettings, err := GetScriptDomainSettingsWithDB(tx)
 		if err != nil {
 			return err
 		}
 		if input.LauncherOrigin != nil {
-			baseDomain, locator, useWildcard, err = generateScriptLauncherAddress(tx, authorizationSettings, input.DomainFormat, *input.LauncherOrigin)
+			baseDomain, locator, useWildcard, launcherScheme, err = generateScriptLauncherAddress(tx, authorizationSettings, input.DomainFormat, *input.LauncherOrigin)
 			if err != nil {
 				return err
 			}
+			input.Scheme = launcherScheme
 		} else {
 			if err := authorizationSettings.validateDomainAllowed(baseDomain); err != nil {
 				return err
@@ -524,7 +526,11 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		// Store only the locator. The owner view derives the purpose-separated
 		// launcher capability; a one-use exchange must never disclose it.
 		script.Instruction = BuildScriptCommandURL(script)
-		if err := authorizationSettings.validateAddressNotDenied(script.Instruction); err != nil {
+		if scriptLauncherLocalHTTP(script) {
+			if err := authorizationSettings.validateLocalHTTPLauncherAddress(script.Instruction); err != nil {
+				return err
+			}
+		} else if err := authorizationSettings.validateAddressNotDenied(script.Instruction); err != nil {
 			return err
 		}
 		if err := checkScriptAddressAvailable(tx, script.Instruction, scriptAddressFull, 0); err != nil {
@@ -1243,6 +1249,32 @@ func normalizeScriptScheme(value string) string {
 	return value
 }
 
+// Automatic launcher paths are HTTPS-only except for the high-entropy
+// generated path on a loopback/private host. That explicit local-test
+// exception is never available to wildcard roots, short codes or public
+// hostnames.
+func scriptLauncherLocalHTTP(script entity.UserScript) bool {
+	return normalizeScriptScheme(script.Scheme) == "http" && script.LauncherLocator != nil &&
+		!script.UseWildcardDomain && IsPrivateScriptHost(script.BaseDomain)
+}
+
+func scriptLauncherSchemeAllowed(script entity.UserScript) bool {
+	return normalizeScriptScheme(script.Scheme) == "https" || scriptLauncherLocalHTTP(script)
+}
+
+// ScriptLauncherAddressAllowed is shared with generated PowerShell loaders.
+// Only https:// or http:// on an explicit loopback/private Host is accepted.
+func ScriptLauncherAddressAllowed(address string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if strings.EqualFold(parsed.Scheme, "https") {
+		return true
+	}
+	return strings.EqualFold(parsed.Scheme, "http") && IsPrivateScriptHost(parsed.Host)
+}
+
 // BuildScriptCommandURL returns the address used by the authenticated launcher.
 func BuildScriptCommandURL(script entity.UserScript) string {
 	origin := ScriptCommandOrigin(script)
@@ -1266,13 +1298,14 @@ func ScriptCommandOrigin(script entity.UserScript) string {
 	if domain == "" || shortCode == "" {
 		return ""
 	}
+	scheme := normalizeScriptScheme(script.Scheme)
 	if script.LauncherLocator != nil {
 		if script.UseWildcardDomain {
 			domain = *script.LauncherLocator + "." + domain
 		}
-		return "https://" + domain
+		return scheme + "://" + domain
 	}
-	return normalizeScriptScheme(script.Scheme) + "://" + shortCode + "." + domain
+	return scheme + "://" + shortCode + "." + domain
 }
 
 const ScriptLauncherHeader = "X-Script-Launcher"
@@ -1294,7 +1327,7 @@ func scriptLauncherCapability(script entity.UserScript) string {
 func BuildScriptCommand(script entity.UserScript) string {
 	commandURL := BuildScriptCommandURL(script)
 	capability := scriptLauncherCapability(script)
-	if !strings.HasPrefix(commandURL, "https://") || capability == "" {
+	if !ScriptLauncherAddressAllowed(commandURL) || capability == "" {
 		return ""
 	}
 	if script.LauncherNeedsReplacement || script.LauncherDisabled || strings.ContainsAny(commandURL, "'\";`$\\\r\n") {
@@ -1315,7 +1348,7 @@ func buildScriptAddressCommand(address string) string {
 func BuildScriptCompatibilityCommand(script entity.UserScript) string {
 	commandURL := BuildScriptCommandURL(script)
 	capability := scriptLauncherCapability(script)
-	if script.LauncherNeedsReplacement || script.LauncherDisabled || !strings.HasPrefix(commandURL, "https://") || capability == "" {
+	if script.LauncherNeedsReplacement || script.LauncherDisabled || !ScriptLauncherAddressAllowed(commandURL) || capability == "" {
 		return ""
 	}
 	commandURL = strings.ReplaceAll(commandURL, "'", "''")
@@ -1337,7 +1370,7 @@ func BuildScriptCompatibilityCommand(script entity.UserScript) string {
 // BuildManagedScriptTextLoader never carries a script credential across an
 // HTTP redirect, even if the configured origin returns one unexpectedly.
 func BuildManagedScriptTextLoader(address, header, credential string) string {
-	if !strings.HasPrefix(address, "https://") || credential == "" ||
+	if !ScriptLauncherAddressAllowed(address) || credential == "" ||
 		(header != ScriptLauncherHeader && header != "X-Script-Token") {
 		return ""
 	}
@@ -1475,7 +1508,7 @@ func findGeneratedScriptLauncherWithDB(db *gorm.DB, requestHost, cleanPath, loca
 		}
 		return entity.UserScript{}, err
 	}
-	if "https://"+normalizeScriptLauncherHost(requestHost)+cleanPath != BuildScriptCommandURL(script) {
+	if normalizeScriptScheme(script.Scheme)+"://"+normalizeScriptLauncherHost(requestHost)+cleanPath != BuildScriptCommandURL(script) {
 		return entity.UserScript{}, ErrScriptNotFound
 	}
 	return script, nil
@@ -1524,7 +1557,7 @@ func IssuePublicScriptExchangeTokenWithDB(db *gorm.DB, shortCode, capability str
 			return err
 		}
 		expected := scriptLauncherCapability(script)
-		if normalizeScriptScheme(script.Scheme) != "https" || expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(capability)) != 1 {
+		if !scriptLauncherSchemeAllowed(script) || expected == "" || subtle.ConstantTimeCompare([]byte(expected), []byte(capability)) != 1 {
 			return ErrScriptNotFound
 		}
 		if status, _ := storedScriptAuthorizationStatus(script, false, time.Now()); status != "active" {

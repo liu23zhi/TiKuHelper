@@ -110,7 +110,7 @@ func ConfigureScriptLauncherAuthorizationWithDB(db *gorm.DB, operator entity.Use
 		}
 		updates := map[string]any{"launcher_disabled": !input.Enabled, "launcher_generation": gorm.Expr("launcher_generation + 1")}
 		if input.Enabled {
-			if !script.Enabled || script.EscrowClosingAt != nil || normalizeScriptScheme(script.Scheme) != "https" {
+			if !script.Enabled || script.EscrowClosingAt != nil || !scriptLauncherSchemeAllowed(script) {
 				return ErrScriptNotFound
 			}
 			if err := validateScriptLaunchActorWithDB(tx, script); err != nil {

@@ -29,7 +29,7 @@ func PublicScriptStartAddressWithDB(db *gorm.DB, host, path, capability string) 
 	if err != nil {
 		return "", err
 	}
-	if normalizeScriptScheme(script.Scheme) != "https" {
+	if !scriptLauncherSchemeAllowed(script) {
 		return "", ErrScriptNotFound
 	}
 	if capability != "" {
@@ -44,5 +44,5 @@ func PublicScriptStartAddressWithDB(db *gorm.DB, host, path, capability string) 
 		return "", errScriptFullAuthorizationInactive
 	}
 	path, _ = cleanScriptRequestPath(path)
-	return (&url.URL{Scheme: "https", Host: normalizeScriptLauncherHost(host), Path: path}).String(), nil
+	return (&url.URL{Scheme: normalizeScriptScheme(script.Scheme), Host: normalizeScriptLauncherHost(host), Path: path}).String(), nil
 }

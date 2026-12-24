@@ -11,7 +11,7 @@ import (
 // the URL does not issue an exchange token. The optional owner capability has
 // already been checked against this exact address before it can be echoed.
 func buildPublicScriptStart(address, capability string) string {
-	if !strings.HasPrefix(address, "https://") || strings.ContainsAny(address, "\r\n") {
+	if !service.ScriptLauncherAddressAllowed(address) || strings.ContainsAny(address, "\r\n") {
 		return ""
 	}
 	headers := "$q.Headers.Add('" + service.ScriptStartHeader + "','" + service.ScriptStartHeaderValue + "');"

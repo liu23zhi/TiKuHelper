@@ -58,6 +58,22 @@ func IsLocalSiteAuthority(authority string) bool {
 	return h == "localhost" || net.ParseIP(h).IsLoopback()
 }
 
+// IsPrivateScriptHost recognizes a local or LAN literal Host only. It never
+// resolves DNS, so a public name cannot opt itself into the loopback/LAN
+// HTTP launcher exception.
+func IsPrivateScriptHost(authority string) bool {
+	canonical := normalizeScriptLauncherHost(authority)
+	if canonical == "" {
+		return false
+	}
+	host := normalizePublicScriptHost(canonical)
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast())
+}
+
 // Explicit aliases and built-in local names retain their platform roots.
 func IsReservedScriptHostRoot(host, path string) bool {
 	if path != "" && path != "/" {

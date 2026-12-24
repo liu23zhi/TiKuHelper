@@ -12,25 +12,36 @@ import (
 
 func scriptEndOriginHash(address string) string {
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.User != nil {
+	if err != nil || u.User != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && !(scheme == "http" && IsPrivateScriptHost(u.Host)) {
 		return ""
 	}
 	host := normalizeScriptLauncherHost(u.Host)
 	if host == "" {
 		return ""
 	}
-	return hashScriptSecret("end-origin:https://" + host)
+	return hashScriptSecret("end-origin:" + scheme + "://" + host)
 }
 
 // EndScriptRunSessionWithDB never retires a slot by script ID alone. The
 // authenticated row's immutable ID fences both a late /end and a late
 // heartbeat from changing a replacement lease. Tickets and funding are
 // unaffected. An old lease without a pinned origin must time out normally.
-func EndScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, identity, clientIP, authority string) error {
+func EndScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, identity, clientIP, authority string, requestSchemes ...string) error {
 	scheme, token, ok := strings.Cut(authorization, " ")
 	host := normalizeScriptLauncherHost(authority)
 	if !ok || !strings.EqualFold(scheme, "Bearer") || !strings.HasPrefix(token, "sr_") ||
 		strings.ContainsAny(token, " \t\r\n") || !validScriptLeaseIdentity(identity) || host == "" {
+		return ErrScriptTokenInvalid
+	}
+	requestScheme := "https"
+	if len(requestSchemes) > 0 {
+		requestScheme = strings.ToLower(strings.TrimSpace(requestSchemes[0]))
+	}
+	if requestScheme != "https" && !(requestScheme == "http" && IsPrivateScriptHost(host)) {
 		return ErrScriptTokenInvalid
 	}
 	_, session, err := resolveScriptSession(db, authorization, identity, true, clientIP)
@@ -38,7 +49,7 @@ func EndScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, identity, 
 		return err
 	}
 	if session.LastHeartbeatAt == nil || session.SourceZoneHash == "" ||
-		subtle.ConstantTimeCompare([]byte(session.EndOriginHash), []byte(hashScriptSecret("end-origin:https://"+host))) != 1 {
+		subtle.ConstantTimeCompare([]byte(session.EndOriginHash), []byte(hashScriptSecret("end-origin:"+requestScheme+"://"+host))) != 1 {
 		return ErrScriptTokenInvalid
 	}
 	var count int64

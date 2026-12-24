@@ -119,6 +119,49 @@ export function buildScriptDownloadURL(record = {}) {
   return `${normalized.scheme}://${host}${path}`
 }
 
+function isPrivateIPv4(host) {
+  const parts = host.split('.')
+  if (parts.length !== 4 || parts.some(part => !/^(?:0|[1-9][0-9]{0,2})$/.test(part))) return false
+  const octets = parts.map(Number)
+  if (octets.some(value => value > 255)) return false
+  const [a, b] = octets
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168) || (a === 169 && b === 254)
+}
+
+function isPrivateIPv6(host) {
+  if (!host || host.includes('%')) return false
+  let name
+  try { name = new URL(`http://[${host}]`).hostname } catch { return false }
+  if (!name.startsWith('[') || !name.endsWith(']')) return false
+  const canonical = name.slice(1, -1)
+  if (canonical === '::1') return true
+  const first = Number.parseInt(canonical.split(':')[0], 16)
+  return Number.isInteger(first) && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80)
+}
+
+// Mirrors the server's literal-only exception. A public DNS name never becomes
+// local merely by resolving to a private address.
+export function isPrivateScriptHost(authority) {
+  if (typeof authority !== 'string') return false
+  const value = authority.trim().toLowerCase()
+  if (!value || /[\s"'\\/?#@%]/.test(value)) return false
+  const bracketed = /^\[([0-9a-f:.]+)\](?::([0-9]+))?$/.exec(value)
+  const plain = bracketed ? null : /^([a-z0-9.-]+)(?::([0-9]+))?$/.exec(value)
+  const match = bracketed || plain
+  if (!match) return false
+  if (match[2] !== undefined && !(Number(match[2]) >= 1 && Number(match[2]) <= 65535)) return false
+  if (bracketed) return isPrivateIPv6(bracketed[1])
+  const host = match[1].replace(/\.$/, '')
+  return host === 'localhost' || host.endsWith('.localhost') || isPrivateIPv4(host)
+}
+
+// Automatic long commands use an HTTP path on a private literal only when the
+// server did not choose the wildcard root form. Short grants stay HTTPS-only.
+export function isLocalHTTPLauncherRecord(record = {}) {
+  return record.scheme === 'http' && record.useWildcardDomain !== true && isPrivateScriptHost(record.baseDomain)
+}
+
 // The authenticated API constructs the launcher and controls whether the caller
 // may receive one. Do not reconstruct executable code from a draft, a URL, or
 // the legacy instruction field.
@@ -131,8 +174,10 @@ export function buildScriptCommand(record = {}) {
   const command = typeof record.command === 'string' ? record.command : ''
   if (command.length > 16384) return ''
   if (/^powershell -EncodedCommand [A-Za-z0-9+/]+={0,2}$/.test(command)) return command
-  if (/^powershell -c "iex\(irm https:\/\/(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:\/[A-Za-z0-9_~.-]+)* -MaximumRedirection 0 -TimeoutSec 15\)"$/.test(command)) return command
-  return /^powershell -c "iex\(irm https:\/\/(?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:\/[A-Za-z0-9_~.-]+)* -Headers @\{'X-Script-Launcher'='[A-Za-z0-9_-]{43}'\} -MaximumRedirection 0 -TimeoutSec 15\)"$/.test(command) ? command : ''
+  const plain = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)* -MaximumRedirection 0 -TimeoutSec 15\)"$/.exec(command)
+  const withHeader = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)* -Headers @\{'X-Script-Launcher'='[A-Za-z0-9_-]{43}'\} -MaximumRedirection 0 -TimeoutSec 15\)"$/.exec(command)
+  const match = plain || withHeader
+  return match && (match[1] === 'https' || isPrivateScriptHost(match[2])) ? command : ''
 }
 
 export function buildScriptShortCommand(record = {}, now = Date.now()) {

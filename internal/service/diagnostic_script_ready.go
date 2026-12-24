@@ -97,9 +97,13 @@ func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, auth
 		if err != nil {
 			return err
 		}
+		expectedEnd := hashScriptSecret("end-origin:https://" + host)
+		if expectedEnd != session.EndOriginHash && IsPrivateScriptHost(host) {
+			expectedEnd = hashScriptSecret("end-origin:http://" + host)
+		}
 		if session.ID != locator.ID || session.ScriptID != script.ID || session.UserID != script.UserID ||
 			session.AccessTokenID != script.AccessTokenID || session.SourceZoneHash == "" || session.LeaseSlot == nil ||
-			subtle.ConstantTimeCompare([]byte(session.EndOriginHash), []byte(hashScriptSecret("end-origin:https://"+host))) != 1 ||
+			subtle.ConstantTimeCompare([]byte(session.EndOriginHash), []byte(expectedEnd)) != 1 ||
 			*session.LeaseSlot != script.ID || session.ActivatedAt.IsZero() || !ScriptRunSessionUsableAt(session, time.Now()) {
 			return ErrAgreementProof
 		}

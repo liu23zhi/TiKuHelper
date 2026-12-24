@@ -780,7 +780,7 @@ func ScriptPublicPath(c *gin.Context) bool {
 func explicitPublicScriptStart(c *gin.Context) bool {
 	return c.Request.Method == http.MethodPost &&
 		c.GetHeader(service.ScriptStartHeader) == service.ScriptStartHeaderValue &&
-		(c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey))
+		(c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey) || service.IsPrivateScriptHost(c.Request.Host))
 }
 
 func servePublicScriptBootstrap(c *gin.Context) bool {
@@ -881,7 +881,7 @@ func buildScriptPayload(baseURL, shortCode, downloadURL, activationToken, encode
 
 func buildManagedScriptPayload(baseURL, downloadURL, sha256Hex, ticket, encodedConfig string, debugMode bool) (string, error) {
 	digest, err := hex.DecodeString(sha256Hex)
-	if err != nil || len(digest) != 32 || !strings.HasPrefix(baseURL, "https://") || !strings.HasPrefix(downloadURL, "/api/script-command/") {
+	if err != nil || len(digest) != 32 || !service.ScriptLauncherAddressAllowed(baseURL) || !strings.HasPrefix(downloadURL, "/api/script-command/") {
 		return "", errors.New("invalid managed script executable reference")
 	}
 	address := strings.TrimRight(baseURL, "/") + downloadURL
