@@ -1167,6 +1167,9 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 					"复制到 <code>cmd/adapter-service/dist/</code>，再重新 <code>go build</code>。</p>"))
 			return
 		}
+		// The hashed JS/CSS bundles are immutable, but the shell that names the
+		// current bundles must not be served from a stale cache after an upgrade.
+		c.Header("Cache-Control", "no-store")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", indexPage)
 	}
 	chain := append(gin.HandlersChain{webFallback}, apiRequestGuards()...)
