@@ -38,6 +38,14 @@ Windows 也可直接双击 `run.cmd`。
 
 ## 构建单文件 exe
 
+### Docker 镜像构建（自动）
+
+`docker compose build` 无需宿主机预先生成 exe，也不需要额外构建参数。`Dockerfile` 的 `userexam-builder` 阶段会安装 Wine 和 Windows x64 CPython 3.11（含 Tkinter），运行 `scripts/build-userexam-exe-wine.sh`，按 `requirements-build.txt` 的固定版本与 SHA-256 安装 PyInstaller，并把固定版本的 `apsw-sqlite3mc` 打入 `_vendor`。随后脚本在镜像内完成单文件 PE 打包，并把 exe 单独复制到空目录运行 `--selftest`，验证 SQLite3MC 加载与加密→解密往返后才交给最终镜像。
+
+该构建阶段固定使用 `linux/amd64`，因此在 arm64 宿主上需要可用的 x86-64 模拟（Docker Desktop 默认提供）。生成的 `dist/userexam-crypto.exe` 仍不入库，Docker 构建也不会读取宿主机的旧 exe。
+
+### Windows 本机构建（可选）
+
 ```powershell
 pwsh -File .\build-exe.ps1
 ```

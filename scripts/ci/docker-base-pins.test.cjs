@@ -4,24 +4,25 @@ const fs=require('node:fs'),path=require('node:path')
 const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
 const source=fs.readFileSync(path.join(root,'Dockerfile'),'utf8')
 const {checksums, packageRun, elasticRun} = require('./docker-runtime-contract.cjs')
-const expected={
-  "node:26-alpine": "sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5",
-  "golang:1.27.4": "sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666",
-  "ubuntu:24.04": "sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
-}
+const expected=[
+  {tag:"node:26-alpine",digest:"sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5",prefix:"",suffix:" AS builder1"},
+  {tag:"golang:1.27.4",digest:"sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666",prefix:"",suffix:" AS builder2"},
+  {tag:"ubuntu:24.04",digest:"sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",prefix:"--platform=linux/amd64 ",suffix:" AS userexam-builder"},
+  {tag:"ubuntu:24.04",digest:"sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",prefix:"",suffix:""}
+]
 const froms=source.split(/\r?\n/).filter(line=>/^FROM /i.test(line))
-for(const [i,[tag,digest]] of Object.entries(expected).entries()) {
- test('Docker base retains '+tag+' at the verified multiarch index digest',()=>{
-  assert.equal(froms.length,3)
-  const expectedSuffix=i===0?' AS builder1':i===1?' AS builder2':''
-  assert.equal(froms[i],'FROM '+tag+'@'+digest+expectedSuffix)
-  assert.match(digest,/^sha256:[0-9a-f]{64}$/)
-  assert.ok(!/--platform/i.test(froms[i]),'preserve platform selection, do not narrow to amd64 leaf')
+for(const [i,base] of expected.entries()) {
+ test('Docker stage '+(i+1)+' pins '+base.tag+' at the verified index digest',()=>{
+  assert.equal(froms.length,expected.length)
+  assert.equal(froms[i],'FROM '+base.prefix+base.tag+'@'+base.digest+base.suffix)
+  assert.match(base.digest,/^sha256:[0-9a-f]{64}$/)
+  if(i===2) assert.match(froms[i],/^FROM --platform=linux\/amd64 /,'only the Wine Windows-tool builder is fixed to amd64')
+  else assert.ok(!/--platform/i.test(froms[i]),'preserve platform selection for the main image and Go/Web builders')
  })
 }
 // A pin update must not change any executable instruction. Unlike hashing comments and
 // line wrapping, this diff names the exact changed stage/command. The reviewed contract
-// includes the frontend check before go build, the fail-closed tool option and runtime.
+// includes the frontend check before go build, Wine tool compilation and runtime.
 const approvedInstructions = [
   [
     "WORKDIR /build",
@@ -39,6 +40,13 @@ const approvedInstructions = [
     "RUN go build -ldflags \"-s -w -extldflags '-static'\" -o tiku-adapter ./cmd/adapter-service  && go build -ldflags \"-s -w\" -o container-gateway ./cmd/container-gateway"
   ],
   [
+    "ENV DEBIAN_FRONTEND=noninteractive  WINEPREFIX=/opt/wineprefix  WINEARCH=win64  WINEDEBUG=-all  WINEDLLOVERRIDES=mscoree,mshtml=  PYTHONUTF8=1",
+    "RUN dpkg --add-architecture i386  && apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl xvfb xauth wine wine64 wine32  && rm -rf /var/lib/apt/lists/*",
+    "COPY scripts/build-userexam-exe-wine.sh /build/scripts/",
+    "COPY tools/userexam-crypto/userexam_crypto.py tools/userexam-crypto/userexam_crypto.spec tools/userexam-crypto/requirements.txt tools/userexam-crypto/requirements-build.txt /build/tools/userexam-crypto/",
+    "RUN bash /build/scripts/build-userexam-exe-wine.sh"
+  ],
+  [
     "ENV TZ=Asia/Shanghai TIKU_BUNDLED=1",
     packageRun,
     "ARG TARGETARCH",
@@ -46,8 +54,8 @@ const approvedInstructions = [
     "COPY --from=builder2 /build/tiku-adapter /app/tiku-adapter",
     "COPY --from=builder2 /build/container-gateway /app/container-gateway",
     "RUN mkdir -p /app/nginx-extra /etc/nginx/ssl /usr/share/nginx/html /var/log/nginx /run/tiku-gateway",
-    "ARG WITH_USEREXAM_TOOL=1",
-    "RUN --mount=type=bind,source=tools/userexam-crypto/dist,target=/src,ro  if [ \"$WITH_USEREXAM_TOOL\" = \"1\" ]; then  test -s /src/userexam-crypto.exe || {  echo \"缺少脱机工具：请先运行 tools/userexam-crypto/build-exe.ps1 生成 dist/userexam-crypto.exe，\" >&2;  echo \"或显式声明 --build-arg WITH_USEREXAM_TOOL=0 以跳过内嵌（管理台会如实显示未部署）。\" >&2;  exit 1;  };  mkdir -p /app && cp /src/userexam-crypto.exe /app/userexam-crypto.exe  && chmod 0755 /app/userexam-crypto.exe;  else  echo \"WITH_USEREXAM_TOOL=0：跳过内嵌脱机工具，管理台将显示「未部署脱机工具」。\" >&2;  fi",
+    "COPY --from=userexam-builder /build/tools/userexam-crypto/dist/userexam-crypto.exe /app/userexam-crypto.exe",
+    "RUN test -s /app/userexam-crypto.exe && chmod 0755 /app/userexam-crypto.exe",
     "ENV USEREXAM_TOOL_PATH=/app/userexam-crypto.exe",
     "RUN mkdir -p /app/data",
     "EXPOSE 8060 8680 9043",
@@ -64,7 +72,20 @@ test('pinned stages retain their reviewed build, embed and runtime instructions 
   if (/^FROM /i.test(line)) stages.push([])
   else { assert.ok(stages.length, 'instruction before first stage'); stages.at(-1).push(line) }
  }
- assert.deepEqual(stages, approvedInstructions)
+  assert.deepEqual(stages, approvedInstructions)
+})
+
+test('Windows tool is compiled from source inside Docker, not copied from the host', () => {
+  assert.doesNotMatch(source, /WITH_USEREXAM_TOOL/)
+  assert.doesNotMatch(source, /source=tools\/userexam-crypto\/dist/)
+  const script = fs.readFileSync(path.join(root, 'scripts/build-userexam-exe-wine.sh'), 'utf8')
+  const pins = fs.readFileSync(path.join(root, 'tools/userexam-crypto/requirements-build.txt'), 'utf8')
+  assert.match(source, /^COPY --from=userexam-builder \/build\/tools\/userexam-crypto\/dist\/userexam-crypto\.exe /m)
+  assert.match(script, /^PYTHON_INSTALLER_SHA256=[0-9a-f]{64}$/m)
+  assert.match(script, /--require-hashes/)
+  assert.match(script, /--selftest/)
+  assert.match(pins, /^pyinstaller==6\.22\.3 /m)
+  assert.match(pins, /--hash=sha256:[0-9a-f]{64}/)
 })
 
 test('both bundled ES archives have distinct SHA-512 pins and stay off the exposed port list', () => {

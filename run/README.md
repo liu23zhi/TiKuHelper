@@ -8,17 +8,17 @@
 
 1. 选择数据库。保持 `SQL_DSN: "sqlite:data/tiku.db"` 即使用当前目录的 `data/tiku.db`。外接 MySQL、MariaDB、PostgreSQL 时提前建库并授权，只需修改 Compose 中的 `SQL_DSN`。连接示例与高级变量见[配置说明](../configs/README.md)。
 2. 准备日志目录。Linux 或 WSL 的 POSIX 文件系统使用 `./prepare-log-storage.sh`。Windows Docker Desktop 共享目录请按[Windows 直接挂载](#windows-docker-desktop-直接挂载)设置访问权限。
-3. 选择是否内嵌 Windows 脱机工具。默认构建要求 `../tools/userexam-crypto/dist/userexam-crypto.exe` 已存在，构建方法见[脱机工具说明](../tools/userexam-crypto/README.md)。如仅需题库服务，使用下面的命令明确跳过，管理台会提示该工具未部署。
+3. 首次构建会自动从源码编译并内嵌 Windows 管理员脱机工具，无需在宿主机预先生成 `userexam-crypto.exe`，也不需要额外的构建参数。工具内容与 Windows 本机构建说明见[脱机工具说明](../tools/userexam-crypto/README.md)。
 
 ```bash
 docker compose config --quiet
-docker compose build --build-arg WITH_USEREXAM_TOOL=0 tikuhelper
+docker compose build tikuhelper
 docker compose up -d --no-build
 docker compose ps
 docker compose exec -T tikuhelper /app/container-gateway --healthcheck
 ```
 
-已准备脱机工具时，可将构建和启动两步合并为 `docker compose up -d --build`。构建需下载与 amd64 或 arm64 匹配的 Elasticsearch 8.19.26 压缩包并核对 SHA-512。
+构建也可与启动合并为 `docker compose up -d --build`。构建会下载与 amd64 或 arm64 匹配的 Elasticsearch 8.19.26 压缩包并核对 SHA-512。脱机工具由固定的 `linux/amd64` 构建阶段通过 Wine 编译，在 arm64 宿主上构建时需启用 x86-64 模拟（Docker Desktop 默认提供；独立 Buildx 环境需配置 binfmt）。
 
 4. 新库内置账号为 `admin`，初始密码为 `123456`。首次登录并完成必要的协议流程后，仍使用公开初始密码的管理员可选择「修改并重新登录」或「暂时跳过」。关闭弹窗也会记录已提示。建议在对外开放前完成改密。重启和升级保留已有密码。首次改密时首尾空格也属于密码，按完整输入校验 72 字节上限。
 5. 在「系统设置」确认站点和可信代理，在「默认账号配置」核对调用开关和价格。需要 HTTPS 时将匹配的证书与私钥放入 `nginx/ssl/`，并核对实际域名、证书链和有效期。
@@ -87,7 +87,7 @@ Elasticsearch 以非特权账号在同一容器内运行，初始堆为 512 MiB�
 
 默认 Compose 直接把当前目录的 `logs` 挂载到 `/app/logs`。应用日志、诊断回执、保留设置、JSONL 文件和设备状态快照都保存在这个宿主机目录。启动前请在 Windows 文件夹的“安全”选项中限制读写权限，只允许服务运行账号和受信任的管理员访问。使用本机磁盘，避免网络盘、同步盘和多人写入同一份 SQLite 文件。
 
-在部署目录打开 PowerShell，已准备脱机工具时可以创建缺失的目录并启动。若未准备工具，创建目录后改用上文的跳过内嵌构建命令。已有部署升级前先停服务并备份 `data` 和 `logs`。
+在部署目录打开 PowerShell，创建缺失的目录后即可构建并启动；脱机工具会在首次构建时自动编译。已有部署升级前先停服务并备份 `data` 和 `logs`。
 
 ```powershell
 New-Item -ItemType Directory -Force .\logs | Out-Null

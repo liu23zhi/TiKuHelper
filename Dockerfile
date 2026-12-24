@@ -31,6 +31,31 @@ RUN go build -ldflags "-s -w -extldflags '-static'" -o tiku-adapter ./cmd/adapte
  && go build -ldflags "-s -w" -o container-gateway ./cmd/container-gateway
 
 
+# Windows 管理员脱机工具（单文件 exe）在 Linux 构建机内自动编译。
+#
+# PyInstaller 不能交叉编译：这里用 Wine 运行真正的 Windows x64 CPython 3.11、
+# PyInstaller 和 SQLite3MC，再从源码打包并运行 --selftest。最终镜像只接收生成的
+# exe，不在运行时执行它。构建阶段固定为 amd64（在 arm64 构建机上需启用 amd64 模拟），
+# 主镜像仍沿用下方多架构基础镜像的默认平台选择。
+FROM --platform=linux/amd64 ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS userexam-builder
+ENV DEBIAN_FRONTEND=noninteractive \
+    WINEPREFIX=/opt/wineprefix \
+    WINEARCH=win64 \
+    WINEDEBUG=-all \
+    WINEDLLOVERRIDES=mscoree,mshtml= \
+    PYTHONUTF8=1
+
+# 官方 Python 安装器需要 32 位引导程序，运行时又是 64 位；两者缺一不可。
+RUN dpkg --add-architecture i386 \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xvfb xauth wine wine64 wine32 \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/build-userexam-exe-wine.sh /build/scripts/
+COPY tools/userexam-crypto/userexam_crypto.py tools/userexam-crypto/userexam_crypto.spec tools/userexam-crypto/requirements.txt tools/userexam-crypto/requirements-build.txt /build/tools/userexam-crypto/
+RUN bash /build/scripts/build-userexam-exe-wine.sh
+
+
 FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
 ENV TZ=Asia/Shanghai TIKU_BUNDLED=1
 RUN apt-get update \
@@ -59,52 +84,19 @@ RUN mkdir -p /app/nginx-extra /etc/nginx/ssl /usr/share/nginx/html /var/log/ngin
 
 # --- 考试客户端 DB 脱机工具（管理员专用）内嵌到镜像 -------------------------
 #
-# 这个 exe 是 PyInstaller 打的**单文件 Windows PE**（约 14.8 MB，自带 Python
-# 运行时与 SQLite3MC 原生扩展），管理员下载到本机双击即可用，无需装 Python。
-# 服务端从不执行它，只把它原样发出去（controller/user_exam_tool.go:137
-# `http.ServeContent`），所以宿主是 alpine/Linux 也不影响。
+# 由 userexam-builder 从源码自动生成：PyInstaller 单文件 Windows PE，内含
+# CPython、Tkinter 与 SQLite3MC 原生扩展，约 14 MB。管理员下载到 Windows 本机
+# 即可使用，无需安装 Python。服务端只读取并下发文件，不在 Linux 容器里执行它。
 #
-# 它**不进 git**：.gitignore:56 排除 tools/userexam-crypto/dist/*（15 MB 的
-# 二进制放进去会永久污染历史，且每次重建都产生新 blob）。因此镜像构建前必须
-# 先在宿主机跑一次 `tools/userexam-crypto/build-exe.ps1` 产出该文件。
-#
-# 缺失时的处置由 ARG WITH_USEREXAM_TOOL 决定（默认 1 = 要求存在）：
-#
-#   1（默认，本地/发布构建）→ 缺 exe 直接失败，不产出「管理台显示未部署」的假成功镜像。
-#   0（CI 的 docker 作业）  → 跳过内嵌，镜像照常构建，管理台如实显示「未部署脱机工具」。
-#
-# 为什么需要 0：exe 由 PyInstaller 在 **Windows** 上构建（build-exe.ps1 明确要求
-# 64 位 CPython 3.11 + PyInstaller 6.x），Linux runner 造不出来；而 exe 又被
-# .gitignore 排除，checkout 后必然不存在。若只有「必须有」一种行为，CI 的 docker
-# 作业会永久红 —— 那是假红，比跳过更糟（会训练人忽略这条）。
-ARG WITH_USEREXAM_TOOL=1
-
-# COPY 不能条件化，所以用 shell 完成三件事：判断、复制、权限。
-# 目录先建好，保证 ARG=0 时 ENV 指向的路径存在性检查不会误报（文件仍不存在的语义正确）。
-RUN --mount=type=bind,source=tools/userexam-crypto/dist,target=/src,ro \
-    if [ "$WITH_USEREXAM_TOOL" = "1" ]; then \
-        test -s /src/userexam-crypto.exe || { \
-            echo "缺少脱机工具：请先运行 tools/userexam-crypto/build-exe.ps1 生成 dist/userexam-crypto.exe，" >&2; \
-            echo "或显式声明 --build-arg WITH_USEREXAM_TOOL=0 以跳过内嵌（管理台会如实显示未部署）。" >&2; \
-            exit 1; \
-        }; \
-        mkdir -p /app && cp /src/userexam-crypto.exe /app/userexam-crypto.exe \
-        && chmod 0755 /app/userexam-crypto.exe; \
-    else \
-        echo "WITH_USEREXAM_TOOL=0：跳过内嵌脱机工具，管理台将显示「未部署脱机工具」。" >&2; \
-    fi
+# 构建阶段已在隔离目录跑过 --selftest；这里再次校验文件非空，避免只拷贝进一个
+# 空壳。exe 不进 git，也不从宿主机 tools/userexam-crypto/dist 读取旧产物。
+COPY --from=userexam-builder /build/tools/userexam-crypto/dist/userexam-crypto.exe /app/userexam-crypto.exe
+RUN test -s /app/userexam-crypto.exe && chmod 0755 /app/userexam-crypto.exe
 
 # USEREXAM_TOOL_PATH 指向镜像内路径后，管理台「未部署脱机工具（未配置
 # USEREXAM_TOOL_PATH）」的提示消失，变为「已部署 + 版本号 + SHA-256」。
 # 运维仍可用 `-e USEREXAM_TOOL_PATH=/…` 覆盖成自己构建的 exe
 # （controller/user_exam_tool.go:35 里 os.Getenv 优先，环境变量覆盖有效）。
-# 这里不需要让路径跟着 WITH_USEREXAM_TOOL 走：
-#
-# describeUserExamTool（controller/user_exam_tool.go:116-131）的判定是
-#   路径为空        → Reason="未配置 USEREXAM_TOOL_PATH"，Available=false
-#   os.Open 失败    → Reason="脱机工具不可读"，Available=false
-# 两种情况都是 Available=false，前端都会如实显示「未部署」。所以 ARG=0 时
-# 路径指向不存在的文件**不会**造成假「已部署」——判定读的是文件本身，不是路径非空。
 ENV USEREXAM_TOOL_PATH=/app/userexam-crypto.exe
 
 # --- favicon：默认用前端内嵌版本，外部覆盖需显式启用 ------------------------

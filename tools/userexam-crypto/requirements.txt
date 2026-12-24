@@ -10,4 +10,5 @@
 # script and build-exe.ps1 will find it (see _resource_root()).
 #
 # Plain `apsw` does NOT provide encryption; the tool rejects it at startup.
-apsw-sqlite3mc==3.54.0.0
+apsw-sqlite3mc==3.54.0.0 \
+    --hash=sha256:bc3f96fbeb72bd0fc3d67d919e3b89f4f45a945bf5959daf5f7b84ba1c06b915
