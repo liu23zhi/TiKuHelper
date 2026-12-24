@@ -1133,6 +1133,34 @@ func ExchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string) (ScriptExch
 	return result, err
 }
 
+// PreflightScriptExchangeTokenWithDB verifies that the one-time exchange
+// token could currently produce a launch payload for a free single-device
+// slot, then rolls the whole exchange back. The authoritative exchange still
+// runs afterwards; older native builds also receive this gate because their
+// final payload is fetched from this server.
+func PreflightScriptExchangeTokenWithDB(db *gorm.DB, shortCode, token string) error {
+	if db == nil {
+		return errors.New("数据库未初始化")
+	}
+	tx := db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	result, exchangeErr := ExchangeScriptTokenWithDB(tx, shortCode, token)
+	var busyErr error
+	if exchangeErr == nil {
+		busyErr = claimScriptLeaseSlot(tx, result.ScriptID, time.Now())
+	}
+	rollbackErr := tx.Rollback().Error
+	if exchangeErr != nil {
+		return exchangeErr
+	}
+	if busyErr != nil {
+		return busyErr
+	}
+	return rollbackErr
+}
+
 func verifyScriptAgreement(tx *gorm.DB, signature *ScriptAgreementAcceptance) (int64, error) {
 	if signature == nil || !signature.Accepted {
 		return 0, ErrScriptAgreementRequired
@@ -1376,8 +1404,10 @@ func BuildManagedScriptTextLoader(address, header, credential string) string {
 	}
 	quote := func(value string) string { return strings.ReplaceAll(value, "'", "''") }
 	return "$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
-		"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$q.GetResponse();" +
-		"try{if([int]$r.StatusCode -ne 200){throw 'Script response rejected'};$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};iex $body"
+		"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;" +
+		"try{$r=$q.GetResponse()}catch{$r=$_.Exception.Response};if(!$r){throw 'Script response rejected'};" +
+		"try{$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};" +
+		"if([int]$r.StatusCode -ne 200){if($body -match '\"message\":\"([^\"]+)\"'){throw $Matches[1]};throw 'Script response rejected'};iex $body"
 }
 
 // Display configuration cannot grant access. If it is unreadable, omit the

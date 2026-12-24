@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"gorm.io/gorm"
 )
@@ -95,6 +96,100 @@ func TestManagedScriptTLSActivationAndHeartbeatWire(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != 401 {
 		t.Fatalf("wrong run identity returned %d", response.StatusCode)
+	}
+}
+
+func TestManagedScriptActivationPreflightDoesNotConsumeAndReportsBusy(t *testing.T) {
+	db, owner, _, version := localHTTPControllerFixture(t)
+	item, err := createSignedScriptFixture(t, db, owner, service.CreateUserScriptInput{
+		Name: "activation preflight", VersionID: version.ID, BillingMode: entity.ScriptBillingModeEscrow,
+		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "preflight.example", HTTPS: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address, err := url.Parse(item.DownloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activationTicket := func() string {
+		t.Helper()
+		grant, err := service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, address.Host, address.Path, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exchanged, err := service.ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return exchanged.ActivationToken
+	}
+	router := gin.New()
+	if err := router.SetTrustedProxies(nil); err != nil {
+		t.Fatal(err)
+	}
+	router.POST("/api/script-command/:shortCode/activate", ActivateScriptRunSession)
+	router.GET("/api/script-command/:shortCode/exchange-script", ScriptExchangeScript)
+	post := func(token, identity, suffix string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"activationToken": token, "identity": identity, "durationMinutes": 1})
+		req := httptest.NewRequest(http.MethodPost, "http://preflight.example/api/script-command/"+item.ShortCode+"/activate"+suffix, strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "127.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	first := activationTicket()
+	firstIdentity := strings.Repeat("ef", 32)
+	preflight := post(first, firstIdentity, "?preflight=1")
+	if preflight.Code != http.StatusNoContent || preflight.Body.Len() != 0 {
+		t.Fatalf("available preflight returned %d with body %q", preflight.Code, preflight.Body.String())
+	}
+	var tickets int64
+	if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ? AND purpose = ? AND used_at IS NOT NULL", item.ID, "activation").Count(&tickets).Error; err != nil || tickets != 0 {
+		t.Fatalf("preflight consumed a ticket: count=%d err=%v", tickets, err)
+	}
+	var sessions int64
+	if err := db.Model(&entity.ScriptRunSession{}).Where("script_id = ?", item.ID).Count(&sessions).Error; err != nil || sessions != 0 {
+		t.Fatalf("preflight created a session: count=%d err=%v", sessions, err)
+	}
+	actual := post(first, firstIdentity, "")
+	var grant service.ScriptRunSessionGrant
+	if actual.Code != http.StatusOK || json.Unmarshal(actual.Body.Bytes(), &grant) != nil || grant.Token == "" {
+		t.Fatalf("authoritative activation after preflight returned %d: %s", actual.Code, actual.Body.String())
+	}
+	blockedExchange, err := service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, address.Host, address.Path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchangeReq := httptest.NewRequest(http.MethodGet, "http://preflight.example/api/script-command/"+item.ShortCode+"/exchange-script", nil)
+	exchangeReq.Header.Set("X-Script-Token", blockedExchange.Token)
+	exchangeRec := httptest.NewRecorder()
+	router.ServeHTTP(exchangeRec, exchangeReq)
+	if exchangeRec.Code != http.StatusConflict || !strings.Contains(exchangeRec.Body.String(), `"code":"SCRIPT_DEVICE_BUSY"`) ||
+		!strings.Contains(exchangeRec.Body.String(), "该脚本已有设备在线") {
+		t.Fatalf("busy final payload returned %d: %s", exchangeRec.Code, exchangeRec.Body.String())
+	}
+	if _, err := service.ExchangeScriptTokenWithDB(db, item.ShortCode, blockedExchange.Token); err != nil {
+		t.Fatalf("busy final payload consumed the exchange token: %v", err)
+	}
+	second := activationTicket()
+	var unusedBefore int64
+	if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ? AND used_at IS NULL AND purpose = ?", item.ID, "activation").Count(&unusedBefore).Error; err != nil {
+		t.Fatal(err)
+	}
+	busy := post(second, strings.Repeat("fa", 32), "?preflight=1")
+	if busy.Code != http.StatusConflict || !strings.Contains(busy.Body.String(), `"code":"SCRIPT_DEVICE_BUSY"`) ||
+		!strings.Contains(busy.Body.String(), "该脚本已有设备在线") {
+		t.Fatalf("busy preflight returned %d: %s", busy.Code, busy.Body.String())
+	}
+	var unused int64
+	if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ? AND used_at IS NULL AND purpose = ?", item.ID, "activation").Count(&unused).Error; err != nil || unused != unusedBefore {
+		t.Fatalf("busy preflight changed ticket state: unused=%d before=%d err=%v", unused, unusedBefore, err)
+	}
+	if err := db.Model(&entity.ScriptRunSession{}).Where("script_id = ?", item.ID).Count(&sessions).Error; err != nil || sessions != 1 {
+		t.Fatalf("busy preflight changed sessions: count=%d err=%v", sessions, err)
 	}
 }
 

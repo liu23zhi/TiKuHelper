@@ -232,6 +232,11 @@ func TestManagedScriptLauncherLimitsCredentialsAndVerifiesEXE(t *testing.T) {
 	if !strings.Contains(bootstrap, "AllowAutoRedirect=$false") {
 		t.Fatal("bootstrap must reject redirect before carrying the owner capability")
 	}
+	for _, want := range []string{"$_.Exception.Response", `if($body -match '"message":"([^"]+)"'){throw $Matches[1]}`, "throw 'Script response rejected'"} {
+		if !strings.Contains(bootstrap, want) {
+			t.Fatalf("bootstrap must surface the server denial message without starting the downloaded executable: missing %q", want)
+		}
+	}
 	// These are synthetic scripts only. An external fixture can parse their
 	// PowerShell syntax without executing any downloads or child programs.
 	t.Log("MANAGED_PAYLOAD_B64", base64.StdEncoding.EncodeToString([]byte(payload)))

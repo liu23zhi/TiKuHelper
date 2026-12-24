@@ -541,6 +541,16 @@ func ActivateScriptRunSession(c *gin.Context) {
 			}
 		}
 	}
+	preflight := c.Query("preflight") == "1"
+	if preflight {
+		err := service.PreflightLeasedScriptRunSessionWithDB(scriptDB(), c.Param("shortCode"), activationToken, identity, c.ClientIP(), durationMinutes)
+		if err != nil {
+			writeScriptError(c, err, "脚本预检失败")
+			return
+		}
+		c.Status(http.StatusNoContent)
+		return
+	}
 	grant, err := service.ActivateLeasedScriptRunSessionWithDB(scriptDB(), c.Param("shortCode"), activationToken, identity, c.ClientIP(), durationMinutes)
 	if err != nil {
 		writeScriptError(c, err, "脚本运行会话激活失败")
@@ -601,6 +611,10 @@ func ScriptExchangeScript(c *gin.Context) {
 		return
 	}
 	shortCode := c.Param("shortCode")
+	if err := service.PreflightScriptExchangeTokenWithDB(scriptDB(), shortCode, token); err != nil {
+		writeScriptError(c, err, "脚本兑换令牌无效")
+		return
+	}
 	result, err := service.ExchangeScriptTokenWithDB(scriptDB(), shortCode, token)
 	if err != nil {
 		writeScriptError(c, err, "脚本兑换令牌无效")

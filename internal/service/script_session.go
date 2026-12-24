@@ -28,6 +28,28 @@ func ActivateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 	return activateScriptRunSessionWithDB(db, shortCode, activationToken, identity, nil)
 }
 
+// PreflightLeasedScriptRunSessionWithDB runs the same validation, quota and
+// single-device checks as a managed activation inside a transaction that is
+// always rolled back. It consumes no ticket, counts no run and creates no
+// lease. Success is only a point-in-time answer: the caller must still use the
+// authoritative activation after starting the client. This lets the native
+// host reject an already-online script before launching an exam client.
+func PreflightLeasedScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, identity, clientIP string, durationMinutes int) error {
+	if db == nil {
+		return errors.New("数据库不可用")
+	}
+	tx := db.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	_, activationErr := ActivateLeasedScriptRunSessionWithDB(tx, shortCode, activationToken, identity, clientIP, durationMinutes)
+	rollbackErr := tx.Rollback().Error
+	if activationErr != nil {
+		return activationErr
+	}
+	return rollbackErr
+}
+
 func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, identity string, lease *scriptRunLeaseRequest) (ScriptRunSessionGrant, error) {
 	shortCode = strings.TrimSpace(shortCode)
 	activationToken = strings.TrimSpace(activationToken)
