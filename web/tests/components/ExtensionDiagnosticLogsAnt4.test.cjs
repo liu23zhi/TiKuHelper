@@ -55,9 +55,43 @@ test('diagnostic console describes all clients without changing receipt endpoint
   const heading = w.get('h1').text()
   t.diagnostic('页面标题：' + heading)
   assert.equal(heading, '客户端诊断日志')
-  assert.match(w.text(), /查看各账号、设备和每次启动的诊断事件。客户端不上传页面正文、请求内容或凭据。/)
+  assert.match(w.text(), /查看各账号、设备的诊断事件，并可打开每次脚本\/考试运行的完整原生客户端日志。客户端不上传页面正文、请求内容或凭据。/)
   assert.match(w.get('thead').text(), /客户端版本/)
   assert.match(w.get('label[for="extension-log-enabled"]').text(), /启用客户端日志回传/)
+})
+
+test('complete run logs load on demand and open the full text for one launch', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  const launch = '80c9548d-8a88-4e9b-abd3-22e57b9b67ac'
+  const text = [
+    '2026-12-25T09:00:00.000Z [info] [start] Native host started',
+    '2026-12-25T09:00:01.000Z [info] [launch] Owned client started',
+    '2026-12-25T09:01:00.000Z [warn] [session] CDP connection closed; retry scheduled',
+    '2026-12-25T09:02:00.000Z [info] [stop] client-exit',
+    '',
+  ].join('\n')
+  const entry = { id: 41, user_id: 9, mode: 'native_exam', device_id: 'h:' + 'a'.repeat(64), launch_id: launch,
+    version: '6.3.0', bytes: Buffer.byteLength(text), lines: 4, truncated: false,
+    started_at: '2026-12-25T09:00:00Z', received_at: '2026-12-25T09:02:01Z' }
+  respond = c => {
+    if (c.path === base + '/run-logs') return status({ entries: [entry], next_cursor: '' })
+    if (c.path === base + '/run-logs/41') return status({ ...entry, text })
+    assert.equal(c.path, receipts)
+    return status({ entries: [], next_cursor: '' })
+  }
+  const w = await open()
+  assert.equal(calls.filter(c => c.path.startsWith(base + '/run-logs')).length, 0, 'full logs load only on an explicit action')
+  await by(w, 'refresh-run-logs').trigger('click'); await settle()
+  assert.equal(calls.filter(c => c.path === base + '/run-logs').length, 1)
+  assert.equal(calls.at(-1).params.limit, 50)
+  assert.match(w.text(), /4 行 · \d+ 字节/)
+  assert.match(w.text(), /原生考试运行/)
+  assert.match(w.text(), /完整/)
+  await by(w, 'view-run-log').trigger('click'); await settle()
+  const log = await (async () => { let last; for (let i = 0; i < 20 && !last; i++) { await settle(); last = document.querySelector('.ant-modal pre') } return last })()
+  assert.ok(log, 'the full log modal shows a preformatted body')
+  assert.equal(log.textContent, text)
+  assert.match(document.querySelector('.ant-modal').textContent, /客户端 6\.3\.0/)
 })
 
 test('administrator pages real structured events and refreshes without changing settings', async () => {

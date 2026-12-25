@@ -1,0 +1,168 @@
+package service
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const MaxClientRunLogTextBytes = 2 * 1024 * 1024
+
+var (
+	ErrClientRunLogInvalid  = errors.New("客户端运行日志格式无效")
+	ErrClientRunLogConflict = errors.New("该次运行已经保存了另一份客户端日志")
+)
+
+type ClientRunLogFilter struct {
+	UserID   int32
+	Mode     string
+	DeviceID string
+	LaunchID string
+}
+
+type ClientRunLogSummary struct {
+	ID         int64     `json:"id"`
+	UserID     int32     `json:"user_id"`
+	Mode       string    `json:"mode"`
+	DeviceID   string    `json:"device_id"`
+	LaunchID   string    `json:"launch_id"`
+	Version    string    `json:"version"`
+	Bytes      int       `json:"bytes"`
+	Lines      int       `json:"lines"`
+	Truncated  bool      `json:"truncated"`
+	StartedAt  time.Time `json:"started_at"`
+	ReceivedAt time.Time `json:"received_at"`
+}
+
+type ClientRunLogDetail struct {
+	ClientRunLogSummary
+	Text string `json:"text"`
+}
+
+func clientRunLogSummary(log entity.ClientRunLog) ClientRunLogSummary {
+	return ClientRunLogSummary{
+		ID: log.ID, UserID: log.UserID, Mode: log.Mode, DeviceID: log.DeviceKey, LaunchID: log.LaunchID,
+		Version: log.Version, Bytes: log.ByteCount, Lines: log.LineCount, Truncated: log.Truncated,
+		StartedAt: log.StartedAt, ReceivedAt: log.ReceivedAt,
+	}
+}
+
+func normalizeClientRunLogDeviceID(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return ""
+	}
+	return "h:" + strings.TrimPrefix(value, "h:")
+}
+
+// SaveScriptClientRunLogWithDB persists exactly one complete host log for an
+// authorized script run. The owner/device/launch are derived by the caller
+// from the live leased session, never accepted from the request body.
+func SaveScriptClientRunLogWithDB(db *gorm.DB, grant ScriptReadyGrant, version, text string, truncated bool) error {
+	if db == nil || grant.Owner <= 0 || grant.Launch == "" || grant.Device == "" || grant.ActivatedAt.IsZero() {
+		return ErrClientRunLogInvalid
+	}
+	if strings.TrimSpace(version) == "" || len(version) > 32 || len(text) == 0 || len(text) > MaxClientRunLogTextBytes ||
+		strings.IndexByte(text, 0) >= 0 {
+		return ErrClientRunLogInvalid
+	}
+	digest := sha256.Sum256([]byte(text))
+	entry := entity.ClientRunLog{
+		UserID: grant.Owner, Mode: extensionlogs.ModeExam, LaunchID: grant.Launch,
+		DeviceKey: extensionlogs.ReceiptDeviceID(grant.Device), Version: version, Text: text,
+		ContentHash: hex.EncodeToString(digest[:]), ByteCount: len(text),
+		LineCount: lineCount(text), Truncated: truncated,
+		StartedAt: grant.ActivatedAt.UTC(), ReceivedAt: time.Now().UTC(),
+	}
+	result := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}, {Name: "mode"}, {Name: "launch_id"}},
+		DoNothing: true,
+	}).Create(&entry)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	var existing entity.ClientRunLog
+	if err := db.Where("user_id = ? AND mode = ? AND launch_id = ?", entry.UserID, entry.Mode, entry.LaunchID).First(&existing).Error; err != nil {
+		return err
+	}
+	if existing.ContentHash != entry.ContentHash {
+		return ErrClientRunLogConflict
+	}
+	return nil
+}
+
+func lineCount(text string) int {
+	if text == "" {
+		return 0
+	}
+	n := strings.Count(text, "\n")
+	if !strings.HasSuffix(text, "\n") {
+		n++
+	}
+	return n
+}
+
+func ListClientRunLogsWithDB(db *gorm.DB, filter ClientRunLogFilter, limit int, beforeID int64) ([]ClientRunLogSummary, int64, error) {
+	if db == nil || limit < 1 || limit > 100 {
+		return nil, 0, ErrClientRunLogInvalid
+	}
+	q := db.Model(&entity.ClientRunLog{}).
+		Select("id, user_id, mode, launch_id, device_key, version, byte_count, line_count, truncated, started_at, received_at")
+	if filter.UserID > 0 {
+		q = q.Where("user_id = ?", filter.UserID)
+	}
+	if filter.Mode != "" {
+		q = q.Where("mode = ?", filter.Mode)
+	}
+	if device := normalizeClientRunLogDeviceID(filter.DeviceID); device != "" {
+		q = q.Where("device_key = ?", device)
+	}
+	if launch := strings.ToLower(strings.TrimSpace(filter.LaunchID)); launch != "" {
+		q = q.Where("launch_id = ?", launch)
+	}
+	if beforeID > 0 {
+		q = q.Where("id < ?", beforeID)
+	}
+	var rows []entity.ClientRunLog
+	if err := q.Order("id DESC").Limit(limit + 1).Find(&rows).Error; err != nil {
+		return nil, 0, err
+	}
+	next := int64(0)
+	if len(rows) > limit {
+		rows = rows[:limit]
+		next = rows[len(rows)-1].ID
+	}
+	result := make([]ClientRunLogSummary, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, clientRunLogSummary(row))
+	}
+	return result, next, nil
+}
+
+func ReadClientRunLogWithDB(db *gorm.DB, id int64) (ClientRunLogDetail, error) {
+	if db == nil || id <= 0 {
+		return ClientRunLogDetail{}, gorm.ErrRecordNotFound
+	}
+	var row entity.ClientRunLog
+	if err := db.First(&row, id).Error; err != nil {
+		return ClientRunLogDetail{}, err
+	}
+	return ClientRunLogDetail{ClientRunLogSummary: clientRunLogSummary(row), Text: row.Text}, nil
+}
+
+func PruneClientRunLogsWithDB(db *gorm.DB, cutoff time.Time) error {
+	if db == nil || cutoff.IsZero() {
+		return nil
+	}
+	return db.Where("received_at < ?", cutoff).Delete(&entity.ClientRunLog{}).Error
+}

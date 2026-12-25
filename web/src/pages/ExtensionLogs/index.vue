@@ -1,12 +1,42 @@
 <template>
   <div class="console-page extension-logs-page">
-    <ConsolePageHeading title="客户端诊断日志" description="查看各账号、设备和每次启动的诊断事件。客户端不上传页面正文、请求内容或凭据。">
+    <ConsolePageHeading title="客户端诊断日志" description="查看各账号、设备的诊断事件，并可打开每次脚本/考试运行的完整原生客户端日志。客户端不上传页面正文、请求内容或凭据。">
       <template #actions>
-        <a-button v-if="authorized" data-action="refresh" :disabled="reading" :loading="reading" :onClick="owned(refresh)">刷新日志</a-button>
+        <a-button v-if="authorized" data-action="refresh" :disabled="reading" :loading="reading" :onClick="owned(refreshAll)">刷新日志</a-button>
       </template>
     </ConsolePageHeading>
     <p v-if="!authorized" role="status">仅当前有效的管理员账号可查看客户端诊断日志。</p>
     <div v-else :key="generation" class="extension-log-panels">
+      <ConsolePanel title="完整运行日志" description="每次脚本/考试运行保存一份完整的原生客户端日志，可查看该次运行从启动到退出的全部记录。列表沿用下方“诊断事件”的筛选条件。">
+        <div class="run-log-toolbar">
+          <a-button data-action="refresh-run-logs" :disabled="runLogReading" :loading="runLogReading" :onClick="owned(refreshRunLogs)">刷新完整日志</a-button>
+          <span class="hint">旧客户端仅上报启动回执，没有完整日志；新客户端完成一次脚本运行后上传。</span>
+        </div>
+        <p v-if="runLogError" role="alert">{{ runLogError }}</p>
+        <p v-if="runLogReading && !runLogs.length" role="status">正在读取完整运行日志…</p>
+        <p v-else-if="runLogLoaded && !runLogs.length && !runLogError" role="status">暂无完整运行日志。</p>
+        <div v-if="runLogs.length" class="extension-log-table" tabindex="0" aria-label="完整客户端运行日志表格，可横向滚动">
+          <table>
+            <caption class="sr-only">完整客户端运行日志，最新接收的在前</caption>
+            <thead><tr><th scope="col">接收时间</th><th scope="col">开始时间</th><th scope="col">用户 ID</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">日志大小</th><th scope="col">完整性</th><th scope="col">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="entry in runLogs" :key="entry.id" :data-run-log-id="entry.id">
+                <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
+                <td><time :datetime="entry.started_at">{{ displayTime(entry.started_at) }}</time></td>
+                <td>{{ entry.user_id }}</td>
+                <td><DiagnosticIdentifier label="设备 ID" :value="entry.device_id" /></td>
+                <td>{{ modeLabel(entry.mode) }}</td>
+                <td><DiagnosticIdentifier label="启动 ID" :value="entry.launch_id" /></td>
+                <td>{{ entry.version }}</td>
+                <td>{{ entry.lines }} 行 · {{ entry.bytes }} 字节</td>
+                <td>{{ entry.truncated ? '已截断（仅保留缓冲内日志）' : '完整' }}</td>
+                <td><a-button type="link" data-action="view-run-log" :onClick="owned(openRunLog, entry)">查看完整日志</a-button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <a-button v-if="runLogCursor" class="older-button" data-action="more-run-logs" :disabled="runLogReading" :onClick="owned(loadOlderRunLogs)">查看更多运行日志</a-button>
+      </ConsolePanel>
       <ConsolePanel title="诊断事件" :description="historical ? '旧版记录按服务器接收顺序显示，最新在前。' : '来自历史文件和回执库的日志统一按事件发生时间排序；发生时间和接收时间分别显示为北京时间。'">
         <div class="extension-log-form log-source" aria-label="诊断数据来源">
           <a-button :type="historical ? 'default' : 'primary'" data-action="show-receipts" :disabled="reading || exporting" :onClick="owned(selectSource, false)">全部诊断</a-button>
@@ -105,6 +135,17 @@
         </form>
       </ConsolePanel>
     </div>
+    <a-modal v-if="runLogOpen" :open="true" title="完整客户端运行日志" width="min(1100px, 96vw)" :footer="null" :closable="!runLogReading" :mask-closable="!runLogReading" :onCancel="closeRunLog">
+      <div class="run-log-detail">
+        <p v-if="runDetail?.truncated" role="alert">本次日志达到客户端内存缓冲上限，只保留了前面的部分。</p>
+        <p v-if="runLogDetailError" role="alert">{{ runLogDetailError }}</p>
+        <p v-else-if="runLogDetailReading" role="status">正在读取完整日志…</p>
+        <template v-else-if="runDetail">
+          <p class="hint">用户 {{ runDetail.user_id }} · {{ modeLabel(runDetail.mode) }} · {{ runDetail.lines }} 行 / {{ runDetail.bytes }} 字节 · 客户端 {{ runDetail.version }}</p>
+          <pre tabindex="0" aria-label="完整客户端运行日志正文">{{ runDetail.text }}</pre>
+        </template>
+      </div>
+    </a-modal>
   </div>
 </template>
 
@@ -113,7 +154,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch 
 import DiagnosticIdentifier from './DiagnosticIdentifier.vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
-import { exportDiagnosticReceipts, getDiagnosticDeviceStatus, getExtensionLogPolicy, listDiagnosticReceipts, listExtensionLogs, saveExtensionLogPolicy } from '@/api/ExtensionLogApi'
+import { exportDiagnosticReceipts, getClientRunLog, getDiagnosticDeviceStatus, getExtensionLogPolicy, listClientRunLogs, listDiagnosticReceipts, listExtensionLogs, saveExtensionLogPolicy } from '@/api/ExtensionLogApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
 
@@ -150,6 +191,9 @@ const authorized = computed(() => getCurrentUserLogoutEpoch() === logout && Bool
   isAdminUser(currentUser.value) && String(currentUser.value?.status || 'enabled') === 'enabled')
 const historical = ref(false), incomplete = ref(false), exporting = ref(false), exportError = ref('')
 const rows = shallowRef([]), cursor = ref(''), snapshot = ref(''), reading = ref(false), hasList = ref(false), listError = ref('')
+const runLogs = shallowRef([]), runLogCursor = ref(''), runLogReading = ref(false), runLogLoaded = ref(false), runLogError = ref('')
+const runLogOpen = ref(false), runLogDetailReading = ref(false), runLogDetailError = ref(''), runDetail = shallowRef(null)
+let runLogRequest = 0
 const saved = shallowRef(null), enabled = ref(false), days = ref(null), maxSize = ref(null), unit = ref('GB'), saving = ref(false), policyReading = ref(false)
 const blankFilter = () => ({ user: '', device: '', launch: '', mode: '', browser: '' })
 const draft = reactive(blankFilter()), applied = shallowRef({})
@@ -182,6 +226,8 @@ function clear() {
   clearDeviceStatus()
   historical.value = exporting.value = false; exportError.value = ""
   incomplete.value = false; rows.value = []; cursor.value = ''; snapshot.value = ''; hasList.value = reading.value = false; listError.value = ''
+  runLogRequest++; runLogs.value = []; runLogCursor.value = ''; runLogReading.value = runLogLoaded.value = false; runLogError.value = ''
+  runLogOpen.value = runLogDetailReading.value = false; runLogDetailError.value = ''; runDetail.value = null
   Object.assign(draft, blankFilter()); applied.value = {}; enabled.value = false
   saved.value = days.value = maxSize.value = null; unit.value = 'GB'; saving.value = policyReading.value = false; policyError.value = policyNotice.value = ''
 }
@@ -256,14 +302,54 @@ async function loadPage(append) {
     if (live()) listError.value = '日志读取失败，请刷新日志或重试查看下一页。'
   } finally { if (live()) reading.value = false }
 }
+async function loadRunLogs(append) {
+  if (!authorized.value || !scope.canLoadForCurrentUser() || (append && !runLogCursor.value)) return
+  const live = capture()
+  const request = ++runLogRequest
+  runLogReading.value = true; runLogError.value = ''
+  try {
+    const result = await listClientRunLogs(applied.value, append ? runLogCursor.value : '')
+    if (!live() || request !== runLogRequest) return
+    if (result?.status !== 200 || !Array.isArray(result.data?.entries)) throw new Error()
+    runLogs.value = append ? [...runLogs.value, ...result.data.entries] : result.data.entries
+    runLogCursor.value = result.data.next_cursor || ''; runLogLoaded.value = true
+  } catch {
+    if (live() && request === runLogRequest) runLogError.value = '完整运行日志读取失败，请刷新后重试。'
+  } finally { if (live() && request === runLogRequest) runLogReading.value = false }
+}
+const refreshRunLogs = () => loadRunLogs(false)
+const loadOlderRunLogs = () => loadRunLogs(true)
+async function openRunLog(entry) {
+  if (!authorized.value || !entry?.id) return
+  const live = capture()
+  runLogOpen.value = true; runDetail.value = null; runLogDetailError.value = ''
+  if (runLogDetailReading.value) return
+  runLogDetailReading.value = true
+  try {
+    const result = await getClientRunLog(entry.id)
+    if (!live()) return
+    if (result?.status !== 200 || typeof result.data?.text !== 'string' || !result.data.text.length) throw new Error()
+    runDetail.value = result.data
+  } catch {
+    if (live()) runLogDetailError.value = '完整运行日志读取失败，请刷新后重试。'
+  } finally { if (live()) runLogDetailReading.value = false }
+}
+function closeRunLog() {
+  if (runLogDetailReading.value) return
+  runLogOpen.value = false; runDetail.value = null; runLogDetailError.value = ''
+}
 const refresh = () => loadPage(false)
 const older = () => loadPage(true)
+function refreshAll() { refresh(); if (runLogLoaded.value) loadRunLogs(false) }
 function applyFilter() {
   if (!authorized.value || filterError.value || reading.value) return
+  const hadRunLogs = runLogLoaded.value || runLogReading.value
   applied.value = { ...(draft.user && { user_id: Number(draft.user) }), ...(draft.device && { device_id: draft.device }), ...(draft.launch && { launch_id: draft.launch }),
     ...(draft.mode && { mode: draft.mode }), ...(draft.browser && { browser_id: draft.browser }) }
   // A cursor belongs to its exact filter. Never show an old selection as the new one on error.
   incomplete.value = false; rows.value = []; cursor.value = ''; snapshot.value = ''; hasList.value = false; refresh()
+  runLogRequest++; runLogs.value = []; runLogCursor.value = ''; runLogLoaded.value = false
+  if (hadRunLogs) loadRunLogs(false)
 }
 const submitFilters = computed(() => owned(applyFilter))
 function modeChanged() { if (draft.mode && draft.mode !== 'native_browser') draft.browser = '' }
@@ -336,6 +422,13 @@ const submitPolicy = computed(() => owned(async () => {
 
 <style scoped>
 .extension-log-panels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.run-log-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-bottom: .8rem; }
+.run-log-toolbar .hint { flex: 1 1 20rem; color: var(--console-muted); }
+.run-log-detail pre {
+  margin: .75rem 0 0; padding: .85rem; max-height: 65vh; overflow: auto; white-space: pre; tab-size: 2;
+  color: var(--console-text); background: var(--console-canvas); border: 1px solid var(--console-border, #d9d9d9);
+  border-radius: .5rem; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
 .extension-log-table { overflow: auto; }
 .extension-log-table table { width: 100%; border-collapse: collapse; text-align: left; }
 .extension-log-table th, .extension-log-table td { padding: .55rem .4rem; white-space: nowrap; border-bottom: 1px solid var(--console-border, #d9d9d9); }

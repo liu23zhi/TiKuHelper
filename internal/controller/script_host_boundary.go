@@ -57,7 +57,7 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 		adminAgreement := strings.HasPrefix(c.Request.URL.Path, "/api/admin/agreements/")
 		agreement := !adminAgreement && agreementRoute(c.Request.URL.Path)
 		privateHTTP := c.GetBool(privateClientHTTPKey)
-		localAgreement := agreement && privateHTTP && c.Request.URL.Path != scriptReadyPath
+		localAgreement := agreement && privateHTTP && c.Request.URL.Path != scriptReadyPath && c.Request.URL.Path != scriptRunLogPath
 		siteHostsEmpty := service.SiteHostsEmpty()
 		siteAuthority := localAgreement || service.IsConfiguredSiteAuthority(c.Request.Host)
 		// A script can be issued on its own HTTPS origin. Only the two native
@@ -66,9 +66,11 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 		// script signature, current release and policy.
 		allowLeasedScriptReady := func() bool {
 			r := c.Request
-			if c.FullPath() != scriptReadyPath || r.URL.Path != scriptReadyPath ||
-				(r.Method != http.MethodGet && r.Method != http.MethodPost) ||
-				(r.TLS == nil && !c.GetBool(scriptProxyHTTPSKey) && !privateHTTP) ||
+			route := c.FullPath()
+			if (route != scriptReadyPath && route != scriptRunLogPath) || r.URL.Path != route ||
+				(route == scriptReadyPath && r.Method != http.MethodGet && r.Method != http.MethodPost) ||
+				(route == scriptRunLogPath && r.Method != http.MethodPost) ||
+				(r.TLS == nil && !c.GetBool(scriptProxyHTTPSKey) && !privateHTTP && !service.IsPrivateScriptHost(r.Host)) ||
 				len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-Script-Identity")) != 1 ||
 				len(r.Header.Values(agreementDeviceHeader)) != 0 ||
 				!service.ScriptSessionOwnsWebHostWithDB(db, r.Host, c.GetHeader("Authorization"), c.GetHeader("X-Script-Identity"), c.ClientIP()) {

@@ -282,6 +282,8 @@ func diagnosticReceiptError(c *gin.Context, err error) {
 		c.JSON(http.StatusForbidden, gin.H{"enabled": false, "code": "diagnostic_disabled"})
 	case errors.Is(err, extensionlogs.ErrBatch):
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_batch"})
+	case errors.Is(err, service.ErrClientRunLogInvalid):
+		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_batch"})
 	case errors.Is(err, extensionlogs.ErrReceiptConflict):
 		c.JSON(http.StatusConflict, gin.H{"code": "receipt_conflict"})
 	case errors.Is(err, extensionlogs.ErrReceiptCapacity):

@@ -1,0 +1,85 @@
+package service
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/glebarez/sqlite"
+	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"gorm.io/gorm"
+)
+
+func newClientRunLogTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:client-run-log-"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&entity.ClientRunLog{}); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestClientRunLogStoresOneCompleteTextPerScriptRun(t *testing.T) {
+	db := newClientRunLogTestDB(t)
+	grant := ScriptReadyGrant{Owner: 12, Device: "script-device", Launch: "11111111-2222-4333-8444-555555555555", ActivatedAt: time.Date(2026, 12, 25, 1, 2, 3, 0, time.UTC)}
+	text := "2026-12-25T01:02:03.000Z [info] [start] Native host started\n2026-12-25T01:02:04.000Z [info] [launch] Owned client started\n"
+	if err := SaveScriptClientRunLogWithDB(db, grant, "6.3.0", text, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveScriptClientRunLogWithDB(db, grant, "6.3.0", text, false); err != nil {
+		t.Fatalf("identical retry must be idempotent: %v", err)
+	}
+	rows, next, err := ListClientRunLogsWithDB(db, ClientRunLogFilter{UserID: 12, Mode: "native_exam", LaunchID: grant.Launch}, 50, 0)
+	if err != nil || next != 0 || len(rows) != 1 {
+		t.Fatalf("list = %+v, next=%d, err=%v", rows, next, err)
+	}
+	row := rows[0]
+	if row.DeviceID != extensionlogs.ReceiptDeviceID(grant.Device) || row.Lines != 2 || row.Bytes != len(text) || row.Truncated {
+		t.Fatalf("unexpected summary: %+v", row)
+	}
+	if rows, _, _ := ListClientRunLogsWithDB(db, ClientRunLogFilter{UserID: 12, DeviceID: strings.TrimPrefix(row.DeviceID, "h:")}, 50, 0); len(rows) != 1 {
+		t.Fatal("device filter must accept the displayed hashed identifier with or without h:")
+	}
+	if rows, _, _ := ListClientRunLogsWithDB(db, ClientRunLogFilter{UserID: 12, Mode: "native_exam", DeviceID: "other"}, 50, 0); len(rows) != 0 {
+		t.Fatal("different device must not show the run log")
+	}
+	detail, err := ReadClientRunLogWithDB(db, row.ID)
+	if err != nil || detail.Text != text || detail.LaunchID != grant.Launch {
+		t.Fatalf("detail = %+v, err=%v", detail, err)
+	}
+	if err := SaveScriptClientRunLogWithDB(db, grant, "6.3.0", text+"new line\n", false); !errors.Is(err, ErrClientRunLogConflict) {
+		t.Fatalf("different content for the same launch must conflict, got %v", err)
+	}
+}
+
+func TestClientRunLogRejectsInvalidTextAndPaginates(t *testing.T) {
+	db := newClientRunLogTestDB(t)
+	grant := ScriptReadyGrant{Owner: 12, Device: "script-device", Launch: "11111111-2222-4333-8444-555555555555", ActivatedAt: time.Now().UTC()}
+	for name, text := range map[string]string{"empty": "", "oversized": strings.Repeat("a", MaxClientRunLogTextBytes+1), "nul": "ok\x00bad"} {
+		if err := SaveScriptClientRunLogWithDB(db, grant, "6.3.0", text, false); !errors.Is(err, ErrClientRunLogInvalid) {
+			t.Errorf("%s text returned %v, want ErrClientRunLogInvalid", name, err)
+		}
+	}
+	for i, launch := range []string{"11111111-2222-4333-8444-555555555551", "11111111-2222-4333-8444-555555555552", "11111111-2222-4333-8444-555555555553"} {
+		grant.Launch = launch
+		if err := SaveScriptClientRunLogWithDB(db, grant, "6.3.0", strings.Repeat("line\n", i+1), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, next, err := ListClientRunLogsWithDB(db, ClientRunLogFilter{UserID: 12}, 2, 0)
+	if err != nil || len(first) != 2 || next == 0 {
+		t.Fatalf("first page = %d rows, next=%d, err=%v", len(first), next, err)
+	}
+	second, next, err := ListClientRunLogsWithDB(db, ClientRunLogFilter{UserID: 12}, 2, next)
+	if err != nil || len(second) != 1 || next != 0 {
+		t.Fatalf("second page = %d rows, next=%d, err=%v", len(second), next, err)
+	}
+	if first[0].ID <= second[0].ID {
+		t.Fatal("run logs must be newest first")
+	}
+}

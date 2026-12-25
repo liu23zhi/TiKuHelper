@@ -359,6 +359,16 @@ func receiptKey(kind, raw string) string {
 	return hex.EncodeToString(d[:])
 }
 
+// ReceiptDeviceID renders the same pseudonymous device identifier shown by
+// the diagnostic receipt view. Raw device/launch credentials are never
+// persisted by the run-log store.
+func ReceiptDeviceID(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	return maskedDiagnosticID(receiptKey("device", raw))
+}
+
 func receiptFilterKey(kind, identifier string) string {
 	if strings.HasPrefix(identifier, "h:") && len(identifier) == 66 {
 		if _, err := hex.DecodeString(identifier[2:]); err == nil {

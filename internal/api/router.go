@@ -173,6 +173,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/extension-logs/batches", middleware.BodyLimit(64<<10), controller.UploadDiagnosticReceiptBatch)
 	apiRouter.GET("/extension-logs/script-ready", controller.ScriptDiagnosticReady)
 	apiRouter.POST("/extension-logs/script-ready", middleware.BodyLimit(512), controller.ScriptDiagnosticReady)
+	apiRouter.POST("/extension-logs/script-run-log", middleware.BodyLimit(16<<20), controller.ScriptDiagnosticRunLog)
 	apiRouter.POST("/extension-logs/switch-state", middleware.BodyLimit(1024), controller.ReportExtensionSwitch)
 	// D04 uses the existing status URL and a separate explicit admission.
 	// Neither entry changes ordinary admission or the receipt transport.
@@ -183,6 +184,8 @@ func SetAPIRouter(router *gin.Engine) {
 	// D04 阶段 (a)：按设备汇总诊断状态（只读）。放在 receipts 之后，
 	// 避免 /receipts/device-status 被 /receipts 的路径匹配抢先吃掉。
 	apiRouter.GET("/admin/extension-logs/receipts/device-status", controller.Auth, middleware.RequireAdmin, controller.AdminDiagnosticDeviceStatus)
+	apiRouter.GET("/admin/extension-logs/run-logs", controller.Auth, middleware.RequireAdmin, controller.AdminClientRunLogs)
+	apiRouter.GET("/admin/extension-logs/run-logs/:id", controller.Auth, middleware.RequireAdmin, controller.AdminClientRunLog)
 	apiRouter.GET("/admin/extension-logs", controller.Auth, middleware.RequireAdmin, controller.AdminExtensionLogs)
 	apiRouter.GET("/admin/extension-logs/settings", controller.Auth, middleware.RequireAdmin, controller.GetExtensionLogPolicy)
 	apiRouter.PUT("/admin/extension-logs/settings", controller.Auth, middleware.RequireAdmin, controller.SetExtensionLogPolicy)

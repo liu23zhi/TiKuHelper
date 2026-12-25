@@ -83,6 +83,9 @@ func TestScriptReadyOnIssuedScriptHost(t *testing.T) {
 			t.Fatal("missing readiness grant on signed script domain")
 		}
 		f.call(t, build("POST", readyBody), 204)
+		fullLog := build("POST", "{}")
+		fullLog.URL.Path = "/api/extension-logs/script-run-log"
+		f.call(t, fullLog, http.StatusBadRequest)
 		// Another configured platform must not accept the dedicated lease.
 		w := httptest.NewRecorder()
 		f.router.ServeHTTP(w, f.request("POST", readyBody))

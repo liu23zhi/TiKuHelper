@@ -782,6 +782,7 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 		&entity.ScriptActivationEntitlement{},
 		&entity.ScriptActivationRecord{},
 		&entity.ScriptSubsidizedUsage{},
+		&entity.ClientRunLog{},
 	}
 	// Keep the historical quota column byte-for-byte when its disabled values
 	// cannot be converted. An additive column still lets ordinary Key queries
