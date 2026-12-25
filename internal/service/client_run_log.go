@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -183,5 +184,16 @@ func CheckpointClientRunLogs(db *gorm.DB) error {
 	if db == nil || db.Dialector.Name() != "sqlite" {
 		return nil
 	}
-	return db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error
+	row := db.Raw("PRAGMA wal_checkpoint(TRUNCATE)").Row()
+	if row == nil {
+		return errors.New("SQLite run-log checkpoint returned no result")
+	}
+	var busy, logFrames, checkpointed int
+	if err := row.Scan(&busy, &logFrames, &checkpointed); err != nil {
+		return err
+	}
+	if busy != 0 {
+		return fmt.Errorf("SQLite run-log checkpoint is busy (log=%d checkpointed=%d)", logFrames, checkpointed)
+	}
+	return nil
 }
