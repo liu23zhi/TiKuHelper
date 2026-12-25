@@ -88,6 +88,27 @@ test('管理员打开诊断页看到完整日志且最新一条自动展开全�
   assert.equal(calls.some(c => c.path.startsWith(base + '/receipts') || c.path === base), false, '旧回执事件接口不再被诊断页请求')
 })
 
+test('多浏览器日志在设备 ID 后单独显示浏览器 UUID', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  const browserUuid = '22222222-3333-4444-8555-666666666666'
+  const browserEntry = { ...entry3, id: 4, mode: 'native_browser', browser_id: browserUuid,
+    device_id: 'h:' + 'b'.repeat(64), bytes: Buffer.byteLength(full3), truncated: false }
+  respond = async c => {
+    if (c.path === logsPath) return status({ entries: [browserEntry], next_cursor: '' })
+    if (c.path === logsPath + '/4') return status({ ...browserEntry, text: full3 })
+    throw new Error('unexpected request ' + c.method + ' ' + c.path)
+  }
+  const w = await open()
+  const headers = w.findAll('thead th').map(th => th.text())
+  const deviceAt = headers.indexOf('设备 ID')
+  assert.ok(deviceAt >= 0)
+  assert.equal(headers[deviceAt + 1], '浏览器 UUID')
+  const cells = logRows(w)[0].findAll('td')
+  assert.equal(cells[deviceAt + 1].get('.browser-uuid').text(), browserUuid)
+  assert.match(logRows(w)[0].text(), /原生浏览器运行/)
+  assert.equal(logText(w), full3)
+})
+
 test('筛选沿用用户、设备、方式和启动 ID，并自动展开新结果的第一条完整日志', async () => {
   defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
   const filter = { user_id: 37, device_id: 'device-x', mode: 'native_exam', launch_id: launch2 }

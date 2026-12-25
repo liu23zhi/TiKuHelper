@@ -68,7 +68,7 @@ func TestNativeBrowserRunLogUploadAndAdminView(t *testing.T) {
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	text := "2026-12-25T01:02:03.000Z [info] [start] Native multi-browser session started\n2026-12-25T01:02:04.000Z [info] [stop] Browser process exited\n"
 	body, _ := json.Marshal(map[string]any{"version": "6.3.1", "text": text, "truncated": false,
-		"device_id": "host-fixture", "browser_id": "browser-fixture",
+		"device_id": "host-fixture", "browser_id": "22222222-3333-4444-8555-666666666666",
 		"launch_id": "11111111-1111-4111-8111-111111111111", "started_at": started.Format(time.RFC3339Nano)})
 	upload := func(secret, mode, raw string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -97,6 +97,7 @@ func TestNativeBrowserRunLogUploadAndAdminView(t *testing.T) {
 	entry := rows[0]
 	if entry.UserID != owner.ID || entry.Mode != extensionlogs.ModeBrowser || entry.Text != text ||
 		entry.LineCount != 2 || entry.ByteCount != len(text) || !strings.HasPrefix(entry.DeviceKey, "h:") ||
+		entry.BrowserID != "22222222-3333-4444-8555-666666666666" ||
 		entry.LaunchID != "11111111-1111-4111-8111-111111111111" || !entry.StartedAt.Equal(started) {
 		t.Fatalf("unexpected native browser log: %+v", entry)
 	}
@@ -109,7 +110,7 @@ func TestNativeBrowserRunLogUploadAndAdminView(t *testing.T) {
 	if rec := upload(proof, "", string(body)); rec.Code == http.StatusNoContent {
 		t.Fatal("missing X-Client-Mode uploaded a native-browser log")
 	}
-	if rec := upload(proof, "native_browser", strings.Replace(string(body), `"browser_id":"browser-fixture"`, `"browser_id":"../bad"`, 1)); rec.Code != http.StatusBadRequest {
+	if rec := upload(proof, "native_browser", strings.Replace(string(body), `"browser_id":"22222222-3333-4444-8555-666666666666"`, `"browser_id":"../bad"`, 1)); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid browser id returned %d: %s", rec.Code, rec.Body.String())
 	}
 	query := "/api/admin/extension-logs/run-logs?user_id=" + strconv.Itoa(int(owner.ID)) + "&mode=native_browser&device_id=" + entry.DeviceKey + "&launch_id=" + entry.LaunchID
@@ -124,6 +125,7 @@ func TestNativeBrowserRunLogUploadAndAdminView(t *testing.T) {
 	}
 	if err := json.Unmarshal(list.Body.Bytes(), &listed); err != nil || len(listed.Entries) != 1 || listed.Next != "" ||
 		listed.Entries[0].Mode != extensionlogs.ModeBrowser || listed.Entries[0].Username != owner.Username ||
+		listed.Entries[0].BrowserID != entry.BrowserID ||
 		strings.Contains(list.Body.String(), `"text"`) {
 		t.Fatalf("admin list = %s, err=%v", list.Body.String(), err)
 	}

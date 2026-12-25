@@ -34,6 +34,7 @@ type ClientRunLogSummary struct {
 	Username   string    `json:"username,omitempty"`
 	Mode       string    `json:"mode"`
 	DeviceID   string    `json:"device_id"`
+	BrowserID  string    `json:"browser_id,omitempty"`
 	LaunchID   string    `json:"launch_id"`
 	Version    string    `json:"version"`
 	Bytes      int       `json:"bytes"`
@@ -50,7 +51,7 @@ type ClientRunLogDetail struct {
 
 func clientRunLogSummary(log entity.ClientRunLog, username string) ClientRunLogSummary {
 	return ClientRunLogSummary{
-		ID: log.ID, UserID: log.UserID, Username: username, Mode: log.Mode, DeviceID: log.DeviceKey, LaunchID: log.LaunchID,
+		ID: log.ID, UserID: log.UserID, Username: username, Mode: log.Mode, DeviceID: log.DeviceKey, BrowserID: log.BrowserID, LaunchID: log.LaunchID,
 		Version: log.Version, Bytes: log.ByteCount, Lines: log.LineCount, Truncated: log.Truncated,
 		StartedAt: log.StartedAt, ReceivedAt: log.ReceivedAt,
 	}
@@ -119,7 +120,7 @@ func SaveNativeBrowserClientRunLogWithDB(db *gorm.DB, owner int32, session exten
 	digest := sha256.Sum256([]byte(text))
 	entry := entity.ClientRunLog{
 		UserID: owner, Mode: extensionlogs.ModeBrowser, LaunchID: strings.ToLower(session.LaunchID),
-		DeviceKey: extensionlogs.ReceiptDeviceID(session.DeviceID), Version: session.Version, Text: text,
+		DeviceKey: extensionlogs.ReceiptDeviceID(session.DeviceID), BrowserID: session.BrowserID, Version: session.Version, Text: text,
 		ContentHash: hex.EncodeToString(digest[:]), ByteCount: len(text), LineCount: lineCount(text),
 		Truncated: truncated, StartedAt: startedAt.UTC(), ReceivedAt: time.Now().UTC(),
 	}
@@ -159,7 +160,7 @@ func ListClientRunLogsWithDB(db *gorm.DB, filter ClientRunLogFilter, limit int, 
 		return nil, 0, ErrClientRunLogInvalid
 	}
 	q := db.Model(&entity.ClientRunLog{}).
-		Select("id, user_id, mode, launch_id, device_key, version, byte_count, line_count, truncated, started_at, received_at")
+		Select("id, user_id, mode, launch_id, device_key, browser_id, version, byte_count, line_count, truncated, started_at, received_at")
 	if filter.UserID > 0 {
 		q = q.Where("user_id = ?", filter.UserID)
 	}

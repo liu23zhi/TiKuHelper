@@ -34,13 +34,14 @@
         <div v-if="runLogs.length" class="extension-log-table" tabindex="0" aria-label="完整客户端日志表格，可横向滚动">
           <table>
             <caption class="sr-only">完整客户端运行日志，最新接收的在前</caption>
-            <thead><tr><th scope="col">接收时间</th><th scope="col">开始时间</th><th scope="col">用户</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">日志大小</th><th scope="col">完整性</th><th scope="col">操作</th></tr></thead>
+            <thead><tr><th scope="col">接收时间</th><th scope="col">开始时间</th><th scope="col">用户</th><th scope="col">设备 ID</th><th scope="col">浏览器 UUID</th><th scope="col">运行方式</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">日志大小</th><th scope="col">完整性</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="entry in runLogs" :key="entry.id" :data-run-log-id="entry.id" :class="{ 'run-log-selected': expandedRunLogId === entry.id }">
                 <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
                 <td><time :datetime="entry.started_at">{{ displayTime(entry.started_at) }}</time></td>
                 <td>{{ formatAdminUserIdentity(entry.username, entry.user_id) }}</td>
                 <td><DiagnosticIdentifier label="设备 ID" :value="entry.device_id" /></td>
+                <td><code v-if="entry.browser_id" class="browser-uuid">{{ entry.browser_id }}</code><span v-else>—</span></td>
                 <td>{{ modeLabel(entry.mode) }}</td>
                 <td><DiagnosticIdentifier label="启动 ID" :value="entry.launch_id" /></td>
                 <td>{{ entry.version }}</td>
@@ -294,6 +295,7 @@ const submitPolicy = computed(() => owned(async () => {
 .extension-log-table th, .extension-log-table td { padding: .55rem .4rem; white-space: nowrap; border-bottom: 1px solid var(--console-border, #d9d9d9); }
 .extension-log-table tr.run-log-selected { background: color-mix(in srgb, var(--console-accent, #1677ff) 8%, transparent); }
 .extension-log-table time { display: block; width: 11ch; white-space: normal; line-height: 1.45; }
+.browser-uuid { font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .extension-log-form { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem 1rem; }
 .extension-log-form label { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; gap: .25rem; }
 .extension-log-form input:not([type="checkbox"]), .extension-log-form select { min-width: 0; max-width: 100%; }

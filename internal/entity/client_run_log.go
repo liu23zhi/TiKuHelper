@@ -11,6 +11,7 @@ type ClientRunLog struct {
 	Mode        string    `gorm:"type:varchar(24);not null;uniqueIndex:ux_client_run_log_scope,priority:2" json:"mode"`
 	LaunchID    string    `gorm:"column:launch_id;type:varchar(36);not null;uniqueIndex:ux_client_run_log_scope,priority:3" json:"launch_id"`
 	DeviceKey   string    `gorm:"column:device_key;type:varchar(96);not null" json:"device_id"`
+	BrowserID   string    `gorm:"column:browser_id;type:varchar(64)" json:"browser_id,omitempty"`
 	Version     string    `gorm:"type:varchar(32);not null" json:"version"`
 	Text        string    `gorm:"type:longtext;not null" json:"-"`
 	ContentHash string    `gorm:"column:content_hash;type:char(64);not null" json:"-"`
