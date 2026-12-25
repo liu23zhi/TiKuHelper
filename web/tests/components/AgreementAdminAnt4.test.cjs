@@ -22,7 +22,7 @@ const ok = data => ({ status: 200, data })
 const err = (status, code) => ({ status, data: { code } })
 const forbidden = { status: 403, data: { message: '无权限执行该操作' } }
 const info = '/api/user/info'
-const consent = { deviceId: 'fixture-private-device', userId: 38, version: 'demo-1', clientKind: 'exam_client',
+const consent = { deviceId: 'fixture-private-device', userId: 38, username: 'audit-user', version: 'demo-1', clientKind: 'exam_client',
   accepted: true, acceptedAt: '2026-11-27T02:03:04Z', ip: '192.0.2.42' }
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 const mounted = []
@@ -234,7 +234,7 @@ test('restricted navigation hides the page from members and direct route is guar
 
 test('admin consent records allow withdrawing a matching diagnostic consent of another account', async () => {
   const ref = 'private-fixture-consent'
-  const active = { consentRef: ref, epoch: 1, version: release.version, acceptedAt: '2026-11-27T02:03:04Z' }
+  const active = { consentRef: ref, epoch: 1, version: release.version, acceptedAt: '2026-11-27T02:03:04Z', username: 'diagnostic-user' }
   const auditRow = { ...consent, deviceId: '11111111-aaaa-4aaa-8aaa-123456789abc' }
   Object.assign(active, { userId: auditRow.userId, deviceId: auditRow.deviceId })
   let withdrawn = false
@@ -262,10 +262,10 @@ test('admin consent records allow withdrawing a matching diagnostic consent of a
   assert.equal(calls.some(c => c.path.startsWith(diagnostics)), false, 'editing the filter never sends a request')
   await records.get('[data-exam-consent-read]').trigger('click'); await settle()
   const activeList = records.get('[aria-label="当前有效的考试诊断同意"]')
-  assert.match(activeList.text(), /用户 ID.*38.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc.*协议.*demo-1/s)
+  assert.match(activeList.text(), /diagnostic-user（用户id：38）.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc.*协议.*demo-1/s)
   assert.equal(records.html().includes(ref), false, 'opaque identifier does not appear in DOM')
   await records.get('[data-exam-consent-choose]').trigger('click'); await settle()
-  assert.match(records.get('[role="group"]').text(), /用户 ID.*38.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
+  assert.match(records.get('[role="group"]').text(), /diagnostic-user（用户id：38）.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
   await records.get('[data-exam-consent-confirm]').trigger('click'); await settle()
   assert.match(records.text(), /已撤回这一条考试诊断同意/)
   assert.match(records.text(), /暂无可撤回/)
@@ -609,14 +609,14 @@ test('explicitly withdrawn consent is distinct from pending and retains original
 test('Web consent receipts distinguish signed-in accounts and anonymous browsers without a device or IP', async () => {
   const acceptedAt = '2026-11-27T02:03:04Z'
   const webReceipt = { deviceId: '', version: 'demo-1', accepted: true, decisionState: 'accepted', acceptedAt, ip: null }
-  const account = { ...webReceipt, userId: 38, clientKind: 'web_account' }
+  const account = { ...webReceipt, userId: 38, username: 'web-user', clientKind: 'web_account' }
   const browser = { ...webReceipt, userId: null, clientKind: 'web_browser' }
   const recordsPath = base + '/records'
   respond = c => c.path === recordsPath && ok(c.params.clientKind === 'web_browser' ? [browser] : [account, browser])
   const w = await open()
   await selectScope(w, 'webui')
   const rows = () => w.get('[aria-label="协议同意记录列表"]').findAll('tbody tr')
-  assert.match(rows()[0].text(), /38.*WebUI（登录账号）.*demo-1.*已同意/)
+  assert.match(rows()[0].text(), /web-user（用户id：38）.*WebUI（登录账号）.*demo-1.*已同意/)
   assert.match(rows()[1].text(), /未登录.*WebUI（匿名浏览器）.*demo-1.*已同意/)
   assert.doesNotMatch(rows()[1].text(), /未绑定/)
   for (const row of rows().slice(0, 2)) {
@@ -636,17 +636,17 @@ test('Web consent receipts distinguish signed-in accounts and anonymous browsers
 test('device receipts show current verified accounts without attributing anonymous signatures or reusing unbound owners', async () => {
   const item = { ...consent, clientKind: 'extension', userId: null }
   respond = c => c.path === base + '/records' && ok([
-    { ...item, boundUserIds: [38, 42] },
+    { ...item, boundUserIds: [38, 42], boundUsernames: ['bound-a', 'bound-b'] },
     { ...item, deviceId: 'former', userId: 38 },
     { ...item, deviceId: 'unclear', boundUserIds: [0, 'bad'] },
     { ...item, deviceId: 'pending', acceptedAt: null, accepted: false },
   ])
   const w = await open()
   const owners = w.get('[aria-label="协议同意记录列表"]').findAll('tbody tr').map(row => row.findAll('td')[1])
-  assert.equal(owners[0].get('strong').text(), '38、42')
+  assert.equal(owners[0].get('strong').text(), 'bound-a（用户id：38）、bound-b（用户id：42）')
   assert.equal(owners[0].get('small').text(), '首次签收时未关联账号')
   assert.equal(owners[1].get('strong').text(), '未绑定')
-  assert.equal(owners[1].get('small').text(), '首次签收用户 38')
+  assert.equal(owners[1].get('small').text(), '首次签收用户 audit-user（用户id：38）')
   assert.equal(owners[2].get('strong').text(), '无法确认')
   assert.equal(owners[3].find('small').exists(), false)
 })

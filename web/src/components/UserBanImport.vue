@@ -12,7 +12,8 @@
       <RequestFailureAlert v-if="failure" :failure="failure" message="封禁导入未完成，请刷新列表核对后重新预览；本弹窗不会重复提交。" />
       <a-table :data-source="targets" :columns="columns" row-key="userId" size="small" :pagination="{ pageSize: 20, showTotal: total => `共 ${total} 个账号` }" :scroll="{ x: 1500 }">
         <template #bodyCell="{ column, record }">
-          <span v-if="column.key === 'role'">{{ record.role === 'admin' ? '管理员' : '用户' }}</span>
+          <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
+          <span v-else-if="column.key === 'role'">{{ record.role === 'admin' ? '管理员' : '用户' }}</span>
           <span v-else-if="column.key === 'status'">{{ statusLabel(record.status) }}</span>
           <span v-else-if="column.key === 'expiresAt'">{{ record.expiresAt ? formatTime(record.expiresAt) : '永久' }}</span>
           <span v-else-if="column.key === 'createdAt'">{{ formatTime(record.createdAt) }}</span>
@@ -28,6 +29,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import RequestFailureAlert from './RequestFailureAlert.vue'
 import { getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '../utils/currentUser'
 import { ensureRequestFailure } from '../utils/requestFailureView.mjs'
+import { formatAdminUserIdentity } from '../utils/adminUserIdentity.mjs'
 import { previewUserBanImport, confirmUserBanImport, deleteUserBanImportPreview } from '../api/UserBanImportApi.mjs'
 
 export default {
@@ -42,8 +44,7 @@ export default {
     const failure = shallowRef(null), entry = shallowRef({})
     let alive = true, generation = 0
     const columns = [
-      { title: '用户 ID', key: 'userId', dataIndex: 'userId', width: 90 },
-      { title: '用户名（当前）', key: 'username', dataIndex: 'username', width: 160 },
+      { title: '用户', key: 'username', width: 260 },
       { title: '昵称', key: 'nickname', dataIndex: 'nickname', width: 130 },
       { title: '角色', key: 'role', width: 85 },
       { title: '当前状态', key: 'status', width: 100 },
@@ -115,7 +116,7 @@ export default {
     }
     watch(() => currentUser.value, () => { generation += 1; reset(); entry.value = makeEntry() }, { immediate: true, flush: 'sync' })
     onBeforeUnmount(() => { alive = false; generation += 1 })
-    return { canManage, visible, busy, confirmed, previewId, targets, notice, failure, entry, columns, formatTime, statusLabel }
+    return { canManage, visible, busy, confirmed, previewId, targets, notice, failure, entry, columns, formatTime, statusLabel, formatAdminUserIdentity }
   },
 }
 </script>

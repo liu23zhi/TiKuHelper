@@ -104,7 +104,7 @@
         :scroll="{ x: tableScrollX }"
       >
         <template #bodyCell="{ column, record }">
-          <span v-if="column.key === 'username'">{{ record.username || '-' }}</span>
+          <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
           <div v-else-if="column.key === 'tokenValue'" class="token-value-cell">
             <a-typography-paragraph
               class="token-value-text"
@@ -224,6 +224,7 @@ import {
   limitAccessTokenNameInput,
 } from '@/utils/accessTokenManagementHelpers.mjs';
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { buildDeviceLimitHint, buildDeviceLimitText } from '@/utils/userLevelHelpers.mjs'
 import { getMyUserLevel } from '@/api/UserLevelApi'
 import { formatMoneyValue, formatMoneyYuanWithSpace } from '@/utils/moneyFormat.mjs';
@@ -538,10 +539,10 @@ const formState = ref({
       }
       return [
         {
-          title: '用户名',
+          title: '用户',
           dataIndex: 'username',
           key: 'username',
-          width: 160,
+          width: 230,
         },
         ...baseColumns.map(column => column.key === 'remark' ? { ...column, width: remarkExpansion.columnWidth('remark') } : column),
       ]
@@ -641,6 +642,7 @@ const formState = ref({
       tableScrollX,
       remarkExpansion,
       limitAccessTokenNameInput,
+      formatAdminUserIdentity,
     }
   },
   mounted() {

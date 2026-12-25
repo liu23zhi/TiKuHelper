@@ -128,6 +128,7 @@ type Record struct {
 	Session
 	ReceivedAt time.Time `json:"received_at"`
 	UserID     int32     `json:"user_id"`
+	Username   string    `json:"username,omitempty"`
 	Seq        int64     `json:"seq,string"`
 }
 type Page struct {
@@ -674,7 +675,7 @@ func (s *Store) Append(owner int32, b Batch) error {
 	enc := json.NewEncoder(&buf)
 	for _, entry := range b.Entries {
 		entry.Time = entry.Time.UTC()
-		if err = enc.Encode(Record{entry, meta, now, owner, seq}); err != nil {
+		if err = enc.Encode(Record{Entry: entry, Session: meta, ReceivedAt: now, UserID: owner, Seq: seq}); err != nil {
 			return err
 		}
 		seq++

@@ -363,7 +363,7 @@ test('EXE upload records show version, time, uploader and history controls only 
   const records = () => panel.findAll('tbody tr[data-row-key]').map(tr => tr.findAll('td').map(td => td.text()))
   const format = time => new Date(time).toLocaleString('zh-CN', { hour12: false })
   assert.deepEqual(columns(), expectedColumns)
-  assert.deepEqual(records(), [['2.0', format(priorTime), '用户 ID：89', '删除']])
+  assert.deepEqual(records(), [['2.0', format(priorTime), '未知用户（用户id：89）', '删除']])
 
   uploadVersionFixture = async (_file, version) => {
     assert.equal(version, '6.0')
@@ -378,7 +378,7 @@ test('EXE upload records show version, time, uploader and history controls only 
   assert.equal(input.element.value, '6.0', 'leaving the field preserves the label')
   await state.handleUpload({ file: new window.File(['MZ fixture'], 'fixture.exe') })
   await settle()
-  const after = [['6.0', format(uploadTime), 'fixture_admin', '删除'], ['2.0', format(priorTime), '用户 ID：89', '删除']]
+  const after = [['6.0', format(uploadTime), 'fixture_admin（用户id：111）', '删除'], ['2.0', format(priorTime), '未知用户（用户id：89）', '删除']]
   t.diagnostic('列：' + JSON.stringify(columns()))
   t.diagnostic('上传后：' + JSON.stringify(records()))
   assert.deepEqual(records(), after)

@@ -77,9 +77,11 @@ var errArchivedUserUsernameExhausted = service.ErrUsernameReleaseExhausted
 // GORM 会把同名的额外列填进外层字段；TableName 与实体别名一致，指向同一张表。
 type archivedUserRow struct {
 	entity.User
-	ArchivedReason   string     `gorm:"column:archived_reason" json:"archivedReason"`
-	ArchivedAt       *time.Time `gorm:"column:archived_at" json:"archivedAt,omitempty"`
-	ArchivedByUserID int32      `gorm:"column:archived_by_user_id" json:"archivedByUserId"`
+	ArchivedReason     string     `gorm:"column:archived_reason" json:"archivedReason"`
+	ArchivedAt         *time.Time `gorm:"column:archived_at" json:"archivedAt,omitempty"`
+	ArchivedByUserID   int32      `gorm:"column:archived_by_user_id" json:"archivedByUserId"`
+	ArchivedByUsername string     `gorm:"-" json:"archivedByUsername,omitempty"`
+	InvitedByUsername  string     `gorm:"-" json:"invitedByUsername,omitempty"`
 }
 
 func (archivedUserRow) TableName() string { return entity.TableNameUser }
@@ -98,6 +100,7 @@ type archivedUserBindingView struct {
 	BoundAt          *time.Time `json:"boundAt,omitempty"`
 	ReleasedAt       *time.Time `json:"releasedAt,omitempty"`
 	OperatorUserID   int32      `json:"operatorUserId"`
+	OperatorUsername string     `json:"operatorUsername,omitempty"`
 	CreatedAt        time.Time  `json:"createdAt"`
 }
 
@@ -162,6 +165,22 @@ func ArchivedUserList(c *gin.Context) {
 		logger.SysError("查询已归档账号失败: " + logger.RedactSecrets(err.Error()))
 		c.JSON(400, gin.H{"message": "获取已归档账号列表失败"})
 		return
+	}
+	operatorIDs := make([]int32, 0, len(rows))
+	for i := range rows {
+		operatorIDs = append(operatorIDs, rows[i].ArchivedByUserID)
+	}
+	operatorNames, _ := service.LookupUsernamesWithDB(db, operatorIDs)
+	for i := range rows {
+		rows[i].ArchivedByUsername = operatorNames[rows[i].ArchivedByUserID]
+	}
+	inviterIDs := make([]int32, 0, len(rows))
+	for i := range rows {
+		inviterIDs = append(inviterIDs, rows[i].InvitedByUserID)
+	}
+	inviterNames, _ := service.LookupUsernamesWithDB(db, inviterIDs)
+	for i := range rows {
+		rows[i].InvitedByUsername = inviterNames[rows[i].InvitedByUserID]
 	}
 	for i := range rows {
 		maskArchivedUserIdentity(&rows[i])
@@ -245,6 +264,16 @@ func loadArchivedUser(db *gorm.DB, userID int32) (archivedUserRow, error) {
 	}
 	err := db.Session(&gorm.Session{NewDB: true}).Unscoped().
 		Where("id = ? AND deleted_at IS NOT NULL", userID).Take(&row).Error
+	if err == nil && row.ArchivedByUserID > 0 {
+		if names, lookupErr := service.LookupUsernamesWithDB(db, []int32{row.ArchivedByUserID}); lookupErr == nil {
+			row.ArchivedByUsername = names[row.ArchivedByUserID]
+		}
+	}
+	if err == nil && row.InvitedByUserID > 0 {
+		if names, lookupErr := service.LookupUsernamesWithDB(db, []int32{row.InvitedByUserID}); lookupErr == nil {
+			row.InvitedByUsername = names[row.InvitedByUserID]
+		}
+	}
 	return row, err
 }
 
@@ -375,6 +404,14 @@ func loadArchivedUserBindings(db *gorm.DB, userID int32) ([]archivedUserBindingV
 			OperatorUserID: row.OperatorUserID, CreatedAt: row.CreatedAt,
 		})
 	}
+	operatorIDs := make([]int32, 0, len(views))
+	for _, view := range views {
+		operatorIDs = append(operatorIDs, view.OperatorUserID)
+	}
+	operatorNames, _ := service.LookupUsernamesWithDB(db, operatorIDs)
+	for i := range views {
+		views[i].OperatorUsername = operatorNames[views[i].OperatorUserID]
+	}
 	return views, nil
 }
 
@@ -473,12 +510,17 @@ func ArchivedUserRestore(c *gin.Context) {
 	if decision.OccupiedByUserID > 0 && !payload.ConfirmRename {
 		// 409 必须带**已校验不重复**的建议名：让管理员在确认框里就看到
 		// 「会变成什么」，而不是确认后再撞一次。
+		occupiedByName := ""
+		if names, lookupErr := service.LookupUsernamesWithDB(db, []int32{decision.OccupiedByUserID}); lookupErr == nil {
+			occupiedByName = names[decision.OccupiedByUserID]
+		}
 		c.JSON(409, gin.H{
-			"conflict":          "username",
-			"message":           "原用户名已被其他账号使用，需要二次确认后改用建议用户名",
-			"currentUsername":   decision.Original,
-			"occupiedByUserId":  decision.OccupiedByUserID,
-			"suggestedUsername": decision.Final,
+			"conflict":           "username",
+			"message":            "原用户名已被其他账号使用，需要二次确认后改用建议用户名",
+			"currentUsername":    decision.Original,
+			"occupiedByUserId":   decision.OccupiedByUserID,
+			"occupiedByUsername": occupiedByName,
+			"suggestedUsername":  decision.Final,
 		})
 		return
 	}

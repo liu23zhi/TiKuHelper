@@ -40,27 +40,28 @@ type TicketAppealVerification struct {
 }
 
 type TicketAppealTarget struct {
-	ID              int32      `json:"id"`
-	Username        string     `json:"username"`
-	Nickname        string     `json:"nickname"`
-	Role            string     `json:"role"`
-	Status          string     `json:"status"`
-	Phone           *string    `json:"phone,omitempty"`
-	PhoneBoundAt    *time.Time `json:"phoneBoundAt,omitempty"`
-	WechatID        *string    `json:"wechatId,omitempty"`
-	WechatBoundAt   *time.Time `json:"wechatBoundAt,omitempty"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	RegisteredAt    time.Time  `json:"registeredAt"`
-	RegisterSource  string     `json:"registerSource"`
-	RegisterIP      string     `json:"registerIp,omitempty"`
-	LastLoginAt     *time.Time `json:"lastLoginAt,omitempty"`
-	LastLoginIP     string     `json:"lastLoginIp,omitempty"`
-	Balance         float64    `json:"balance"`
-	GiftBalance     float64    `json:"giftBalance"`
-	InvitedByUserID int32      `json:"invitedByUserId"`
-	Banned          bool       `json:"banned"`
-	BanReason       string     `json:"banReason,omitempty"`
-	BanExpiresAt    *time.Time `json:"banExpiresAt,omitempty"`
+	ID                int32      `json:"id"`
+	Username          string     `json:"username"`
+	Nickname          string     `json:"nickname"`
+	Role              string     `json:"role"`
+	Status            string     `json:"status"`
+	Phone             *string    `json:"phone,omitempty"`
+	PhoneBoundAt      *time.Time `json:"phoneBoundAt,omitempty"`
+	WechatID          *string    `json:"wechatId,omitempty"`
+	WechatBoundAt     *time.Time `json:"wechatBoundAt,omitempty"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	RegisteredAt      time.Time  `json:"registeredAt"`
+	RegisterSource    string     `json:"registerSource"`
+	RegisterIP        string     `json:"registerIp,omitempty"`
+	LastLoginAt       *time.Time `json:"lastLoginAt,omitempty"`
+	LastLoginIP       string     `json:"lastLoginIp,omitempty"`
+	Balance           float64    `json:"balance"`
+	GiftBalance       float64    `json:"giftBalance"`
+	InvitedByUserID   int32      `json:"invitedByUserId"`
+	InvitedByUsername string     `json:"invitedByUsername,omitempty"`
+	Banned            bool       `json:"banned"`
+	BanReason         string     `json:"banReason,omitempty"`
+	BanExpiresAt      *time.Time `json:"banExpiresAt,omitempty"`
 }
 
 func VerifyTicketAppealAccountWithDB(db *gorm.DB, actor entity.User, username, password, clientIP string) (TicketAppealVerification, error) {
@@ -242,6 +243,11 @@ func loadTicketAppealTarget(db *gorm.DB, userID int32) (*TicketAppealTarget, err
 		CreatedAt: user.CreatedAt, RegisteredAt: user.CreatedAt, RegisterSource: user.RegisterSource, RegisterIP: user.RegisterIP,
 		LastLoginAt: user.LastLoginAt, LastLoginIP: user.LastLoginIP, Balance: user.Balance, GiftBalance: user.GiftBalance,
 		InvitedByUserID: user.InvitedByUserID,
+	}
+	if user.InvitedByUserID > 0 {
+		if names, lookupErr := LookupUsernamesWithDB(db, []int32{user.InvitedByUserID}); lookupErr == nil {
+			target.InvitedByUsername = names[user.InvitedByUserID]
+		}
 	}
 	if user.DeletedAt.Valid {
 		target.Status = "archived"

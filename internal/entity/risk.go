@@ -522,6 +522,9 @@ type RiskWarning struct {
 	Severity string `gorm:"column:severity;type:varchar(16);not null;default:'medium'" json:"severity"`
 	// UserID 可能为空：纯批次/系统维度的告警不归属某个用户。
 	UserID *int32 `gorm:"column:user_id;type:int(11);index:idx_risk_warning_user" json:"userId,omitempty"`
+	// Username is an admin-view convenience filled after reading the row; it is
+	// never persisted with the alert snapshot.
+	Username string `gorm:"-" json:"username,omitempty"`
 	// IP 是证据里的来源 IP（欠款三条规则目前不填，为后续行为规则预留）。
 	IP string `gorm:"column:ip;type:varchar(64);not null;default:''" json:"ip"`
 	// Detail 是 JSON 证据快照（96 §2.3 / 121 §4.6 里叫 Payload）。

@@ -488,7 +488,7 @@ export default {
           return
         }
         const created = res?.data
-        manualSuccess.value = `已补录 ${moneyText(created?.amount)} 给账户 #${userId}（已入赠送余额）`
+        manualSuccess.value = `已补录 ${moneyText(created?.amount)} 给用户（用户id：${userId}）（已入赠送余额）`
         // 补录会改变钱包与账单，两个列表都要重读，否则界面还是旧数据。
         manualForm.amount = ''
         manualForm.remark = ''
@@ -691,9 +691,9 @@ export default {
     function buildUserName(username, userId) {
       const name = String(username || '').trim()
       const id = readPositiveInt(userId)
-      if (name && id) return `${name}（#${id}）`
+      if (name && id) return `${name}（用户id：${id}）`
       if (name) return name
-      if (id) return `#${id}`
+      if (id) return `未知用户（用户id：${id}）`
       return '—'
     }
     // 与 UserUsage 一致：金额最多 6 位小数、去尾零（后端 util.MoneyPrecision = 6）。

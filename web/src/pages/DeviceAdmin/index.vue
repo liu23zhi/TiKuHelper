@@ -94,8 +94,7 @@
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'deviceId'" class="mono-cell" :title="record.deviceId">{{ shortDeviceId(record.deviceId) }}</span>
               <span v-else-if="column.key === 'deviceLabel'">{{ record.deviceLabel || '—' }}</span>
-              <span v-else-if="column.key === 'userId'" class="number-cell">{{ record.userId ?? '-' }}</span>
-              <span v-else-if="column.key === 'username'">{{ record.username || '（账号不存在或已归档）' }}</span>
+              <span v-else-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
               <span v-else-if="column.key === 'firstIp' || column.key === 'lastIp'" class="ip-cell">{{ ipText(record[column.key]) }}</span>
               <span v-else-if="column.key === 'firstSeenAt'" class="time-cell">{{ formatDeviceUsageTime(record.firstSeenAt) }}</span>
               <span v-else-if="column.key === 'lastSeenAt'" class="time-cell">{{ formatDeviceUsageTime(record.lastSeenAt) }}</span>
@@ -241,7 +240,7 @@
           <p class="unban-device">设备 ID：{{ unbanTarget.deviceId }}</p>
           <p>解封影响使用该设备的所有账号，但不会自动恢复任何绑定。</p>
           <template v-if="unbanTarget.restore">
-            <p>恢复对象：{{ unbanTarget.restore.username || '账号' }}（账号 #{{ unbanTarget.restore.userId }}，绑定 #{{ unbanTarget.restore.bindingId }}）</p>
+            <p>恢复对象：{{ formatAdminUserIdentity(unbanTarget.restore.username, unbanTarget.restore.userId) }}（绑定 #{{ unbanTarget.restore.bindingId }}）</p>
             <a-checkbox v-model:checked="unbanRestoreSelected" :disabled="writing">同时尝试恢复此账号的原绑定</a-checkbox>
             <p class="field-hint">只考虑上面这一条绑定；名额已满或其他限制仍生效时不会恢复。</p>
           </template>
@@ -270,6 +269,7 @@ import { collectLocationKeys, formatValueWithLocation, lookupLocationAddresses, 
 import { formatDeviceUsageTime } from '@/utils/myDevicesHelpers.mjs'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import {
   DEVICE_STATUS_ROWS,
@@ -329,7 +329,7 @@ function unbanOutcome(data, restore) {
 }
 
 export default {
-  props: { userId: { type: Number, default: 0 }, embedded: Boolean },
+  props: { userId: { type: Number, default: 0 }, username: { type: String, default: '' }, embedded: Boolean },
   name: 'DeviceAdminPage',
   components: { AdminDataTransfer, ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell },
   setup(props = {}) {
@@ -410,8 +410,7 @@ export default {
     const columns = [
       { title: '设备 ID', dataIndex: 'deviceId', key: 'deviceId', width: 190 },
       { title: '设备名', dataIndex: 'deviceLabel', key: 'deviceLabel', width: 150 },
-      { title: '用户 ID', dataIndex: 'userId', key: 'userId', width: 90 },
-      { title: '所属账号', dataIndex: 'username', key: 'username', width: 150 },
+      { title: '用户', dataIndex: 'username', key: 'username', width: 230 },
       { title: '首次使用 IP', key: 'firstIp', width: 180 },
       { title: '最近使用 IP', key: 'lastIp', width: 180 },
       { title: '首次使用时间', dataIndex: 'firstSeenAt', key: 'firstSeenAt', width: 175 },
@@ -429,6 +428,7 @@ export default {
       { title: '操作', key: 'action', width: 90 },
     ]
 
+    const scopedUsername = computed(() => String(props.username || rows.value.find(row => Number(row.userId) === scopedUserId.value)?.username || ''))
     const scopeLabel = computed(() => {
       const scope = hasLoaded.value ? loadedFilters.value : appliedFilters.value
       const parts = [
@@ -438,7 +438,7 @@ export default {
       //
       // 否则「只看到 2 台设备」与「这台机器上真的只有 2 台」看起来一样，
       // 而管理员会据此判断「这个人没多开」—— 一个静默的作用域收窄不该是隐形的。
-      scopedUserId.value > 0 && `仅显示账号 #${scopedUserId.value}`,
+      scopedUserId.value > 0 && `仅显示 ${formatAdminUserIdentity(scopedUsername.value, scopedUserId.value)}`,
       ].filter(Boolean)
       return parts.join('；') || '全部设备'
     })
@@ -595,7 +595,7 @@ export default {
       if (!canUnbindDevice(record, revocationSupported.value) || !canManage() || busy()) return false
       const result = await Swal.fire({
         title: '确认强制解绑这台设备？',
-        text: `设备 ${shortDeviceId(record.deviceId)}，账号 ${record.username || record.userId}。`
+        text: `设备 ${shortDeviceId(record.deviceId)}，账号 ${formatAdminUserIdentity(record.username, record.userId)}。`
           + '解绑只释放槽位，下次请求会静默重绑；要拦住这台设备请用「封禁」。',
         icon: 'warning',
         showCancelButton: true,
@@ -775,7 +775,7 @@ export default {
       // 纯展示 helper 直出给模板（页面不再重复一份格式化逻辑）。
       shortDeviceId, deviceStatusText, deviceStatusColor, revokeReasonText,
       banExpiryText, canUnbindDevice, unbindBlockedHint, deviceBanAction,
-      sumTableColumnWidths,
+      sumTableColumnWidths, formatAdminUserIdentity,
     }
   },
 }

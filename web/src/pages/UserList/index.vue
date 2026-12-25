@@ -163,8 +163,8 @@
         <article v-for="record in dataSource" :key="record.id" class="mobile-user-card">
           <header class="mobile-user-card__header">
             <div class="mobile-user-card__identity">
-              <strong>{{ record.nickname || record.username || `用户 #${record.id}` }}</strong>
-              <span>{{ record.username || `ID ${record.id}` }}</span>
+              <strong>{{ formatAdminUserIdentity(record.username, record.id) }}</strong>
+              <span>{{ record.nickname || '—' }}</span>
             </div>
             <a-space size="small" class="mobile-user-card__actions">
               <a-button type="link" @click="openEditModal(record)">编辑</a-button>
@@ -461,7 +461,7 @@
       </section>
       <a-form layout="vertical" autocomplete="off">
         <a-form-item label="目标用户" :html-for="fieldId('balance-target-user')">
-          <a-input :id="fieldId('balance-target-user')" :value="`${formState.username}（ID: ${formState.id}）`" readonly />
+          <a-input :id="fieldId('balance-target-user')" :value="formatAdminUserIdentity(formState.username, formState.id)" readonly />
         </a-form-item>
         <a-form-item label="当前余额" :html-for="fieldId('balance-current-balance')">
           <a-input :id="fieldId('balance-current-balance')" :value="currentWalletAmount" readonly prefix="¥" />
@@ -517,7 +517,7 @@
       </section>
       <a-form :model="resetPasswordForm" :label-col="labelCol" :wrapper-col="wrapperCol" layout="horizontal">
         <a-form-item label="目标用户" :html-for="fieldId('reset-target-user')">
-          <a-input :id="fieldId('reset-target-user')" :value="resetPasswordForm.username || '-'" disabled />
+          <a-input :id="fieldId('reset-target-user')" :value="formatAdminUserIdentity(resetPasswordForm.username, resetPasswordForm.id)" disabled />
         </a-form-item>
         <a-form-item label="新密码" required :html-for="fieldId('reset-password')">
           <a-input-password :id="fieldId('reset-password')" v-model:value="resetPasswordForm.password" placeholder="请输入新密码" />
@@ -536,7 +536,7 @@
       :footer="null"
       @cancel="closeDeviceModal"
     >
-      <DeviceAdmin v-if="deviceVisible" :key="deviceTarget.id" :user-id="Number(deviceTarget.id)" embedded />
+      <DeviceAdmin v-if="deviceVisible" :key="deviceTarget.id" :user-id="Number(deviceTarget.id)" :username="deviceTarget.username" embedded />
     </a-modal>
 
     <a-modal
@@ -675,6 +675,7 @@ import { useScopedSessionPreferences } from '@/composables/useScopedSessionPrefe
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch } from '@/utils/currentUser';
 import { normalizeRestrictedName, USERNAME_MAX_LENGTH } from '@/utils/restrictedName.mjs';
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope';
+import { formatAdminUserIdentity as formatAdminUserLabel } from '@/utils/adminUserIdentity.mjs';
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs';
 import { buildSearchParams, countActiveFilters, normalizeSearchKeyword } from '@/utils/listSearchHelpers.mjs';
 import {
@@ -1123,7 +1124,7 @@ const deviceFailureContext = ref(0)
 const deviceRequestVersion = ref(0)
 const deviceTitle = computed(() => {
   const user = deviceTarget.value || {}
-  return `${String(user.username || '用户')}（#${Number(user.id) || '—'}）的设备`
+  return `${formatAdminUserLabel(user.username, user.id)}的设备`
 })
 const userPortraitVisible = ref(false)
 const userPortraitLoading = ref(false)
@@ -1134,7 +1135,7 @@ const userPortraitFailureContext = ref(0)
 const userPortraitRequestVersion = ref(0)
 const userPortraitTitle = computed(() => {
   const user = userPortraitTarget.value || {}
-  return `${String(user.nickname || user.username || '用户')}（#${Number(user.id) || '—'}）的画像`
+  return `${formatAdminUserLabel(user.username, user.id)}的画像`
 })
 const userPortraitTiles = computed(() => buildPortraitTiles(userPortrait.value || {}, {
   money: value => formatMoneyValue(value), count: value => value,
@@ -1183,10 +1184,8 @@ const isCurrentUserPortraitFailure = failure => Boolean(failure) && failure === 
 const bindingsActive = computed(() => bindingsRows.value.filter(row => String(row?.state).toLowerCase() === 'active'))
 const bindingsHistory = computed(() => bindingsRows.value.filter(row => String(row?.state).toLowerCase() !== 'active'))
 const bindingsTitle = computed(() => {
-  const name = String(bindingsTarget.value?.username || '').trim()
-  const id = Number(bindingsTarget.value?.id)
-  const who = name && Number.isSafeInteger(id) && id > 0 ? `${name}（#${id}）` : (name || (id > 0 ? `#${id}` : ''))
-  return who ? `${who} 的绑定历史` : '绑定历史'
+  const who = formatAdminUserLabel(bindingsTarget.value?.username, bindingsTarget.value?.id)
+  return who === '—' ? '绑定历史' : `${who}的绑定历史`
 })
 const isCurrentBindingsFailure = (source, context) => bindingsFailureOwner() && Boolean(source)
   && source === bindingsFailure.value && context === bindingsFailureContextKey.value
@@ -1311,8 +1310,7 @@ function clearPrincipalState() {
 }
 
 const userTableColumnWidths = Object.freeze({
-  id: 88,
-  username: 170,
+  username: 250,
   nickname: 170,
   role: 104,
   status: 104,
@@ -1465,13 +1463,7 @@ export default defineComponent({
 
     const allColumns = computed(() => [
         {
-          title: 'ID',
-          dataIndex: 'id',
-          key: 'id',
-          width: userTableColumnWidths.id,
-        },
-        {
-          title: '用户名',
+          title: '用户',
           dataIndex: 'username',
           key: 'username',
           width: userTableColumnWidths.username,
@@ -1841,9 +1833,9 @@ export default defineComponent({
       const identity = currentUser.value?.id ? 'id:' + currentUser.value.id : ''
       return identity ? `${identity}:${isAdminUser(currentUser.value) ? 'admin' : 'user'}` : ''
     })
-    const priorityColumnKeys = ['id', 'username', 'nickname', 'role', 'status', 'balance', 'operation']
+    const priorityColumnKeys = ['username', 'nickname', 'role', 'status', 'balance', 'operation']
     const { visibleColumns, selectedKeys, columnOptions, scopeKey: columnContextKey, setSelectedKeys, resetColumns } = useTableColumnPreferences({
-      pageKey: 'user-list', columns: allColumns, scope: columnScope, requiredKeys: ['id', 'username', 'operation'], priorityKeys: priorityColumnKeys,
+      pageKey: 'user-list', columns: allColumns, scope: columnScope, requiredKeys: ['username', 'operation'], priorityKeys: priorityColumnKeys,
     })
     // Only enum/number facets enter sessionStorage; applied keyword restoration
     // uses the separate bounded principal-scoped memory above.
@@ -2065,6 +2057,11 @@ export default defineComponent({
     this.userListContext.owner.dispose()
   },
   methods: {
+    formatAdminUserIdentity(username, userId) {
+      const owner = this.userListContext.owner.capture()
+      if (!owner.isAlive()) return '-'
+      return formatAdminUserLabel(username, userId)
+    },
     formatBalance(value) {
       const owner = this.userListContext.owner.capture()
       if (!owner.isAlive()) return

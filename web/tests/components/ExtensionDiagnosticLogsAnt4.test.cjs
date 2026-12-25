@@ -11,7 +11,7 @@ const user = require('../../src/utils/currentUser.js')
 const admin = { id: 18, role: 'admin', status: 'enabled' }, member = { id: 28, role: 'user', status: 'enabled' }
 const base = '/api/admin/extension-logs'
 const receipts = base + '/receipts'
-const event = (kind, more = {}) => ({ event: kind, time: '2026-11-18T21:20:00Z', received_at: '2026-11-18T21:20:01Z', level: 'info', mode: 'extension', version: '1.2.3', user_id: 9, ...more })
+const event = (kind, more = {}) => ({ event: kind, time: '2026-11-18T21:20:00Z', received_at: '2026-11-18T21:20:01Z', level: 'info', mode: 'extension', version: '1.2.3', user_id: 9, username: 'member', ...more })
 const status = (data, code = 200) => ({ status: code, data })
 let calls = [], respond, defaultPolicy
 const mounted = []
@@ -70,7 +70,7 @@ test('complete run logs load on demand and open the full text for one launch', a
     '2026-12-25T09:02:00.000Z [info] [stop] client-exit',
     '',
   ].join('\n')
-  const entry = { id: 41, user_id: 9, mode: 'native_exam', device_id: 'h:' + 'a'.repeat(64), launch_id: launch,
+  const entry = { id: 41, user_id: 9, username: 'admin', mode: 'native_exam', device_id: 'h:' + 'a'.repeat(64), launch_id: launch,
     version: '6.3.0', bytes: Buffer.byteLength(text), lines: 4, truncated: false,
     started_at: '2026-12-25T09:00:00Z', received_at: '2026-12-25T09:02:01Z' }
   respond = c => {
@@ -85,6 +85,7 @@ test('complete run logs load on demand and open the full text for one launch', a
   assert.equal(calls.filter(c => c.path === base + '/run-logs').length, 1)
   assert.equal(calls.at(-1).params.limit, 50)
   assert.match(w.text(), /4 行 · \d+ 字节/)
+  assert.match(w.text(), /admin（用户id：9）/)
   assert.match(w.text(), /原生考试运行/)
   assert.match(w.text(), /完整/)
   await by(w, 'view-run-log').trigger('click'); await settle()
@@ -266,7 +267,7 @@ test('admin sees finite diagnostic states only for the selected user, without ex
     if (c.path !== endpoint) return status({ entries: [], next_cursor: '' })
     assert.equal(c.method, 'get')
     assert.equal(c.data, null)
-    if (c.params.user_id === 9) return status({ devices: [
+    if (c.params.user_id === 9) return status({ username: 'member', devices: [
       { device_id: known, state: 'received', receipt_count: 2, last_received_at: '2026-11-18T21:20:01Z', debug: 'SYNTHETIC_NOT_PUBLIC' },
       { device_id: 'fixture-empty', state: 'none', receipt_count: 0 },
       { device_id: 'fixture-queued', state: 'pending', receipt_count: 0, queued_batches: 3 },
@@ -297,7 +298,7 @@ test('admin sees finite diagnostic states only for the selected user, without ex
   for (const [id, label] of [['fixture-empty', '未产生（本次观察确认未产生可回传事件）'], ['fixture-queued', '待上传'], ['fixture-error', '上传失败'], ['fixture-unknown', '状态未知']]) {
     assert.ok(items.find(line => line.startsWith(id) && line.includes(label)), id + ': ' + label)
   }
-  assert.match(area().text(), /用户 9 .*接收回执.*客户端最近一次有效上报.*非实时/)
+  assert.match(area().text(), /member（用户id：9） .*接收回执.*客户端最近一次有效上报.*非实时/)
   assert.equal(area().findAll('time').length, 1)
   assert.equal(area().get('time').attributes('datetime'), '2026-11-18T21:20:01Z')
   assert.doesNotMatch(area().text(), /SYNTHETIC|queued_batches|not-a-known-state|not-a-valid-receipt|contradictory-count/)

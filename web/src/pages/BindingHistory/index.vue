@@ -408,9 +408,9 @@ export default {
     function buildUserName(username, userId) {
       const name = String(username || '').trim()
       const id = readPositiveInt(userId)
-      if (name && id) return `${name}（#${id}）`
+      if (name && id) return `${name}（用户id：${id}）`
       if (name) return name
-      if (id) return `#${id}`
+      if (id) return `未知用户（用户id：${id}）`
       return '—'
     }
     function formatDateTime(value) {

@@ -13,6 +13,7 @@ import { buildSearchParams, countActiveFilters } from './listSearchHelpers.mjs'
 // 用假实现会让「两页同一份」这条判据在测试层面失去意义。
 import * as billingFilters from './billingFilters.mjs'
 import { ensureRequestFailure } from './requestFailureView.mjs'
+import { formatAdminUserIdentity } from './adminUserIdentity.mjs'
 
 const require = createRequire(import.meta.url)
 const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc')
@@ -175,6 +176,7 @@ async function loadBillingPage(role = 'admin', save = async () => ({ status: 200
     normalizeLocationKey: value => String(value || '').trim(),
     formatValueWithLocationBase: value => value,
     formatMoneyValue: value => String(value),
+    formatAdminUserIdentity,
     // 共享筛选 helper：注入 billingFilters.mjs 的**真实导出**。
     // 页面脚本里 `import { … } from '@/utils/billingFilters.mjs'` 会被上面那行
     // import 剥离，所以这些名字必须以依赖参数的形式补回，否则 setup 里引用即 ReferenceError。

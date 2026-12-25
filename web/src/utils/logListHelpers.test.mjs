@@ -216,11 +216,11 @@ test('LogList formats timestamp on one line and IP with its location', async () 
 });
 
 test('LogList shows a resolved username only for an identified user', async () => {
-  assert.equal(logHelpers.buildLogUsername({ userId: 17, username: 'anonymous' }), 'anonymous');
-  assert.equal(logHelpers.buildLogUsername({ userId: 17, username: 'member' }), 'member');
+  assert.equal(logHelpers.buildLogUsername({ userId: 17, username: 'anonymous' }), 'anonymous（用户id：17）');
+  assert.equal(logHelpers.buildLogUsername({ userId: 17, username: 'member' }), 'member（用户id：17）');
   assert.equal(logHelpers.buildLogUsername({ userId: 0, username: 'anonymous' }), '');
-  assert.equal(logHelpers.buildLogUsername({ userId: 17, username: '' }), '');
-  assert.equal(logHelpers.buildLogUsername({ userId: 17 }), '');
+  assert.equal(logHelpers.buildLogUsername({ userId: 17, username: '' }), '未知用户（用户id：17）');
+  assert.equal(logHelpers.buildLogUsername({ userId: 17 }), '未知用户（用户id：17）');
   assert.equal(logHelpers.buildLogUsername({ username: 'anonymous' }), '');
   assert.equal(logHelpers.buildLogUsername({ userId: 'unknown', username: 'anonymous' }), '');
   const content = await readFile(logListPagePath, 'utf8');

@@ -209,7 +209,7 @@ test('clicking the real UserList portrait action loads its target in the shared 
   assert.deepEqual(portraitReads, [371])
   const dialog = document.querySelector('.ant-modal')
   assert.ok(dialog)
-  assert.match(dialog.textContent, /合成用户（#371）的画像/)
+  assert.match(dialog.textContent, /portrait-user（用户id：371）的画像/)
   assert.match(dialog.textContent, /portrait-user/)
   assert.match(dialog.textContent, /系统初始化创建/)
   assert.match(dialog.querySelector('[data-extension-latest]').textContent, /已开启.*2026-12-14 14:30:45/)

@@ -21,6 +21,12 @@ func newClientRunLogTestDB(t *testing.T) *gorm.DB {
 	if err := db.AutoMigrate(&entity.ClientRunLog{}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Exec("CREATE TABLE users (id integer PRIMARY KEY, username text)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO users (id, username) VALUES (12, 'admin')").Error; err != nil {
+		t.Fatal(err)
+	}
 	return db
 }
 
@@ -41,6 +47,9 @@ func TestClientRunLogStoresOneCompleteTextPerScriptRun(t *testing.T) {
 	row := rows[0]
 	if row.DeviceID != extensionlogs.ReceiptDeviceID(grant.Device) || row.Lines != 2 || row.Bytes != len(text) || row.Truncated {
 		t.Fatalf("unexpected summary: %+v", row)
+	}
+	if row.Username != "admin" {
+		t.Fatalf("admin run log must carry the username: %+v", row)
 	}
 	if rows, _, _ := ListClientRunLogsWithDB(db, ClientRunLogFilter{UserID: 12, DeviceID: strings.TrimPrefix(row.DeviceID, "h:")}, 50, 0); len(rows) != 1 {
 		t.Fatal("device filter must accept the displayed hashed identifier with or without h:")

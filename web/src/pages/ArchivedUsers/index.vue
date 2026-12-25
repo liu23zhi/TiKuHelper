@@ -107,14 +107,14 @@
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
-              <span v-if="column.key === 'username'" class="archived-username">{{ record.username || '—' }}</span>
+              <span v-if="column.key === 'username'" class="archived-username">{{ formatAdminUserIdentity(record.username, record.id) }}</span>
               <span v-else-if="column.key === 'nickname'">{{ record.nickname || '—' }}</span>
               <a-tag v-else-if="column.key === 'archivedReason'" :color="reasonColor(record.archivedReason)">
                 {{ reasonLabel(record.archivedReason) }}
               </a-tag>
               <span v-else-if="column.key === 'archivedAt'">{{ formatDateTime(record.archivedAt) }}</span>
               <span v-else-if="column.key === 'archivedByUserId'" class="archived-operator">
-                {{ record.archivedByUserId ? `#${record.archivedByUserId}` : '—' }}
+                {{ formatAdminUserIdentity(record.archivedByUsername, record.archivedByUserId) }}
               </span>
               <span v-else-if="column.key === 'balance'">{{ moneyText(record.balance) }}</span>
               <span v-else-if="column.key === 'giftBalance'">{{ moneyText(record.giftBalance) }}</span>
@@ -170,6 +170,7 @@
               <span v-else-if="column.key === 'releaseSource'">{{ releaseSourceLabel(record.releaseSource) }}</span>
               <span v-else-if="column.key === 'boundAt'">{{ formatDateTime(record.boundAt || record.createdAt) }}</span>
               <span v-else-if="column.key === 'releasedAt'">{{ formatDateTime(record.releasedAt) }}</span>
+              <span v-else-if="column.key === 'operatorUserId'">{{ formatAdminUserIdentity(record.operatorUsername, record.operatorUserId) }}</span>
             </template>
           </a-table>
         </template>
@@ -191,7 +192,7 @@
       @cancel="cancelConflict"
       @update:open="setConflictOpen"
     >
-      <p class="conflict-text">原用户名 <strong>{{ conflict.currentUsername }}</strong> 已被账号 #{{ conflict.occupiedByUserId }} 使用。</p>
+      <p class="conflict-text">原用户名 <strong>{{ conflict.currentUsername }}</strong> 已被 {{ formatAdminUserIdentity(conflict.occupiedByUsername, conflict.occupiedByUserId) }} 使用。</p>
       <p class="conflict-text">
         继续恢复将为该归档账号生成新用户名
         <strong>{{ conflict.suggestedUsername }}</strong>，请确认后再继续。
@@ -216,6 +217,7 @@ import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
 import { getArchivedUserDetail, getArchivedUserIdentity, getArchivedUsers, restoreArchivedUser } from '@/api/ArchivedUserApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
@@ -263,7 +265,7 @@ export default {
     const identityError = ref('')
     let detailVersion = 0
     const conflictOpen = ref(false)
-    const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: null, suggestedUsername: '' })
+const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: null, occupiedByUsername: '', suggestedUsername: '' })
 
     const pagination = reactive({
       current: 1, pageSize: 10, total: 0,
@@ -292,11 +294,11 @@ export default {
     ]
 
     const columns = [
-      { title: '用户名', dataIndex: 'username', key: 'username', width: 180 },
+      { title: '用户', dataIndex: 'username', key: 'username', width: 230 },
       { title: '昵称', dataIndex: 'nickname', key: 'nickname', width: 150 },
       { title: '归档原因', dataIndex: 'archivedReason', key: 'archivedReason', width: 120 },
       { title: '归档时间', dataIndex: 'archivedAt', key: 'archivedAt', width: 175 },
-      { title: '操作者', dataIndex: 'archivedByUserId', key: 'archivedByUserId', width: 100 },
+      { title: '操作者', dataIndex: 'archivedByUserId', key: 'archivedByUserId', width: 210 },
       { title: '余额', dataIndex: 'balance', key: 'balance', width: 120 },
       { title: '赠送余额', dataIndex: 'giftBalance', key: 'giftBalance', width: 120 },
       { title: '操作', key: 'action', width: 150, fixed: 'right' },
@@ -309,7 +311,7 @@ export default {
       { title: '绑定时间', key: 'boundAt', width: 175 },
       { title: '释放来源', dataIndex: 'releaseSource', key: 'releaseSource', width: 120 },
       { title: '释放原因', dataIndex: 'releaseReason', key: 'releaseReason', width: 150 },
-      { title: '操作人 ID', dataIndex: 'operatorUserId', key: 'operatorUserId', width: 110 },
+      { title: '操作人', dataIndex: 'operatorUserId', key: 'operatorUserId', width: 210 },
       { title: '释放时间', dataIndex: 'releasedAt', key: 'releasedAt', width: 175 },
     ]
 
@@ -540,6 +542,7 @@ export default {
           conflict.id = id
           conflict.currentUsername = String(body.currentUsername || record?.username || '')
           conflict.occupiedByUserId = body.occupiedByUserId ?? null
+          conflict.occupiedByUsername = String(body.occupiedByUsername || '')
           conflict.suggestedUsername = String(body.suggestedUsername || '')
           conflictOpen.value = true
           return
@@ -647,6 +650,7 @@ export default {
       conflictOpen, conflict, load, reload, resetFilters, onTableChange, setFilter,
       openDetail, startRestore, confirmRenameRestore, cancelConflict, setDetailOpen, setConflictOpen,
       reasonLabel, reasonColor, bindingKindLabel, releaseSourceLabel, moneyText, formatDateTime,
+      formatAdminUserIdentity,
     }
   },
 }

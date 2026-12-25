@@ -1396,6 +1396,15 @@ func UserList(c *gin.Context) {
 	for i := range users {
 		users[i].Status = userListEffectiveStatus(users[i].Status, users[i].Banned)
 	}
+	inviterIDs := make([]int32, 0, len(users))
+	for i := range users {
+		inviterIDs = append(inviterIDs, users[i].InvitedByUserID)
+	}
+	if names, lookupErr := service.LookupUsernamesWithDB(db, inviterIDs); lookupErr == nil {
+		for i := range users {
+			users[i].InvitedByUsername = names[users[i].InvitedByUserID]
+		}
+	}
 	c.JSON(200, gin.H{
 		"data":     users,
 		"total":    total,
@@ -1408,6 +1417,7 @@ type userListRow struct {
 	entity.User
 	Banned              bool   `gorm:"column:effective_banned" json:"banned"`
 	ScriptEscrowBalance string `gorm:"-" json:"scriptEscrowBalance,omitempty"`
+	InvitedByUsername   string `gorm:"-" json:"invitedByUsername,omitempty"`
 }
 
 // userListEffectiveStatus changes only the displayed status. An independent

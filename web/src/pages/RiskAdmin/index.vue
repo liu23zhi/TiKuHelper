@@ -425,7 +425,7 @@
                 :color="riskSeverityMeta(record.severity).color"
               >{{ riskSeverityMeta(record.severity).label }}</a-tag>
               <span v-else-if="column.key === 'subjectKey'" class="subject-cell">{{ record.subjectKey || '—' }}</span>
-              <span v-else-if="column.key === 'userId'">{{ record.userId ?? '—' }}</span>
+              <span v-else-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
               <a-tag v-else-if="column.key === 'notified'" :color="record.notified ? 'green' : 'default'">
                 {{ record.notified ? '已推送' : '未推送' }}
               </a-tag>
@@ -462,7 +462,7 @@
               <dd><a-tag :color="riskSeverityMeta(detail.severity).color">{{ riskSeverityMeta(detail.severity).label }}</a-tag></dd>
             </div>
             <div class="detail-row"><dt>主体</dt><dd>{{ detail.subjectKey || '—' }}</dd></div>
-            <div class="detail-row"><dt>用户 ID</dt><dd>{{ detail.userId ?? '—' }}</dd></div>
+            <div class="detail-row"><dt>用户</dt><dd>{{ formatAdminUserIdentity(detail.username, detail.userId) }}</dd></div>
             <div class="detail-row"><dt>来源 IP</dt><dd>{{ detail.ip || '—' }}</dd></div>
             <div class="detail-row"><dt>推送状态</dt><dd>{{ detail.notified ? '已推送' : '未推送' }}</dd></div>
             <div class="detail-row"><dt>推送时间</dt><dd>{{ formatRiskDateTime(detail.notifiedAt) }}</dd></div>
@@ -631,6 +631,7 @@ import {
 } from './riskAdminHelpers.mjs'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
 const coreDetectors = [
@@ -807,7 +808,7 @@ export default {
       { title: '规则', dataIndex: 'ruleId', key: 'ruleId', width: 180 },
       { title: '级别', dataIndex: 'severity', key: 'severity', width: 90 },
       { title: '主体', dataIndex: 'subjectKey', key: 'subjectKey', width: 220 },
-      { title: '用户 ID', dataIndex: 'userId', key: 'userId', width: 100 },
+      { title: '用户', dataIndex: 'username', key: 'username', width: 230 },
       { title: '推送', dataIndex: 'notified', key: 'notified', width: 110 },
       { title: '触发时间', dataIndex: 'createdAt', key: 'createdAt', width: 180 },
       { title: '操作', key: 'action', width: 110 },
@@ -824,7 +825,7 @@ export default {
       const scope = appliedFilters.value
       const parts = [
         scope.ruleId && `规则：${riskRuleLabel(scope.ruleId, '', rules.value)}`,
-        scope.userId && `用户 ID：${scope.userId}`,
+        scope.userId && formatAdminUserIdentity(alerts.value.find(row => Number(row.userId) === Number(scope.userId))?.username, scope.userId),
         scope.notified && `推送：${scope.notified === 'true' ? '已推送' : '未推送'}`,
         scope.createdFrom && `起：${scope.createdFrom}`,
         scope.createdTo && `止：${scope.createdTo}`,
@@ -1615,6 +1616,7 @@ export default {
     })
 
     return {
+      formatAdminUserIdentity,
       fieldId, canManage, captureRuleScope, ownerKey, section, sections, coreDetectors, ruleSearch, visibleRules,
       sharedType, effectiveSharedType, sharedTypes, visibleThresholds, visibleConfigs, primaryOverride, openShared,
       RISK_ADVISORY_NOTE, RISK_INDEPENDENCE_NOTICE,

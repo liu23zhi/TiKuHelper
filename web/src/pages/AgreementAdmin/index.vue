@@ -168,7 +168,7 @@
             <thead><tr>
               <th v-if="agreementScope === 'exam_client'" scope="col">脚本 ID</th>
               <th v-else-if="deviceFilters" scope="col">设备 ID</th>
-              <th scope="col">{{ deviceFilters ? '当前绑定用户 ID' : '用户 ID' }}</th><th scope="col">客户端类型</th><th scope="col">协议版本</th>
+              <th scope="col">用户</th><th scope="col">客户端类型</th><th scope="col">协议版本</th>
               <th scope="col">同意情况</th><th scope="col">同意时间</th><th v-if="deviceFilters" scope="col">同意 IP</th>
             </tr></thead>
             <tbody>
@@ -177,9 +177,9 @@
                 <td v-else-if="deviceFilters"><code>{{ row.deviceId || '—' }}</code></td>
                 <td v-if="deviceFilters" class="device-principal">
                   <strong>{{ currentUsers(row) }}</strong>
-                  <small v-if="row.acceptedAt">{{ validId(row.userId) ? '首次签收用户 ' + row.userId : '首次签收时未关联账号' }}</small>
+                  <small v-if="row.acceptedAt">{{ validId(row.userId) ? '首次签收用户 ' + formatAdminUserIdentity(row.username, row.userId) : '首次签收时未关联账号' }}</small>
                 </td>
-                <td v-else>{{ row.userId ?? (row.clientKind === 'web_browser' ? '未登录' : '—') }}</td>
+                <td v-else>{{ row.userId ? formatAdminUserIdentity(row.username, row.userId) : (row.clientKind === 'web_browser' ? '未登录' : '—') }}</td>
                 <td>{{ clientKinds.get(row.clientKind) || '未知' }}</td><td>{{ row.version }}</td>
                 <td>
                   {{ row.decisionState === 'withdrawn' ? '已撤回' : row.accepted ? '已同意' : '尚未同意' }}
@@ -299,6 +299,7 @@ import { notifyWebAgreementRequired } from '@/utils/webAgreementRecheck.mjs'
 import { agreementScopes, clientKinds } from '@/utils/agreementScopes.mjs'
 import { getCurrentSessionRevision, getCurrentUserLogoutEpoch, isAdminUser, setStoredCurrentUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 
 import { publicContactKinds, readAgreementChannels } from '@/utils/agreementContacts.mjs'
 
@@ -318,7 +319,8 @@ const recordsDescription = computed(() => {
 })
 function currentUsers(row) {
   if (!Array.isArray(row.boundUserIds) || !row.boundUserIds.length) return '未绑定'
-  return row.boundUserIds.every(validId) ? row.boundUserIds.join('、') : '无法确认'
+  if (!row.boundUserIds.every(validId)) return '无法确认'
+  return row.boundUserIds.map((id, index) => formatAdminUserIdentity(row.boundUsernames?.[index], id)).join('、')
 }
 const recordKey = (row, index) => [row.clientKind, row.deviceId, row.scriptId, row.userId, row.version, index].join(':')
 const matchesScope = value => value?.scope === undefined || value.scope === agreementScope.value

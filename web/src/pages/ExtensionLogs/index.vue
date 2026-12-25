@@ -18,12 +18,12 @@
         <div v-if="runLogs.length" class="extension-log-table" tabindex="0" aria-label="完整客户端运行日志表格，可横向滚动">
           <table>
             <caption class="sr-only">完整客户端运行日志，最新接收的在前</caption>
-            <thead><tr><th scope="col">接收时间</th><th scope="col">开始时间</th><th scope="col">用户 ID</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">日志大小</th><th scope="col">完整性</th><th scope="col">操作</th></tr></thead>
+            <thead><tr><th scope="col">接收时间</th><th scope="col">开始时间</th><th scope="col">用户</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">日志大小</th><th scope="col">完整性</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="entry in runLogs" :key="entry.id" :data-run-log-id="entry.id">
                 <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
                 <td><time :datetime="entry.started_at">{{ displayTime(entry.started_at) }}</time></td>
-                <td>{{ entry.user_id }}</td>
+                <td>{{ formatAdminUserIdentity(entry.username, entry.user_id) }}</td>
                 <td><DiagnosticIdentifier label="设备 ID" :value="entry.device_id" /></td>
                 <td>{{ modeLabel(entry.mode) }}</td>
                 <td><DiagnosticIdentifier label="启动 ID" :value="entry.launch_id" /></td>
@@ -64,7 +64,7 @@
           <a-button data-action="device-status" :disabled="deviceStatusUser === null || deviceStatusLoading"
             :loading="deviceStatusLoading" :onClick="owned(loadDeviceStatus)">查询设备诊断状态</a-button>
           <p v-if="!draft.user" class="hint">填写用户 ID 后，可查询该用户的设备诊断状态。</p>
-          <p v-else-if="deviceStatusUser !== null" class="hint">用户 {{ deviceStatusUser }} · 优先显示接收回执，缺少回执时显示客户端最近一次有效上报。此状态非实时更新。</p>
+        <p v-else-if="deviceStatusUser !== null" class="hint">{{ deviceStatusIdentity }} · 优先显示接收回执，缺少回执时显示客户端最近一次有效上报。此状态非实时更新。</p>
           <p v-if="deviceStatusLoading" role="status">正在核对诊断状态…</p>
           <p v-else-if="deviceStatusError" role="alert">状态未知，诊断状态读取失败，请重试。</p>
           <p v-else-if="deviceStatusLoaded && !deviceStatusRows.length" role="status">暂无接收回执或有效上报，设备状态未知。</p>
@@ -86,13 +86,13 @@
         <div v-if="rows.length" class="extension-log-table" tabindex="0" aria-label="客户端诊断日志表格，可横向滚动">
           <table>
             <caption class="sr-only">{{ historical ? "历史客户端诊断，最新接收的在前" : "统一诊断，按发生时间升序" }}</caption>
-            <thead><tr><th scope="col">接收时间</th><th scope="col">发生时间</th><th scope="col">级别</th><th scope="col">事件</th><th scope="col">用户 ID</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">浏览器 ID</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">耗时</th><th scope="col">数量</th><th scope="col">定位</th></tr></thead>
+            <thead><tr><th scope="col">接收时间</th><th scope="col">发生时间</th><th scope="col">级别</th><th scope="col">事件</th><th scope="col">用户</th><th scope="col">设备 ID</th><th scope="col">运行方式</th><th scope="col">浏览器 ID</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">耗时</th><th scope="col">数量</th><th scope="col">定位</th></tr></thead>
             <tbody>
               <tr v-for="(entry, index) in rows" :key="index">
                 <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
                 <td><time :datetime="entry.time">{{ displayTime(entry.time) }}</time><span v-if="entry.clock_regressed">（客户端时钟回拨）</span></td>
                 <td>{{ levelLabel(entry.level) }}</td><td>{{ eventLabel(entry.event) }}</td>
-                <td>{{ entry.user_id }}</td>
+                <td>{{ formatAdminUserIdentity(entry.username, entry.user_id) }}</td>
                 <td><DiagnosticIdentifier label="设备 ID" :value="entry.device_id" /></td>
                 <td>{{ modeLabel(entry.mode) }}</td>
                 <td>
@@ -141,7 +141,7 @@
         <p v-if="runLogDetailError" role="alert">{{ runLogDetailError }}</p>
         <p v-else-if="runLogDetailReading" role="status">正在读取完整日志…</p>
         <template v-else-if="runDetail">
-          <p class="hint">用户 {{ runDetail.user_id }} · {{ modeLabel(runDetail.mode) }} · {{ runDetail.lines }} 行 / {{ runDetail.bytes }} 字节 · 客户端 {{ runDetail.version }}</p>
+          <p class="hint">用户 {{ formatAdminUserIdentity(runDetail.username, runDetail.user_id) }} · {{ modeLabel(runDetail.mode) }} · {{ runDetail.lines }} 行 / {{ runDetail.bytes }} 字节 · 客户端 {{ runDetail.version }}</p>
           <pre tabindex="0" aria-label="完整客户端运行日志正文">{{ runDetail.text }}</pre>
         </template>
       </div>
@@ -157,6 +157,7 @@ import ConsolePanel from '@/components/ConsolePanel.vue'
 import { exportDiagnosticReceipts, getClientRunLog, getDiagnosticDeviceStatus, getExtensionLogPolicy, listClientRunLogs, listDiagnosticReceipts, listExtensionLogs, saveExtensionLogPolicy } from '@/api/ExtensionLogApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 
 defineOptions({ name: 'ExtensionDiagnosticLogs' })
 
@@ -198,7 +199,12 @@ const saved = shallowRef(null), enabled = ref(false), days = ref(null), maxSize 
 const blankFilter = () => ({ user: '', device: '', launch: '', mode: '', browser: '' })
 const draft = reactive(blankFilter()), applied = shallowRef({})
 const deviceStatusUser = computed(() => /^[1-9][0-9]{0,9}$/.test(draft.user) && Number(draft.user) <= 2147483647 ? Number(draft.user) : null)
-const deviceStatusRows = shallowRef([]), deviceStatusLoading = ref(false), deviceStatusLoaded = ref(false), deviceStatusError = ref(false)
+const deviceStatusIdentity = computed(() => {
+  const id = deviceStatusUser.value
+  const known = [...rows.value, ...runLogs.value].find(entry => Number(entry.user_id) === id)
+  return formatAdminUserIdentity(deviceStatusUsername.value || known?.username, id)
+})
+const deviceStatusUsername = ref(''), deviceStatusRows = shallowRef([]), deviceStatusLoading = ref(false), deviceStatusLoaded = ref(false), deviceStatusError = ref(false)
 let deviceStatusRequest
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const filterError = computed(() => {
@@ -217,6 +223,7 @@ function clearDeviceStatus() {
   deviceStatusRequest?.abort()
   deviceStatusRequest = undefined
   deviceStatusRows.value = []
+  deviceStatusUsername.value = ''
   deviceStatusLoading.value = deviceStatusLoaded.value = deviceStatusError.value = false
 }
 watch(() => draft.user, clearDeviceStatus, { flush: 'sync' })
@@ -266,6 +273,7 @@ async function loadDeviceStatus() {
     // outcome from missing rows or retain client error details for rendering.
     deviceStatusRows.value = result.data.devices.filter(validDeviceStatus)
       .map(({ device_id, state, receipt_count, last_received_at }) => ({ device_id, state, receipt_count, last_received_at }))
+    deviceStatusUsername.value = typeof result.data.username === 'string' ? result.data.username : ''
     deviceStatusLoaded.value = true
   } catch {
     if (live()) deviceStatusError.value = true

@@ -434,7 +434,7 @@ const logColumnWidths = {
   status: 76,
   // 敏感词徽章：两字标签 + 内边距
   sensitiveFlag: 96,
-  username: 170,
+  username: 230,
   clientIp: 262, // （中国 新疆 乌鲁木齐 中国教育网）
   qid: 104,
   billingIds: 104,

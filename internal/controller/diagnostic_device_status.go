@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/internal/service"
 )
 
 // AdminDiagnosticDeviceStatus 只读汇总服务端回执和已授权、未过期的 D04
@@ -30,5 +31,9 @@ func AdminDiagnosticDeviceStatus(c *gin.Context) {
 		rows = []extensionlogs.DeviceDiagnosticStatus{}
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"devices": rows})
+	payload := gin.H{"devices": rows}
+	if names, lookupErr := service.LookupUsernamesWithDB(diagnosticDB(), []int32{int32(owner)}); lookupErr == nil && names[int32(owner)] != "" {
+		payload["username"] = names[int32(owner)]
+	}
+	c.JSON(http.StatusOK, payload)
 }

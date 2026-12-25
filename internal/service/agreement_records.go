@@ -24,17 +24,19 @@ type AgreementFilter struct {
 	Limit, Offset                 int
 }
 type AgreementRecord struct {
-	ScriptID      *int32     `json:"scriptId,omitempty"`
-	DeviceID      string     `json:"deviceId"`
-	UserID        *int32     `json:"userId"` // The original receipt principal, never inferred from later usage.
-	BoundUserIDs  []int32    `gorm:"-" json:"boundUserIds,omitempty"`
-	Version       string     `json:"version"`
-	ClientKind    string     `json:"clientKind"`
-	Accepted      bool       `json:"accepted"`
-	DecisionState string     `json:"decisionState"`
-	WithdrawnAt   *time.Time `json:"withdrawnAt,omitempty"`
-	AcceptedAt    *time.Time `json:"acceptedAt"`
-	IP            *string    `json:"ip"`
+	ScriptID       *int32     `json:"scriptId,omitempty"`
+	DeviceID       string     `json:"deviceId"`
+	UserID         *int32     `json:"userId"` // The original receipt principal, never inferred from later usage.
+	BoundUserIDs   []int32    `gorm:"-" json:"boundUserIds,omitempty"`
+	Username       string     `gorm:"-" json:"username,omitempty"`
+	BoundUsernames []string   `gorm:"-" json:"boundUsernames,omitempty"`
+	Version        string     `json:"version"`
+	ClientKind     string     `json:"clientKind"`
+	Accepted       bool       `json:"accepted"`
+	DecisionState  string     `json:"decisionState"`
+	WithdrawnAt    *time.Time `json:"withdrawnAt,omitempty"`
+	AcceptedAt     *time.Time `json:"acceptedAt"`
+	IP             *string    `json:"ip"`
 }
 
 // For the selected release, show explicit Web receipts separately from device
@@ -104,6 +106,7 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 		}
 		err = filterTime(scripts, "created_at").Select("id AS script_id, user_id, created_at AS accepted_at, ? AS version, ? AS client_kind, 1 AS accepted, 'accepted' AS decision_state", r.Version, ClientKindExamClient).
 			Order(timeColumn("created_at") + " DESC, id DESC").Limit(f.Limit).Offset(f.Offset).Scan(&rows).Error
+		fillAgreementRecordUsernames(s.DB, rows)
 		return rows, err
 	}
 	// Preserve the acceptance-time/IP filters on the original receipt.
@@ -208,8 +211,12 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 			rows[i].WithdrawnAt = nil
 		}
 	}
-	if err != nil || accounts == nil || len(rows) == 0 {
+	if err != nil || len(rows) == 0 {
 		return rows, err
+	}
+	if accounts == nil {
+		fillAgreementRecordUsernames(s.DB, rows)
+		return rows, nil
 	}
 	devices := make([]string, len(rows))
 	index := make(map[string]int, len(rows))
@@ -230,7 +237,27 @@ func (s AgreementStore) Records(f AgreementFilter) (rows []AgreementRecord, err 
 			rows[i].BoundUserIDs = append(rows[i].BoundUserIDs, link.UserID)
 		}
 	}
+	fillAgreementRecordUsernames(s.DB, rows)
 	return rows, nil
+}
+
+func fillAgreementRecordUsernames(db *gorm.DB, rows []AgreementRecord) {
+	ids := make([]int32, 0, len(rows))
+	for _, row := range rows {
+		if row.UserID != nil {
+			ids = append(ids, *row.UserID)
+		}
+		ids = append(ids, row.BoundUserIDs...)
+	}
+	names, _ := LookupUsernamesWithDB(db, ids)
+	for i := range rows {
+		if rows[i].UserID != nil {
+			rows[i].Username = names[*rows[i].UserID]
+		}
+		for _, id := range rows[i].BoundUserIDs {
+			rows[i].BoundUsernames = append(rows[i].BoundUsernames, names[id])
+		}
+	}
 }
 
 // This association is valid only for the exact device lifetime and decision

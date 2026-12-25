@@ -247,7 +247,7 @@
               <p v-if="isEscrowClosing(record)" data-escrow-settlement class="table-hint">{{ settlementHint(record) }}</p>
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
             </template>
-            <span v-else-if="column.key === 'owner'">{{ record.ownerName || '-' }}</span>
+            <span v-else-if="column.key === 'owner'">{{ formatAdminUserIdentity(record.ownerName, record.ownerId) }}</span>
             <template v-else-if="column.key === 'command'">
               <div class="long-address" data-script-long-address>
                 <div class="long-address-title">
@@ -574,6 +574,7 @@ import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import { isWebAgreementRelease } from '@/api/WebAgreementApi'
 import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
@@ -799,7 +800,7 @@ const uploadRecordRows = computed(() => visibleUploads.value.map(release => ({
   id: release.id,
   version: release.version || '未填写',
   uploadedAt: formatDateTime(release.createdAt),
-  uploader: release.uploaderUsername || (release.createdBy ? `用户 ID：${release.createdBy}` : '—'),
+  uploader: formatAdminUserIdentity(release.uploaderUsername, release.createdBy),
 })))
 // 诉求 ⑤：用户可选的格式来自管理员配置，且只保留能解析的新语法条目。
 const domainFormatOptions = computed(() => domainFormats.value.filter(Boolean))

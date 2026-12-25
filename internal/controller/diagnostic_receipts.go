@@ -340,6 +340,11 @@ func AdminDiagnosticReceiptLogs(c *gin.Context) {
 		adminReceiptReadError(c, err)
 		return
 	}
+	if names, lookupErr := service.LookupUsernamesWithDB(diagnosticDB(), receiptRowUserIDs(page.Entries)); lookupErr == nil {
+		for i := range page.Entries {
+			page.Entries[i].Username = names[page.Entries[i].UserID]
+		}
+	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, page)
 }
@@ -362,6 +367,11 @@ func AdminExportDiagnosticReceiptLogs(c *gin.Context) {
 	if err != nil {
 		adminReceiptReadError(c, err)
 		return
+	}
+	if names, lookupErr := service.LookupUsernamesWithDB(diagnosticDB(), receiptRowUserIDs(rows)); lookupErr == nil {
+		for i := range rows {
+			rows[i].Username = names[rows[i].UserID]
+		}
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

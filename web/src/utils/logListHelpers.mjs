@@ -1,3 +1,5 @@
+import { formatAdminUserIdentity } from './adminUserIdentity.mjs'
+
 export const LOG_MODULE_OPTIONS = [
   // ⚠️ 顺序有意义：logTableLayout.test.mjs 断言「最后 3 项必须是 短信/充值/访问令牌」，
   // 因为 module 列宽是按 label 长度算的。新映射一律插在 access_token 之前，
@@ -199,7 +201,7 @@ export function formatShanghaiLogDate(dateString, separator = ' ') {
 export function buildLogUsername(record = {}) {
   const userId = Number(record.userId);
   if (!Number.isInteger(userId) || userId <= 0) return '';
-  return typeof record.username === 'string' ? record.username.trim() : '';
+  return formatAdminUserIdentity(typeof record.username === 'string' ? record.username : '', userId);
 }
 
 export function buildLogModuleLabel(value) {

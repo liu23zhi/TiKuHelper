@@ -31,8 +31,8 @@
 
     <template v-if="canViewPortrait && portrait">
       <a-descriptions v-if="userId && portrait.base" :column="{ xs: 1, sm: 2 }" bordered size="small" class="portrait-summary">
-        <a-descriptions-item label="用户">#{{ portrait.base.userId }} {{ portrait.base.nickname || portrait.base.username }}</a-descriptions-item>
-        <a-descriptions-item label="账号">{{ portrait.base.username }}</a-descriptions-item>
+          <a-descriptions-item label="用户">{{ formatAdminUserIdentity(portrait.base.username, portrait.base.userId) }}</a-descriptions-item>
+          <a-descriptions-item label="昵称">{{ portrait.base.nickname || '—' }}</a-descriptions-item>
         <a-descriptions-item label="充值本金">¥ {{ formatMoneyValue(portrait.base.balance) }}</a-descriptions-item>
         <a-descriptions-item label="赠送余额">¥ {{ formatMoneyValue(portrait.base.giftBalance) }}</a-descriptions-item>
         <template v-if="portrait.base.ledger">
@@ -176,6 +176,7 @@ import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import { buildRegisterSourceLabel } from '@/utils/userPortalHelpers.mjs'
 import { useCurrentUserDisplay, isAdminUser } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { THEME_CONTROLLER_KEY } from '@/utils/themeMode.mjs'
 import {
   PORTRAIT_EMPTY_HINT,
@@ -358,6 +359,7 @@ export default defineComponent({
 
     return {
       PORTRAIT_EMPTY_HINT,
+      formatAdminUserIdentity,
       canViewPortrait,
       portrait,
       loading,

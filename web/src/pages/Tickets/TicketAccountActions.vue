@@ -1,7 +1,7 @@
 <template>
  <section v-if="eligible" class="ticket-account-actions">
   <h3>账号处理</h3>
-  <p>处理账号 {{ accountLabel }}（ID：{{ targetId }}）</p>
+  <p>处理账号 {{ accountLabel }}</p>
   <a-alert v-if="error" type="error" :message="error" show-icon />
   <a-form :model="form" layout="vertical" :disabled="busy" @finish="submit">
    <a-form-item label="处理动作"><a-select v-model:value="form.action" :options="options" /></a-form-item>
@@ -19,6 +19,7 @@ import {Modal,message} from 'ant-design-vue'
 import {submitTicketAccountAction} from '@/api/TicketApi'
 import {useCurrentUserDisplay,isAdminUser,getCurrentUserLogoutEpoch} from '@/utils/currentUser'
 import {currentUserIdentity} from '@/utils/currentUserScope'
+import {formatAdminUserIdentity} from '@/utils/adminUserIdentity.mjs'
 const props=defineProps({ticket:{type:Object,default:null},appealTarget:{type:Object,default:null},active:{type:Boolean,default:true}}),emit=defineEmits(['updated'])
 const {currentUser}=useCurrentUserDisplay(),busy=ref(false),error=ref(''),form=reactive({action:'unban',value:'',reason:'',durationAmount:24})
 const resolveAppealAction = 'resolve_appeal'
@@ -34,7 +35,7 @@ const options = computed(() => [
 ])
 let alive=true,version=0,confirmation=null
 const targetId = computed(() => props.appealTarget?.id ?? props.ticket?.userId)
-const accountLabel = computed(() => props.appealTarget?.username || props.ticket?.userName)
+const accountLabel = computed(() => formatAdminUserIdentity(props.appealTarget?.username || props.ticket?.userName, targetId.value))
 const eligible = computed(() => alive && props.active && isAdminUser(currentUser.value) &&
   !['banned', 'disabled'].includes(String(currentUser.value?.status || '')) &&
   !['archived', 'missing'].includes(props.appealTarget?.status) && targetId.value &&
@@ -52,10 +53,10 @@ async function submit() {
   const owns = () => eligible.value && key === version && ticketId === props.ticket?.id &&
     userId === targetId.value && logout === getCurrentUserLogoutEpoch()
   confirmation = Modal.confirm({
-    title: resolving ? '确认通过申诉并解封？' : `确认处理账号 ${accountLabel.value || userId}？`,
+    title: resolving ? '确认通过申诉并解封？' : `确认处理账号 ${accountLabel.value}？`,
     content: resolving
-      ? `解除 ${accountLabel.value || userId}（账号 ID ${userId}）的封禁，并将本工单标为已解决。`
-      : `账号 ID ${userId}`,
+      ? `解除 ${accountLabel.value} 的封禁，并将本工单标为已解决。`
+      : accountLabel.value,
     onCancel: () => { confirmation = null },
     onOk: async () => {
       confirmation = null

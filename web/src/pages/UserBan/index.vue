@@ -94,8 +94,7 @@
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
-              <span v-if="column.key === 'userId'" class="number-cell">{{ record.userId ?? '-' }}</span>
-              <span v-else-if="column.key === 'username'" class="reason-cell">{{ record.username || '（用户不存在或已归档）' }}</span>
+              <span v-if="column.key === 'username'" class="reason-cell">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
               <span v-else-if="column.key === 'reason'" class="reason-cell">{{ record.reason || '—' }}</span>
               <span v-else-if="column.key === 'source'">{{ sourceLabel(record.source) }}</span>
               <span v-else-if="column.key === 'bannedAt'" class="time-cell">{{ formatDateTime(record.bannedAt) }}</span>
@@ -180,8 +179,8 @@
         @ok="submitRevoke"
       >
         <p class="revoke-hint">
-          将解除 <strong>{{ revokeTarget?.username || '该用户' }}</strong>
-          （ID {{ revokeTarget?.userId ?? '-' }}，原因：{{ revokeTarget?.reason || '无' }}）的封禁。
+          将解除 <strong>{{ formatAdminUserIdentity(revokeTarget?.username, revokeTarget?.userId) }}</strong>
+          （原因：{{ revokeTarget?.reason || '无' }}）的封禁。
           解封是**软撤销**：封禁记录会永久保留（谁在什么时候因为什么封过），只让判定失效。
         </p>
         <a-form layout="vertical">
@@ -216,6 +215,7 @@ import UserBanImport from '@/components/UserBanImport.vue'
 import { createUserBan, getUserBans, revokeUserBan } from '@/api/UserBanApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
 // 三态标签。后端的 status 由 expires_at 与 updated_at 推断得出
@@ -290,8 +290,7 @@ export default {
     ]
 
     const columns = [
-      { title: '用户 ID', dataIndex: 'userId', key: 'userId', width: 100 },
-      { title: '用户名', dataIndex: 'username', key: 'username', width: 160 },
+      { title: '用户', key: 'username', dataIndex: 'username', width: 240 },
       { title: '封禁原因', dataIndex: 'reason', key: 'reason', width: 220 },
       { title: '来源', dataIndex: 'source', key: 'source', width: 100 },
       { title: '封禁时间', dataIndex: 'bannedAt', key: 'bannedAt', width: 175 },
@@ -304,7 +303,7 @@ export default {
       const scope = appliedFilters.value
       const parts = [
         scope.active === 'true' ? '只看生效中' : '全部记录',
-        scope.userId && `用户 ${scope.userId}`,
+        scope.userId && formatAdminUserIdentity(rows.value.find(row => Number(row.userId) === Number(scope.userId))?.username, scope.userId),
         scope.keyword && `关键词：${scope.keyword}`,
       ].filter(Boolean)
       return parts.join('；') || '全部记录'
@@ -595,6 +594,7 @@ export default {
       revokeVisible, revokeTarget, revokeReason, revokeError,
       confirmRevoke, closeRevoke, submitRevoke, setRevokeReason,
       sumTableColumnWidths,
+      formatAdminUserIdentity,
     }
   },
 }

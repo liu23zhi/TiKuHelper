@@ -72,8 +72,11 @@ type BillingRecordFeeDetail struct {
 }
 
 type BillingRecordListItem struct {
-	ID                int32  `json:"id"`
-	UserID            int32  `json:"-"`
+	ID     int32 `json:"id"`
+	UserID int32 `json:"-"`
+	// AdminUserID is filled only for administrator responses. Personal
+	// statements keep exposing no numeric account identifier.
+	AdminUserID       int32  `gorm:"-" json:"userId,omitempty"`
 	Username          string `json:"username"`
 	Type              string `json:"type"`
 	TypeLabel         string `json:"typeLabel"`
@@ -1213,6 +1216,10 @@ func ListBillingRecordsWithDB(db *gorm.DB, operator entity.User, query BillingRe
 	if !isAdminUser(operator) {
 		for i := range records {
 			records[i] = redactPersonalBillingRecord(records[i])
+		}
+	} else {
+		for i := range records {
+			records[i].AdminUserID = records[i].UserID
 		}
 	}
 

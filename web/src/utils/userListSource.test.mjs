@@ -29,10 +29,11 @@ test('UserList password forms state that weak passwords require confirmation', a
   assert.match(content, /async submitResetPassword\(\)/);
 });
 
-test('UserList table exposes the user id column first', async () => {
+test('UserList table exposes one combined username and user id column first', async () => {
   const content = await readFile(userListPagePath, 'utf8');
 
-  assert.match(content, /title: 'ID',\s+dataIndex: 'id',\s+key: 'id',/);
+  assert.match(content, /title: '用户',\s+dataIndex: 'username',\s+key: 'username',/);
+  assert.match(content, /formatAdminUserIdentity\(record\.username, record\.id\)/);
 });
 
 test('UserList follows fixed, centered table layout with two-line Shanghai times and locations', async () => {

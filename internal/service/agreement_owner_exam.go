@@ -34,6 +34,7 @@ type OwnerExamConsentList struct {
 type AdminExamConsent struct {
 	OwnerExamConsent
 	UserID   int32  `json:"userId"`
+	Username string `json:"username,omitempty"`
 	DeviceID string `json:"deviceId"`
 }
 
@@ -129,6 +130,11 @@ func (s AgreementStore) activeExamConsents(ownerID *int32, limit, offset int) (o
 			out.More = true
 			rows = rows[:limit]
 		}
+		ids := make([]int32, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.UserID)
+		}
+		names, _ := LookupUsernamesWithDB(tx, ids)
 		for _, row := range rows {
 			item := OwnerExamConsent{ConsentRef: strconv.FormatInt(row.ID, 10), Version: release.Version, AcceptedAt: row.AcceptedAt.UTC()}
 			if row.Epoch != nil {
@@ -137,7 +143,7 @@ func (s AgreementStore) activeExamConsents(ownerID *int32, limit, offset int) (o
 			if row.DecidedAt != nil {
 				item.AcceptedAt = row.DecidedAt.UTC()
 			}
-			out.Items = append(out.Items, AdminExamConsent{OwnerExamConsent: item, UserID: row.UserID, DeviceID: row.DeviceID})
+			out.Items = append(out.Items, AdminExamConsent{OwnerExamConsent: item, UserID: row.UserID, Username: names[row.UserID], DeviceID: row.DeviceID})
 		}
 		return nil
 	})

@@ -198,6 +198,11 @@ func AdminExtensionLogs(c *gin.Context) {
 		c.JSON(503, gin.H{"message": "暂时无法读取诊断日志"})
 		return
 	}
+	if names, lookupErr := service.LookupUsernamesWithDB(diagnosticDB(), recordUserIDs(page.Entries)); lookupErr == nil {
+		for i := range page.Entries {
+			page.Entries[i].Username = names[page.Entries[i].UserID]
+		}
+	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, page)
 }

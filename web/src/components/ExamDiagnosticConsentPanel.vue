@@ -25,14 +25,14 @@
     <p v-if="phase === 'idle'" class="consent-hint">点击「查看同意记录」开始查询；可按用户 ID 筛选。</p>
     <p v-else-if="phase === 'loading'" class="consent-hint" role="status">正在读取当前考试诊断同意…</p>
     <template v-else-if="phase === 'ready'">
-      <p class="consent-hint">查询范围：{{ appliedUserId ? '用户 ID ' + appliedUserId : '全部账号' }}</p>
+      <p class="consent-hint">查询范围：{{ appliedUserId ? formatAdminUserIdentity(items.find(item => item.userId === appliedUserId)?.username, appliedUserId) : '全部账号' }}</p>
       <p v-if="!items.length" class="consent-hint">暂无可撤回的考试诊断同意。</p>
       <ul v-else class="consent-list" aria-label="当前有效的考试诊断同意">
         <li v-for="item in items" :key="item.consentRef" class="consent-row">
-          <span>用户 ID {{ item.userId }} · 设备 ID <code>{{ item.deviceId }}</code> · 协议 {{ item.version }} · 同意于
+          <span>{{ formatAdminUserIdentity(item.username, item.userId) }} · 设备 ID <code>{{ item.deviceId }}</code> · 协议 {{ item.version }} · 同意于
             <time :datetime="item.acceptedAt">{{ formatDeviceUsageTime(item.acceptedAt) }}</time></span>
           <a-button data-exam-consent-choose danger size="small" :disabled="Boolean(target) || busy || queryChanged"
-            :aria-label="`撤回同意：用户 ID ${item.userId}，设备 ID ${item.deviceId}`"
+            :aria-label="`撤回同意：${formatAdminUserIdentity(item.username, item.userId)}，设备 ID ${item.deviceId}`"
             @click="askToWithdraw(item, $event)">撤回同意</a-button>
         </li>
       </ul>
@@ -46,7 +46,7 @@
     </template>
 
     <section v-if="target" class="consent-confirm" role="group" aria-label="确认撤回考试诊断同意">
-      <p id="exam-consent-confirm-description">撤回用户 ID {{ target.userId }}、设备 ID <code>{{ target.deviceId }}</code> 对协议 {{ target.version }}
+      <p id="exam-consent-confirm-description">撤回 {{ formatAdminUserIdentity(target.username, target.userId) }}、设备 ID <code>{{ target.deviceId }}</code> 对协议 {{ target.version }}
         于 {{ formatDeviceUsageTime(target.acceptedAt) }} 作出的同意？撤回停止后续诊断回传，不影响设备绑定、租约或已有日志。</p>
       <a-space>
         <a-button ref="cancelButton" data-exam-consent-cancel aria-describedby="exam-consent-confirm-description"
@@ -64,6 +64,7 @@ import { listExamDiagnosticConsents, withdrawExamDiagnosticConsent } from '@/api
 import { getCurrentSessionRevision, getCurrentUserLogoutEpoch, isAdminUser, useCurrentSessionRevision, useCurrentUserDisplay } from '@/utils/currentUser'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
 import { formatDeviceUsageTime } from '@/utils/myDevicesHelpers.mjs'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 
 const emit = defineEmits(['withdrawn'])
 const props = defineProps({ adminRequest: { type: Function, required: true } })
@@ -123,15 +124,16 @@ function decodeList(data, userId) {
   const refs = new Set()
   const current = []
   for (const item of data.items) {
-    const { consentRef, version, acceptedAt, epoch, userId: itemUserId, deviceId } = item || {}
+    const { consentRef, version, acceptedAt, epoch, userId: itemUserId, username, deviceId } = item || {}
     if (typeof consentRef !== 'string' || !/^[A-Za-z0-9._~-]{1,512}$/.test(consentRef) || refs.has(consentRef)
       || typeof version !== 'string' || !/^[A-Za-z0-9._-]{1,48}$/.test(version)
       || typeof acceptedAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(acceptedAt)
       || !Number.isFinite(Date.parse(acceptedAt)) || !Number.isSafeInteger(epoch) || epoch < 0
       || !Number.isInteger(itemUserId) || itemUserId <= 0 || itemUserId > MAX_USER_ID || (userId != null && itemUserId !== userId)
-      || typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId)) return null
+      || typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId)
+      || (username !== undefined && typeof username !== 'string')) return null
     refs.add(consentRef)
-    current.push({ consentRef, version, acceptedAt, epoch, userId: itemUserId, deviceId })
+    current.push({ consentRef, version, acceptedAt, epoch, userId: itemUserId, username: username || '', deviceId })
   }
   return current
 }

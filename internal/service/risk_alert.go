@@ -2987,6 +2987,18 @@ func RiskWarningList(db *gorm.DB, filter RiskWarningFilter) (RiskWarningListResu
 	if err := query.Order("id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
 		return RiskWarningListResult{}, err
 	}
+	ids := make([]int32, 0, len(rows))
+	for _, row := range rows {
+		if row.UserID != nil {
+			ids = append(ids, *row.UserID)
+		}
+	}
+	names, _ := LookupUsernamesWithDB(db, ids)
+	for i := range rows {
+		if rows[i].UserID != nil {
+			rows[i].Username = names[*rows[i].UserID]
+		}
+	}
 	return RiskWarningListResult{Data: rows, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
@@ -2998,6 +3010,10 @@ func RiskWarningDetail(db *gorm.DB, id int64) (*entity.RiskWarning, error) {
 	var row entity.RiskWarning
 	if err := db.Session(&gorm.Session{NewDB: true}).First(&row, id).Error; err != nil {
 		return nil, err
+	}
+	if row.UserID != nil {
+		names, _ := LookupUsernamesWithDB(db, []int32{*row.UserID})
+		row.Username = names[*row.UserID]
 	}
 	return &row, nil
 }

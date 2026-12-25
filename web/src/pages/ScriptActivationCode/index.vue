@@ -111,7 +111,7 @@
               <a-tag :color="statusMeta(record.status).color">{{ statusMeta(record.status).label }}</a-tag>
             </template>
             <template v-else-if="column.key === 'usedBy'">
-              <span v-if="record.usedBy">{{ record.usedByUsername || '—' }} <span class="hint">#{{ record.usedBy }}</span></span>
+              <span v-if="record.usedBy">{{ formatAdminUserIdentity(record.usedByUsername, record.usedBy) }}</span>
               <span v-else>—</span>
             </template>
             <span v-else-if="column.key === 'usedAt'">{{ formatTime(record.usedAt) || '未使用' }}</span>
@@ -171,7 +171,7 @@
                 <span class="hint"> {{ formatTime(item.at) }}</span>
               </div>
               <div class="hint">
-                <span v-if="item.username">用户：{{ item.username }}</span>
+                <span v-if="item.username">用户：{{ formatAdminUserIdentity(item.username, item.userId) }}</span>
                 <span v-if="item.scriptName"> · 脚本：{{ item.scriptName }}</span>
                 <span v-if="item.detail"> · {{ item.detail }}</span>
               </div>
@@ -190,6 +190,7 @@ import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import { isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import {
   createScriptActivationCodes,
   getScriptActivationCodes,
@@ -431,6 +432,7 @@ export default {
       pagination, detailOpen, detailLoading, detailError, detail, summary, timeline,
       loadCodes, submitCreate, openDetail, closeDetail, toggleDisabled,
       handleTableChange, formatTime, statusMeta, masksCode,
+      formatAdminUserIdentity,
     }
   },
 }

@@ -71,6 +71,7 @@ export function buildUsageTimeline(usages) {
       label: KIND_LABEL[usage?.kind] || usage?.kind || '未知动作',
       at: usage?.at || '',
       username: usage?.username || '',
+      userId: usage?.userId || 0,
       scriptName: usage?.scriptName || '',
       detail: usage?.detail || '',
     }))

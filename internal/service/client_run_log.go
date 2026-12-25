@@ -30,6 +30,7 @@ type ClientRunLogFilter struct {
 type ClientRunLogSummary struct {
 	ID         int64     `json:"id"`
 	UserID     int32     `json:"user_id"`
+	Username   string    `json:"username,omitempty"`
 	Mode       string    `json:"mode"`
 	DeviceID   string    `json:"device_id"`
 	LaunchID   string    `json:"launch_id"`
@@ -46,9 +47,9 @@ type ClientRunLogDetail struct {
 	Text string `json:"text"`
 }
 
-func clientRunLogSummary(log entity.ClientRunLog) ClientRunLogSummary {
+func clientRunLogSummary(log entity.ClientRunLog, username string) ClientRunLogSummary {
 	return ClientRunLogSummary{
-		ID: log.ID, UserID: log.UserID, Mode: log.Mode, DeviceID: log.DeviceKey, LaunchID: log.LaunchID,
+		ID: log.ID, UserID: log.UserID, Username: username, Mode: log.Mode, DeviceID: log.DeviceKey, LaunchID: log.LaunchID,
 		Version: log.Version, Bytes: log.ByteCount, Lines: log.LineCount, Truncated: log.Truncated,
 		StartedAt: log.StartedAt, ReceivedAt: log.ReceivedAt,
 	}
@@ -143,8 +144,13 @@ func ListClientRunLogsWithDB(db *gorm.DB, filter ClientRunLogFilter, limit int, 
 		next = rows[len(rows)-1].ID
 	}
 	result := make([]ClientRunLogSummary, 0, len(rows))
+	userIDs := make([]int32, 0, len(rows))
 	for _, row := range rows {
-		result = append(result, clientRunLogSummary(row))
+		userIDs = append(userIDs, row.UserID)
+	}
+	usernames, _ := LookupUsernamesWithDB(db, userIDs)
+	for _, row := range rows {
+		result = append(result, clientRunLogSummary(row, usernames[row.UserID]))
 	}
 	return result, next, nil
 }
@@ -157,7 +163,8 @@ func ReadClientRunLogWithDB(db *gorm.DB, id int64) (ClientRunLogDetail, error) {
 	if err := db.First(&row, id).Error; err != nil {
 		return ClientRunLogDetail{}, err
 	}
-	return ClientRunLogDetail{ClientRunLogSummary: clientRunLogSummary(row), Text: row.Text}, nil
+	usernames, _ := LookupUsernamesWithDB(db, []int32{row.UserID})
+	return ClientRunLogDetail{ClientRunLogSummary: clientRunLogSummary(row, usernames[row.UserID]), Text: row.Text}, nil
 }
 
 func PruneClientRunLogsWithDB(db *gorm.DB, cutoff time.Time) error {

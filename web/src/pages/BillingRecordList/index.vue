@@ -103,7 +103,7 @@
         >
           <template #bodyCell="{ column, record, text }">
             <template v-if="column.key === 'username'">
-              <span>{{ record.username || '-' }}</span>
+              <span>{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
             </template>
             <template v-else-if="column.key === 'typeLabel'">
               <a-tag :color="record.direction === 'income' ? 'green' : 'blue'">{{ buildBillingRecordTypeText(record) }}</a-tag>
@@ -163,7 +163,7 @@
             />
           </div>
           <dl class="mobile-billing-card__meta">
-            <div v-if="isAdmin"><dt>用户</dt><dd>{{ record.username || '-' }}</dd></div>
+            <div v-if="isAdmin"><dt>用户</dt><dd>{{ formatAdminUserIdentity(record.username, record.userId) }}</dd></div>
             <div><dt>来源</dt><dd>{{ buildBillingRecordSourceText(record) }}</dd></div>
             <div><dt>缓存命中率</dt><dd>{{ formatBillingCacheHitRate(record.cacheHitRate) }}</dd></div>
             <div><dt>时间</dt><dd class="mobile-billing-time">{{ formatDateTime(record.createdAt) }}</dd></div>
@@ -219,6 +219,7 @@ import { getBillingRecords, getIpLocations, getMyLocations, updateBillingStateme
 import { useRoute } from 'vue-router'
 import { getStoredCurrentUser, getCurrentUserLogoutEpoch, useCurrentUserDisplay, isAdminUser } from '@/utils/currentUser'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 // 筛选定义（类型取值 / 参数组装 / 已启用条件数）统一来自 billingFilters.mjs，
 // 与「个人使用 → 账单流水」共用同一份 —— 两页各写一套会让同一笔账单筛出不同结果。
@@ -687,6 +688,7 @@ export default defineComponent({
 
     return {
       filterFieldId,
+      formatAdminUserIdentity,
       billingState,
       captureDataOwner, captureListRequest, canLoadForCurrentUser,
       listFailure, listFailureContext, isCurrentListFailure,

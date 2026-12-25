@@ -107,7 +107,7 @@
         @change="renderHandlers.handleTableChange"
       >
         <template #bodyCell="{ column, record }">
-          <span v-if="column.key === 'username'">{{ record.username || `用户 #${record.userId || '-'}` }}</span>
+            <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
           <span v-else-if="column.key === 'amount'" class="money-cell">¥ {{ formatAmount(record.amount) }}</span>
           <div v-else-if="column.key === 'status'">
             <a-tag :color="record.settlementNeedsReview ? 'orange' : buildStatusColor(record.status)">{{ record.settlementNeedsReview ? '历史入账待核对' : buildStatusLabel(record.status) }}</a-tag>
@@ -177,6 +177,7 @@ import { getRechargeOrders, updateRechargeOrderStatus } from '@/api/TikuComponen
 import { message } from 'ant-design-vue'
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { buildSearchParams, countActiveFilters, normalizeSearchKeyword } from '@/utils/listSearchHelpers.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -397,6 +398,7 @@ export default defineComponent({
 
     return {
       filterFieldId,
+      formatAdminUserIdentity,
       canLoadForCurrentUser, pageRoot, renderKey, queryEpoch, renderHandlers, hasLoaded, loadFailure,
       handleLoad, applyKeyword, onFilterChange, resetFilters, handleTableChange,
       loadFailureMessage: computed(() => summaryIncomplete.value
@@ -423,7 +425,7 @@ export default defineComponent({
           title: '用户',
           dataIndex: 'username',
           key: 'username',
-          width: 170,
+          width: 230,
         },
         {
           title: '金额',

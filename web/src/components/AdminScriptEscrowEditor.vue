@@ -6,7 +6,7 @@
     :closable="!submitting" :mask-closable="!submitting" :keyboard="!submitting"
     :cancel-button-props="{ disabled: submitting }" @ok="submit" @cancel="close"
   >
-    <p>目标用户：{{ username }}（ID: {{ userId }}）。金额仅在充值本金和所选脚本冻结金之间划转，不动赠送余额。</p>
+    <p>目标用户：{{ formatAdminUserIdentity(username, userId) }}。金额仅在充值本金和所选脚本冻结金之间划转，不动赠送余额。</p>
     <a-alert v-if="error" type="warning" show-icon :message="error" />
     <p v-if="loading" role="status">正在读取脚本冻结余额…</p>
     <a-form layout="vertical" autocomplete="off">
@@ -45,6 +45,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { getAdminUserScriptEscrows, transferAdminUserScriptEscrow } from '@/api/UserEscrowAdminApi'
 import { createIdempotencyKey } from '@/utils/requestRetry.mjs'
+import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 
 const props = defineProps({
   userId: { type: Number, required: true },

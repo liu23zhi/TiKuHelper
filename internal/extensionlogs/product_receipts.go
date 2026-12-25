@@ -21,6 +21,7 @@ type DiagnosticReceiptRow struct {
 	DurationMS     *int64 `json:"duration_ms,omitempty"`
 	Count          *int64 `json:"count,omitempty"`
 	UserID         int32  `json:"user_id"`
+	Username       string `json:"username,omitempty"`
 	ReceivedAt     string `json:"received_at"`
 	Seq            int64  `json:"seq,string"`
 	ClockRegressed bool   `json:"clock_regressed,omitempty"`

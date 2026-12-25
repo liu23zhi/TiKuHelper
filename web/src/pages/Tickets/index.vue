@@ -173,7 +173,7 @@
           <dl class="ticket-card-meta">
             <div v-if="isAdmin">
               <dt>用户</dt>
-              <dd>{{ ticket.userName || `用户 #${ticket.userId || "-"}` }}</dd>
+              <dd>{{ formatAdminUserIdentity(ticket.userName, ticket.userId) }}</dd>
             </div>
             <div>
               <dt>最近更新</dt>
@@ -211,7 +211,7 @@
               ><a-tag v-if="isSystemTicket(record)" color="geekblue">{{ TICKET_SYSTEM_ORIGIN_LABEL }}</a-tag
               >{{ record.subject || `工单 #${record.id}` }}</span
             ><span v-else-if="column.key === 'userName'">{{
-              record.userName || `用户 #${record.userId || "-"}`
+              formatAdminUserIdentity(record.userName, record.userId)
             }}</span
             ><span v-else-if="column.key === 'category'">{{
               ticketCategoryLabel(record.category) || "—"
@@ -692,13 +692,12 @@
             ><a-tag v-if="isSystemTicket(detailTicket)" color="geekblue"
               >{{ TICKET_SYSTEM_ORIGIN_LABEL }}</a-tag
             ><span v-if="isAdmin">{{
-              detailTicket.userName || `用户 #${detailTicket.userId || "-"}`
+              formatAdminUserIdentity(detailTicket.userName, detailTicket.userId)
             }}</span
             ><span>创建于 {{ formatTicketTime(detailTicket.createdAt) }}</span>
           </div>
           <section v-if="isAdmin && detailUser" class="detail-user-summary" data-ticket-user-summary>
-            <div><span>反馈用户</span><strong>{{ detailUser.nickname || detailUser.username || detailTicket.userName || `用户 #${detailUser.id}` }}</strong></div>
-            <div><span>用户 ID</span><strong>{{ detailUser.id }}</strong></div>
+            <div><span>反馈用户</span><strong>{{ formatAdminUserIdentity(detailUser.username || detailTicket.userName, detailUser.id) }}</strong></div>
             <div><span>账号状态</span><strong>{{ accountStatusLabel(detailUser.status) }}</strong></div>
             <div><span>注册时间</span><strong>{{ formatTicketTime(detailUser.createdAt) }}</strong></div>
             <div><span>上次登录</span><strong>{{ formatTicketTime(detailUser.lastLoginAt) }}</strong></div>
@@ -896,6 +895,7 @@ import {
 } from "@/utils/ticketAttachmentHelpers.mjs";
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from "@/utils/currentUser";
 import { useCurrentUserRequestScope } from "@/utils/currentUserScope";
+import { formatAdminUserIdentity } from "@/utils/adminUserIdentity.mjs";
 import {
   buildTicketListParams,
   formatTicketTime,
@@ -1649,11 +1649,11 @@ function messageAuthorText(item) {
   if (!isAdmin.value) return name;
   const id = Number(item?.userId);
   const displayName = role === "user" && detailUser.value && Number(item?.userId) === Number(detailUser.value.id)
-    ? String(detailUser.value.nickname || detailUser.value.username || name).trim() || name
+    ? String(detailUser.value.username || name).trim() || name
     : name;
   const label = role === "admin" && displayName !== "管理员" ? `管理员：${displayName}` : displayName;
   return (role === "user" || role === "admin") && Number.isSafeInteger(id) && id > 0
-    ? `${label}（用户ID：${id}）`
+    ? `${label}（用户id：${id}）`
     : label;
 }
 function effectiveStatusLabel(ticket) {

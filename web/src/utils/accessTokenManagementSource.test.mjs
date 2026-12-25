@@ -10,6 +10,7 @@ import { computed, effectScope, ref, shallowRef, useId } from 'vue';
 import { useTableExpansion } from '../composables/useTableExpansion.mjs';
 import { sumTableColumnWidths } from './tableLayout.mjs';
 import { ensureRequestFailure } from './requestFailureView.mjs';
+import { formatAdminUserIdentity } from './adminUserIdentity.mjs';
 
 const require = createRequire(import.meta.url);
 require('../../tests/helpers/vue-dom.cjs');
@@ -48,7 +49,7 @@ test('AccessTokenManagement keeps fixed widths in both scopes and expands the re
   try {
     const setupSource = descriptor.script.content.slice(setup.start, setup.end);
     const state = scope.run(() => vm.runInNewContext(`({${setupSource}})`, {
-      computed, ref, shallowRef, useId, ensureRequestFailure, getCurrentUserLogoutEpoch, watch: () => {}, Swal: { getPopup: () => null }, useTableExpansion, sumTableColumnWidths, dataSource, showAllTokens,
+      computed, ref, shallowRef, useId, ensureRequestFailure, getCurrentUserLogoutEpoch, formatAdminUserIdentity, watch: () => {}, Swal: { getPopup: () => null }, useTableExpansion, sumTableColumnWidths, dataSource, showAllTokens,
       getStoredCurrentUser: () => ({ role: 'admin' }),
       useCurrentUserDisplay: () => ({ currentUser: ref({ id: 1, role: 'admin' }) }),
       // 组件现在用 route.meta.viewMode 决定视图（my-tokens / token-admin 双入口）。
@@ -88,5 +89,5 @@ test('AccessTokenManagement page restricts the all-token view to admins and adds
 
   assert.doesNotMatch(content.match(/<template>[\s\S]*?<\/template>/)?.[0] || '', /只看我的令牌|toggleAllTokens/);
   assert.match(content, /buildAccessTokenListParams\(this\.isAdmin\)/);
-  assert.match(content, /title: '用户名'/);
+  assert.match(content, /title: '用户'/);
 });

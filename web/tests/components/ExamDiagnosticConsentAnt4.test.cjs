@@ -4,7 +4,7 @@ const path = require('node:path')
 const web = process.env.TIKU_WEB_SOURCE || path.resolve(__dirname, '../..')
 
 const SECRET_REF = 'private-server-ref-of-another-account_1'
-const ACTIVE = { consentRef: SECRET_REF, version: 'v1.0', acceptedAt: '2026-12-02T21:15:16Z', epoch: 1, userId: 1302, deviceId: '11111111-aaaa-4aaa-8aaa-123456789abc' }
+const ACTIVE = { consentRef: SECRET_REF, version: 'v1.0', acceptedAt: '2026-12-02T21:15:16Z', epoch: 1, userId: 1302, username: 'exam-owner', deviceId: '11111111-aaaa-4aaa-8aaa-123456789abc' }
 const LIST = '/api/admin/agreements/diagnostic-consents'
 const WITHDRAW = LIST + '/withdraw'
 const calls = []
@@ -77,7 +77,7 @@ test('existing consent lists only after a local action; cancellation writes noth
   const confirmButton = wrapper.get('[data-exam-consent-confirm]')
   assert.equal(document.activeElement, cancel.element, 'focus must not default to the destructive action')
   const description = wrapper.get('#' + confirmButton.attributes('aria-describedby'))
-  assert.match(description.text(), /用户 ID.*1302.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
+  assert.match(description.text(), /exam-owner（用户id：1302）.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
   assert.match(wrapper.text(), /不会.*解绑|不影响.*设备/s)
   assert.equal(calls.length, 1, 'opening confirmation is not withdrawal')
   await wrapper.get('[data-exam-consent-cancel]').trigger('click')
@@ -207,7 +207,7 @@ test('starts with all accounts, pages the explicit query and reapplies an edited
   respond(list([{ ...ACTIVE, userId: 1303 }]))
   await wrapper.get('[data-exam-consent-next]').trigger('click'); await settle()
   assert.match(wrapper.text(), /第 2 页/)
-  assert.match(wrapper.text(), /用户 ID.*1303/s)
+  assert.match(wrapper.text(), /exam-owner（用户id：1303）/s)
   const filter = wrapper.get('[data-exam-consent-user-id]')
   await filter.setValue('01')
   await open(); await settle()
@@ -222,6 +222,6 @@ test('starts with all accounts, pages the explicit query and reapplies an edited
     { limit: 25, offset: 25 },
     { limit: 25, offset: 0, userId: 1302 },
   ])
-  assert.match(wrapper.text(), /用户 ID.*1302/s)
+  assert.match(wrapper.text(), /exam-owner（用户id：1302）/s)
   assert.equal(wrapper.find('[data-exam-consent-previous]').exists(), false)
 })
