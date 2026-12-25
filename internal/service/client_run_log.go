@@ -173,3 +173,15 @@ func PruneClientRunLogsWithDB(db *gorm.DB, cutoff time.Time) error {
 	}
 	return db.Where("received_at < ?", cutoff).Delete(&entity.ClientRunLog{}).Error
 }
+
+// CheckpointClientRunLogs forces committed SQLite WAL frames into the main
+// database file before the upload request is acknowledged. Docker Desktop
+// bind mounts can lose uncheckpointed WAL frames when a container is recreated,
+// which made complete run logs disappear even though the INSERT succeeded.
+// MySQL/PostgreSQL are already durable and need no equivalent step.
+func CheckpointClientRunLogs(db *gorm.DB) error {
+	if db == nil || db.Dialector.Name() != "sqlite" {
+		return nil
+	}
+	return db.Exec("PRAGMA wal_checkpoint(TRUNCATE)").Error
+}

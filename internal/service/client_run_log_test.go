@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
+	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
 
@@ -90,5 +93,63 @@ func TestClientRunLogRejectsInvalidTextAndPaginates(t *testing.T) {
 	}
 	if first[0].ID <= second[0].ID {
 		t.Fatal("run logs must be newest first")
+	}
+}
+
+func TestClientRunLogSurvivesReopenAndRepeatedAutoMigrate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run-log.db")
+	open := func() *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(util.SQLiteProductionDSN(path)), &gorm.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.AutoMigrate(&entity.ClientRunLog{}); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := open()
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	if err := db.Exec("PRAGMA wal_autocheckpoint=0").Error; err != nil {
+		t.Fatal(err)
+	}
+	grant := ScriptReadyGrant{Owner: 12, Device: "script-device", Launch: "11111111-2222-4333-8444-555555555555", ActivatedAt: time.Now().UTC()}
+	if err := SaveScriptClientRunLogWithDB(db, grant, "6.3.0", "first line\n", false); err != nil {
+		t.Fatal(err)
+	}
+	if info, statErr := os.Stat(path + "-wal"); statErr != nil || info.Size() == 0 {
+		t.Fatalf("WAL should contain the committed log before checkpoint: info=%v err=%v", info, statErr)
+	}
+	if err := CheckpointClientRunLogs(db); err != nil {
+		t.Fatalf("checkpoint committed run log: %v", err)
+	}
+	if info, statErr := os.Stat(path + "-wal"); statErr == nil && info.Size() != 0 {
+		t.Fatalf("checkpoint should truncate WAL, size=%d", info.Size())
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A service restart reruns AutoMigrate. The existing complete log must not be
+	// replaced by an empty table or lost with an uncheckpointed WAL generation.
+	db = open()
+	var count int64
+	if err := db.Model(&entity.ClientRunLog{}).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("run log count after reopen = %d, want 1", count)
+	}
+	sqlDB, err = db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

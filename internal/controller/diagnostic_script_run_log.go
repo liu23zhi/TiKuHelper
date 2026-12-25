@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -91,6 +92,12 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 	if err != nil {
 		diagnosticReceiptError(c, err)
 		return
+	}
+	// The log is already committed. Flush SQLite's WAL into the main file now:
+	// otherwise a container recreation on a Docker Desktop bind mount can lose
+	// the just-written run log even though this request succeeded.
+	if checkpointErr := service.CheckpointClientRunLogs(db); checkpointErr != nil {
+		logger.SysError("完整运行日志持久化检查点失败：" + logger.RedactSecrets(checkpointErr.Error()))
 	}
 	c.Status(http.StatusNoContent)
 }
