@@ -174,6 +174,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/extension-logs/script-ready", controller.ScriptDiagnosticReady)
 	apiRouter.POST("/extension-logs/script-ready", middleware.BodyLimit(512), controller.ScriptDiagnosticReady)
 	apiRouter.POST("/extension-logs/script-run-log", middleware.BodyLimit(16<<20), controller.ScriptDiagnosticRunLog)
+	apiRouter.POST("/extension-logs/native-browser-run-log", middleware.BodyLimit(16<<20), controller.NativeBrowserDiagnosticRunLog)
 	apiRouter.POST("/extension-logs/switch-state", middleware.BodyLimit(1024), controller.ReportExtensionSwitch)
 	// D04 uses the existing status URL and a separate explicit admission.
 	// Neither entry changes ordinary admission or the receipt transport.

@@ -103,6 +103,46 @@ func SaveScriptClientRunLogWithDB(db *gorm.DB, grant ScriptReadyGrant, version, 
 	return nil
 }
 
+// SaveNativeBrowserClientRunLogWithDB persists one complete audit log for a
+// browser session owned by the native multi-browser EXE. The owner comes from
+// the authenticated personal token and current native-browser agreement. The
+// session identifiers use the same validation/pseudonymisation as receipt-v1,
+// so admin filtering sees the same hashed device ID as the receipt view.
+func SaveNativeBrowserClientRunLogWithDB(db *gorm.DB, owner int32, session extensionlogs.Session, text string, truncated bool, startedAt time.Time) error {
+	if db == nil || owner <= 0 || session.Mode != extensionlogs.ModeBrowser || !session.Valid() {
+		return ErrClientRunLogInvalid
+	}
+	if len(text) == 0 || len(text) > MaxClientRunLogTextBytes || strings.IndexByte(text, 0) >= 0 ||
+		startedAt.IsZero() || startedAt.Year() < 2000 || startedAt.After(time.Now().Add(5*time.Minute)) {
+		return ErrClientRunLogInvalid
+	}
+	digest := sha256.Sum256([]byte(text))
+	entry := entity.ClientRunLog{
+		UserID: owner, Mode: extensionlogs.ModeBrowser, LaunchID: strings.ToLower(session.LaunchID),
+		DeviceKey: extensionlogs.ReceiptDeviceID(session.DeviceID), Version: session.Version, Text: text,
+		ContentHash: hex.EncodeToString(digest[:]), ByteCount: len(text), LineCount: lineCount(text),
+		Truncated: truncated, StartedAt: startedAt.UTC(), ReceivedAt: time.Now().UTC(),
+	}
+	result := db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "user_id"}, {Name: "mode"}, {Name: "launch_id"}},
+		DoNothing: true,
+	}).Create(&entry)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	var existing entity.ClientRunLog
+	if err := db.Where("user_id = ? AND mode = ? AND launch_id = ?", entry.UserID, entry.Mode, entry.LaunchID).First(&existing).Error; err != nil {
+		return err
+	}
+	if existing.ContentHash != entry.ContentHash {
+		return ErrClientRunLogConflict
+	}
+	return nil
+}
+
 func lineCount(text string) int {
 	if text == "" {
 		return 0

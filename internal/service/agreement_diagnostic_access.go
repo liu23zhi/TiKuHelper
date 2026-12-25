@@ -23,6 +23,24 @@ func (s AgreementStore) WithDiagnosticReceiptConsent(c AgreementCredentials, use
 	return s.withDiagnosticConsent(c, false, use)
 }
 
+// WithDiagnosticReceiptConsentTx is the transactional variant used when a
+// diagnostic upload writes to the same database. The consent decision and the
+// insert/retention work share one transaction, so a withdrawal cannot commit
+// between the authorization check and the stored run log.
+func (s AgreementStore) WithDiagnosticReceiptConsentTx(c AgreementCredentials,
+	use func(owner int32, installation string, tx *gorm.DB) error) error {
+	if c.Secret == "" || c.Authorization == "" {
+		return ErrAgreementProof
+	}
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		grant, err := diagnosticConsentForScope(tx, c, false, s.Scope)
+		if err != nil {
+			return err
+		}
+		return use(grant.owner, grant.installation, tx)
+	})
+}
+
 // WithDiagnosticStatusConsent checks the distinct D04 capability while the
 // publication and installation locks are held. The installation ID is
 // server-derived; this does not validate a client-supplied running-device ID.

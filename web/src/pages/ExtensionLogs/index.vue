@@ -1,14 +1,14 @@
 <template>
   <div class="console-page extension-logs-page">
-    <ConsolePageHeading title="客户端诊断日志" description="查看每次脚本/考试运行的完整原生客户端日志。最新接收的运行会自动展开完整正文；客户端不上传页面正文、请求内容或凭据。">
+    <ConsolePageHeading title="客户端诊断日志" description="查看每次脚本/考试运行及 EXE 多浏览器会话的完整原生客户端日志。最新接收的运行会自动展开完整正文；客户端不上传页面正文、请求内容或凭据。">
       <template #actions>
         <a-button v-if="authorized" data-action="refresh" :disabled="runLogReading" :loading="runLogReading" :onClick="owned(refreshLogs)">刷新日志</a-button>
       </template>
     </ConsolePageHeading>
     <p v-if="!authorized" role="status">仅当前有效的管理员账号可查看客户端诊断日志。</p>
     <div v-else :key="generation" class="extension-log-panels">
-      <ConsolePanel title="完整版客户端日志" description="每次脚本/考试运行保存一份完整的原生客户端日志，包含从启动到退出的全部脱敏审计记录。选择一条运行即可查看该次运行的完整版日志正文。">
-        <p class="run-log-note">旧客户端没有完整客户端日志。新客户端完成一次脚本运行后会自动上传；点击日志可切换到对应运行的完整正文。</p>
+      <ConsolePanel title="完整版客户端日志" description="每次脚本/考试运行、每个 EXE 多浏览器会话保存一份完整的原生客户端日志，包含从启动到退出的全部脱敏审计记录。选择一条运行即可查看该次运行的完整版日志正文。">
+        <p class="run-log-note">旧客户端没有完整客户端日志。新客户端完成一次脚本运行或关闭一个 EXE 多浏览器会话后会自动上传；点击日志可切换到对应运行的完整正文。</p>
         <form class="extension-log-form filter-form" aria-label="完整日志筛选" @submit.prevent="submitFilters">
           <label for="extension-log-user">用户 ID<input id="extension-log-user" v-model.trim="draft.user" inputmode="numeric" placeholder="全部账号" /></label>
           <label for="extension-log-device">设备 ID<input id="extension-log-device" v-model.trim="draft.device" placeholder="完整设备 ID" /></label>
@@ -30,7 +30,7 @@
         </div>
         <p v-if="runLogError" role="alert">{{ runLogError }}</p>
         <p v-if="runLogReading && !runLogs.length" role="status">正在读取完整客户端日志…</p>
-        <p v-else-if="runLogLoaded && !runLogs.length && !runLogError" role="status">暂无完整客户端日志。新客户端完成一次脚本运行后会自动上传，请稍后刷新。</p>
+        <p v-else-if="runLogLoaded && !runLogs.length && !runLogError" role="status">暂无完整客户端日志。新客户端完成一次脚本运行或关闭一个 EXE 多浏览器会话后会自动上传，请稍后刷新。</p>
         <div v-if="runLogs.length" class="extension-log-table" tabindex="0" aria-label="完整客户端日志表格，可横向滚动">
           <table>
             <caption class="sr-only">完整客户端运行日志，最新接收的在前</caption>

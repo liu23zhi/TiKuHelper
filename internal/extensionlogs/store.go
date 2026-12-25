@@ -83,6 +83,11 @@ func (s Session) valid() bool {
 		(mode != ModeBrowser && s.BrowserID == "")) && versionRE.MatchString(s.Version) && validDevice(s.DeviceID) && launchRE.MatchString(s.LaunchID)
 }
 
+// Valid reports whether the session fields are safe and complete enough to
+// scope a native-browser run log. It uses the same identifier alphabet as
+// diagnostic receipt storage so both views refer to the same pseudonymous IDs.
+func (s Session) Valid() bool { return s.valid() }
+
 type Entry struct {
 	Time       time.Time `json:"time"`
 	Level      string    `json:"level"`
