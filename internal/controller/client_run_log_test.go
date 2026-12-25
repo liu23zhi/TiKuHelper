@@ -22,6 +22,14 @@ func TestScriptRunLogUploadAndAdminView(t *testing.T) {
 	if err := db.AutoMigrate(&entity.ClientRunLog{}); err != nil {
 		t.Fatal(err)
 	}
+	// Match the production SQLite pool. Writing through the outer DB handle
+	// while WithScriptReadyConsent holds this only connection would deadlock
+	// until the client's HTTP timeout.
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
 	agreements.Publish(t, db)
 	release, err := (service.AgreementStore{DB: db, Scope: service.ClientKindExamClient}).Current()
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"gorm.io/gorm"
 )
 
 const (
@@ -67,7 +68,7 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 		return
 	}
 	store := service.AgreementStore{DB: db.WithContext(r.Context())}
-	err := store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant) error {
+	err := store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
 		policy, err := clientRunLogPolicy()
 		if err != nil {
 			return err
@@ -75,11 +76,11 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 		if !policy.Enabled {
 			return extensionlogs.ErrDisabled
 		}
-		if err := service.SaveScriptClientRunLogWithDB(store.DB, grant, input.Version, input.Text, input.Truncated); err != nil {
+		if err := service.SaveScriptClientRunLogWithDB(tx, grant, input.Version, input.Text, input.Truncated); err != nil {
 			return err
 		}
 		if policy.RetentionDays > 0 {
-			_ = service.PruneClientRunLogsWithDB(store.DB, time.Now().Add(-time.Duration(policy.RetentionDays)*24*time.Hour))
+			_ = service.PruneClientRunLogsWithDB(tx, time.Now().Add(-time.Duration(policy.RetentionDays)*24*time.Hour))
 		}
 		return nil
 	})

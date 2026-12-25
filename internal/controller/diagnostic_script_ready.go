@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"gorm.io/gorm"
 )
 
 const scriptReadyPath = "/api/extension-logs/script-ready"
@@ -64,7 +65,7 @@ func ScriptDiagnosticReady(c *gin.Context) {
 	}
 	store := service.AgreementStore{DB: db.WithContext(r.Context())}
 	var contentHash string
-	err := store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant) error {
+	err := store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, _ *gorm.DB) error {
 		if get {
 			p, err := extensionLogFiles.Policy()
 			if err != nil {

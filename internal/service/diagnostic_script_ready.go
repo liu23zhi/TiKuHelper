@@ -39,7 +39,10 @@ func scriptReadyID(sessionKey, purpose string) string {
 
 // WithScriptReadyConsent authorizes only the leased session's own startup
 // signal. Never renew a lease, grant a device, or create a consent here.
-func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, authority string, use func(ScriptReadyGrant) error) error {
+// The callback receives the authorization transaction and must use that handle
+// for derived writes: production SQLite has a single connection, so writing
+// through the original store handle here would wait for itself until timeout.
+func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, authority string, use func(ScriptReadyGrant, *gorm.DB) error) error {
 	scheme, token, ok := strings.Cut(authorization, " ")
 	addr, err := netip.ParseAddr(ip)
 	host := normalizeScriptLauncherHost(authority)
@@ -111,7 +114,7 @@ func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, auth
 			Owner: auth.User.ID, ContentHash: digest, ActivatedAt: session.ActivatedAt,
 			Device: scriptReadyID(session.TokenHash, "device"), Launch: scriptReadyID(session.TokenHash, "launch"),
 			Batch: scriptReadyID(session.TokenHash, "batch"), Event: scriptReadyID(session.TokenHash, "event"),
-		})
+		}, tx)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrInvalidAccessTokenAuthorization) {
 		return ErrAgreementProof
