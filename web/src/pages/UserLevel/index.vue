@@ -5,7 +5,7 @@
       description="等级按「有效充值 + 有效消费」两个门槛判定，达标即取最高级（允许跳级，级数无上限）。退款会让累计充值回落并自动降级。充值阶梯决定充多少送多少；没有可用档位时不发放赠金。"
     >
       <template #actions>
-        <a-button :loading="loading" :disabled="!canManage() || busy()" @click="load">刷新</a-button>
+        <a-button :loading="loading" :disabled="!canManage() || busy()" @click="load()">刷新</a-button>
       </template>
     </ConsolePageHeading>
 
@@ -40,8 +40,8 @@
       <!-- ───────────── 等级定义 ───────────── -->
       <ConsolePanel title="等级定义" description="排序号决定高低（必须唯一；0 保留给「无等级」）。两个门槛同时满足才算达到该级。设备上限直接用于客户端设备准入，0 表示该等级不限设备数。">
         <template #actions>
-          <a-button type="primary" :disabled="busy()" @click="openCreate">新增等级</a-button>
-          <a-button :loading="reevaluating" :disabled="busy() || rebuildDone" @click="runReevaluate(false)">预览本批等级重评</a-button>
+          <a-button type="primary" :disabled="!hasLoaded || busy()" @click="openCreate">新增等级</a-button>
+          <a-button :loading="reevaluating" :disabled="!hasLoaded || busy() || rebuildDone" @click="runReevaluate(false)">预览本批等级重评</a-button>
         </template>
 
         <p>历史等级不会在启动时批量重写。按用户编号分页核对，每批最多 100 人；已确认重评后，设备上限随新等级生效，个人覆盖值不变。</p>
@@ -62,8 +62,8 @@
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'rank'">{{ record.rank }}</template>
-            <template v-else-if="column.key === 'recharge'">{{ formatMoney(record.minRechargeTotal) }}</template>
-            <template v-else-if="column.key === 'consumption'">{{ formatMoney(record.minConsumptionTotal) }}</template>
+            <template v-else-if="column.key === 'recharge'">{{ formatMoney(record.minRechargeExact ?? record.minRechargeTotal) }}</template>
+            <template v-else-if="column.key === 'consumption'">{{ formatMoney(record.minConsumptionExact ?? record.minConsumptionTotal) }}</template>
             <template v-else-if="column.key === 'deviceLimit'">
               <!-- ⚠️ 0 = 「不限」，不是「不限制（未启用）」（138 §10.4）。
                    旧文案把两件事合并成一个比喻：「未启用」让人以为功能坏了/没配，
@@ -92,7 +92,7 @@
             </template>
           </template>
           <template #emptyText>
-            <a-empty v-if="!loading && levels.length === 0" description="还没有等级。新增一个「基础会员」（排序号 1、两个门槛都填 0）作为兜底级。" />
+            <a-empty v-if="hasLoaded && !loading && levels.length === 0" description="还没有等级。新增一个「基础会员」（排序号 1、两个门槛都填 0）作为兜底级。" />
           </template>
         </a-table>
       </ConsolePanel>
@@ -100,12 +100,12 @@
       <!-- ───────────── 充值阶梯 ───────────── -->
       <ConsolePanel title="充值阶梯赠送档位" description="取不高于本笔实付金额的最高门槛，整笔按该档比例赠送。同一门槛不允许配两个不同比例（那会让选档结果不确定）。清空并保存 = 停止充值赠送。">
         <template #actions>
-          <a-button :disabled="busy()" @click="addTierRow">加一档</a-button>
-          <a-button type="primary" :loading="savingTiers" :disabled="busy()" @click="saveTiers">保存档位</a-button>
+          <a-button :disabled="!canEditTiers()" @click="addTierRow">加一档</a-button>
+          <a-button type="primary" :loading="savingTiers" :disabled="!canEditTiers()" @click="saveTiers">保存档位</a-button>
         </template>
 
         <a-alert
-          v-if="tierSource === 'unavailable'"
+          v-if="hasLoaded && tierSource === 'unavailable'"
           type="warning"
           show-icon
           class="tier-source-alert"
@@ -134,7 +134,7 @@
                 :min="0"
                 :step="0.1"
                 :precision="2"
-                :disabled="busy()"
+                :disabled="!canEditTiers()"
                 addon-before="¥"
                 @update:value="value => updateTierRow(record, 'threshold', value)"
               />
@@ -144,8 +144,8 @@
                 :value="record.ratePercent"
                 :min="0"
                 :step="1"
-                :precision="2"
-                :disabled="busy()"
+                :precision="4"
+                :disabled="!canEditTiers()"
                 addon-after="%"
                 @update:value="value => updateTierRow(record, 'ratePercent', value)"
               />
@@ -153,7 +153,7 @@
             <template v-else-if="column.key === 'enabled'">
               <a-switch
                 :checked="record.enabled"
-                :disabled="busy()"
+                :disabled="!canEditTiers()"
                 checked-children="启用"
                 un-checked-children="停用"
                 @update:checked="value => updateTierRow(record, 'enabled', value)"
@@ -163,16 +163,16 @@
               <span class="tier-preview">{{ previewText(record) }}</span>
             </template>
             <template v-else-if="column.key === 'actions'">
-              <a-button size="small" danger :disabled="busy()" @click="removeTierRow(record)">移除</a-button>
+              <a-button size="small" danger :disabled="!canEditTiers()" @click="removeTierRow(record)">移除</a-button>
             </template>
           </template>
           <template #emptyText>
-            <a-empty v-if="tierRows.length === 0" description="没有配置任何档位，保存后不会发放充值赠送。" />
+            <a-empty v-if="hasLoaded && tierSource !== 'unavailable' && tierRows.length === 0" description="没有配置任何档位，保存后不会发放充值赠送。" />
           </template>
         </a-table>
 
         <div class="tier-preview-box">
-          <a-form layout="inline" :onFinish="runTierPreview">
+          <a-form layout="inline" @submit="runTierPreview">
             <a-form-item label="试算充值金额" :html-for="fieldId('preview-amount')">
               <a-input-number
                 :id="fieldId('preview-amount')"
@@ -180,12 +180,12 @@
                 :min="0"
                 :step="1"
                 :precision="2"
-                :disabled="busy()"
+                :disabled="!canEditTiers()"
                 @update:value="value => (previewAmount = value)"
               />
             </a-form-item>
             <a-form-item>
-              <a-button html-type="submit" :loading="previewLoading" :disabled="busy()">按当前未保存的档位试算</a-button>
+              <a-button html-type="submit" :loading="previewLoading" :disabled="!canEditTiers()">按当前未保存的档位试算</a-button>
             </a-form-item>
           </a-form>
           <p v-if="previewError" class="filter-error" role="alert">{{ previewError }}</p>
@@ -209,7 +209,7 @@
       @ok="submitEditor"
       @cancel="closeEditor"
     >
-      <a-form layout="vertical" class="level-form">
+      <a-form layout="vertical" class="level-form" :disabled="editor.saving">
         <a-form-item label="等级名称" :html-for="fieldId('level-name')" required>
           <a-input :id="fieldId('level-name')" :value="editor.name" :maxlength="64" @update:value="value => (editor.name = value)" />
         </a-form-item>
@@ -217,10 +217,10 @@
           <a-input-number :id="fieldId('level-rank')" :value="editor.rank" :min="1" :precision="0" @update:value="value => (editor.rank = value)" />
         </a-form-item>
         <a-form-item label="有效充值门槛（元）" :html-for="fieldId('level-recharge')">
-          <a-input-number :id="fieldId('level-recharge')" :value="editor.minRechargeTotal" :min="0" :precision="2" @update:value="value => (editor.minRechargeTotal = value)" />
+          <a-input-number :id="fieldId('level-recharge')" :value="editor.minRechargeTotal" :min="0" :precision="6" @update:value="value => (editor.minRechargeTotal = value)" />
         </a-form-item>
         <a-form-item label="有效消费门槛（元）" :html-for="fieldId('level-consumption')">
-          <a-input-number :id="fieldId('level-consumption')" :value="editor.minConsumptionTotal" :min="0" :precision="2" @update:value="value => (editor.minConsumptionTotal = value)" />
+          <a-input-number :id="fieldId('level-consumption')" :value="editor.minConsumptionTotal" :min="0" :precision="6" @update:value="value => (editor.minConsumptionTotal = value)" />
         </a-form-item>
         <a-form-item label="设备上限（0 表示不限）" :html-for="fieldId('level-device')">
           <a-input-number :id="fieldId('level-device')" :value="editor.deviceLimit" :min="0" :precision="0" @update:value="value => (editor.deviceLimit = value)" />
@@ -238,11 +238,12 @@
 </template>
 
 <script>
-import { reactive, ref, shallowRef, useId } from 'vue'
+import { onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
-import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentSessionRevision, useCurrentUserDisplay } from '@/utils/currentUser'
+import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 // 设备上限的取值语义（0=不限）只由 helper 定义，避免本页另写一套三元。
 import { buildDeviceLimitText } from '@/utils/userLevelHelpers.mjs'
 import {
@@ -256,17 +257,38 @@ import {
   updateUserLevel,
 } from '@/api/UserLevelApi'
 
-// 金额展示：后端是 6 位小数口径，这里只展示 2 位（充值/消费都是钱，不需要 6 位尾数）。
+// 普通金额仍显示两位，等级门槛与试算赠金保留服务端返回的微元。
 function formatMoney(value) {
-  const number = Number(value)
-  if (!Number.isFinite(number)) return '0.00'
-  return number.toFixed(2)
+  const [whole, fraction = ''] = formatMoneyValue(value).split('.')
+  return whole + '.' + fraction.padEnd(2, '0')
 }
 
+// 比例在服务端是六位小数，换算为百分数后仍需四位。
+const toPercent = rate => Number((rate * 100).toFixed(4))
+
 function formatPercent(rate) {
-  const number = Number(rate)
-  if (!Number.isFinite(number)) return '0.00%'
-  return (number * 100).toFixed(2) + '%'
+  return formatMoney(toPercent(rate)) + '%'
+}
+
+// request.js 会正常返回 4xx/5xx。只有状态和响应结构都符合该操作的约定才能更新表单。
+function checkedData(response, validate) {
+  if (response?.status !== 200) {
+    const message = response?.data?.message
+    const known = [400, 404, 409, 422, 503].includes(response?.status)
+    throw new Error(known && typeof message === 'string' ? message : '')
+  }
+  if (!validate(response.data)) throw new Error('服务端返回内容不完整，请刷新核对。')
+  return response.data
+}
+
+function isLevel(row) {
+  return Number.isInteger(row?.id) && row.id > 0 && typeof row.name === 'string' && Number.isInteger(row.rank)
+}
+
+function isTierList(payload) {
+  return ['table', 'empty', 'unavailable'].includes(payload?.source) && Array.isArray(payload.rows)
+    && (payload.source !== 'table' || payload.rows.length > 0)
+    && payload.rows.every(row => Number.isFinite(row?.threshold) && Number.isFinite(row.rate) && typeof row.enabled === 'boolean')
 }
 
 /**
@@ -312,24 +334,32 @@ export default {
     const previewError = ref('')
     const previewResult = shallowRef(null)
 
-    const editor = reactive({
+    const emptyEditor = () => ({
       open: false, id: 0, saving: false, error: '',
       name: '', rank: 1, minRechargeTotal: 0, minConsumptionTotal: 0,
       deviceLimit: 0, description: '', enabled: true,
     })
+    const editor = reactive(emptyEditor())
 
     let alive = true
+    let generation = 0
     const mountedLogoutEpoch = getCurrentUserLogoutEpoch()
+    const sessionRevision = useCurrentSessionRevision()
 
     const validAdmin = () => {
       const user = currentUser.value
       const id = Number(user?.id)
       return Number.isSafeInteger(id) && id > 0 && id <= 2147483647 && isAdminUser(user)
-        && !['disabled', '0'].includes(String(user?.status ?? 'enabled'))
+        && !['banned', 'disabled', '0'].includes(String(user?.status ?? 'enabled'))
     }
     const canManage = () => alive && route.path === mountedPath
       && getCurrentUserLogoutEpoch() === mountedLogoutEpoch && validAdmin()
     const busy = () => loading.value || mutating.value || reevaluating.value
+    const canEditTiers = () => canManage() && hasLoaded.value && tierSource.value !== 'unavailable' && !busy()
+    const captureOwner = () => {
+      const owner = generation
+      return () => owner === generation && canManage()
+    }
 
     const levelColumns = [
       { title: '名称', dataIndex: 'name', key: 'name' },
@@ -344,7 +374,7 @@ export default {
 
     const tierColumns = [
       { title: '门槛（元）', key: 'threshold', width: 180 },
-      { title: '赠送比例', key: 'rate', width: 160 },
+      { title: '赠送比例', key: 'rate', width: 180 },
       { title: '状态', key: 'enabled', width: 120 },
       { title: '说明', key: 'preview' },
       { title: '操作', key: 'actions', width: 100 },
@@ -361,7 +391,7 @@ export default {
         uid: 'tier-' + (++tierRowSeed),
         threshold: Number(row?.threshold ?? 0),
         // 后端是 0.10 = 10%，界面上按百分数编辑更直观（管理员不会把 10% 填成 0.1）。
-        ratePercent: Number(((Number(row?.rate ?? 0)) * 100).toFixed(2)),
+        ratePercent: toPercent(row.rate),
         enabled: row?.enabled !== false,
         sortOrder: Number(row?.sortOrder ?? 0),
       }
@@ -376,49 +406,45 @@ export default {
       }
     }
 
-    async function load() {
-      if (!canManage()) return
+    async function load(levelsOnly = false) {
+      if (!canManage() || loading.value || (!levelsOnly && busy())) return
+      const current = captureOwner()
       loading.value = true
       actionWarning.value = ''
+      if (!levelsOnly) actionNotice.value = ''
       try {
-        const [levelRes, tierRes] = await Promise.all([getUserLevels(), getRechargePromotionTiers()])
-        if (!alive) return
-        levels.value = Array.isArray(levelRes?.data?.data) ? levelRes.data.data : (Array.isArray(levelRes?.data) ? levelRes.data : [])
-        const tierPayload = tierRes?.data ?? {}
-        tierSource.value = ['table', 'empty'].includes(tierPayload.source) ? tierPayload.source : 'unavailable'
-        const rows = Array.isArray(tierPayload.rows) ? tierPayload.rows : []
-        tierRows.value = rows.length > 0 ? rows.map(decodeTierRow) : []
+        const [levelRes, tierRes] = await Promise.all([getUserLevels(), levelsOnly ? null : getRechargePromotionTiers()])
+        if (!current()) return
+        const list = checkedData(levelRes, body => Array.isArray(body?.data) && body.data.every(isLevel))
+        // 保存等级只刷新等级列表，避免覆盖尚未保存的充值档位。
+        if (!levelsOnly) {
+          const tiers = checkedData(tierRes, isTierList)
+          tierSource.value = tiers.source
+          tierRows.value = tiers.rows.map(decodeTierRow)
+        }
+        levels.value = list.data
         hasLoaded.value = true
       } catch (error) {
-        actionWarning.value = readErrorMessage(error, '加载等级与档位失败')
+        if (current()) actionWarning.value = readErrorMessage(error, levelsOnly ? '刷新等级失败' : '加载等级与档位失败')
       } finally {
-        loading.value = false
+        if (current()) loading.value = false
       }
     }
 
     function readErrorMessage(error, fallback) {
-      const message = error?.response?.data?.message
-      if (typeof message === 'string' && message.trim()) return message
       if (typeof error?.message === 'string' && error.message.trim()) return error.message
       return fallback
     }
 
     function openCreate() {
-      editor.open = true
-      editor.id = 0
-      editor.error = ''
-      editor.name = ''
+      if (!canManage() || busy() || !hasLoaded.value) return
       // 新等级的排序号默认排在现有最高级之后（管理员最常做的就是这个）。
       const maxRank = levels.value.reduce((max, level) => Math.max(max, Number(level.rank) || 0), 0)
-      editor.rank = maxRank + 1
-      editor.minRechargeTotal = 0
-      editor.minConsumptionTotal = 0
-      editor.deviceLimit = 0
-      editor.description = ''
-      editor.enabled = true
+      Object.assign(editor, emptyEditor(), { open: true, rank: maxRank + 1 })
     }
 
     function openEdit(record) {
+      if (!canManage() || busy() || !levels.value.includes(record)) return
       editor.open = true
       editor.id = Number(record.id)
       editor.error = ''
@@ -437,14 +463,16 @@ export default {
     }
 
     async function submitEditor() {
-      if (!canManage() || editor.saving) return
+      if (!canManage() || !editor.open || busy()) return
       if (!String(editor.name).trim()) {
         editor.error = '等级名称不能为空'
         return
       }
+      const current = captureOwner()
       editor.saving = true
       editor.error = ''
       mutating.value = true
+      actionNotice.value = actionWarning.value = ''
       try {
         const payload = {
           name: editor.name,
@@ -455,121 +483,177 @@ export default {
           description: editor.description,
           enabled: Boolean(editor.enabled),
         }
-        if (editor.id > 0) await updateUserLevel(editor.id, payload)
-        else await createUserLevel(payload)
+        const id = editor.id
+        const result = await (id > 0 ? updateUserLevel(id, payload) : createUserLevel(payload))
+        if (!current()) return
+        checkedData(result, body => isLevel(body?.data) && (!id || body.data.id === id))
         editor.open = false
-        actionNotice.value = editor.id > 0 ? '等级已保存' : '等级已新增'
-        await load()
+        actionNotice.value = id > 0 ? '等级已保存' : '等级已新增'
+        await load(true)
       } catch (error) {
         // 冲突类错误（排序号被占用）必须留在弹窗里显示：关掉弹窗等于让管理员
         // 丢掉刚填的整张表单重来。
-        editor.error = readErrorMessage(error, '保存等级失败')
+        if (current()) editor.error = readErrorMessage(error, '保存等级失败')
       } finally {
-        editor.saving = false
-        mutating.value = false
+        if (current()) editor.saving = mutating.value = false
       }
     }
 
     async function removeLevel(record) {
-      if (!canManage() || busy()) return
+      if (!canManage() || busy() || !levels.value.includes(record)) return
+      const current = captureOwner()
       mutating.value = true
-      actionWarning.value = ''
+      actionNotice.value = actionWarning.value = ''
       try {
-        await deleteUserLevel(record.id)
+        const result = await deleteUserLevel(record.id)
+        if (!current()) return
+        checkedData(result, body => body?.message === '已删除')
         actionNotice.value = `等级「${record.name}」已删除`
-        await load()
+        await load(true)
       } catch (error) {
-        actionWarning.value = readErrorMessage(error, '删除等级失败')
+        if (current()) actionWarning.value = readErrorMessage(error, '删除等级失败')
       } finally {
-        mutating.value = false
+        if (current()) mutating.value = false
       }
     }
 
-    function restartRebuild(){rebuildCursor.value=0;rebuildPreview.value=null;rebuildDone.value=false;rebuildReason.value=''}
+    function restartRebuild() {
+      rebuildCursor.value = 0
+      rebuildPreview.value = null
+      rebuildDone.value = false
+      rebuildReason.value = ''
+    }
+
     async function runReevaluate(apply = false) {
-      if (!canManage() || busy()) return
+      if (!canManage() || busy() || !hasLoaded.value || rebuildDone.value) return
+      if (apply && (!rebuildPreview.value?.examined || !rebuildReason.value.trim())) return
+      const current = captureOwner()
       reevaluating.value = true
-      actionWarning.value = ''
+      actionNotice.value = actionWarning.value = ''
       try {
-        const res = await rebuildEffectiveLevels({afterId:rebuildCursor.value,limit:100,
-          applyDigest:apply ? rebuildPreview.value?.digest : '',reason:apply ? rebuildReason.value : ''})
-        const result = res?.data?.data
-        if (res?.status !== 200 || !result?.digest) throw new Error(res?.data?.message || '重评请求失败')
+        const res = await rebuildEffectiveLevels({
+          afterId: rebuildCursor.value, limit: 100,
+          applyDigest: apply ? rebuildPreview.value.digest : '', reason: apply ? rebuildReason.value : '',
+        })
+        if (!current()) return
+        const { data: result } = checkedData(res, body => {
+          const data = body?.data
+          return typeof data?.digest === 'string' && data.digest.length > 0 && typeof data.hasMore === 'boolean'
+            && [data.nextId, data.examined, data.changed, data.skipped].every(n => Number.isSafeInteger(n) && n >= 0)
+            && (!apply || (Number.isSafeInteger(data.auditId) && data.auditId > 0))
+        })
         if (apply) {
-          rebuildCursor.value=result.nextId;rebuildDone.value=!result.hasMore;rebuildPreview.value=null;rebuildReason.value=''
-          actionNotice.value='已记录重评 #'+result.auditId+'，本批已变更 '+result.changed+' 人，跳过 '+result.skipped+' 人。'
-        }else{
-          rebuildPreview.value=result;rebuildDone.value=result.examined===0
-          actionNotice.value='预览未修改数据。'
+          rebuildCursor.value = result.nextId
+          rebuildDone.value = !result.hasMore
+          rebuildPreview.value = null
+          rebuildReason.value = ''
+          actionNotice.value = `已记录重评 #${result.auditId}，本批已变更 ${result.changed} 人，跳过 ${result.skipped} 人。`
+        } else {
+          rebuildPreview.value = result
+          rebuildDone.value = result.examined === 0
+          actionNotice.value = '预览未修改数据。'
         }
       } catch (error) {
-        rebuildPreview.value=null
+        if (!current()) return
+        rebuildPreview.value = null
         actionWarning.value = readErrorMessage(error, '重评失败，请重新预览')
       } finally {
-        reevaluating.value = false
+        if (current()) reevaluating.value = false
       }
     }
 
     function addTierRow() {
+      if (!canEditTiers()) return
       tierRows.value = [...tierRows.value, decodeTierRow({ threshold: 0, rate: 0 })]
     }
 
     function removeTierRow(row) {
+      if (!canEditTiers()) return
       tierRows.value = tierRows.value.filter(item => item.uid !== row.uid)
     }
 
     function updateTierRow(row, key, value) {
+      if (!canEditTiers()) return
       tierRows.value = tierRows.value.map(item => (item.uid === row.uid ? { ...item, [key]: value } : item))
     }
 
     async function saveTiers() {
-      if (!canManage() || savingTiers.value) return
+      if (!canEditTiers()) return
+      const current = captureOwner()
       savingTiers.value = true
       mutating.value = true
-      actionWarning.value = ''
+      actionNotice.value = actionWarning.value = ''
       try {
-        const res = await replaceRechargePromotionTiers(tierRows.value.map(encodeTierRow))
-        const payload = res?.data ?? {}
-        tierSource.value = ['table', 'empty'].includes(payload.source) ? payload.source : 'unavailable'
-        const rows = Array.isArray(payload.rows) ? payload.rows : []
-        tierRows.value = rows.map(decodeTierRow)
-        actionNotice.value = tierRows.value.length > 0
-          ? '档位已保存，此后按表发放'
-          : '档位表已清空，充值赠送已停止'
+        const submitted = tierRows.value.map(encodeTierRow)
+        const res = await replaceRechargePromotionTiers(submitted)
+        if (!current()) return
+        // 后端可合并重复档位。只有明确提交空表且回执也为空，才能确认清空。
+        const payload = checkedData(res, body => isTierList(body) && body.source !== 'unavailable'
+          && (body.rows.length === 0) === (submitted.length === 0))
+        tierSource.value = payload.source
+        tierRows.value = payload.rows.map(decodeTierRow)
+        if (!payload.rows.length) actionNotice.value = '档位表已清空，充值赠送已停止'
+        else actionNotice.value = payload.source === 'table' ? '档位已保存，此后按表发放' : '档位已保存，当前没有可用赠送档位'
       } catch (error) {
         // 「同门槛不同比例」的冲突文案带具体门槛与两个比例，必须原样展示。
-        actionWarning.value = readErrorMessage(error, '保存档位失败')
+        if (current()) actionWarning.value = readErrorMessage(error, '保存档位失败')
       } finally {
-        savingTiers.value = false
-        mutating.value = false
+        if (current()) savingTiers.value = mutating.value = false
       }
     }
 
+    let previewVersion = 0
+    watch([previewAmount, tierRows], () => {
+      previewVersion++
+      previewResult.value = null
+      previewError.value = ''
+      previewLoading.value = false
+    }, { flush: 'sync' })
+
     async function runTierPreview() {
-      if (!canManage() || previewLoading.value) return
+      if (!canEditTiers() || previewLoading.value) return
+      const owner = captureOwner()
+      const ticket = ++previewVersion
+      const current = () => owner() && ticket === previewVersion
       previewLoading.value = true
       previewError.value = ''
       try {
         const res = await previewRechargePromotionTier(Number(previewAmount.value), tierRows.value.map(encodeTierRow))
-        previewResult.value = res?.data ?? null
+        if (!current()) return
+        previewResult.value = checkedData(res, data => typeof data?.matched === 'boolean'
+          && [data.threshold, data.rate, data.gift].every(Number.isFinite))
       } catch (error) {
+        if (!current()) return
         previewResult.value = null
         previewError.value = readErrorMessage(error, '试算失败')
       } finally {
-        previewLoading.value = false
+        if (current()) previewLoading.value = false
       }
     }
 
-    load()
+    watch([() => currentUser.value?.id, canManage, sessionRevision], () => {
+      generation++
+      loading.value = mutating.value = savingTiers.value = reevaluating.value = false
+      actionNotice.value = actionWarning.value = ''
+      hasLoaded.value = false
+      levels.value = []
+      tierRows.value = []
+      tierSource.value = 'unavailable'
+      previewAmount.value = 100
+      Object.assign(editor, emptyEditor())
+      restartRebuild()
+      if (canManage()) void load()
+    }, { immediate: true, flush: 'sync' })
+    onBeforeUnmount(() => { alive = false })
 
     return {
-      rebuildPreview,rebuildReason,rebuildDone,restartRebuild, loading, mutating, reevaluating, savingTiers, hasLoaded,
+      rebuildPreview, rebuildReason, rebuildDone, restartRebuild, loading, mutating, reevaluating, savingTiers, hasLoaded,
       actionWarning, actionNotice,
       levels, tierRows, tierSource,
       previewAmount, previewLoading, previewError, previewResult,
       editor,
       levelColumns, tierColumns,
-      canManage, busy, fieldId, load,
+      canManage, canEditTiers, busy, fieldId, load,
       openCreate, openEdit, closeEditor, submitEditor, removeLevel, runReevaluate,
       addTierRow, removeTierRow, updateTierRow, saveTiers, runTierPreview,
       previewText, formatMoney, formatPercent, formatDeviceLimit,
@@ -585,6 +669,9 @@ export default {
 .tier-preview-box { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--console-border); }
 .tier-preview-box :deep(.ant-form-inline) { gap: 12px; }
 .tier-preview-box :deep(.ant-form-item) { min-width: 0; max-width: 100%; margin: 0; }
+.tier-preview-box :deep(.ant-input-number) { width: 10rem; }
+.user-level-page :deep(.ant-input-number-group-wrapper),
+.level-form :deep(.ant-input-number) { width: 100%; font-variant-numeric: tabular-nums; }
 @media (max-width: 575px) {
   .tier-preview-box :deep(.ant-form-item), .tier-preview-box :deep(.ant-btn) { width: 100%; }
 }
