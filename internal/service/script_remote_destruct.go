@@ -3,6 +3,7 @@ package service
 import (
 	"crypto/subtle"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -163,24 +164,47 @@ func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scr
 // 销毁指令；猜令牌的攻击者拿到的也只是 401。指令不凭空生效 —— 它只在
 // 服务端确实下过（destroy_requested_at 非空且 revoked_reason 相符）时
 // 返回。
-func remoteDestructHeartbeatAck(db *gorm.DB, authorization, identity string) (ScriptHeartbeatState, bool) {
+func matchRemoteDestructSession(db *gorm.DB, shortCode, authorization, identity string) (entity.ScriptRunSession, bool) {
 	tokenValue, err := parseBasicToken(authorization)
 	if err != nil {
-		return ScriptHeartbeatState{}, false
+		return entity.ScriptRunSession{}, false
 	}
+	shortCode = strings.TrimSpace(shortCode)
 	identity = strings.TrimSpace(identity)
-	if identity == "" || len(identity) > 256 || db == nil {
-		return ScriptHeartbeatState{}, false
+	if shortCode == "" || !isScriptShortCodeSegment(shortCode) || identity == "" || len(identity) > 256 || db == nil {
+		return entity.ScriptRunSession{}, false
 	}
+	fresh := db.Session(&gorm.Session{NewDB: true})
 	var session entity.ScriptRunSession
-	if err := db.Session(&gorm.Session{NewDB: true}).
-		Where("token_hash = ?", hashScriptSecret(tokenValue)).First(&session).Error; err != nil {
-		return ScriptHeartbeatState{}, false
+	if err := fresh.Where("token_hash = ?", hashScriptSecret(tokenValue)).First(&session).Error; err != nil {
+		return entity.ScriptRunSession{}, false
 	}
 	if subtle.ConstantTimeCompare([]byte(session.IdentityHash), []byte(hashScriptSecret(identity))) != 1 {
-		return ScriptHeartbeatState{}, false
+		return entity.ScriptRunSession{}, false
 	}
 	if session.DestroyRequestedAt == nil || session.RevokedReason != entity.ScriptRevokeReasonRemoteDestruct {
+		return entity.ScriptRunSession{}, false
+	}
+	var script entity.UserScript
+	if err := fresh.Select("id", "short_code", "deleted_at").Where("id = ?", session.ScriptID).First(&script).Error; err != nil {
+		return entity.ScriptRunSession{}, false
+	}
+	if script.DeletedAt == nil {
+		if script.ShortCode != shortCode {
+			return entity.ScriptRunSession{}, false
+		}
+	} else {
+		tombstone := "~" + strconv.FormatInt(int64(script.ID), 10)
+		if script.ShortCode != shortCode && script.ShortCode != tombstone {
+			return entity.ScriptRunSession{}, false
+		}
+	}
+	return session, true
+}
+
+func remoteDestructHeartbeatAck(db *gorm.DB, shortCode, authorization, identity string) (ScriptHeartbeatState, bool) {
+	session, ok := matchRemoteDestructSession(db, shortCode, authorization, identity)
+	if !ok {
 		return ScriptHeartbeatState{}, false
 	}
 	return ScriptHeartbeatState{ExpiresAt: session.ExpiresAt, DestroyRequested: true}, true

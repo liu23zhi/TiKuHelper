@@ -9,12 +9,13 @@ permissions:
 env:
   IMAGE_NAME: tikuadapter-personal
   REGISTRY: docker.io
-  REGISTRY_PREFIX: docker.io/${{ secrets.DOCKER_USERNAME }}
   DOCKER_FILE_PATH: Dockerfile
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    env:
+      REGISTRY_PREFIX: docker.io/${{ secrets.DOCKER_USERNAME }}
 
     steps:
       - name: 设置时区为 Asia/Shanghai
@@ -45,14 +46,6 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: 恢复 GHA 构建缓存
-        uses: actions/cache@v6
-        with:
-          path: /tmp/.buildx-cache
-          key: Docker-image-build-latest
-          restore-keys: |
-            buildx-
-
       - name: 拉取 Registry 缓存镜像（如果存在）
         run: |
           CACHE_IMAGE="${{ env.REGISTRY_PREFIX }}/${{ env.IMAGE_NAME }}:cache"
@@ -80,18 +73,12 @@ jobs:
             ${{ env.REGISTRY_PREFIX }}/${{ env.IMAGE_NAME }}:latest
 
           cache-from: |
-            type=local,src=/tmp/.buildx-cache
+            type=gha
             type=registry,ref=${{ env.REGISTRY_PREFIX }}/${{ env.IMAGE_NAME }}:cache
 
           cache-to: |
-            type=local,dest=/tmp/.buildx-cache,mode=max
+            type=gha,mode=max
             type=registry,ref=${{ env.REGISTRY_PREFIX }}/${{ env.IMAGE_NAME }}:cache,mode=max
-
-      - name: 保存 GHA 构建缓存
-        uses: actions/cache@v6
-        with:
-          path: /tmp/.buildx-cache
-          key: Docker-image-build-latest
 
       # 关闭默认摘要后，单独保留可导入 Docker Desktop 的构建记录。
       - name: 导出 Docker 构建记录

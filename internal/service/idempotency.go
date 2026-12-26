@@ -45,10 +45,15 @@ func ClaimIdempotencyWithDB(db *gorm.DB, scope, operation, key string, request [
 		RequestHash: requestHash, Status: IdempotencyStatusProcessing,
 		ExpiresAt: time.Now().Add(idempotencyRetention),
 	}
-	query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.IdempotencyRecord{}).
-		Where("scope_hash = ? AND operation = ? AND key_hash = ?", identity.ScopeHash, identity.Operation, identity.KeyHash)
+	// Locking reads ensure MySQL/MariaDB REPEATABLE READ transactions observe
+	// concurrently committed rows rather than a stale snapshot returning ErrRecordNotFound.
+	lookup := func() *gorm.DB {
+		return db.Session(&gorm.Session{NewDB: true}).Model(&entity.IdempotencyRecord{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("scope_hash = ? AND operation = ? AND key_hash = ?", identity.ScopeHash, identity.Operation, identity.KeyHash)
+	}
 	var existing entity.IdempotencyRecord
-	if err := query.First(&existing).Error; err == nil {
+	if err := lookup().First(&existing).Error; err == nil {
 		if existing.Status != IdempotencyStatusProcessing && existing.Status != IdempotencyStatusUnknown && !existing.ExpiresAt.After(time.Now()) {
 			if err := db.Session(&gorm.Session{NewDB: true}).Where("id = ? AND expires_at <= ? AND status IN ?", existing.ID, time.Now(), []string{IdempotencyStatusSucceeded, IdempotencyStatusFailed}).Delete(&entity.IdempotencyRecord{}).Error; err != nil {
 				return entity.IdempotencyRecord{}, false, err
@@ -69,7 +74,7 @@ func ClaimIdempotencyWithDB(db *gorm.DB, scope, operation, key string, request [
 	if inserted.RowsAffected == 1 {
 		return identity, true, nil
 	}
-	if err := query.First(&existing).Error; err != nil {
+	if err := lookup().First(&existing).Error; err != nil {
 		return entity.IdempotencyRecord{}, false, err
 	}
 	if existing.RequestHash != requestHash {

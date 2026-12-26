@@ -11,7 +11,7 @@ import (
 
 func TestProductReceiptsExpireByServerTimeAndInvalidateSnapshot(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
@@ -63,7 +63,7 @@ func TestProductReceiptsExpireByServerTimeAndInvalidateSnapshot(t *testing.T) {
 
 func TestProductReceiptsDoNotCreateStorageWhileDisabledOrOnRead(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	if rows, _, err := s.ReadReceipts(ctx, Filter{}, 1, ""); err != nil || len(rows) != 0 {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestProductReceiptsDoNotCreateStorageWhileDisabledOrOnRead(t *testing.T) {
 
 func TestProductReceiptSequenceIsAssignedByServerAndHonorsStoredLimits(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	if err := s.SetPolicy(Policy{Enabled: true, RetentionDays: 365, MaxSize: 220}); err != nil {
 		t.Fatal(err)
 	}

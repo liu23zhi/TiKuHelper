@@ -190,6 +190,23 @@ func ScriptCodeOwnsWebHostWithDB(db *gorm.DB, authority, code string) (bool, err
 	return scriptOwnsWebHost(db, host, script)
 }
 
+func scriptHostEndOriginMatches(host, endOriginHash string) bool {
+	if endOriginHash == "" {
+		return false
+	}
+	if scriptEndOriginHash("https://"+host) == endOriginHash {
+		return true
+	}
+	return IsPrivateScriptHost(host) && scriptEndOriginHash("http://"+host) == endOriginHash
+}
+
+func validateScriptBoundaryHost(settings ScriptDomainSettings, host string) error {
+	if IsPrivateScriptHost(host) {
+		return settings.validateExplicitHostDenied(host)
+	}
+	return settings.validateHostNotDenied(host)
+}
+
 // A rotated or retired root no longer maps to the current launcher or
 // short URL. Only the original lease may heartbeat/end there. A repeated
 // end can acknowledge a lost response, but can never renew the lease.
@@ -198,16 +215,27 @@ func ScriptLeaseOwnsRetiredHostWithDB(db *gorm.DB, authority, code, authorizatio
 	if host == "" || !isScriptShortCodeSegment(code) || !validScriptLeaseIdentity(identity) {
 		return false
 	}
+	settings, settingsErr := GetScriptDomainSettingsWithDB(db)
+	if settingsErr != nil || validateScriptBoundaryHost(settings, host) != nil {
+		return false
+	}
 	_, lease, err := resolveScriptSession(db, authorization, identity, ending, ip)
-	if err != nil || lease.SourceZoneHash == "" || lease.EndOriginHash != scriptEndOriginHash("https://"+host) {
-		return false
+	if err == nil {
+		if lease.SourceZoneHash == "" || !scriptHostEndOriginMatches(host, lease.EndOriginHash) {
+			return false
+		}
+		var matches int64
+		return db.Model(&entity.UserScript{}).Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", lease.ScriptID, code, true).Count(&matches).Error == nil && matches == 1
 	}
-	settings, err := GetScriptDomainSettingsWithDB(db)
-	if err != nil || settings.validateHostNotDenied(host) != nil {
-		return false
+	// When a remote-destruct command revokes a lease (or the script was
+	// rotated/disabled/deleted), the original client still heartbeats its
+	// pinned origin to receive {"destroy":true,...}.
+	if !ending {
+		if session, ok := matchRemoteDestructSession(db, code, authorization, identity); ok {
+			return session.SourceZoneHash != "" && scriptHostEndOriginMatches(host, session.EndOriginHash)
+		}
 	}
-	var matches int64
-	return db.Model(&entity.UserScript{}).Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", lease.ScriptID, code, true).Count(&matches).Error == nil && matches == 1
+	return false
 }
 
 func ScriptSessionOwnsWebHostWithDB(db *gorm.DB, authority, authorization, identity, ip string) bool {
@@ -226,10 +254,10 @@ func ScriptSessionOwnsWebHostWithDB(db *gorm.DB, authority, authorization, ident
 	if db.Session(&gorm.Session{NewDB: true}).Where("id = ? AND enabled = ? AND deleted_at IS NULL", lease.ScriptID, true).First(&script).Error != nil {
 		return false
 	}
-	// Rotating an entry does not change an active lease's original HTTPS origin.
-	if lease.EndOriginHash != "" && scriptEndOriginHash("https://"+host) == lease.EndOriginHash {
+	// Rotating an entry does not change an active lease's original origin.
+	if lease.EndOriginHash != "" && scriptHostEndOriginMatches(host, lease.EndOriginHash) {
 		settings, e := GetScriptDomainSettingsWithDB(db)
-		return e == nil && settings.validateHostNotDenied(host) == nil
+		return e == nil && validateScriptBoundaryHost(settings, host) == nil
 	}
 	ok, _ := scriptOwnsWebHost(db, host, script)
 	return ok
@@ -239,7 +267,7 @@ func scriptOwnsWebHost(db *gorm.DB, host string, script entity.UserScript) (bool
 	if err != nil {
 		return false, err
 	}
-	if settings.validateHostNotDenied(host) != nil || settings.validateIssuerDomain(script) != nil {
+	if validateScriptBoundaryHost(settings, host) != nil || settings.validateIssuerDomain(script) != nil {
 		return false, nil
 	}
 	sameHost := func(address string) bool {
@@ -277,7 +305,7 @@ func ScriptWebHostHasAssignmentWithDB(db *gorm.DB, authority string) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	if settings.validateHostNotDenied(host) != nil {
+	if validateScriptBoundaryHost(settings, host) != nil {
 		return false, nil
 	}
 	fresh := db.Session(&gorm.Session{NewDB: true})
@@ -297,9 +325,13 @@ func ScriptWebHostHasAssignmentWithDB(db *gorm.DB, authority string) (bool, erro
 	// The actual request must supply the matching lease and identity.
 	var occupied int
 	now := time.Now()
+	endHashes := []string{scriptEndOriginHash("https://" + host)}
+	if IsPrivateScriptHost(host) {
+		endHashes = append(endHashes, scriptEndOriginHash("http://"+host))
+	}
 	check := fresh.Model(&entity.ScriptRunSession{}).Select("1").
-		Where("lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ? AND last_heartbeat_at > ? AND end_origin_hash = ?",
-			now, now.Add(-ScriptHeartbeatTimeout), scriptEndOriginHash("https://"+host)).Limit(1).Scan(&occupied)
+		Where("lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ? AND last_heartbeat_at > ? AND end_origin_hash IN ?",
+			now, now.Add(-ScriptHeartbeatTimeout), endHashes).Limit(1).Scan(&occupied)
 	if check.Error != nil || occupied == 1 {
 		return occupied == 1, check.Error
 	}

@@ -18,12 +18,16 @@ unless USEREXAM_PASSWORD is set and _vendor is present.
 """
 
 import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -178,6 +182,111 @@ class OutputNamingTests(unittest.TestCase):
             (Path(directory) / "UserExamInfo.decrypted.db-wal").write_bytes(b"x")
             target = tool._output_path(source, "decrypt")
             self.assertEqual(target.name, "UserExamInfo.decrypted (1).db")
+
+    def test_output_dir_deduplicates_against_destination_and_sidecars(self):
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as out_dir:
+            source = Path(src_dir) / "UserExamInfo.db"
+            source.write_bytes(b"x")
+            # Existing file in source dir must not affect naming in output_dir.
+            (Path(src_dir) / "UserExamInfo.decrypted.db").write_bytes(b"src-collision")
+            first = tool._output_path(source, "decrypt", output_dir=out_dir)
+            self.assertEqual(first, Path(out_dir).resolve() / "UserExamInfo.decrypted.db")
+
+            # Existing file and sidecar in output_dir must both be skipped.
+            (Path(out_dir) / "UserExamInfo.decrypted.db").write_bytes(b"existing")
+            (Path(out_dir) / "UserExamInfo.decrypted (1).db-wal").write_bytes(b"wal")
+            next_target = tool._output_path(source, "decrypt", output_dir=out_dir)
+            self.assertEqual(next_target, Path(out_dir).resolve() / "UserExamInfo.decrypted (2).db")
+
+
+class _FakeSQLiteMCConnection:
+    def __init__(self, target, flags=0):
+        use_uri = bool(flags & _FakeSQLiteMCBackend.SQLITE_OPEN_URI)
+        self._conn = sqlite3.connect(target, uri=use_uri)
+
+    def execute(self, sql):
+        return self._conn.execute(sql)
+
+    def pragma(self, name, value=None):
+        if name == "journal_mode":
+            return "delete"
+        return None
+
+    def close(self):
+        self._conn.close()
+
+
+class _FakeSQLiteMCBackend:
+    SQLITE_OPEN_READONLY = 1
+    SQLITE_OPEN_READWRITE = 2
+    SQLITE_OPEN_URI = 0x40
+    mc_version = "fake-mc"
+    Connection = _FakeSQLiteMCConnection
+
+
+class OutputDirTransformTests(unittest.TestCase):
+    def _build_plaintext(self, directory):
+        path = Path(directory) / "UserExamInfo.db"
+        connection = sqlite3.connect(str(path))
+        connection.execute("CREATE TABLE baseInfo(Token TEXT, schoolId TEXT)")
+        connection.execute("INSERT INTO baseInfo VALUES('tok','196586')")
+        connection.commit()
+        connection.close()
+        return path
+
+    def test_output_dir_preserves_existing_file_and_avoids_sidecar(self):
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as out_dir:
+            source = self._build_plaintext(src_dir)
+            existing = Path(out_dir) / "UserExamInfo.encrypted.db"
+            sentinel = b"must-not-be-overwritten"
+            existing.write_bytes(sentinel)
+            (Path(out_dir) / "UserExamInfo.encrypted (1).db-wal").write_bytes(b"stale-wal")
+
+            with (
+                mock.patch.object(tool, "_load_backend", return_value=_FakeSQLiteMCBackend),
+                mock.patch.object(tool, "_load_password", return_value="test-key"),
+            ):
+                stdout = io.StringIO()
+                with mock.patch.object(sys, "stdout", stdout):
+                    code = tool._run_cli(["--input", str(source), "--output-dir", str(out_dir), "--json"])
+
+            self.assertEqual(code, 0)
+            payload = json.loads(stdout.getvalue())
+            published = Path(payload["output_path"])
+            self.assertEqual(published.parent, Path(out_dir).resolve())
+            self.assertEqual(published.name, "UserExamInfo.encrypted (2).db")
+            self.assertTrue(published.is_file())
+            self.assertEqual(existing.read_bytes(), sentinel)
+            # No staging artifact left in source dir or output dir.
+            self.assertEqual([p.name for p in Path(src_dir).iterdir()], ["UserExamInfo.db"])
+            self.assertFalse([p.name for p in Path(out_dir).iterdir() if p.name.endswith(".partial")])
+
+    def test_output_dir_works_when_source_directory_is_readonly(self):
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            self.skipTest("POSIX non-root directory permission test")
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as out_dir:
+            source = self._build_plaintext(src_dir)
+            os.chmod(src_dir, stat.S_IRUSR | stat.S_IXUSR)
+            try:
+                with (
+                    mock.patch.object(tool, "_load_backend", return_value=_FakeSQLiteMCBackend),
+                    mock.patch.object(tool, "_load_password", return_value="test-key"),
+                ):
+                    result = tool.transform_database(source, output_dir=out_dir)
+                self.assertEqual(result.operation, "encrypt")
+                self.assertEqual(result.output_path, Path(out_dir).resolve() / "UserExamInfo.encrypted.db")
+                self.assertTrue(result.output_path.is_file())
+            finally:
+                os.chmod(src_dir, stat.S_IRWXU)
+
+    def test_output_dir_file_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = self._build_plaintext(directory)
+            not_a_dir = Path(directory) / "occupied-file"
+            not_a_dir.write_bytes(b"file")
+            with self.assertRaises(tool.UserExamError) as caught:
+                tool.transform_database(source, output_dir=not_a_dir)
+            self.assertIn("输出目录", str(caught.exception))
 
 
 class JournalGuardTests(unittest.TestCase):
@@ -347,6 +456,20 @@ class RoundTripTests(unittest.TestCase):
             self.assertEqual(occupied.read_bytes(), sentinel, "转换覆盖了已存在的输出文件")
             self.assertEqual(result.output_path.name, "UserExamInfo.decrypted.encrypted (1).db")
             self.assertTrue(result.output_path.is_file())
+
+    def test_output_dir_does_not_overwrite_existing_output(self):
+        with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as out_dir:
+            plain = self._build_plaintext(src_dir)
+            occupied = Path(out_dir) / "UserExamInfo.decrypted.encrypted.db"
+            sentinel = b"pre-existing output in out_dir must survive"
+            occupied.write_bytes(sentinel)
+
+            result = tool.transform_database(plain, output_dir=out_dir)
+
+            self.assertEqual(result.output_path.parent, Path(out_dir).resolve())
+            self.assertEqual(result.output_path.name, "UserExamInfo.decrypted.encrypted (1).db")
+            self.assertEqual(occupied.read_bytes(), sentinel)
+            self.assertEqual(tool.infer_operation(result.output_path), "decrypt")
 
 
 if __name__ == "__main__":

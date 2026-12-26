@@ -1,15 +1,18 @@
 package service
 
 import (
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"math/rand"
+	"math/big"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const SMSSceneRegister = "register"
@@ -23,11 +26,91 @@ const SMSCodeStatusCanceled = "canceled"
 
 const smsCodeTTL = 5 * time.Minute
 const smsSendCooldown = 60 * time.Second
+const smsCodeMaxVerifyFailures = 5
 
 var smsSender = newSMSProviderFromSettings
 var smsCodeNow = time.Now
 var generateSMSCode = func() string {
-	return fmt.Sprintf("%06d", rand.Intn(1000000))
+	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(1000000))
+	if err != nil {
+		panic("crypto/rand failed generating SMS code: " + err.Error())
+	}
+	return fmt.Sprintf("%06d", n.Int64())
+}
+
+type smsVerifyFailureKey struct {
+	dbPtr     uintptr
+	recordID  int32
+	phone     string
+	scene     string
+	codeHash  string
+	expiresAt int64
+}
+
+type smsVerifyFailureEntry struct {
+	count     int
+	expiresAt time.Time
+}
+
+type smsVerifyFailureTracker struct {
+	mu      sync.Mutex
+	entries map[smsVerifyFailureKey]smsVerifyFailureEntry
+}
+
+var defaultSMSVerifyFailureTracker = &smsVerifyFailureTracker{
+	entries: map[smsVerifyFailureKey]smsVerifyFailureEntry{},
+}
+
+func makeSMSVerifyFailureKey(db *gorm.DB, record entity.SMSVerificationCode) smsVerifyFailureKey {
+	var ptr uintptr
+	if db != nil {
+		if sqlDB, err := db.DB(); err == nil && sqlDB != nil {
+			ptr = reflectSQLDBPtr(sqlDB)
+		}
+	}
+	return smsVerifyFailureKey{
+		dbPtr:     ptr,
+		recordID:  record.ID,
+		phone:     record.Phone,
+		scene:     record.Scene,
+		codeHash:  record.CodeHash,
+		expiresAt: record.ExpiresAt.UnixNano(),
+	}
+}
+
+func reflectSQLDBPtr(v any) uintptr {
+	// fmt pointer string avoids unsafe while keeping a unique per-*sql.DB identity.
+	var addr uintptr
+	_, _ = fmt.Sscanf(fmt.Sprintf("%p", v), "0x%x", &addr)
+	return addr
+}
+
+func (t *smsVerifyFailureTracker) evictLocked(now time.Time) {
+	for k, entry := range t.entries {
+		if now.After(entry.expiresAt) {
+			delete(t.entries, k)
+		}
+	}
+}
+
+func (t *smsVerifyFailureTracker) count(key smsVerifyFailureKey, now time.Time) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.evictLocked(now)
+	return t.entries[key].count
+}
+
+func (t *smsVerifyFailureTracker) set(key smsVerifyFailureKey, count int, expiresAt time.Time, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.evictLocked(now)
+	t.entries[key] = smsVerifyFailureEntry{count: count, expiresAt: expiresAt}
+}
+
+func (t *smsVerifyFailureTracker) clear(key smsVerifyFailureKey) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.entries, key)
 }
 
 type SendSMSCodeInput struct {
@@ -75,6 +158,12 @@ func SendSMSCodeDetailedWithDB(db *gorm.DB, input SendSMSCodeInput) (SMSVerifica
 	phone, _, err := NormalizePhone(input.Phone)
 	if err != nil {
 		return SMSVerificationEvidence{}, err
+	}
+	if match, hit := BlacklistPhoneGate(db, phone, BlacklistGateMeta{
+		ClientIP: strings.TrimSpace(input.RequestIP),
+		Path:     smsBlacklistGatePath(input.Scene),
+	}); hit {
+		return SMSVerificationEvidence{}, NewBlacklistBlockedError(match)
 	}
 	settings, err := GetSystemSettingDetailWithDB(db)
 	if err != nil {
@@ -170,13 +259,24 @@ func VerifySMSCodeInTx(db *gorm.DB, rawPhone string, scene string, smsCode strin
 
 func VerifySMSCodeDetailedWithDB(db *gorm.DB, rawPhone string, scene string, smsCode string) (SMSVerificationEvidence, error) {
 	var evidence SMSVerificationEvidence
-	err := db.Transaction(func(tx *gorm.DB) error {
-		var err error
-		evidence, err = VerifySMSCodeDetailedInTx(tx, rawPhone, scene, smsCode)
-		return err
+	var verifyErr error
+	txErr := db.Transaction(func(tx *gorm.DB) error {
+		var dbErr error
+		var commitFailure bool
+		evidence, verifyErr, dbErr, commitFailure = verifySMSCodeDetailedCore(tx, rawPhone, scene, smsCode)
+		if dbErr != nil {
+			return dbErr
+		}
+		if verifyErr != nil && !commitFailure {
+			return verifyErr
+		}
+		return nil
 	})
-	if err != nil {
-		return SMSVerificationEvidence{}, err
+	if txErr != nil {
+		return SMSVerificationEvidence{}, txErr
+	}
+	if verifyErr != nil {
+		return SMSVerificationEvidence{}, verifyErr
 	}
 	return evidence, nil
 }
@@ -184,36 +284,149 @@ func VerifySMSCodeDetailedWithDB(db *gorm.DB, rawPhone string, scene string, sms
 // VerifySMSCodeDetailedInTx returns the exact consumed SMS row, so a later
 // successful authentication never infers ownership from phone, IP or time.
 func VerifySMSCodeDetailedInTx(db *gorm.DB, rawPhone string, scene string, smsCode string) (SMSVerificationEvidence, error) {
+	evidence, verifyErr, dbErr, _ := verifySMSCodeDetailedCore(db, rawPhone, scene, smsCode)
+	if dbErr != nil {
+		return SMSVerificationEvidence{}, dbErr
+	}
+	if verifyErr != nil {
+		return SMSVerificationEvidence{}, verifyErr
+	}
+	return evidence, nil
+}
+
+func verifySMSCodeDetailedCore(db *gorm.DB, rawPhone string, scene string, smsCode string) (evidence SMSVerificationEvidence, verifyErr error, dbErr error, commitFailure bool) {
 	phone, _, err := NormalizePhone(rawPhone)
 	if err != nil {
-		return SMSVerificationEvidence{}, err
+		return SMSVerificationEvidence{}, err, nil, false
 	}
 	verificationDB := smsVerificationDB(db)
 	var record entity.SMSVerificationCode
-	if err := verificationDB.Where("phone IN ? AND scene = ? AND status = ?", PhoneLookupCandidates(phone), scene, SMSCodeStatusPending).
+	if err := verificationDB.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("phone IN ? AND scene = ? AND status = ?", PhoneLookupCandidates(phone), scene, SMSCodeStatusPending).
 		Order("id desc").
 		First(&record).Error; err != nil {
-		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期")
-	}
-	if smsCodeNow().After(record.ExpiresAt) {
-		_ = smsVerificationDB(db).Model(&record).Update("status", SMSCodeStatusExpired).Error
-		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期")
-	}
-	if record.CodeHash != hashSMSCode(smsCode) {
-		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期")
+		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期"), nil, false
 	}
 	now := smsCodeNow()
+	failureKey := makeSMSVerifyFailureKey(db, record)
+	if now.After(record.ExpiresAt) {
+		_ = smsVerificationDB(db).Where("id = ? AND status = ?", record.ID, SMSCodeStatusPending).
+			Update("status", SMSCodeStatusExpired).Error
+		defaultSMSVerifyFailureTracker.clear(failureKey)
+		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期"), nil, true
+	}
+	effectiveFailCount := record.FailCount
+	if tracked := defaultSMSVerifyFailureTracker.count(failureKey, now); tracked > effectiveFailCount {
+		effectiveFailCount = tracked
+	}
+	if effectiveFailCount >= smsCodeMaxVerifyFailures {
+		_ = smsVerificationDB(db).Where("id = ? AND status = ?", record.ID, SMSCodeStatusPending).
+			Updates(map[string]any{
+				"fail_count": effectiveFailCount,
+				"status":     SMSCodeStatusCanceled,
+			}).Error
+		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误次数过多，请重新获取"), nil, true
+	}
+	if record.CodeHash != hashSMSCode(smsCode) {
+		nextFailCount := effectiveFailCount + 1
+		updates := map[string]any{
+			"fail_count": nextFailCount,
+		}
+		if nextFailCount >= smsCodeMaxVerifyFailures {
+			updates["status"] = SMSCodeStatusCanceled
+		}
+		if err := smsVerificationDB(db).Where("id = ? AND status = ?", record.ID, SMSCodeStatusPending).
+			Updates(updates).Error; err != nil {
+			return SMSVerificationEvidence{}, nil, err, false
+		}
+		defaultSMSVerifyFailureTracker.set(failureKey, nextFailCount, record.ExpiresAt, now)
+		if nextFailCount >= smsCodeMaxVerifyFailures {
+			return SMSVerificationEvidence{}, fmt.Errorf("验证码错误次数过多，请重新获取"), nil, true
+		}
+		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期"), nil, true
+	}
 	update := smsVerificationDB(db).Where("id = ? AND status = ?", record.ID, SMSCodeStatusPending).Updates(map[string]any{
 		"status":      SMSCodeStatusUsed,
 		"consumed_at": &now,
 	})
 	if update.Error != nil {
-		return SMSVerificationEvidence{}, update.Error
+		return SMSVerificationEvidence{}, nil, update.Error, false
 	}
 	if update.RowsAffected != 1 {
-		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期")
+		return SMSVerificationEvidence{}, fmt.Errorf("验证码错误或已过期"), nil, false
 	}
-	return SMSVerificationEvidence{SMSRecordID: record.ID, CaptchaCorrelationID: strings.TrimSpace(record.CaptchaChallengeID)}, nil
+	defaultSMSVerifyFailureTracker.clear(failureKey)
+	return SMSVerificationEvidence{SMSRecordID: record.ID, CaptchaCorrelationID: strings.TrimSpace(record.CaptchaChallengeID)}, nil, nil, false
+}
+
+// SyncSMSVerificationFailureWithDB persists any tracked failed OTP attempt
+// counts that were rolled back when an outer caller transaction failed.
+func SyncSMSVerificationFailureWithDB(db *gorm.DB, rawPhone string, scene string) {
+	if db == nil {
+		return
+	}
+	phone, _, err := NormalizePhone(rawPhone)
+	if err != nil {
+		return
+	}
+	var record entity.SMSVerificationCode
+	if err := smsVerificationDB(db).
+		Where("phone IN ? AND scene = ? AND status = ?", PhoneLookupCandidates(phone), scene, SMSCodeStatusPending).
+		Order("id desc").
+		First(&record).Error; err != nil {
+		return
+	}
+	now := smsCodeNow()
+	tracked := defaultSMSVerifyFailureTracker.count(makeSMSVerifyFailureKey(db, record), now)
+	if tracked <= record.FailCount {
+		return
+	}
+	updates := map[string]any{"fail_count": tracked}
+	if tracked >= smsCodeMaxVerifyFailures {
+		updates["status"] = SMSCodeStatusCanceled
+	}
+	_ = smsVerificationDB(db).Where("id = ? AND status = ?", record.ID, SMSCodeStatusPending).Updates(updates).Error
+}
+
+func smsBlacklistGatePath(scene string) string {
+	switch strings.TrimSpace(scene) {
+	case SMSSceneChangePhone:
+		return "/api/user/phone/sms-code"
+	default:
+		return "/api/public/sms-code"
+	}
+}
+
+func refreshSMSLoginUserBanStatus(db *gorm.DB, user *entity.User) error {
+	if user == nil {
+		return nil
+	}
+	status := strings.ToLower(strings.TrimSpace(user.Status))
+	if status != "" && status != "enabled" && status != UserBanStatusBanned {
+		return nil
+	}
+	banned, err := IsBanned(db, user.ID)
+	if err != nil {
+		return err
+	}
+	if banned {
+		user.Status = UserBanStatusBanned
+	} else if status == UserBanStatusBanned {
+		user.Status = "enabled"
+	}
+	return nil
+}
+
+func isSMSLoginUserAllowed(user *entity.User) bool {
+	if user == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(user.Status)) {
+	case "", "enabled", "closure_pending", UserBanStatusBanned:
+		return true
+	default:
+		return false
+	}
 }
 
 func ensureSMSSceneAllowed(db *gorm.DB, phone string, scene string, targetUserID int32) error {
@@ -240,7 +453,10 @@ func ensureSMSSceneAllowed(db *gorm.DB, phone string, scene string, targetUserID
 			return fmt.Errorf("该手机号未绑定账号，请先注册")
 		}
 		user := users[0]
-		if !strings.EqualFold(strings.TrimSpace(user.Status), "enabled") {
+		if err := refreshSMSLoginUserBanStatus(db, &user); err != nil {
+			return fmt.Errorf("账号状态暂时无法确认，请稍后重试")
+		}
+		if !isSMSLoginUserAllowed(&user) {
 			return fmt.Errorf("用户已被禁用")
 		}
 		return nil

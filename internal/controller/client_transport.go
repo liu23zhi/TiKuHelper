@@ -141,7 +141,7 @@ func privateDiagnosticRequest(r *http.Request) bool {
 	switch r.URL.Path {
 	case "/api/extension-logs/receipt-policy":
 		return method == http.MethodGet
-	case "/api/extension-logs/batches", "/api/extension-logs/switch-state", nativeBrowserRunLogPath:
+	case "/api/extension-logs/batches", "/api/extension-logs/switch-state", scriptRunLogPath, nativeBrowserRunLogPath:
 		return method == http.MethodPost
 	case scriptReadyPath:
 		return method == http.MethodGet || method == http.MethodPost

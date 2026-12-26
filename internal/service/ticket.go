@@ -929,7 +929,7 @@ func ListTicketsWithDB(db *gorm.DB, user *entity.User, query TicketListQuery, pa
 	if origin != "" && isTicketAdmin(user) {
 		base = base.Where("tickets.origin = ?", origin)
 	}
-	if condition, args := ticketKeywordCondition(query.Keyword, managementView); condition != "" {
+	if condition, args := ticketKeywordCondition(base, query.Keyword, managementView); condition != "" {
 		base = base.Where(condition, args...)
 	}
 	if query.CreatedFrom != nil {
@@ -1011,12 +1011,12 @@ func ticketIDs(tickets []entity.Ticket) []int64 {
 	return ids
 }
 
-func ticketKeywordCondition(keyword string, managementView bool) (string, []interface{}) {
+func ticketKeywordCondition(db *gorm.DB, keyword string, managementView bool) (string, []interface{}) {
 	normalized := util.NormalizeSearchKeyword(keyword)
 	if normalized == "" {
 		return "", nil
 	}
-	mainCondition, args := util.BuildInstrCondition(normalized,
+	mainCondition, args := util.BuildInstrConditionForDB(db, normalized,
 		"COALESCE(tickets.subject, '')", "COALESCE(tickets.user_name, '')")
 	authorNameExpr := "COALESCE(ticket_messages.author_name, '')"
 	if !managementView {
@@ -1024,13 +1024,13 @@ func ticketKeywordCondition(keyword string, managementView bool) (string, []inte
 		// 正文保持可搜索；只排除管理回复的署名，不影响用户昵称与系统署名。
 		authorNameExpr = "CASE WHEN LOWER(TRIM(COALESCE(ticket_messages.author_role, ''))) = 'admin' THEN '' ELSE COALESCE(ticket_messages.author_name, '') END"
 	}
-	messageCondition, messageArgs := util.BuildInstrCondition(normalized, "COALESCE(ticket_messages.body, '')", authorNameExpr)
+	messageCondition, messageArgs := util.BuildInstrConditionForDB(db, normalized, "COALESCE(ticket_messages.body, '')", authorNameExpr)
 	args = append(args, messageArgs...)
 	parts := []string{mainCondition}
 	if messageCondition != "" {
 		parts = append(parts, "EXISTS (SELECT 1 FROM ticket_messages WHERE ticket_messages.ticket_id = tickets.id AND "+messageCondition+")")
 	}
-	userCondition, userArgs := util.BuildInstrCondition(normalized, "COALESCE(users.username, '')")
+	userCondition, userArgs := util.BuildInstrConditionForDB(db, normalized, "COALESCE(users.username, '')")
 	if userCondition != "" {
 		parts = append(parts, "EXISTS (SELECT 1 FROM users WHERE users.id = tickets.user_id AND "+userCondition+")")
 		args = append(args, userArgs...)

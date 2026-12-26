@@ -104,13 +104,16 @@ test('Login page uses automatic websocket-first QR lifecycle with fallback', asy
   assert.doesNotMatch(content, /setInterval\(\(\) => \{\s*void pollWechatLoginStatus/);
 });
 
-test('Wechat bind page reads bindToken and submits existing account credentials', async () => {
+test('Wechat bind page reads bindToken and submits existing account credentials with login_password captcha', async () => {
   const content = await readFile(wechatBindPagePath, 'utf8');
 
   assert.match(content, /name: 'WechatBind'/);
   assert.match(content, /route\.query\??\.bindToken/);
   assert.match(content, /String\(route\.query\??\.bindToken \|\| ''\)\.trim\(\)/);
   assert.match(content, /bindWechatLogin/);
+  assert.match(content, /ensureAuthCaptchaToken/);
+  assert.match(content, /login_password/);
+  assert.match(content, /captchaToken/);
   assert.match(content, /username/);
   assert.match(content, /password/);
   assert.match(content, /finishLogin/);

@@ -56,7 +56,7 @@ func AdmitD04DeviceHostWithMode(db *gorm.DB, c AgreementCredentials, deviceID, i
 			if !d04BindingSchemaReady(tx) {
 				return nil, ErrD04DeviceBinding
 			}
-			grant, err := diagnosticConsentLocked(tx, c, true)
+			grant, err := diagnosticConsentForScope(tx, c, true, mode)
 			if err != nil {
 				return nil, err
 			}
@@ -157,7 +157,7 @@ func (s AgreementStore) WithD04AdmittedDevice(c AgreementCredentials, deviceID s
 		if err := lockD04Token(tx, auth); err != nil {
 			return err
 		}
-		grant, err := diagnosticConsentLocked(tx, c, true)
+		grant, err := diagnosticConsentForScope(tx, c, true, s.Scope)
 		if err != nil {
 			return err
 		}

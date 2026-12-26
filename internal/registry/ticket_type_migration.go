@@ -278,7 +278,7 @@ func applyTicketTypeSchema(db *gorm.DB) (bool, error) {
 		if db.Migrator().HasColumn(entity.TableNameTicket, column.name) {
 			continue
 		}
-		if err := db.Exec(column.statement).Error; err != nil {
+		if err := db.Exec(schemaDDL(db, column.statement)).Error; err != nil {
 			// 并发启动或方言差异：列已经在了就当成功。
 			if db.Migrator().HasColumn(entity.TableNameTicket, column.name) {
 				continue

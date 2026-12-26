@@ -193,6 +193,41 @@ export function buildScriptShortCommand(record = {}, now = Date.now()) {
   return grant.command === command || grant.command === legacy ? grant.command : ''
 }
 
+export function isPlaintextHTACommand(command) {
+  return typeof command === 'string' && /^mshta http:\/\//i.test(command)
+}
+
+export function buildScriptHTACommand(record = {}, options = {}) {
+  if (isScriptRunConsumed(record)) return ''
+  const raw = typeof record.htaCommand === 'string'
+    ? record.htaCommand
+    : (typeof record.launcherAuthorization?.htaCommand === 'string' ? record.launcherAuthorization.htaCommand : '')
+  if (!raw || raw.length > 16384) return ''
+  const match = /^mshta (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)*\/payload\.hta$/.exec(raw)
+  if (!match) return ''
+  const allowHttp = options?.allowHttp === true
+  return match[1] === 'https' || isPrivateScriptHost(match[2]) || allowHttp ? raw : ''
+}
+
+export function buildScriptShortHTACommand(record = {}, options = {}) {
+  if (isScriptRunConsumed(record)) return ''
+  const now = typeof options === 'number' ? options : (typeof options?.now === 'number' ? options.now : Date.now())
+  const allowHttp = typeof options === 'object' && options !== null && options.allowHttp === true
+  const grant = record.shortAuthorization
+  if (!['active', 'scheduled', 'paused'].includes(grant?.status)) return ''
+  if (grant.expiresAt != null && (!Number.isFinite(Date.parse(grant.expiresAt)) || Date.parse(grant.expiresAt) <= now)) return ''
+  if (Number(grant.maxUses) > 0 && Number(grant.usedCount) >= Number(grant.maxUses)) return ''
+  const address = String(grant.address || '')
+  const match = /^https:\/\/((?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?)((?:\/[A-Za-z0-9_~.-]+)*)$/.exec(address)
+  if (!match) return ''
+  const hta = typeof grant.htaCommand === 'string' ? grant.htaCommand : ''
+  if (!hta) return ''
+  const httpsCommand = `mshta https://${match[1]}${match[2]}/payload.hta`
+  if (hta === httpsCommand) return hta
+  const httpCommand = `mshta http://${match[1]}${match[2]}/payload.hta`
+  return allowHttp && hta === httpCommand ? hta : ''
+}
+
 export function buildScriptSavePayload(form = {}) {
   const payload = {
     name: text(form.name),

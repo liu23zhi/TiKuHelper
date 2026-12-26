@@ -33,10 +33,10 @@ func attachScriptRunConsumption(db *gorm.DB, items []ScriptListItem) error {
 			continue
 		}
 		items[i].RunConsumedAt = entry.RunConsumedAt
-		items[i].Command, items[i].Instruction, items[i].CompatibilityCommand, items[i].DownloadURL = "", "", "", ""
+		items[i].Command, items[i].Instruction, items[i].CompatibilityCommand, items[i].HTACommand, items[i].DownloadURL = "", "", "", "", ""
 		for _, grant := range []*ScriptShortAuthorizationView{items[i].ShortAuthorization, items[i].LauncherAuthorization} {
 			if grant != nil {
-				grant.Status, grant.Command = "consumed", ""
+				grant.Status, grant.Command, grant.HTACommand = "consumed", "", ""
 			}
 		}
 	}

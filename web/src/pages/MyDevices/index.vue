@@ -564,8 +564,8 @@ export default {
           return
         }
         renameOpen.value = false
-        notice.value = verdict.value === '' ? '已恢复为「未命名的设备」。' : '设备已重命名。'
         await reload()
+        if (pageActive()) notice.value = verdict.value === '' ? '已恢复为「未命名的设备」。' : '设备已重命名。'
       } catch (error) {
         if (pageActive()) renameError.value = '重命名失败：' + (error?.message || error)
       } finally {
@@ -695,8 +695,9 @@ export default {
           failure.value = '移除设备失败' + (res?.message ? '：' + res.message : '')
           return
         }
-        notice.value = res.data?.alreadyRevoked ? '这台设备此前已被移除。' : '已移除该设备，名额已释放。'
+        const alreadyRevoked = Boolean(res.data?.alreadyRevoked)
         await reload()
+        if (pageActive()) notice.value = alreadyRevoked ? '这台设备此前已被移除。' : '已移除该设备，名额已释放。'
       } catch (error) {
         if (pageActive()) failure.value = '移除设备失败：' + (error?.message || error)
       } finally {
@@ -711,8 +712,8 @@ export default {
         const res = await deleteMyRemovedDevice(record.id)
         if (!pageActive()) return
         if (res?.status !== 200) { failure.value = '删除设备记录失败' + (res?.message ? '：' + res.message : ''); return }
-        notice.value = '已删除该设备的历史记录。'
         await reload()
+        if (pageActive()) notice.value = '已删除该设备的历史记录。'
       } catch (error) { if (pageActive()) failure.value = '删除设备记录失败：' + (error?.message || error) }
       finally { if (pageActive()) actionBusy.value = '' }
     }
@@ -793,8 +794,8 @@ export default {
           failure.value = '解除拉黑失败' + (res?.message ? '：' + res.message : '')
           return
         }
-        notice.value = '已解除拉黑。'
         await reload()
+        if (pageActive()) notice.value = '已解除拉黑。'
       } catch (error) {
         if (pageActive()) failure.value = '解除拉黑失败：' + (error?.message || error)
       } finally {

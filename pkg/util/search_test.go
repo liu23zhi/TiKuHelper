@@ -160,3 +160,54 @@ func TestNormalizeSearchKeywordTruncatesByRunes(t *testing.T) {
 		t.Fatalf("expected empty keyword, got %q", got)
 	}
 }
+
+type stubSearchDialector struct {
+	gorm.Dialector
+	name string
+}
+
+func (d stubSearchDialector) Name() string { return d.name }
+
+func TestBuildInstrConditionForDialectSwitchesToStrposForPostgres(t *testing.T) {
+	pgCond, pgArgs := BuildInstrConditionForDialect("postgres", "Alice", "COALESCE(a, '')", "COALESCE(b, '')")
+	wantPG := "(STRPOS(LOWER(COALESCE(a, '')), LOWER(?)) > 0 OR STRPOS(LOWER(COALESCE(b, '')), LOWER(?)) > 0)"
+	if pgCond != wantPG {
+		t.Fatalf("postgres condition = %q, want %q", pgCond, wantPG)
+	}
+	if len(pgArgs) != 2 || pgArgs[0] != "Alice" || pgArgs[1] != "Alice" {
+		t.Fatalf("postgres args = %#v", pgArgs)
+	}
+
+	for _, dialect := range []string{"POSTGRES", "postgresql", "pgx"} {
+		cond, _ := BuildInstrConditionForDialect(dialect, "kw", "col")
+		if !strings.Contains(cond, "STRPOS(") || strings.Contains(cond, "INSTR(") {
+			t.Fatalf("dialect %q must emit STRPOS, got %q", dialect, cond)
+		}
+	}
+
+	for _, dialect := range []string{"", "sqlite", "mysql"} {
+		cond, _ := BuildInstrConditionForDialect(dialect, "kw", "col")
+		if !strings.Contains(cond, "INSTR(") || strings.Contains(cond, "STRPOS(") {
+			t.Fatalf("dialect %q must emit INSTR, got %q", dialect, cond)
+		}
+	}
+}
+
+func TestBuildInstrConditionForDBUsesConnectionDialect(t *testing.T) {
+	sqliteDB := newInstrBindingTestDB(t)
+	sqliteCond, _ := BuildInstrConditionForDB(sqliteDB, "kw", "v")
+	if !strings.Contains(sqliteCond, "INSTR(") {
+		t.Fatalf("sqlite db must emit INSTR, got %q", sqliteCond)
+	}
+
+	pgDB := &gorm.DB{Config: &gorm.Config{Dialector: stubSearchDialector{name: "postgres"}}}
+	pgCond, pgArgs := BuildInstrConditionForDB(pgDB, "kw", "v")
+	if pgCond != "(STRPOS(LOWER(v), LOWER(?)) > 0)" || len(pgArgs) != 1 || pgArgs[0] != "kw" {
+		t.Fatalf("postgres db must emit STRPOS, got %q %#v", pgCond, pgArgs)
+	}
+
+	nilCond, _ := BuildInstrConditionForDB(nil, "kw", "v")
+	if !strings.Contains(nilCond, "INSTR(") {
+		t.Fatalf("nil db must fall back to INSTR, got %q", nilCond)
+	}
+}

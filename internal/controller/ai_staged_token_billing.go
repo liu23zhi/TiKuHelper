@@ -28,8 +28,14 @@ type aiStagedTokenBillingCall struct {
 	Amount            float64
 	StageMultiplier   float64
 	FinalMultiplier   float64
+	PriceMatched      bool
 	Applicable        bool
 	AggregateFallback bool
+}
+
+type resolvedAIModelPriceLookup struct {
+	Price   service.ResolvedAIModelTokenPrice
+	Matched bool
 }
 
 type aiStagedTokenBillingResult struct {
@@ -102,15 +108,22 @@ func calculateAIStagedTokenMultiplierWithPoints(totalTokens int64, smooth bool, 
 // multiplier is applied here. Intermediate amounts stay unrounded until the
 // final billing-record boundary.
 func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usage searchpkg.AISearchUsage, settings service.AIStagedTokenBillingSettings, matched bool) aiStagedTokenBillingResult {
+	return calculateAIStagedTokenBillingWithPrices(price, matched, nil, usage, settings)
+}
+
+func calculateAIStagedTokenBillingWithPrices(fallbackPrice service.ResolvedAIModelTokenPrice, fallbackMatched bool, callPrices map[string]resolvedAIModelPriceLookup, usage searchpkg.AISearchUsage, settings service.AIStagedTokenBillingSettings) aiStagedTokenBillingResult {
 	calls := usage.ModelCalls
 	if len(calls) == 0 {
-		baseAmount, amount := calculateAIModelPriceTableAmount(price, usage)
+		baseAmount, amount := float64(0), float64(0)
+		if fallbackMatched {
+			baseAmount, amount = calculateAIModelPriceTableAmount(fallbackPrice, usage)
+		}
 		totalTokens := usage.TotalTokens
 		if totalTokens == 0 {
 			totalTokens = usage.InputTokens + usage.OutputTokens
 		}
 		stageMultiplier := 1.0
-		if settings.Enabled && matched && totalTokens > 0 {
+		if settings.Enabled && fallbackMatched && totalTokens > 0 {
 			stageMultiplier = calculateAIStagedTokenMultiplierWithPoints(totalTokens, settings.SmoothFactor, settings.MultiplierPoints)
 			amount = util.RoundMoney(baseAmount * stageMultiplier)
 		}
@@ -120,7 +133,7 @@ func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usag
 			RoundedAmount: amount,
 			Calls: []aiStagedTokenBillingCall{{
 				CallIndex:         0,
-				Model:             strings.TrimSpace(price.ModelName),
+				Model:             strings.TrimSpace(fallbackPrice.ModelName),
 				InputTokens:       usage.InputTokens,
 				CachedInputTokens: usage.CachedInputTokens,
 				CacheWriteTokens:  usage.CacheWriteTokens,
@@ -129,8 +142,9 @@ func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usag
 				BaseAmount:        baseAmount,
 				Amount:            baseAmount * stageMultiplier,
 				StageMultiplier:   stageMultiplier,
-				FinalMultiplier:   price.Multiplier * stageMultiplier,
-				Applicable:        matched && totalTokens > 0,
+				FinalMultiplier:   fallbackPrice.Multiplier * stageMultiplier,
+				PriceMatched:      fallbackMatched,
+				Applicable:        fallbackMatched && totalTokens > 0,
 				AggregateFallback: true,
 			}},
 		}
@@ -138,6 +152,21 @@ func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usag
 
 	result := aiStagedTokenBillingResult{Calls: make([]aiStagedTokenBillingCall, 0, len(calls))}
 	for _, call := range calls {
+		callModel := strings.TrimSpace(call.Model)
+		callPrice := fallbackPrice
+		callMatched := fallbackMatched
+		if callPrices != nil {
+			if lookup, ok := callPrices[callModel]; ok {
+				callPrice = lookup.Price
+				callMatched = lookup.Matched
+			} else if callModel == "" {
+				if lookup, ok := callPrices[strings.TrimSpace(fallbackPrice.ModelName)]; ok {
+					callPrice = lookup.Price
+					callMatched = lookup.Matched
+				}
+			}
+		}
+
 		totalTokens := call.TotalTokens
 		if totalTokens == 0 {
 			totalTokens = call.InputTokens + call.OutputTokens
@@ -155,8 +184,9 @@ func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usag
 			CacheWriteTokens:  call.CacheWriteTokens,
 			OutputTokens:      call.OutputTokens,
 			TotalTokens:       totalTokens,
+			PriceMatched:      callMatched,
 		}
-		if totalTokens <= 0 || !matched {
+		if totalTokens <= 0 || !callMatched {
 			result.Calls = append(result.Calls, explanation)
 			continue
 		}
@@ -168,7 +198,7 @@ func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usag
 			OutputTokens:      call.OutputTokens,
 			TotalTokens:       totalTokens,
 		}
-		baseAmount, _ := calculateAIModelPriceTableAmount(price, callUsage)
+		baseAmount, _ := calculateAIModelPriceTableAmount(callPrice, callUsage)
 		stageMultiplier := 1.0
 		if settings.Enabled {
 			stageMultiplier = calculateAIStagedTokenMultiplierWithPoints(totalTokens, settings.SmoothFactor, settings.MultiplierPoints)
@@ -177,16 +207,11 @@ func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usag
 		explanation.BaseAmount = baseAmount
 		explanation.Amount = amount
 		explanation.StageMultiplier = stageMultiplier
-		explanation.FinalMultiplier = price.Multiplier * stageMultiplier
+		explanation.FinalMultiplier = callPrice.Multiplier * stageMultiplier
 		explanation.Applicable = true
 		result.BaseAmount += baseAmount
 		result.Amount += amount
 		result.Calls = append(result.Calls, explanation)
-	}
-	if !settings.Enabled {
-		// Preserve the legacy aggregate calculation exactly while retaining a
-		// per-response explanation with a neutral stage multiplier.
-		result.BaseAmount, result.Amount = calculateAIModelPriceTableAmount(price, usage)
 	}
 	result.RoundedAmount = util.RoundMoney(result.Amount)
 	return result
@@ -218,7 +243,8 @@ func decorateAIStagedBillingTrace(traces []searchpkg.AISearchTrace, billing aiSt
 		if explanation.AggregateFallback {
 			trace.StageBillingMode = "aggregate_fallback_legacy"
 		}
-		if !matched {
+		callMatched := explanation.PriceMatched || (matched && explanation.Applicable)
+		if !callMatched {
 			trace.StageBillingMode = "unpriced"
 			trace.MultiplierApplicable = false
 			continue

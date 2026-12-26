@@ -405,7 +405,7 @@ test('SMART_IMPORT balance-only profile update preserves actual unsaved DOM draf
 
 test('SMART_IMPORT owned clear and reupload prompts preserve cancel and do not destroy unrelated dialog or steal focus', async () => {
   const w = await mountPage(); await doneUpload(w); edit(w, 'SYNTHETIC_CANCEL_CLEAR_DRAFT')
-  const unrelated = Antd.Modal.confirm({ title: 'SYNTHETIC_UNRELATED_IMPORT_DIALOG', content: 'SYNTHETIC_OTHER_OWNER' })
+  const unrelated = Antd.Modal.confirm({ title: 'SYNTHETIC_UNRELATED_IMPORT_DIALOG', content: 'SYNTHETIC_OTHER_OWNER', autoFocusButton: null, focusTriggerAfterClose: false }); await settle()
   click(w, '清空题目'); await settle(); const first = confirms.at(-1)
   assert.match(first?.title || '', /未保存|清空|放弃/); assert.equal(first.focusTriggerAfterClose, false); first.onCancel(); await settle(); assert.ok(w.get('.compileContent').text().includes('SYNTHETIC_CANCEL_CLEAR_DRAFT'))
   const native = uploadCallbacks(w), item = file('REUPLOAD'); const accepted = Promise.resolve(native.before(item, [item])); await settle(); const second = confirms.at(-1)

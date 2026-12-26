@@ -155,13 +155,18 @@ for (const actor of [USER, ADMIN]) for (const input of cases) test('RECHARGE_RES
     result.originalPositives = { home, refreshHandlerMockCalls: 1, actualReloadCount: 0, asyncNoticePreserved: true, originalStatusOrderMoneyPreserved: true }
     await push({ name: 'recharge-result', query: input.query }); await settle()
     nativeButton(wrapper, '查看充值记录').click(); await settle()
-    assert.deepEqual(navigations, [home, { name: 'recharge-orders' }], 'ONLY_EXISTING_NAMED_ROUTE_NO_CALLBACK_OR_AUTHORITY_PAYLOAD')
-    assert.equal(router.currentRoute.value.name, 'recharge-orders'); assert.equal(router.currentRoute.value.path, '/adapter/recharge-orders')
+    const expectedRecords = actor.role === 'admin' ? { name: 'recharge-orders' } : '/user-usage'
+    assert.deepEqual(navigations, [home, expectedRecords], 'ONLY_EXISTING_ROLE_APPROPRIATE_ROUTE_NO_CALLBACK_OR_AUTHORITY_PAYLOAD')
+    if (actor.role === 'admin') {
+      assert.equal(router.currentRoute.value.name, 'recharge-orders'); assert.equal(router.currentRoute.value.path, '/adapter/recharge-orders')
+    } else {
+      assert.equal(router.currentRoute.value.path, '/user-usage')
+    }
     assert.deepEqual(router.currentRoute.value.query, {}); assert.deepEqual(router.currentRoute.value.params, {}); assert.equal(router.currentRoute.value.hash, '')
     assert.equal(window.localStorage.getItem('adapter_current_user'), storedBefore, 'NO_WALLET_ACTOR_OR_SESSION_MUTATION')
     assert.deepEqual(user.getStoredCurrentUser(), actor)
     assert.deepEqual(network, []); assert.deepEqual(apiAttempts, [])
-    result.navigations = navigations; result.records = { name: router.currentRoute.value.name, query: {}, params: {}, hash: '' }; result.completed = true
+    result.navigations = navigations; result.records = { name: router.currentRoute.value.name, path: router.currentRoute.value.path, query: {}, params: {}, hash: '' }; result.completed = true
     console.log('RECHARGE_RESULT_NATIVE ' + JSON.stringify({ role: actor.role, case: input.name, status: input.status, records: result.records, home, refreshMock: 1, api: apiAttempts.length, realIO: network.length, realReload: 0 }))
   } catch (error) { result.failure = { name: error.name, message: error.message }; throw error }
 })

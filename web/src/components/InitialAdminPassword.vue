@@ -21,7 +21,7 @@
 import { onMounted, onBeforeUnmount, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { getInitialPasswordPrompt, answerInitialPasswordPrompt } from '@/api/TikuComponentApi'
-import { clearStoredCurrentUser, getCurrentSessionRevision } from '@/utils/currentUser'
+import { clearStoredCurrentUser, getCurrentSessionRevision, getStoredCurrentUser } from '@/utils/currentUser'
 
 const visible = ref(false)
 const password = ref('')
@@ -56,8 +56,9 @@ async function save(skip) {
     visible.value = false
     password.value = ''; confirm.value = ''
     if (!skip && res?.data?.changed) {
+      const adminEntry = getStoredCurrentUser()?.adminEntry === true
       clearStoredCurrentUser()
-      window.location.replace('/login')
+      window.location.replace(adminEntry ? '/admin-login' : '/login')
     }
   } catch {
     if (skip) visible.value = false

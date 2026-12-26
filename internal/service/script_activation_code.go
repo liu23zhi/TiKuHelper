@@ -85,6 +85,11 @@ func GenerateAdminScriptActivationCodes(db *gorm.DB, operatorID int32, count int
 		remark = remark[:255]
 	}
 
+	var normalizedExpiresAt *time.Time
+	if expiresAt != nil {
+		utc := expiresAt.UTC()
+		normalizedExpiresAt = &utc
+	}
 	rows := make([]entity.AdminScriptActivationCode, 0, count)
 	for index := 0; index < count; index++ {
 		code, err := newAdminScriptActivationCode()
@@ -96,7 +101,7 @@ func GenerateAdminScriptActivationCodes(db *gorm.DB, operatorID int32, count int
 			Status:    entity.ScriptActivationCodeStatusUnused,
 			Remark:    remark,
 			CreatedBy: operatorID,
-			ExpiresAt: expiresAt,
+			ExpiresAt: normalizedExpiresAt,
 		})
 	}
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
@@ -284,7 +289,7 @@ func UpdateAdminScriptActivationCode(db *gorm.DB, id int64, update AdminScriptAc
 	if update.ClearExpiry {
 		fields["expires_at"] = nil
 	} else if update.ExpiresAt != nil {
-		fields["expires_at"] = *update.ExpiresAt
+		fields["expires_at"] = update.ExpiresAt.UTC()
 	}
 	var current entity.AdminScriptActivationCode
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {

@@ -13,7 +13,7 @@ const admin = { id: 111, role: 'admin', username: 'domain_admin' }
 const otherAdmin = { id: 333, role: 'admin', username: 'other_domain_admin' }
 const normal = { id: 222, role: 'user', username: 'domain_user' }
 const okay = data => ({ status: 200, data })
-const settings = () => ({ serverAddress: '', domains: ['*.a.com', 'a.com/*'], deniedDomains: ['api.a.com', '*.internal.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: false })
+const settings = () => ({ serverAddress: '', domains: ['*.a.com', 'a.com/*'], deniedDomains: ['api.a.com', '*.internal.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: false, allowHtaHttp: false })
 let saved = settings(), holdReads = false, holdFormats = false, listReads = 0, holdList = false
 const formats = [], lists = []
 const reads = [], writes = [], mounts = []
@@ -38,7 +38,7 @@ api.exports = {
   },
   getScriptDomainFormats: async () => {
     if (holdFormats) return new Promise(resolve => formats.push({ resolve }))
-    return okay({ serverAddress: saved.serverAddress, formats: saved.domains.map(raw => ({ raw })), allowFullNeverExpire: saved.allowFullNeverExpire, allowShortNeverExpire: saved.allowShortNeverExpire })
+    return okay({ serverAddress: saved.serverAddress, formats: saved.domains.map(raw => ({ raw })), allowFullNeverExpire: saved.allowFullNeverExpire, allowShortNeverExpire: saved.allowShortNeverExpire, allowHtaHttp: saved.allowHtaHttp })
   },
   getScriptEscrowPolicy: async () => okay({ targetMicros: 80000000, minimumMicros: 60000000, multiplierMicros: 1000000 }),
   getScriptActivationCodePrice: async () => okay({ enabled: false, price: 0 }),
@@ -97,7 +97,7 @@ test('domain settings save both overlapping lists atomically and explicitly clea
   await allowInput(page).setValue(' *.a.com \n a.com/* \n')
   state.setExpiryPolicy('short', true)
   const request = await save(page)
-  assert.deepEqual(request.payload, { serverAddress: '', domains: ['*.a.com', 'a.com/*', ''], deniedDomains: ['api.a.com', '', '*.internal.a.com', 'admin.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: true })
+  assert.deepEqual(request.payload, { serverAddress: '', domains: ['*.a.com', 'a.com/*', ''], deniedDomains: ['api.a.com', '', '*.internal.a.com', 'admin.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: true, allowHtaHttp: false })
   assert.equal(denyInput(page).element.disabled, true)
   assert.equal(allowInput(page).element.disabled, true)
   saved = request.payload; request.resolve(okay(saved)); await settle()
@@ -137,7 +137,7 @@ test('domain settings accept old records without deniedDomains as an empty edita
   assert.equal(denyInput(page).element.value, '')
   await allowInput(page).setValue('')
   const request = await save(page)
-  assert.deepEqual(request.payload, { serverAddress: '', domains: [], deniedDomains: [], allowFullNeverExpire: true, allowShortNeverExpire: false })
+  assert.deepEqual(request.payload, { serverAddress: '', domains: [], deniedDomains: [], allowFullNeverExpire: true, allowShortNeverExpire: false, allowHtaHttp: false })
   const legacy = { ...request.payload }
   delete legacy.serverAddress
   request.resolve(okay(legacy)); await settle()
@@ -391,4 +391,63 @@ test('the address column fits the visible script table as its panel resizes', as
   assert.equal(columnWidth(), 430)
   await router.push('/other'); await settle()
   assert.equal(disconnected, true)
+})
+
+test('allowHtaHttp toggle requires confirmation to enable, warns, saves and reloads scripts', async () => {
+  const { page, state } = await open()
+  const toggle = () => page.get('[data-script-allow-hta-http]')
+  assert.equal(toggle().attributes('aria-checked'), 'false')
+  assert.equal(page.find('[data-script-hta-http-warning]').exists(), false)
+
+  // Clicking false -> true must NOT enable immediately before popconfirm confirmation.
+  await toggle().trigger('click')
+  await new Promise(resolve => setTimeout(resolve, 120))
+  await settle()
+  assert.equal(state.allowHtaHttp, false)
+  const confirmBtn = Array.from(document.body.querySelectorAll('.ant-popconfirm button')).find(btn => btn.textContent.replace(/\s/g, '') === '确认开启')
+  assert.ok(confirmBtn, 'enabling HTA HTTP shows a confirmation dialog')
+  confirmBtn.click()
+  await settle()
+  assert.equal(state.allowHtaHttp, true)
+  assert.ok(page.find('[data-script-hta-http-warning]').exists())
+  assert.match(page.get('[data-script-hta-http-warning]').text(), /明文 HTTP/)
+  assert.doesNotMatch(page.text(), /Windows XP|WinXP|\bXP\b/i)
+
+  const beforeReload = listReads
+  const enableReq = await save(page)
+  assert.equal(enableReq.payload.allowHtaHttp, true)
+  saved = enableReq.payload
+  enableReq.resolve(okay(saved))
+  await settle()
+  assert.equal(listReads, beforeReload + 1, 'changing allowHtaHttp refreshes script commands')
+
+  // Disabling true -> false turns off directly without popconfirm.
+  await toggle().trigger('click')
+  await settle()
+  assert.equal(state.allowHtaHttp, false)
+  assert.equal(page.find('[data-script-hta-http-warning]').exists(), false)
+  const disableReq = await save(page)
+  assert.equal(disableReq.payload.allowHtaHttp, false)
+  saved = disableReq.payload
+  disableReq.resolve(okay(saved))
+  await settle()
+  assert.equal(listReads, beforeReload + 2)
+})
+
+test('losing admin role retires allowHtaHttp and ordinary views read allowHtaHttp from domain formats only', async () => {
+  saved.allowHtaHttp = true
+  const { page, state } = await open()
+  assert.equal(state.allowHtaHttp, true)
+  assert.ok(page.find('[data-script-allow-hta-http]').exists())
+  user.setStoredCurrentUser(normal)
+  await settle()
+  assert.equal(page.find('[data-script-allow-hta-http]').exists(), false)
+  assert.equal(state.allowHtaHttp, true, 'ordinary account receives allowHtaHttp read-only from domain formats')
+
+  saved.allowHtaHttp = false
+  const { page: selfPage, state: selfState } = await open(normal, 'self')
+  assert.equal(selfPage.find('[data-script-allow-hta-http]').exists(), false)
+  assert.equal(selfState.allowHtaHttp, false)
+  selfState.setAllowHtaHttp(true)
+  assert.equal(selfState.allowHtaHttp, false, 'non-admin cannot flip allowHtaHttp directly')
 })

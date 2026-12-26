@@ -539,21 +539,37 @@ func DeleteAIModelPriceWithDB(db *gorm.DB, priceID int32) error {
 }
 
 // ResetAIModelPricesWithDB 恢复内置默认价格表，用于管理员误改后回滚。
+//
+// 删除旧价格、清除同步标记与重新写入内置默认价格在同一个事务内原子完成，
+// 避免并发请求或中途失败时价格表短时为空；进程内缓存仅在事务提交后刷新。
 func ResetAIModelPricesWithDB(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-	if err := db.Where("1 = 1").Delete(&entity.AIModelPrice{}).Error; err != nil {
+	ready, err := aimodelPriceTableReady(db)
+	if err != nil || !ready {
 		return err
 	}
 
-	// 清除初始化标记与进程内缓存，让下一轮重新写入默认价格。
-	if err := db.Where(map[string]any{"key": []string{aimodelPriceSeededSettingKey, aimodelPriceCatalogSettingKey}}).Delete(&entity.SystemSetting{}).Error; err != nil {
+	if err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("1 = 1").Delete(&entity.AIModelPrice{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where(map[string]any{"key": []string{aimodelPriceSeededSettingKey, aimodelPriceCatalogSettingKey}}).Delete(&entity.SystemSetting{}).Error; err != nil {
+			return err
+		}
+		if err := syncDefaultAIModelPrices(tx); err != nil {
+			return err
+		}
+		return storeAIModelPriceSeededMarker(tx, aimodelPriceDefaultsFingerprint())
+	}); err != nil {
 		return err
 	}
-	aimodelPriceSeeded.Delete(aimodelPriceCacheKey(db))
 
-	return EnsureDefaultAIModelPricesWithDB(db)
+	cacheKey := aimodelPriceCacheKey(db)
+	aimodelPriceSeeded.Delete(cacheKey)
+	rememberAIModelPriceSeed(db, cacheKey)
+	return nil
 }
 
 // ResolveAIModelTokenPriceWithDB 按模型名解析生效单价。

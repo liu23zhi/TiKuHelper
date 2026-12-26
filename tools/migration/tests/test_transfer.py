@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from migration import cli, legacy
 from migration.adapters import Blocked, Connection, Difference, connect
 from migration.adapters.catalog import Column, catalog, sqlite_destination
-from migration.schema import MANIFEST, manifest, validate
+from migration.schema import MANIFEST, manifest, storage_type, validate
 from migration.transfer import check_table, convert, migrate, next_id, preflight, rows
 
 
@@ -316,3 +316,56 @@ api:
             db.run("INSERT INTO system_settings(id,key) VALUES(523,'new')")
             db.run("DELETE FROM system_settings")
             self.assertEqual(next_id(db, "system_settings", manifest()["system_settings"]), 524)
+
+    def test_manifest_includes_client_run_logs_hta_and_auth_security_columns(self):
+        tables = manifest()
+        self.assertEqual(len(tables), 96)
+        self.assertIn("client_run_logs", tables)
+
+        run_logs = tables["client_run_logs"]
+        self.assertEqual(run_logs.columns["browser_id"].sqltype.lower(), "varchar(128)")
+        self.assertEqual(storage_type("client_run_logs", run_logs.columns["user_id"], "mysql"), "int")
+        self.assertEqual(storage_type("client_run_logs", run_logs.columns["user_id"], "postgres"), "integer")
+        self.assertEqual(storage_type("client_run_logs", run_logs.columns["text"], "postgres"), "text")
+        self.assertEqual(storage_type("client_run_logs", run_logs.columns["truncated"], "mysql"), "tinyint(1)")
+        self.assertEqual(storage_type("client_run_logs", run_logs.columns["truncated"], "postgres"), "boolean")
+
+        ex_tokens = tables["script_exchange_tokens"]
+        self.assertIn("hta_http", ex_tokens.columns)
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "mysql"), "tinyint(1)")
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "postgres"), "boolean")
+
+        captcha_tokens = tables["captcha_tokens"]
+        self.assertEqual(captcha_tokens.columns["challenge_id"].sqltype.lower(), "varchar(128)")
+        self.assertEqual(captcha_tokens.columns["provider"].sqltype.lower(), "varchar(16)")
+        self.assertEqual(captcha_tokens.indexes["idx_captcha_tokens_challenge_id"], (True, ("challenge_id",)))
+        self.assertIn("fail_count", tables["captcha_challenges"].columns)
+        self.assertIn("fail_count", tables["sms_verification_codes"].columns)
+
+    def test_sqlite_roundtrip_migrates_client_run_logs_and_hta_http(self):
+        long_browser_id = "browser-" + ("0123456789abcdef" * 6)  # 104 chars (>64, <=128)
+        with connect(self.source, readonly=False) as db:
+            db.run(
+                "INSERT INTO client_run_logs(user_id,mode,launch_id,device_key,browser_id,version,text,"
+                "content_hash,byte_count,line_count,truncated,started_at,received_at,updated_at) "
+                "VALUES(1,'native_browser','launch-1','dev-1',?,'1.0.0','full log payload',"
+                "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',16,1,1,"
+                "'2026-12-27 00:00:00','2026-12-27 00:00:01','2026-12-27 00:00:01')",
+                (long_browser_id,),
+            )
+            db.run(
+                "INSERT INTO script_exchange_tokens(script_id,version_id,purpose,launch_address,"
+                "end_origin_hash,authorization_kind,authorization_generation,hta_http,token_hash,expires_at,created_at) "
+                "VALUES(1,1,'exchange','http://127.0.0.1:8060/x','','full',1,1,"
+                "'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',"
+                "'2026-12-27 01:00:00','2026-12-27 00:00:00')"
+            )
+            db.finish(True)
+        dest = Connection("sqlite", str(self.dir / "roundtrip.db"))
+        with connect(self.source) as src:
+            migrated = migrate(src, dest, 500)
+        self.assertEqual(migrated["client_run_logs"]["rows"], 1)
+        self.assertEqual(migrated["script_exchange_tokens"]["rows"], 1)
+        with connect(dest) as out:
+            self.assertEqual(out.scalar("SELECT browser_id FROM client_run_logs WHERE launch_id='launch-1'"), long_browser_id)
+            self.assertEqual(out.scalar("SELECT hta_http FROM script_exchange_tokens WHERE script_id=1"), 1)

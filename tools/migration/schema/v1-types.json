@@ -28,6 +28,7 @@
     "billing_records.id": "int",
     "captcha_challenges.id": "int",
     "captcha_tokens.id": "int",
+    "client_run_logs.user_id": "int",
     "d04_diagnostic_device_bindings.token_id": "int",
     "effective_adjustments.operator_id": "int",
     "effective_adjustments.source_id": "int",

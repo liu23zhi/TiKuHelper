@@ -1,16 +1,23 @@
 import datetime as dt
+import io
+import json
 import sqlite3
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import unittest
 from decimal import Decimal
 
+from migration import cli
+from migration import maintenance as migration_maintenance
 from migration import mysql_compare_schema as compare
 from migration import mysql_migration_common as common
 from migration import sqlite_preflight as preflight
 from migration import verify_sqlite_mysql_migration as verify
+from migration.adapters import Blocked
 from migration.maintenance import mysql_fit_varchar as fit
 
 
@@ -223,6 +230,56 @@ class FitVarcharTests(unittest.TestCase):
         self.assertEqual(fit.build_modify_type("varchar(512)", 512), "varchar(512)")
         self.assertEqual(fit.build_modify_type("char(64)", 64), "char(64)")
         self.assertIsNone(fit.build_modify_type("longtext", 512))
+
+    def test_missing_column_raises_blocked_and_preserves_cli_message(self):
+        class _FakeCursor:
+            def execute(self, _sql, _params=None):
+                return None
+
+            def fetchone(self):
+                return None
+
+            def close(self):
+                return None
+
+        class _FakeRaw:
+            def cursor(self):
+                return _FakeCursor()
+
+        class _FakeDB:
+            raw = _FakeRaw()
+
+            def scalar(self, _sql, _params=None):
+                return "tiku"
+
+            def info(self):
+                return {"driver": "mysql", "database": "tiku"}
+
+        with self.assertRaises(Blocked) as caught:
+            fit.column_meta(_FakeCursor(), "users", "missing_col")
+        self.assertEqual(str(caught.exception), "列不存在：users.missing_col")
+
+        stdout = io.StringIO()
+        with (
+            mock.patch.object(migration_maintenance, "connect", return_value=nullcontext(_FakeDB())),
+            mock.patch.object(sys, "stdout", stdout),
+        ):
+            code = cli.main(
+                [
+                    "maintenance",
+                    "fit-varchar",
+                    "--target",
+                    "root:secret@tcp(127.0.0.1:3306)/tiku",
+                    "--table",
+                    "users",
+                    "--column",
+                    "missing_col",
+                    "--json",
+                ]
+            )
+        self.assertEqual(code, 2)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["error"], "列不存在：users.missing_col")
 
 
 class PreflightQueryTests(unittest.TestCase):

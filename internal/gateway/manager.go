@@ -214,7 +214,46 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 	if err = os.WriteFile(filepath.Join(candidate, "trusted.conf"), []byte(proxyConfig), 0600); err != nil {
 		return false, err
 	}
-	config := fmt.Sprintf("# tiku-gateway-generation: %s\nworker_processes auto;\npid %s;\nerror_log /dev/stderr warn;\nevents { worker_connections 1024; }\nhttp {\n include /etc/nginx/mime.types;\n default_type application/octet-stream;\n include %s;\n include %s;\n include %s;\n include %s;\n include %s;\n}\n", filepath.Base(candidate), nginxQuote(filepath.Join(m.Root, "nginx.pid")), nginxQuote(filepath.Join(candidate, "trusted.conf")), nginxQuote(filepath.Join(configRoot, "*.conf")), nginxQuote(filepath.Join(candidate, "extra", "*.conf")), nginxQuote(filepath.Join(candidate, "extra", "*.inc")), nginxQuote(filepath.Join(candidate, "servers.conf")))
+	extraRoot := filepath.Join(candidate, "extra")
+	if err = os.MkdirAll(extraRoot, 0700); err != nil {
+		return false, err
+	}
+	renderMainConfig := func(subdirs []string) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "# tiku-gateway-generation: %s\nworker_processes auto;\npid %s;\nerror_log /dev/stderr warn;\nevents { worker_connections 1024; }\nhttp {\n include /etc/nginx/mime.types;\n default_type application/octet-stream;\n include %s;\n include %s;\n include %s;\n include %s;\n",
+			filepath.Base(candidate),
+			nginxQuote(filepath.Join(m.Root, "nginx.pid")),
+			nginxQuote(filepath.Join(candidate, "trusted.conf")),
+			nginxQuote(filepath.Join(configRoot, "*.conf")),
+			nginxQuote(filepath.Join(extraRoot, "*.conf")),
+			nginxQuote(filepath.Join(extraRoot, "*.inc")),
+		)
+		for _, sub := range subdirs {
+			fmt.Fprintf(&b, " include %s;\n include %s;\n",
+				nginxQuote(filepath.Join(extraRoot, filepath.FromSlash(sub), "*.conf")),
+				nginxQuote(filepath.Join(extraRoot, filepath.FromSlash(sub), "*.inc")),
+			)
+		}
+		fmt.Fprintf(&b, " include %s;\n}\n", nginxQuote(filepath.Join(candidate, "servers.conf")))
+		return b.String()
+	}
+	acceptedSubdirs := map[string]int{}
+	sortedSubdirs := func(extra string) []string {
+		seen := make(map[string]struct{}, len(acceptedSubdirs)+1)
+		for sub := range acceptedSubdirs {
+			seen[sub] = struct{}{}
+		}
+		if extra != "" {
+			seen[extra] = struct{}{}
+		}
+		list := make([]string, 0, len(seen))
+		for sub := range seen {
+			list = append(list, sub)
+		}
+		sort.Strings(list)
+		return list
+	}
+	config := renderMainConfig(nil)
 	candidateConfig := filepath.Join(candidate, "nginx.conf")
 	if err = os.WriteFile(candidateConfig, []byte(config), 0600); err != nil {
 		return false, err
@@ -230,21 +269,38 @@ func (m *Manager) Refresh(now time.Time) (bool, error) {
 			continue
 		}
 		relative := filepath.ToSlash(name)
-		path := filepath.Join(configRoot, "extra", filepath.FromSlash(relative))
+		path := filepath.Join(extraRoot, filepath.FromSlash(relative))
 		if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return false, err
+		}
+		subdir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(relative)))
+		if subdir == "." || subdir == "/" {
+			subdir = ""
 		}
 		data := strings.ReplaceAll(string(files[name]), "/etc/nginx/conf.d/", filepath.ToSlash(configRoot)+"/")
 		if err = os.WriteFile(path, []byte(data), 0600); err != nil {
 			return false, err
 		}
+		nextConfig := renderMainConfig(sortedSubdirs(subdir))
+		if nextConfig != config {
+			if err = os.WriteFile(candidateConfig, []byte(nextConfig), 0600); err != nil {
+				return false, err
+			}
+		}
 		if strings.HasSuffix(strings.ToLower(name), ".conf") || strings.HasSuffix(strings.ToLower(name), ".inc") {
 			if checkErr := m.Check(candidateConfig); checkErr != nil {
 				diagnostic(m.Report, "external Nginx config %s skipped: %v", name, checkErr)
 				_ = os.Remove(path)
+				if nextConfig != config {
+					_ = os.WriteFile(candidateConfig, []byte(config), 0600)
+				}
 				continue
 			}
 		}
+		if subdir != "" {
+			acceptedSubdirs[subdir]++
+		}
+		config = nextConfig
 	}
 	if err = m.Check(candidateConfig); err != nil {
 		return false, fmt.Errorf("candidate nginx -t failed: %w", err)

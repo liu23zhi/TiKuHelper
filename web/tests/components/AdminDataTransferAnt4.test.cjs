@@ -141,3 +141,17 @@ test('a banned administrator loses the account-import confirmation and its old n
   users.setStoredCurrentUser({ id: 951, role: 'admin', status: 'enabled' }); await settle()
   await stale.confirm(); assert.equal(calls.length, before)
 })
+
+test('adminEntry defers initial task-history reads across all four restricted recovery resources', async () => {
+  const recoveryAdmin = { id: 951, role: 'admin', username: 'recovery-admin', adminEntry: true }
+  for (const resource of ['blacklist', 'whitelist', 'user_bans', 'devices']) {
+    calls.length = 0
+    const w = await create({ resource }, recoveryAdmin)
+    assert.equal(calls.length, 0, `${resource} must defer GET /api/export/tasks during adminEntry recovery`)
+    w.unmount()
+  }
+  calls.length = 0
+  const logsWidget = await create({ resource: 'logs' }, recoveryAdmin)
+  assert.equal(calls.length, 1, 'non-recovery resource still loads immediately')
+  logsWidget.unmount()
+})

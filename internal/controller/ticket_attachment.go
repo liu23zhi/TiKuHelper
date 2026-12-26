@@ -248,6 +248,8 @@ func writeTicketAttachmentError(c *gin.Context, err error) {
 		status, message = http.StatusBadRequest, err.Error()
 	case errors.Is(err, service.ErrTicketAttachmentLimit):
 		status, message = http.StatusBadRequest, err.Error()
+	case errors.Is(err, service.ErrTicketAttachmentQuota):
+		status, message = http.StatusRequestEntityTooLarge, err.Error()
 	case errors.Is(err, service.ErrTicketAttachmentNotFound):
 		status, message = http.StatusNotFound, err.Error()
 	case errors.Is(err, service.ErrTicketAttachmentHidden):

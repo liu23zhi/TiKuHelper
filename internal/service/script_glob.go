@@ -64,6 +64,7 @@ var baselineReservedScriptPrefixes = []string{
 	"fonts",
 	"index.html",
 	"theme-init.js",
+	"payload.hta",
 }
 
 var (

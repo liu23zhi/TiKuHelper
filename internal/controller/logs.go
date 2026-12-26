@@ -453,8 +453,8 @@ func buildLogListQueryWithFilter(query *gorm.DB, currentUser *entity.User, filte
 		query = query.Where("create_time < ?", filter.CreatedTo)
 	}
 
-	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），见 util.BuildInstrCondition。
-	condition, args := util.BuildInstrCondition(filter.Keyword,
+	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），按数据库方言输出 INSTR / STRPOS。
+	condition, args := util.BuildInstrConditionForDB(query, filter.Keyword,
 		"COALESCE(description, '')",
 		"COALESCE(username, '')",
 		"COALESCE(client_ip, '')",

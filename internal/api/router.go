@@ -453,7 +453,7 @@ func SetAPIRouter(router *gin.Engine) {
 
 	apiRouter.GET("/user", controller.Auth, controller.UserList)       // 自己创建的用户列表
 	apiRouter.POST("/user", controller.Auth, controller.CreateUser)    // 创建用户
-	apiRouter.PUT("/user/:id", controller.Auth, controller.UpdateUser) // 更新用户
+	apiRouter.PUT("/user/:id", controller.Auth, middleware.RequireAdmin, controller.UpdateUser) // 更新用户
 	apiRouter.POST("/user/:id/balance", controller.Auth, middleware.RequireAdmin, controller.UpdateUserBalance)
 	apiRouter.GET("/user/:id/script-escrows", controller.Auth, middleware.RequireAdmin, controller.AdminUserScriptEscrows)
 	apiRouter.POST("/user/:id/script-escrows/:scriptId/transfer", controller.Auth, middleware.RequireAdmin, middleware.BodyLimit(2048), controller.AdminTransferUserScriptEscrow)

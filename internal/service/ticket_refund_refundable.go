@@ -132,6 +132,10 @@ func RefundablePrincipalWithDB(db *gorm.DB, userID int32, orderPaidMicros int64)
 // 只读 `gift_charged`：历史行是 0，而历史行的赠金消耗**事实上就是 0**（旧模型从不扣
 // gift_balance），因此不需要 sentinel，也不需要区分「未知」。
 //
+// 若事后发生过赠金追缴（admin_grant_reversal / registration_bonus_clawback）且赠金桶不足、
+// 从本金桶补扣了差额（balance_before > balance_after），该本金扣减已经反映在当前 balance 中；
+// 因此必须从累计 gift_charged 中扣除这部分已由本金偿还的追缴额（下限为 0），避免对可退本金重复扣减。
+//
 // 列不存在时（迁移还没跑过的老库）返回 0 并降级：此时所有消费都是旧模型产生的，
 // 同样没有赠金消耗，返回 0 是正确结果而不是猜测。
 func giftConsumedMicrosWithDB(db *gorm.DB, userID int32) (int64, error) {
@@ -146,10 +150,29 @@ func giftConsumedMicrosWithDB(db *gorm.DB, userID int32) (int64, error) {
 		Where("user_id = ?", userID).Scan(&row).Error; err != nil {
 		return 0, err
 	}
-	if row.Total <= 0 {
+	giftConsumed := yuanToMicros(row.Total)
+	if giftConsumed <= 0 {
 		return 0, nil
 	}
-	return yuanToMicros(row.Total), nil
+	var reclaimed struct {
+		Total float64 `gorm:"column:total"`
+	}
+	if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
+		Select("COALESCE(SUM(CASE WHEN balance_before > balance_after THEN balance_before - balance_after ELSE 0 END), 0) AS total").
+		Where("user_id = ? AND type IN ?", userID, []string{
+			AdminGrantReversalBillingRecordType,
+			RegistrationBonusClawbackBillingRecordType,
+		}).Scan(&reclaimed).Error; err != nil {
+		return 0, err
+	}
+	reclaimedMicros := yuanToMicros(reclaimed.Total)
+	if reclaimedMicros > 0 {
+		giftConsumed -= reclaimedMicros
+	}
+	if giftConsumed <= 0 {
+		return 0, nil
+	}
+	return giftConsumed, nil
 }
 
 // yuanToMicros 把 6 位精度的金额转成 micros（1 元 = 1e6 micros）。

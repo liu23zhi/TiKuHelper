@@ -46,7 +46,7 @@
 import { computed, defineComponent } from 'vue'
 import { Result } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getStoredCurrentUser, resolveHomePath } from '../../utils/currentUser'
+import { getStoredCurrentUser, isAdminUser, resolveHomePath } from '../../utils/currentUser'
 
 function normalizeValue(value) {
   return String(value || '').trim()
@@ -106,7 +106,11 @@ export default defineComponent({
       router.push(resolveHomePath(currentUser))
     }
 
-    const goRecords = () => router.push({ name: 'recharge-orders' })
+    const goRecords = () => {
+      const currentUser = getStoredCurrentUser()
+      if (isAdminUser(currentUser)) return router.push({ name: 'recharge-orders' })
+      return router.push('/user-usage')
+    }
 
     const refreshPage = () => {
       window.location.reload()

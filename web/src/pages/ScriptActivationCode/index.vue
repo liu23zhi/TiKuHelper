@@ -78,16 +78,16 @@
             :value="filters.status"
             style="width: 160px"
             :options="statusOptions"
-            @update:value="value => { filters.status = value; loadCodes() }"
+            @update:value="value => { filters.status = value; searchCodes() }"
           />
           <a-input
             :value="filters.usedBy"
             style="width: 180px"
             placeholder="按使用者 ID 筛选"
             @update:value="value => (filters.usedBy = value)"
-            @press-enter="loadCodes"
+            @press-enter="searchCodes"
           />
-          <a-button :loading="loading" @click="loadCodes">查询</a-button>
+          <a-button :loading="loading" @click="searchCodes">查询</a-button>
         </a-space>
 
         <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="page-alert" />
@@ -171,7 +171,7 @@
                 <span class="hint"> {{ formatTime(item.at) }}</span>
               </div>
               <div class="hint">
-                <span v-if="item.username">用户：{{ formatAdminUserIdentity(item.username, item.userId) }}</span>
+                <span v-if="item.username || item.userId">用户：{{ formatAdminUserIdentity(item.username, item.userId) }}</span>
                 <span v-if="item.scriptName"> · 脚本：{{ item.scriptName }}</span>
                 <span v-if="item.detail"> · {{ item.detail }}</span>
               </div>
@@ -213,7 +213,7 @@ export default {
   setup() {
     const route = useRoute()
     const { currentUser, captureUpdateGuard } = useCurrentUserDisplay()
-    let alive = true, detailVersion = 0
+    let alive = true, detailVersion = 0, listVersion = 0, writeVersion = 0
     // 用 route.name 白名单判「是否仍属本页」，不用挂载时快照 route.path。
     //
     // 原写法 `const mountedPath = route.path` + `route.path === mountedPath` 有两个问题：
@@ -301,6 +301,8 @@ export default {
 
     const loadCodes = async () => {
       if (!canManage()) return
+      const version = ++listVersion, guard = captureUpdateGuard()
+      const owns = () => alive && version === listVersion && guard() && canManage()
       loading.value = true
       loadError.value = ''
       try {
@@ -310,25 +312,25 @@ export default {
           status: filters.status,
           usedBy: Number(filters.usedBy) || 0,
         })
+        if (!owns()) return
         if (response?.status === 200) {
-          codes.value = response.data?.items || []
+          codes.value = Array.isArray(response.data?.items) ? response.data.items : []
           total.value = Number(response.data?.total) || 0
-          // 列表项的时间统一格式化，避免表格里出现 ISO 原串。
-          codes.value = codes.value.map(item => ({
-            ...item,
-            usedAt: formatTime(item.usedAt),
-            expiresAt: item.expiresAt ? formatTime(item.expiresAt) : '',
-          }))
         } else if (response?.status === 403) {
           loadError.value = '当前账号没有该权限'
         } else {
           loadError.value = response?.data?.message || '读取激活码列表失败'
         }
       } catch {
-        loadError.value = '读取激活码列表失败'
+        if (owns()) loadError.value = '读取激活码列表失败'
       } finally {
-        loading.value = false
+        if (owns()) loading.value = false
       }
+    }
+
+    const searchCodes = () => {
+      filters.page = 1
+      return loadCodes()
     }
 
     const submitCreate = async () => {
@@ -346,6 +348,8 @@ export default {
         createError.value = expiry.message
         return
       }
+      const version = ++writeVersion, guard = captureUpdateGuard()
+      const owns = () => alive && version === writeVersion && guard() && canManage()
       writing.value = true
       try {
         const response = await createScriptActivationCodes({
@@ -353,6 +357,7 @@ export default {
           remark: createForm.remark,
           expiresAt: expiry.value,
         })
+        if (!owns()) return
         if (response?.status === 200) {
           createdCodes.value = response.data?.items || []
           message.success(`已生成 ${createdCodes.value.length} 个激活码`)
@@ -362,9 +367,9 @@ export default {
           createError.value = response?.data?.message || '生成失败'
         }
       } catch {
-        createError.value = '生成失败'
+        if (owns()) createError.value = '生成失败'
       } finally {
-        writing.value = false
+        if (owns()) writing.value = false
       }
     }
 
@@ -400,10 +405,13 @@ export default {
 
     const toggleDisabled = async record => {
       if (!canManage() || writing.value) return
+      const version = ++writeVersion, guard = captureUpdateGuard()
+      const owns = () => alive && version === writeVersion && guard() && canManage()
       writing.value = true
       try {
         const nextStatus = record.status === 'disabled' ? 'unused' : 'disabled'
         const response = await updateScriptActivationCode(record.id, { status: nextStatus })
+        if (!owns()) return
         if (response?.status === 200) {
           message.success(nextStatus === 'disabled' ? '已禁用' : '已启用')
           await loadCodes()
@@ -411,9 +419,9 @@ export default {
           message.error(response?.data?.message || '操作失败')
         }
       } catch {
-        message.error('操作失败')
+        if (owns()) message.error('操作失败')
       } finally {
-        writing.value = false
+        if (owns()) writing.value = false
       }
     }
 
@@ -423,14 +431,14 @@ export default {
     }
 
     onMounted(() => { loadCodes() })
-    watch([() => currentUser.value?.id, () => currentUser.value?.role, () => currentUser.value?.status], () => { closeDetail(); codes.value = []; createdCodes.value = [] }, { flush: 'sync' })
-    onBeforeUnmount(() => { closeDetail(); alive = false })
+    watch([() => currentUser.value?.id, () => currentUser.value?.role, () => currentUser.value?.status], () => { listVersion++; writeVersion++; loading.value = false; writing.value = false; closeDetail(); codes.value = []; total.value = 0; createdCodes.value = [] }, { flush: 'sync' })
+    onBeforeUnmount(() => { listVersion++; writeVersion++; closeDetail(); alive = false })
 
     return {
       canManage, batchLimit, loading, writing, loadError, createError,
       codes, total, createdCodes, createForm, filters, statusOptions, columns,
       pagination, detailOpen, detailLoading, detailError, detail, summary, timeline,
-      loadCodes, submitCreate, openDetail, closeDetail, toggleDisabled,
+      loadCodes, searchCodes, submitCreate, openDetail, closeDetail, toggleDisabled,
       handleTableChange, formatTime, statusMeta, masksCode,
       formatAdminUserIdentity,
     }

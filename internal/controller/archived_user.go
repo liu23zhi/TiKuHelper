@@ -212,7 +212,7 @@ func buildArchivedUserListQuery(db *gorm.DB, reason, keyword string, from, to *t
 		query = query.Where("deleted_at < ?", *to)
 	}
 	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），与用户列表同约定。
-	condition, args := util.BuildInstrCondition(keyword,
+	condition, args := util.BuildInstrConditionForDB(db, keyword,
 		"COALESCE(username, '')",
 		"COALESCE(nickname, '')",
 		"COALESCE(phone, '')",

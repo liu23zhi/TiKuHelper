@@ -132,6 +132,7 @@ type ScriptExchangeToken struct {
 	EndOriginHash           string     `gorm:"column:end_origin_hash;type:char(64);not null;default:''" json:"-"` // Captured with the exact HTTPS origin in the activation-ticket response.
 	AuthorizationKind       string     `gorm:"column:authorization_kind;type:varchar(8);not null;default:''" json:"-"`
 	AuthorizationGeneration int64      `gorm:"column:authorization_generation;not null;default:0" json:"-"`
+	HTAHTTP                 bool       `gorm:"column:hta_http;not null;default:false" json:"-"`
 	TokenHash               string     `gorm:"column:token_hash;type:char(64);not null;uniqueIndex" json:"-"`
 	ExpiresAt               time.Time  `gorm:"column:expires_at;not null;index" json:"expiresAt"`
 	UsedAt                  *time.Time `gorm:"column:used_at;index" json:"usedAt,omitempty"`

@@ -13,7 +13,10 @@ const apiPath = path.join(web, 'src/api/TikuComponentApi.js')
 const originalApi = require.cache[apiPath]
 const calls = []
 let status = null
+let statusResponse = null
 let failStatus = false
+let requestClosureResponse = null
+let cancelClosureResponse = null
 const api = new Module(apiPath)
 api.loaded = true
 api.exports = new Proxy({}, {
@@ -21,8 +24,14 @@ api.exports = new Proxy({}, {
     if (name === '__esModule') return false
     return (...args) => {
       calls.push({ name, args })
-      if (name !== 'getAccountClosureStatus') throw new Error('Unexpected API write: ' + String(name))
-      return failStatus ? Promise.reject(new Error('SYNTHETIC_STATUS_UNAVAILABLE')) : Promise.resolve({ data: { ...status } })
+      if (name === 'getAccountClosureStatus') {
+        if (failStatus) return Promise.reject(new Error('SYNTHETIC_STATUS_UNAVAILABLE'))
+        if (statusResponse) return Promise.resolve(statusResponse)
+        return Promise.resolve({ status: 200, data: { ...status } })
+      }
+      if (name === 'requestAccountClosure' && requestClosureResponse) return Promise.resolve(requestClosureResponse)
+      if (name === 'cancelAccountClosure' && cancelClosureResponse) return Promise.resolve(cancelClosureResponse)
+      throw new Error('Unexpected API write: ' + String(name))
     }
   },
 })
@@ -38,8 +47,8 @@ async function settle() {
   await flushPromises()
 }
 
-async function openGuide() {
-  const wrapper = mount(ClosureGuide, { props: { mode: 'guide' }, attachTo: document.body, global: { plugins: [Antd] } })
+async function openGuide(mode = 'guide') {
+  const wrapper = mount(ClosureGuide, { props: { mode }, attachTo: document.body, global: { plugins: [Antd] } })
   wrappers.push(wrapper)
   await settle()
   return wrapper
@@ -52,7 +61,10 @@ afterEach(async () => {
   document.body.replaceChildren()
   calls.length = 0
   status = null
+  statusResponse = null
   failStatus = false
+  requestClosureResponse = null
+  cancelClosureResponse = null
 })
 after(() => {
   if (originalApi) require.cache[apiPath] = originalApi
@@ -115,4 +127,44 @@ test('资格查询失败时不展示自助注销保证，并提供重试和工�
   assert.equal(calls.length, 2)
   assert.match(wrapper.text(), /当前账号不支持自助注销/)
   assert.equal(wrapper.find('.closure-benefits').exists(), false)
+})
+
+test('HTTP 400/500 已解析响应视为资格查询失败而非成功状态', async () => {
+  statusResponse = { status: 500, data: { message: '服务暂不可用' } }
+  const wrapper = await openGuide()
+  assert.match(wrapper.text(), /暂时无法确认自助注销资格/)
+  assert.match(wrapper.text(), /服务暂不可用/)
+  assert.equal(wrapper.find('.closure-benefits').exists(), false)
+})
+
+test('提交与撤销自助注销收到非 200 响应时不报告成功且保留状态，金额精确展示 6 位小数', async () => {
+  status = { status: 'enabled', pending: false, phoneBound: true, eligible: true, balanceTotal: '12.345678', waitDays: 7 }
+  requestClosureResponse = { status: 400, data: { message: '存在未结清余额，拒绝注销' } }
+  const wrapper = await openGuide('self-service')
+  await wrapper.find('#closure-password').setValue('fixture-password')
+  await wrapper.find('input[type="checkbox"]').setValue(true)
+  await settle()
+  const submitBtn = wrapper.find('[data-closure-action="request"]')
+  assert.ok(submitBtn.exists() && !submitBtn.element.disabled)
+  await submitBtn.trigger('click')
+  await settle()
+  assert.match(document.body.textContent, /存在未结清余额，拒绝注销/)
+  assert.doesNotMatch(document.body.textContent, /已提交注销申请/)
+  assert.equal(wrapper.find('[data-closure-action="request"]').exists(), true)
+
+  wrapper.unmount()
+  wrappers.pop()
+  Antd.message.destroy()
+  await settle()
+  status = { status: 'closure_pending', pending: true, phoneBound: true, eligible: false, balanceTotal: '12.345678', remainingDays: 5, waitDays: 7 }
+  cancelClosureResponse = { status: 500, data: { message: '撤销接口异常' } }
+  const pendingWrapper = await openGuide('self-service')
+  assert.match(pendingWrapper.text(), /¥ 12\.345678/)
+  const cancelBtn = pendingWrapper.find('[data-closure-action="cancel"]')
+  assert.ok(cancelBtn.exists())
+  await cancelBtn.trigger('click')
+  await settle()
+  assert.match(document.body.textContent, /撤销接口异常/)
+  assert.doesNotMatch(document.body.textContent, /已撤销注销申请/)
+  assert.match(pendingWrapper.text(), /已提交注销申请/)
 })

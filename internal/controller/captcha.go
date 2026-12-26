@@ -35,12 +35,36 @@ var loadCaptchaSettings = func() (service.SystemSettingDetail, error) {
 	return service.GetSystemSettingDetailWithDB(withDatabasePriority(dao.User.UnderlyingDB(), context.Background(), dbqueue.PriorityLow))
 }
 
+func requireCaptchaProvider(c *gin.Context, expected string) (service.SystemSettingDetail, bool) {
+	settings, err := loadCaptchaSettings()
+	if err != nil {
+		c.JSON(400, gin.H{"message": "验证码配置读取失败"})
+		return service.SystemSettingDetail{}, false
+	}
+	active := strings.ToLower(strings.TrimSpace(settings.CaptchaProvider))
+	if active == "" {
+		active = service.DefaultCaptchaProvider
+	}
+	if active != expected {
+		if expected == service.CaptchaProviderLocal {
+			c.JSON(400, gin.H{"message": "当前未启用本地图形验证码"})
+		} else {
+			c.JSON(400, gin.H{"message": "当前未启用远程人机验证"})
+		}
+		return service.SystemSettingDetail{}, false
+	}
+	return settings, true
+}
+
 func CreateCaptchaChallenge(c *gin.Context) {
 	var payload struct {
 		Scene string `json:"scene"`
 	}
 	if err := c.ShouldBindJSON(&payload); err != nil {
 		c.JSON(400, gin.H{"message": "参数错误"})
+		return
+	}
+	if _, ok := requireCaptchaProvider(c, service.CaptchaProviderLocal); !ok {
 		return
 	}
 	result, err := createCaptchaChallengeWithDB(strings.TrimSpace(payload.Scene), strings.TrimSpace(c.ClientIP()))
@@ -60,9 +84,8 @@ func VerifyRemoteCaptcha(c *gin.Context) {
 		c.JSON(400, gin.H{"message": "参数错误"})
 		return
 	}
-	settings, err := loadCaptchaSettings()
-	if err != nil {
-		c.JSON(400, gin.H{"message": "验证码配置读取失败"})
+	settings, ok := requireCaptchaProvider(c, service.CaptchaProviderRemote)
+	if !ok {
 		return
 	}
 	result, err := verifyRemoteCaptchaWithDB(service.RemoteCaptchaVerifyInput{
@@ -80,9 +103,8 @@ func VerifyRemoteCaptcha(c *gin.Context) {
 }
 
 func ProxyRemoteCaptchaGenerate(c *gin.Context) {
-	settings, err := loadCaptchaSettings()
-	if err != nil {
-		c.JSON(400, gin.H{"message": "验证码配置读取失败"})
+	settings, ok := requireCaptchaProvider(c, service.CaptchaProviderRemote)
+	if !ok {
 		return
 	}
 	payload, contentType, err := fetchRemoteCaptchaWithDB(service.RemoteCaptchaProxyInput{
@@ -105,9 +127,8 @@ func ProxyRemoteCaptchaCheck(c *gin.Context) {
 		c.JSON(400, gin.H{"message": "参数错误"})
 		return
 	}
-	settings, err := loadCaptchaSettings()
-	if err != nil {
-		c.JSON(400, gin.H{"message": "验证码配置读取失败"})
+	settings, ok := requireCaptchaProvider(c, service.CaptchaProviderRemote)
+	if !ok {
 		return
 	}
 	payload, contentType, err := checkRemoteCaptchaWithDB(service.RemoteCaptchaProxyInput{
@@ -132,6 +153,9 @@ func VerifyCaptchaChallenge(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&payload); err != nil {
 		c.JSON(400, gin.H{"message": "参数错误"})
+		return
+	}
+	if _, ok := requireCaptchaProvider(c, service.CaptchaProviderLocal); !ok {
 		return
 	}
 	result, err := verifyCaptchaChallengeWithDB(strings.TrimSpace(payload.ChallengeID), strings.TrimSpace(payload.Scene), strings.TrimSpace(payload.CaptchaCode), strings.TrimSpace(c.ClientIP()))

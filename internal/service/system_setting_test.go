@@ -392,21 +392,38 @@ func TestUpdateSystemSettingDetailWithDBPersistsNewUserBonusAmount(t *testing.T)
 	db := newSystemSettingTestDB(t)
 
 	updated, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
-		NewUserBonusAmount: 12.345,
+		NewUserBonusAmount: 12.345678,
 	})
 	if err != nil {
 		t.Fatalf("update system settings: %v", err)
 	}
-	if updated.NewUserBonusAmount != 12.35 {
-		t.Fatalf("expected rounded bonus amount 12.35, got %v", updated.NewUserBonusAmount)
+	if updated.NewUserBonusAmount != 12.345678 {
+		t.Fatalf("expected 6-decimal bonus amount 12.345678, got %v", updated.NewUserBonusAmount)
 	}
 
 	setting, exists, err := getSystemSettingByKey(db, NewUserBonusAmountSettingKey)
 	if err != nil {
 		t.Fatalf("load bonus setting: %v", err)
 	}
-	if !exists || setting.Value != "12.35" {
-		t.Fatalf("expected persisted bonus amount 12.35, got exists=%t setting=%+v", exists, setting)
+	if !exists || setting.Value != "12.345678" {
+		t.Fatalf("expected persisted bonus amount 12.345678, got exists=%t setting=%+v", exists, setting)
+	}
+
+	subCent, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
+		NewUserBonusAmount: 0.0001234,
+	})
+	if err != nil {
+		t.Fatalf("update sub-cent bonus amount: %v", err)
+	}
+	if subCent.NewUserBonusAmount != 0.000123 {
+		t.Fatalf("expected 6-decimal rounded bonus amount 0.000123, got %v", subCent.NewUserBonusAmount)
+	}
+	setting, exists, err = getSystemSettingByKey(db, NewUserBonusAmountSettingKey)
+	if err != nil {
+		t.Fatalf("load sub-cent bonus setting: %v", err)
+	}
+	if !exists || setting.Value != "0.000123" {
+		t.Fatalf("expected persisted sub-cent bonus amount 0.000123, got exists=%t setting=%+v", exists, setting)
 	}
 }
 

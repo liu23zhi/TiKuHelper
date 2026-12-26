@@ -279,3 +279,73 @@ test('页面：删除成功后文案改为「已归档」，并与软删除口�
     `删除确认文案应说明可从归档列表恢复，实际：${prompt.text}`
   )
 })
+
+function extractHandleDeleteSelected() {
+  const source = fs.readFileSync(pagePath, 'utf8')
+  const start = source.indexOf('    async handleDeleteSelected() {')
+  assert.ok(start > 0, 'index.vue 里应当存在 async handleDeleteSelected() 方法')
+  const endMarker = '\n    },\n  }'
+  const end = source.indexOf(endMarker, start)
+  assert.ok(end > start, 'handleDeleteSelected 方法体应当有闭合')
+  const body = source.slice(start, end + '\n    }'.length).replace(/^\s+/, '')
+  assert.doesNotThrow(
+    () => new Function(`return ({ ${body} });`),
+    '抽出的 handleDeleteSelected 源码必须可被解析'
+  )
+  return body
+}
+
+async function runHandleDeleteSelected(harness) {
+  const body = extractHandleDeleteSelected()
+  const host = new Function(
+    'delQuestions',
+    'message',
+    'buildQuestionBulkActionIds',
+    'validateArchiveReason',
+    'normalizeArchiveReason',
+    'ARCHIVE_REASON_PRESETS',
+    `return ({ ${body} });`
+  )(
+    harness.delQuestions,
+    harness.message,
+    keys => (Array.isArray(keys) ? keys.map(Number).filter(n => Number.isInteger(n) && n > 0) : []),
+    harness.deps.validateArchiveReason,
+    harness.deps.normalizeArchiveReason,
+    harness.deps.ARCHIVE_REASON_PRESETS
+  )
+  return host.handleDeleteSelected.call(harness)
+}
+
+test('批量删除：弹出原因收集框、校验至少 2 字符并将归一化原因传给每条 delQuestions', async () => {
+  const harness = await buildPageHarness({ swalValue: '  重复题库 ' })
+  let resetCalls = 0
+  harness.resetSelectionState = () => { resetCalls += 1; harness.selectedRowKeys = [] }
+  harness.message.warning = () => {}
+  await runHandleDeleteSelected(harness)
+
+  const prompt = harness.prompts[0]
+  assert.ok(prompt, '批量删除应当弹出确认框')
+  assert.equal(prompt.input, 'text')
+  assert.deepEqual(prompt.inputOptions.presets, ARCHIVE_REASON_PRESETS_EXPECTED)
+  assert.equal(prompt.inputValidator('a'), '请填写删除原因（至少 2 个字符）')
+  assert.equal(prompt.inputValidator('重复题库'), null)
+  assert.ok(!String(prompt.text).includes('不可撤销'))
+  assert.ok(String(prompt.text).includes('恢复'))
+
+  assert.deepEqual(harness.deleteCalls, [
+    { data: { id: 7 }, reason: '重复题库' },
+    { data: { id: 8 }, reason: '重复题库' },
+  ])
+  assert.deepEqual(harness.successes, ['成功归档 2 条题目'])
+  assert.equal(resetCalls, 1)
+  assert.equal(harness.fetchCount, 1)
+})
+
+test('批量删除：取消确认时不发送任何删除请求', async () => {
+  const harness = await buildPageHarness({ swalConfirmed: false })
+  harness.resetSelectionState = () => { throw new Error('should not reset') }
+  harness.message.warning = () => {}
+  await runHandleDeleteSelected(harness)
+  assert.equal(harness.deleteCalls.length, 0)
+  assert.equal(harness.fetchCount, 0)
+})

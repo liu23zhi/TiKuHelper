@@ -7,10 +7,31 @@
 **/__pycache__
 web/node_modules
 web/dist
+cmd/adapter-service/dist/*
+!cmd/adapter-service/dist/.gitkeep
 run/data
 test
 docs
 *.db
+**/*.db
+**/password.txt
+tools/userexam-crypto/testdata/
+tools/userexam-crypto/_vendor/
+tools/userexam-crypto/build/
+tools/userexam-crypto/dist/*
+!tools/userexam-crypto/dist/.gitkeep
+*.key
+**/*.key
+*.pem
+**/*.pem
+*.crt
+**/*.crt
+*.pfx
+**/*.pfx
+*.p12
+**/*.p12
+run/*.exe
+adapter-service.exe
 .env
 .env.*
 config.yaml
@@ -20,6 +41,7 @@ reamed.md
 /run/logs/
 /run/nginx/ssl/
 /run/nginx/logs/
+internal/api/logs/
 
 # Never send operator-only bootstrap credentials in an image build context.
 admin-bootstrap-*.password

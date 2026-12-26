@@ -181,6 +181,22 @@ def seed(dsn):
             "INSERT INTO agreement_web_consents(release_id,subject,user_id,content_hash,accepted_at) "
             "VALUES(17,'a',1,'c','2026-03-16 01:02:03.123'),(17,'b',1,'c','2026-03-16 01:02:03.123')"
         )
+        long_browser_id = "browser-" + ("a1b2c3d4" * 12)  # 104 chars (>64, <=128)
+        run_stamp = fixture_time(db, WORK_TIME)
+        db.run(
+            "INSERT INTO client_run_logs(user_id,mode,launch_id,device_key,browser_id,version,text,"
+            "content_hash,byte_count,line_count,truncated,started_at,received_at,updated_at) "
+            f"VALUES(1,'native_browser','launch-matrix-1','dev-key-1',{db.param},'1.0.0','run log line',"
+            f"'{hashlib.sha256(b'run log line').hexdigest()}',12,1,false,{db.param},{db.param},{db.param})",
+            (long_browser_id, run_stamp, run_stamp, run_stamp),
+        )
+        db.run(
+            "INSERT INTO script_exchange_tokens(script_id,version_id,purpose,launch_address,"
+            "end_origin_hash,authorization_kind,authorization_generation,hta_http,token_hash,expires_at,created_at) "
+            "VALUES(17,1,'exchange','http://127.0.0.1:8060/matrix','',"
+            f"'full',1,true,'{hashlib.sha256(b'hta-token-1').hexdigest()}',{db.param},{db.param})",
+            (run_stamp, run_stamp),
+        )
         db.run(
             "INSERT INTO tiku(question,type,options,answer,hash,course_name,source_name) "
             "VALUES('测试📚',1,'[]','[]','hash','课程',''),('已删除题',1,'[]','[]','hash2','课程',NULL)"

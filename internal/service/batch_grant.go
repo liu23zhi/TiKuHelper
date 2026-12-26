@@ -89,7 +89,7 @@ type BatchGrantSelector struct {
 	All bool
 	// Statuses 是状态白名单；空 = 允许 enabled + disabled（banned 永远排除，见 N3-f）。
 	Statuses []string
-	// LevelID 非 0 时只取当前等级等于该值的用户（user_level_histories 最新一条）。
+	// LevelID 非 0 时只取当前等级等于该值的用户（users.level_id）。
 	LevelID int32
 	// MinBalance / MaxBalance 按**可用合计**（balance + gift_balance）过滤，nil = 不限。
 	//
@@ -347,6 +347,47 @@ func BatchGrantAbort(batchID string) error {
 	return nil
 }
 
+// batchGrantIsAborted 返回批次是否已处于中止状态。
+func batchGrantIsAborted(batchID string) bool {
+	batchGrantStatesMu.Lock()
+	defer batchGrantStatesMu.Unlock()
+	state, ok := batchGrantStates[batchID]
+	if !ok {
+		return false
+	}
+	return state.aborted || state.progress.Status == batchGrantStatusAborted
+}
+
+// startBatchGrantExecution 校验批次未中止，并在锁内清除上次暂停标志后初始化运行态进度。
+func startBatchGrantExecution(batchID string, total int, now time.Time) (BatchGrantProgress, error) {
+	batchGrantStatesMu.Lock()
+	defer batchGrantStatesMu.Unlock()
+	state, ok := batchGrantStates[batchID]
+	if ok && (state.aborted || state.progress.Status == batchGrantStatusAborted) {
+		return BatchGrantProgress{}, fmt.Errorf("%w：批次已中止，无法继续执行或重试", ErrBatchGrantInvalid)
+	}
+	if !ok {
+		state = &batchGrantState{progress: BatchGrantProgress{BatchID: batchID}}
+		batchGrantStates[batchID] = state
+	}
+	state.paused = false
+	state.progress.BatchID = batchID
+	state.progress.Status = batchGrantStatusRunning
+	state.progress.Total = total
+	state.progress.Processed, state.progress.Succeeded, state.progress.Failed, state.progress.Amount = 0, 0, 0, 0
+	state.progress.FailedDetails = nil
+	state.progress.StartedAt = now
+	state.progress.FinishedAt = nil
+	snapshot := state.progress
+	snapshot.FailedDetails = append([]BatchGrantFailure(nil), state.progress.FailedDetails...)
+	return snapshot, nil
+}
+
+// NormalizeAdminGrantAmount 校验并按钱包精度规整管理员赠送/追缴金额，供预览与执行链路共用。
+func NormalizeAdminGrantAmount(amount float64) (float64, error) {
+	return normalizeAdminGrantAmount(amount)
+}
+
 // batchGrantShouldStop 返回「是否应该停止继续处理」。
 //
 // 只读暂停/中止标志 —— **回滚循环绝不调用它**，这是「回滚不可中断」的实现方式。
@@ -468,9 +509,10 @@ func resolveBatchGrantUsers(db *gorm.DB, sel BatchGrantSelector) ([]entity.User,
 		query = query.Where("status IN ?", statuses)
 	}
 	if sel.LevelID > 0 {
-		query = query.Where("id IN (?)", db.Session(&gorm.Session{NewDB: true}).
-			Model(&entity.UserLevelHistory{}).
-			Select("user_id").Where("to_level_id = ?", sel.LevelID))
+		if !db.Migrator().HasColumn(entity.TableNameUser, "level_id") {
+			return nil, excluded, nil
+		}
+		query = query.Where("users.level_id = ?", sel.LevelID)
 	}
 	if sel.RegisteredFrom != nil {
 		query = query.Where("created_at >= ?", *sel.RegisteredFrom)
@@ -538,6 +580,9 @@ func resolveBatchGrantUsers(db *gorm.DB, sel BatchGrantSelector) ([]entity.User,
 		}
 		eligible = append(eligible, user)
 	}
+	if len(eligible) > batchGrantMaxUsers {
+		return nil, excluded, fmt.Errorf("%w：单批次最多 %d 人，本次 %d 人", ErrBatchGrantInvalid, batchGrantMaxUsers, len(eligible))
+	}
 	return eligible, excluded, nil
 }
 
@@ -597,6 +642,9 @@ func BatchGrantExecute(db *gorm.DB, req BatchGrantExecuteRequest) (BatchGrantPro
 	if _, err := normalizeAdminGrantAnchor(adminGrantAnchorKindBatch + batchID); err != nil {
 		return result, fmt.Errorf("%w：批次号只能包含字母、数字与短横线", ErrBatchGrantInvalid)
 	}
+	if batchGrantIsAborted(batchID) {
+		return result, fmt.Errorf("%w：批次已中止，无法继续执行或重试", ErrBatchGrantInvalid)
+	}
 
 	users, _, err := resolveBatchGrantUsers(db, req.Selector)
 	if err != nil {
@@ -625,15 +673,10 @@ func BatchGrantExecute(db *gorm.DB, req BatchGrantExecuteRequest) (BatchGrantPro
 		targets = filtered
 	}
 
-	now := time.Now()
-	progress := updateBatchGrantProgress(batchID, func(p *BatchGrantProgress) {
-		p.Status = batchGrantStatusRunning
-		p.Total = len(targets)
-		p.Processed, p.Succeeded, p.Failed, p.Amount = 0, 0, 0, 0
-		p.FailedDetails = nil
-		p.StartedAt = now
-		p.FinishedAt = nil
-	})
+	progress, err := startBatchGrantExecution(batchID, len(targets), time.Now())
+	if err != nil {
+		return result, err
+	}
 
 	async := len(targets) > batchGrantAsyncThreshold
 	if async {
@@ -645,8 +688,10 @@ func BatchGrantExecute(db *gorm.DB, req BatchGrantExecuteRequest) (BatchGrantPro
 
 // runBatchGrant 是批量赠送的唯一执行体（同步与异步共用）。
 func runBatchGrant(db *gorm.DB, batchID string, targets []int32, unitAmount float64, req BatchGrantExecuteRequest) BatchGrantProgress {
+	stoppedEarly := false
 	for _, userID := range targets {
 		if batchGrantShouldStop(batchID) {
+			stoppedEarly = true
 			break
 		}
 		throttleBatchGrant()
@@ -670,18 +715,34 @@ func runBatchGrant(db *gorm.DB, batchID string, targets []int32, unitAmount floa
 		})
 		_ = progress
 	}
-	return updateBatchGrantProgress(batchID, func(p *BatchGrantProgress) {
-		if p.Status == batchGrantStatusPaused || p.Status == batchGrantStatusAborted {
-			return
+	batchGrantStatesMu.Lock()
+	defer batchGrantStatesMu.Unlock()
+	state, ok := batchGrantStates[batchID]
+	if !ok {
+		state = &batchGrantState{progress: BatchGrantProgress{BatchID: batchID, Status: batchGrantStatusRunning}}
+		batchGrantStates[batchID] = state
+	}
+	switch {
+	case state.aborted || state.progress.Status == batchGrantStatusAborted:
+		if stoppedEarly || state.progress.Status != batchGrantStatusCompleted {
+			state.progress.Status = batchGrantStatusAborted
 		}
-		if p.Failed > 0 && p.Succeeded == 0 {
-			p.Status = batchGrantStatusFailed
+	case state.paused || state.progress.Status == batchGrantStatusPaused:
+		if stoppedEarly || state.progress.Status != batchGrantStatusCompleted {
+			state.progress.Status = batchGrantStatusPaused
+		}
+	default:
+		if state.progress.Failed > 0 && state.progress.Succeeded == 0 {
+			state.progress.Status = batchGrantStatusFailed
 		} else {
-			p.Status = batchGrantStatusCompleted
+			state.progress.Status = batchGrantStatusCompleted
 		}
 		finished := time.Now()
-		p.FinishedAt = &finished
-	})
+		state.progress.FinishedAt = &finished
+	}
+	snapshot := state.progress
+	snapshot.FailedDetails = append([]BatchGrantFailure(nil), state.progress.FailedDetails...)
+	return snapshot
 }
 
 // filterBatchGrantFailedUsersWithDB 只保留「该批次还没送成功」的人（N3-i 只重试失败项）。

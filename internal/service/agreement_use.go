@@ -241,7 +241,12 @@ func checkScriptListAgreements(db *gorm.DB, items []ScriptListItem) error {
 		item := &items[i]
 		if item.AgreementReleaseID == nil || *item.AgreementReleaseID != id {
 			item.AgreementSigned = false
-			item.Command, item.CompatibilityCommand, item.DownloadURL, item.Instruction = "", "", "", ""
+			item.Command, item.CompatibilityCommand, item.HTACommand, item.DownloadURL, item.Instruction = "", "", "", "", ""
+			for _, grant := range []*ScriptShortAuthorizationView{item.ShortAuthorization, item.LauncherAuthorization} {
+				if grant != nil {
+					grant.Command, grant.HTACommand = "", ""
+				}
+			}
 		}
 	}
 	return nil

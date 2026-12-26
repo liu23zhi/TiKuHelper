@@ -283,8 +283,13 @@ func UpdateQuestions(c *gin.Context) {
 	}
 
 	var tiku *entity.Tiku
-	err = c.ShouldBindJSON(&tiku)
-	if err != nil {
+	if c.Request == nil || c.Request.Body == nil {
+		c.JSON(400, gin.H{
+			"message": "参数错误",
+		})
+		return
+	}
+	if err := json.NewDecoder(c.Request.Body).Decode(&tiku); err != nil || tiku == nil {
 		c.JSON(400, gin.H{
 			"message": "参数错误",
 		})
@@ -292,6 +297,18 @@ func UpdateQuestions(c *gin.Context) {
 	}
 	// 找到旧答案
 	oldTiku, err := dao.Tiku.Where(dao.Tiku.ID.Eq(int32(id))).First()
+	if err != nil || oldTiku == nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{
+				"message": "题目不存在",
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"message": "服务器错误",
+		})
+		return
+	}
 
 	middleware.FillHash(tiku) // 更新题库的时候重新计算hash值
 	updates, err := dao.Tiku.Where(dao.Tiku.ID.Eq(int32(id))).Updates(tiku)
@@ -303,17 +320,18 @@ func UpdateQuestions(c *gin.Context) {
 	}
 	if updates.RowsAffected == 1 {
 		user, _ := c.Get("user")
-		currentUser := user.(*entity.User)
-		l := entity.Log{
-			Qid:        oldTiku.ID,
-			Action:     1,
-			UserID:     currentUser.ID,
-			Username:   currentUser.Username,
-			CreateTime: time.Now(),
-			OldAnswer:  oldTiku.Answer,
-			NewAnswer:  tiku.Answer,
+		if currentUser, ok := user.(*entity.User); ok && currentUser != nil {
+			l := entity.Log{
+				Qid:        oldTiku.ID,
+				Action:     1,
+				UserID:     currentUser.ID,
+				Username:   currentUser.Username,
+				CreateTime: time.Now(),
+				OldAnswer:  oldTiku.Answer,
+				NewAnswer:  tiku.Answer,
+			}
+			dao.Log.Create(&l)
 		}
-		dao.Log.Create(&l)
 		// 人工修正了题目答案，缓存的旧答案必须立即作废。
 		invalidateSearchResultCaches("update_question")
 	}
@@ -391,9 +409,14 @@ func DeleteQuestion(c *gin.Context) {
 
 // CreateQuestion 创建题目
 func CreateQuestion(c *gin.Context) {
+	if c.Request == nil || c.Request.Body == nil {
+		c.JSON(400, gin.H{
+			"message": "参数错误",
+		})
+		return
+	}
 	var tikus []*entity.Tiku
-	err := c.ShouldBindJSON(&tikus)
-	if err != nil {
+	if err := json.NewDecoder(c.Request.Body).Decode(&tikus); err != nil {
 		c.JSON(400, gin.H{
 			"message": "参数错误",
 		})
@@ -401,6 +424,9 @@ func CreateQuestion(c *gin.Context) {
 	}
 	var count = 0
 	for _, tiku := range tikus {
+		if tiku == nil {
+			continue
+		}
 		t := tiku
 		t.SourceName = normalizeQuestionSourceName(t.SourceName)
 		middleware.FillHash(t)

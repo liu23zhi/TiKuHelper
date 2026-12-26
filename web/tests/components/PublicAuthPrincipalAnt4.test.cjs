@@ -151,9 +151,12 @@ test('PUBLIC_AUTH existing WeChat need_bind keeps exact route token and registra
   click(w, '前往注册页'); await settle(); assert.equal(routes.at(-1), '/register')
 })
 
-test('PUBLIC_AUTH existing anonymous native bind submits exact credentials/token and own successful commit navigates once', async () => {
+test('PUBLIC_AUTH existing anonymous native bind submits exact credentials/token/captcha and own successful commit navigates once', async () => {
   const w = await open(Bind, null, { bindToken: '  ' + BIND + '  ' }); await bindFields(w); await w.get('form').trigger('submit'); await settle()
-  assert.deepEqual(calls.bind.map(x => x.payload), [{ bindToken: BIND, username: 'synthetic_existing', password: PW }]); await finish('bind')
+  assert.equal(calls.bind.length, 0, 'NO_WECHAT_BIND_BEFORE_CAPTCHA_VERIFY')
+  assert.deepEqual(calls.challenge[0].payload, { scene: 'login_password' })
+  await acceptCaptcha('login_password')
+  assert.deepEqual(calls.bind.map(x => x.payload), [{ bindToken: BIND, username: 'synthetic_existing', password: PW, captchaToken: 'SYNTHETIC_CAPTCHA_TOKEN' }]); await finish('bind')
   assert.equal(routes.length, 1); assert.ok(notices.some(x => x.kind === 'success' && x.text.includes('绑定成功'))); assert.equal(w.vm.submitting, false)
 })
 
@@ -177,7 +180,7 @@ test('PUBLIC_AUTH existing unknown identity and unavailable storage do not gate 
 })
 
 async function beginAuth(w, Page) {
-  if (Page === Bind) { await bindFields(w); await w.get('form').trigger('submit') }
+  if (Page === Bind) { await bindFields(w); await w.get('form').trigger('submit'); await settle(); await acceptCaptcha('login_password') }
   else { await mode(w, 'wechat'); await w.get('input[placeholder="请输入微信验证码"]').setValue(OTP); click(w, '微信验证码登录') }
   await settle(); return calls[Page === Bind ? 'bind' : 'code'].at(-1)
 }
@@ -273,8 +276,25 @@ test('PUBLIC_AUTH bind route token replacement retires issued old token and old 
   const w = await open(Bind); const returnButton = w.findAllComponents(Antd.Button).find(item => item.text().includes('返回登录页')), oldBack = callback(returnButton, 'onClick')
   const issued = await beginAuth(w, Bind); activeRoute.query.bindToken = 'SYNTHETIC_NEW_BIND_TOKEN'; await settle()
   const before = notices.length; issued.resolve({ status: 200 }); oldBack(); await settle(); assert.equal(calls.me.length, 0); assert.deepEqual(routes, []); assert.equal(notices.length, before)
-  assert.equal(w.vm.bindToken, 'SYNTHETIC_NEW_BIND_TOKEN'); await bindFields(w); await w.get('form').trigger('submit'); await settle()
-  assert.equal(calls.bind.length, 2); assert.equal(calls.bind[1].payload.bindToken, 'SYNTHETIC_NEW_BIND_TOKEN')
+  assert.equal(w.vm.bindToken, 'SYNTHETIC_NEW_BIND_TOKEN'); await bindFields(w); await w.get('form').trigger('submit'); await settle(); await acceptCaptcha('login_password', 'SYNTHETIC_CAPTCHA_TOKEN_2')
+  assert.equal(calls.bind.length, 2); assert.equal(calls.bind[1].payload.bindToken, 'SYNTHETIC_NEW_BIND_TOKEN'); assert.equal(calls.bind[1].payload.captchaToken, 'SYNTHETIC_CAPTCHA_TOKEN_2')
+})
+
+test('PUBLIC_AUTH WechatBind captcha cancellation, rejection and token retirement prevent bind IO and preserve current draft', async () => {
+  const w = await open(Bind)
+  await bindFields(w)
+  await w.get('form').trigger('submit'); await settle()
+  Swal.clickCancel(); await settle()
+  assert.equal(calls.bind.length + calls.verify.length, 0)
+  assert.equal(w.vm.bindForm.password, PW)
+  assert.equal(w.vm.submitting, false)
+
+  await w.get('form').trigger('submit'); await settle()
+  const verify = await submitCaptcha('login_password')
+  activeRoute.query.bindToken = 'SYNTHETIC_REPLACED_BIND_TOKEN'
+  verify.resolve({ status: 200, data: { captchaToken: 'SYNTHETIC_RETIRED_BIND_CAPTCHA' } }); await settle()
+  assert.equal(calls.bind.length, 0)
+  assert.equal(w.vm.submitting, false)
 })
 
 test('PUBLIC_AUTH stale SMS send result cannot start cooldown in another mode or publish a false result', async () => {
@@ -379,9 +399,9 @@ test('PUBLIC_AUTH current response and rejected error never echo raw password SM
   calls.qr[0].resolve({ status: 400, message: raw }); await settle(); observe(); const qrStatusText = w.vm.wechatLoginStatusText
   click(w, '刷新二维码'); await settle(); calls.qr[1].reject(new Error(raw)); await settle(); observe()
   w.unmount()
-  const bind = await open(Bind); await bindFields(bind); await bind.get('form').trigger('submit'); await settle()
+  const bind = await open(Bind); await bindFields(bind); await bind.get('form').trigger('submit'); await settle(); await acceptCaptcha('login_password')
   calls.bind[0].resolve({ status: 400, message: raw }); await settle(); observe(); assert.equal(bind.vm.bindForm.password, PW)
-  await bind.get('form').trigger('submit'); await settle(); const unknownBind = new Error(raw); unknownBind.code = 'UNKNOWN_OUTCOME'; calls.bind[1].reject(unknownBind); await settle()
+  await bind.get('form').trigger('submit'); await settle(); await acceptCaptcha('login_password'); const unknownBind = new Error(raw); unknownBind.code = 'UNKNOWN_OUTCOME'; calls.bind[1].reject(unknownBind); await settle()
   observe(); assert.match(notices.at(-1).text, /尚未确认|待核对|未确认/); assert.equal(bind.vm.bindForm.password, PW); assert.equal(calls.bind.length, 2)
   assert.match(unknownLoginText, /核对|确认/); assert.equal(qrStatusText.includes('SYNTHETIC_'), false); assertNoEcho(); assert.equal(calls.me.length, 0); assert.deepEqual(routes, [])
 })

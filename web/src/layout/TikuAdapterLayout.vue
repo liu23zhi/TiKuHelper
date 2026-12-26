@@ -112,13 +112,18 @@ export default {
     })
     const onStorageWarningDismissed = () => { /* 关闭状态由组件按 localStorage 自行维护 */ }
     // Defer the optional storage warning until the administrator leaves
-    // the restricted recovery page. Its endpoint has normal IP checks.
+    // restricted recovery pages. Its endpoint has normal IP checks.
+    const restrictedRecoveryRouteNames = new Set(['blacklist', 'whitelist', 'user-bans', 'device-admin'])
     watch(() => Boolean(currentUser.value) &&
-      !(currentUser.value.adminEntry && router.currentRoute.value.name === 'blacklist'), allowed => {
+      !(currentUser.value.adminEntry && restrictedRecoveryRouteNames.has(String(router.currentRoute.value.name || ''))), allowed => {
       if (!allowed) return
       Promise.resolve()
         .then(() => getStorageStatus())
-        .then(payload => { if (mounted && currentUser.value) storageStatus.value = payload })
+        .then(payload => {
+          if (!mounted || !currentUser.value) return
+          const status = payload?.status === 200 && payload.data && typeof payload.data === 'object' ? payload.data : null
+          storageStatus.value = status
+        })
         .catch(() => { /* The optional warning must never block the console. */ })
     }, { immediate: true })
     const isAdminOnlyCurrentRoute = computed(() => router.currentRoute.value.meta?.adminOnly === true)

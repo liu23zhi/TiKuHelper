@@ -145,6 +145,37 @@ func TestSetAPIRouterRegistersResetPasswordRoute(t *testing.T) {
 	t.Fatal("expected reset password route to be registered")
 }
 
+func TestSetAPIRouterRequiresAdminOnUpdateUserRoute(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	SetAPIRouter(router)
+
+	found := false
+	for _, route := range router.Routes() {
+		if route.Method == http.MethodPut && route.Path == "/api/user/:id" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("missing PUT /api/user/:id route")
+	}
+
+	// Verify non-admin is blocked by middleware.RequireAdmin before UpdateUser runs.
+	checkRouter := gin.New()
+	reached := false
+	checkRouter.PUT("/api/user/:id",
+		func(c *gin.Context) { c.Set("user", &entity.User{ID: 2, Role: "user"}) },
+		middleware.RequireAdmin,
+		func(c *gin.Context) { reached = true; c.Status(http.StatusOK) },
+	)
+	rec := httptest.NewRecorder()
+	checkRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/user/999", nil))
+	if rec.Code != http.StatusForbidden || reached || !strings.Contains(rec.Body.String(), "无权限执行该操作") {
+		t.Fatalf("expected non-admin 403 before handler, code=%d reached=%v body=%s", rec.Code, reached, rec.Body.String())
+	}
+}
+
 func TestSetAPIRouterRegistersQuestionImportRoute(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

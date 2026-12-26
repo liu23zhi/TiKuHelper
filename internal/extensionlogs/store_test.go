@@ -14,12 +14,21 @@ import (
 const launchA = "11111111-1111-4111-8111-111111111111"
 const launchB = "22222222-2222-4222-8222-222222222222"
 
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func testSession(d, id string) Session { return Session{Version: "1.2.3", DeviceID: d, LaunchID: id} }
 func testBatch(s Session, t time.Time, event string) Batch {
 	return Batch{Session: s, Entries: []Entry{{Time: t, Level: "info", Event: event}}}
 }
 func TestFileStoreSessionsPolicyPagingAndExpiry(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	st := New(dir)
 	now := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 	st.now = func() time.Time { return now }
@@ -114,7 +123,7 @@ func TestFileStoreSessionsPolicyPagingAndExpiry(t *testing.T) {
 	}
 }
 func TestCapacityAndUnexpectedInput(t *testing.T) {
-	st := New(t.TempDir())
+	st := New(privateTempDir(t))
 	st.unitBytes = 1900
 	st.segmentBytes = 500
 	now := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
@@ -158,7 +167,7 @@ func TestCapacityAndUnexpectedInput(t *testing.T) {
 	}
 }
 func TestStableCursorWhenASecondLaunchAppends(t *testing.T) {
-	st := New(t.TempDir())
+	st := New(privateTempDir(t))
 	now := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	st.now = func() time.Time { return now }
 	a, b := testSession("fixture", launchA), testSession("fixture", launchB)
@@ -209,7 +218,7 @@ func TestStableCursorWhenASecondLaunchAppends(t *testing.T) {
 }
 
 func TestModesAndBrowserInstancesSeparateLaunchFiles(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	st := New(dir)
 	const key = "fixture-host"
 	for _, meta := range []string{
@@ -271,7 +280,7 @@ func TestModesAndBrowserInstancesSeparateLaunchFiles(t *testing.T) {
 	}
 }
 func TestLegacyLogPolicyEnableDefault(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	if err := os.Mkdir(filepath.Join(dir, "extension"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +299,7 @@ func TestLegacyLogPolicyEnableDefault(t *testing.T) {
 }
 
 func TestPreModeFilesRemainExtensionOnlyAfterColdReopen(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Now().UTC()
 	seq := now.UnixNano()
 	if err := os.Mkdir(filepath.Join(dir, "extension"), 0700); err != nil {

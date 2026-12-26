@@ -356,7 +356,7 @@ func validateAIOCRCacheFilters(filters AIOCRCacheListQuery) error {
 }
 
 func applyAIOCRCacheFilters(query *gorm.DB, filters AIOCRCacheListQuery) (*gorm.DB, error) {
-	if condition, args := util.BuildInstrCondition(filters.Keyword,
+	if condition, args := util.BuildInstrConditionForDB(query, filters.Keyword,
 		"COALESCE(url, '')", "COALESCE(url_hash, '')", "COALESCE(image_sha256, '')", "COALESCE(content_type, '')", "COALESCE(ocr_text, '')"); condition != "" {
 		query = query.Where(condition, args...)
 	}

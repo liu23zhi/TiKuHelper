@@ -2,8 +2,10 @@ package controller
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -253,10 +255,26 @@ func TestResolveAdminWechatIDByCodeReturnsWechatID(t *testing.T) {
 
 func TestBindWechatLoginControllerReturnsJWT(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	_ = newUserControllerTestDB(t)
+	originalSettings := loadWechatLoginSettings
+	originalConsume := consumeCaptchaTokenWithDB
 	originalBind := bindWechatLoginWithDB
 	defer func() {
+		loadWechatLoginSettings = originalSettings
+		consumeCaptchaTokenWithDB = originalConsume
 		bindWechatLoginWithDB = originalBind
 	}()
+	loadWechatLoginSettings = func() (service.SystemSettingDetail, error) {
+		return service.SystemSettingDetail{WechatLoginEnabled: true}, nil
+	}
+	consumeCalls := 0
+	consumeCaptchaTokenWithDB = func(token, scene, _ string) error {
+		consumeCalls++
+		if token != "captcha-ok" || scene != service.CaptchaSceneLoginPassword {
+			t.Fatalf("unexpected captcha token=%q scene=%q", token, scene)
+		}
+		return nil
+	}
 	bindWechatLoginWithDB = func(input service.WechatBindInput) (service.WechatBindResult, error) {
 		if input.BindToken != "bind-token-1" || input.Username != "existing" || input.Password != "Abc12345!" {
 			t.Fatalf("unexpected bind input: %+v", input)
@@ -266,7 +284,7 @@ func TestBindWechatLoginControllerReturnsJWT(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/public/wechat-login/bind", bytes.NewBufferString(`{"bindToken":"bind-token-1","username":"existing","password":"Abc12345!"}`))
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/public/wechat-login/bind", bytes.NewBufferString(`{"bindToken":"bind-token-1","username":"existing","password":"Abc12345!","captchaToken":"captcha-ok"}`))
 	ctx.Request.Header.Set("Content-Type", "application/json")
 
 	BindWechatLogin(ctx)
@@ -274,9 +292,252 @@ func TestBindWechatLoginControllerReturnsJWT(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d with body %s", recorder.Code, recorder.Body.String())
 	}
+	if consumeCalls != 1 {
+		t.Fatalf("expected captcha to be consumed once, got %d", consumeCalls)
+	}
 	if body := recorder.Body.String(); !strings.Contains(body, "jwt-1") {
 		t.Fatalf("unexpected body %s", body)
 	}
+}
+
+func TestBindWechatLoginControllerEnforcesSwitchCaptchaAndLockout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newUserControllerTestDB(t)
+	if err := db.AutoMigrate(&entity.LoginAttempt{}, &entity.LoginFailureEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.SystemSetting{Key: service.LoginMaxAttemptsSettingKey, Value: "2"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	originalSettings := loadWechatLoginSettings
+	originalConsume := consumeCaptchaTokenWithDB
+	originalBind := bindWechatLoginWithDB
+	originalAdminDB := adminLoginDBOverride
+	adminLoginDBOverride = db
+	defer func() {
+		loadWechatLoginSettings = originalSettings
+		consumeCaptchaTokenWithDB = originalConsume
+		bindWechatLoginWithDB = originalBind
+		adminLoginDBOverride = originalAdminDB
+	}()
+
+	// 1. WechatLoginEnabled=false rejects immediately.
+	loadWechatLoginSettings = func() (service.SystemSettingDetail, error) {
+		return service.SystemSettingDetail{WechatLoginEnabled: false}, nil
+	}
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/public/wechat-login/bind", bytes.NewBufferString(`{"bindToken":"t","username":"u","password":"p","captchaToken":"c"}`))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	BindWechatLogin(ctx)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "未开启") {
+		t.Fatalf("disabled wechat login status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Missing captcha is rejected and counted; repeated failures trigger 429 lockout.
+	loadWechatLoginSettings = func() (service.SystemSettingDetail, error) {
+		return service.SystemSettingDetail{WechatLoginEnabled: true}, nil
+	}
+	consumeCaptchaTokenWithDB = func(token, _, _ string) error {
+		if token == "" {
+			return errors.New("请先完成人机验证")
+		}
+		return nil
+	}
+	bindWechatLoginWithDB = func(service.WechatBindInput) (service.WechatBindResult, error) {
+		return service.WechatBindResult{}, errors.New("用户名或密码错误")
+	}
+
+	for attempt, body := range []string{
+		`{"bindToken":"t","username":"locked_bind_user","password":"wrong"}`,
+		`{"bindToken":"t","username":"locked_bind_user","password":"wrong","captchaToken":"ok"}`,
+	} {
+		rec = httptest.NewRecorder()
+		ctx, _ = gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/public/wechat-login/bind", bytes.NewBufferString(body))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		ctx.Request.RemoteAddr = "203.0.113.50:1234"
+		BindWechatLogin(ctx)
+		if attempt == 0 && rec.Code != http.StatusBadRequest {
+			t.Fatalf("attempt 0 status=%d want 400 body=%s", rec.Code, rec.Body.String())
+		}
+		if attempt == 1 && rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("attempt 1 should lock out with 429, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestCheckWechatLoginStatusMapsBlacklistBlockedTo403(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	originalSettings := loadWechatLoginSettings
+	originalCheck := checkWechatLoginStatusWithDB
+	defer func() {
+		loadWechatLoginSettings = originalSettings
+		checkWechatLoginStatusWithDB = originalCheck
+	}()
+	loadWechatLoginSettings = func() (service.SystemSettingDetail, error) {
+		return service.SystemSettingDetail{
+			WechatLoginEnabled:     true,
+			WechatScanLoginEnabled: true,
+			WechatAPIBaseURL:       "https://wechat.example.com",
+			WechatAPIBearerToken:   "token",
+		}, nil
+	}
+	checkWechatLoginStatusWithDB = func(service.WechatLoginStatusInput) (service.WechatLoginStatusResult, error) {
+		return service.WechatLoginStatusResult{}, service.NewBlacklistBlockedError(service.BlacklistMatch{
+			Kind:   service.BlacklistKindWechat,
+			Reason: "风险微信禁止登录",
+		})
+	}
+
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/public/wechat-login/status?loginToken=t1", nil)
+	CheckWechatLoginStatus(ctx)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for blacklisted wechat scan status, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "风险微信禁止登录") {
+		t.Fatalf("expected blacklist reason in body, got %s", rec.Body.String())
+	}
+}
+
+func TestLegacyWechatUserByCodeEnforcesSwitchesAndRateLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	originalSettings := loadWechatLoginSettings
+	originalFetch := fetchWechatUserIDByCode
+	legacyWechatUserRateLimiter.reset()
+	defer func() {
+		loadWechatLoginSettings = originalSettings
+		fetchWechatUserIDByCode = originalFetch
+		legacyWechatUserRateLimiter.reset()
+	}()
+	fetchWechatUserIDByCode = func(service.WechatLoginClient, string) (string, error) {
+		return "openid-legacy", nil
+	}
+
+	for _, tc := range []struct {
+		name        string
+		loginOn     bool
+		codeLoginOn bool
+	}{
+		{"wechat login disabled", false, true},
+		{"wechat code login disabled", true, false},
+	} {
+		loadWechatLoginSettings = func() (service.SystemSettingDetail, error) {
+			return service.SystemSettingDetail{
+				WechatLoginEnabled:     tc.loginOn,
+				WechatCodeLoginEnabled: tc.codeLoginOn,
+				WechatAPIBaseURL:       "https://wechat.example.com",
+				WechatAPIBearerToken:   "token",
+			}, nil
+		}
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/public/wechat/user?code=123456", nil)
+		ctx.Request.RemoteAddr = "198.51.100.10:1234"
+		LegacyWechatUserByCode(ctx)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: expected 400, got %d body=%s", tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	loadWechatLoginSettings = func() (service.SystemSettingDetail, error) {
+		return service.SystemSettingDetail{
+			WechatLoginEnabled:     true,
+			WechatCodeLoginEnabled: true,
+			WechatAPIBaseURL:       "https://wechat.example.com",
+			WechatAPIBearerToken:   "token",
+		}, nil
+	}
+	for i := 0; i < 10; i++ {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/api/public/wechat/user?code=123456", nil)
+		ctx.Request.RemoteAddr = "198.51.100.20:1234"
+		LegacyWechatUserByCode(ctx)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("call %d expected 200, got %d body=%s", i, rec.Code, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/public/wechat/user?code=123456", nil)
+	ctx.Request.RemoteAddr = "198.51.100.20:1234"
+	LegacyWechatUserByCode(ctx)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 with Retry-After after burst, got %d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
+	}
+}
+
+func TestWechatLoginWebSocketReaderExitsWithoutLeakOnInboundFlood(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousSettings, previousProbe := loadWechatLoginSettings, probeWechatScanStatusWithDB
+	previousStore := service.DefaultWechatLoginSessionStore
+	t.Cleanup(func() {
+		loadWechatLoginSettings, probeWechatScanStatusWithDB = previousSettings, previousProbe
+		service.DefaultWechatLoginSessionStore = previousStore
+	})
+	loadWechatLoginSettings = func() (service.SystemSettingDetail, error) {
+		return service.SystemSettingDetail{
+			WechatLoginEnabled:     true,
+			WechatScanLoginEnabled: true,
+			WechatAPIBaseURL:       "https://wechat.example.com",
+			WechatAPIBearerToken:   "token",
+		}, nil
+	}
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	probeWechatScanStatusWithDB = func(service.WechatScanProbeInput) (service.WechatScanProbeResult, error) {
+		select {
+		case <-probeStarted:
+		default:
+			close(probeStarted)
+		}
+		<-releaseProbe
+		return service.WechatScanProbeResult{Status: service.WechatLoginStatusExpired}, nil
+	}
+	service.DefaultWechatLoginSessionStore = service.NewWechatLoginSessionStore()
+	service.DefaultWechatLoginSessionStore.Create("leak-check", time.Now(), time.Now().Add(time.Minute))
+
+	engine := gin.New()
+	handlerDone := make(chan struct{})
+	engine.GET("/ws", func(c *gin.Context) {
+		defer close(handlerDone)
+		WechatLoginWebSocket(c)
+	})
+	server := httptest.NewServer(engine)
+	defer server.Close()
+
+	before := runtime.NumGoroutine()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws?loginToken=leak-check", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	<-probeStarted
+	// Flood > inbound buffer capacity (8) while main loop is blocked in initial probe.
+	for i := 0; i < 16; i++ {
+		if err := conn.WriteJSON(map[string]any{"type": "noop", "timestamp": i}); err != nil {
+			t.Fatalf("write flood msg %d: %v", i, err)
+		}
+	}
+	close(releaseProbe)
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("websocket handler did not exit")
+	}
+	_ = conn.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if runtime.NumGoroutine() <= before+1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("potential goroutine leak: before=%d after=%d", before, runtime.NumGoroutine())
 }
 
 func TestWechatLoginWebSocketSendsStatusAndPong(t *testing.T) {

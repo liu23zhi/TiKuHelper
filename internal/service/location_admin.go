@@ -186,7 +186,7 @@ func applyLocationCacheFilters(query *gorm.DB, kind, keyword, source, addressSta
 		}
 		query = query.Where("source = ?", normalizedSource)
 	}
-	if condition, args := util.BuildInstrCondition(keyword, "COALESCE(lookup_key, '')", "COALESCE(address, '')"); condition != "" {
+	if condition, args := util.BuildInstrConditionForDB(query, keyword, "COALESCE(lookup_key, '')", "COALESCE(address, '')"); condition != "" {
 		query = query.Where(condition, args...)
 	}
 	switch strings.TrimSpace(addressStatus) {

@@ -29,7 +29,8 @@ func UploadFile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, global.ErrorParseFile)
 		return
 	}
-	if manager.GetManager().GetBucket() == nil {
+	mgr := manager.GetManager()
+	if mgr == nil || mgr.GetBucket() == nil {
 		c.JSON(http.StatusServiceUnavailable, global.ErrorFileUploadError)
 		return
 	}
@@ -45,11 +46,15 @@ func UploadFile(c *gin.Context) {
 	hash := md5.New()
 	if _, err := io.Copy(hash, src); err != nil {
 		c.JSON(http.StatusBadRequest, global.ErrorFileHashError)
+		return
 	}
 	objectKey := fmt.Sprintf("%s/%s/%s", parentDir, hex.EncodeToString(hash.Sum(nil)), safeUploadFilename(file.Filename))
 	// 重新打开文件以保存
-	src.Seek(0, io.SeekStart)
-	err = manager.GetManager().GetBucket().PutObject(objectKey, src)
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		c.JSON(http.StatusBadRequest, global.ErrorFileUploadError)
+		return
+	}
+	err = mgr.GetBucket().PutObject(objectKey, src)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, global.ErrorFileUploadError)
 		return

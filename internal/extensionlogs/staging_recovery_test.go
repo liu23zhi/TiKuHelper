@@ -28,7 +28,7 @@ func stageFixture(t *testing.T, dir string, data []byte) *os.File {
 }
 
 func TestColdLoadRecoversOnlyManagedStagingFiles(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	sessions := []Session{
 		{Mode: ModeExtension, Version: "1.2.3", DeviceID: "fixture-extension", LaunchID: launchA},
@@ -129,7 +129,7 @@ func TestRecoveryDoesNotFollowStagingOrDirectorySymlinks(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX symlink fixture")
 	}
-	logs, outside := t.TempDir(), t.TempDir()
+	logs, outside := privateTempDir(t), privateTempDir(t)
 	outsideDir := filepath.Join(outside, "Browser_extensions")
 	abandoned := stageFixture(t, outsideDir, []byte("outside contents"))
 	if err := abandoned.Close(); err != nil {
@@ -146,7 +146,7 @@ func TestRecoveryDoesNotFollowStagingOrDirectorySymlinks(t *testing.T) {
 		t.Fatalf("followed managed-directory symlink: %v", err)
 	}
 
-	realRoot := t.TempDir()
+	realRoot := privateTempDir(t)
 	dir := filepath.Join(realRoot, "client", "Browser_extensions")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestRecoveryDoesNotFollowStagingOrDirectorySymlinks(t *testing.T) {
 }
 
 func TestWarmSweepNeverDeletesAnInFlightStagingFile(t *testing.T) {
-	logs := t.TempDir()
+	logs := privateTempDir(t)
 	st := New(logs)
 	if _, err := st.Read("", 1, Filter{}); err != nil {
 		t.Fatal(err)

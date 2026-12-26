@@ -163,7 +163,7 @@ func TestManagedScriptActivationPreflightDoesNotConsumeAndReportsBusy(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	exchangeReq := httptest.NewRequest(http.MethodGet, "http://preflight.example/api/script-command/"+item.ShortCode+"/exchange-script", nil)
+	exchangeReq := httptest.NewRequest(http.MethodGet, "https://preflight.example/api/script-command/"+item.ShortCode+"/exchange-script", nil)
 	exchangeReq.Header.Set("X-Script-Token", blockedExchange.Token)
 	exchangeRec := httptest.NewRecorder()
 	router.ServeHTTP(exchangeRec, exchangeReq)

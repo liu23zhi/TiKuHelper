@@ -42,6 +42,7 @@ type ScriptShortAuthorizationView struct {
 	LinkRevision string                      `json:"linkRevision,omitempty"`
 	Address      string                      `json:"address"`
 	Command      string                      `json:"command"`
+	HTACommand   string                      `json:"htaCommand,omitempty"`
 	Status       string                      `json:"status"`
 	ExpiresAt    *time.Time                  `json:"expiresAt,omitempty"`
 	UsedAt       *time.Time                  `json:"usedAt,omitempty"`
@@ -51,7 +52,7 @@ type ScriptShortAuthorizationView struct {
 	Windows      []ScriptAuthorizationWindow `json:"windows,omitempty"`
 }
 
-func scriptShortAuthorizationView(script entity.UserScript) *ScriptShortAuthorizationView {
+func scriptShortAuthorizationView(script entity.UserScript, settings ...ScriptDomainSettings) *ScriptShortAuthorizationView {
 	if script.ShortEntryAddress == "" {
 		return nil
 	}
@@ -65,7 +66,9 @@ func scriptShortAuthorizationView(script entity.UserScript) *ScriptShortAuthoriz
 		view.Status = "exhausted"
 	}
 	if view.Status == "active" || view.Status == "scheduled" || view.Status == "paused" {
+		allowHTTP := len(settings) > 0 && settings[0].HTAHTTPAllowed()
 		view.Command = buildScriptAddressCommand(script.ShortEntryAddress)
+		view.HTACommand = buildScriptAddressHTACommand(script.ShortEntryAddress, allowHTTP)
 	}
 	return view
 }
@@ -107,6 +110,13 @@ func validateScriptShortAddressForUseWithDB(db *gorm.DB, address, fallbackHost s
 		return "", "", fmt.Errorf("%w：/%s 不能用作短命令，请更换路径", ErrScriptReservedPrefix, strings.ToLower(prefix))
 	}
 	if path != "" {
+		if !existing {
+			for _, segment := range scriptPathSegments(path) {
+				if strings.EqualFold(segment, "payload.hta") {
+					return "", "", fmt.Errorf("%w：payload.hta 不能用作短命令路径", ErrScriptReservedPrefix)
+				}
+			}
+		}
 		normalized, err := normalizeScriptDomainSlot(ScriptDomainFormatPath, strings.TrimPrefix(path, "/"))
 		if err != nil || "/"+normalized != path {
 			return "", "", ErrScriptShortAddressInvalid
@@ -283,10 +293,17 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 			}
 			return err
 		}
+		if tx.Migrator().HasTable(&entity.ScriptExchangeToken{}) {
+			if err := tx.Model(&entity.ScriptExchangeToken{}).
+				Where("script_id = ? AND purpose = ? AND used_at IS NULL AND launch_address <> ''", script.ID, "exchange").
+				Update("expires_at", time.Now()).Error; err != nil {
+				return err
+			}
+		}
 		if err := tx.First(&script, script.ID).Error; err != nil {
 			return err
 		}
-		if view := scriptShortAuthorizationView(script); view != nil {
+		if view := scriptShortAuthorizationView(script, scriptDisplaySettings(tx)); view != nil {
 			result = *view
 		} else {
 			result.Status = "disabled"
@@ -351,9 +368,10 @@ func resolveScriptShortEntry(db *gorm.DB, requestHost, requestPath string, lock 
 
 // The compact URL is itself the explicitly enabled, limited capability. A
 // ticket only prepares a start; the client's successful activation counts it.
-func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath string) (entity.UserScript, ScriptExchangeGrant, error) {
+func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath string, htaHTTP ...bool) (entity.UserScript, ScriptExchangeGrant, error) {
 	var script entity.UserScript
 	var grant ScriptExchangeGrant
+	allowHTAHTTP := len(htaHTTP) == 1 && htaHTTP[0]
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var address, origin string
 		var err error
@@ -369,7 +387,7 @@ func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath s
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"launch_address": address, "authorization_kind": scriptAuthorizationShortRun, "authorization_generation": script.ShortEntryGeneration}).Error; err != nil {
+		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"launch_address": address, "authorization_kind": scriptAuthorizationShortRun, "authorization_generation": script.ShortEntryGeneration, "hta_http": allowHTAHTTP}).Error; err != nil {
 			return err
 		}
 		grant.LaunchOrigin = origin

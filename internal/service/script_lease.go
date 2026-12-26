@@ -153,7 +153,7 @@ func HeartbeatScriptRunSessionWithDB(db *gorm.DB, shortCode, authorization, iden
 		// 通道，客户端每分钟一次的心跳在撤销后还能拿到这一份应答。
 		// 鉴别（token_hash + identity_hash）在 remoteDestructHeartbeatAck
 		// 内完成；不是自毁指令则维持原有的失效错误。
-		if state, ok := remoteDestructHeartbeatAck(db, authorization, identity); ok {
+		if state, ok := remoteDestructHeartbeatAck(db, shortCode, authorization, identity); ok {
 			return state, nil
 		}
 		return ScriptHeartbeatState{}, err

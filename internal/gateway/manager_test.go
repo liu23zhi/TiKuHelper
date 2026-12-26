@@ -334,26 +334,37 @@ func TestManagerMergesValidExternalServer(t *testing.T) {
 	dir, source, extra := t.TempDir(), t.TempDir(), t.TempDir()
 	writeFixture(t, extra, "custom.conf", []byte("server { listen 127.0.0.1:18080; server_name extra.example; return 204; }\n"))
 	writeFixture(t, extra, "headers.inc", []byte("add_header X-External-Config yes;\n"))
+	writeFixture(t, extra, filepath.Join("nested", "sub.conf"), []byte("server { listen 127.0.0.1:18081; server_name nested.example; return 204; }\n"))
 	manager := &Manager{Root: dir, CertificateDir: source, ConfigDir: extra, Check: func(string) error { return nil }}
 	if _, err := manager.Refresh(time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(manager.activeDir, "conf.d", "extra", "custom.conf"))
+	extraDir := filepath.Join(manager.activeDir, "extra")
+	data, err := os.ReadFile(filepath.Join(extraDir, "custom.conf"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(data), "extra.example") {
 		t.Fatalf("valid external server was not merged: %s", data)
 	}
-	if _, err := os.Stat(filepath.Join(manager.activeDir, "conf.d", "extra", "headers.inc")); err != nil {
+	if _, err := os.Stat(filepath.Join(extraDir, "headers.inc")); err != nil {
 		t.Fatalf("valid external include was not merged: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(extraDir, "nested", "sub.conf")); err != nil {
+		t.Fatalf("nested external config was not merged: %v", err)
 	}
 	active, err := os.ReadFile(filepath.Join(manager.activeDir, "nginx.conf"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(active), "extra/*.inc") {
-		t.Fatalf("generated config must include optional snippets: %s", active)
+	for _, want := range []string{
+		"include " + nginxQuote(filepath.Join(extraDir, "*.conf")) + ";",
+		"include " + nginxQuote(filepath.Join(extraDir, "*.inc")) + ";",
+		"include " + nginxQuote(filepath.Join(extraDir, "nested", "*.conf")) + ";",
+	} {
+		if !strings.Contains(string(active), want) {
+			t.Fatalf("generated config missing exact include %s: %s", want, active)
+		}
 	}
 }
 
@@ -383,7 +394,7 @@ func TestManagerRejectsReservedExternalDirectivesWithoutBreakingBase(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(filepath.Join(manager.activeDir, "conf.d", "extra", "reserved.conf")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(manager.activeDir, "extra", "reserved.conf")); !os.IsNotExist(err) {
 				t.Errorf("reserved file survived validation: %v", err)
 			}
 			if strings.Contains(string(active), testCase.body) {
@@ -422,13 +433,13 @@ func TestManagerSkipsInvalidExternalSyntaxAndKeepsValidExtra(t *testing.T) {
 	if _, err := manager.Refresh(time.Now()); err != nil {
 		t.Fatalf("invalid optional file must not abort startup: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(manager.activeDir, "conf.d", "extra", "invalid.conf")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(manager.activeDir, "extra", "invalid.conf")); !os.IsNotExist(err) {
 		t.Fatalf("invalid external file should be skipped, stat=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(manager.activeDir, "conf.d", "extra", "invalid.inc")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(manager.activeDir, "extra", "invalid.inc")); !os.IsNotExist(err) {
 		t.Fatalf("invalid external include should be skipped, stat=%v", err)
 	}
-	if _, err := os.Stat(filepath.Join(manager.activeDir, "conf.d", "extra", "valid.conf")); err != nil {
+	if _, err := os.Stat(filepath.Join(manager.activeDir, "extra", "valid.conf")); err != nil {
 		t.Fatalf("valid external file should remain active: %v", err)
 	}
 }

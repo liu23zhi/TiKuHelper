@@ -10,6 +10,7 @@ type CaptchaChallenge struct {
 	Scene       string     `gorm:"column:scene;type:varchar(64);not null;index" json:"scene"`
 	AnswerHash  string     `gorm:"column:answer_hash;type:char(64);not null" json:"-"`
 	Status      string     `gorm:"column:status;type:varchar(32);not null;index" json:"status"`
+	FailCount   int        `gorm:"column:fail_count;not null;default:0" json:"failCount"`
 	RequestIP   string     `gorm:"column:request_ip;type:varchar(64)" json:"requestIp"`
 	VerifiedAt  *time.Time `gorm:"column:verified_at" json:"verifiedAt"`
 	ExpiresAt   time.Time  `gorm:"column:expires_at;not null;index" json:"expiresAt"`

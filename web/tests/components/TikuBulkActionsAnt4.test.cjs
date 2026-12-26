@@ -37,7 +37,7 @@ api.exports = {
     queries.push({ ...query })
     return Promise.resolve({ status: 200, data: { items: [{ ...rows[query.pageNo === 1 ? 1 : 0] }], total: 12 } })
   },
-  delQuestions: payload => { writes.push({ action: 'delete', payload }); return Promise.resolve({ status: 200 }) },
+  delQuestions: (payload, reason) => { writes.push({ action: 'delete', payload, reason }); return Promise.resolve({ status: 200 }) },
   updateQuestions: payload => { writes.push({ action: 'update', payload }); return deferUpdates ? new Promise(resolve => pendingUpdates.push(resolve)) : Promise.resolve({ status: 200 }) },
   createQuestions: () => { throw new Error('Unexpected create request') },
   importQuestions: () => { throw new Error('Unexpected import request') },
@@ -174,8 +174,14 @@ test('selected delete retains the existing per-id API payload and clears the act
     assert.deepEqual(writes, [], 'dangerous delete waits for explicit real confirmation')
     const confirmation = document.querySelector('.swal2-popup .swal2-confirm')
     assert.ok(confirmation, 'actual SweetAlert2 delete confirmation')
+    const reasonInput = document.querySelector('.swal2-popup .swal2-input')
+    assert.ok(reasonInput, 'bulk delete requires archive reason input')
     await click(confirmation)
-    assert.deepEqual(writes, [{ action: 'delete', payload: { id: 101 } }])
+    assert.deepEqual(writes, [], 'empty archive reason is rejected before sending delete request')
+    reasonInput.value = '内容错误'
+    reasonInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await click(confirmation)
+    assert.deepEqual(writes, [{ action: 'delete', payload: { id: 101 }, reason: '内容错误' }])
     assert.equal(rowCheckbox(wrapper).checked, false)
     witness('selected-delete-existing-payload', wrapper)
   })

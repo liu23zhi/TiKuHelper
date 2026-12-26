@@ -171,11 +171,11 @@ func CreateTicketRefund(c *gin.Context) {
 		writeTicketRefundError(c, service.ErrTicketRefundInvalid)
 		return
 	}
-	// 多选提交（2026-11-18）：orderIds 非空时走批量入口，每个订单各生成一张退款单。
+	// 多选或逐笔分摊提交：orderIds 或 allocations 非空时走批量入口，每个订单各生成一张退款单。
 	//
 	// 单张退款单只挂一个订单是数据约束（order_id 有 uniqueIndex，防重复退款），
 	// 所以多选在服务端展开成多张单，但对外仍是一次请求、一次 UI 动作。
-	if len(input.OrderIDs) > 0 {
+	if len(input.OrderIDs) > 0 || len(input.Allocations) > 0 {
 		rows, err := service.CreateTicketRefundsForOrdersWithDB(db, actor, input, ticketRefundVerifier(db))
 		if err != nil {
 			writeTicketRefundError(c, err)

@@ -20,7 +20,7 @@ const reads = [], writes = [], purchases = [], redemptions = [], updates = [], p
 const accountReads = []
 let holdReads = false, holdWrites = false, activationPriceFixture = 12.345678
 let holdAccountReads = false, escrowBalanceFixture
-let allowFullNeverExpire = true, allowShortNeverExpire = false
+let allowFullNeverExpire = true, allowShortNeverExpire = false, allowHtaHttpFixture = false
 let answerModeFixture = 'auto', interactionDefaultsFixture
 let domainFormatsFixture = ['*.example.test']
 let reservedPrefixesFixture
@@ -28,7 +28,7 @@ let listFixture = [row('现有脚本', 111)]
 let versionsFixture = [nativeRelease(5, 'synthetic', true)]
 let scriptAgreementFixture
 const historyWrites = []
-let nextVersionRead, uploadVersionFixture, historyWriteFixture
+let nextVersionRead, uploadVersionFixture, historyWriteFixture, destroyClientsFixture, destroyAllClientsFixture
 
 const apiPath = path.resolve(__dirname, '../../src/api/TikuComponentApi.js')
 const api = new Module(apiPath); api.loaded = true
@@ -65,8 +65,8 @@ api.exports = {
     interactionDefaultsFixture = payload
     return okay(payload)
   },
-  getScriptDomainSettings: async () => okay({ domains: ['*.example.test'] }),
-  getScriptDomainFormats: async () => okay({ allowCurrentHostFallback: window.location.host === 'console.example.test', formats: domainFormatsFixture.map(raw => ({ raw })), allowFullNeverExpire, allowShortNeverExpire, reservedPrefixes: reservedPrefixesFixture }),
+  getScriptDomainSettings: async () => okay({ domains: ['*.example.test'], allowHtaHttp: allowHtaHttpFixture }),
+  getScriptDomainFormats: async () => okay({ allowCurrentHostFallback: window.location.host === 'console.example.test', formats: domainFormatsFixture.map(raw => ({ raw })), allowFullNeverExpire, allowShortNeverExpire, allowHtaHttp: allowHtaHttpFixture, reservedPrefixes: reservedPrefixesFixture }),
   replaceScriptLink(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, kind: 'replace', resolve })) },
   configureScriptShortAuthorization(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, resolve })) },
   configureScriptLauncherAuthorization(id, payload) { return new Promise(resolve => shortWrites.push({ id, payload, kind: 'full', resolve })) },
@@ -79,6 +79,8 @@ api.exports = {
   },
   async redeemScriptActivationCode(payload) { redemptions.push(payload); return okay({ id: 555 }) },
   async updateScript(payload) { updates.push(payload); return okay({}) },
+  destroyScriptClients: (...args) => destroyClientsFixture ? destroyClientsFixture(...args) : Promise.resolve(okay({ destroyed: 1 })),
+  destroyAllScriptClients: (...args) => destroyAllClientsFixture ? destroyAllClientsFixture(...args) : Promise.resolve(okay({ destroyed: 1 })),
   deleteScript(payload) {
     return new Promise((resolve, reject) => deletes.push({ payload, resolve, reject }))
   },
@@ -111,6 +113,7 @@ async function open(account = admin, viewMode) {
     { path: '/adapter/scripts', name: viewMode === 'admin' ? 'script-admin' : 'scripts', component: PAGE, meta: viewMode ? { viewMode } : {} },
     { path: '/other', component: { render: () => h('div', 'Other') } },
     { path: '/login', component: { render: () => h('div', 'Login') } },
+    { path: '/admin-login', component: { render: () => h('div', 'AdminLogin') } },
   ] })
   await router.push('/adapter/scripts'); await router.isReady()
   const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router, Antd] } })
@@ -131,8 +134,8 @@ afterEach(async () => {
   versionsFixture = [nativeRelease(5, 'synthetic', true)]
   scriptAgreementFixture = undefined
   historyWrites.length = 0
-  nextVersionRead = uploadVersionFixture = historyWriteFixture = undefined
-  allowFullNeverExpire = true; allowShortNeverExpire = false
+  nextVersionRead = uploadVersionFixture = historyWriteFixture = destroyClientsFixture = destroyAllClientsFixture = undefined
+  allowFullNeverExpire = true; allowShortNeverExpire = false; allowHtaHttpFixture = false
   domainFormatsFixture = ['*.example.test']
   reservedPrefixesFixture = undefined
   answerModeFixture = 'auto'; interactionDefaultsFixture = undefined
@@ -575,23 +578,23 @@ test('command actions switch from short generation to settings and copy without 
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
   const { state, page } = await open()
   const own = page.find('tr[data-row-key="7"]').element
-  assert.deepEqual(commandActions(own), ['复制长命令', '长命令授权设置', '生成短命令'])
+  assert.deepEqual(commandActions(own), ['长命令授权设置', '复制长命令（PS1）', '生成短命令'])
   assert.ok(own.textContent.includes(full))
   const other = page.find('tr[data-row-key="8"]').element
   assert.deepEqual(commandActions(other), [])
   assert.doesNotMatch(other.textContent, /private\.example|powershell/)
-  own.querySelector('.command-cell button').click()
+  own.querySelector('[data-script-copy-long-ps1]').click()
   await settle()
   assert.deepEqual(copies, [full])
   state.rows[0].shortAuthorization = { status: 'active', address: 'https://a.example.test', command: short, expiresAt: null }
   await settle()
-  assert.deepEqual(commandActions(own), ['复制长命令', '长命令授权设置', '短命令授权设置', '复制短命令'])
-  ;[...own.querySelectorAll('button')].find(button => button.textContent.replace(/\s/g, '') === '复制短命令').click()
+  assert.deepEqual(commandActions(own), ['长命令授权设置', '复制长命令（PS1）', '短命令授权设置', '复制短命令（PS1）'])
+  own.querySelector('[data-script-copy-short-ps1]').click()
   await settle()
   assert.deepEqual(copies, [full, short])
   state.rows[0].shortAuthorization.status = 'expired'
   await settle()
-  assert.equal([...own.querySelectorAll('button')].find(button => button.textContent.replace(/\s/g, '') === '复制短命令').disabled, true)
+  assert.equal(own.querySelector('[data-script-copy-short-ps1]').disabled, true)
 })
 
 test('native short subdomain slot builds HTTPS and restores the slot after saving', async () => {
@@ -2011,4 +2014,158 @@ test('my scripts copy only the supplied matching long address and reject retired
   assert.equal(page.find('[data-script-copy-address]').exists(), false)
   await button.trigger('click'); await state.copyLongAddress(stale); await settle()
   assert.deepEqual(copies, [longAddress])
+})
+
+test('long and short commands subdivide into Win10+ PS1 and Win7 HTA variants in table and authorization modal', async () => {
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const longHta = 'mshta https://uuid.example.test/payload.hta'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const shortHta = 'mshta https://a.example.test/payload.hta'
+  listFixture = [
+    {
+      ...row('双版本脚本', 111),
+      command: longPs1,
+      htaCommand: longHta,
+      launcherAuthorization: { status: 'active', command: longPs1, htaCommand: longHta, maxUses: 0, usedCount: 0, expiresAt: null },
+      shortAuthorization: { status: 'active', address: 'https://a.example.test', command: shortPs1, htaCommand: shortHta, maxUses: 1, usedCount: 0, expiresAt: null },
+    },
+    {
+      ...row('他人脚本', 222),
+      id: 8,
+      command: longPs1,
+      htaCommand: longHta,
+    },
+  ]
+  const copies = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
+  const { page, state } = await open(admin, 'admin')
+
+  const own = page.find('tr[data-row-key="7"]').element
+  assert.match(own.textContent, /Win10 及以上（PS1）/)
+  assert.match(own.textContent, /Win7 等旧版系统（HTA）/)
+  assert.doesNotMatch(own.textContent, /Windows XP|WinXP|\bXP\b/i)
+  assert.ok(own.querySelector('[data-script-command-variant="long-ps1"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="long-hta"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="short-ps1"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="short-hta"]'))
+  assert.equal(own.querySelector('[data-script-hta-http-badge]'), null)
+
+  const other = page.find('tr[data-row-key="8"]').element
+  assert.equal(other.querySelector('[data-script-command-variant="long-hta"]'), null)
+  assert.doesNotMatch(other.textContent, /mshta/)
+
+  own.querySelector('[data-script-copy-long-ps1]').click()
+  await settle()
+  own.querySelector('[data-script-copy-long-hta]').click()
+  await settle()
+  own.querySelector('[data-script-copy-short-ps1]').click()
+  await settle()
+  own.querySelector('[data-script-copy-short-hta]').click()
+  await settle()
+  assert.deepEqual(copies, [longPs1, longHta, shortPs1, shortHta])
+
+  for (const [mode, expectedPs1, expectedHta] of [['full', longPs1, longHta], ['short', shortPs1, shortHta]]) {
+    state.openShortAuthorization(state.rows[0], mode)
+    await settle()
+    const modal = [...document.querySelectorAll('.ant-modal')].find(el => el.querySelector('.short-authorization-result'))
+    assert.ok(modal, `authorization modal opens for ${mode}`)
+    assert.ok(modal.querySelector('[data-script-auth-variant="ps1"]'))
+    assert.ok(modal.querySelector('[data-script-auth-variant="hta"]'))
+    assert.doesNotMatch(modal.textContent, /Windows XP|WinXP|\bXP\b/i)
+    copies.length = 0
+    modal.querySelector('[data-script-auth-copy-ps1]').click()
+    await settle()
+    modal.querySelector('[data-script-auth-copy-hta]').click()
+    await settle()
+    assert.deepEqual(copies, [expectedPs1, expectedHta])
+    state.closeShortAuthorization()
+    await settle()
+  }
+})
+
+test('plaintext HTTP HTA commands stay hidden until allowHtaHttp is enabled and show risk warnings on display and copy', async () => {
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const longHttpHta = 'mshta http://uuid.example.test/payload.hta'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const shortHttpHta = 'mshta http://a.example.test/payload.hta'
+  listFixture = [{
+    ...row('明文 HTA 脚本', normal.id),
+    command: longPs1,
+    htaCommand: longHttpHta,
+    shortAuthorization: { status: 'active', address: 'https://a.example.test', command: shortPs1, htaCommand: shortHttpHta, expiresAt: null },
+  }]
+  const copies = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
+
+  // allowHtaHttp = false -> public HTTP HTA commands must be hidden
+  allowHtaHttpFixture = false
+  const { page: blockedPage } = await open(normal, 'self')
+  assert.equal(blockedPage.find('[data-script-command-variant="long-hta"]').exists(), false)
+  assert.equal(blockedPage.find('[data-script-command-variant="short-hta"]').exists(), false)
+
+  // allowHtaHttp = true -> displayed with badge, hint, modal alert and warning toast on copy
+  allowHtaHttpFixture = true
+  const { page, state } = await open(normal, 'self')
+  assert.ok(page.find('[data-script-command-variant="long-hta"]').exists())
+  assert.ok(page.find('[data-script-command-variant="short-hta"]').exists())
+  assert.equal(page.findAll('[data-script-hta-http-badge]').length, 2)
+  assert.match(page.find('[data-script-command-variant="long-hta"]').text(), /明文 HTTP 存在网络劫持风险/)
+  page.get('[data-script-copy-long-hta]').element.click()
+  await settle()
+  assert.deepEqual(copies, [longHttpHta])
+  assert.match(document.body.textContent, /HTA 命令已复制（明文 HTTP/)
+
+  state.openShortAuthorization(state.rows[0], 'short')
+  await settle()
+  assert.match(document.querySelector('.ant-modal .hta-http-modal-alert').textContent, /明文 HTTP.*网络劫持风险/)
+})
+
+test('HTA commands stay hidden when agreement is unsigned, activation is consumed or replacement is required', async () => {
+  const hta = 'mshta https://uuid.example.test/payload.hta'
+  listFixture = [
+    { ...row('未签协议', normal.id), id: 11, htaCommand: hta, agreementSigned: false },
+    { ...row('已耗尽', normal.id), id: 12, htaCommand: hta, billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z' },
+    { ...row('待重生成', normal.id), id: 13, htaCommand: hta, launcherAuthorization: { status: 'replacement_required' } },
+  ]
+  const { page } = await open(normal, 'self')
+  assert.equal(page.find('[data-script-command-variant="long-hta"]').exists(), false)
+  assert.doesNotMatch(page.text(), /mshta/)
+})
+
+test('submitDestroy reports explicit non-200 and network errors, and escrow-closing rows disable destroy action', async () => {
+  listFixture = [
+    row('运行中脚本', 111),
+    { ...escrowRow(), id: 8, enabled: false, escrowClosingAt: '2026-12-06T00:00:00Z' },
+  ]
+  const { page, state } = await open(admin, 'self')
+  assert.equal(page.get('tr[data-row-key="7"] [data-script-destroy-row]').element.disabled, false)
+  assert.equal(page.get('tr[data-row-key="8"] [data-script-destroy-row]').element.disabled, true)
+
+  destroyClientsFixture = async () => ({ status: 500, data: { message: '自毁下发服务端异常' } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /自毁下发服务端异常/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => { const err = new Error('timeout'); err.code = 'UNKNOWN_OUTCOME'; throw err }
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /自毁指令下达结果未确认/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => { throw new Error('网络中断') }
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /网络中断/)
+})
+
+test('leaving the script page with an open dirty draft never traps redirect to /admin-login', async () => {
+  const { state, router } = await open(admin, 'admin')
+  state.openCreate()
+  state.setFormField('name', '管理员未保存脚本')
+  await router.push('/admin-login')
+  await settle()
+  assert.equal(router.currentRoute.value.path, '/admin-login')
 })

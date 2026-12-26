@@ -192,3 +192,52 @@ func TestAdminGrantHandlerReportsShortfallColumns(t *testing.T) {
 		t.Fatalf("handler must expose the post-state buckets: %v", body)
 	}
 }
+
+func TestAdminGrantBatchPreviewValidatesAmountAndSumsInMicros(t *testing.T) {
+	db := newAdminGrantControllerDB(t)
+	admin := entity.User{ID: 1, Username: "preview_admin", Role: "admin", Status: "enabled"}
+	users := []entity.User{
+		admin,
+		{ID: 2, Username: "preview_u1", Role: "user", Status: "enabled"},
+		{ID: 3, Username: "preview_u2", Role: "user", Status: "enabled"},
+		{ID: 4, Username: "preview_u3", Role: "user", Status: "enabled"},
+	}
+	if err := db.Create(&users).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for _, raw := range []string{
+		`{"selector":{"userIds":[2,3,4]},"amount":0}`,
+		`{"selector":{"userIds":[2,3,4]},"amount":-1}`,
+		`{"selector":{"userIds":[2,3,4]},"amount":0.0000001}`,
+		`{"selector":{"userIds":[2,3,4]},"amount":1.1234567}`,
+		`{"selector":{"userIds":[2,3,4]},"amount":1000000000000}`,
+	} {
+		ctx, recorder := adminGrantTestContext(t, http.MethodPost, "/admin/user/grant/batch/preview", raw, nil)
+		ctx.Set("user", &admin)
+		AdminGrantBatchPreview(ctx)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("invalid preview payload %s must return 400, got %d %s", raw, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	// 0.1 * 3 in naive float64 loop yields 0.30000000000000004; micros arithmetic must yield exact 0.3.
+	ctx, recorder := adminGrantTestContext(t, http.MethodPost, "/admin/user/grant/batch/preview",
+		`{"selector":{"userIds":[2,3,4]},"amount":0.1}`, nil)
+	ctx.Set("user", &admin)
+	AdminGrantBatchPreview(ctx)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("valid preview returned %d %s", recorder.Code, recorder.Body.String())
+	}
+	var body struct {
+		Total       int     `json:"total"`
+		UnitAmount  float64 `json:"unitAmount"`
+		TotalAmount float64 `json:"totalAmount"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode preview body: %v", err)
+	}
+	if body.Total != 3 || body.UnitAmount != 0.1 || body.TotalAmount != 0.3 {
+		t.Fatalf("expected exact micros sum 0.3, got %+v (raw=%s)", body, recorder.Body.String())
+	}
+}

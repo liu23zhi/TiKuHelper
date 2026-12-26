@@ -166,7 +166,7 @@ func parseSensitiveWordCacheRange(filters SensitiveWordCacheListQuery) (from, to
 // 两处口径一旦漂移，就会出现「列表显示 hit 但按 hit 筛不出来」的诡异现象。
 // 所以这里刻意把条件写成同一套判定的直译，并配 test 里的交叉断言。
 func applySensitiveWordCacheFilters(query *gorm.DB, filters SensitiveWordCacheListQuery) (*gorm.DB, error) {
-	if condition, args := util.BuildInstrCondition(filters.Keyword,
+	if condition, args := util.BuildInstrConditionForDB(query, filters.Keyword,
 		"COALESCE(text_hash, '')", "COALESCE(masked_text, '')",
 		"COALESCE(api_status, '')", "COALESCE(error, '')", "COALESCE(words, '')"); condition != "" {
 		query = query.Where(condition, args...)

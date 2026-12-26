@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .. import mysql_migration_common as common
+from ..adapters import Blocked
 
 
 def normalize_limit(limit: int | None) -> int | None:
@@ -43,7 +44,7 @@ def column_meta(cursor, table: str, column: str) -> dict[str, Any]:
     )
     row = cursor.fetchone()
     if not row:
-        raise SystemExit("列不存在：%s.%s" % (table, column))
+        raise Blocked("列不存在：%s.%s" % (table, column))
     return {
         "column_type": row[0],
         "data_type": row[1],

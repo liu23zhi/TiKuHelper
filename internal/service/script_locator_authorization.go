@@ -53,13 +53,14 @@ func rotateScriptLocatorInTx(tx *gorm.DB, script entity.UserScript) (string, err
 
 // IssuePublicScriptExchangeTokenByLocatorWithDB admits only the exact generated
 // UUID address; legacy short codes still require the old header capability.
-func IssuePublicScriptExchangeTokenByLocatorWithDB(db *gorm.DB, requestHost, requestPath string, ttl time.Duration) (ScriptExchangeGrant, error) {
+func IssuePublicScriptExchangeTokenByLocatorWithDB(db *gorm.DB, requestHost, requestPath string, ttl time.Duration, htaHTTP ...bool) (ScriptExchangeGrant, error) {
 	if db == nil {
 		return ScriptExchangeGrant{}, ErrScriptNotFound
 	}
 	if ttl <= 0 || ttl > ScriptExchangeTokenTTL {
 		ttl = ScriptExchangeTokenTTL
 	}
+	allowHTAHTTP := len(htaHTTP) == 1 && htaHTTP[0]
 	var result ScriptExchangeGrant
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		resolved, err := ResolvePublicScriptWithDB(tx, requestHost, requestPath)
@@ -83,7 +84,7 @@ func IssuePublicScriptExchangeTokenByLocatorWithDB(db *gorm.DB, requestHost, req
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"authorization_kind": scriptAuthorizationFullRun, "authorization_generation": script.LauncherGeneration}).Error; err != nil {
+		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"authorization_kind": scriptAuthorizationFullRun, "authorization_generation": script.LauncherGeneration, "hta_http": allowHTAHTTP}).Error; err != nil {
 			return err
 		}
 		grant.LaunchOrigin = ScriptCommandOrigin(script)

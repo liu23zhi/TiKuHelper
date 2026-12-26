@@ -138,6 +138,10 @@ func AdminLogin(c *gin.Context) {
 		gate.failIPOnly("用户名或密码错误")
 		return
 	}
+	if err := refreshSessionBan(user); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "账号状态暂时无法确认，请稍后重试"})
+		return
+	}
 	if !isUserEnabled(user) {
 		gate.failIPOnly("用户已被禁用")
 		return

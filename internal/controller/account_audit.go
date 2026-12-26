@@ -74,7 +74,13 @@ func optionalLogoutUser(c *gin.Context) *entity.User {
 		return nil
 	}
 	user, err := dao.User.Where(dao.User.ID.Eq(int32(id))).First()
-	if err != nil || !isUserSessionAllowed(user) || !tokenCredentialVersionMatches(claims, user.Password) || !tokenLoginSessionMatches(claims, user.LoginSessionID) {
+	if err != nil {
+		return nil
+	}
+	if err := refreshSessionBan(user); err != nil {
+		return nil
+	}
+	if !isUserAppealSessionAllowed(user) || !tokenCredentialVersionMatches(claims, user.Password) || !tokenLoginSessionMatches(claims, user.LoginSessionID) {
 		return nil
 	}
 	return user

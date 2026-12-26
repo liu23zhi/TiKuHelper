@@ -119,6 +119,10 @@ func newWhitelistSnapshot(now time.Time) *WhitelistSnapshot {
 //
 // 顺序：精确 map（O(1)）→ CIDR 线性扫 → exempt_ips 线性扫。
 // 精确与 CIDR 都是「运营显式配的规则」，先判它们让最常见的单 IP 场景零分配。
+func (r *WhitelistRule) activeAt(now time.Time) bool {
+	return r != nil && (r.ExpiresAt == nil || now.Before(*r.ExpiresAt))
+}
+
 func (s *WhitelistSnapshot) MatchIP(clientIP string) (WhitelistMatch, bool) {
 	if s == nil {
 		return WhitelistMatch{}, false
@@ -127,7 +131,8 @@ func (s *WhitelistSnapshot) MatchIP(clientIP string) (WhitelistMatch, bool) {
 	if ip == nil {
 		return WhitelistMatch{}, false
 	}
-	if rule, ok := s.ipExact[ip.String()]; ok && rule != nil {
+	now := time.Now()
+	if rule, ok := s.ipExact[ip.String()]; ok && rule.activeAt(now) {
 		return WhitelistMatch{
 			EntryID:   rule.EntryID,
 			Kind:      rule.Kind,
@@ -137,11 +142,8 @@ func (s *WhitelistSnapshot) MatchIP(clientIP string) (WhitelistMatch, bool) {
 		}, true
 	}
 	for _, cidrRule := range s.ipCIDR {
-		if cidrRule.Network != nil && cidrRule.Network.Contains(ip) {
+		if cidrRule.Network != nil && cidrRule.Network.Contains(ip) && cidrRule.Rule.activeAt(now) {
 			rule := cidrRule.Rule
-			if rule == nil {
-				continue
-			}
 			return WhitelistMatch{
 				EntryID:   rule.EntryID,
 				Kind:      rule.Kind,

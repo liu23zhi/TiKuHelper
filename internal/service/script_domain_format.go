@@ -270,7 +270,7 @@ func normalizeScriptDomainSlot(kind, raw string) (string, error) {
 			return "", ErrScriptDomainSlotInvalid
 		}
 		for _, segment := range strings.Split(value, "/") {
-			if segment == "" || segment == "." || segment == ".." {
+			if segment == "" || segment == "." || segment == ".." || strings.EqualFold(segment, "payload.hta") {
 				return "", ErrScriptDomainSlotInvalid
 			}
 			for i := 0; i < len(segment); i++ {

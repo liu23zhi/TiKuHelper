@@ -122,6 +122,34 @@ test('real device page reads nested expiry data, saves custom days and deletes o
   await wrapper.vm.deleteRemovedDevice(wrapper.vm.listView.devices[0]); await settle()
   assert.deepEqual(deleted, [2])
   assert.equal(wrapper.vm.listView.devices.length, 0)
+  assert.equal(wrapper.vm.notice, '已删除该设备的历史记录。')
+})
+
+test('rename, remove, deleteRemoved and unblock retain visible success notice after reload()', async () => {
+  user.setStoredCurrentUser({ id: 7309, username: 'notice-owner', role: 'user' })
+  rows = [
+    { id: 11, deviceId: 'dev-active', deviceLabel: '旧名称', status: 'active' },
+    { id: 12, deviceId: 'dev-removed', status: 'removed', deletable: true },
+    { id: 13, deviceId: 'dev-blocked', status: 'blocked', blockId: 99, blocked: true },
+  ]
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/my-devices', component: { template: '<div />' } }] })
+  await router.push('/my-devices'); await router.isReady()
+  wrapper = mount(Page, { attachTo: document.body, global: { plugins: [Antd, router] } })
+  await settle()
+
+  wrapper.vm.openRename(wrapper.vm.listView.devices[0])
+  wrapper.vm.renameDraft = '新名称'
+  await wrapper.vm.submitRename(); await settle()
+  assert.equal(wrapper.vm.notice, '设备已重命名。')
+
+  await wrapper.vm.removeDevice(wrapper.vm.listView.devices[0]); await settle()
+  assert.equal(wrapper.vm.notice, '已移除该设备，名额已释放。')
+
+  await wrapper.vm.deleteRemovedDevice(wrapper.vm.listView.devices[1]); await settle()
+  assert.equal(wrapper.vm.notice, '已删除该设备的历史记录。')
+
+  await wrapper.vm.unblockDevice(wrapper.vm.listView.devices[1]); await settle()
+  assert.equal(wrapper.vm.notice, '已解除拉黑。')
 })
 
 test('real device table renders first/recent IP with geolocation and absolute times, ignoring superseded lookup results', async () => {

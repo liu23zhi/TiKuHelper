@@ -78,12 +78,20 @@
 </template>
 
 <script>
-import { computed, defineComponent, nextTick, onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import AuthPageIntro from '../../components/AuthPageIntro.vue'
 import { UserOutlined, LockOutlined } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'
-import { bindWechatLogin, getCurrentUser } from '../../api/TikuComponentApi.js'
+import {
+  bindWechatLogin,
+  createCaptchaChallenge,
+  getCurrentUser,
+  getPublicRegisterStatus,
+  verifyCaptchaChallenge,
+  verifyRemoteCaptcha,
+} from '../../api/TikuComponentApi.js'
+import { ensureAuthCaptchaToken } from '../../utils/captchaDialog.mjs'
 import {
   captureCurrentUserLease,
   getStoredCurrentUser,
@@ -91,6 +99,8 @@ import {
   setStoredCurrentUser,
   useCurrentUserDisplay,
 } from '../../utils/currentUser.js'
+
+const CaptchaSceneLoginPassword = 'login_password'
 
 export default defineComponent({
   name: 'WechatBind',
@@ -103,6 +113,12 @@ export default defineComponent({
     const submitting = ref(false)
     const bindToken = ref('')
     const bindForm = reactive({ username: '', password: '' })
+    const publicAuthSettings = ref({
+      captchaProvider: 'remote',
+      captchaApiBaseUrl: 'https://captcha.api.zelly.cn',
+      captchaType: 'RANDOM',
+    })
+    let publicSettingsLoaded = false
     const renderOwner = shallowRef(null)
     const formRevision = ref(0)
     let mounted = true
@@ -116,6 +132,7 @@ export default defineComponent({
     const retireAttempt = (owner) => {
       if (!owner.attempt) return
       owner.attempt.active = false
+      owner.attempt.controller?.abort()
       owner.attempt.lease.release()
       owner.attempt = null
       if (renderOwner.value === owner) submitting.value = false
@@ -154,7 +171,29 @@ export default defineComponent({
     const ownsAttempt = (attempt) => attempt?.active && ownsRender(attempt.owner) &&
       attempt.owner.attempt === attempt && !attempt.lease.isRetired()
 
+    const loadPublicAuthSettings = async (owner) => {
+      if (!ownsRender(owner)) return null
+      try {
+        const res = await getPublicRegisterStatus({ errorFeedback: 'local' })
+        if (!ownsRender(owner)) return null
+        if (res?.status === 200) {
+          publicAuthSettings.value = {
+            captchaProvider: res?.data?.captchaProvider || 'remote',
+            captchaApiBaseUrl: res?.data?.captchaApiBaseUrl || 'https://captcha.api.zelly.cn',
+            captchaType: res?.data?.captchaType || 'RANDOM',
+          }
+          publicSettingsLoaded = true
+        }
+        return res
+      } catch {
+        return null
+      }
+    }
+
     replaceOwner(routeToken())
+    onMounted(() => {
+      void loadPublicAuthSettings(renderOwner.value)
+    })
     watch(routeScope, () => replaceOwner(routeToken()), { flush: 'sync' })
     watch(currentUser, (user) => {
       // Our own storage commit advances the lease once. Any intervening generation
@@ -234,29 +273,67 @@ export default defineComponent({
       if (!String(bindForm.username || '').trim()) { message.error('请输入用户名'); return }
       if (!bindForm.password) { message.error('请输入密码'); return }
       const attempt = {
-        owner, active: true, phase: 'bind', lease: captureCurrentUserLease(),
-        payload: Object.freeze({ bindToken: owner.token, username: bindForm.username, password: bindForm.password }),
+        owner, active: true, phase: 'captcha', lease: captureCurrentUserLease(),
+        controller: new AbortController(), payload: null,
+      }
+      const credentials = {
+        bindToken: owner.token,
+        username: bindForm.username,
+        password: bindForm.password,
+        captchaToken: '',
       }
       owner.attempt = attempt
       submitting.value = true
       try {
         if (!ownsAttempt(attempt)) return
+        if (!publicSettingsLoaded) {
+          await loadPublicAuthSettings(owner)
+          if (!ownsAttempt(attempt)) return
+        }
+        await ensureAuthCaptchaToken({
+          scene: CaptchaSceneLoginPassword,
+          targetForm: credentials,
+          publicSettings: { ...publicAuthSettings.value },
+          createCaptchaChallenge,
+          verifyCaptchaChallenge,
+          verifyRemoteCaptcha,
+          signal: attempt.controller.signal,
+          isCurrent: () => ownsAttempt(attempt),
+        })
+        if (!ownsAttempt(attempt)) return
+        attempt.payload = Object.freeze({
+          bindToken: credentials.bindToken,
+          username: credentials.username,
+          password: credentials.password,
+          captchaToken: credentials.captchaToken,
+        })
+        attempt.phase = 'bind'
         const res = await bindWechatLogin(attempt.payload)
         if (!ownsAttempt(attempt)) return
         if (res?.status === 200) await finishLogin(attempt)
         else message.error('绑定失败，请检查账号信息后重试')
       } catch (error) {
-        if (!ownsAttempt(attempt)) return
-        message.error(attempt.phase === 'bind' && error?.code === 'UNKNOWN_OUTCOME' ? '绑定结果尚未确认，请核对账号状态，勿直接重复提交' :
-          attempt.phase === 'profile' ? '绑定已完成，但无法获取登录状态，请返回登录页重试' :
-          attempt.phase === 'storage' ? '绑定已完成，但登录状态无法保存，请返回登录页重试' :
-            attempt.phase === 'navigation' ? '绑定成功，请从登录页重新进入' : '绑定失败，请稍后重试')
+        if (!ownsAttempt(attempt) || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return
+        message.error(
+          attempt.phase === 'captcha'
+            ? (error?.name === 'UserCancelledCaptchaError' ? '已取消人机验证，尚未提交本次请求' : '人机验证未完成，请重新验证')
+            : attempt.phase === 'bind' && error?.code === 'UNKNOWN_OUTCOME'
+              ? '绑定结果尚未确认，请核对账号状态，勿直接重复提交'
+              : attempt.phase === 'profile'
+                ? '绑定已完成，但无法获取登录状态，请返回登录页重试'
+                : attempt.phase === 'storage'
+                  ? '绑定已完成，但登录状态无法保存，请返回登录页重试'
+                  : attempt.phase === 'navigation'
+                    ? '绑定成功，请从登录页重新进入'
+                    : '绑定失败，请稍后重试'
+        )
       } finally {
         if (ownsAttempt(attempt)) {
           owner.attempt = null
           submitting.value = false
         }
         attempt.active = false
+        attempt.controller.abort()
         attempt.lease.release()
       }
     }

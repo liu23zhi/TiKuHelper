@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -717,6 +718,7 @@ func UserRegister(c *gin.Context) {
 			})
 		})
 		if err != nil {
+			service.SyncSMSVerificationFailureWithDB(db, phone, service.SMSSceneRegister)
 			// 微信黑名单命中：403（只回 reason），并释放注册流程。
 			// 必须先于通用 400 分支判断，否则被拦的人看到的是 400 + reason，
 			// 客户端会当成「参数错误」而不会当成「被封禁」。
@@ -815,6 +817,7 @@ func UserRegister(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
+		service.SyncSMSVerificationFailureWithDB(dao.User.UnderlyingDB(), phone, service.SMSSceneRegister)
 		c.JSON(http.StatusBadRequest, gin.H{"message": failureMessage})
 		return
 	}
@@ -941,6 +944,10 @@ func SendPublicSMSCode(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
+	// 手机号黑名单（46-*.md §3.1，BL-3）：在消费人机验证与发送付费短信之前拦截。
+	if rejectBlacklistedPhone(c, phone) {
+		return
+	}
 	captchaScene := service.CaptchaSceneSMSSendRegister
 	if strings.TrimSpace(payload.Scene) == service.SMSSceneLogin {
 		captchaScene = service.CaptchaSceneSMSSendLogin
@@ -982,6 +989,10 @@ func SendUserPhoneChangeSMSCode(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
+	// 手机号黑名单（46-*.md §3.1，BL-3）：在消费人机验证与发送付费短信之前拦截。
+	if rejectBlacklistedPhone(c, phone) {
+		return
+	}
 	input := service.SendSMSCodeInput{
 		Phone:        phone,
 		Scene:        service.SMSSceneChangePhone,
@@ -1003,6 +1014,9 @@ func sendSMSWithIdempotency(c *gin.Context, scope, operation string, payload any
 			return
 		}
 		if err := send(); err != nil {
+			if respondBlacklistBlockedError(c, err) {
+				return
+			}
 			c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 			return
 		}
@@ -1053,6 +1067,171 @@ func sendSMSWithIdempotency(c *gin.Context, scope, operation string, payload any
 	c.Data(http.StatusOK, "application/json; charset=utf-8", response)
 }
 
+type phoneChangeFailureState struct {
+	failCount   int
+	windowStart time.Time
+	lockedUntil time.Time
+}
+
+type phoneChangeRateLimiter struct {
+	mu      sync.Mutex
+	entries map[string]phoneChangeFailureState
+	now     func() time.Time
+}
+
+var defaultPhoneChangeRateLimiter = &phoneChangeRateLimiter{
+	entries: map[string]phoneChangeFailureState{},
+	now:     time.Now,
+}
+
+func phoneChangeRateLimitPolicy() service.LoginRateLimitPolicy {
+	return service.LoginRateLimitPolicy{
+		Scope:          entity.LoginAttemptScopeAccount,
+		Enabled:        true,
+		MaxAttempts:    5,
+		WindowMinutes:  15,
+		LockoutMinutes: 15,
+	}
+}
+
+func phoneChangeSubjectKey(userID int32) string {
+	return service.NormalizeLoginAccountKey("phone_change:" + strconv.Itoa(int(userID)))
+}
+
+func (l *phoneChangeRateLimiter) evictLocked(now time.Time, window time.Duration) {
+	for key, state := range l.entries {
+		if now.After(state.lockedUntil) && now.Sub(state.windowStart) > window {
+			delete(l.entries, key)
+		}
+	}
+}
+
+func (l *phoneChangeRateLimiter) check(key string, policy service.LoginRateLimitPolicy, now time.Time) service.LoginLockout {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.evictLocked(now, time.Duration(policy.WindowMinutes)*time.Minute)
+	state, ok := l.entries[key]
+	if !ok {
+		return service.LoginLockout{MaxAttempts: policy.MaxAttempts, Scope: policy.Scope}
+	}
+	if !state.lockedUntil.IsZero() && now.Before(state.lockedUntil) {
+		return service.LoginLockout{
+			Locked:      true,
+			Until:       state.lockedUntil,
+			Remaining:   state.lockedUntil.Sub(now),
+			FailCount:   state.failCount,
+			MaxAttempts: policy.MaxAttempts,
+			Scope:       policy.Scope,
+		}
+	}
+	return service.LoginLockout{FailCount: state.failCount, MaxAttempts: policy.MaxAttempts, Scope: policy.Scope}
+}
+
+func (l *phoneChangeRateLimiter) recordFailure(key string, policy service.LoginRateLimitPolicy, now time.Time) service.LoginLockout {
+	window := time.Duration(policy.WindowMinutes) * time.Minute
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.evictLocked(now, window)
+	state := l.entries[key]
+	if state.windowStart.IsZero() || now.Sub(state.windowStart) > window {
+		state.failCount = 1
+		state.windowStart = now
+	} else {
+		state.failCount++
+	}
+	result := service.LoginLockout{MaxAttempts: policy.MaxAttempts, Scope: policy.Scope}
+	if state.failCount >= policy.MaxAttempts {
+		state.lockedUntil = now.Add(time.Duration(policy.LockoutMinutes) * time.Minute)
+		state.failCount = 0
+		state.windowStart = now
+		result.Locked = true
+		result.Until = state.lockedUntil
+		result.Remaining = time.Duration(policy.LockoutMinutes) * time.Minute
+	}
+	result.FailCount = state.failCount
+	l.entries[key] = state
+	return result
+}
+
+func (l *phoneChangeRateLimiter) clear(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.entries, key)
+}
+
+func (l *phoneChangeRateLimiter) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries = map[string]phoneChangeFailureState{}
+}
+
+func checkPhoneChangeRateLimited(c *gin.Context, userID int32) bool {
+	policy := phoneChangeRateLimitPolicy()
+	key := phoneChangeSubjectKey(userID)
+	now := defaultPhoneChangeRateLimiter.now()
+	if db := adminLoginDB(); db != nil && db.Migrator().HasTable(entity.TableNameLoginAttempt) {
+		if lockout, err := service.CheckLoginLockoutWithDB(db, policy, key, now); err == nil && lockout.Locked {
+			minutes := lockout.RemainingMinutesCeil()
+			c.Header("Retry-After", strconv.Itoa(minutes*60))
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+				"code":              http.StatusTooManyRequests,
+				"message":           fmt.Sprintf("验证码校验失败次数过多，请 %d 分钟后再试", minutes),
+				"retryAfterSeconds": int(lockout.Remaining.Seconds()) + 1,
+				"remainingMinutes":  minutes,
+			})
+			return true
+		}
+	}
+	if lockout := defaultPhoneChangeRateLimiter.check(key, policy, now); lockout.Locked {
+		minutes := lockout.RemainingMinutesCeil()
+		c.Header("Retry-After", strconv.Itoa(minutes*60))
+		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+			"code":              http.StatusTooManyRequests,
+			"message":           fmt.Sprintf("验证码校验失败次数过多，请 %d 分钟后再试", minutes),
+			"retryAfterSeconds": int(lockout.Remaining.Seconds()) + 1,
+			"remainingMinutes":  minutes,
+		})
+		return true
+	}
+	return false
+}
+
+func recordPhoneChangeRateLimitFailure(c *gin.Context, userID int32, message string) {
+	policy := phoneChangeRateLimitPolicy()
+	key := phoneChangeSubjectKey(userID)
+	now := defaultPhoneChangeRateLimiter.now()
+	var lockout service.LoginLockout
+	if db := adminLoginDB(); db != nil && db.Migrator().HasTable(entity.TableNameLoginAttempt) {
+		lockout, _ = service.RecordLoginFailureWithDB(db, policy, key, now)
+	}
+	memLockout := defaultPhoneChangeRateLimiter.recordFailure(key, policy, now)
+	if !lockout.Locked && memLockout.Locked {
+		lockout = memLockout
+	}
+	if lockout.Locked {
+		minutes := lockout.RemainingMinutesCeil()
+		c.Header("Retry-After", strconv.Itoa(minutes*60))
+		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+			"code":              http.StatusTooManyRequests,
+			"message":           fmt.Sprintf("验证码校验失败次数过多，请 %d 分钟后再试", minutes),
+			"retryAfterSeconds": int(lockout.Remaining.Seconds()) + 1,
+			"remainingMinutes":  minutes,
+		})
+		return
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"message": message})
+}
+
+func clearPhoneChangeRateLimit(userID int32) {
+	policy := phoneChangeRateLimitPolicy()
+	key := phoneChangeSubjectKey(userID)
+	now := defaultPhoneChangeRateLimiter.now()
+	defaultPhoneChangeRateLimiter.clear(key)
+	if db := adminLoginDB(); db != nil && db.Migrator().HasTable(entity.TableNameLoginAttempt) {
+		_ = service.ClearLoginAttemptsOnSuccessWithDB(db, policy, key, now)
+	}
+}
+
 func UpdateCurrentUserPhone(c *gin.Context) {
 	operator, ok := c.Get("user")
 	if !ok || operator == nil {
@@ -1088,11 +1267,16 @@ func UpdateCurrentUserPhone(c *gin.Context) {
 	if rejectBlacklistedPhone(c, phone) {
 		return
 	}
-	updated, err := updateUserPhoneWithVerificationWithDB(currentUser.ID, phone, strings.TrimSpace(payload.SMSCode))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+	if checkPhoneChangeRateLimited(c, currentUser.ID) {
 		return
 	}
+	updated, err := updateUserPhoneWithVerificationWithDB(currentUser.ID, phone, strings.TrimSpace(payload.SMSCode))
+	if err != nil {
+		service.SyncSMSVerificationFailureWithDB(dao.User.UnderlyingDB(), phone, service.SMSSceneChangePhone)
+		recordPhoneChangeRateLimitFailure(c, currentUser.ID, err.Error())
+		return
+	}
+	clearPhoneChangeRateLimit(currentUser.ID)
 	if !samePhone(currentUser.Phone, updated.Phone) {
 		recordAccountAudit(c, &updated, "user", 15, "用户修改手机号", map[string]any{"status": "success", "message": "手机号修改成功", "targetUserId": updated.ID, "before": map[string]any{"phone": auditPhoneValue(currentUser.Phone)}, "after": map[string]any{"phone": auditPhoneValue(updated.Phone)}})
 	}
@@ -1473,8 +1657,8 @@ func buildUserListQuery(query *gorm.DB, keyword, role, status, bannedSQL string,
 		query = query.Where(normalized+" = ?", status)
 	}
 
-	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），见 util.BuildInstrCondition。
-	condition, args := util.BuildInstrCondition(keyword,
+	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），按数据库方言使用 INSTR/STRPOS。
+	condition, args := util.BuildInstrConditionForDB(query, keyword,
 		"COALESCE(username, '')",
 		"COALESCE(nickname, '')",
 		"COALESCE(phone, '')",
@@ -1622,7 +1806,13 @@ func CreateUser(c *gin.Context) {
 // UpdateUser 更新用户基础信息
 func UpdateUser(c *gin.Context) {
 	operator, _ := c.Get(`user`)
-	currentUser := operator.(*entity.User)
+	currentUser, _ := operator.(*entity.User)
+	if !isAdminUser(currentUser) {
+		c.JSON(403, gin.H{
+			"message": "无权限修改",
+		})
+		return
+	}
 	userID, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(400, gin.H{
@@ -1635,12 +1825,6 @@ func UpdateUser(c *gin.Context) {
 	if err != nil {
 		c.JSON(400, gin.H{
 			"message": "用户不存在",
-		})
-		return
-	}
-	if !isAdminUser(currentUser) {
-		c.JSON(403, gin.H{
-			"message": "无权限修改",
 		})
 		return
 	}
@@ -1776,8 +1960,11 @@ func ResetUserPassword(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "重置密码失败"})
 		return
 	}
-	target.Password = hashedPassword
-	if err := dao.User.Save(target); err != nil {
+	update := dao.User.UnderlyingDB().Session(&gorm.Session{NewDB: true}).
+		Model(&entity.User{}).
+		Where("id = ?", target.ID).
+		Update("password", hashedPassword)
+	if update.Error != nil || update.RowsAffected != 1 {
 		c.JSON(400, gin.H{
 			"message": "重置密码失败",
 		})

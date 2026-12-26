@@ -67,7 +67,7 @@ func fixturePages(t *testing.T, j *ReceiptJournal, f Filter, n int) []ReceiptRec
 
 func TestReceiptJournalDefaultOffAndInvalidEventDoesNotCreate(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	root := privateTempDir(t)
 	j := NewReceiptJournal(root, ReceiptOptions{})
 	good := receiptFixtureBatch(101, receiptFixtureEvent(1, fixtureTime))
 	if _, err := j.Append(ctx, 1, receiptFixtureMeta(), good); !errors.Is(err, ErrDisabled) {
@@ -110,7 +110,7 @@ func TestReceiptJournalLostReceiptSurvivesProcessExit(t *testing.T) {
 		fixtureAppend(t, fixtureJournal(owned), 1, receiptFixtureMeta(), receiptFixtureBatch(101, receiptFixtureEvent(1, fixtureTime)))
 		return
 	}
-	root := t.TempDir()
+	root := privateTempDir(t)
 	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +142,7 @@ func TestReceiptJournalLostReceiptSurvivesProcessExit(t *testing.T) {
 
 func TestReceiptJournalConflictsAndRollbackDoNotOverwrite(t *testing.T) {
 	ctx := context.Background()
-	j := fixtureJournal(t.TempDir())
+	j := fixtureJournal(privateTempDir(t))
 	meta := receiptFixtureMeta()
 	one := receiptFixtureEvent(1, fixtureTime)
 	original := fixtureAppend(t, j, 1, meta, receiptFixtureBatch(101, one))
@@ -188,7 +188,7 @@ func TestReceiptJournalConflictsAndRollbackDoNotOverwrite(t *testing.T) {
 
 func TestReceiptJournalCapacityAndConcurrentReplay(t *testing.T) {
 	ctx := context.Background()
-	root := t.TempDir()
+	root := privateTempDir(t)
 	opts := ReceiptOptions{Enabled: true, MaxEvents: 1, MaxBatches: 1}
 	b := receiptFixtureBatch(101, receiptFixtureEvent(1, fixtureTime))
 	results := make(chan Receipt, 2)
@@ -257,7 +257,7 @@ func TestReceiptJournalOwnedCorpusAndStableSnapshotPages(t *testing.T) {
 	for _, ev := range corpus.Events {
 		lookup[ev.Name] = ev
 	}
-	root := t.TempDir()
+	root := privateTempDir(t)
 	j := fixtureJournal(root)
 	appendOwned := func(ev event) Receipt {
 		st := streams[ev.Stream]
@@ -325,7 +325,7 @@ func TestReceiptJournalOwnedCorpusAndStableSnapshotPages(t *testing.T) {
 }
 
 func TestReceiptJournalDoesNotTouchLegacyOrPersistRawDevice(t *testing.T) {
-	root := t.TempDir()
+	root := privateTempDir(t)
 	meta := receiptFixtureMeta()
 	legacy := New(root)
 	if _, err := legacy.Start(1, meta); err != nil {
@@ -361,7 +361,7 @@ func TestReceiptJournalDoesNotTouchLegacyOrPersistRawDevice(t *testing.T) {
 
 func TestReceiptJournalRefusesLinkedDestinationOrUnrelatedDatabase(t *testing.T) {
 	ctx := context.Background()
-	root, other := t.TempDir(), t.TempDir()
+	root, other := privateTempDir(t), privateTempDir(t)
 	if err := os.Symlink(other, filepath.Join(root, "client")); err != nil {
 		t.Skipf("symlink fixture unsupported: %v", err)
 	}
@@ -374,7 +374,7 @@ func TestReceiptJournalRefusesLinkedDestinationOrUnrelatedDatabase(t *testing.T)
 		t.Fatal("journal wrote through a linked path")
 	}
 
-	j = fixtureJournal(t.TempDir())
+	j = fixtureJournal(privateTempDir(t))
 	db, err := j.open(true)
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +390,7 @@ func TestReceiptJournalRefusesLinkedDestinationOrUnrelatedDatabase(t *testing.T)
 }
 
 func TestReceiptJournalScopeAxesAndOptionalNumbers(t *testing.T) {
-	j := fixtureJournal(t.TempDir())
+	j := fixtureJournal(privateTempDir(t))
 	base := receiptFixtureMeta()
 	rows := []struct {
 		owner int32

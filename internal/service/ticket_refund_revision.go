@@ -141,12 +141,13 @@ func createGroupedOriginalTicketRefundWithDB(db *gorm.DB, actor entity.User, inp
 		RequestedCents: input.RequestedCents, Reason: strings.TrimSpace(input.Reason), RefundNo: "tr-" + uuid.NewString(),
 		CreatedAt: now, UpdatedAt: now, PayoutQrAttachmentID: input.PayoutQrAttachmentID, SignatureAttachmentID: input.SignatureAttachmentID}
 	err := ticketRefundTransaction(db, func(tx *gorm.DB) error {
-		lines, err := planTicketRefundRevisionLines(tx, row, TicketRefundRevisionInput{Kind: row.Kind, Allocations: input.Allocations},
-			input.RequestedCents, nil, now)
+		// Canonical FOR UPDATE lock order: users(actor.ID) first, then recharge_orders.
+		fresh, err := ticketRefundActor(tx, actor.ID, false, true)
 		if err != nil {
 			return err
 		}
-		fresh, err := ticketRefundActor(tx, actor.ID, false, true)
+		lines, err := planTicketRefundRevisionLines(tx, row, TicketRefundRevisionInput{Kind: row.Kind, Allocations: input.Allocations},
+			input.RequestedCents, nil, now)
 		if err != nil {
 			return err
 		}
@@ -218,6 +219,22 @@ func EditTicketRefundWithDB(db *gorm.DB, actor entity.User, id int64, input Tick
 	err := ticketRefundTransaction(db, func(tx *gorm.DB) error {
 		fresh, err := ticketRefundActor(tx, actor.ID, input.Manage, false)
 		if err != nil {
+			return err
+		}
+		// Canonical FOR UPDATE lock order: resolve immutable owner, lock users first,
+		// then lock ticket_refunds and recharge_orders.
+		var owner struct{ UserID int32 }
+		if err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.TicketRefund{}).
+			Select("user_id").Where("id = ?", id).Take(&owner).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrTicketRefundNotFound
+			}
+			return err
+		}
+		if !input.Manage && owner.UserID != actor.ID {
+			return ErrTicketRefundNotFound
+		}
+		if err := lockEffectiveOwner(tx, owner.UserID); err != nil {
 			return err
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&row).Error; err != nil {

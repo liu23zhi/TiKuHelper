@@ -64,7 +64,7 @@ func projectionFixtureFiles(t *testing.T, dir string) map[string][]DiagnosticRec
 
 func TestReceiptProjectionThreeModesReplayAndLateEvent(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
@@ -147,7 +147,7 @@ func TestReceiptProjectionThreeModesReplayAndLateEvent(t *testing.T) {
 
 func TestReceiptProjectionRejectsLinkedDestinationsWithoutLosingProof(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	if err := os.Mkdir(filepath.Join(s.dir, "client"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestReceiptProjectionIsolatesUnsafeSiblingDuringWriteAndExpiry(t *testing.T
 			name = "first write with an unsafe sibling"
 		}
 		t.Run(name, func(t *testing.T) {
-			s := New(t.TempDir())
+			s := New(privateTempDir(t))
 			now := start
 			s.now = func() time.Time { return now }
 			base := receiptFixtureMeta()
@@ -271,7 +271,7 @@ func TestReceiptProjectionIsolatesUnsafeSiblingDuringWriteAndExpiry(t *testing.T
 
 func TestReceiptProjectionDoesNotFollowLinkedBrowserRoot(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	out := filepath.Join(t.TempDir(), "keep.txt")
 	if err := os.WriteFile(out, []byte("unrelated"), 0600); err != nil {
 		t.Fatal(err)
@@ -319,7 +319,7 @@ func TestReceiptProjectionDoesNotFollowLinkedBrowserRoot(t *testing.T) {
 
 func TestReceiptProjectionDoesNotGrowWithUncountedRealDirectory(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	if err := s.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 10}); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestReceiptProjectionDoesNotGrowWithUncountedRealDirectory(t *testing.T) {
 
 func TestReceiptProjectionObeysAvailableHeadroomWithoutRetiringCanonicalPayload(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	if err := s.SetPolicy(Policy{Enabled: true, RetentionDays: 7, MaxSize: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestReceiptProjectionObeysAvailableHeadroomWithoutRetiringCanonicalPayload(
 
 func TestReceiptProjectionRebuildsAfterPruningExpiredViewWithinOneSweep(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
@@ -509,7 +509,7 @@ func TestReceiptProjectionRebuildsAfterPruningExpiredViewWithinOneSweep(t *testi
 
 func TestReceiptProjectionSegmentsColdRepairAndExpiry(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	s.segmentBytes = 1 // force rotation at row boundaries, never empty output
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	now := start
@@ -557,7 +557,7 @@ func TestReceiptProjectionSegmentsColdRepairAndExpiry(t *testing.T) {
 
 func TestReceiptProjectionMigratesFlatLegacyWithoutSecondIngestion(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	const owner = 29
@@ -649,7 +649,7 @@ func TestReceiptProjectionMigratesFlatLegacyWithoutSecondIngestion(t *testing.T)
 
 func TestReceiptProjectionKeepsOversizeLegacySourceReadable(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	const owner = 29
@@ -708,7 +708,7 @@ func TestReceiptProjectionPreservesCompleteLegacyTailWithoutLF(t *testing.T) {
 		{name: "complete JSON missing diagnostic fields", brokenTail: []byte(`{"user_id":31}`)},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			s := New(t.TempDir())
+			s := New(privateTempDir(t))
 			now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 			s.now = func() time.Time { return now }
 			meta := receiptFixtureMeta()
@@ -796,7 +796,7 @@ func TestReceiptProjectionProductionSegmentBoundary(t *testing.T) {
 	const segmentCap = 4 << 20
 	const owner = 42
 	const shortEvent, longEvent = "sync.failed", "sync.success" // valid events one byte apart
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	if s.segmentBytes != segmentCap {
@@ -933,7 +933,7 @@ func TestReceiptProjectionProductionSegmentBoundary(t *testing.T) {
 
 func TestClockRegressionUsesOnlyRetainedReceiveWindow(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }

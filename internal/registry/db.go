@@ -9,6 +9,7 @@ import (
 	"gorm.io/driver/mysql"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -366,16 +367,18 @@ func markBillingQuestionTextBackfilled(db *gorm.DB) error {
 }
 
 // backfillBillingQuestionText 分批把历史账单的题目从快照里解出来写进新列。
+// 使用主键游标 id > lastID 分页，确保整批存在无法解析的脏快照时也不会提前中止或重复扫描。
 func backfillBillingQuestionText(db *gorm.DB) error {
 	if db == nil {
 		return fmt.Errorf("账单题目回溯：数据库未初始化")
 	}
 
+	var lastID int32
 	for {
 		var rows []entity.BillingRecord
-		err := db.
+		err := db.Session(&gorm.Session{NewDB: true}).
 			Select("id, unit_price_snapshot, question_text").
-			Where("(question_text IS NULL OR question_text = '') AND unit_price_snapshot LIKE ?", "%question=%").
+			Where("id > ? AND (question_text IS NULL OR question_text = '') AND unit_price_snapshot LIKE ?", lastID, "%question=%").
 			Order("id asc").
 			Limit(billingQuestionTextBackfillBatchSize).
 			Find(&rows).Error
@@ -389,8 +392,12 @@ func backfillBillingQuestionText(db *gorm.DB) error {
 			return nil
 		}
 
-		updated := 0
+		advanced := false
 		for _, row := range rows {
+			if row.ID > lastID {
+				lastID = row.ID
+				advanced = true
+			}
 			question := service.ExtractBillingSnapshotField(row.UnitPriceSnapshot, "question")
 			if question == "" {
 				continue
@@ -398,19 +405,14 @@ func backfillBillingQuestionText(db *gorm.DB) error {
 			// 必须按「字符数」而不是字节数截断：
 			// question 多为中文，len() 是字节长度，直接切 []rune 会越界 panic。
 			question = truncateRunes(question, billingQuestionTextMaxLength)
-			if updateErr := db.Model(&entity.BillingRecord{}).
+			if updateErr := db.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
 				Where("id = ?", row.ID).
 				Update("question_text", question).Error; updateErr != nil {
 				return updateErr
 			}
-			updated++
 		}
 
-		if updated == 0 {
-			// 本批没有任何可解析的题目：直接结束，避免死循环。
-			return nil
-		}
-		if len(rows) < billingQuestionTextBackfillBatchSize {
+		if !advanced || len(rows) < billingQuestionTextBackfillBatchSize {
 			return nil
 		}
 	}
@@ -466,7 +468,8 @@ func ensureAIModelPriceSchema(db *gorm.DB) error {
 // moneyColumn 描述一个需要按 6 位小数存储的金额列。
 type moneyColumn struct {
 	Table  string
-	Column string
+	Field  string // Go 结构体字段名（供 Migrator().AlterColumn 使用）
+	Column string // 数据库 snake_case 列名（供 HasColumn / ColumnTypes 比对使用）
 }
 
 // ensureMoneyPrecisionSchema 把历史 decimal(18,2) 金额列扩宽到 decimal(18,6)。
@@ -490,16 +493,16 @@ func ensureMoneyPrecisionSchemaWithOptions(db *gorm.DB, skipAccessTokenQuotaLimi
 	}
 
 	columns := []moneyColumn{
-		{Table: entity.TableNameUser, Column: "Balance"},
-		{Table: entity.TableNameBillingRecord, Column: "BalanceBefore"},
-		{Table: entity.TableNameBillingRecord, Column: "BalanceAfter"},
-		{Table: entity.TableNameAccessToken, Column: "TotalQuotaLimit"},
-		{Table: entity.TableNameAccessToken, Column: "TotalAmountUsed"},
-		{Table: entity.TableNameRechargeOrder, Column: "Amount"},
+		{Table: entity.TableNameUser, Field: "Balance", Column: "balance"},
+		{Table: entity.TableNameBillingRecord, Field: "BalanceBefore", Column: "balance_before"},
+		{Table: entity.TableNameBillingRecord, Field: "BalanceAfter", Column: "balance_after"},
+		{Table: entity.TableNameAccessToken, Field: "TotalQuotaLimit", Column: "total_quota_limit"},
+		{Table: entity.TableNameAccessToken, Field: "TotalAmountUsed", Column: "total_amount_used"},
+		{Table: entity.TableNameRechargeOrder, Field: "Amount", Column: "amount"},
 	}
 
 	for _, item := range columns {
-		if skipAccessTokenQuotaLimit && item.Table == entity.TableNameAccessToken && item.Column == "TotalQuotaLimit" {
+		if skipAccessTokenQuotaLimit && item.Table == entity.TableNameAccessToken && item.Column == "total_quota_limit" {
 			continue
 		}
 		narrow, err := moneyColumnNeedsWidening(db, item)
@@ -520,7 +523,11 @@ func ensureMoneyPrecisionSchemaWithOptions(db *gorm.DB, skipAccessTokenQuotaLimi
 // moneyColumnNeedsWidening 只在列的小数位不足 6 位时才返回 true，
 // 避免每次启动都对大表做一次 MODIFY COLUMN。
 func moneyColumnNeedsWidening(db *gorm.DB, item moneyColumn) (bool, error) {
-	if !db.Migrator().HasTable(item.Table) || !db.Migrator().HasColumn(item.Table, item.Column) {
+	colName := strings.TrimSpace(item.Column)
+	if colName == "" {
+		colName = strings.TrimSpace(item.Field)
+	}
+	if !db.Migrator().HasTable(item.Table) || !db.Migrator().HasColumn(item.Table, colName) {
 		return false, nil
 	}
 
@@ -529,25 +536,48 @@ func moneyColumnNeedsWidening(db *gorm.DB, item moneyColumn) (bool, error) {
 		return false, err
 	}
 	for _, columnType := range columnTypes {
-		if !strings.EqualFold(columnType.Name(), item.Column) {
+		if !strings.EqualFold(columnType.Name(), colName) {
 			continue
 		}
-		scale, ok := parseDecimalScale(columnType.DatabaseTypeName())
-		if !ok {
-			// 不是 decimal(x,y) 形态（例如 SQLite 报 "decimal"），交给 AutoMigrate 处理。
-			return false, nil
-		}
-		return scale < util.MoneyPrecision, nil
+		return moneyColumnTypeNeedsWidening(columnType), nil
 	}
 	return false, nil
 }
 
-// parseDecimalScale 从 "decimal(18,2)" 这类类型名里取出小数位数。
+func isDecimalDatabaseType(databaseType string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(databaseType))
+	return normalized == "decimal" || strings.HasPrefix(normalized, "decimal(") ||
+		normalized == "numeric" || strings.HasPrefix(normalized, "numeric(")
+}
+
+func moneyColumnTypeNeedsWidening(columnType gorm.ColumnType) bool {
+	if columnType == nil {
+		return false
+	}
+	dbType := columnType.DatabaseTypeName()
+	fullType, hasFullType := columnType.ColumnType()
+	if isDecimalDatabaseType(dbType) || (hasFullType && isDecimalDatabaseType(fullType)) {
+		if precision, scale, ok := columnType.DecimalSize(); ok && precision > 0 {
+			return scale < util.MoneyPrecision
+		}
+	}
+	if hasFullType {
+		if scale, ok := parseDecimalScale(fullType); ok {
+			return scale < util.MoneyPrecision
+		}
+	}
+	if scale, ok := parseDecimalScale(dbType); ok {
+		return scale < util.MoneyPrecision
+	}
+	return false
+}
+
+// parseDecimalScale 从 "decimal(18,2)" / "numeric(18,2)" 这类类型名里取出小数位数。
 func parseDecimalScale(databaseType string) (int, bool) {
 	normalized := strings.ToLower(strings.TrimSpace(databaseType))
 	open := strings.Index(normalized, "(")
 	closeIdx := strings.Index(normalized, ")")
-	if !strings.HasPrefix(normalized, "decimal") || open < 0 || closeIdx < open {
+	if (!strings.HasPrefix(normalized, "decimal") && !strings.HasPrefix(normalized, "numeric")) || open < 0 || closeIdx < open {
 		return 0, false
 	}
 
@@ -576,7 +606,143 @@ func alterMoneyColumn(db *gorm.DB, item moneyColumn) error {
 	default:
 		return nil
 	}
-	return db.Migrator().AlterColumn(model, item.Column)
+	field := strings.TrimSpace(item.Field)
+	if field == "" {
+		field = strings.TrimSpace(item.Column)
+	}
+	return db.Migrator().AlterColumn(model, field)
+}
+
+const clientRunLogBrowserIDTargetLength = 128
+
+var (
+	sqliteClientRunLogTableNamePattern  = regexp.MustCompile("(?i)(CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[`\"']?)client_run_logs([`\"']?)")
+	sqliteClientRunLogBrowserIDPattern  = regexp.MustCompile("(?i)([`\"']?browser_id[`\"']?\\s+varchar\\s*\\(\\s*)(\\d+)(\\s*\\))")
+	varcharColumnLengthPattern          = regexp.MustCompile(`(?i)(?:var)?char(?:acter\s+varying)?\s*\(\s*(\d+)\s*\)`)
+)
+
+// ensureClientRunLogBrowserIDSchema 将存量库中的 client_run_logs.browser_id 从 varchar(64)
+// 安全幂等地扩宽到 varchar(128)，与 extensionlogs.Session.Valid() 的 128 字符上限保持一致。
+func ensureClientRunLogBrowserIDSchema(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	table := (entity.ClientRunLog{}).TableName()
+	if !db.Migrator().HasTable(table) || !db.Migrator().HasColumn(table, "browser_id") {
+		return nil
+	}
+	needsWidening, err := clientRunLogBrowserIDNeedsWidening(db, table)
+	if err != nil || !needsWidening {
+		return err
+	}
+
+	dialect := strings.ToLower(strings.TrimSpace(db.Dialector.Name()))
+	switch dialect {
+	case "mysql":
+		if err := db.Exec("ALTER TABLE `" + table + "` MODIFY COLUMN `browser_id` varchar(128)").Error; err != nil {
+			return fmt.Errorf("widen %s.browser_id on mysql: %w", table, err)
+		}
+	case "postgres":
+		if err := db.Exec(`ALTER TABLE "` + table + `" ALTER COLUMN "browser_id" TYPE varchar(128)`).Error; err != nil {
+			return fmt.Errorf("widen %s.browser_id on postgres: %w", table, err)
+		}
+	case "sqlite":
+		if err := widenClientRunLogBrowserIDOnSQLite(db, table); err != nil {
+			return err
+		}
+	default:
+		return nil
+	}
+	logger.SysLog(fmt.Sprintf("已将 %s.browser_id 扩宽至 varchar(%d)", table, clientRunLogBrowserIDTargetLength))
+	return nil
+}
+
+func clientRunLogBrowserIDNeedsWidening(db *gorm.DB, table string) (bool, error) {
+	columnTypes, err := db.Migrator().ColumnTypes(table)
+	if err != nil {
+		return false, err
+	}
+	for _, columnType := range columnTypes {
+		if !strings.EqualFold(columnType.Name(), "browser_id") {
+			continue
+		}
+		if length, ok := columnType.Length(); ok && length > 0 {
+			return length < clientRunLogBrowserIDTargetLength, nil
+		}
+		if fullType, ok := columnType.ColumnType(); ok {
+			if length, ok := parseVarcharLength(fullType); ok {
+				return length < clientRunLogBrowserIDTargetLength, nil
+			}
+		}
+		if length, ok := parseVarcharLength(columnType.DatabaseTypeName()); ok {
+			return length < clientRunLogBrowserIDTargetLength, nil
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+func parseVarcharLength(databaseType string) (int64, bool) {
+	match := varcharColumnLengthPattern.FindStringSubmatch(strings.TrimSpace(databaseType))
+	if len(match) != 2 {
+		return 0, false
+	}
+	length, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil || length <= 0 {
+		return 0, false
+	}
+	return length, true
+}
+
+func widenClientRunLogBrowserIDOnSQLite(db *gorm.DB, table string) error {
+	const tempTable = "client_run_logs__browser_id_widen"
+	var createSQL string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", table).Scan(&createSQL).Error; err != nil {
+		return fmt.Errorf("inspect sqlite %s schema: %w", table, err)
+	}
+	if strings.TrimSpace(createSQL) == "" {
+		return nil
+	}
+	widenedSQL := sqliteClientRunLogBrowserIDPattern.ReplaceAllString(createSQL, "${1}128${3}")
+	if widenedSQL == createSQL {
+		return nil
+	}
+	tempCreateSQL := sqliteClientRunLogTableNamePattern.ReplaceAllString(widenedSQL, "${1}"+tempTable+"${2}")
+	if tempCreateSQL == widenedSQL {
+		return fmt.Errorf("rewrite sqlite %s schema for widening failed", table)
+	}
+
+	var indexDDLs []string
+	if err := db.Raw("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL", table).Scan(&indexDDLs).Error; err != nil {
+		return fmt.Errorf("inspect sqlite %s indexes: %w", table, err)
+	}
+
+	return db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("DROP TABLE IF EXISTS `" + tempTable + "`").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(tempCreateSQL).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("INSERT INTO `" + tempTable + "` SELECT * FROM `" + table + "`").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("DROP TABLE `" + table + "`").Error; err != nil {
+			return err
+		}
+		if err := tx.Exec("ALTER TABLE `" + tempTable + "` RENAME TO `" + table + "`").Error; err != nil {
+			return err
+		}
+		for _, idxSQL := range indexDDLs {
+			if strings.TrimSpace(idxSQL) == "" {
+				continue
+			}
+			if err := tx.Exec(idxSQL).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // RegisterDB 注册数据库
@@ -741,6 +907,9 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	if err := ensureSMSVerificationSchema(db); err != nil {
 		logger.FatalLog(fmt.Errorf("prepare sms verification schema fail: %w", err))
 	}
+	if err := runStartupMigration("ensureCaptchaTokenSchema", func() error { return ensureCaptchaTokenSchema(db) }); err != nil {
+		logger.FatalLog(fmt.Errorf("prepare captcha token schema fail: %w", err))
+	}
 	if err := runStartupMigration("migrateScriptVersionSchema", func() error { return migrateScriptVersionSchema(db) }); err != nil {
 		logger.FatalLog(err)
 	}
@@ -835,6 +1004,12 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 		return ensureMoneyPrecisionSchemaWithOptions(db, preserveDisabledInvalidQuota)
 	}); err != nil {
 		logger.FatalLog(fmt.Errorf("prepare money precision schema fail: %w", err))
+	}
+
+	if err := runStartupMigration("ensureClientRunLogBrowserIDSchema", func() error {
+		return ensureClientRunLogBrowserIDSchema(db)
+	}); err != nil {
+		logger.FatalLog(fmt.Errorf("prepare client run log browser_id schema fail: %w", err))
 	}
 
 	if err := runStartupMigration("ensureAIModelPriceSchema", func() error { return ensureAIModelPriceSchema(db) }); err != nil {

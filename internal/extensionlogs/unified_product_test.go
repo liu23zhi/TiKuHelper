@@ -24,7 +24,7 @@ func legacyOwnedRecord(t *testing.T, s *Store, owner int32, meta Session, event 
 
 func TestUnifiedOwnedSourcesSortAcrossPagesByEventTime(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	meta := receiptFixtureMeta()
@@ -58,7 +58,7 @@ func TestUnifiedOwnedSourcesSortAcrossPagesByEventTime(t *testing.T) {
 }
 
 func TestUnifiedCleanupRemovesExpiredRowsFromPartiallyLiveLegacySegment(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	start := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
@@ -92,7 +92,7 @@ func TestUnifiedCleanupRemovesExpiredRowsFromPartiallyLiveLegacySegment(t *testi
 
 func TestUnifiedSnapshotExportUsesSameMixedOrder(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	meta := receiptFixtureMeta()
@@ -144,7 +144,7 @@ func TestUnifiedSnapshotExportUsesSameMixedOrder(t *testing.T) {
 
 func TestUnifiedPressureKeepsReceiptAfterOlderPayloadRemoved(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
@@ -223,7 +223,7 @@ func TestUnifiedPressureKeepsReceiptAfterOlderPayloadRemoved(t *testing.T) {
 
 func TestUnifiedReadDoesNotRewriteV2AndUpgradePreservesExistingProof(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	clock := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return clock }
 	m := receiptFixtureMeta()
@@ -274,7 +274,7 @@ func TestUnifiedReadDoesNotRewriteV2AndUpgradePreservesExistingProof(t *testing.
 
 func TestUnifiedCleanupRetainsValidRowsAndSweepsBothSourcesDespiteBrokenLegacyLine(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	start := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	now := start
 	s.now = func() time.Time { return now }
@@ -329,7 +329,7 @@ func TestUnifiedCleanupRetainsValidRowsAndSweepsBothSourcesDespiteBrokenLegacyLi
 }
 
 func TestUnifiedRetentionRemovesOnlyOwnAbandonedTempOnMaintenance(t *testing.T) {
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	p := filepath.Join(s.dir, "extension")
 	if e := os.Mkdir(p, 0700); e != nil {
 		t.Fatal(e)
@@ -360,7 +360,7 @@ func TestUnifiedRetentionRemovesOnlyOwnAbandonedTempOnMaintenance(t *testing.T) 
 
 func TestUnifiedSnapshotRejectsSameSizeSameStampLegacyReplacement(t *testing.T) {
 	ctx := context.Background()
-	s := New(t.TempDir())
+	s := New(privateTempDir(t))
 	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	legacyOwnedRecord(t, s, 93, receiptFixtureMeta(), "network.offline", now)

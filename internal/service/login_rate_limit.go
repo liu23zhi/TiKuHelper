@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"net"
 	"strings"
@@ -12,7 +13,18 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+var loginAttemptShardLocks [64]sync.Mutex
+
+func loginAttemptShardLock(scope string, subjectKey string) *sync.Mutex {
+	hasher := fnv.New32a()
+	_, _ = hasher.Write([]byte(scope))
+	_, _ = hasher.Write([]byte{0})
+	_, _ = hasher.Write([]byte(subjectKey))
+	return &loginAttemptShardLocks[hasher.Sum32()%uint32(len(loginAttemptShardLocks))]
+}
 
 // 两套登录限流（45-*.md §0.1.4 Q63 定稿）。
 //
@@ -605,56 +617,83 @@ func RecordLoginFailureWithDB(db *gorm.DB, policy LoginRateLimitPolicy, subjectK
 		return result, nil
 	}
 
-	var row entity.LoginAttempt
-	err := db.Where("scope = ? AND subject_key = ?", policy.Scope, subjectKey).First(&row).Error
-	switch {
-	case errors.Is(err, gorm.ErrRecordNotFound):
-		row = entity.LoginAttempt{Scope: policy.Scope, SubjectKey: subjectKey}
-	case err != nil:
-		logger.SysWarn("读取登录失败计数失败，本次不计入：" + err.Error())
-		return result, nil
-	}
+	lock := loginAttemptShardLock(policy.Scope, subjectKey)
+	lock.Lock()
+	defer lock.Unlock()
 
 	windowDuration := time.Duration(policy.WindowMinutes) * time.Minute
-	// 窗口过期 → 重新开始计数（不是累加）。
-	if row.WindowStart == nil || now.Sub(*row.WindowStart) > windowDuration {
-		row.FailCount = 1
-		start := now
-		row.WindowStart = &start
-	} else {
-		row.FailCount++
-	}
+	txErr := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		var row entity.LoginAttempt
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("scope = ? AND subject_key = ?", policy.Scope, subjectKey).
+			First(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			seed := entity.LoginAttempt{
+				Scope:      policy.Scope,
+				SubjectKey: subjectKey,
+				FailCount:  0,
+				UpdatedAt:  now,
+			}
+			if createErr := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&seed).Error; createErr != nil {
+				return createErr
+			}
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("scope = ? AND subject_key = ?", policy.Scope, subjectKey).
+				First(&row).Error
+		}
+		if err != nil {
+			return err
+		}
 
-	if row.FailCount >= policy.MaxAttempts {
-		until := now.Add(time.Duration(policy.LockoutMinutes) * time.Minute)
-		row.LockedUntil = &until
-		// 触发锁定后把连续失败计数归零：锁定期满后从 0 重新累计，
-		// 否则期满后第一次失败就会立刻再次锁定（等于永久锁死）。
-		row.FailCount = 0
-		start := now
-		row.WindowStart = &start
-		logger.SysWarn(fmt.Sprintf("登录限流触发锁定：scope=%s subject=%s 阈值=%d 时长=%d分钟",
-			policy.Scope, maskLoginSubjectKey(policy.Scope, subjectKey), policy.MaxAttempts, policy.LockoutMinutes))
-		result.Locked = true
-		result.Until = until
-		result.Remaining = time.Duration(policy.LockoutMinutes) * time.Minute
-	}
+		// 窗口过期 → 重新开始计数（不是累加）。
+		if row.WindowStart == nil || now.Sub(*row.WindowStart) > windowDuration {
+			row.FailCount = 1
+			start := now
+			row.WindowStart = &start
+		} else {
+			row.FailCount++
+		}
 
-	if saveErr := db.Save(&row).Error; saveErr != nil {
-		// 复合主键冲突（并发首次插入）：重试一次更新路径。
-		if retryErr := db.Model(&entity.LoginAttempt{}).
+		triggered := false
+		var lockedUntil time.Time
+		if row.FailCount >= policy.MaxAttempts {
+			lockedUntil = now.Add(time.Duration(policy.LockoutMinutes) * time.Minute)
+			row.LockedUntil = &lockedUntil
+			// 触发锁定后把连续失败计数归零：锁定期满后从 0 重新累计，
+			// 否则期满后第一次失败就会立刻再次锁定（等于永久锁死）。
+			row.FailCount = 0
+			start := now
+			row.WindowStart = &start
+			triggered = true
+		}
+
+		if err := tx.Model(&entity.LoginAttempt{}).
 			Where("scope = ? AND subject_key = ?", policy.Scope, subjectKey).
 			Updates(map[string]any{
 				"fail_count":   row.FailCount,
 				"window_start": row.WindowStart,
 				"locked_until": row.LockedUntil,
 				"updated_at":   now,
-			}).Error; retryErr != nil {
-			logger.SysWarn("写入登录失败计数失败：" + retryErr.Error())
-			return result, retryErr
+			}).Error; err != nil {
+			return err
 		}
+
+		result.FailCount = row.FailCount
+		if triggered {
+			result.Locked = true
+			result.Until = lockedUntil
+			result.Remaining = time.Duration(policy.LockoutMinutes) * time.Minute
+		}
+		return nil
+	})
+	if txErr != nil {
+		logger.SysWarn("写入登录失败计数失败：" + txErr.Error())
+		return result, txErr
 	}
-	result.FailCount = row.FailCount
+	if result.Locked {
+		logger.SysWarn(fmt.Sprintf("登录限流触发锁定：scope=%s subject=%s 阈值=%d 时长=%d分钟",
+			policy.Scope, maskLoginSubjectKey(policy.Scope, subjectKey), policy.MaxAttempts, policy.LockoutMinutes))
+	}
 	return result, nil
 }
 
@@ -673,6 +712,9 @@ func ClearLoginAttemptsOnSuccessWithDB(db *gorm.DB, policy LoginRateLimitPolicy,
 	if !db.Migrator().HasTable(entity.TableNameLoginAttempt) {
 		return nil
 	}
+	lock := loginAttemptShardLock(policy.Scope, subjectKey)
+	lock.Lock()
+	defer lock.Unlock()
 	return db.Model(&entity.LoginAttempt{}).
 		Where("scope = ? AND subject_key = ?", policy.Scope, subjectKey).
 		Updates(map[string]any{
@@ -694,6 +736,9 @@ func ClearLoginAttemptsFullyWithDB(db *gorm.DB, scope string, subjectKey string)
 	if !db.Migrator().HasTable(entity.TableNameLoginAttempt) {
 		return nil
 	}
+	lock := loginAttemptShardLock(scope, subjectKey)
+	lock.Lock()
+	defer lock.Unlock()
 	return db.Where("scope = ? AND subject_key = ?", scope, subjectKey).
 		Delete(&entity.LoginAttempt{}).Error
 }

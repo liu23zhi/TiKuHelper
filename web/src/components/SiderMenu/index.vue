@@ -324,8 +324,9 @@ export default defineComponent({
     });
     const isAdmin = computed(() => isAdminUser(props.currentUser));
     const accountBanned = computed(() => String(props.currentUser?.status || '').toLowerCase() === 'banned');
+    const restrictedRecoveryRoutes = new Set(['blacklist', 'whitelist', 'user-bans', 'device-admin'])
     const reviewRebateEnabled = useReviewRebateAvailability(() =>
-      props.currentUser?.adminEntry && route.name === 'blacklist' ? null : props.currentUser);
+      props.currentUser?.adminEntry && restrictedRecoveryRoutes.has(String(route.name || '')) ? null : props.currentUser);
     const visibleMenuItems = computed(() => {
       if (accountBanned.value) return USER_MENU_ITEMS.filter(item => item.key === 'tickets');
       const items = isAdmin.value ? ADMIN_MENU_ITEMS : USER_MENU_ITEMS;

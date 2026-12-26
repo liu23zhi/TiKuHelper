@@ -759,7 +759,7 @@ func updateSystemSettingDetailInTx(db *gorm.DB, input UpdateSystemSettingInput) 
 		remark string
 	}{
 		{SiteNameSettingKey, normalized.SiteName, "网站名称"},
-		{NewUserBonusAmountSettingKey, strconv.FormatFloat(normalized.NewUserBonusAmount, 'f', 2, 64), "新用户默认赠送金额"},
+		{NewUserBonusAmountSettingKey, strconv.FormatFloat(normalized.NewUserBonusAmount, 'f', -1, 64), "新用户默认赠送金额"},
 		{PaymentProviderSettingKey, normalizePaymentProvider(DefaultPaymentProvider), "支付提供方"},
 		{EPayVersionSettingKey, normalized.EPayVersion, "易支付接口版本"},
 		{EPayGatewayURLSettingKey, normalized.EPayGatewayURL, "易支付网关地址"},

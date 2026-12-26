@@ -47,7 +47,7 @@ func UploadClientStatusReport(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_status_report"})
 		return
 	}
-	_, device, valid := middleware.DiagnosticStatusTransportQuery(c.Request)
+	mode, device, valid := middleware.DiagnosticStatusTransportQuery(c.Request)
 	if !valid {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_mode"})
 		return
@@ -64,6 +64,7 @@ func UploadClientStatusReport(c *gin.Context) {
 	if !ok {
 		return
 	}
+	store.Scope = mode
 	var accepted bool
 	err := store.WithDiagnosticStatusConsent(cred, func(int32, string) error { return nil })
 	if errors.Is(err, service.ErrDiagnosticConsent) {

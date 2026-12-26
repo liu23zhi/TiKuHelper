@@ -30,7 +30,7 @@ func diagnosticFiles(t *testing.T, root string) []string {
 }
 
 func TestStartOnlyRegistersUntilFirstRealEvent(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	st := New(dir)
 	st.now = func() time.Time { return now }
@@ -104,7 +104,7 @@ func TestStartOnlyRegistersUntilFirstRealEvent(t *testing.T) {
 }
 
 func TestPendingRegistrationsExpireWithoutDuplicateRefreshAndDisableClears(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	st := New(dir)
 	st.now = func() time.Time { return now }
@@ -142,7 +142,7 @@ func TestPendingRegistrationsExpireWithoutDuplicateRefreshAndDisableClears(t *te
 
 func TestPendingAdmissionsAreBoundedAndFreedOnWrite(t *testing.T) {
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
-	st := New(t.TempDir())
+	st := New(privateTempDir(t))
 	st.now = func() time.Time { return now }
 	s := testSession("fixture-device", launchA)
 	for owner := int32(1); owner <= 4096; owner++ {
@@ -165,7 +165,7 @@ func TestPendingAdmissionsAreBoundedAndFreedOnWrite(t *testing.T) {
 }
 
 func TestFailedFirstWriteKeepsPendingWithoutPublishingPartialFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	st := New(dir)
 	st.now = func() time.Time { return now }
@@ -199,7 +199,7 @@ func TestFailedFirstWriteKeepsPendingWithoutPublishingPartialFile(t *testing.T) 
 }
 
 func TestPendingIsScopedToOwnerModeDeviceBrowserAndLaunch(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	st := New(dir)
 	st.now = func() time.Time { return now }
@@ -231,7 +231,7 @@ func TestPendingIsScopedToOwnerModeDeviceBrowserAndLaunch(t *testing.T) {
 }
 
 func TestSegmentsRotateBySizeAndAgeWithinSameLaunch(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	st := New(dir)
 	st.now = func() time.Time { return now }
@@ -264,7 +264,7 @@ func TestSegmentsRotateBySizeAndAgeWithinSameLaunch(t *testing.T) {
 }
 
 func TestLegacyNativeLogsShareCapacityWithNewLayout(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	s := Session{Mode: ModeBrowser, Version: "1.2.3", DeviceID: "old:host.with-punctuation", BrowserID: "old:instance", LaunchID: launchA}
 	device := fmt.Sprintf("h%x", sha256.Sum256([]byte(s.DeviceID)))
@@ -307,7 +307,7 @@ func TestLegacyNativeLogsShareCapacityWithNewLayout(t *testing.T) {
 }
 
 func TestBrowserFilenameSeparatesIdentityDelimiters(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	st := New(dir)
 	st.now = func() time.Time { return now }

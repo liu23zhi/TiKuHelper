@@ -15,20 +15,22 @@ const emptyPage = () => ({ data: [], total: 0, page: 1, pageSize: 20 })
 let policy = emptyRules()
 let rebates = []
 let giftPage = emptyPage()
+let giftStatus = 200
 let giftSources = []
 const calls = [], mounts = []
 axios.defaults.adapter = config => {
   const { method, url } = config
   const data = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
   calls.push({ method, url, data, params: config.params })
-  let body
+  let body, status = 200
   if (url === ruleURL) {
     if (method === 'put') policy = structuredClone(data)
     body = structuredClone(policy)
   } else if (url === '/api/admin/referral-rebates') {
     body = { ...emptyPage(), data: rebates, total: rebates.length, summary: { pendingAmount: 4, settledAmount: 6 } }
   } else if (url === '/api/admin/gift-records') {
-    body = giftPage
+    status = giftStatus
+    body = status === 200 ? giftPage : { message: '赠送记录服务暂时不可用' }
   } else if (url === '/api/admin/gift-records/sources') {
     body = { data: giftSources }
   } else if (url === '/api/user/referral') {
@@ -36,7 +38,7 @@ axios.defaults.adapter = config => {
   } else {
     throw new Error('Unexpected referral fixture request: ' + method + ' ' + url)
   }
-  return Promise.resolve({ status: 200, data: body, headers: {}, config, request: { memoryOnly: true } })
+  return Promise.resolve({ status, data: body, headers: {}, config, request: { memoryOnly: true } })
 }
 
 const Rebates = require('../../src/pages/ReferralRebates/index.vue')
@@ -70,6 +72,7 @@ afterEach(async () => {
   policy = emptyRules()
   rebates = []
   giftPage = emptyPage()
+  giftStatus = 200
   giftSources = []
 })
 
@@ -179,4 +182,34 @@ test('my referral keeps the invite code when automatic rules are off and does no
   assert.equal(wrapper.get('[data-invite-code]').text(), 'REFCODE8')
   assert.match(wrapper.text(), /自动返佣未开启/)
   assert.doesNotMatch(wrapper.text(), /25\.123%|该比例/)
+})
+
+test('gift records paginate beyond page 1 without resetting, reset only on pageSize change, and clear failure banner on retry', async () => {
+  giftStatus = 400
+  const wrapper = await open(Rebates)
+  assert.match(wrapper.text(), /赠送记录读取失败/)
+
+  giftStatus = 200
+  giftPage = { ...emptyPage(), total: 60, page: 1, pageSize: 20 }
+  const retryButton = wrapper.findAll('button').find(btn => btn.text().replace(/\s/g, '') === '重试读取')
+  assert.ok(retryButton, 'gift failure alert offers retry button')
+  await retryButton.trigger('click')
+  await settle()
+  assert.doesNotMatch(wrapper.text(), /赠送记录读取失败/, 'failure banner clears after successful retry')
+
+  const giftTable = wrapper.findAllComponents(Antd.Table)[0]
+  assert.ok(giftTable)
+  giftTable.vm.$emit('change', { current: 2, pageSize: 20 })
+  await settle()
+  assert.deepEqual(
+    { page: calls.filter(c => c.url === '/api/admin/gift-records').at(-1).params.page, pageSize: calls.filter(c => c.url === '/api/admin/gift-records').at(-1).params.pageSize },
+    { page: 2, pageSize: 20 },
+  )
+
+  giftTable.vm.$emit('change', { current: 2, pageSize: 50 })
+  await settle()
+  assert.deepEqual(
+    { page: calls.filter(c => c.url === '/api/admin/gift-records').at(-1).params.page, pageSize: calls.filter(c => c.url === '/api/admin/gift-records').at(-1).params.pageSize },
+    { page: 1, pageSize: 50 },
+  )
 })

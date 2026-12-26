@@ -101,11 +101,14 @@ func ensureUserReferralAttributionColumns(db *gorm.DB) error {
 		logger.SysLog("已为 users 补上 invited_at 列")
 	}
 	// 归因查询按 invited_by_user_id 过滤（统计一级受邀人数），补一个索引。
+	// MySQL 8.0 不支持 CREATE INDEX IF NOT EXISTS，因此先用 HasIndex 判重再执行标准 CREATE INDEX。
 	if !db.Migrator().HasIndex(entity.TableNameUser, "idx_users_invited_by_user_id") {
-		if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_users_invited_by_user_id ON " +
+		if err := db.Exec("CREATE INDEX idx_users_invited_by_user_id ON " +
 			entity.TableNameUser + " (invited_by_user_id)").Error; err != nil {
-			// 索引建不出来只影响统计性能，不影响正确性 —— 记日志继续。
-			logger.SysLog(fmt.Sprintf("创建 users.invited_by_user_id 索引失败（不影响功能）：%v", err))
+			if !db.Migrator().HasIndex(entity.TableNameUser, "idx_users_invited_by_user_id") {
+				// 索引建不出来只影响统计性能，不影响正确性 —— 记日志继续。
+				logger.SysLog(fmt.Sprintf("创建 users.invited_by_user_id 索引失败（不影响功能）：%v", err))
+			}
 		}
 	}
 	return nil

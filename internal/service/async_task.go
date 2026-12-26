@@ -628,18 +628,26 @@ func (m *AsyncTaskManager) CleanupExpiredTasks(now time.Time) (int, error) {
 	if len(expired) == 0 {
 		return 0, nil
 	}
-	ids := make([]int64, 0, len(expired))
+	deleted := 0
 	for _, task := range expired {
-		ids = append(ids, task.ID)
-	}
-	if err := m.asyncDB().Where("id IN ?", ids).Delete(&entity.AsyncTask{}).Error; err != nil {
-		return 0, fmt.Errorf("删除过期任务失败: %w", err)
-	}
-	// 行删成功后清文件；失败只记日志（行是权威记录，文件残留只是占盘）。
-	for _, task := range expired {
+		// 条件删除必须再次约束 status <> 'running' 与 expires_at <= now：
+		// 若某行在 Find 之后已被 worker 抢占进入 running（或被续期），
+		// 不得删行也不得删它的 SourcePath / FilePath。
+		res := m.asyncDB().
+			Where("id = ? AND status <> ? AND expires_at IS NOT NULL AND expires_at <= ?",
+				task.ID, entity.AsyncTaskStatusRunning, now).
+			Delete(&entity.AsyncTask{})
+		if res.Error != nil {
+			return deleted, fmt.Errorf("删除过期任务失败: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			continue
+		}
+		deleted++
+		// 行删成功后清文件；失败只记日志（行是权威记录，文件残留只是占盘）。
 		m.removeTaskFiles(task)
 	}
-	return len(expired), nil
+	return deleted, nil
 }
 
 // removeTaskFiles 删除任务关联的源文件 / 结果文件 / 错误报告。

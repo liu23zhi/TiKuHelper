@@ -82,7 +82,7 @@ func scriptAuthorizationWindow(db *gorm.DB, input ConfigureScriptShortAuthorizat
 	return starts, expires, nil
 }
 
-func scriptLauncherAuthorizationView(script entity.UserScript) *ScriptShortAuthorizationView {
+func scriptLauncherAuthorizationView(script entity.UserScript, settings ...ScriptDomainSettings) *ScriptShortAuthorizationView {
 	view := &ScriptShortAuthorizationView{Address: BuildScriptCommandURL(script), StartsAt: script.LauncherStartsAt, ExpiresAt: script.LauncherExpiresAt, MaxUses: script.LauncherMaxUses, UsedCount: script.LauncherUsedCount}
 	view.Status, view.Windows = storedScriptAuthorizationStatus(script, false, time.Now())
 	if script.LauncherNeedsReplacement {
@@ -91,6 +91,7 @@ func scriptLauncherAuthorizationView(script entity.UserScript) *ScriptShortAutho
 	}
 	if view.Status == "active" || view.Status == "scheduled" || view.Status == "paused" {
 		view.Command = BuildScriptCommand(script)
+		view.HTACommand = BuildScriptHTACommand(script, settings...)
 	}
 	return view
 }
@@ -134,10 +135,17 @@ func ConfigureScriptLauncherAuthorizationWithDB(db *gorm.DB, operator entity.Use
 		if err := tx.Model(&script).Updates(updates).Error; err != nil {
 			return err
 		}
+		if tx.Migrator().HasTable(&entity.ScriptExchangeToken{}) {
+			if err := tx.Model(&entity.ScriptExchangeToken{}).
+				Where("script_id = ? AND purpose = ? AND used_at IS NULL AND launch_address = ''", script.ID, "exchange").
+				Update("expires_at", time.Now()).Error; err != nil {
+				return err
+			}
+		}
 		if err := tx.First(&script, script.ID).Error; err != nil {
 			return err
 		}
-		result = *scriptLauncherAuthorizationView(script)
+		result = *scriptLauncherAuthorizationView(script, scriptDisplaySettings(tx))
 		result.LinkRevision = scriptLinkRevision(script)
 		return nil
 	})

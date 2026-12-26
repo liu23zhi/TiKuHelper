@@ -1392,8 +1392,8 @@ func applyBillingRecordFilters(query *gorm.DB, filter BillingRecordListQuery, in
 		appendDirect("billing_records.created_at < ?", filter.CreatedTo)
 	}
 
-	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），见 util.BuildInstrCondition。
-	condition, args := util.BuildInstrCondition(filter.Keyword,
+	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），按数据库方言输出 INSTR / STRPOS。
+	condition, args := util.BuildInstrConditionForDB(query, filter.Keyword,
 		"COALESCE(billing_users.username, '')",
 		"COALESCE(billing_records.provider, '')",
 		"COALESCE(billing_records.model_name, '')",
@@ -1435,7 +1435,7 @@ func applyBillingRecordFilters(query *gorm.DB, filter BillingRecordListQuery, in
 		groupFilterArgs = append(groupFilterArgs, filter.CreatedTo)
 	}
 
-	groupCondition, keywordGroupArgs := util.BuildInstrCondition(filter.Keyword,
+	groupCondition, keywordGroupArgs := util.BuildInstrConditionForDB(query, filter.Keyword,
 		"COALESCE(matching_billing_users.username, '')",
 		"COALESCE(matching_records.provider, '')",
 		"COALESCE(matching_records.model_name, '')",

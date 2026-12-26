@@ -40,16 +40,19 @@ func TestScriptAuthorizationSettingsHTTPAllowsUsersToReadAndAdminsToUpdate(t *te
 		}
 		return res
 	}
-	assertPolicy := func(response *httptest.ResponseRecorder, full, short bool) {
+	assertPolicy := func(response *httptest.ResponseRecorder, full, short, htaHTTP bool) {
 		t.Helper()
 		var actual struct {
 			AllowFullNeverExpire  *bool `json:"allowFullNeverExpire"`
 			AllowShortNeverExpire *bool `json:"allowShortNeverExpire"`
+			AllowHTAHTTP          *bool `json:"allowHtaHttp"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &actual); err != nil {
 			t.Fatal(err)
 		}
-		if actual.AllowFullNeverExpire == nil || *actual.AllowFullNeverExpire != full || actual.AllowShortNeverExpire == nil || *actual.AllowShortNeverExpire != short {
+		if actual.AllowFullNeverExpire == nil || *actual.AllowFullNeverExpire != full ||
+			actual.AllowShortNeverExpire == nil || *actual.AllowShortNeverExpire != short ||
+			actual.AllowHTAHTTP == nil || *actual.AllowHTAHTTP != htaHTTP {
 			t.Fatalf("wrong policy response: %s", response.Body.String())
 		}
 	}
@@ -57,13 +60,13 @@ func TestScriptAuthorizationSettingsHTTPAllowsUsersToReadAndAdminsToUpdate(t *te
 	const formats = "/api/script-domain-formats"
 	call(http.MethodGet, formats, "", http.StatusUnauthorized)
 	actor = &user
-	assertPolicy(call(http.MethodGet, formats, "", http.StatusOK), true, false)
+	assertPolicy(call(http.MethodGet, formats, "", http.StatusOK), true, false, false)
 	call(http.MethodGet, settings, "", http.StatusForbidden)
 	call(http.MethodPut, settings, `{"allowFullNeverExpire":false}`, http.StatusForbidden)
 	actor = &admin
-	assertPolicy(call(http.MethodGet, settings, "", http.StatusOK), true, false)
-	assertPolicy(call(http.MethodPut, settings, `{"allowShortNeverExpire":true}`, http.StatusOK), true, true)
-	assertPolicy(call(http.MethodPut, settings, `{"allowFullNeverExpire":false}`, http.StatusOK), false, true)
+	assertPolicy(call(http.MethodGet, settings, "", http.StatusOK), true, false, false)
+	assertPolicy(call(http.MethodPut, settings, `{"allowShortNeverExpire":true}`, http.StatusOK), true, true, false)
+	assertPolicy(call(http.MethodPut, settings, `{"allowFullNeverExpire":false,"allowHtaHttp":true}`, http.StatusOK), false, true, true)
 	actor = &user
-	assertPolicy(call(http.MethodGet, formats, "", http.StatusOK), false, true)
+	assertPolicy(call(http.MethodGet, formats, "", http.StatusOK), false, true, true)
 }

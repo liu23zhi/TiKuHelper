@@ -218,18 +218,18 @@ func CreateTicketRefundWithDB(db *gorm.DB, actor entity.User, input CreateTicket
 		SignatureAttachmentID: input.SignatureAttachmentID,
 	}
 	err := ticketRefundTransaction(db, func(tx *gorm.DB) error {
+		// Canonical FOR UPDATE lock order across all refund and recharge paths:
+		// users (owner) first, then recharge_orders / ticket_refunds.
+		freshActor, err := ticketRefundActor(tx, actor.ID, false, true)
+		if err != nil {
+			return err
+		}
 		var order entity.RechargeOrder
 		if input.OrderID != nil {
-			// Match the recharge callback's lock order: order, then user.
-			var err error
 			order, err = lockTicketRefundOrder(tx, actor.ID, *input.OrderID)
 			if err != nil {
 				return err
 			}
-		}
-		freshActor, err := ticketRefundActor(tx, actor.ID, false, true)
-		if err != nil {
-			return err
 		}
 		if err := validateRefundAttachmentsInTx(tx, freshActor, input, &row, now); err != nil {
 			return err
@@ -422,6 +422,10 @@ func CreateTicketRefundsForOrdersWithDB(db *gorm.DB, actor entity.User, input Cr
 
 	created := make([]entity.TicketRefund, 0, len(plan))
 	err = ticketRefundTransaction(db, func(tx *gorm.DB) error {
+		// Canonical lock order: acquire the owner user row lock before any order locks.
+		if _, err := ticketRefundActor(tx, actor.ID, false, true); err != nil {
+			return err
+		}
 		for _, item := range plan {
 			one := input
 			one.OrderIDs = nil
@@ -1054,7 +1058,12 @@ func changeTicketRefundWithDB(db *gorm.DB, admin entity.User, id int64, mutate f
 		if _, err := ticketRefundActor(tx, admin.ID, true, false); err != nil {
 			return err
 		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&row).Error; err != nil {
+		// Resolve the immutable owner before locking so every refund/recharge
+		// transaction acquires users(user_id) FOR UPDATE before ticket_refunds
+		// and recharge_orders, eliminating AB-BA deadlocks.
+		var owner struct{ UserID int32 }
+		if err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.TicketRefund{}).
+			Select("user_id").Where("id = ?", id).Take(&owner).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrTicketRefundNotFound
 			}
@@ -1063,8 +1072,19 @@ func changeTicketRefundWithDB(db *gorm.DB, admin entity.User, id int64, mutate f
 		// A successful line can affect entitlement while its siblings are still
 		// pending, before finalization touches the wallet. Serialize these writes
 		// with the same owner row as credits, debits, corrections and rebuilds.
-		if err := lockEffectiveOwner(tx, row.UserID); err != nil {
+		if err := lockEffectiveOwner(tx, owner.UserID); err != nil {
 			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&row).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrTicketRefundNotFound
+			}
+			return err
+		}
+		if row.UserID != owner.UserID {
+			if err := lockEffectiveOwner(tx, row.UserID); err != nil {
+				return err
+			}
 		}
 		return mutate(tx, &row)
 	})

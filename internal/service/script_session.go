@@ -353,6 +353,14 @@ func DownloadScriptVersionByRunSessionWithDB(db *gorm.DB, shortCode, authorizati
 // ticket without consuming it. The executable must redeem the ticket after it
 // starts, once it has generated and can present its identity code.
 func DownloadScriptVersionByActivationTokenWithDB(db *gorm.DB, shortCode, activationToken string) (entity.ScriptVersion, error) {
+	return downloadScriptVersionByActivationTokenWithDB(db, shortCode, activationToken, false, false)
+}
+
+func DownloadScriptVersionByActivationTokenWithTransportDB(db *gorm.DB, shortCode, activationToken string, plainPublicHTTP, htaFormat bool) (entity.ScriptVersion, error) {
+	return downloadScriptVersionByActivationTokenWithDB(db, shortCode, activationToken, plainPublicHTTP, htaFormat)
+}
+
+func downloadScriptVersionByActivationTokenWithDB(db *gorm.DB, shortCode, activationToken string, plainPublicHTTP, htaFormat bool) (entity.ScriptVersion, error) {
 	shortCode = strings.TrimSpace(shortCode)
 	activationToken = strings.TrimSpace(activationToken)
 	if shortCode == "" || activationToken == "" {
@@ -367,6 +375,9 @@ func DownloadScriptVersionByActivationTokenWithDB(db *gorm.DB, shortCode, activa
 	}
 	if activation.UsedAt != nil || !time.Now().Before(activation.ExpiresAt) {
 		return entity.ScriptVersion{}, ErrScriptTokenInvalid
+	}
+	if plainPublicHTTP && (!htaFormat || !activation.HTAHTTP || !AllowHTAHTTPWithDB(db)) {
+		return entity.ScriptVersion{}, ErrScriptLauncherHTTPSRequired
 	}
 	var script entity.UserScript
 	if err := db.Session(&gorm.Session{NewDB: true}).Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", activation.ScriptID, shortCode, true).First(&script).Error; err != nil {

@@ -16,8 +16,9 @@ RUN go mod download
 COPY . .
 # builder1 的 `npm run build` 产出在 /build/dist，复制到 go:embed 读取的目录。
 #
-# 注意 COPY . . 会把宿主机的 cmd/adapter-service/dist/ 也带进来（如果本地构建过），
-# 所以这一行是**覆盖**而不是「补上」；体积上也只可能变小（宿主的可能含旧哈希文件）。
+# Docker 的 COPY --from 对目标目录执行合并而非清空覆盖；即使 .dockerignore 已排除
+# 宿主机 cmd/adapter-service/dist/*，此处仍先清空再复制，确保不残留旧哈希文件。
+RUN rm -rf ./cmd/adapter-service/dist
 COPY --from=builder1 /build/dist ./cmd/adapter-service/dist
 
 # 构建期自证：go:embed 缺文件时 go build 依然 exit 0（只是嵌入空目录），

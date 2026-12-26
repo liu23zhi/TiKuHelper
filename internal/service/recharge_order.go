@@ -424,8 +424,8 @@ func applyRechargeOrderFilters(query *gorm.DB, filter RechargeOrderListQuery, ef
 		query = query.Where("recharge_orders.payment_provider = ?", provider)
 	}
 
-	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），见 util.BuildInstrCondition。
-	condition, args := util.BuildInstrCondition(filter.Keyword,
+	// 关键词按「纯子串」匹配（不使用 LIKE 通配符），按数据库方言输出 INSTR / STRPOS。
+	condition, args := util.BuildInstrConditionForDB(query, filter.Keyword,
 		"COALESCE(recharge_orders.order_no, '')",
 		"COALESCE(recharge_orders.third_party_order_no, '')",
 		"COALESCE(users.username, '')",
@@ -658,7 +658,21 @@ func HandleRechargePaymentNotifyWithDB(db *gorm.DB, values url.Values) (bool, er
 	paidAmount := normalizeRechargeAmount(parseRechargeAmount(values.Get("money")))
 	var settledAudit *AccountAuditEvent
 
+	// Resolve the immutable order owner outside the transaction so we do not
+	// establish an early REPEATABLE READ snapshot before acquiring locks, then
+	// follow the canonical lock order: users(user_id) first, recharge_orders second.
+	var owner struct{ UserID int32 }
+	if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.RechargeOrder{}).
+		Select("user_id").Where("order_no = ?", orderNo).First(&owner).Error; err != nil {
+		return false, err
+	}
+
 	err = db.Transaction(func(tx *gorm.DB) error {
+		if owner.UserID > 0 {
+			if err := lockEffectiveOwner(tx, owner.UserID); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 		var order entity.RechargeOrder
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("order_no = ?", orderNo).First(&order).Error; err != nil {
 			return err
@@ -1146,8 +1160,28 @@ func UpdateRechargeOrderStatusWithDB(db *gorm.DB, actor entity.User, orderID int
 		return entity.RechargeOrder{}, err
 	}
 
+	// Resolve immutable owner outside the transaction to avoid pinning an early
+	// REPEATABLE READ snapshot before locking, then enforce canonical lock order:
+	// users(user_id) first, recharge_orders second.
+	var owner struct{ UserID int32 }
+	if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.RechargeOrder{}).
+		Select("user_id").Where("id = ?", orderID).Take(&owner).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return entity.RechargeOrder{}, ErrRechargeOrderStatusInvalid
+		}
+		return entity.RechargeOrder{}, err
+	}
+
 	var updated entity.RechargeOrder
 	err = db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		ownerLocked := false
+		if owner.UserID > 0 {
+			if err := lockEffectiveOwner(tx, owner.UserID); err == nil {
+				ownerLocked = true
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 		var order entity.RechargeOrder
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", orderID).Take(&order).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1182,8 +1216,10 @@ func UpdateRechargeOrderStatusWithDB(db *gorm.DB, actor entity.User, orderID int
 				return ErrRechargeSettlementReviewRequired
 			}
 		}
-		if err := lockEffectiveOwner(tx, order.UserID); err != nil {
-			return err
+		if !ownerLocked || order.UserID != owner.UserID {
+			if err := lockEffectiveOwner(tx, order.UserID); err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(&entity.RechargeOrder{}).Where("id = ?", orderID).Update("status", target).Error; err != nil {
 			return err

@@ -801,15 +801,27 @@ export default defineComponent({
         return
       }
       const result = await this.showQuestionPrompt({
-        icon: 'warning', title: '批量删除题目', text: `确定删除已选的 ${ids.length} 道题目？此操作不可撤销。`,
-        showCancelButton: true, confirmButtonText: '确定删除', cancelButtonText: '取消',
-        heightAuto: false, scrollbarPadding: false,
+        icon: 'warning',
+        title: '批量删除题目',
+        text: `确定删除已选的 ${ids.length} 道题目？归档后可在归档列表恢复。`,
+        input: 'text',
+        inputOptions: {
+          presets: ARCHIVE_REASON_PRESETS,
+        },
+        inputPlaceholder: '请填写删除原因（至少 2 个字符），或从下拉中选择',
+        inputValidator: value => validateArchiveReason(value),
+        showCancelButton: true,
+        confirmButtonText: '确定删除',
+        cancelButtonText: '取消',
+        heightAuto: false,
+        scrollbarPadding: false,
       }, isCurrent)
       if (!isCurrent() || !result?.isConfirmed) return
+      const reason = normalizeArchiveReason(result.value)
       try {
         for (const id of ids) {
           if (!isCurrent()) return
-          const res = await delQuestions({ id })
+          const res = await delQuestions({ id }, reason)
           if (!isCurrent()) return
           if (res?.status !== 200) {
             message.error(`题目 ${id} 删除失败`)
@@ -817,7 +829,7 @@ export default defineComponent({
           }
         }
         if (!isCurrent()) return
-        message.success(`成功删除 ${ids.length} 条题目`)
+        message.success(`成功归档 ${ids.length} 条题目`)
         this.resetSelectionState()
         await this.fetchData()
       } catch {

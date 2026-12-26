@@ -587,8 +587,9 @@ export default {
     }
 
     function clearGiftLoadFailure() {
-      if (giftFailureOwner()) { giftLoadFailure.value = null; giftFailureContextKey.value += 1 }
+      giftLoadFailure.value = null
       giftFailureOwner = () => false
+      giftFailureContextKey.value += 1
     }
 
     const loadGiftRecords = async () => {
@@ -658,15 +659,17 @@ export default {
     const onGiftTableChange = (pager) => {
       const current = readPositiveInt(pager?.current)
       const size = readPositiveInt(pager?.pageSize)
-      if (current) giftPagination.current = current
-      if (size) {
+      if (size && size !== giftPagination.pageSize) {
         giftPagination.pageSize = size
         giftPagination.current = 1
+      } else if (current) {
+        giftPagination.current = current
       }
       return loadGiftRecords()
     }
 
-    const isCurrentGiftFailure = () => Boolean(giftLoadFailure.value) && canManage()
+    const isCurrentGiftFailure = (source, context) => giftFailureOwner() && Boolean(source)
+      && source === giftLoadFailure.value && context === giftFailureContextKey.value
 
     // giftFailureMessage 是失败提示文案：与返佣明细同一套口径，便于用户理解
     // 「是整页挂了还是只有赠送记录挂了」。

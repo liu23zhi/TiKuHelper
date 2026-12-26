@@ -182,10 +182,13 @@ func ClosureRequest(c *gin.Context) {
 	}
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		// 申请路径不约束前置状态：账号能通过 Auth 就说明它当前是「可登录」状态，
-		// 而目标状态与前置状态无关（disabled 的账号根本进不来）。
-		return updateUserStatusInTx(tx, current.ID, userStatusClosurePending, "")
+		// 仅允许从正常启用态切入注销等待期，防止并发下覆盖管理员刚写入的 disabled/banned。
+		return updateUserStatusInTx(tx, current.ID, userStatusClosurePending, userStatusEnabled)
 	}); err != nil {
+		if errors.Is(err, errUserStatusChanged) {
+			c.JSON(400, gin.H{"message": "账号状态已变更，请刷新后重试"})
+			return
+		}
 		logger.SysError("设置注销等待状态失败: " + logger.RedactSecrets(err.Error()))
 		c.JSON(500, gin.H{"message": "申请注销失败"})
 		return
@@ -295,7 +298,11 @@ func updateUserStatusInTx(tx *gorm.DB, userID int32, toStatus, requireFrom strin
 	requireFrom = strings.TrimSpace(requireFrom)
 	query := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).Where("id = ?", userID)
 	if requireFrom != "" {
-		query = query.Where("status = ?", requireFrom)
+		if strings.EqualFold(requireFrom, userStatusEnabled) {
+			query = query.Where("(status = ? OR status = '')", userStatusEnabled)
+		} else {
+			query = query.Where("status = ?", requireFrom)
+		}
 	}
 	result := query.Updates(map[string]any{"status": toStatus})
 	if result.Error != nil {

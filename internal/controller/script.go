@@ -188,6 +188,7 @@ func ScriptDomainFormats(c *gin.Context) {
 		"reservedPrefixes":      service.ScriptReservedPrefixes(),
 		"allowFullNeverExpire":  settings.AllowFullNeverExpire,
 		"allowShortNeverExpire": settings.AllowShortNeverExpire,
+		"allowHtaHttp":          settings.AllowHTAHTTP,
 	})
 }
 
@@ -601,21 +602,29 @@ func ScriptBootstrap(c *gin.Context) {
 }
 
 // ScriptExchangeScript consumes a one-time exchange token and emits the final
-// PowerShell 2 launcher. It only carries the one-time activation ticket; the
-// long-lived dedicated access key is never returned to the client.
+// PowerShell 2 launcher (or JSON manifest when X-Script-Format: hta is sent).
+// It only carries the one-time activation ticket; the long-lived dedicated
+// access key is never returned to the client.
 func ScriptExchangeScript(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	db := scriptDB()
+	isHTA := isScriptHTAFormat(c)
+	plainPublicHTTP := !scriptRequestIsSecure(c) && !service.IsPrivateScriptHost(c.Request.Host)
+	if plainPublicHTTP && (!isHTA || !service.AllowHTAHTTPWithDB(db)) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 	token := scriptTokenFromRequest(c)
 	if token == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{"message": service.ErrScriptTokenRequired.Error()})
 		return
 	}
 	shortCode := c.Param("shortCode")
-	if err := service.PreflightScriptExchangeTokenWithDB(scriptDB(), shortCode, token); err != nil {
+	if err := service.PreflightScriptExchangeTokenWithTransportDB(db, shortCode, token, plainPublicHTTP, isHTA); err != nil {
 		writeScriptError(c, err, "脚本兑换令牌无效")
 		return
 	}
-	result, err := service.ExchangeScriptTokenWithDB(scriptDB(), shortCode, token)
+	result, err := service.ExchangeScriptTokenWithTransportDB(db, shortCode, token, plainPublicHTTP, isHTA)
 	if err != nil {
 		writeScriptError(c, err, "脚本兑换令牌无效")
 		return
@@ -660,6 +669,27 @@ func ScriptExchangeScript(c *gin.Context) {
 		return
 	}
 	encodedConfig := base64.StdEncoding.EncodeToString(config)
+	if isHTA {
+		digest, err := hex.DecodeString(result.ExecutableSHA256)
+		downloadOrigin := result.LaunchOrigin
+		allowHTTP := plainPublicHTTP && result.HTAHTTP && service.AllowHTAHTTPWithDB(db)
+		if allowHTTP {
+			downloadOrigin = service.ScriptHTADowngradeAddress(result.LaunchOrigin, true)
+		}
+		if err != nil || len(digest) != 32 || !service.ScriptHTAAddressAllowed(downloadOrigin, allowHTTP) || !strings.HasPrefix(result.DownloadURL, "/api/script-command/") {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "脚本客户端版本校验信息不可用"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"downloadUrl":     strings.TrimRight(downloadOrigin, "/") + result.DownloadURL,
+			"activationToken": result.ActivationToken,
+			"sha256":          strings.ToLower(result.ExecutableSHA256),
+			"bootstrapB64":    encodedConfig,
+			"debugMode":       debugMode,
+			"managed":         result.BillingMode != "",
+		})
+		return
+	}
 	content := buildScriptPayload(result.LaunchOrigin, shortCode, result.DownloadURL, result.ActivationToken, encodedConfig)
 	if result.BillingMode != "" {
 		content, err = buildManagedScriptPayload(result.LaunchOrigin, result.DownloadURL, result.ExecutableSHA256, result.ActivationToken, encodedConfig, debugMode)
@@ -740,6 +770,13 @@ func buildManagedScriptConfig(settings map[string]any) map[string]any {
 // older launchers, but its value is now always the activation ticket.
 func ScriptBinaryDownload(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	db := scriptDB()
+	isHTA := isScriptHTAFormat(c)
+	plainPublicHTTP := !scriptRequestIsSecure(c) && !service.IsPrivateScriptHost(c.Request.Host)
+	if plainPublicHTTP && (!isHTA || !service.AllowHTAHTTPWithDB(db)) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 	activationToken := strings.TrimSpace(c.GetHeader("X-Script-Activation"))
 	if activationToken == "" {
 		activationToken = strings.TrimSpace(c.GetHeader("X-Script-Key"))
@@ -747,7 +784,7 @@ func ScriptBinaryDownload(c *gin.Context) {
 	if activationToken == "" {
 		activationToken = strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer "))
 	}
-	version, err := service.DownloadScriptVersionByActivationTokenWithDB(scriptDB(), c.Param("shortCode"), activationToken)
+	version, err := service.DownloadScriptVersionByActivationTokenWithTransportDB(db, c.Param("shortCode"), activationToken, plainPublicHTTP, isHTA)
 	if err != nil {
 		writeScriptError(c, err, "脚本下载令牌无效")
 		return
@@ -755,13 +792,26 @@ func ScriptBinaryDownload(c *gin.Context) {
 	serveScriptEXE(c, version)
 }
 
+func isScriptHTAFormat(c *gin.Context) bool {
+	values := c.Request.Header.Values(service.ScriptFormatHeader)
+	return len(values) == 1 && values[0] == service.ScriptFormatHTA
+}
+
+func scriptRequestIsSecure(c *gin.Context) bool {
+	return c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey)
+}
+
 // ScriptPublicHostMiddleware handles the root of a wildcard host before the
 // embedded web app's static middleware gets a chance to serve index.html.
 func ScriptPublicHostMiddleware(c *gin.Context) {
-	if !c.GetBool(platformRootKey) && c.Request.URL.Path == "/" && c.FullPath() == "" &&
-		(c.Request.Method == http.MethodGet || explicitPublicScriptStart(c)) && servePublicScriptBootstrap(c) {
-		c.Abort()
-		return
+	if !c.GetBool(platformRootKey) && c.FullPath() == "" {
+		if (c.Request.URL.Path == "/" && (c.Request.Method == http.MethodGet || explicitPublicScriptStart(c))) ||
+			(c.Request.URL.Path == service.ScriptHTAPayloadSuffix && c.Request.Method == http.MethodGet) {
+			if servePublicScriptBootstrap(c) {
+				c.Abort()
+				return
+			}
+		}
 	}
 	c.Next()
 }
@@ -769,6 +819,16 @@ func ScriptPublicHostMiddleware(c *gin.Context) {
 // ScriptPublicPath is called from the web router's NoRoute handler for
 // public launchers using a path. Registered platform routes take precedence.
 func ScriptPublicPath(c *gin.Context) bool {
+	basePath, isHTA := service.StripScriptHTAPayloadSuffix(c.Request.URL.Path)
+	if isHTA || service.IsScriptHTAPayloadCandidatePath(c.Request.URL.Path) {
+		if c.Request.Method == http.MethodGet && isHTA && !service.IsReservedScriptEntryPath(basePath) && servePublicScriptBootstrap(c) {
+			return true
+		}
+		// Never leak SPA index.html for any /payload.hta request.
+		c.Header("Cache-Control", "no-store")
+		c.Status(http.StatusNotFound)
+		return true
+	}
 	if c.GetBool(platformRootKey) && c.Request.URL.Path == "/" && c.Request.Method == http.MethodGet {
 		return false
 	}
@@ -792,14 +852,33 @@ func ScriptPublicPath(c *gin.Context) bool {
 }
 
 func explicitPublicScriptStart(c *gin.Context) bool {
-	return c.Request.Method == http.MethodPost &&
-		c.GetHeader(service.ScriptStartHeader) == service.ScriptStartHeaderValue &&
-		(c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey) || service.IsPrivateScriptHost(c.Request.Host))
+	return explicitPublicScriptStartWithDB(scriptDB(), c)
+}
+
+func explicitPublicScriptStartWithDB(db *gorm.DB, c *gin.Context) bool {
+	if c.Request.Method != http.MethodPost || c.GetHeader(service.ScriptStartHeader) != service.ScriptStartHeaderValue {
+		return false
+	}
+	if scriptRequestIsSecure(c) || service.IsPrivateScriptHost(c.Request.Host) {
+		return true
+	}
+	return isScriptHTAFormat(c) && service.AllowHTAHTTPWithDB(db)
 }
 
 func servePublicScriptBootstrap(c *gin.Context) bool {
-	path := c.Request.URL.Path
-	if service.IsReservedScriptHostRoot(c.Request.Host, path) {
+	rawPath := c.Request.URL.Path
+	basePath, isHTAPath := service.StripScriptHTAPayloadSuffix(rawPath)
+	secure := scriptRequestIsSecure(c)
+	privateHost := service.IsPrivateScriptHost(c.Request.Host)
+	plainPublicHTTP := !secure && !privateHost
+	lookupHost := c.Request.Host
+	if plainPublicHTTP {
+		lookupHost = service.NormalizeScriptHTTPRequestHost(lookupHost)
+		if lookupHost == "" {
+			return false
+		}
+	}
+	if service.IsReservedScriptHostRoot(lookupHost, basePath) {
 		return false
 	}
 	db := scriptDB()
@@ -808,7 +887,42 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 	}
 	capability := strings.TrimSpace(c.GetHeader(service.ScriptLauncherHeader))
 	if c.Request.Method == http.MethodGet {
-		address, err := service.PublicScriptStartAddressWithDB(db, c.Request.Host, path, capability)
+		if isHTAPath {
+			if capability != "" || c.Request.URL.RawPath != "" || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery || service.IsReservedScriptEntryPath(basePath) {
+				return false
+			}
+			allowHTAHTTP := service.AllowHTAHTTPWithDB(db)
+			if plainPublicHTTP && !allowHTAHTTP {
+				return false
+			}
+			address, err := service.PublicScriptStartAddressWithDB(db, lookupHost, basePath, "")
+			if err != nil {
+				if err == service.ErrScriptNotFound {
+					return false
+				}
+				c.Header("Cache-Control", "no-store")
+				writeScriptError(c, err, "脚本入口暂不可用")
+				return true
+			}
+			startAddress := address
+			if plainPublicHTTP {
+				startAddress = service.ScriptHTADowngradeAddress(address, true)
+				if !strings.HasPrefix(startAddress, "http://") {
+					return false
+				}
+			}
+			hta := buildPublicScriptHTA(startAddress, plainPublicHTTP && allowHTAHTTP)
+			if hta == "" {
+				return false
+			}
+			c.Set(logger.ScriptEntryLogKey, true)
+			c.Header("Cache-Control", "private, no-cache")
+			c.Header("Referrer-Policy", "no-referrer")
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Data(http.StatusOK, "application/hta; charset=utf-8", []byte(hta))
+			return true
+		}
+		address, err := service.PublicScriptStartAddressWithDB(db, c.Request.Host, rawPath, capability)
 		if err != nil {
 			if err == service.ErrScriptNotFound {
 				return false
@@ -824,8 +938,25 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildPublicScriptStart(address, capability)))
 		return true
 	}
-	if !explicitPublicScriptStart(c) || c.Request.URL.RawPath != "" || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
+	if isHTAPath || !explicitPublicScriptStartWithDB(db, c) || c.Request.URL.RawPath != "" || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
 		return false
+	}
+	isHTAFormat := isScriptHTAFormat(c)
+	if isHTAFormat && capability != "" {
+		return false
+	}
+	htaHTTP := isHTAFormat && plainPublicHTTP
+	if busy, busyErr := service.PublicScriptActiveManagedBusyWithDB(db, lookupHost, rawPath, capability); busyErr != nil {
+		c.Header("Cache-Control", "no-store")
+		writeScriptError(c, busyErr, "检查脚本占用状态失败")
+		return true
+	} else if busy {
+		c.Set(logger.ScriptEntryLogKey, true)
+		c.Header("Cache-Control", "no-store")
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("X-Content-Type-Options", "nosniff")
+		writeScriptError(c, service.ErrScriptDeviceBusy, service.ErrScriptDeviceBusy.Error())
+		return true
 	}
 	// Header-bearing requests retain legacy authentication. Header-free long
 	// launchers require the exact high-entropy UUID, never the legacy short code.
@@ -833,18 +964,18 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 	var grant service.ScriptExchangeGrant
 	var err error
 	if capability == "" {
-		script, grant, err = service.IssueScriptShortExchangeTokenWithDB(db, c.Request.Host, path)
+		script, grant, err = service.IssueScriptShortExchangeTokenWithDB(db, lookupHost, rawPath, htaHTTP)
 		if err == service.ErrScriptNotFound {
-			script, err = service.ResolvePublicScriptWithDB(db, c.Request.Host, path)
+			script, err = service.ResolvePublicScriptWithDB(db, lookupHost, rawPath)
 			if err == service.ErrScriptNotFound {
 				return false
 			}
 			if err == nil {
-				grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, c.Request.Host, path, service.ScriptExchangeTokenTTL)
+				grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, lookupHost, rawPath, service.ScriptExchangeTokenTTL, htaHTTP)
 			}
 		}
 	} else {
-		script, err = service.ResolvePublicScriptWithDB(db, c.Request.Host, path)
+		script, err = service.ResolvePublicScriptWithDB(db, lookupHost, rawPath)
 		if err == service.ErrScriptNotFound {
 			return false
 		}
@@ -859,6 +990,21 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 	c.Header("X-Content-Type-Options", "nosniff")
 	if err != nil {
 		writeScriptError(c, err, "生成脚本兑换令牌失败")
+		return true
+	}
+	if isHTAFormat {
+		exchangeOrigin := grant.LaunchOrigin
+		if htaHTTP {
+			exchangeOrigin = service.ScriptHTADowngradeAddress(grant.LaunchOrigin, true)
+			if !strings.HasPrefix(exchangeOrigin, "http://") {
+				writeScriptError(c, service.ErrScriptLauncherHTTPSRequired, service.ErrScriptLauncherHTTPSRequired.Error())
+				return true
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"exchangeUrl": strings.TrimRight(exchangeOrigin, "/") + "/api/script-command/" + grant.ShortCode + "/exchange-script",
+			"token":       grant.Token,
+		})
 		return true
 	}
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, grant.ShortCode, grant.Token, script.BillingMode != "")))

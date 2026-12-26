@@ -190,6 +190,7 @@ async function handleFileSelected(event) {
   try {
     const response = await previewQuestionImport(file)
     if (!owns()) return
+    if (response?.status !== 200) throw new Error(response?.message || '文件解析失败，请检查文件内容后重试。')
     const data = taskPayload(response)
     previewId.value = String(data.previewId || '')
     previewTotal.value = Number(data.total || 0)
@@ -214,12 +215,13 @@ async function loadPreviewPage(page) {
   try {
     const response = await getQuestionImportPreview(previewId.value, page, previewPageSize)
     if (!owns() || ticket !== previewRequestVersion) return
+    if (response?.status !== 200) throw new Error(response?.message || '读取预览分页失败，请重试。')
     const data = taskPayload(response)
     previewPage.value = Number(data.page || page)
     previewTotal.value = Number(data.total ?? previewTotal.value)
     previewItems.value = Array.isArray(data.items) ? data.items : []
   } catch (error) {
-    if (owns() && ticket === previewRequestVersion) previewError.value = error?.response?.data?.message || '读取预览分页失败，请重试。'
+    if (owns() && ticket === previewRequestVersion) previewError.value = error?.response?.data?.message || error?.message || '读取预览分页失败，请重试。'
   } finally {
     if (owns() && ticket === previewRequestVersion) previewLoading.value = false
   }
@@ -252,6 +254,7 @@ async function confirmImport() {
   try {
     const response = await confirmQuestionImport(id)
     if (!owns()) return
+    if (![200, 202].includes(response?.status)) throw new Error(response?.message || '提交导入失败，请重试。')
     const task = taskPayload(response)
     if (!task.taskId) throw new Error('服务器未返回导入任务编号')
     previewVisible.value = false
@@ -280,6 +283,7 @@ async function submitExport() {
   try {
     const response = await createQuestionExportTask(exportFormat.value, ids)
     if (!owns()) return
+    if (![200, 202].includes(response?.status)) throw new Error(response?.message || '提交导出失败，请稍后重试。')
     const task = taskPayload(response)
     if (!task.taskId) throw new Error('服务器未返回导出任务编号')
     exportVisible.value = false
@@ -306,6 +310,7 @@ async function refreshTasks() {
   try {
     const response = await listQuestionTransferTasks()
     if (!owns() || ticket !== taskLoadVersion) return
+    if (response?.status !== 200) throw new Error(response?.message || '任务列表读取失败，请稍后重试。')
     const rows = transferTaskRows(response)
     for (const task of rows) {
       if (!pendingImportIds.has(task?.taskId) || !terminalStatuses.has(String(task?.status || '').toLowerCase())) continue
@@ -316,7 +321,7 @@ async function refreshTasks() {
     taskError.value = ''
     schedulePolling()
   } catch (error) {
-    if (owns() && ticket === taskLoadVersion) taskError.value = error?.response?.data?.message || '任务列表读取失败，请稍后重试。'
+    if (owns() && ticket === taskLoadVersion) taskError.value = error?.response?.data?.message || error?.message || '任务列表读取失败，请稍后重试。'
   } finally {
     if (owns() && ticket === taskLoadVersion) taskLoading.value = false
   }
@@ -344,12 +349,13 @@ async function deleteExportResult(task) {
   if (!owns() || !result.isConfirmed || deletingId.value) return
   deletingId.value = task.taskId
   try {
-    await deleteQuestionExportResult(task.taskId)
+    const response = await deleteQuestionExportResult(task.taskId)
     if (!owns()) return
+    if (![200, 204].includes(response?.status)) throw new Error(response?.message || '删除导出结果失败，请重试。')
     message.success('导出结果已删除。')
     await refreshTasks()
   } catch (error) {
-    if (owns()) message.error(error?.response?.data?.message || '删除导出结果失败，请重试。')
+    if (owns()) message.error(error?.response?.data?.message || error?.message || '删除导出结果失败，请重试。')
   } finally {
     if (owns()) deletingId.value = ''
   }
@@ -374,7 +380,7 @@ async function downloadTemplate() {
     window.URL.revokeObjectURL(url)
     templateVisible.value = false
   } catch (error) {
-    if (owns()) templateError.value = error?.response?.data?.message || '模板下载失败，请稍后重试。'
+    if (owns()) templateError.value = error?.response?.data?.message || error?.message || '模板下载失败，请稍后重试。'
   }
 }
 

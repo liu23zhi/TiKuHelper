@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -17,7 +18,11 @@ func TestExtensionLogsUploadReadAndConfigure(t *testing.T) {
 	diagnosticPolicyAuditFixture(t)
 	keepFiles, keepOwner := extensionLogFiles, extensionLogOwner
 	t.Cleanup(func() { extensionLogFiles, extensionLogOwner = keepFiles, keepOwner })
-	extensionLogFiles = extensionlogs.New(t.TempDir())
+	logDir := t.TempDir()
+	if err := os.Chmod(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	extensionLogFiles = extensionlogs.New(logDir)
 	extensionLogOwner = func(a string) (int32, error) {
 		if a == "Bearer fixture-only" {
 			return 17, nil

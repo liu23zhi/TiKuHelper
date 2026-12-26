@@ -178,7 +178,11 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 				return
 			}
 		case "/api/script-command/:shortCode/exchange", "/api/script-command/:shortCode/bootstrap", "/api/script-command/:shortCode/exchange-script", "/api/script-command/:shortCode/activate", "/api/script-command/:shortCode/heartbeat", "/api/script-command/:shortCode/end", "/api/script-command/:shortCode/file", "/api/scripts/:shortCode/bootstrap", "/api/scripts/command/:shortCode/exchange":
-			ok, e := service.ScriptCodeOwnsWebHostWithDB(db, c.Request.Host, c.Param("shortCode"))
+			codeHost := c.Request.Host
+			if !scriptRequestIsSecure(c) && !service.IsPrivateScriptHost(codeHost) {
+				codeHost = service.NormalizeScriptHTTPRequestHost(codeHost)
+			}
+			ok, e := service.ScriptCodeOwnsWebHostWithDB(db, codeHost, c.Param("shortCode"))
 			if e != nil {
 				c.AbortWithStatus(http.StatusServiceUnavailable)
 				return
@@ -195,7 +199,7 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 				return
 			}
 		case "", "/":
-			if (c.Request.Method == http.MethodGet || explicitPublicScriptStart(c)) && entry(c) {
+			if (c.Request.Method == http.MethodGet || explicitPublicScriptStartWithDB(db, c)) && entry(c) {
 				c.Abort()
 				return
 			}
@@ -208,9 +212,13 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 // dedicated session. The normal site's generic API is not available here.
 func leaseAPIMethod(path string) string {
 	switch path {
-	case "/api/search", "/adapter-service/search", "/api/search/tasks", "/adapter-service/search/tasks", "/api/extension-logs", "/api/extension-logs/start":
+	case "/api/search", "/adapter-service/search", "/api/search/tasks", "/adapter-service/search/tasks",
+		"/api/ai-fallback", "/api/ai-fallback/tasks", "/api/tiku/evidence",
+		"/api/extension-logs", "/api/extension-logs/start":
 		return http.MethodPost
-	case "/api/search/health", "/adapter-service/search/health", "/api/search/status", "/adapter-service/search/status", "/api/extension-logs/policy":
+	case "/api/search/health", "/adapter-service/search/health", "/api/search/status", "/adapter-service/search/status",
+		"/api/ai-fallback/status", "/api/service-status/summary", "/api/service-status/series",
+		"/api/extension-logs/policy":
 		return http.MethodGet
 	}
 	return ""

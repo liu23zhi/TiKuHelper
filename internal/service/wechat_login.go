@@ -18,6 +18,7 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -27,9 +28,10 @@ const (
 	WechatLoginStatusNeedBind = "need_bind"
 	WechatLoginStatusExpired  = "expired"
 
-	WechatQRCodeTTL           = 180 * time.Second
-	WechatVerificationCodeTTL = 180 * time.Second
-	wechatBindTokenTTL        = 5 * time.Minute
+	WechatQRCodeTTL            = 180 * time.Second
+	WechatVerificationCodeTTL  = 180 * time.Second
+	wechatBindTokenTTL         = 5 * time.Minute
+	wechatBindTokenMaxFailures = 5
 )
 
 var (
@@ -145,6 +147,8 @@ type wechatBindTokenEntry struct {
 	WechatID   string
 	ExpiresAt  time.Time
 	ConsumedAt *time.Time
+	FailCount  int
+	InFlight   bool
 }
 
 var defaultWechatBindTokenStore = NewWechatBindTokenStore()
@@ -154,13 +158,35 @@ func NewWechatLoginSessionStore() *WechatLoginSessionStore {
 	return &WechatLoginSessionStore{sessions: map[string]WechatLoginSession{}}
 }
 
-func (s *WechatLoginSessionStore) Create(loginToken string, now time.Time, expiresAt time.Time) {
+func (s *WechatLoginSessionStore) evictLocked(now time.Time) {
+	for token, session := range s.sessions {
+		if token == "" || !now.Before(session.ExpiresAt) {
+			delete(s.sessions, token)
+		}
+	}
+}
+
+func (s *WechatLoginSessionStore) Len() int {
 	if s == nil {
 		s = DefaultWechatLoginSessionStore
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[strings.TrimSpace(loginToken)] = WechatLoginSession{
+	return len(s.sessions)
+}
+
+func (s *WechatLoginSessionStore) Create(loginToken string, now time.Time, expiresAt time.Time) {
+	if s == nil {
+		s = DefaultWechatLoginSessionStore
+	}
+	trimmed := strings.TrimSpace(loginToken)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.evictLocked(now)
+	if trimmed == "" || !now.Before(expiresAt) {
+		return
+	}
+	s.sessions[trimmed] = WechatLoginSession{
 		CreatedAt: now,
 		ExpiresAt: expiresAt,
 	}
@@ -173,6 +199,7 @@ func (s *WechatLoginSessionStore) Resolve(loginToken string, now time.Time) (Wec
 	token := strings.TrimSpace(loginToken)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.evictLocked(now)
 	session, ok := s.sessions[token]
 	if !ok || token == "" || !now.Before(session.ExpiresAt) {
 		return WechatLoginSession{}, fmt.Errorf("微信二维码已过期，请刷新")
@@ -183,9 +210,11 @@ func (s *WechatLoginSessionStore) Resolve(loginToken string, now time.Time) (Wec
 func (s *WechatLoginSessionStore) completeLogin(loginToken string, resolve func() (WechatLoginStatusResult, error)) (WechatLoginStatusResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
+	s.evictLocked(now)
 	token := strings.TrimSpace(loginToken)
 	session, ok := s.sessions[token]
-	if !ok || token == "" || !time.Now().Before(session.ExpiresAt) {
+	if !ok || token == "" || !now.Before(session.ExpiresAt) {
 		return WechatLoginStatusResult{}, fmt.Errorf("微信二维码已过期，请刷新")
 	}
 	if session.completedResult != nil {
@@ -213,6 +242,26 @@ func NewWechatBindTokenStore() *WechatBindTokenStore {
 	return &WechatBindTokenStore{tokens: map[string]wechatBindTokenEntry{}}
 }
 
+func (s *WechatBindTokenStore) evictLocked(now time.Time) {
+	for token, entry := range s.tokens {
+		if entry.InFlight {
+			continue
+		}
+		if entry.ConsumedAt != nil || now.After(entry.ExpiresAt) || entry.FailCount >= wechatBindTokenMaxFailures || strings.TrimSpace(entry.WechatID) == "" {
+			delete(s.tokens, token)
+		}
+	}
+}
+
+func (s *WechatBindTokenStore) Len() int {
+	if s == nil {
+		s = defaultWechatBindTokenStore
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.tokens)
+}
+
 func (s *WechatBindTokenStore) Create(wechatID string, expiresAt time.Time) string {
 	if s == nil {
 		s = defaultWechatBindTokenStore
@@ -220,6 +269,7 @@ func (s *WechatBindTokenStore) Create(wechatID string, expiresAt time.Time) stri
 	token := randomTokenHex(24)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.evictLocked(time.Now())
 	s.tokens[token] = wechatBindTokenEntry{
 		WechatID:  strings.TrimSpace(wechatID),
 		ExpiresAt: expiresAt,
@@ -228,17 +278,22 @@ func (s *WechatBindTokenStore) Create(wechatID string, expiresAt time.Time) stri
 }
 
 func (s *WechatBindTokenStore) Consume(token string, now time.Time) (string, error) {
-	wechatID, err := s.Resolve(token, now)
-	if err != nil {
-		return "", err
+	if s == nil {
+		s = defaultWechatBindTokenStore
+	}
+	trimmedToken := strings.TrimSpace(token)
+	if trimmedToken == "" {
+		return "", fmt.Errorf("绑定令牌无效或已过期")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry := s.tokens[strings.TrimSpace(token)]
-	consumedAt := now
-	entry.ConsumedAt = &consumedAt
-	s.tokens[strings.TrimSpace(token)] = entry
-	return wechatID, nil
+	s.evictLocked(now)
+	entry, ok := s.tokens[trimmedToken]
+	if !ok || entry.InFlight || entry.ConsumedAt != nil || now.After(entry.ExpiresAt) || entry.FailCount >= wechatBindTokenMaxFailures || strings.TrimSpace(entry.WechatID) == "" {
+		return "", fmt.Errorf("绑定令牌无效或已过期")
+	}
+	delete(s.tokens, trimmedToken)
+	return entry.WechatID, nil
 }
 
 func (s *WechatBindTokenStore) Resolve(token string, now time.Time) (string, error) {
@@ -251,11 +306,75 @@ func (s *WechatBindTokenStore) Resolve(token string, now time.Time) (string, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.evictLocked(now)
 	entry, ok := s.tokens[trimmedToken]
-	if !ok || entry.ConsumedAt != nil || now.After(entry.ExpiresAt) || strings.TrimSpace(entry.WechatID) == "" {
+	if !ok || entry.InFlight || entry.ConsumedAt != nil || now.After(entry.ExpiresAt) || entry.FailCount >= wechatBindTokenMaxFailures || strings.TrimSpace(entry.WechatID) == "" {
 		return "", fmt.Errorf("绑定令牌无效或已过期")
 	}
 	return entry.WechatID, nil
+}
+
+func (s *WechatBindTokenStore) RecordFailure(token string, now time.Time) bool {
+	if s == nil {
+		s = defaultWechatBindTokenStore
+	}
+	trimmedToken := strings.TrimSpace(token)
+	if trimmedToken == "" {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.evictLocked(now)
+	entry, ok := s.tokens[trimmedToken]
+	if !ok || entry.ConsumedAt != nil || now.After(entry.ExpiresAt) {
+		return true
+	}
+	entry.FailCount++
+	if entry.FailCount >= wechatBindTokenMaxFailures {
+		delete(s.tokens, trimmedToken)
+		return true
+	}
+	s.tokens[trimmedToken] = entry
+	return false
+}
+
+func (s *WechatBindTokenStore) consumeWithTx(token string, now time.Time, fn func(wechatID string) error) error {
+	if s == nil {
+		s = defaultWechatBindTokenStore
+	}
+	trimmedToken := strings.TrimSpace(token)
+	if trimmedToken == "" {
+		return fmt.Errorf("绑定令牌无效或已过期")
+	}
+	s.mu.Lock()
+	s.evictLocked(now)
+	entry, ok := s.tokens[trimmedToken]
+	if !ok || entry.InFlight || entry.ConsumedAt != nil || now.After(entry.ExpiresAt) || entry.FailCount >= wechatBindTokenMaxFailures || strings.TrimSpace(entry.WechatID) == "" {
+		s.mu.Unlock()
+		return fmt.Errorf("绑定令牌无效或已过期")
+	}
+	entry.InFlight = true
+	s.tokens[trimmedToken] = entry
+	wechatID := entry.WechatID
+	s.mu.Unlock()
+
+	err := fn(wechatID)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.tokens, trimmedToken)
+		return nil
+	}
+	if current, exists := s.tokens[trimmedToken]; exists {
+		current.InFlight = false
+		if current.ConsumedAt != nil || now.After(current.ExpiresAt) || current.FailCount >= wechatBindTokenMaxFailures {
+			delete(s.tokens, trimmedToken)
+		} else {
+			s.tokens[trimmedToken] = current
+		}
+	}
+	return err
 }
 
 func CreateWechatLoginQRCodeWithDB(db *gorm.DB, client WechatLoginClient) (WechatQRCodeResult, error) {
@@ -539,6 +658,15 @@ func resolveWechatStatusResultByID(db *gorm.DB, store *WechatBindTokenStore, wec
 }
 
 func BindWechatLoginWithDB(db *gorm.DB, input WechatBindInput) (WechatBindResult, error) {
+	if db == nil {
+		return WechatBindResult{}, fmt.Errorf("数据库不可用")
+	}
+	if db.Migrator().HasTable(entity.TableNameSystemSetting) {
+		settings, err := GetSystemSettingDetailWithDB(db)
+		if err != nil || !settings.WechatLoginEnabled {
+			return WechatBindResult{}, fmt.Errorf("微信登录未开启或配置未完成")
+		}
+	}
 	store := input.Store
 	if store == nil {
 		store = defaultWechatBindTokenStore
@@ -561,54 +689,103 @@ func BindWechatLoginWithDB(db *gorm.DB, input WechatBindInput) (WechatBindResult
 	var user entity.User
 	err = db.Where("username = ?", strings.TrimSpace(input.Username)).First(&user).Error
 	if err != nil {
+		store.RecordFailure(input.BindToken, now)
 		return WechatBindResult{}, fmt.Errorf("用户名或密码错误")
 	}
 	password := strings.TrimSpace(input.Password)
 	if err := util.ValidateBcryptPasswordBytes(password); err != nil {
+		store.RecordFailure(input.BindToken, now)
 		return WechatBindResult{}, fmt.Errorf("用户名或密码错误")
 	}
 	// Password login accepts a stored default credential. Binding a new WeChat
 	// identity before login is a separate account change and keeps its existing
 	// prohibition on public bootstrap credentials.
 	if user.ID == 1 && isAdminUser(user) && util.IsPublicAdminSetupPassword(password) {
+		store.RecordFailure(input.BindToken, now)
 		return WechatBindResult{}, fmt.Errorf("用户名或密码错误")
 	}
 	passwordMatches, needsUpgrade := util.VerifyPassword(user.Password, password)
 	if !passwordMatches {
+		store.RecordFailure(input.BindToken, now)
 		return WechatBindResult{}, fmt.Errorf("用户名或密码错误")
 	}
 	if !isServiceUserEnabled(&user) {
+		store.RecordFailure(input.BindToken, now)
 		return WechatBindResult{}, fmt.Errorf("用户已被禁用")
 	}
+	if user.WechatID != nil && strings.TrimSpace(*user.WechatID) != "" {
+		return WechatBindResult{}, fmt.Errorf("当前账号已绑定微信，请先解绑")
+	}
+	upgradedPassword := ""
 	if needsUpgrade {
 		if hashedPassword, hashErr := util.HashPassword(password); hashErr == nil {
-			if err := db.Model(&entity.User{}).Where("id = ?", user.ID).Update("password", hashedPassword).Error; err != nil {
-				return WechatBindResult{}, err
-			}
-			user.Password = hashedPassword
+			upgradedPassword = hashedPassword
 		}
 	}
 
-	var occupied entity.User
-	if err := db.Where("wechat_id = ? AND id <> ?", wechatID, user.ID).First(&occupied).Error; err == nil {
-		return WechatBindResult{}, fmt.Errorf("该微信已绑定其他账号")
-	} else if err != gorm.ErrRecordNotFound {
+	var boundUser entity.User
+	err = store.consumeWithTx(input.BindToken, now, func(lockedWechatID string) error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			var lockedUser entity.User
+			if err := tx.Session(&gorm.Session{NewDB: true}).
+				Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ?", user.ID).
+				First(&lockedUser).Error; err != nil {
+				return err
+			}
+			if !isServiceUserEnabled(&lockedUser) {
+				return fmt.Errorf("用户已被禁用")
+			}
+			if lockedUser.WechatID != nil && strings.TrimSpace(*lockedUser.WechatID) != "" {
+				return fmt.Errorf("当前账号已绑定微信，请先解绑")
+			}
+
+			var occupied entity.User
+			if err := tx.Session(&gorm.Session{NewDB: true}).
+				Where("wechat_id = ? AND id <> ?", lockedWechatID, lockedUser.ID).
+				First(&occupied).Error; err == nil {
+				return fmt.Errorf("该微信已绑定其他账号")
+			} else if err != gorm.ErrRecordNotFound {
+				return err
+			}
+
+			updates := map[string]any{
+				"wechat_id":       lockedWechatID,
+				"wechat_bound_at": now,
+			}
+			if upgradedPassword != "" {
+				updates["password"] = upgradedPassword
+			}
+			res := tx.Session(&gorm.Session{NewDB: true}).
+				Model(&entity.User{}).
+				Where("id = ? AND (wechat_id IS NULL OR wechat_id = '')", lockedUser.ID).
+				Updates(updates)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return fmt.Errorf("当前账号已绑定微信，请先解绑")
+			}
+			lockedUser.WechatID = &lockedWechatID
+			lockedUser.WechatBoundAt = &now
+			if upgradedPassword != "" {
+				lockedUser.Password = upgradedPassword
+			}
+			if err := recordActiveWechatBinding(tx, lockedUser, lockedWechatID, now); err != nil {
+				return err
+			}
+			if _, err := clawbackAfterRebindInTx(tx, lockedUser.ID, entity.BindingKindWechat, lockedWechatID); err != nil {
+				return err
+			}
+			boundUser = lockedUser
+			return nil
+		})
+	})
+	if err != nil {
 		return WechatBindResult{}, err
 	}
 
-	if err := db.Model(&entity.User{}).Where("id = ?", user.ID).Updates(map[string]any{
-		"wechat_id":       wechatID,
-		"wechat_bound_at": now,
-	}).Error; err != nil {
-		return WechatBindResult{}, err
-	}
-	user.WechatID = &wechatID
-	user.WechatBoundAt = &now
-	if _, err := store.Consume(input.BindToken, now); err != nil {
-		return WechatBindResult{}, err
-	}
-
-	jwt, err := issueWechatJWTWithDB(db, &user, input.RequestIP)
+	jwt, err := issueWechatJWTWithDB(db, &boundUser, input.RequestIP)
 	if err != nil {
 		return WechatBindResult{}, err
 	}
@@ -620,19 +797,19 @@ func BindWechatToUserWithDB(db *gorm.DB, store *WechatBindTokenStore, bindToken 
 		store = defaultWechatBindTokenStore
 	}
 	now := time.Now()
-	wechatID, err := store.Resolve(bindToken, now)
+	var bound entity.User
+	err := store.consumeWithTx(bindToken, now, func(wechatID string) error {
+		user, err := bindWechatIDToUserWithDB(db, wechatID, userID, now)
+		if err != nil {
+			return err
+		}
+		bound = user
+		return nil
+	})
 	if err != nil {
 		return entity.User{}, err
 	}
-
-	user, err := bindWechatIDToUserWithDB(db, wechatID, userID, now)
-	if err != nil {
-		return entity.User{}, err
-	}
-	if _, err := store.Consume(bindToken, now); err != nil {
-		return entity.User{}, err
-	}
-	return user, nil
+	return bound, nil
 }
 
 func BindWechatCodeToUserWithDB(db *gorm.DB, client WechatLoginClient, code string, userID int32) (entity.User, error) {
@@ -652,6 +829,7 @@ func BindWechatCodeToUserWithDB(db *gorm.DB, client WechatLoginClient, code stri
 }
 
 func bindWechatIDToUserWithDB(db *gorm.DB, wechatID string, userID int32, now time.Time) (entity.User, error) {
+	wechatID = strings.TrimSpace(wechatID)
 	// 微信黑名单（46-*.md §3.1，BL-3）：「把被拉黑的微信绑到当前账号」必须拦。
 	//
 	// 判定放在最前面（读当前用户之前）：这是唯一的绑定写入口，
@@ -663,49 +841,83 @@ func bindWechatIDToUserWithDB(db *gorm.DB, wechatID string, userID int32, now ti
 	}); hit {
 		return entity.User{}, NewBlacklistBlockedError(match)
 	}
-	var user entity.User
-	if err := db.Where("id = ?", userID).First(&user).Error; err != nil {
-		return entity.User{}, err
-	}
-	if !isServiceUserEnabled(&user) {
-		return entity.User{}, fmt.Errorf("用户已被禁用")
-	}
-	if user.WechatID != nil && strings.TrimSpace(*user.WechatID) != "" {
-		return entity.User{}, fmt.Errorf("当前账号已绑定微信，请先解绑")
-	}
+	var updated entity.User
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", userID).
+			First(&updated).Error; err != nil {
+			return err
+		}
+		if !isServiceUserEnabled(&updated) {
+			return fmt.Errorf("用户已被禁用")
+		}
+		if updated.WechatID != nil && strings.TrimSpace(*updated.WechatID) != "" {
+			return fmt.Errorf("当前账号已绑定微信，请先解绑")
+		}
 
-	var occupied entity.User
-	if err := db.Where("wechat_id = ? AND id <> ?", wechatID, userID).First(&occupied).Error; err == nil {
-		return entity.User{}, fmt.Errorf("该微信已绑定其他账号")
-	} else if err != gorm.ErrRecordNotFound {
-		return entity.User{}, err
-	}
+		var occupied entity.User
+		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Where("wechat_id = ? AND id <> ?", wechatID, userID).
+			First(&occupied).Error; err == nil {
+			return fmt.Errorf("该微信已绑定其他账号")
+		} else if err != gorm.ErrRecordNotFound {
+			return err
+		}
 
-	if err := db.Model(&entity.User{}).Where("id = ?", userID).Updates(map[string]any{
-		"wechat_id":       wechatID,
-		"wechat_bound_at": now,
-	}).Error; err != nil {
-		return entity.User{}, err
-	}
-	user.WechatID = &wechatID
-	user.WechatBoundAt = &now
-	return user, nil
+		res := tx.Session(&gorm.Session{NewDB: true}).
+			Model(&entity.User{}).
+			Where("id = ? AND (wechat_id IS NULL OR wechat_id = '')", userID).
+			Updates(map[string]any{
+				"wechat_id":       wechatID,
+				"wechat_bound_at": now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return fmt.Errorf("当前账号已绑定微信，请先解绑")
+		}
+		updated.WechatID = &wechatID
+		updated.WechatBoundAt = &now
+		if err := recordActiveWechatBinding(tx, updated, wechatID, now); err != nil {
+			return err
+		}
+		_, err := clawbackAfterRebindInTx(tx, updated.ID, entity.BindingKindWechat, wechatID)
+		return err
+	})
+	return updated, err
 }
 
 func UnbindWechatFromUserWithDB(db *gorm.DB, userID int32) (entity.User, error) {
-	var user entity.User
-	if err := db.Where("id = ?", userID).First(&user).Error; err != nil {
-		return entity.User{}, err
-	}
-	if err := db.Model(&entity.User{}).Where("id = ?", userID).Updates(map[string]any{
-		"wechat_id":       nil,
-		"wechat_bound_at": nil,
-	}).Error; err != nil {
-		return entity.User{}, err
-	}
-	user.WechatID = nil
-	user.WechatBoundAt = nil
-	return user, nil
+	var updated entity.User
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", userID).
+			First(&updated).Error; err != nil {
+			return err
+		}
+		// 先释放活跃绑定记录，再清 users 列（与 wechat_binding.go 保持同源顺序）。
+		if err := releaseBindingForUser(tx, updated.ID, entity.BindingKindWechat,
+			entity.BindingReleaseReasonRebind, entity.BindingReleaseSourceUserUnbind,
+			updated, 0); err != nil {
+			return err
+		}
+		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Model(&entity.User{}).
+			Where("id = ?", userID).
+			Updates(map[string]any{
+				"wechat_id":       nil,
+				"wechat_bound_at": nil,
+			}).Error; err != nil {
+			return err
+		}
+		updated.WechatID = nil
+		updated.WechatBoundAt = nil
+		return nil
+	})
+	return updated, err
 }
 
 // ResolveWechatUserIDByCode is the single code-to-WeChat-ID entry point used

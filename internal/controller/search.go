@@ -1268,7 +1268,7 @@ func resolveCompletedSearchBillingCharges(db *gorm.DB, resolved resolvedSearchRe
 			return nil, warning, err
 		}
 		if resolvedCharge.UnpricedModel {
-			warning = buildUnpricedAIModelWarning(resolvedCharge.Charge.ModelName)
+			warning = buildUnpricedAIModelsWarning(resolvedCharge.UnpricedModels, resolvedCharge.Charge.ModelName)
 		}
 		charges = append(charges, resolvedCharge.Charge)
 	}
@@ -1460,6 +1460,17 @@ func buildUnpricedAIModelWarning(modelName string) string {
 	return fmt.Sprintf("AI 模型「%s」尚未配置价格，本次调用按 0 元计费；请管理员在「AI 搜索配置 → 模型价格表」中为该模型补充输入/缓存输入/输出单价。", trimmed)
 }
 
+func buildUnpricedAIModelsWarning(unpricedModels []string, fallbackModel string) string {
+	if len(unpricedModels) == 0 {
+		return buildUnpricedAIModelWarning(fallbackModel)
+	}
+	warnings := make([]string, 0, len(unpricedModels))
+	for _, modelName := range unpricedModels {
+		warnings = append(warnings, buildUnpricedAIModelWarning(modelName))
+	}
+	return strings.Join(warnings, " ")
+}
+
 func completedSearchBillingAmount(charges []searchBillingCharge) float64 {
 	total := float64(0)
 	for _, charge := range charges {
@@ -1485,27 +1496,86 @@ func completedSearchBillingProviderLabel(charges []searchBillingCharge) string {
 // 计费时先按 usage 拆分出未命中缓存的输入 token 与命中缓存的输入 token，再分别计价。
 // 价格表是唯一计费依据：模型不在价格表中时金额为 0，并在快照里记录未定价原因，
 // 便于管理员补齐价格，而不是回退到已废弃的倍率算法。
-// resolvedAIBillingCharge 包装 AI 计费结果，并额外标记该模型是否缺少价格配置。
+// resolvedAIBillingCharge 包装 AI 计费结果，并额外标记执行过的模型是否缺少价格配置。
 type resolvedAIBillingCharge struct {
-	Charge        searchBillingCharge
-	UnpricedModel bool
-	StagedBilling aiStagedTokenBillingResult
-	StageSettings service.AIStagedTokenBillingSettings
-	Price         service.ResolvedAIModelTokenPrice
-	PriceMatched  bool
-	Trace         []search.AISearchTrace
+	Charge         searchBillingCharge
+	UnpricedModel  bool
+	UnpricedModels []string
+	StagedBilling  aiStagedTokenBillingResult
+	StageSettings  service.AIStagedTokenBillingSettings
+	Price          service.ResolvedAIModelTokenPrice
+	PriceMatched   bool
+	Trace          []search.AISearchTrace
 }
 
 func resolveCompletedAIBillingCharge(db *gorm.DB, resolved resolvedSearchRequestContext, req model.SearchRequest, usage search.AISearchUsage) (resolvedAIBillingCharge, error) {
 	modelName := strings.TrimSpace(resolved.AIConfig.Model)
 
-	price, matched, err := service.ResolveAIModelTokenPriceWithDB(db, modelName)
+	primaryPrice, primaryMatched, err := service.ResolveAIModelTokenPriceWithDB(db, modelName)
 	if err != nil {
 		return resolvedAIBillingCharge{}, err
 	}
 
+	callPrices := make(map[string]resolvedAIModelPriceLookup)
+	if modelName != "" {
+		callPrices[modelName] = resolvedAIModelPriceLookup{Price: primaryPrice, Matched: primaryMatched}
+	}
+
+	distinctModels := make([]string, 0, len(usage.ModelCalls))
+	seenModels := make(map[string]struct{}, len(usage.ModelCalls))
+	unpricedModels := make([]string, 0)
+	seenUnpriced := make(map[string]struct{})
+	anyMatched := false
+	summaryPrice := primaryPrice
+	summaryMatched := primaryMatched
+
+	if len(usage.ModelCalls) == 0 {
+		anyMatched = primaryMatched
+		if !primaryMatched {
+			unpricedModels = append(unpricedModels, modelName)
+		}
+	} else {
+		summaryMatched = false
+		for _, call := range usage.ModelCalls {
+			callModel := strings.TrimSpace(call.Model)
+			if callModel == "" {
+				callModel = modelName
+			}
+			lookup, ok := callPrices[callModel]
+			if !ok {
+				resolvedPrice, resolvedMatched, resolveErr := service.ResolveAIModelTokenPriceWithDB(db, callModel)
+				if resolveErr != nil {
+					return resolvedAIBillingCharge{}, resolveErr
+				}
+				lookup = resolvedAIModelPriceLookup{Price: resolvedPrice, Matched: resolvedMatched}
+				callPrices[callModel] = lookup
+			}
+			if _, seen := seenModels[callModel]; !seen {
+				seenModels[callModel] = struct{}{}
+				distinctModels = append(distinctModels, callModel)
+			}
+			if lookup.Matched {
+				if !anyMatched {
+					summaryPrice = lookup.Price
+					summaryMatched = true
+				}
+				anyMatched = true
+			} else if _, seen := seenUnpriced[callModel]; !seen {
+				seenUnpriced[callModel] = struct{}{}
+				unpricedModels = append(unpricedModels, callModel)
+			}
+		}
+	}
+
+	effectiveModelName := modelName
+	if len(distinctModels) == 1 && distinctModels[0] != "" {
+		effectiveModelName = distinctModels[0]
+	} else if effectiveModelName == "" && len(distinctModels) > 0 {
+		effectiveModelName = distinctModels[0]
+	}
+
 	stageSettings := service.GetAIStagedTokenBillingSettingsWithDB(db)
-	stagedBilling := calculateAIStagedTokenBilling(price, usage, stageSettings, matched)
+	stagedBilling := calculateAIStagedTokenBillingWithPrices(primaryPrice, primaryMatched, callPrices, usage, stageSettings)
 	applyAIModelBillingSequence(stagedBilling.Calls, buildAIBillingSequence(usage))
 	baseAmount := stagedBilling.BaseAmount
 	amount := stagedBilling.RoundedAmount
@@ -1515,7 +1585,7 @@ func resolveCompletedAIBillingCharge(db *gorm.DB, resolved resolvedSearchRequest
 	cacheWriteTokens := usage.CacheWriteTokens
 	outputTokens := usage.OutputTokens
 	totalTokens := usage.TotalTokens
-	if stageSettings.Enabled && len(usage.ModelCalls) > 0 {
+	if len(usage.ModelCalls) > 0 && (stageSettings.Enabled || (inputTokens == 0 && outputTokens == 0 && totalTokens == 0)) {
 		inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, totalTokens = sumAIModelCallUsage(usage.ModelCalls)
 		snapshotUsage.InputTokens = inputTokens
 		snapshotUsage.CachedInputTokens = cachedInputTokens
@@ -1523,38 +1593,48 @@ func resolveCompletedAIBillingCharge(db *gorm.DB, resolved resolvedSearchRequest
 		snapshotUsage.OutputTokens = outputTokens
 		snapshotUsage.TotalTokens = totalTokens
 	}
+	resolvedForSnapshot := resolved
+	resolvedForSnapshot.AIConfig.Model = effectiveModelName
 	snapshot := ""
-	if matched {
-		snapshot = buildAIModelPriceTableBillingSnapshot(resolved, req, snapshotUsage, price, baseAmount, amount)
+	if summaryMatched {
+		snapshot = buildAIModelPriceTableBillingSnapshot(resolvedForSnapshot, req, snapshotUsage, summaryPrice, baseAmount, amount)
+		if len(unpricedModels) > 0 {
+			snapshot += " unpricedModels=" + url.QueryEscape(strings.Join(unpricedModels, ","))
+		}
 	} else {
-		snapshot = buildUnpricedAIModelBillingSnapshot(resolved, req, snapshotUsage)
+		snapshot = buildUnpricedAIModelBillingSnapshot(resolvedForSnapshot, req, snapshotUsage)
+		if len(unpricedModels) > 0 {
+			snapshot += " unpricedModels=" + url.QueryEscape(strings.Join(unpricedModels, ","))
+		}
 	}
-	snapshot = appendAIStagedBillingSnapshot(snapshot, stageSettings, stagedBilling, baseAmount, amount, matched)
+	allMatched := summaryMatched && len(unpricedModels) == 0
+	snapshot = appendAIStagedBillingSnapshot(snapshot, stageSettings, stagedBilling, baseAmount, amount, allMatched)
 	logger.SysLog(fmt.Sprintf("AI账单倍率 requestId=%s modelCalls=%d stageMode=%s baseAmount=%.6f finalAmount=%.6f multipliers=%s", strings.TrimSpace(resolved.RequestID), len(stagedBilling.Calls), aiStagedTokenBillingMode(stageSettings), baseAmount, amount, formatAIStagedBillingMultiplierSummary(stagedBilling)))
 
 	if totalTokens == 0 {
 		totalTokens = inputTokens + outputTokens
 	}
-	decoratedTrace := decorateAIStagedBillingTrace(usage.Trace, stagedBilling, price, stageSettings, matched)
+	decoratedTrace := decorateAIStagedBillingTrace(usage.Trace, stagedBilling, summaryPrice, stageSettings, allMatched)
 	return resolvedAIBillingCharge{
-		UnpricedModel: !matched,
-		StagedBilling: stagedBilling,
-		StageSettings: stageSettings,
-		Price:         price,
-		PriceMatched:  matched,
-		Trace:         decoratedTrace,
+		UnpricedModel:  len(unpricedModels) > 0,
+		UnpricedModels: unpricedModels,
+		StagedBilling:  stagedBilling,
+		StageSettings:  stageSettings,
+		Price:          summaryPrice,
+		PriceMatched:   allMatched,
+		Trace:          decoratedTrace,
 		Charge: searchBillingCharge{
 			Provider:          searchModeAI,
 			Amount:            amount,
 			Snapshot:          snapshot,
-			ModelName:         modelName,
+			ModelName:         effectiveModelName,
 			InputTokens:       inputTokens,
 			CachedInputTokens: cachedInputTokens,
 			OutputTokens:      outputTokens,
 			TotalTokens:       totalTokens,
 			AIStagedBilling:   &stagedBilling,
-			AIPrice:           price,
-			AIPriceMatched:    matched,
+			AIPrice:           summaryPrice,
+			AIPriceMatched:    allMatched,
 			AIStageSettings:   stageSettings,
 		},
 	}, nil

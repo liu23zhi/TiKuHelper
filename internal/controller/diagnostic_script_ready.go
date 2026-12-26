@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"regexp"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
@@ -21,6 +23,26 @@ type scriptReadyInput struct {
 	ContentHash string `json:"content_hash"`
 }
 
+func localLoopbackScriptReadyHTTP(r *http.Request) bool {
+	if r == nil || !service.IsLocalSiteAuthority(r.Host) {
+		return false
+	}
+	peer := agreementPeer(r.RemoteAddr)
+	if !peer.IsValid() || !peer.IsLoopback() {
+		return false
+	}
+	if directClientHeaders(r.Header) {
+		return true
+	}
+	// Bundled localhost gateway forwards a single loopback X-Forwarded-For.
+	xff := r.Header.Values("X-Forwarded-For")
+	if len(xff) != 1 {
+		return false
+	}
+	ip, err := netip.ParseAddr(strings.TrimSpace(xff[0]))
+	return err == nil && ip.Zone() == "" && ip.Unmap().IsLoopback()
+}
+
 func ScriptDiagnosticReady(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	r := c.Request
@@ -28,7 +50,7 @@ func ScriptDiagnosticReady(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	if r.TLS == nil && !c.GetBool(privateClientHTTPKey) && (!c.GetBool(scriptProxyHTTPSKey) || len(r.Header.Values("X-Forwarded-Proto")) != 1) {
+	if r.TLS == nil && !c.GetBool(privateClientHTTPKey) && !localLoopbackScriptReadyHTTP(r) && (!c.GetBool(scriptProxyHTTPSKey) || len(r.Header.Values("X-Forwarded-Proto")) != 1) {
 		c.JSON(http.StatusForbidden, gin.H{"code": "https_required"})
 		return
 	}

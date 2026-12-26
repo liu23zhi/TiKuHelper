@@ -10,6 +10,7 @@ type SMSVerificationCode struct {
 	Scene              string     `gorm:"column:scene;type:varchar(32);not null;index" json:"scene"`
 	CodeHash           string     `gorm:"column:code_hash;type:char(64);not null" json:"codeHash"`
 	Status             string     `gorm:"column:status;type:varchar(32);not null;index" json:"status"`
+	FailCount          int        `gorm:"column:fail_count;not null;default:0" json:"failCount"`
 	ExpiresAt          time.Time  `gorm:"column:expires_at;not null;index" json:"expiresAt"`
 	ConsumedAt         *time.Time `gorm:"column:consumed_at" json:"consumedAt"`
 	RequestIP          string     `gorm:"column:request_ip;type:varchar(64)" json:"requestIp"`

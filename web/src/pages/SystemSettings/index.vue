@@ -88,7 +88,7 @@
         <a-form-item label="新用户赠送金额" :html-for="fieldId('newUserBonusAmount')">
           <a-input-number :id="fieldId('newUserBonusAmount')"
             :value="formState.newUserBonusAmount" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'newUserBonusAmount') }"
-            :min="0.01"
+            :min="0"
             :precision="6"
             style="width: 220px"
           />
@@ -388,7 +388,7 @@ import { message, Modal } from 'ant-design-vue';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue';
 import { inheritTransportRequestId } from '@/utils/requestHelpers.mjs';
 import { inheritRequestFailureView } from '@/utils/requestFailureView.mjs';
-import { useCurrentUserDisplay, isAdminUser, clearStoredCurrentUser, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '@/utils/currentUser'
+import { useCurrentUserDisplay, isAdminUser, clearStoredCurrentUser, getStoredCurrentUser, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '@/utils/currentUser'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import PaymentMethodPanel from './PaymentMethodPanel.vue';
 import RefundAgreementPanel from './RefundAgreementPanel.vue';
@@ -945,8 +945,9 @@ export default defineComponent({
         const res = await rotateJWTSecret()
         if (!owns()) return
         if (res.status !== 200) { message.error('更换失败，请刷新核对'); return }
+        const adminEntry = getStoredCurrentUser()?.adminEntry === true
         clearStoredCurrentUser()
-        window.location.replace('/login')
+        window.location.replace(adminEntry ? '/admin-login' : '/login')
       } catch { if (owns()) message.error('未能确认更换结果，请刷新核对') }
       finally { rotating.value = false }
     }

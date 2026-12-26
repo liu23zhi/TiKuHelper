@@ -575,7 +575,7 @@ func ListBlacklistEntriesWithDB(db *gorm.DB, query BlacklistEntryListQuery, page
 	}
 	// 关键词用 INSTR 子串匹配，不用 LIKE：SQLite 下 `LIKE ... ESCAPE` 会静默失效
 	// （GORM 把转义符渲染成双引号，而 SQLite 里双引号是标识符），输入 "_" 会匹配到全部规则。
-	if condition, args := util.BuildInstrCondition(query.Keyword,
+	if condition, args := util.BuildInstrConditionForDB(db, query.Keyword,
 		"COALESCE(value_masked, '')", "COALESCE(reason, '')"); condition != "" {
 		base = base.Where(condition, args...)
 	}

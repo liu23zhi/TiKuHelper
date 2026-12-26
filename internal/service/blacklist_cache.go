@@ -201,7 +201,7 @@ func (s *BlacklistSnapshot) MatchPhone(raw string) (BlacklistMatch, bool) {
 	if err != nil {
 		return BlacklistMatch{}, false
 	}
-	if rule, ok := s.phone[BlacklistPatternHashBytes(normalized)]; ok && rule != nil {
+	if rule, ok := s.phone[BlacklistPatternHashBytes(normalized)]; ok && rule.activeAt(time.Now()) {
 		return rule.toMatch(), true
 	}
 	return BlacklistMatch{}, false
@@ -218,7 +218,7 @@ func (s *BlacklistSnapshot) MatchWechat(raw string) (BlacklistMatch, bool) {
 	if normalized == "" {
 		return BlacklistMatch{}, false
 	}
-	if rule, ok := s.wechat[BlacklistPatternHashBytes(normalized)]; ok && rule != nil {
+	if rule, ok := s.wechat[BlacklistPatternHashBytes(normalized)]; ok && rule.activeAt(time.Now()) {
 		return rule.toMatch(), true
 	}
 	return BlacklistMatch{}, false
@@ -246,7 +246,7 @@ func (s *BlacklistSnapshot) MatchDevice(deviceID string) (BlacklistMatch, bool) 
 	if normalized == "" {
 		return BlacklistMatch{}, false
 	}
-	if rule, ok := s.device[BlacklistPatternHashBytes(normalized)]; ok && rule != nil {
+	if rule, ok := s.device[BlacklistPatternHashBytes(normalized)]; ok && rule.activeAt(time.Now()) {
 		return rule.toMatch(), true
 	}
 	return BlacklistMatch{}, false

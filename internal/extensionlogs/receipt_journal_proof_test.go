@@ -24,7 +24,7 @@ func assertNoReceiptProof(t *testing.T, j *ReceiptJournal, owner int32, meta Ses
 
 func TestReceiptJournalLookupReceiptProofColdAndDeduplicated(t *testing.T) {
 	const owner int32 = 31
-	root := t.TempDir()
+	root := privateTempDir(t)
 	writer := fixtureJournal(root)
 	meta := receiptFixtureMeta()
 	meta.Mode, meta.BrowserID, meta.LaunchID = ModeBrowser, "owned-test-browser", strings.ToUpper(meta.LaunchID)
@@ -83,7 +83,7 @@ func TestReceiptJournalLookupReceiptProofColdAndDeduplicated(t *testing.T) {
 
 func TestReceiptJournalLookupReceiptProofRejectsWrongInput(t *testing.T) {
 	const owner int32 = 31
-	j := fixtureJournal(t.TempDir())
+	j := fixtureJournal(privateTempDir(t))
 	meta := receiptFixtureMeta()
 	browser := meta
 	browser.Mode, browser.BrowserID = ModeBrowser, "owned-test-browser"
@@ -133,7 +133,7 @@ func TestReceiptJournalLookupReceiptProofRejectsDamagedRows(t *testing.T) {
 		{"segment-stored", "UPDATE receipt_segments SET stored=1 WHERE id=(SELECT segment_id FROM receipt_events WHERE event_id=?)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			j := fixtureJournal(t.TempDir())
+			j := fixtureJournal(privateTempDir(t))
 			meta := receiptFixtureMeta()
 			a, b := receiptFixtureEvent(1, fixtureTime), receiptFixtureEvent(2, fixtureTime)
 			zero := int64(0)
@@ -156,7 +156,7 @@ func TestReceiptJournalLookupReceiptProofRejectsDamagedRows(t *testing.T) {
 
 func TestReceiptJournalLookupReceiptProofRejectsUncommittedSegment(t *testing.T) {
 	ctx := context.Background()
-	j := fixtureJournal(t.TempDir())
+	j := fixtureJournal(privateTempDir(t))
 	meta := receiptFixtureMeta()
 	event := receiptFixtureEvent(1, fixtureTime)
 	committed, pending := receiptFixtureBatch(101, event), receiptFixtureBatch(102, event)
@@ -191,7 +191,7 @@ func TestReceiptJournalLookupReceiptProofRejectsUncommittedSegment(t *testing.T)
 }
 
 func TestReceiptJournalLookupReceiptProofDoesNotCreate(t *testing.T) {
-	root := t.TempDir()
+	root := privateTempDir(t)
 	meta, batch := receiptFixtureMeta(), receiptFixtureBatch(101, receiptFixtureEvent(1, fixtureTime))
 	off := NewReceiptJournal(root, ReceiptOptions{})
 	assertNoReceiptProof(t, off, 31, meta, batch, ErrDisabled)

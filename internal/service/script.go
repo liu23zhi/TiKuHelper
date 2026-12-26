@@ -153,6 +153,7 @@ type ScriptListItem struct {
 	VersionSHA256         string                        `json:"versionSha256"`
 	Command               string                        `json:"command"`
 	CompatibilityCommand  string                        `gorm:"-" json:"compatibilityCommand,omitempty"`
+	HTACommand            string                        `gorm:"-" json:"htaCommand,omitempty"`
 	DownloadURL           string                        `json:"downloadUrl"`
 	ShortAuthorization    *ScriptShortAuthorizationView `gorm:"-" json:"shortAuthorization,omitempty"`
 	LauncherAuthorization *ScriptShortAuthorizationView `gorm:"-" json:"launcherAuthorization,omitempty"`
@@ -201,6 +202,7 @@ type ScriptExchangeResult struct {
 	ExecutableSHA256    string         `json:"-"`
 	BillingMode         string         `json:"-"`
 	NotifyOnDenied      bool           `json:"-"`
+	HTAHTTP             bool           `json:"-"`
 }
 
 const scriptVersionListColumns = "sv.id, sv.version, sv.filename, sv.sha256, sv.size_bytes, sv.is_current, sv.native_lease_protocol, sv.created_by, sv.created_at"
@@ -587,7 +589,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 			}
 		}
 		result = decorateScriptItem(ScriptListItem{UserScript: script, Username: user.Username, Version: version.Version, VersionSHA256: version.SHA256}, authorizationSettings)
-		result.LauncherAuthorization = scriptLauncherAuthorizationView(script)
+		result.LauncherAuthorization = scriptLauncherAuthorizationView(script, authorizationSettings)
 		if mode == entity.ScriptBillingModeEscrow {
 			if err := attachScriptEscrowBalanceWithDB(tx, &result); err != nil {
 				return err
@@ -649,9 +651,10 @@ func loadScriptListItemWithDB(db *gorm.DB, scriptID, userID int32) (ScriptListIt
 	if err := attachScriptEscrowBalanceWithDB(db, &item); err != nil {
 		return ScriptListItem{}, err
 	}
-	item = decorateScriptItem(item, scriptDisplaySettings(db))
-	item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript)
-	item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript)
+	displaySettings := scriptDisplaySettings(db)
+	item = decorateScriptItem(item, displaySettings)
+	item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript, displaySettings)
+	item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript, displaySettings)
 	items := []ScriptListItem{item}
 	if err := checkScriptListAgreements(db, items); err != nil {
 		return ScriptListItem{}, err
@@ -717,11 +720,11 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 			result[i].EscrowBalance = formatScriptEscrowMicros(balance.AvailableMicros)
 		}
 		if result[i].UserID != operator.ID {
-			result[i].Command, result[i].Instruction, result[i].CompatibilityCommand = "", "", ""
+			result[i].Command, result[i].Instruction, result[i].CompatibilityCommand, result[i].HTACommand = "", "", "", ""
 			result[i].DownloadURL = ""
 		} else {
-			result[i].ShortAuthorization = scriptShortAuthorizationView(result[i].UserScript)
-			result[i].LauncherAuthorization = scriptLauncherAuthorizationView(result[i].UserScript)
+			result[i].ShortAuthorization = scriptShortAuthorizationView(result[i].UserScript, settings)
+			result[i].LauncherAuthorization = scriptLauncherAuthorizationView(result[i].UserScript, settings)
 		}
 	}
 	if err := checkScriptListAgreements(db, result); err != nil {
@@ -888,20 +891,21 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		if err := tx.Table(entity.TableNameUserScript+" AS user_scripts").Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").Joins("LEFT JOIN users ON users.id = user_scripts.user_id").Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").Where("user_scripts.id = ?", script.ID).First(&item).Error; err != nil {
 			return err
 		}
-		item = decorateScriptItem(item, scriptDisplaySettings(tx))
+		displaySettings := scriptDisplaySettings(tx)
+		item = decorateScriptItem(item, displaySettings)
 		if !scriptAgreementCurrent(tx, item.UserScript) {
 			item.AgreementSigned = false
-			item.Command, item.CompatibilityCommand, item.DownloadURL, item.Instruction = "", "", "", ""
+			item.Command, item.CompatibilityCommand, item.HTACommand, item.DownloadURL, item.Instruction = "", "", "", "", ""
 		}
 		if err := attachScriptEscrowBalanceWithDB(tx, &item); err != nil {
 			return err
 		}
 		if item.UserID != operator.ID {
-			item.Command, item.Instruction, item.CompatibilityCommand = "", "", ""
+			item.Command, item.Instruction, item.CompatibilityCommand, item.HTACommand = "", "", "", ""
 			item.DownloadURL = ""
 		} else {
-			item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript)
-			item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript)
+			item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript, displaySettings)
+			item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript, displaySettings)
 		}
 		items := []ScriptListItem{item}
 		if err := attachScriptRunConsumption(tx, items); err != nil {
@@ -1046,7 +1050,34 @@ func issueScriptExchangeTokenAt(db *gorm.DB, operator entity.User, scriptID int3
 	return ScriptExchangeGrant{ShortCode: shortCode, Token: token, ExpiresAt: expires}, nil
 }
 
+// ScriptHasActiveLeaseWithDB reports whether a script currently holds a usable
+// exclusive device lease without modifying ticket or session state.
+func ScriptHasActiveLeaseWithDB(db *gorm.DB, scriptID int32) (bool, error) {
+	if db == nil || scriptID <= 0 {
+		return false, nil
+	}
+	var session entity.ScriptRunSession
+	err := db.Session(&gorm.Session{NewDB: true}).Where("lease_slot = ?", scriptID).Take(&session).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return ScriptRunSessionUsableAt(session, time.Now()), nil
+}
+
 func ExchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string) (ScriptExchangeResult, error) {
+	return exchangeScriptTokenWithDB(db, shortCode, token, false, false)
+}
+
+// ExchangeScriptTokenWithTransportDB enforces HTA plaintext-HTTP token binding
+// so PS1 or HTTPS-minted tokens cannot be downgraded to cleartext HTTP.
+func ExchangeScriptTokenWithTransportDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat bool) (ScriptExchangeResult, error) {
+	return exchangeScriptTokenWithDB(db, shortCode, token, plainPublicHTTP, htaFormat)
+}
+
+func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat bool) (ScriptExchangeResult, error) {
 	shortCode, token = strings.TrimSpace(shortCode), strings.TrimSpace(token)
 	if shortCode == "" || token == "" {
 		return ScriptExchangeResult{}, ErrScriptTokenRequired
@@ -1059,6 +1090,9 @@ func ExchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string) (ScriptExch
 		}
 		if grant.Purpose != "exchange" || grant.UsedAt != nil || !time.Now().Before(grant.ExpiresAt) {
 			return ErrScriptTokenInvalid
+		}
+		if plainPublicHTTP && (!htaFormat || !grant.HTAHTTP || !AllowHTAHTTPWithDB(tx)) {
+			return ErrScriptLauncherHTTPSRequired
 		}
 		var script entity.UserScript
 		if err := tx.Where("id = ? AND short_code = ? AND deleted_at IS NULL AND enabled = ?", grant.ScriptID, shortCode, true).First(&script).Error; err != nil {
@@ -1124,10 +1158,10 @@ func ExchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string) (ScriptExch
 			launchOrigin = origin
 			commandURL = grant.LaunchAddress
 		}
-		if err := tx.Create(&entity.ScriptExchangeToken{ScriptID: script.ID, VersionID: version.ID, Purpose: "activation", EndOriginHash: scriptEndOriginHash(launchOrigin), TokenHash: hashScriptSecret(activationToken), ExpiresAt: activationExpiresAt, LaunchAddress: grant.LaunchAddress, AuthorizationKind: grant.AuthorizationKind, AuthorizationGeneration: grant.AuthorizationGeneration}).Error; err != nil {
+		if err := tx.Create(&entity.ScriptExchangeToken{ScriptID: script.ID, VersionID: version.ID, Purpose: "activation", EndOriginHash: scriptEndOriginHash(launchOrigin), TokenHash: hashScriptSecret(activationToken), ExpiresAt: activationExpiresAt, LaunchAddress: grant.LaunchAddress, AuthorizationKind: grant.AuthorizationKind, AuthorizationGeneration: grant.AuthorizationGeneration, HTAHTTP: grant.HTAHTTP}).Error; err != nil {
 			return err
 		}
-		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + script.ShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + script.ShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied}
+		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + script.ShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + script.ShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied, HTAHTTP: grant.HTAHTTP}
 		return nil
 	})
 	return result, err
@@ -1139,6 +1173,10 @@ func ExchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string) (ScriptExch
 // runs afterwards; older native builds also receive this gate because their
 // final payload is fetched from this server.
 func PreflightScriptExchangeTokenWithDB(db *gorm.DB, shortCode, token string) error {
+	return PreflightScriptExchangeTokenWithTransportDB(db, shortCode, token, false, false)
+}
+
+func PreflightScriptExchangeTokenWithTransportDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat bool) error {
 	if db == nil {
 		return errors.New("数据库未初始化")
 	}
@@ -1146,7 +1184,7 @@ func PreflightScriptExchangeTokenWithDB(db *gorm.DB, shortCode, token string) er
 	if tx.Error != nil {
 		return tx.Error
 	}
-	result, exchangeErr := ExchangeScriptTokenWithDB(tx, shortCode, token)
+	result, exchangeErr := exchangeScriptTokenWithDB(tx, shortCode, token, plainPublicHTTP, htaFormat)
 	var busyErr error
 	if exchangeErr == nil {
 		busyErr = claimScriptLeaseSlot(tx, result.ScriptID, time.Now())
@@ -1367,8 +1405,58 @@ func BuildScriptCommand(script entity.UserScript) string {
 	return buildScriptAddressCommand(commandURL)
 }
 
+// ScriptHTAAddressAllowed validates an HTA launcher/start URL without
+// weakening ScriptLauncherAddressAllowed for PowerShell launchers.
+// Public plaintext HTTP is allowed only when allowHTTP is true and no
+// explicit non-standard port is specified (standard port 80/443 only).
+func ScriptHTAAddressAllowed(address string, allowHTTP bool) bool {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.RawPath != "" {
+		return false
+	}
+	if strings.EqualFold(parsed.Scheme, "https") {
+		return true
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") {
+		return false
+	}
+	return IsPrivateScriptHost(parsed.Host) || (allowHTTP && parsed.Port() == "")
+}
+
+// ScriptHTADowngradeAddress rewrites a portless https:// launcher address to
+// http:// when allowHTTP is enabled, while preserving explicit HTTPS ports
+// (such as :9043) so plaintext HTTP is never directed at a TLS listener.
+func ScriptHTADowngradeAddress(address string, allowHTTP bool) string {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	if allowHTTP && strings.EqualFold(parsed.Scheme, "https") && parsed.Port() == "" {
+		parsed.Scheme = "http"
+	}
+	return parsed.String()
+}
+
 func buildScriptAddressCommand(address string) string {
 	return `powershell -c "iex(irm ` + address + ` -MaximumRedirection 0 -TimeoutSec 15)"`
+}
+
+func buildScriptAddressHTACommand(address string, allowHTTP bool) string {
+	effective := ScriptHTADowngradeAddress(address, allowHTTP)
+	if effective == "" || !ScriptHTAAddressAllowed(effective, allowHTTP) || strings.ContainsAny(effective, " '\"`;$`\\\t\r\n?#") {
+		return ""
+	}
+	return "mshta " + strings.TrimRight(effective, "/") + ScriptHTAPayloadSuffix
+}
+
+// BuildScriptHTACommand builds the Win7/legacy Windows mshta command for
+// UUID-bearer long launchers. Legacy header-authenticated scripts return "".
+func BuildScriptHTACommand(script entity.UserScript, settings ...ScriptDomainSettings) string {
+	if script.LauncherNeedsReplacement || script.LauncherDisabled || script.LauncherLocator == nil || !script.LauncherBearerEnabled {
+		return ""
+	}
+	allowHTTP := len(settings) > 0 && settings[0].HTAHTTPAllowed()
+	return buildScriptAddressHTACommand(BuildScriptCommandURL(script), allowHTTP)
 }
 
 // BuildScriptCompatibilityCommand retains PowerShell 2 support, including
@@ -1430,9 +1518,10 @@ func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) Scri
 	item.AgreementSigned = scriptAgreementSigned(item.UserScript)
 	item.Command = BuildScriptCommand(item.UserScript)
 	item.CompatibilityCommand = BuildScriptCompatibilityCommand(item.UserScript)
+	item.HTACommand = BuildScriptHTACommand(item.UserScript, settings)
 	item.DownloadURL = BuildScriptCommandURL(item.UserScript)
 	if status, _ := storedScriptAuthorizationStatus(item.UserScript, false, time.Now()); status != "active" && status != "scheduled" && status != "paused" {
-		item.DownloadURL, item.Command, item.CompatibilityCommand = "", "", ""
+		item.DownloadURL, item.Command, item.CompatibilityCommand, item.HTACommand = "", "", "", ""
 	}
 	item.Instruction = item.Command
 	return item

@@ -31,6 +31,20 @@ type ScriptDomainSettings struct {
 	DeniedDomains         []string `json:"deniedDomains"`
 	AllowFullNeverExpire  *bool    `json:"allowFullNeverExpire"`
 	AllowShortNeverExpire *bool    `json:"allowShortNeverExpire"`
+	AllowHTAHTTP          *bool    `json:"allowHtaHttp"`
+}
+
+func (settings ScriptDomainSettings) HTAHTTPAllowed() bool {
+	return settings.AllowHTAHTTP != nil && *settings.AllowHTAHTTP
+}
+
+// AllowHTAHTTPWithDB fails closed to false on any DB error.
+func AllowHTAHTTPWithDB(db *gorm.DB) bool {
+	if db == nil {
+		return false
+	}
+	settings, err := GetScriptDomainSettingsWithDB(db)
+	return err == nil && settings.HTAHTTPAllowed()
 }
 
 var (
@@ -164,6 +178,23 @@ func normalizeScriptLauncherHost(raw string) string {
 		return "[" + host + "]"
 	}
 	return host
+}
+
+// NormalizeScriptHTTPRequestHost normalizes a plaintext HTTP Host header,
+// stripping explicit default port :80 so it matches stored portless domains.
+func NormalizeScriptHTTPRequestHost(raw string) string {
+	normalized := normalizeScriptLauncherHost(raw)
+	if normalized == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(normalized)
+	if err == nil && port == "80" {
+		if strings.Contains(host, ":") {
+			return "[" + host + "]"
+		}
+		return host
+	}
+	return normalized
 }
 
 func validScriptLauncherDNSName(host string) bool {
@@ -316,18 +347,22 @@ func decodeScriptDomainSettings(value string) (ScriptDomainSettings, error) {
 	if stored.AllowShortNeverExpire != nil {
 		settings.AllowShortNeverExpire = stored.AllowShortNeverExpire
 	}
+	if stored.AllowHTAHTTP != nil {
+		settings.AllowHTAHTTP = stored.AllowHTAHTTP
+	}
 	return settings, nil
 }
 
 func defaultScriptDomainSettings() ScriptDomainSettings {
 	serverAddress := ""
-	allowFullNeverExpire, allowShortNeverExpire := true, false
+	allowFullNeverExpire, allowShortNeverExpire, allowHTAHTTP := true, false, false
 	return ScriptDomainSettings{
 		ServerAddress:         &serverAddress,
 		Domains:               []string{},
 		DeniedDomains:         []string{},
 		AllowFullNeverExpire:  &allowFullNeverExpire,
 		AllowShortNeverExpire: &allowShortNeverExpire,
+		AllowHTAHTTP:          &allowHTAHTTP,
 	}
 }
 
@@ -397,6 +432,9 @@ func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (
 		}
 		if input.AllowShortNeverExpire != nil {
 			current.AllowShortNeverExpire = input.AllowShortNeverExpire
+		}
+		if input.AllowHTAHTTP != nil {
+			current.AllowHTAHTTP = input.AllowHTAHTTP
 		}
 		encoded, err := current.encode()
 		if err != nil {

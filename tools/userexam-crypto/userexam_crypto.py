@@ -237,14 +237,15 @@ def _output_occupied(path):
     return any(os.path.lexists(str(path) + suffix) for suffix in ("",) + SIDECAR_SUFFIXES)
 
 
-def _output_path(source, operation):
+def _output_path(source, operation, output_dir=None):
     label = "encrypted" if operation == "encrypt" else "decrypted"
     suffix = source.suffix or ".db"
     stem = source.stem
-    candidate = source.with_name(f"{stem}.{label}{suffix}")
+    directory = Path(output_dir).resolve() if output_dir else source.parent
+    candidate = directory / f"{stem}.{label}{suffix}"
     index = 1
     while _output_occupied(candidate):
-        candidate = source.with_name(f"{stem}.{label} ({index}){suffix}")
+        candidate = directory / f"{stem}.{label} ({index}){suffix}"
         index += 1
     return candidate
 
@@ -272,14 +273,25 @@ def _cleanup_staging(path):
             pass
 
 
-def transform_database(source_path):
-    """Create and validate an encrypted/decrypted sibling copy of a database."""
+def transform_database(source_path, output_dir=None):
+    """Create and validate an encrypted/decrypted copy of a database."""
     try:
         source = Path(source_path).resolve(strict=True)
     except OSError:
         raise UserExamError("所选数据库文件不存在或无法访问。") from None
     if not source.is_file():
         raise UserExamError("所选路径不是数据库文件。")
+
+    if output_dir is not None:
+        target_dir = Path(output_dir).resolve()
+        if target_dir.exists() and not target_dir.is_dir():
+            raise UserExamError("指定的输出目录不是有效文件夹。")
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise UserExamError("无法创建或访问输出目录。请检查目录路径和写权限。") from None
+    else:
+        target_dir = source.parent
 
     staging = None
     published = False
@@ -297,9 +309,9 @@ def transform_database(source_path):
                 raise UserExamError("无法解密：文件损坏，或口令、加密参数不属于本工具支持的配置。") from None
             raise UserExamError("所选文件不是有效且可读的 SQLite 数据库。") from None
 
-        target = _output_path(source, operation)
+        target = _output_path(source, operation, output_dir=target_dir)
         descriptor, staging_name = tempfile.mkstemp(
-            prefix=f".{source.stem}.userexam-", suffix=".partial", dir=source.parent
+            prefix=f".{source.stem}.userexam-", suffix=".partial", dir=target_dir
         )
         staging = Path(staging_name)
         os.close(descriptor)
@@ -340,7 +352,7 @@ def transform_database(source_path):
             raise UserExamError("源数据库在操作期间发生变化，未发布输出文件。")
 
         if _output_occupied(target):
-            target = _output_path(source, operation)
+            target = _output_path(source, operation, output_dir=target_dir)
         if os.name == "nt":
             os.rename(staging, target)
         else:
@@ -354,7 +366,7 @@ def transform_database(source_path):
     except FileExistsError:
         raise UserExamError("同名输出文件刚刚被创建，请重试。") from None
     except OSError:
-        raise UserExamError("文件操作失败。请检查源文件读权限、同目录写权限和可用磁盘空间。") from None
+        raise UserExamError("文件操作失败。请检查源文件读权限、输出目录写权限和可用磁盘空间。") from None
     except Exception:
         raise UserExamError("数据库转换或校验失败，未生成可用输出文件。") from None
     finally:
@@ -618,14 +630,8 @@ def _run_cli(argv):
             print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
             return 0
 
-        result = transform_database(args.input)
+        result = transform_database(args.input, output_dir=args.output_dir)
         payload = {"operation": result.operation, "output_path": str(result.output_path)}
-        if args.output_dir:
-            destination = Path(args.output_dir)
-            destination.mkdir(parents=True, exist_ok=True)
-            moved = destination / result.output_path.name
-            shutil.move(str(result.output_path), str(moved))
-            payload["output_path"] = str(moved)
         if args.json:
             print(json.dumps(payload, ensure_ascii=False))
         else:

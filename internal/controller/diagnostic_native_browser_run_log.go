@@ -35,6 +35,11 @@ type nativeBrowserRunLogInput struct {
 func NativeBrowserDiagnosticRunLog(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	r := c.Request
+	if r.TLS == nil && !c.GetBool(privateClientHTTPKey) &&
+		(!c.GetBool(scriptProxyHTTPSKey) || len(r.Header.Values("X-Forwarded-Proto")) != 1) {
+		c.JSON(http.StatusForbidden, gin.H{"code": "https_required"})
+		return
+	}
 	if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
 		diagnosticReceiptError(c, extensionlogs.ErrBatch)
 		return

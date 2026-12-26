@@ -16,7 +16,9 @@ package service
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -236,7 +238,16 @@ func EvaluateUserLevelWithDB(db *gorm.DB, userID int32, trigger string) (UserLev
 		result.ToLevelID = current
 		return result, nil
 	}
-	return persistUserLevelFacts(db, userID, current, targetID, trigger, totals, levels, buildUserLevelEventKey(userID, current, targetID, trigger))
+	if current == targetID {
+		result.FromLevelID = current
+		result.ToLevelID = targetID
+		return result, nil
+	}
+	seq, err := nextUserLevelTransitionSeq(db, userID)
+	if err != nil {
+		return UserLevelChangeResult{}, err
+	}
+	return persistUserLevelFacts(db, userID, current, targetID, trigger, totals, levels, buildUserLevelEventKey(userID, current, targetID, trigger, seq))
 }
 
 // Called with the exact entitlement decision and source totals. Rebuild supplies
@@ -303,12 +314,24 @@ func normalizeUserLevelTrigger(trigger string) string {
 	}
 }
 
-// buildUserLevelEventKey 生成幂等键：level:<userID>:<from>-<to>:<trigger>。
+// nextUserLevelTransitionSeq 返回该用户在 user_level_histories 上的下一次变更序号。
 //
-// 只放业务主体与**判定结论**，不放时间戳、不放调用 id ——
-// 否则每次调用都生成新键，幂等就等于没做。
-func buildUserLevelEventKey(userID, fromLevelID, toLevelID int32, trigger string) string {
-	return fmt.Sprintf("level:%d:%d-%d:%s", userID, fromLevelID, toLevelID, normalizeUserLevelTrigger(trigger))
+// 基于该用户历史最大自增 ID + 1 生成：同一状态下并发重试看到相同序号（仍受 event_key
+// 唯一索引去重），而一次变更落库后再次升降级循环则必然递增，不会与历史 event_key 碰撞。
+func nextUserLevelTransitionSeq(db *gorm.DB, userID int32) (int64, error) {
+	var maxID int64
+	if err := userLevelSession(db).Table(entity.TableNameUserLevelHistory).
+		Select("COALESCE(MAX(id), 0)").
+		Where("user_id = ?", userID).
+		Scan(&maxID).Error; err != nil {
+		return 0, err
+	}
+	return maxID + 1, nil
+}
+
+// buildUserLevelEventKey 生成单次变更的唯一键：level:<userID>:<from>-<to>:<trigger>:<seq>。
+func buildUserLevelEventKey(userID, fromLevelID, toLevelID int32, trigger string, seq int64) string {
+	return fmt.Sprintf("level:%d:%d-%d:%s:%d", userID, fromLevelID, toLevelID, normalizeUserLevelTrigger(trigger), seq)
 }
 
 // buildUserLevelHistoryRemark 写一条人能读懂的变更说明（含等级名）。
@@ -371,6 +394,22 @@ type UserLevelInput struct {
 	Description         string  `json:"description"`
 }
 
+// validateUserLevelThreshold 校验等级门槛：拒绝 NaN/Inf、负数、超 6 位小数以及超出
+// DECIMAL(18,6) / SQLite float64 微元精度安全上限（Nextafter 步长 >= 1e-6）的数值。
+func validateUserLevelThreshold(value float64) error {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+		return ErrUserLevelThresholdInvalid
+	}
+	if value >= 1e12 || math.Abs(math.Nextafter(value, math.Inf(1))-value) >= 1e-6 {
+		return ErrUserLevelThresholdInvalid
+	}
+	formatted := strconv.FormatFloat(value, 'f', -1, 64)
+	if _, frac, hasDot := strings.Cut(formatted, "."); hasDot && len(frac) > util.MoneyPrecision {
+		return ErrUserLevelThresholdInvalid
+	}
+	return nil
+}
+
 // validateUserLevelInput 校验入参并把 Name / Description 归一化。
 func validateUserLevelInput(input *UserLevelInput) error {
 	input.Name = strings.TrimSpace(input.Name)
@@ -387,14 +426,23 @@ func validateUserLevelInput(input *UserLevelInput) error {
 	if input.Rank < userLevelMinRank {
 		return ErrUserLevelRankConflict
 	}
-	if input.MinRechargeTotal < 0 || input.MinConsumptionTotal < 0 {
-		return ErrUserLevelThresholdInvalid
+	if err := validateUserLevelThreshold(input.MinRechargeTotal); err != nil {
+		return err
+	}
+	if err := validateUserLevelThreshold(input.MinConsumptionTotal); err != nil {
+		return err
 	}
 	if input.DeviceLimit < 0 {
 		input.DeviceLimit = 0
 	}
 	input.MinRechargeTotal = util.RoundMoney(input.MinRechargeTotal)
+	if input.MinRechargeTotal == 0 {
+		input.MinRechargeTotal = 0
+	}
 	input.MinConsumptionTotal = util.RoundMoney(input.MinConsumptionTotal)
+	if input.MinConsumptionTotal == 0 {
+		input.MinConsumptionTotal = 0
+	}
 	return nil
 }
 
@@ -495,9 +543,9 @@ func UpdateUserLevelWithDB(db *gorm.DB, id int32, input UserLevelInput) (entity.
 
 // DeleteUserLevelWithDB 删除一个等级。
 //
-// 删除会让仍指向它的用户**回落**：把 users.level_id 置 0 并写一行 manual 流水，
-// 而不是留下悬空的 level_id（那样前端会显示「等级已删除」或空白）。
-// 回落是显式的一步 —— 删除本身不该顺手改用户等级，但留下悬空引用更糟。
+// 删除会让仍指向它的用户**回落**：在单一加锁事务中完成受影响用户锁定、等级删除、
+// users.level_id 置 0 与 user_level_histories 写入，避免中途失败留下悬空 level_id
+// 或缺少回落记录。锁序与 RebuildEffectiveLevels 保持一致（先 users 后 user_levels）。
 func DeleteUserLevelWithDB(db *gorm.DB, id int32) error {
 	if db == nil || !userLevelSchemaAvailable(db) {
 		return ErrUserLevelSchemaUnavailable
@@ -505,50 +553,90 @@ func DeleteUserLevelWithDB(db *gorm.DB, id int32) error {
 	if id <= 0 {
 		return ErrUserLevelNotFound
 	}
-	var existing entity.UserLevel
-	if err := userLevelSession(db).Model(&entity.UserLevel{}).Where("id = ?", id).Take(&existing).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrUserLevelNotFound
-		}
-		return err
-	}
-	if err := userLevelSession(db).Model(&entity.UserLevel{}).Where("id = ?", id).Delete(&entity.UserLevel{}).Error; err != nil {
-		return err
-	}
-	// 回落：把指向被删等级的用户置 0 并留痕。
-	var affected []struct {
-		ID int32
-	}
-	if err := userLevelSession(db).Table(entity.TableNameUser).
-		Select("id").Where("level_id = ?", id).Find(&affected).Error; err != nil {
-		return err
-	}
-	if len(affected) == 0 {
-		return nil
-	}
-	if err := userLevelSession(db).Table(entity.TableNameUser).
-		Where("level_id = ?", id).Update("level_id", 0).Error; err != nil {
-		return err
-	}
-	histories := make([]entity.UserLevelHistory, 0, len(affected))
-	for _, row := range affected {
-		histories = append(histories, entity.UserLevelHistory{
-			UserID:      row.ID,
-			FromLevelID: id,
-			ToLevelID:   0,
-			Trigger:     entity.UserLevelTriggerManual,
-			EventKey:    buildUserLevelEventKey(row.ID, id, 0, entity.UserLevelTriggerManual),
-			Remark:      "等级「" + existing.Name + "」被删除，回落为无等级",
-		})
-	}
-	// 逐条插入而不是批量：批量在有唯一键冲突时 RocksDB/MySQL 的行为不一致
-	// （MySQL 会静默跳过、SQLite 整批报错），逐条 + DoNothing 语义最稳定。
-	for _, history := range histories {
-		if err := userLevelSession(db).Clauses(clause.OnConflict{DoNothing: true}).Create(&history).Error; err != nil {
+	return userLevelSession(db).Transaction(func(tx *gorm.DB) error {
+		var existing entity.UserLevel
+		if err := tx.Model(&entity.UserLevel{}).Where("id = ?", id).Take(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserLevelNotFound
+			}
 			return err
 		}
-	}
-	return nil
+
+		// 先按 id 升序锁住当前指向该等级的用户行，再锁并删除等级行，防止与等级评估/重建产生死锁。
+		var affected []struct {
+			ID int32
+		}
+		if err := tx.Table(entity.TableNameUser).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id").Where("level_id = ?", id).Order("id asc").Find(&affected).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Model(&entity.UserLevel{}).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ?", id).Take(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrUserLevelNotFound
+			}
+			return err
+		}
+		deleted := tx.Model(&entity.UserLevel{}).Where("id = ?", id).Delete(&entity.UserLevel{})
+		if deleted.Error != nil {
+			return deleted.Error
+		}
+		if deleted.RowsAffected == 0 {
+			return ErrUserLevelNotFound
+		}
+
+		// 若在锁等级行前仍有并发更新落到该等级，一并纳管回落。
+		seen := make(map[int32]struct{}, len(affected))
+		userIDs := make([]int32, 0, len(affected))
+		for _, row := range affected {
+			seen[row.ID] = struct{}{}
+			userIDs = append(userIDs, row.ID)
+		}
+		var extra []struct {
+			ID int32
+		}
+		if err := tx.Table(entity.TableNameUser).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id").Where("level_id = ?", id).Order("id asc").Find(&extra).Error; err != nil {
+			return err
+		}
+		for _, row := range extra {
+			if _, ok := seen[row.ID]; !ok {
+				seen[row.ID] = struct{}{}
+				userIDs = append(userIDs, row.ID)
+			}
+		}
+		if len(userIDs) == 0 {
+			return nil
+		}
+
+		if err := tx.Table(entity.TableNameUser).
+			Where("id IN ? AND level_id = ?", userIDs, id).Update("level_id", 0).Error; err != nil {
+			return err
+		}
+		for _, uid := range userIDs {
+			seq, err := nextUserLevelTransitionSeq(tx, uid)
+			if err != nil {
+				return err
+			}
+			history := entity.UserLevelHistory{
+				UserID:      uid,
+				FromLevelID: id,
+				ToLevelID:   0,
+				Trigger:     entity.UserLevelTriggerManual,
+				EventKey:    buildUserLevelEventKey(uid, id, 0, entity.UserLevelTriggerManual, seq),
+				Remark:      "等级「" + existing.Name + "」被删除，回落为无等级",
+			}
+			// 逐条插入而不是批量：批量在有唯一键冲突时不同数据库行为不一致。
+			if err := tx.Session(&gorm.Session{NewDB: true}).Clauses(clause.OnConflict{DoNothing: true}).Create(&history).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // UserLevelSummary 是「用户当前等级」的下发结构（个人中心 / 用户列表用）。

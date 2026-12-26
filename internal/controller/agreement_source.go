@@ -89,7 +89,7 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 			permitted = permitted && peer.IsLoopback() && len(marks) == 1 && marks[0] == agreementGatewayMark
 		}
 		if permitted {
-			if statusRoute || webAccountConsentWrite || path == scriptReadyPath || path == scriptRunLogPath {
+			if statusRoute || webAccountConsentWrite || path == scriptReadyPath || path == scriptRunLogPath || path == nativeBrowserRunLogPath {
 				// On these routes a proxy peer cannot substitute for its unverified client.
 				source = ""
 			}

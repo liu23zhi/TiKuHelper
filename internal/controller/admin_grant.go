@@ -2,6 +2,8 @@ package controller
 
 import (
 	"errors"
+	"math"
+	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/dao"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
+	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
 
@@ -122,6 +125,33 @@ func AdminGrantReverse(c *gin.Context) {
 	})
 }
 
+// parseAdminGrantAmount 校验赠送金额并返回规整后的元与精确微元（micros）。
+func parseAdminGrantAmount(raw float64) (float64, int64, error) {
+	amount, err := service.NormalizeAdminGrantAmount(raw)
+	if err != nil {
+		return 0, 0, err
+	}
+	micros := int64(math.Round(amount * 1e6))
+	if micros <= 0 {
+		return 0, 0, service.ErrInvalidAdminGrant
+	}
+	return amount, micros, nil
+}
+
+func batchGrantTotalFromMicros(unitMicros int64, count int) float64 {
+	if unitMicros <= 0 || count <= 0 {
+		return 0
+	}
+	n := int64(count)
+	if unitMicros <= math.MaxInt64/n {
+		return util.RoundMoney(float64(unitMicros*n) / 1e6)
+	}
+	total := new(big.Int).Mul(big.NewInt(unitMicros), big.NewInt(n))
+	rat := new(big.Rat).SetFrac(total, big.NewInt(1_000_000))
+	f, _ := rat.Float64()
+	return util.RoundMoney(f)
+}
+
 // AdminGrantBatchPreview 处理批量赠送的预览（只读，不产生任何资金动作）。
 //
 //	POST /admin/user/grant/batch/preview
@@ -138,6 +168,11 @@ func AdminGrantBatchPreview(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "请输入赠送金额"})
 		return
 	}
+	amount, unitMicros, err := parseAdminGrantAmount(*payload.Amount)
+	if err != nil {
+		writeAdminGrantError(c, err)
+		return
+	}
 	selector, err := payload.Selector.toServiceSelector()
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
@@ -150,12 +185,8 @@ func AdminGrantBatchPreview(c *gin.Context) {
 	}
 	// 预览是「只读」的：金额口径（每人 / 合计）与确认原因由 controller 补齐 ——
 	// 服务层的 BatchGrantPreview 不知道管理员准备送多少，只知道「这些人可不可以收」。
-	amount := *payload.Amount
 	result.UnitAmount = amount
-	result.TotalAmount = 0
-	for range result.Eligible {
-		result.TotalAmount += amount
-	}
+	result.TotalAmount = batchGrantTotalFromMicros(unitMicros, len(result.Eligible))
 	result.ConfirmReasons = service.BatchGrantConfirmReasons(
 		dao.User.UnderlyingDB(), amount, result.Total, selector.All)
 	result.ConfirmRequired = len(result.ConfirmReasons) > 0

@@ -14,7 +14,7 @@ export function useUnsavedDraft(formState, { focusTriggerAfterClose } = {}) {
   }
   const cancel = () => { if (ticket) settle(ticket, false) }
   const requestRouteLeave = to => {
-    if (to.path === '/login' || !hasUnsavedChanges.value) { cancel(); return true }
+    if (['/login', '/admin-login'].includes(to.path) || !hasUnsavedChanges.value) { cancel(); return true }
     if (ticket) return new Promise(resolve => ticket.waiters.push(resolve))
     const owned = { waiters: [], modal: null }
     ticket = owned

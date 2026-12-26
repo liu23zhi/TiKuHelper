@@ -231,11 +231,12 @@ import {
   getAccountClosureStatus,
   requestAccountClosure,
 } from "@/api/TikuComponentApi";
+import { formatMoneyValue } from "@/utils/moneyFormat.mjs";
 
-// 空串 / 非有限数一律显示 0.00：余额是钱，不能出现 NaN 或空。
+// 空串 / 非有限数一律显示 0.000000：余额保留 6 位小数精度，避免四舍五入掩盖小额余额。
 function formatMoney(value) {
   const amount = Number(value);
-  return Number.isFinite(amount) ? amount.toFixed(2) : "0.00";
+  return Number.isFinite(amount) ? formatMoneyValue(amount) : "0.000000";
 }
 
 export default defineComponent({
@@ -304,7 +305,10 @@ export default defineComponent({
       this.loadError = "";
       try {
         const response = await getAccountClosureStatus();
-        this.status = normalizeClosureStatus(response);
+        assertClosureResponse(response, "注销状态读取失败");
+        const view = normalizeClosureStatus(response);
+        if (!view) throw new Error("注销状态格式无效");
+        this.status = view;
       } catch (error) {
         this.status = null;
         this.loadError = responseMessage(error, "注销状态读取失败");
@@ -322,8 +326,10 @@ export default defineComponent({
           // 组件状态，避免用户取消勾选后又因为状态竞态把 true 传上去。
           acknowledge: true,
         });
+        assertClosureResponse(response, "注销申请提交失败");
         const view = normalizeClosureStatus(response);
-        if (view) this.status = view;
+        if (!view) throw new Error("注销申请响应格式无效");
+        this.status = view;
         this.password = "";
         this.acknowledge = false;
         message.success("已提交注销申请，等待期内可随时撤销");
@@ -339,6 +345,7 @@ export default defineComponent({
       this.busy = true;
       try {
         const response = await cancelAccountClosure();
+        assertClosureResponse(response, "撤销注销申请失败");
         const view = normalizeClosureStatus(response);
         if (view) this.status = view;
         else await this.loadStatus();
@@ -357,6 +364,13 @@ export default defineComponent({
   },
 });
 
+// request.js 对 200-599 一律 resolve 而非 reject，必须显式校验 HTTP 200。
+function assertClosureResponse(response, fallback) {
+  if (response?.status !== 200) {
+    throw new Error(responseMessage(response, fallback));
+  }
+}
+
 // normalizeClosureStatus 从响应里取状态视图。
 //
 // 三条接口的响应形状：
@@ -367,7 +381,14 @@ export default defineComponent({
 // 「payload.data.data」与「payload.data」两种层级。
 function normalizeClosureStatus(response) {
   const payload = response?.data?.data ?? response?.data ?? null;
-  if (!payload || typeof payload !== "object") return null;
+  if (
+    !payload ||
+    typeof payload !== "object" ||
+    Array.isArray(payload) ||
+    typeof payload.pending !== "boolean"
+  ) {
+    return null;
+  }
   return {
     status: String(payload.status ?? ""),
     pending: payload.pending === true,
