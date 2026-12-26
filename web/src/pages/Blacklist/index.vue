@@ -6,7 +6,7 @@
     >
       <template #actions>
 
-        <a-button :loading="loadingEntries" :disabled="!canManage() || loadingEntries || writing" @click="loadEntries">刷新</a-button>
+        <a-button :loading="loadingEntries || loadingSwitch" :disabled="!canManage() || loadingEntries || loadingSwitch || writing" @click="refreshPage">刷新</a-button>
       </template>
     </ConsolePageHeading>
 
@@ -35,13 +35,13 @@
           <div class="summary-value">
             <a-switch
               :id="fieldId('blacklistEnabled')"
-              :checked="blacklistEnabled"
+              :checked="blacklistEnabled === true"
               :loading="loadingSwitch"
-              :disabled="!canManage()"
+              :disabled="!canManage() || loadingSwitch || blacklistEnabled === null || !!switchError"
               :aria-labelledby="fieldId('blacklistEnabledLabel')"
               v-on="{ 'update:checked': toggleSwitch }"
             />
-            <span class="summary-switch-state">{{ blacklistEnabled ? '已开启' : '已关闭' }}</span>
+            <span class="summary-switch-state" aria-live="polite">{{ switchError ? '待核对' : loadingSwitch ? '同步中…' : blacklistEnabled ? '已开启' : '已关闭' }}</span>
           </div>
           <div v-if="switchError" class="summary-switch-error" role="alert">{{ switchError }}</div>
         </div>
@@ -314,9 +314,10 @@ import {
   deleteBlacklistEntry,
   getBlacklistEntries,
   getBlacklistHits,
+  getBlacklistSwitch,
   setBlacklistEntryEnabled,
+  setBlacklistSwitch,
 } from '@/api/BlacklistApi'
-import { getSystemSettings, updateSystemSettings } from '@/api/TikuComponentApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -357,7 +358,7 @@ export default {
     const hasLoadedHits = ref(false)
     // 黑名单总开关（system_settings.blacklist_enabled）。
     // 这一页与「系统管理」页读写同一个配置，任一处切换另一处刷新后同步。
-    const blacklistEnabled = ref(false)
+    const blacklistEnabled = ref(null)
     const loadingSwitch = ref(false)
     const switchError = ref('')
     const entriesTotal = ref(0)
@@ -390,6 +391,7 @@ export default {
     let entryReadVersion = 0
     let hitReadVersion = 0
     let writeVersion = 0
+    let switchVersion = 0
     const mountedLogoutEpoch = getCurrentUserLogoutEpoch()
     let observedLogout = mountedLogoutEpoch
 
@@ -802,6 +804,10 @@ export default {
       entryReadVersion += 1
       hitReadVersion += 1
       writeVersion += 1
+      switchVersion += 1
+      blacklistEnabled.value = null
+      loadingSwitch.value = false
+      switchError.value = ''
     }
 
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
@@ -810,7 +816,7 @@ export default {
       hits.value = []; hitsTotal.value = 0; hitPagination.total = 0; hasLoadedHits.value = false
       createVisible.value = false
       Object.assign(draft, emptyDraft())
-      if (mounted && canManage()) void loadEntries()
+      if (mounted && canManage()) refreshPage()
     }, { flush: 'sync' })
     watch(() => getCurrentUserLogoutEpoch(), value => {
       if (value === observedLogout) return
@@ -826,6 +832,7 @@ export default {
       entries.value = []; entriesTotal.value = 0; entryPagination.total = 0; hasLoadedEntries.value = false
       hits.value = []; hitsTotal.value = 0; hitPagination.total = 0; hasLoadedHits.value = false
       createVisible.value = false
+      if (mounted && canManage()) refreshPage()
     }, { flush: 'sync' })
     // 命中记录 tab 只在被打开时读取：多数时间运营看的是规则列表，
     // 没必要每次进页面就多打一次接口。
@@ -833,57 +840,62 @@ export default {
       if (key === 'hits' && canManage() && !hasLoadedHits.value && !loadingHits.value) void loadHits()
     })
 
-    // loadSwitch 读取总开关当前值。失败不覆盖已有值、不让页面变红：
-    // 开关读不到时最危险的方向是「误显示为已开启」，所以保持上一次已知值并给出提示。
+    function refreshPage() {
+      void loadEntries()
+      void loadSwitch()
+    }
+
     async function loadSwitch() {
-      if (!canManage()) return
+      if (!canManage() || loadingSwitch.value) return
+      const ticket = ++switchVersion
+      const owns = () => ticket === switchVersion && canManage()
       loadingSwitch.value = true
       switchError.value = ''
       try {
-        const data = await getSystemSettings({ errorFeedback: 'local' })
-        blacklistEnabled.value = data?.blacklistEnabled === true
-      } catch (error) {
-        switchError.value = '总开关状态读取失败，请刷新重试'
-        void error
+        const response = await getBlacklistSwitch()
+        if (!owns()) return
+        if (response?.status !== 200 || typeof response.data?.blacklistEnabled !== 'boolean') {
+          switchError.value = '总开关状态读取失败，请刷新重试'
+          return
+        }
+        blacklistEnabled.value = response.data.blacklistEnabled
+      } catch {
+        if (owns()) switchError.value = '总开关状态读取失败，请刷新重试'
       } finally {
-        loadingSwitch.value = false
+        if (owns()) loadingSwitch.value = false
       }
     }
 
-    // toggleSwitch 写回总开关。
-    //
-    // 只提交 blacklistEnabled 一个字段：后端 UpdateSystemSettingInput 用 *bool，
-    // nil 表示「未提交 = 保持现值」，所以这里不会顺带改动本页无关的任何配置。
+    // 设置可能已写入但响应丢失，只有当前账号收到目标状态的确认才能提示成功。
     async function toggleSwitch(next) {
-      if (!canManage() || loadingSwitch.value) return
-      const previous = blacklistEnabled.value
-      blacklistEnabled.value = next === true
+      if (!canManage() || loadingSwitch.value || switchError.value || blacklistEnabled.value === null ||
+        typeof next !== 'boolean' || next === blacklistEnabled.value) return
+      const ticket = ++switchVersion
+      const owns = () => ticket === switchVersion && canManage()
       loadingSwitch.value = true
-      switchError.value = ''
       try {
-        const data = await updateSystemSettings(
-          { blacklistEnabled: next === true },
-          { errorFeedback: 'local' },
-        )
-        // 以后端回传为准：避免「本地改了但没落库」显示成已生效。
-        blacklistEnabled.value = data?.blacklistEnabled === true
-        message.success(blacklistEnabled.value ? '黑名单已开启' : '黑名单已关闭')
-      } catch (error) {
-        // 回滚到切换前的值，否则界面会显示一个并未生效的状态。
-        blacklistEnabled.value = previous
-        switchError.value = '总开关保存失败，已回滚到原状态'
-        void error
+        const response = await setBlacklistSwitch(next)
+        if (!owns()) return
+        if (response?.status === 503 && response.data?.code === 'blacklist_cache_pending') {
+          switchError.value = '总开关已保存，缓存刷新失败，请稍后刷新核对'
+          return
+        }
+        if (response?.status !== 200 || response.data?.blacklistEnabled !== next) {
+          switchError.value = '总开关保存结果未确认，请刷新核对'
+          return
+        }
+        blacklistEnabled.value = next
+        message.success(next ? '黑名单已开启' : '黑名单已关闭')
+      } catch {
+        if (owns()) switchError.value = '总开关保存结果未确认，请刷新核对'
       } finally {
-        loadingSwitch.value = false
+        if (owns()) loadingSwitch.value = false
       }
     }
 
     onMounted(() => {
       mounted = true
-      if (canManage()) {
-        void loadEntries()
-        void loadSwitch()
-      }
+      if (canManage()) refreshPage()
     })
     onBeforeUnmount(() => {
       alive = false
@@ -893,7 +905,7 @@ export default {
 
     return {
       fieldId, canManage, activeTab,
-      blacklistEnabled, loadingSwitch, switchError, toggleSwitch, loadSwitch,
+      blacklistEnabled, loadingSwitch, switchError, toggleSwitch, loadSwitch, refreshPage,
       entries, hits, loadingEntries, loadingHits, writing,
       hasLoadedEntries, hasLoadedHits, entriesTotal, hitsTotal,
       entryError, hitError, entryFilterError, hitFilterError, createError,

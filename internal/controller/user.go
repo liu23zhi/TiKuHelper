@@ -316,8 +316,13 @@ func Auth(c *gin.Context) {
 
 	// Login/session discovery and the agreement itself must remain usable
 	// while the application is waiting for a fresh account receipt.
-	if !c.GetBool("account_banned") && c.FullPath() != "/api/user/info" && c.FullPath() != "/api/user/session" &&
-		!(c.FullPath() == WebAgreementAccountPath && c.Query("scope") == "") {
+	path := c.FullPath()
+	sessionRead := c.Request.Method == http.MethodGet && (path == "/api/user/info" || path == "/api/user/session" || path == AdminSessionPath)
+	accountConsent := (path == WebAgreementAccountPath || path == AdminWebAgreementPath) && c.Query("scope") == ""
+	// Ending the current session cannot require accepting a new agreement.
+	// The dedicated route still checks the cookie origin, session and admin role.
+	adminLogout := path == AdminLogoutPath && c.Request.Method == http.MethodPost
+	if !c.GetBool("account_banned") && !sessionRead && !accountConsent && !adminLogout {
 		current, err := service.WebAgreementCurrent(dao.User.UnderlyingDB(), user.ID)
 		if err != nil {
 			c.AbortWithStatusJSON(503, gin.H{"code": "agreement_unavailable"})
@@ -397,6 +402,19 @@ func UserSession(c *gin.Context) {
 	response := gin.H{"message": "ok", "status": ""}
 	if value, ok := user.(*entity.User); ok && value != nil {
 		response["status"] = value.Status
+		response["role"] = normalizeUserRole(value.Role)
+		if c.FullPath() == AdminSessionPath {
+			// The restricted entry needs only this display identity. The full
+			// personal profile and all ordinary APIs retain their IP guards.
+			if !isUserEnabled(value) || !isAdminUser(value) {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"message": "无权限执行该操作"})
+				return
+			}
+			response["status"] = "enabled"
+			response["id"] = value.ID
+			response["username"] = value.Username
+			c.Header("Cache-Control", "no-store")
+		}
 		if ban := currentUserBanNotice(c, value); ban != nil {
 			response["banReason"] = ban.Reason
 			response["banExpiresAt"] = ban.ExpiresAt

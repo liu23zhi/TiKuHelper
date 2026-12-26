@@ -20,7 +20,7 @@
       <BalanceSummaryCard ref="balanceCard" :display="balanceDisplay" />
       <div class="summary-card"><a-statistic title="账单总数" :value="summary.total" /></div>
       <div class="summary-card"><a-statistic title="当前页条数" :value="summary.currentPageCount" /></div>
-      <div class="summary-card"><a-statistic title="当前页消费金额" prefix="¥" :value="summary.totalAmount" :precision="6" /></div>
+      <div class="summary-card"><a-statistic title="当前页消费金额" prefix="¥" :value="summary.currentPageAmount" :precision="6" /></div>
     </ConsoleSummaryGrid>
 
     <!-- 账户使用页改成 Tab 结构（123 号 T-26）。
@@ -135,7 +135,7 @@
            ⚠️ 维度与取值**全部**来自 utils/billingFilters.mjs，与「账单明细」页共用同一份：
              关键词 / 类型 / 时间范围三项。
            为什么只做这三项：其余维度（用户 ID / 请求 ID / 渠道 / 搜索模式 / 来源 IP）
-           是管理员排障用的，个人使用页不需要；但「类型」的 9 个取值必须与
+           是管理员排障用的，个人使用页不需要；但「类型」的取值必须与
            BillingRecordList 逐字一致 —— 两页各写一份会让同一笔账单在两边筛出不同结果，
            那是比「少一个筛选」严重得多的缺陷（138 §3.2.3）。
            方向（收入/支出）不是独立维度：它由 type 隐含决定，后端也没有该字段。 -->
@@ -463,7 +463,7 @@ import {
   billingTableColumnWidths,
   formatBillingRecordTime,
 } from '@/utils/userPortalHelpers.mjs'
-import { useCurrentUserDisplay, setStoredCurrentUser } from '@/utils/currentUser'
+import { useCurrentUserDisplay, setStoredCurrentUser, isAdminUser, refreshedUserDisplay } from '@/utils/currentUser'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import {
@@ -552,32 +552,24 @@ export default defineComponent({
     // 维度只做三项（关键词 / 类型 / 时间范围），取值与参数组装全部来自
     // utils/billingFilters.mjs —— 与「账单明细」页共用同一份定义。
     // 这里只负责把共享定义包成响应式对象并接上按钮事件。
-    const billingFilterId = (field) => 'user-usage-billing-' + field + '-' + useId()
+    const billingFilterPrefix = 'user-usage-billing-' + useId()
+    const billingFilterId = field => billingFilterPrefix + '-' + field
     const billingFilters = reactive({})
     Object.assign(billingFilters, createBillingFilters())
     const billingKeywordInput = ref('')
     const billingTypeOptions = BILLING_TYPE_OPTIONS
     const billingActiveFilterCount = computed(() => countBillingActiveFilters(billingFilters))
-    // loadUserLevel 读当前等级（GET /user/level）与档位表（GET /admin/user-levels）。
-    //
-    // 两条数据作用不同，失败处理也不同：
-    //   ① /user/level 人人可读 → 拿当前等级 + 两个口径值；
-    //   ② /admin/user-levels 是**管理员专属** → 普通用户必然 403。
-    //      拿不到档位就算不出下一档门槛，此时 nextLevelRequirement 返回
-    //      available:false + 原因，界面如实说明「未下发档位」，
-    //      **绝不编造门槛数字**（63 号 U-03 红线）。
-    //
-    // 放在 setup 闭包里（而不是 methods）有两个理由：
-    //   ① 能直接用 `active` 这个卸载标记判断存活；
-    //   ② 充值相关的既有用例把 handleRefreshAll 的方法集合钉死了，
-    //      等级读取不该出现在那条链路里。
+    // 本人摘要包含当前等级和累计值。只有管理员能读取用于推算下一档的全量等级表。
     let levelLoadEpoch = 0
     const loadUserLevel = () => {
+      if (!canLoadForCurrentUser()) return Promise.resolve()
       const sequence = ++levelLoadEpoch
-      const current = () => active && sequence === levelLoadEpoch
+      const owns = captureDataOwner()
+      const current = () => owns() && sequence === levelLoadEpoch
       levelLoadError.value = ''
       levelLoading.value = true
-      const readLevel = getMyUserLevel().then(res => {
+      const readRows = isAdminUser(currentUser.value) ? getUserLevels().catch(() => null) : null
+      return Promise.all([getMyUserLevel(), readRows]).then(([res, list]) => {
         if (!current()) return
         if (res?.status !== 200) throw new Error(res?.message || '读取等级信息失败')
         const summary = res?.data?.data
@@ -585,15 +577,9 @@ export default defineComponent({
           throw new Error('等级信息格式不正确')
         }
         userLevelSummary.value = summary
+        userLevelRows.value = list?.status === 200 && Array.isArray(list.data?.data) ? list.data.data : []
         levelLoaded.value = true
-      })
-      // 档位表是可选用数据：403（普通用户）与其它失败都不报错，只是拿不到门槛。
-      const readRows = getUserLevels().then(res => {
-        if (!current()) return
-        const rows = Array.isArray(res?.data?.data) ? res.data.data : Array.isArray(res?.data) ? res.data : []
-        userLevelRows.value = Array.isArray(rows) ? rows : []
-      }).catch(() => { /* 无权限 / 不可用：保持空档位，界面显示「无法计算」。 */ })
-      return Promise.all([readLevel, readRows]).catch(error => {
+      }).catch(error => {
         if (!current()) return
         levelLoadError.value = error?.message || '读取等级信息失败，请重试。'
       }).finally(() => {
@@ -634,6 +620,7 @@ export default defineComponent({
       currentUser.value ? 'ready' : balanceRefreshError.value ? 'failed' : 'loading'))
     const billingLoadError = ref('')
     const billingHasLoaded = ref(false)
+    const billingCurrentPageAmount = ref('--')
     const paymentMethodsError = ref('')
     const billingLoadSequence = ref(0)
     const paymentLoadSequence = ref(0)
@@ -705,6 +692,12 @@ export default defineComponent({
         balanceRefreshError.value = ''
         billingLoadError.value = ''
         billingHasLoaded.value = false
+        billingCurrentPageAmount.value = '--'
+        userLevelSummary.value = null
+        userLevelRows.value = []
+        levelLoaded.value = false
+        levelLoading.value = false
+        levelLoadError.value = ''
         paymentMethodsError.value = ''
         currentUserLoading.value = false
         paymentMethodLoading.value = false
@@ -715,7 +708,11 @@ export default defineComponent({
         paymentResultVisible.value = false; paymentQRCodeDataUrl.value = ''; paymentJumpUrl.value = ''
       },
       reset() { pagination.current = 1 },
-      reload() { instance.proxy.handleLoadBillingRecords(); instance.proxy.handleLoadPaymentMethods() },
+      reload() {
+        instance.proxy.handleLoadBillingRecords()
+        instance.proxy.handleLoadPaymentMethods()
+        if (activeUsageTab.value === 'level') void loadUserLevel()
+      },
     })
     onBeforeUnmount(() => { active = false; billingDetailOpen.value = false; selectedBillingRecord.value = null; clearBalanceFailure(); clearOrderFailure() })
     // 等级信息改为「切到等级 Tab 时按需加载」：
@@ -747,7 +744,7 @@ export default defineComponent({
             minRechargeAmount.value = normalizeMinRechargeAmount(res.data.minRechargeAmount)
             if (Number(rechargeAmount.value) < minRechargeAmount.value) rechargeAmount.value = minRechargeAmount.value
           }
-          setStoredCurrentUser(res.data)
+          setStoredCurrentUser(refreshedUserDisplay(currentUser.value, res.data))
         } else {
           balanceRefreshError.value = '余额刷新失败，当前显示的是上次读取的余额。'
           showBalanceFailure(res, ownsFailure)
@@ -762,21 +759,11 @@ export default defineComponent({
         if (active && sequence === refreshSequence && owns()) currentUserLoading.value = false
       })
     }
-    const summary = computed(() => {
-      const rows = Array.isArray(dataSource.value) ? dataSource.value : []
-      return rows.reduce((acc, item) => {
-        const amount = Number(item?.amount || 0)
-        acc.currentPageCount += 1
-        if (Number.isFinite(amount) && item?.direction !== 'income' && item?.type !== 'balance_adjustment') {
-          acc.totalAmount += amount
-        }
-        return acc
-      }, {
-        total: billingHasLoaded.value ? Number(pagination.total || 0) : '--',
-        currentPageCount: 0,
-        totalAmount: 0,
-      })
-    })
+    const summary = computed(() => ({
+      total: billingHasLoaded.value ? pagination.total : '--',
+      currentPageCount: dataSource.value.length,
+      currentPageAmount: billingCurrentPageAmount.value,
+    }))
 
     const currentUserBalance = computed(() => {
       const balance = Number(currentUser.value?.balance || 0)
@@ -870,7 +857,7 @@ export default defineComponent({
       balanceFailure, balanceFailureContextKey, isCurrentBalanceFailure,
       orderFailure, orderFailureContextKey, isCurrentOrderFailure, clearOrderFailure, showOrderFailure, captureOrderFailureOwner,
       captureDataOwner, canLoadForCurrentUser, handleRefreshCurrentUser, currentUserLoading,
-      balanceRefreshError, billingLoadError, billingHasLoaded, paymentMethodsError, billingLoadSequence, paymentLoadSequence,
+      balanceRefreshError, billingLoadError, billingHasLoaded, billingCurrentPageAmount, paymentMethodsError, billingLoadSequence, paymentLoadSequence,
       currentUser,
       dataSource,
       paymentMethods,
@@ -964,16 +951,7 @@ export default defineComponent({
         this.handleLoadPaymentMethods(),
       ])
     },
-    // handleLoadUserLevel 读当前等级（GET /user/level）与档位表（GET /admin/user-levels）。
-    //
-    // 两条数据的作用不同，失败处理也不同：
-    //   ① /user/level 人人可读 → 拿当前等级 + 两个口径值；
-    //   ② /admin/user-levels 是**管理员专属** → 普通用户一定 403。
-    //      拿不到档位就**算不出**下一档门槛，此时 nextLevelRequirement 返回
-    //      available:false 并给出原因，界面上如实说明「未下发档位」，
-    //      绝不编造门槛数字（63 号 U-03 红线）。
-    //
-    // 返回的 Promise 永远 resolve：等级读取失败不该阻塞充值/账单的刷新。
+    // 等级读取独立于充值和账单刷新。
     handleLoadUserLevel() {
       return this.loadUserLevel()
     },
@@ -991,6 +969,9 @@ export default defineComponent({
           this.pagination.total = Number(res?.data?.total || 0)
           this.pagination.current = Number(res?.data?.page || 1)
           this.pagination.pageSize = Number(res?.data?.pageSize || 10)
+          // 追缴、冲回也会扣减钱包，但不计消费。仅采用服务端对本页的消费汇总。
+          const amount = res.data?.summary?.currentPageAmount
+          this.billingCurrentPageAmount = Number.isFinite(amount) && amount >= 0 ? amount : '--'
           this.billingHasLoaded = true
         } else {
           this.billingLoadError = this.billingHasLoaded

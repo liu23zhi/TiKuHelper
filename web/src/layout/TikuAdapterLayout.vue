@@ -61,7 +61,7 @@ import SiderMenu from '../components/SiderMenu'
 import StorageWarning from '../components/StorageWarning'
 import { getStorageStatus } from '../api/SystemStatusApi'
 import { useRouter } from 'vue-router'
-import { useCurrentUserDisplay, setStoredCurrentUser, isAdminUser, resolveHomePath, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '../utils/currentUser'
+import { useCurrentUserDisplay, setStoredCurrentUser, clearStoredCurrentUser, isAdminUser, resolveHomePath, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '../utils/currentUser'
 import { currentUserIdentity } from '../utils/currentUserScope'
 import { checkUserSession } from '../api/TikuComponentApi'
 
@@ -111,29 +111,17 @@ export default {
       storageWarningRevision.value = getCurrentSessionRevision()
     })
     const onStorageWarningDismissed = () => { /* 关闭状态由组件按 localStorage 自行维护 */ }
-    if (currentUser.value) {
-      // 失败静默：这条警告是「补充信息」，不能因为它取不到就影响布局。
+    // Defer the optional storage warning until the administrator leaves
+    // the restricted recovery page. Its endpoint has normal IP checks.
+    watch(() => Boolean(currentUser.value) &&
+      !(currentUser.value.adminEntry && router.currentRoute.value.name === 'blacklist'), allowed => {
+      if (!allowed) return
       Promise.resolve()
         .then(() => getStorageStatus())
         .then(payload => { if (mounted && currentUser.value) storageStatus.value = payload })
-        .catch(() => { /* 保持 null，组件不显示 */ })
-    }
-    const adminOnlyPrefixes = [
-      '/component', '/import', '/userlist', '/loglist',
-      // 已归档账号管理（task_doc/76 §3.2.3）：非管理员不仅看不到菜单项，
-      // 直接敲 URL 也进不来（canAccessRoute 在这里就 false）。
-      '/archived-users',
-      '/agreement-admin',
-      '/search-account-config', '/ai-search-config', '/ocr-cache', '/system-settings', '/extension-updates',
-      '/ip-location-cache', '/phone-location-cache',
-      // 等级与充值阶梯（94-*.md §2 C1/C2）：门槛配置即设备上限口径，仅管理员可进。
-      '/user-levels',
-      // 绑定历史两页（task_doc/70 §3.6）：含手机号/微信的历史值（已脱敏），
-      // 非管理员不得通过直接敲 URL 进入。
-      '/wechat-bindings', '/phone-bindings',
-    ]
-    const isAdminOnlyCurrentRoute = computed(() => (router.currentRoute.value?.matched || [])
-      .some(record => adminOnlyPrefixes.includes(record.aliasOf?.path || record.path)))
+        .catch(() => { /* The optional warning must never block the console. */ })
+    }, { immediate: true })
+    const isAdminOnlyCurrentRoute = computed(() => router.currentRoute.value.meta?.adminOnly === true)
     const canAccessRoute = computed(() => Boolean(currentUser.value) && (!accountBanned.value || /^\/tickets(?:\/\d+)?$/.test(router.currentRoute.value.path)) && (!isAdminOnlyCurrentRoute.value || isAdmin.value))
     const triggerElement = () => mobileMenuButton.value?.$el || mobileMenuButton.value
     const focusContent = () => contentRoot.value?.focus({ preventScroll: true })
@@ -346,14 +334,30 @@ export default {
       const controller = new AbortController(), revision = getCurrentSessionRevision(), owner = desktopFocusOwner()
       sessionRequest = controller
       try {
-        const response = await checkUserSession(controller.signal)
-        if (response?.status === 200 && typeof response.data?.status === 'string'
-          && revision === getCurrentSessionRevision() && owner.every((value, index) => value === desktopFocusOwner()[index])
-          && (currentUser.value?.status !== response.data.status || (currentUser.value?.banReason || '') !== (response.data.banReason || '') || (currentUser.value?.banExpiresAt || null) !== (response.data.banExpiresAt || null))) {
-          setStoredCurrentUser({ ...currentUser.value, status: response.data.status, banReason: response.data.banReason || '', banExpiresAt: response.data.banExpiresAt || null })
+        const adminEntry = currentUser.value.adminEntry === true
+        const response = await checkUserSession(controller.signal, adminEntry)
+        if (!mounted || controller.signal.aborted || revision !== getCurrentSessionRevision()
+          || !owner.every((value, index) => value === desktopFocusOwner()[index])) return
+        if (response?.status === 401 || response?.status === 403) {
+          stopSessionChecks()
+          if (adminEntry) clearStoredCurrentUser()
+          return
         }
-        if ((response?.status === 401 || response?.status === 403) && revision === getCurrentSessionRevision()
-          && owner.every((value, index) => value === desktopFocusOwner()[index])) stopSessionChecks()
+        if (response?.status !== 200 || typeof response.data?.status !== 'string') return
+        const session = response.data
+        if (adminEntry && (!isAdminUser(session) || String(session.id) !== String(currentUser.value.id))) {
+          clearStoredCurrentUser()
+          return
+        }
+        // Revoke stale authority even if no other tab has updated localStorage.
+        // A heartbeat alone never upgrades a locally recorded role.
+        const lostAdmin = isAdmin.value && typeof session.role === 'string' && !isAdminUser(session)
+        if (lostAdmin || currentUser.value.status !== session.status ||
+            (currentUser.value.banReason || '') !== (session.banReason || '') ||
+            (currentUser.value.banExpiresAt || null) !== (session.banExpiresAt || null)) {
+          setStoredCurrentUser({ ...currentUser.value, ...(lostAdmin ? { role: 'user' } : {}),
+            status: session.status, banReason: session.banReason || '', banExpiresAt: session.banExpiresAt || null })
+        }
       } catch {
         // Temporary network failures remain subject to the original next heartbeat.
       } finally { if (sessionRequest === controller) sessionRequest = null }
@@ -386,15 +390,15 @@ export default {
     watch(() => router.currentRoute.value.fullPath, () => {
       if (drawerVisible.value) closeMobileMenu('content')
     })
-    watch(() => Boolean(currentUser.value), (hasIdentity) => {
-      if (hasIdentity) return
+    watch(currentUser, (next, previous) => {
+      if (next || !previous) return
       stopSessionChecks()
       // Hide and unmount the private leaf first; login is not an unsaved-draft decision.
       nextTick(() => {
         if (!mounted || currentUser.value) return
         drawerVisible.value = false
         drawerRendered.value = false
-        router.replace('/login').catch(() => {
+        router.replace(previous.adminEntry ? '/admin-login' : '/login').catch(() => {
           if (mounted && !currentUser.value) message.error('登录状态已失效，暂时无法打开登录页，请刷新重试。')
         })
       })

@@ -25,10 +25,10 @@ import {
   ReadOutlined,
   LogoutOutlined
 } from '@ant-design/icons-vue';
-import { clearStoredCurrentUser } from '../../utils/currentUser.js'
+import { clearStoredCurrentUser, getStoredCurrentUser, getCurrentSessionRevision } from '../../utils/currentUser.js'
 import { logout } from '../../api/TikuComponentApi.js'
 import { useRouter } from 'vue-router';
-import { defineComponent } from 'vue';
+import { defineComponent, nextTick } from 'vue';
 import { siteName } from '../../utils/siteName.js'
 import ThemeControl from '../ThemeControl'
 
@@ -42,29 +42,27 @@ export default defineComponent({
   },
   setup() {
     const router = useRouter()
-    const navigateToImport = () => {
-      router.push('/login');
-    };
+    const logoutOut = async () => {
+      const revision = getCurrentSessionRevision()
+      const adminEntry = getStoredCurrentUser()?.adminEntry === true
+      try { await logout(adminEntry) } catch { /* still clear this local session */ }
+      if (revision !== getCurrentSessionRevision()) return
+      clearStoredCurrentUser()
+      // Let the protected view and any owned draft dialogs retire first.
+      await nextTick()
+      if (!getStoredCurrentUser()) await router.replace(adminEntry ? '/admin-login' : '/login')
+    }
     return {
       siteName,
       sourceRevision: process.env.VUE_APP_SOURCE_REVISION || 'development',
-      navigateToImport
+      logoutOut
     }
   },
   components: {
     ReadOutlined,
     LogoutOutlined,
     ThemeControl
-  },
-  methods: {
-    logoutOut() {
-      logout().finally(() => {
-        clearStoredCurrentUser()
-        this.navigateToImport()
-      })
-    }
   }
-
 })
 </script>
 

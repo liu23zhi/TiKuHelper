@@ -409,6 +409,7 @@ import {
   sortPaymentMethodsForDisplay,
 } from '@/utils/paymentMethodHelpers.mjs';
 
+import { applySiteName } from '@/utils/siteName.js'
 import SafePaymentIcon from '@/components/SafePaymentIcon.js'
 import PaymentMethodIconPicker from './components/PaymentMethodIconPicker.vue'
 import { isSafePaymentIcon, PAYMENT_ICON_ERROR } from '@/utils/safePaymentIcon.mjs'
@@ -1201,6 +1202,7 @@ export default defineComponent({
       }).then(res => {
         if (!owns() || ticket !== settingsWrite || res?.cancelled) return
         if (res?.status === 200) {
+          if (typeof res.data?.siteName === 'string') applySiteName(res.data.siteName)
           savedHosts = formState.siteHosts
           followProxyStatus(res.data?.trustedProxiesStatus, res.data?.trustedProxies || payload.trustedProxies)
           searchIndex.value = res.data?.searchIndex || searchIndex.value
@@ -1452,7 +1454,9 @@ export default defineComponent({
       ],
     }
   },
-  beforeRouteLeave(to) { return this.requestRouteLeave(to) },
+  // The agreement/session gate can unmount this page between Vue Router
+  // collecting the guard and invoking it. Only a live page owns a draft.
+  beforeRouteLeave(to) { return !this || this.requestRouteLeave(to) },
 })
 </script>
 

@@ -372,7 +372,14 @@ func SetAPIRouter(router *gin.Engine) {
 	//
 	// 该路径已加入 middleware.BlacklistExemptPath 的豁免表；连同人机验证的
 	// /public/captcha/* 一起豁免 —— 否则管理员会卡在验证码上。
+	apiRouter.GET("/admin-login", controller.AdminLoginSettings)
 	apiRouter.POST("/admin-login", controller.AdminLogin)
+	// Only the authenticated administrator's own session and web consent
+	// can be read before agreement acceptance. All management writes keep Auth.
+	apiRouter.GET("/admin/session", controller.Auth, middleware.RequireAdmin, controller.UserSession)
+	apiRouter.GET("/admin/web-agreement", controller.Auth, middleware.RequireAdmin, controller.WebAccountAgreement)
+	apiRouter.POST("/admin/web-agreement", controller.Auth, middleware.RequireAdmin, middleware.BodyLimit(1024), controller.WebAccountAgreement)
+	apiRouter.POST("/admin/logout", controller.Auth, middleware.RequireAdmin, controller.UserLogout)
 	// 登录锁定管理（管理端「解除锁定」）。失败锁定本身是 DoS 面：
 	// 攻击者知道路径/用户名就能故意失败把真人挡在门外，必须给运营兜底出口。
 	// 两套限流各自可解（45-*.md §0.1.4 五-8：「解除账号锁定」与「解除 IP 锁定」两个操作）。
@@ -658,6 +665,8 @@ func SetAPIRouter(router *gin.Engine) {
 	// GET /blacklist/hits 是 GET 树上的独立静态路径，gin 按方法分树，不会互相抢占。
 	blacklistAdminRouter := router.Group("/api")
 	blacklistAdminRouter.Use(middleware.BodyLimit(16 << 20))
+	blacklistAdminRouter.GET("/admin/blacklist-switch", controller.Auth, middleware.RequireAdmin, controller.BlacklistSwitch)
+	blacklistAdminRouter.PUT("/admin/blacklist-switch", controller.Auth, middleware.RequireAdmin, controller.UpdateBlacklistSwitch)
 	blacklistAdminRouter.GET("/blacklist", controller.Auth, middleware.RequireAdmin, controller.BlacklistEntryList)
 	blacklistAdminRouter.POST("/blacklist", controller.Auth, middleware.RequireAdmin, controller.BlacklistEntryCreate)
 	blacklistAdminRouter.PUT("/blacklist/:id/enabled", controller.Auth, middleware.RequireAdmin, controller.BlacklistEntryToggle)

@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -88,7 +89,7 @@ func installBlacklistAdminTestDB(t *testing.T, db *gorm.DB) {
 // blacklistAdminRouter 组装与 router.go 完全一致的中间件顺序。
 //
 // 注意：这里**刻意不挂 middleware.BlacklistIP()**，与生产 router.go 一致 ——
-// 那五条管理接口挂在一个不带 BlacklistIP 的独立 group 上（防管理员自锁），
+// 管理接口挂在一个不带 BlacklistIP 的独立 group 上（防管理员自锁），
 // 如果测试里补上 BlacklistIP，测的就是另一套链路了。
 func blacklistAdminRouter(actor *entity.User) *gin.Engine {
 	router := gin.New()
@@ -102,6 +103,8 @@ func blacklistAdminRouter(actor *entity.User) *gin.Engine {
 	router.PUT("/api/blacklist/:id/enabled", auth, middleware.RequireAdmin, BlacklistEntryToggle)
 	router.DELETE("/api/blacklist/:id", auth, middleware.RequireAdmin, BlacklistEntryDelete)
 	router.GET("/api/blacklist/hits", auth, middleware.RequireAdmin, BlacklistHitList)
+	router.GET("/api/admin/blacklist-switch", auth, middleware.RequireAdmin, BlacklistSwitch)
+	router.PUT("/api/admin/blacklist-switch", auth, middleware.RequireAdmin, UpdateBlacklistSwitch)
 	return router
 }
 
@@ -168,6 +171,8 @@ func TestBlacklistAdminRejectsNonAdminOnEveryRoute(t *testing.T) {
 			{http.MethodPut, "/api/blacklist/1/enabled", `{"enabled":false}`},
 			{http.MethodDelete, "/api/blacklist/1", ""},
 			{http.MethodGet, "/api/blacklist/hits", ""},
+			{http.MethodGet, "/api/admin/blacklist-switch", ""},
+			{http.MethodPut, "/api/admin/blacklist-switch", `{"blacklistEnabled":true}`},
 		}
 		for _, item := range cases {
 			recorder := blacklistRequest(router, item.method, item.path, item.body)
@@ -184,6 +189,77 @@ func TestBlacklistAdminRejectsNonAdminOnEveryRoute(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("non-admin requests must not write entries, got %d", count)
+	}
+}
+
+func TestBlacklistSwitchWritesOnlyItsOwnSettingAndRefreshesRules(t *testing.T) {
+	db := newBlacklistAdminTestDB(t)
+	installBlacklistAdminTestDB(t, db)
+	admin := blacklistSeedAdmin(t, db)
+	router := blacklistAdminRouter(&admin)
+	const path = "/api/admin/blacklist-switch"
+	if err := db.Create(&entity.SystemSetting{Key: service.SiteNameSettingKey, Value: "原站名"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec := blacklistRequest(router, http.MethodPost, "/api/blacklist",
+		`{"kind":"ip","pattern":"192.0.2.1","reason":"switch test"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create rule: %d", rec.Code)
+	}
+	assertSwitch := func(method, body string, want bool) {
+		t.Helper()
+		rec := blacklistRequest(router, method, path, body)
+		var response map[string]bool
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" ||
+			json.Unmarshal(rec.Body.Bytes(), &response) != nil || len(response) != 1 {
+			t.Fatalf("%s: expected only the switch, got status %d", method, rec.Code)
+		}
+		if enabled, ok := response["blacklistEnabled"]; !ok || enabled != want {
+			t.Fatalf("%s: unexpected switch state %v", method, response)
+		}
+		if _, hit := service.DefaultBlacklistCache().Snapshot().MatchIP("192.0.2.1"); hit != want {
+			t.Fatalf("%s: switch=%v, cached match=%v", method, want, hit)
+		}
+	}
+	assertSwitch(http.MethodGet, "", false)
+	for _, on := range []bool{true, false} {
+		assertSwitch(http.MethodPut, fmt.Sprintf(`{"blacklistEnabled":%t}`, on), on)
+		assertSwitch(http.MethodGet, "", on)
+	}
+	var other []entity.SystemSetting
+	if err := db.Where("`key` <> ?", service.BlacklistEnabledSettingKey).Find(&other).Error; err != nil ||
+		len(other) != 1 || other[0].Key != service.SiteNameSettingKey || other[0].Value != "原站名" {
+		t.Fatalf("unrelated settings modified: count=%d err=%v", len(other), err)
+	}
+}
+
+func TestBlacklistSwitchRejectsAmbiguousRequestsAndReportsRefreshFailure(t *testing.T) {
+	db := newBlacklistAdminTestDB(t)
+	installBlacklistAdminTestDB(t, db)
+	admin := blacklistSeedAdmin(t, db)
+	router := blacklistAdminRouter(&admin)
+	const path = "/api/admin/blacklist-switch"
+	for _, body := range []string{"", "null", "{}", `{"enabled":true}`, `{"blacklistEnabled":null}`,
+		`{"blacklistEnabled":"true"}`, `{"blacklistEnabled":true,"registerEnabled":false}`, `{"blacklistEnabled":true}{}`,
+		`{"blacklistEnabled":false,"blacklistEnabled":true}`, `{"blacklistEnabled":false,"BlacklistEnabled":true}`} {
+		if rec := blacklistRequest(router, http.MethodPut, path, body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid switch payload accepted: %q -> %d", body, rec.Code)
+		}
+	}
+	if service.GetBlacklistEnabledWithDB(db) {
+		t.Fatal("invalid input changed switch")
+	}
+	reloadBlacklistCache = func(*gorm.DB) error { return errors.New("synthetic cache failure") }
+	rec := blacklistRequest(router, http.MethodPut, path, `{"blacklistEnabled":true}`)
+	var failure struct{ Code string }
+	if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &failure) != nil ||
+		failure.Code != "blacklist_cache_pending" || !service.GetBlacklistEnabledWithDB(db) {
+		t.Fatalf("cache error must distinguish a committed value from success: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := db.Migrator().DropTable(&entity.SystemSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := blacklistRequest(router, http.MethodGet, path, ""); rec.Code < 500 {
+		t.Fatalf("database failure was presented as disabled: %d", rec.Code)
 	}
 }
 

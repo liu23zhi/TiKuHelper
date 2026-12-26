@@ -5,7 +5,7 @@ import { getStoredCurrentUser, isAdminUser, resolveHomePath } from '../utils/cur
 import { getPublicRegisterStatus } from '../api/TikuComponentApi'
 
 const AdapterLoginLayout = () => import(/* webpackChunkName: "route-adapter-login-layout" */ '../layout/LoginLayout.vue')
-import AdapterLoginPage from '../pages/Login/index.vue'
+const AdapterLoginPage = () => import(/* webpackChunkName: "route-adapter-login-layout" */ '../pages/Login/index.vue')
 const AgreementSupport = () => import(/* webpackChunkName: "route-agreement-support" */ '../pages/AgreementSupport/index.vue')
 const AdapterRegisterPage = () => import(/* webpackChunkName: "route-adapter-register-page" */ '../pages/Register/index.vue')
 const WechatBind = () => import(/* webpackChunkName: "route-wechat-bind" */ '../pages/WechatBind/index.vue')
@@ -83,6 +83,11 @@ const routes = [
       {
         path: 'login',
         name: 'adapterlogin',
+        component: AdapterLoginPage
+      },
+      {
+        path: 'admin-login',
+        name: 'admin-login',
         component: AdapterLoginPage
       },
       {
@@ -519,13 +524,20 @@ const ADMIN_ONLY_ROUTE_NAMES = new Set([
   // 只是体验层，权限边界在 router 与后端（四条接口都要 RequireAdmin）。
   'script-activation-codes',
 ])
+// The navigation guard and the mounted layout must revoke the same views,
+// including aliases, optional detail parameters and the paired admin routes.
+for (const route of routes.find(record => record.name === 'adapterlayout').children) {
+  if (ADMIN_ONLY_ROUTE_NAMES.has(route.name)) route.meta = { ...route.meta, adminOnly: true }
+}
+
 const PUBLIC_ADAPTER_ROUTE_NAMES = new Set([
   'agreement-support',
   // 支付回跳：下单后浏览器跳回来时会话可能尚未建立。
   'recharge-result',
   // 登录流程三步（loginlayout 的 children）。2026-11-14 路径改名后主布局
-  // 挂在根路径，这三条必须在白名单里，否则未登录访问 /login 会被踢回 /login 死循环。
+  // 挂在根路径，这些入口必须在白名单里，否则未登录访问 /login 会被踢回 /login 死循环。
   'adapterlogin',
+  'admin-login',
   'adapterregister',
   'wechat-bind',
 ])
@@ -535,50 +547,37 @@ const router = createRouter({
   routes
 });
 
-router.beforeEach((to, from, next) => {
-  if (PUBLIC_ADAPTER_ROUTE_NAMES.has(String(to.name || ''))) {
-    next()
-    return
+let navigationVersion = 0
+router.beforeEach(async to => {
+  const version = ++navigationVersion
+  if (to.name === 'adapterregister') {
+    let status
+    try {
+      status = await getPublicRegisterStatus()
+    } catch {
+      // Unknown availability must not present a form that cannot be submitted.
+    }
+    // Let Vue Router cancel an obsolete navigation. Returning a redirect
+    // here would override the page the user selected while the GET was pending.
+    if (version !== navigationVersion) return true
+    if (status?.status !== 200 || status.data?.registerEnabled !== true) {
+      message.warning({
+        key: 'registration-availability',
+        content: status?.status === 200 && status.data?.registerEnabled === false
+          ? '当前暂未开放注册。' : '暂时无法确认注册状态，请稍后重试。',
+      })
+      return '/login'
+    }
   }
-
-  if (to.path === '/register') {
-    getPublicRegisterStatus().then((res) => {
-      if (res?.status === 200 && res?.data?.registerEnabled) {
-        next()
-        return
-      }
-      next('/login')
-    }).catch(() => {
-      next('/login')
-    })
-    return
-  }
-
-  // ⚠️ 2026-11-14 路径改名后，主布局挂在根路径，**不能**再用
-  // 「to.path 不以 /adapter 开头就放行」来区分公开页 —— 那等于全部放行。
-  //
-  // 公开页判定改用 route name（见 PUBLIC_ADAPTER_ROUTE_NAMES），
-  // 与 loginlayout 的 children 一起构成完整白名单：
-  //   recharge-result（支付回跳，可能尚无会话）
-  //   adapterlogin / adapterregister / wechat-bind（登录流程三步）
+  if (PUBLIC_ADAPTER_ROUTE_NAMES.has(String(to.name || ''))) return true
 
   const currentUser = getStoredCurrentUser()
-  if (!currentUser) {
-    next('/login')
-    return
-  }
-
+  if (!currentUser) return '/login'
   if (String(currentUser.status || '').toLowerCase() === 'banned' && !['tickets', 'ticket-detail'].includes(String(to.name || ''))) {
-    next('/tickets')
-    return
+    return '/tickets'
   }
-
-  if (ADMIN_ONLY_ROUTE_NAMES.has(String(to.name || '')) && !isAdminUser(currentUser)) {
-    next(resolveHomePath(currentUser))
-    return
-  }
-
-  next()
+  if (to.meta.adminOnly && !isAdminUser(currentUser)) return resolveHomePath(currentUser)
+  return true
 })
 
 router.onError((error) => {

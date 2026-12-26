@@ -15,6 +15,7 @@ const api = new Module(apiPath)
 api.loaded = true
 api.exports = {
   getCurrentUser: async () => ({ status: 200, data: user.getStoredCurrentUser() }),
+  getAdminLoginSettings: async () => ({ status: 200, data: { captchaProvider: 'local', siteName: '测试题库' } }),
   getPublicRegisterStatus: async () => ({ status: 200, data: { registerEnabled: true } }),
   getMyLocations: async () => ({ status: 200, data: {} }),
 }
@@ -56,7 +57,7 @@ function respond(fn) {
     calls.push(call)
     assert.equal(options.cache, 'no-store')
     assert.equal(options.redirect, 'error')
-    assert.ok(path === browser || path === account)
+    assert.ok(path === browser || path === account || path === '/api/admin/web-agreement')
     assert.equal(options.credentials, 'same-origin')
     return fn(call)
   }
@@ -72,6 +73,7 @@ async function open(path = '/login') {
       component: LoginLayout,
       children: [
         { path: '', component: Login, meta: productionRouter.resolve('/login').meta },
+        { path: '/admin-login', name: 'admin-login', component: Login },
         { path: '/register', component: { template: '<button data-register-fixture>注册表单</button>' }, meta: productionRouter.resolve('/register').meta },
         { path: '/wechat-bind', component: { template: '<button data-wechat-bind-fixture>微信绑定表单</button>' }, meta: productionRouter.resolve('/wechat-bind').meta },
       ],
@@ -407,3 +409,44 @@ test('an expired account session returns to login without checking a browser rec
   assert.equal(wrapper.findComponent(Login).exists(), true)
   assert.deepEqual(calls.map(c => [c.path, c.method]), [[account, 'GET']])
 })
+
+test('only a confirmed restricted network offers the administrator entry for a stored login', async () => {
+  user.setStoredCurrentUser(userA)
+  let denied = { code: 'unrelated', message: 'RAW_FAILURE_SENTINEL' }
+  respond(() => response(403, denied))
+  const { wrapper, router } = await open('/my-devices')
+  assert.equal(wrapper.find('a[href="/admin-login"]').exists(), false)
+  denied = { code: 403, message: 'RAW_FAILURE_SENTINEL' }
+  await wrapper.get('[data-web-agreement-retry]').trigger('click')
+  await settle()
+  assert.doesNotMatch(document.body.textContent, /RAW_FAILURE_SENTINEL/)
+  const entry = wrapper.get('a[href="/admin-login"]')
+  await entry.trigger('click')
+  await settle()
+  assert.equal(router.currentRoute.value.path, '/admin-login')
+  assert.equal(wrapper.get('.form-title').text(), '管理员登录')
+  assert.equal(wrapper.find('[data-owned-devices]').exists(), false)
+  assert.deepEqual(user.getStoredCurrentUser(), userA)
+})
+
+for (const adminEntry of [false, true]) {
+  test('a previous session response cannot log out a new session for the same account, adminEntry=' + adminEntry, async () => {
+    const actor = { ...userA, role: adminEntry ? 'admin' : 'user', adminEntry }
+    user.setStoredCurrentUser(actor)
+    const old = deferred()
+    let reads = 0
+    const calls = respond(() => ++reads === 1 ? old.promise : response(200, { agreement: release, ...accepted(release, userA.id) }))
+    const { wrapper, router } = await open('/my-devices')
+    user.advanceCurrentSessionRevision()
+    user.setStoredCurrentUser(actor)
+    await settle()
+    old.resolve(response(401))
+    await settle()
+    assert.deepEqual(user.getStoredCurrentUser(), actor)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].signal.aborted, true)
+    assert.ok(calls.every(x => x.path === (adminEntry ? '/api/admin/web-agreement' : account) && x.method === 'GET'))
+    assert.equal(router.currentRoute.value.path, '/my-devices')
+    assert.ok(wrapper.find('[data-owned-devices]').exists())
+  })
+}

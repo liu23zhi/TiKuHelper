@@ -1,7 +1,7 @@
 <template>
   <PageHeader/>
   <main class="auth-main">
-    <router-view></router-view>
+    <router-view :key="$route.path" />
   </main>
   <PageFoot/>
 </template>
@@ -16,7 +16,7 @@ export default {
   setup(){
     const router = useRouter()
     const currentUser = getStoredCurrentUser()
-    if(currentUser){
+    if (currentUser && router.currentRoute.value.name !== 'admin-login') {
       router.push(resolveHomePath(currentUser))
     }
   },

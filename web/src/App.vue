@@ -15,7 +15,8 @@ import { ConfigProvider, theme } from 'ant-design-vue'
 import { antTokens } from './styles/antTheme.mjs'
 import zhCN from 'ant-design-vue/lib/locale/zh_CN'
 import { createThemeController, THEME_CONTROLLER_KEY } from './utils/themeMode.mjs'
-import { getPublicRegisterStatus } from './api/TikuComponentApi'
+import { getPublicRegisterStatus, getAdminLoginSettings } from './api/TikuComponentApi'
+import { getStoredCurrentUser } from './utils/currentUser'
 import { applySiteName } from './utils/siteName'
 import { installLegacyFormFallback } from './utils/legacyFormAccessibility.mjs'
 
@@ -46,7 +47,10 @@ export default {
     onBeforeUnmount(() => { stopLegacyForms(); stopTheme(); controller.dispose() })
     onMounted(() => {
       if (typeof document !== 'undefined') stopLegacyForms = installLegacyFormFallback(document.body)
-      getPublicRegisterStatus().then((res) => {
+      // Login pages load their own challenge metadata, including the site name.
+      if (/^\/(?:admin-login|login)\/?$/i.test(window.location.pathname)) return
+      const settings = getStoredCurrentUser()?.adminEntry ? getAdminLoginSettings() : getPublicRegisterStatus()
+      settings.then((res) => {
         if (res?.status === 200) {
           applySiteName(res?.data?.siteName)
         }

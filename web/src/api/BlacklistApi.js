@@ -7,9 +7,28 @@ import request from '../utils/request'
 //   PUT    /api/blacklist/:id/enabled      启停：单列写（不整行覆盖）
 //   DELETE /api/blacklist/:id              删除：硬删，命中记录保留
 //   GET    /api/blacklist/hits             命中记录：分页 + entryId/kind/clientIp/action
+//   GET/PUT /api/admin/blacklist-switch    仅黑名单总开关
 //
 // 全部使用 errorFeedback: 'local'：页面自己有失败态与重试入口，
 // 不能在被页面接管的请求上再弹一次全局错误提示（与 ReferralApi.js 同约定）。
+
+export function getBlacklistSwitch() {
+  return request({
+    errorFeedback: 'local',
+    url: '/api/admin/blacklist-switch',
+    method: 'get',
+  })
+}
+
+export function setBlacklistSwitch(blacklistEnabled) {
+  if (typeof blacklistEnabled !== 'boolean') throw new Error('缺少总开关目标状态')
+  return request({
+    errorFeedback: 'local',
+    url: '/api/admin/blacklist-switch',
+    method: 'put',
+    data: { blacklistEnabled },
+  })
+}
 
 export function getBlacklistEntries(params) {
   return request({

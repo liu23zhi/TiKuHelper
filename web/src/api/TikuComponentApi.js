@@ -11,16 +11,24 @@ export function login(params) {
   });
 }
 
-export function logout() {
+export function getAdminLoginSettings() {
+  return request({ url: '/api/admin-login', method: 'get', errorFeedback: 'local', retryPolicy: 'single' })
+}
+
+export function adminLogin(data) {
+  return request({ url: '/api/admin-login', method: 'post', data, errorFeedback: 'local', retryPolicy: 'single' })
+}
+
+export function logout(adminEntry = false) {
   return request({
-    url: `/api/user/logout`,
+    url: adminEntry ? '/api/admin/logout' : `/api/user/logout`,
     method: 'post'
   });
 }
 
-export function checkUserSession(signal) {
+export function checkUserSession(signal, adminEntry = false) {
   return request({
-    url: '/api/user/session',
+    url: adminEntry ? '/api/admin/session' : '/api/user/session',
     method: 'get',
     timeout: 10_000,
     retryPolicy: 'single',
@@ -36,10 +44,11 @@ export function registerUser(data) {
   })
 }
 
-export function getPublicRegisterStatus({ forRegistration = false } = {}) {
+export function getPublicRegisterStatus({ forRegistration = false, errorFeedback } = {}) {
   return request({
     url: forRegistration ? '/api/user/register/status' : '/api/public/register-status',
-    method: 'get'
+    method: 'get',
+    ...(errorFeedback === 'local' ? { errorFeedback } : {})
   })
 }
 

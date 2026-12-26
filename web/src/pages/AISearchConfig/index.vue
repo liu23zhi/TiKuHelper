@@ -936,7 +936,9 @@ export default defineComponent({
       resetPriceForm,
     }
   },
-  beforeRouteLeave(to) { return this.requestRouteLeave(to) },
+  // The agreement/session gate can unmount this page between Vue Router
+  // collecting the guard and invoking it. Only a live page owns a draft.
+  beforeRouteLeave(to) { return !this || this.requestRouteLeave(to) },
   methods: {
     sumTableColumnWidths,
       handleLoad() {

@@ -146,7 +146,9 @@ export default {
       task.value = null; tasks.value = []; failure.value = null; notice.value = ''; busy.value = false; visible.value = false
       listLoading.value = false; listLoaded.value = false; downloading.value = ''; page.value = 1; total.value = 0
       masked.value = true; format.value = formatOptions.value[0]?.value || 'csv'; entry.value = createEntry()
-      if (canManage.value) void entry.value.refresh()
+      // On the restricted recovery page only the blacklist API is available.
+      // The task list remains accessible by explicit refresh after recovery.
+      if (canManage.value && !(currentUser.value?.adminEntry && props.resource === 'blacklist')) void entry.value.refresh()
     }, { immediate: true, flush: 'sync' })
     onBeforeUnmount(() => { alive = false; generation += 1; stopPolling() })
     return { canManage, renderKey, format, masked, visible, busy, task, tasks, failure, notice, entry, formatOptions, templateFormat,

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -87,6 +89,71 @@ func TestUpdateSystemSettingRejectsInvalidCountAsBadRequest(t *testing.T) {
 	UpdateSystemSetting(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid count, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestLegacyBlacklistOnlyUpdatePreservesOtherSettings(t *testing.T) {
+	db := newBlacklistAdminTestDB(t)
+	old := updateSystemSettingDetail
+	t.Cleanup(func() { updateSystemSettingDetail = old })
+	updateSystemSettingDetail = func(input service.UpdateSystemSettingInput) (service.SystemSettingDetail, error) {
+		return service.UpdateSystemSettingDetailWithDB(db, input)
+	}
+	if _, err := updateSystemSettingDetail(service.UpdateSystemSettingInput{
+		RegisterEnabled: true, NewUserBonusAmount: 3.5, SiteName: "原站名", SMSLoginEnabled: true,
+		WechatLoginEnabled: true, WechatScanLoginEnabled: true, UAPIAPIKey: "synthetic",
+		EPayGatewayURL: "https://pay.example.invalid", EPayPartnerID: "fixture",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	otherSettings := func() []entity.SystemSetting {
+		t.Helper()
+		var rows []entity.SystemSetting
+		if err := db.Where("`key` <> ?", service.BlacklistEnabledSettingKey).Order("id").Find(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	update := func(raw string, wantStatus int) service.SystemSettingDetail {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodPut, "/api/system-settings", strings.NewReader(raw))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		ctx.Set("user", &entity.User{ID: 1, Role: "admin", Status: "enabled"})
+		UpdateSystemSetting(ctx)
+		var result service.SystemSettingDetail
+		if rec.Code != wantStatus || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+			t.Fatalf("PUT %s: status %d, want %d", raw, rec.Code, wantStatus)
+		}
+		return result
+	}
+	before := otherSettings()
+	for _, enabled := range []bool{true, false} {
+		got := update(`{"blacklistEnabled":`+strconv.FormatBool(enabled)+`}`, http.StatusOK)
+		if got.BlacklistEnabled != enabled || service.GetBlacklistEnabledWithDB(db) != enabled ||
+			!got.RegisterEnabled || got.NewUserBonusAmount != 3.5 || got.SiteName != "原站名" {
+			t.Fatal("legacy single-key response does not reflect the stored form")
+		}
+	}
+	if !update(`{"BlacklistEnabled":true}`, http.StatusOK).BlacklistEnabled {
+		t.Fatal("legacy case-insensitive switch was not applied")
+	}
+	for _, raw := range []string{
+		"null", "{}", `{"blacklistEnabled":null}`, `{"blacklistEnabled":"true"}`, `{"BlacklistEnabled":null}`,
+		`{"unknown":false}`, `{"blacklistEnabled":false,"unknown":true}`, `{"blacklistEnabled":false,"siteName":null}`,
+		`{"blacklistEnabled":true,"blacklistEnabled":false}`, `{"BlacklistEnabled":false,"blacklistEnabled":true}`,
+		`{"blackliſtEnabled":false,"blacklistEnabled":true}`,
+		`{"blacklistEnabled":false}{}`, `{"siteName":null}`,
+	} {
+		update(raw, http.StatusBadRequest)
+	}
+	if !service.GetBlacklistEnabledWithDB(db) || !reflect.DeepEqual(before, otherSettings()) {
+		t.Fatal("legacy blacklist switch rewrote unrelated configuration rows")
+	}
+	got := update(`{"blacklistEnabled":true,"siteName":"","registerEnabled":false,"newUserBonusAmount":0}`, http.StatusOK)
+	if !got.BlacklistEnabled || got.SiteName != service.DefaultSiteName || got.RegisterEnabled || got.NewUserBonusAmount != 0 {
+		t.Fatal("explicit zero values in the settings form must still be applied")
 	}
 }
 

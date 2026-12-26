@@ -21,7 +21,7 @@ const user = require(path.join(root, 'src/utils/currentUser.js'))
 const A = { id: 74601, role: 'admin', username: 'SYNTHETIC_BLACKLIST_A', balance: 1 }
 const B = { id: 74602, role: 'admin', username: 'SYNTHETIC_BLACKLIST_B', balance: 2 }
 
-const names = ['getBlacklistEntries', 'createBlacklistEntry', 'setBlacklistEntryEnabled', 'deleteBlacklistEntry', 'getBlacklistHits']
+const names = ['getBlacklistEntries', 'createBlacklistEntry', 'setBlacklistEntryEnabled', 'deleteBlacklistEntry', 'getBlacklistHits', 'getBlacklistSwitch', 'setBlacklistSwitch']
 const calls = Object.fromEntries(names.map(name => [name, []]))
 const swals = [], notices = [], errors = []
 let wrappers = [], histories = [], deferSwal = false, popup = null
@@ -50,6 +50,8 @@ const apiPath = path.join(root, 'src/api/BlacklistApi.js')
 const api = new Module(apiPath)
 api.loaded = true
 api.exports = {
+  getBlacklistSwitch: () => transport('getBlacklistSwitch'),
+  setBlacklistSwitch: enabled => transport('setBlacklistSwitch', enabled),
   getBlacklistEntries: payload => transport('getBlacklistEntries', payload),
   createBlacklistEntry: payload => transport('createBlacklistEntry', payload),
   setBlacklistEntryEnabled: (id, enabled) => transport('setBlacklistEntryEnabled', { id, enabled }),
@@ -146,6 +148,9 @@ function state(w) {
     entriesTotal: w.vm.entriesTotal,
     hitsTotal: w.vm.hitsTotal,
     activeTab: w.vm.activeTab,
+    blacklistEnabled: w.vm.blacklistEnabled,
+    loadingSwitch: w.vm.loadingSwitch,
+    switchError: w.vm.switchError,
     createVisible: w.vm.createVisible,
     draft: w.vm.draft,
     entryFilters: w.vm.entryFilters,
@@ -491,4 +496,104 @@ test('BL_PRINCIPAL actor switch retires pending reads without publishing late ro
   await settle()
   assert.ok(w.text().includes('SYNTHETIC_MASKED_B_CURRENT'))
   assert.equal(document.body.textContent.includes('SYNTHETIC_MASKED_A_LATE'), false)
+})
+
+test('BL_SWITCH reads wrapped booleans, waits for confirmation and refreshes both the list and switch', async () => {
+  const { w } = await page()
+  const control = () => w.get('.blacklist-summary [role="switch"]')
+  assert.equal(control().element.disabled, true)
+  assert.equal(w.vm.blacklistEnabled, null)
+  last('getBlacklistSwitch').resolve(ok({ blacklistEnabled: true }))
+  await settle()
+  assert.equal(control().attributes('aria-checked'), 'true')
+  assert.match(w.get('.summary-switch-state').text(), /已开启/)
+  await control().trigger('click')
+  assert.equal(last('setBlacklistSwitch').payload, false)
+  assert.equal(w.vm.blacklistEnabled, true, 'no optimistic update')
+  void w.vm.toggleSwitch(false)
+  assert.equal(calls.setBlacklistSwitch.length, 1, 'no duplicate writes while pending')
+  last('setBlacklistSwitch').resolve(ok({ blacklistEnabled: false }))
+  await settle()
+  assert.equal(control().attributes('aria-checked'), 'false')
+  assert.equal(notices.at(-1).text, '黑名单已关闭')
+  click(w, '刷新')
+  await settle()
+  assert.equal(calls.getBlacklistEntries.length, 2)
+  assert.equal(calls.getBlacklistSwitch.length, 2)
+  finishEntries()
+  last('getBlacklistSwitch').resolve(ok({ blacklistEnabled: true }))
+  await settle()
+  assert.equal(control().attributes('aria-checked'), 'true')
+})
+
+test('BL_SWITCH errors and uncertain writes cannot turn into successful toggles', async () => {
+  const { w } = await page()
+  last('getBlacklistSwitch').resolve({ status: 503, data: { blacklistEnabled: true } })
+  await settle()
+  assert.equal(w.vm.blacklistEnabled, null)
+  assert.ok(w.vm.switchError)
+  void w.vm.toggleSwitch(true)
+  assert.equal(calls.setBlacklistSwitch.length, 0)
+  for (const value of [
+    { status: 403, data: { blacklistEnabled: true, message: 'SYNTHETIC_RAW_SECRET' } },
+    { status: 503, data: { code: 'blacklist_cache_pending' } },
+    ok({ blacklistEnabled: false }), ok({ blacklistEnabled: 'true' }), ok({}), null,
+  ]) {
+    void w.vm.loadSwitch()
+    last('getBlacklistSwitch').resolve(ok({ blacklistEnabled: false }))
+    await settle()
+    void w.vm.toggleSwitch(true)
+    if (value === null) last('setBlacklistSwitch').reject(new Error('SYNTHETIC_RAW_SECRET'))
+    else last('setBlacklistSwitch').resolve(value)
+    await settle()
+    assert.equal(w.vm.blacklistEnabled, false)
+    assert.equal(w.get('.blacklist-summary [role="switch"]').element.disabled, true)
+    assert.ok(w.vm.switchError)
+    if (value?.data?.code === 'blacklist_cache_pending') assert.match(w.vm.switchError, /已保存.*缓存/)
+    assert.doesNotMatch(w.text(), /SYNTHETIC_RAW_SECRET/)
+    assert.equal(notices.length, 0)
+  }
+})
+
+test('BL_SWITCH stale reads, writes and errors cannot cross account, logout or route boundaries', async () => {
+  const { w, router } = await page()
+  const readA = last('getBlacklistSwitch')
+  user.setStoredCurrentUser(B)
+  await settle()
+  const readB = last('getBlacklistSwitch')
+  assert.notEqual(readA, readB)
+  readA.resolve(ok({ blacklistEnabled: true }))
+  await settle()
+  assert.equal(w.vm.blacklistEnabled, null)
+  assert.equal(w.vm.loadingSwitch, true)
+  readB.resolve(ok({ blacklistEnabled: false }))
+  await settle()
+  void w.vm.toggleSwitch(true)
+  const writeB = last('setBlacklistSwitch')
+  user.setStoredCurrentUser(A)
+  await settle()
+  last('getBlacklistSwitch').resolve(ok({ blacklistEnabled: false }))
+  writeB.resolve(ok({ blacklistEnabled: true }))
+  await settle()
+  assert.equal(w.vm.blacklistEnabled, false)
+  assert.equal(w.vm.switchError, '')
+  void w.vm.toggleSwitch(true)
+  const writeA = last('setBlacklistSwitch')
+  user.clearStoredCurrentUser()
+  await settle()
+  writeA.reject(new Error('SYNTHETIC_RAW_SECRET'))
+  await settle()
+  assert.equal(w.vm.blacklistEnabled, null)
+  assert.equal(w.vm.switchError, '')
+  await router.push('/elsewhere')
+  const next = await page()
+  last('getBlacklistSwitch').resolve(ok({ blacklistEnabled: false }))
+  await settle()
+  void next.w.vm.toggleSwitch(true)
+  const abandoned = last('setBlacklistSwitch')
+  await next.router.push('/elsewhere')
+  abandoned.resolve(ok({ blacklistEnabled: true }))
+  await settle()
+  assert.equal(notices.length, 0)
+  assert.deepEqual(errors, [])
 })

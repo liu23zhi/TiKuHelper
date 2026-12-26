@@ -27,6 +27,7 @@
         </div>
 
         <a-form
+          v-if="!registrationClosed"
           layout="vertical"
           :name="formName"
           :model="registerForm"
@@ -233,6 +234,7 @@ export default defineComponent({
     const sendingCode = ref(false)
     const smsCooldown = useSmsCooldown()
     const registerDisabledNotice = ref('')
+    const registrationClosed = ref(false)
     const fieldErrors = reactive({})
     const publicAuthSettings = ref({
       siteName: '题库', registerEnabled: false, smsLoginEnabled: false,
@@ -457,6 +459,11 @@ export default defineComponent({
       if (!isCurrent(owner)) return null
       if (res?.status === 200) {
         const data = res?.data || {}
+        if (data.registerEnabled === false) {
+          registrationClosed.value = true
+          registerDisabledNotice.value = '当前暂不可注册，请返回登录页。'
+          return res
+        }
         publicAuthSettings.value = {
           siteName: data.siteName || '题库', registerEnabled: !!data.registerEnabled,
           smsLoginEnabled: !!data.smsLoginEnabled, wechatLoginEnabled: !!data.wechatLoginEnabled,
@@ -702,7 +709,7 @@ export default defineComponent({
       } finally { closeAttempt(owner) }
     }
     const sendRegisterCode = async () => {
-      if (!viewCurrent() || smsCooldown.active.value) return
+      if (!viewCurrent() || registrationClosed.value || smsCooldown.active.value) return
       const owner = beginAttempt('sms-send', 'phone')
       if (!owner) return
       sendingCode.value = true
@@ -725,6 +732,7 @@ export default defineComponent({
       } finally { closeAttempt(owner) }
     }
     const handleRegister = async () => {
+      if (registrationClosed.value) return
       const owner = beginAttempt('register', true, true)
       if (!owner) return
       registerDisabledNotice.value = ''
@@ -834,7 +842,7 @@ export default defineComponent({
       if (!owner) return
       try {
         await loadPublicAuthSettings(owner)
-        if (isCurrent(owner)) await resumeWechatRegisterFlow()
+        if (isCurrent(owner) && !registrationClosed.value) await resumeWechatRegisterFlow()
       } catch { /* Existing public defaults remain after a failed read. */ }
       finally { closeAttempt(owner) }
     })
@@ -847,7 +855,7 @@ export default defineComponent({
     return {
       authRoot, renderEpoch, formKey, formName, renderHandlers, fieldAttrs, fieldHelp,
       submitting, sendingCode, smsCooldownText: smsCooldown.buttonText, smsCooldownActive: smsCooldown.active,
-      startSmsCooldown: smsCooldown.start, registerDisabledNotice, publicAuthSettings,
+      startSmsCooldown: smsCooldown.start, registerDisabledNotice, registrationClosed, publicAuthSettings,
       wechatBindingActive, wechatRegisterStaged, wechatRegisterMode, wechatQrLoading, wechatQrCodeImageData,
       wechatRegisterCode, wechatCodeSubmitting, wechatRegisterStatusText, registerForm, usernameRules,
       normalizeSMSCodeInput, limitUsernameInput, handleRegister, sendRegisterCode, startWechatBinding,

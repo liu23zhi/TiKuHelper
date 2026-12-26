@@ -158,6 +158,22 @@ export function isAdminUser(user) {
   return String(user?.role || '').trim().toLowerCase() === 'admin'
 }
 
+// The login entry belongs to this browser session, not the profile DTO.
+// A full profile read must not change where the same administrator checks
+// the agreement, refreshes the session or logs out.
+export function refreshedUserDisplay(previous, profile) {
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return profile
+  const next = { ...profile }
+  if (previous?.adminEntry === true && isAdminUser(previous) && isAdminUser(next) &&
+      next.status === 'enabled' && Number.isSafeInteger(next.id) && next.id > 0 &&
+      String(previous.id) === String(next.id)) {
+    next.adminEntry = true
+  } else {
+    delete next.adminEntry
+  }
+  return next
+}
+
 export function resolveHomePath(user) {
   return resolveAdapterHomePath(user)
 }

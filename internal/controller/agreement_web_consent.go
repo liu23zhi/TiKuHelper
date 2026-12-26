@@ -36,6 +36,10 @@ func WebBrowserAgreement(c *gin.Context) {
 }
 
 func WebAccountAgreement(c *gin.Context) {
+	if c.FullPath() == AdminWebAgreementPath && (c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery) {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"code": "invalid_scope"})
+		return
+	}
 	user, ok := currentOperator(c)
 	if !ok {
 		return

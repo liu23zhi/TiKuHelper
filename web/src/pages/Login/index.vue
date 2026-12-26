@@ -1,7 +1,15 @@
 <template>
   <div ref="authRoot" class="auth-shell">
     <div class="auth-card auth-card--single">
-      <AuthPageIntro eyebrow="账号控制台" :title="publicAuthSettings.siteName" description="搜题聚合题库平台，集成AI搜索，提供更准确的答案。">
+      <AuthPageIntro v-if="adminEntry" eyebrow="管理入口" :title="publicAuthSettings.siteName" description="仅限管理员使用账号和密码登录。">
+        <dl class="auth-guide">
+          <div>
+            <dt>核对访问限制</dt>
+            <dd>完成人机验证并登录后，可在黑名单管理页检查访问规则。</dd>
+          </div>
+        </dl>
+      </AuthPageIntro>
+      <AuthPageIntro v-else eyebrow="账号控制台" :title="publicAuthSettings.siteName" description="搜题聚合题库平台，集成AI搜索，提供更准确的答案。">
         <dl class="auth-guide">
           <div>
             <dt>统一账号入口</dt>
@@ -17,12 +25,20 @@
       <a-card :key="formKey" :bordered="false" class="form-card">
         <div class="form-header">
           <div>
-            <h2 class="form-title">用户登录</h2>
-            <div class="form-subtitle">使用已有账号登录获取更多功能。</div>
+            <h2 class="form-title">{{ adminEntry ? '管理员登录' : '用户登录' }}</h2>
+            <div v-if="adminEntry" class="form-subtitle">登录前需完成人机验证。连续失败可能暂时锁定此入口。</div>
+            <div v-else class="form-subtitle">使用已有账号登录获取更多功能。</div>
           </div>
         </div>
 
-        <a-radio-group :value="loginMode" @update:value="renderHandlers.setMode" button-style="solid" class="login-mode-switch" aria-label="登录方式">
+        <a-alert v-if="networkRestricted" class="access-notice" type="warning" show-icon message="当前访问受限，无法使用普通登录。">
+          <template #description><router-link to="/admin-login">管理员登录</router-link></template>
+        </a-alert>
+        <div v-if="adminEntry && !adminSettingsReady" role="status">
+          <p v-if="adminSettingsFailed">管理员登录设置暂时不可用。<a-button type="link" @click="readLoginSettings">重试</a-button></p>
+          <p v-else>正在读取管理员登录设置…</p>
+        </div>
+        <a-radio-group v-if="!adminEntry" :value="loginMode" @update:value="renderHandlers.setMode" button-style="solid" class="login-mode-switch" aria-label="登录方式">
           <a-radio-button value="password">账号密码登录</a-radio-button>
           <a-radio-button v-if="publicAuthSettings.smsLoginEnabled" value="sms">短信验证码登录</a-radio-button>
           <a-radio-button v-if="publicAuthSettings.wechatLoginEnabled" value="wechat">微信登录</a-radio-button>
@@ -170,7 +186,7 @@
               type="primary"
               html-type="submit"
               :loading="submitting"
-              :disabled="submitting || (loginMode === 'sms' ? !smsLoginForm.phone || !smsLoginForm.smsCode : !loginForm.username || !loginForm.password)"
+              :disabled="submitting || networkRestricted || (adminEntry && !adminSettingsReady) || (loginMode === 'sms' ? !smsLoginForm.phone || !smsLoginForm.smsCode : !loginForm.username || !loginForm.password)"
               class="submit-button"
               block
             >
@@ -178,7 +194,7 @@
             </a-button>
           </a-form-item>
         </a-form>
-        <div class="auth-actions">
+        <div v-if="!adminEntry && !networkRestricted" class="auth-actions">
           <div class="action-title">还没有账号？</div>
           <a-button class="secondary-button" block @click="renderHandlers.goToRegister">前往注册页</a-button>
         </div>
@@ -193,6 +209,9 @@ import { UserOutlined, LockOutlined, SafetyCertificateOutlined, EyeOutlined, Eye
 import Swal from 'sweetalert2'
 import {
   login,
+  adminLogin,
+  getAdminLoginSettings,
+  checkUserSession,
   loginBySMS,
   getCurrentUser,
   getPublicRegisterStatus,
@@ -252,6 +271,10 @@ export default defineComponent({
     const formKey = ref(0)
     const formName = computed(() => formPrefix + '-' + renderEpoch.value)
     const mountedPath = route.path
+    const adminEntry = route.name === 'admin-login'
+    const networkRestricted = ref(false)
+    const adminSettingsReady = ref(false)
+    const adminSettingsFailed = ref(false)
     const { currentUser } = useCurrentUserDisplay()
     let formAlive = true
     let inputEpoch = 0
@@ -432,11 +455,17 @@ export default defineComponent({
       nextTick(() => {
         if (formAlive && renderEpoch.value === retiredRender) formKey.value = retiredRender
       })
+      const retrySettings = adminEntry && !adminSettingsReady.value && attempts.has('settings')
       for (const owner of [...attempts.values()]) closeAttempt(owner)
       resetWechatScanState()
       clearPrivateInputs()
       viewLease?.release()
       viewLease = pageActive() ? captureCurrentUserLease() : null
+      // A query/actor change retires the old read, but the same entry may
+      // remain mounted and still need challenge settings to enable submission.
+      if (retrySettings && pageActive()) nextTick(() => {
+        if (pageActive() && !adminSettingsReady.value) void readLoginSettings()
+      })
     }
     const viewCurrent = (epoch = renderEpoch.value) => {
       if (!pageActive() || epoch !== renderEpoch.value) return false
@@ -550,8 +579,21 @@ export default defineComponent({
 
     const loadPublicAuthSettings = async (owner) => {
       if (!isCurrent(owner)) return null
-      const res = await getPublicRegisterStatus()
+      const res = await (adminEntry ? getAdminLoginSettings() : getPublicRegisterStatus({ errorFeedback: 'local' }))
       if (!isCurrent(owner)) return null
+      networkRestricted.value = !adminEntry && res?.status === 403 && res.data?.code === 403
+      if (adminEntry) {
+        if (res?.status !== 200 || !['local', 'remote'].includes(res.data?.captchaProvider)) {
+          adminSettingsFailed.value = true
+          return null
+        }
+        // Only consume the fields needed for the password challenge.
+        const { siteName, captchaProvider, captchaApiBaseUrl, captchaType } = res.data
+        publicAuthSettings.value = { ...publicAuthSettings.value, siteName: siteName || '题库', captchaProvider, captchaApiBaseUrl, captchaType }
+        applySiteName(siteName)
+        adminSettingsReady.value = true
+        return res
+      }
       if (res?.status === 200) {
         publicAuthSettings.value = {
           siteName: res?.data?.siteName || '题库',
@@ -594,13 +636,24 @@ export default defineComponent({
       const ownsFailure = captureCurrentUserFailureOwner(owner)
       let userRes
       try {
-        userRes = await getCurrentUser({ errorFeedback: 'local' })
+        userRes = adminEntry
+          ? await checkUserSession(owner.controller.signal, true)
+          : await getCurrentUser({ errorFeedback: 'local' })
       } catch (error) {
         // Only this read Error may persist; generic auth/captcha failures never do.
         if (isCurrent(owner)) showCurrentUserFailure(error, ownsFailure)
         throw error
       }
       if (!isCurrent(owner)) return false
+      if (adminEntry && userRes?.status === 200) {
+        const { id, username, role, status } = userRes.data || {}
+        if (!Number.isSafeInteger(id) || id <= 0 || typeof username !== 'string' || !username.trim() ||
+          role !== 'admin' || status !== 'enabled') {
+          message.error('未能确认当前管理员身份，请核对登录状态。')
+          return false
+        }
+        userRes = { status: 200, data: { id, username, role, status, adminEntry: true } }
+      }
       if (userRes?.status !== 200) {
         showCurrentUserFailure(userRes, ownsFailure)
         message.warning('身份验证已通过，但当前用户信息尚未确认。请先核对登录状态，勿重复提交。')
@@ -629,13 +682,13 @@ export default defineComponent({
       if (!isCurrent(owner)) return false
       for (const other of [...attempts.values()]) if (other !== owner) closeAttempt(other)
       owner.phase = 'navigation'
-      const navigated = await navigateOwned(owner, resolveHomePath(userRes.data))
+      const navigated = await navigateOwned(owner, adminEntry ? '/blacklist' : resolveHomePath(userRes.data))
       if (navigated && isCurrent(owner)) message.success('登录成功')
       return Boolean(navigated)
     }
 
     const handleLogin = async () => {
-      if (!viewCurrent()) return
+      if (!viewCurrent() || networkRestricted.value || (adminEntry && (!adminSettingsReady.value || loginMode.value !== 'password'))) return
       if (loginMode.value === 'wechat') {
         if (wechatLoginSubMode.value === 'code') await submitWechatCodeLogin()
         else await startWechatLogin()
@@ -659,9 +712,12 @@ export default defineComponent({
         if (!isCurrent(owner)) return
         const payload = mode === 'sms' ? buildSMSLoginPayload(form) : { ...form }
         owner.phase = 'auth'
-        const res = await (mode === 'sms' ? loginBySMS(payload) : login(payload))
+        const res = await (adminEntry ? adminLogin(payload) : mode === 'sms' ? loginBySMS(payload) : login(payload))
         if (!isCurrent(owner)) return
         if (res?.status === 200) await finishLogin(owner)
+        else if (adminEntry && res?.status === 429 && Number.isSafeInteger(res?.data?.remainingMinutes) && res.data.remainingMinutes > 0) {
+          message.error('登录失败次数过多，请 ' + res.data.remainingMinutes + ' 分钟后再试')
+        }
         else if (mode === 'sms' && isUnregisteredPhoneLoginMessage(res?.message)) await showUnregisteredPhoneAlert(owner)
         else message.error(publicFailureText(res, '登录失败，请核对账号信息后重试。'))
       } catch (error) {
@@ -857,6 +913,7 @@ export default defineComponent({
     }
 
     const goToRegister = async () => {
+      if (adminEntry) return
       const owner = beginAttempt('register', false)
       if (!owner) return
       try {
@@ -967,17 +1024,19 @@ export default defineComponent({
       retireView()
     }, { flush: 'sync' })
 
-    onMounted(async () => {
+    const readLoginSettings = async () => {
       const owner = beginAttempt('settings', false)
       if (!owner) return
+      adminSettingsFailed.value = false
       try {
         await loadPublicAuthSettings(owner)
       } catch {
-        // Existing public settings defaults remain after a failed read.
+        if (adminEntry && isCurrent(owner)) adminSettingsFailed.value = true
       } finally {
         closeAttempt(owner)
       }
-    })
+    }
+    onMounted(readLoginSettings)
 
     onBeforeUnmount(() => {
       formAlive = false
@@ -985,6 +1044,7 @@ export default defineComponent({
     })
 
     return {
+      adminEntry, networkRestricted, adminSettingsReady, adminSettingsFailed, readLoginSettings,
       authRoot, renderEpoch, formKey, renderHandlers, formName, fieldAttrs, fieldHelp, handleFieldValidation,
       submitting,
       sendingLoginCode,
@@ -1032,6 +1092,8 @@ export default defineComponent({
 </script>
 
 <style scoped>
+.access-notice { margin-bottom: 16px; }
+.access-notice a { color: var(--text); text-decoration: underline; text-underline-offset: .2em; }
 .login-mode-switch {
   width: 100%;
   margin-bottom: 20px;

@@ -132,6 +132,30 @@ test('same-app second amount label focuses only its own field while both amounts
   fields[1].label.click(); await settle(); assert.equal(document.activeElement, fields[1].input)
   assert.equal(pages[0].vm.rechargeAmount, 10); assert.equal(pages[1].vm.rechargeAmount, 10)
 })
+test('账单筛选标签在输入和刷新后仍指向本实例的原生控件，日期标签聚焦起始日期', async () => {
+  const pages = await page({ twins: true })
+  const allIds = new Set()
+  for (const p of pages) {
+    const form = p.get('[data-user-usage-billing-filters]')
+    const labels = form.findAll('label').map(node => node.element)
+    assert.deepEqual(labels.map(label => compact(label.textContent)), ['关键词', '类型', '创建日期'])
+    const inputs = labels.map(label => label.closest('.ant-form-item').querySelector('input'))
+    const ids = inputs.map(input => input.id)
+    for (const id of ids) { assert.ok(id); allIds.add(id) }
+    await form.get('.ant-input-search input').setValue('查询')
+    await p.vm.handleLoadBillingRecords(); await settle()
+    for (const [i, label] of labels.entries()) {
+      assert.equal(label.htmlFor, ids[i])
+      assert.equal(inputs[i].id, ids[i])
+      assert.equal(label.control, inputs[i])
+      label.click(); await settle()
+      assert.equal(document.activeElement, inputs[i])
+    }
+    assert.equal(inputs[2].getAttribute('aria-label'), '创建日期起始')
+    assert.ok(form.find('input[aria-label="创建日期截止"]').exists())
+  }
+  assert.equal(allIds.size, 6)
+})
 test('existing six-place balance and two-place amount/parser/formatter/keydown behavior stay intact', async () => {
   const [p] = await page(); const { input } = amountField(p)
   assert.equal(p.vm.currentUserBalance, 1.000062); assert.ok(p.find('.balance-value').text().includes('1.000062'))

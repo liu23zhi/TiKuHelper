@@ -42,8 +42,9 @@ const responseInterceptor = (response, lease, config, sessionRevision) => {
       // Authentication, cleanup, lease checks and the original payload remain.
       if (config?.errorFeedback !== 'local') message.error(handling.userMessage)
       if (handling.shouldLogout) {
+        const adminEntry = getStoredCurrentUser()?.adminEntry === true || config.url === '/api/admin/session'
         clearStoredCurrentUser()
-        window.location.href = '/login'
+        window.location.href = adminEntry ? '/admin-login' : '/login'
       }
       break;
     }

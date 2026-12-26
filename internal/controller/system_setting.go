@@ -1,9 +1,14 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -86,15 +91,59 @@ func publicRegisterStatus(c *gin.Context, registrationForm bool) {
 	c.JSON(http.StatusOK, settings)
 }
 
+// decodeSystemSettingUpdate 先按实际表单类型验证，再记录本次提交的原始字段。
+// 不能从解码后的零值推测字段是否缺省，完整表单也可以显式提交 false、0 和空串。
+func decodeSystemSettingUpdate(body io.Reader) (service.UpdateSystemSettingInput, bool) {
+	var input service.UpdateSystemSettingInput
+	var raw bytes.Buffer
+	decoder := json.NewDecoder(io.TeeReader(body, &raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		return input, false
+	}
+
+	// encoding/json 接受不区分大小写的字段名，重复的键还会覆盖前值。
+	// 逐个检查顶层键以拒绝歧义，避免把畸形请求当成整份表单保存。
+	fields := json.NewDecoder(&raw)
+	if token, err := fields.Token(); err != nil || token != json.Delim('{') {
+		return input, false
+	}
+	for fields.More() {
+		token, err := fields.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return input, false
+		}
+		for _, seen := range input.SubmittedFields {
+			if strings.EqualFold(seen, key) {
+				return input, false
+			}
+		}
+		var value json.RawMessage
+		if fields.Decode(&value) != nil || bytes.Equal(value, []byte("null")) {
+			return input, false
+		}
+		// JSON null inside []string decodes to "", which could silently clear
+		// reserved hosts or trusted proxies. Explicit [] still clears a list.
+		if value[0] == '[' {
+			var entries []*string
+			if json.Unmarshal(value, &entries) != nil || slices.Contains(entries, nil) {
+				return input, false
+			}
+		}
+		input.SubmittedFields = append(input.SubmittedFields, key)
+	}
+	input.BlacklistOnly = len(input.SubmittedFields) == 1 && input.BlacklistEnabled != nil
+	return input, len(input.SubmittedFields) != 0
+}
+
 func UpdateSystemSetting(c *gin.Context) {
 	if !requireAdmin(c) {
 		return
 	}
-	var input service.UpdateSystemSettingInput
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"message": "参数错误",
-		})
+	input, ok := decodeSystemSettingUpdate(c.Request.Body)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "参数错误"})
 		return
 	}
 
@@ -109,14 +158,18 @@ func UpdateSystemSetting(c *gin.Context) {
 		c.JSON(status, gin.H{"message": message})
 		return
 	}
-	if err := logger.SetMaxTotalLogBytes(detail.MaxLogSizeBytes); err != nil {
-		logger.SysWarn("应用新的日志大小设置失败：" + err.Error())
+	if input.MaxLogSizeBytes > 0 {
+		if err := logger.SetMaxTotalLogBytes(detail.MaxLogSizeBytes); err != nil {
+			logger.SysWarn("应用新的日志大小设置失败：" + err.Error())
+		}
 	}
-	// UAPI 密钥控制 AI 联网搜索能力；设置变化后不能继续复用旧的无搜索答案。
-	invalidateSearchResultCaches("update_system_settings")
+	if !input.BlacklistOnly {
+		// UAPI 密钥控制 AI 联网搜索能力；设置变化后不能继续复用旧的无搜索答案。
+		invalidateSearchResultCaches("update_system_settings")
+	}
 	// 黑名单开关/规则改动必须立即生效（46-*.md §4「管理员增删改 → 立即失效并重载」）。
 	// 刷新失败不影响保存结果：旧快照仍然生效，不会出现「规则整批失效」的窗口。
-	if mgr := manager.GetManager(); mgr != nil {
+	if mgr := manager.GetManager(); input.BlacklistEnabled != nil && mgr != nil {
 		if err := service.ReloadDefaultBlacklistCache(mgr.GetDB()); err != nil {
 			logger.SysWarn("重载黑名单缓存失败（沿用旧快照，规则未失效）：" + err.Error())
 		}

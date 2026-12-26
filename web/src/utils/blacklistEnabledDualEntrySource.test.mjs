@@ -50,8 +50,8 @@ test('黑名单总开关：系统管理与黑名单两页都能开关同一个�
   );
   assert.match(
     blacklist,
-    /const\s+blacklistEnabled\s*=\s*ref\(false\)/,
-    '黑名单页必须有本地开关状态',
+    /const\s+blacklistEnabled\s*=\s*ref\(null\)/,
+    '加载前开关状态必须为未知',
   );
   assert.match(
     blacklist,
@@ -64,34 +64,10 @@ test('黑名单总开关：系统管理与黑名单两页都能开关同一个�
     '黑名单页的开关必须真的绑到 toggleSwitch',
   );
 
-  // ── 两页必须落在同一个 key 上 ────────────────────────────────────
-  // 黑名单页直接读写系统设置接口，所以提交的字段名必须是 blacklistEnabled。
-  // 若有人把这里的字段名改成 blacklistEnable / enabled 之类，后端会当成
-  // 「未提交」而保持现值 —— 表现是「点了没反应」，且不报错。
-  assert.match(
-    blacklist,
-    /blacklistEnabled:\s*next\s*===\s*true/,
-    '黑名单页提交的字段名必须是 blacklistEnabled（否则后端视为未提交，静默无效）',
-  );
-  assert.match(
-    blacklist,
-    /updateSystemSettings\(/,
-    '黑名单页必须调用 updateSystemSettings（与系统管理页同一个接口）',
-  );
-  assert.match(
-    blacklist,
-    /getSystemSettings\(/,
-    '黑名单页必须调用 getSystemSettings 读取当前值',
-  );
-
-  // ── 失败必须回滚，否则界面显示的开关状态与真实配置不一致 ──────────
-  assert.match(
-    blacklist,
-    /blacklistEnabled\.value\s*=\s*previous/,
-    '保存失败必须回滚到切换前的值（否则界面显示已生效但实际没落库）',
-  );
-
-  console.log(
-    'BLACKLIST_SWITCH_DUAL_ENTRY 系统管理页四处齐备；黑名单页死引用已删且读写同 key；失败回滚已断言',
-  );
-});
+  const api = await readFile(path.join(web, 'src/api/BlacklistApi.js'), 'utf8')
+  assert.match(blacklist, /await getBlacklistSwitch\(\)/)
+  assert.match(blacklist, /await setBlacklistSwitch\(next\)/)
+  assert.doesNotMatch(blacklist, /(?:update|get)SystemSettings\(/, '黑名单管理不收发完整系统表单')
+  assert.match(api, /getBlacklistSwitch\(\)[^]*?url: '\/api\/admin\/blacklist-switch',\s*method: 'get'/)
+  assert.match(api, /setBlacklistSwitch\(blacklistEnabled\)[^]*?url: '\/api\/admin\/blacklist-switch',\s*method: 'put',\s*data: \{ blacklistEnabled \}/)
+})

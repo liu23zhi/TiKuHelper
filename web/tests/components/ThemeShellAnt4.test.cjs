@@ -13,8 +13,10 @@ const axios = require('axios'), originalAdapter = axios.defaults.adapter, forbid
 const shellAdapter = require('../helpers/navigation-shell-api.cjs')({
  actor: user.getStoredCurrentUser, record() {}, deny(kind) { forbidden.push(kind); throw new Error('Forbidden theme shell request: ' + kind) },
 })
+let heartbeatRole
 axios.defaults.adapter = async config => {
  const response = await shellAdapter(config)
+ if (config.url === '/api/user/session' && heartbeatRole) response.data = { status: 'enabled', role: heartbeatRole }
  if (config.url === '/api/user/review-rebate/availability') response.data.enabled = true
  return response
 }
@@ -79,7 +81,7 @@ test('all upstream administrator navigation, including both location cache pages
 test('phone shell opens actual Antd4 Drawer with open API and Escape closes it', async () => { await open('/profile',360); const trigger=wrapper.find('[aria-label="打开导航"]'); assert.ok(trigger.exists()); assert.equal(wrapper.find('.layout-sider').exists(),false); await trigger.trigger('click'); await settle(); const drawer=wrapper.findComponent(Antd.Drawer); assert.ok(drawer.exists()); assert.equal(drawer.props('open'),true); assert.ok(document.querySelector('.ant-drawer-content')); assert.ok(document.querySelector('#mobile-portal-navigation')); const close=document.querySelector('[aria-label="关闭导航"]'); close.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})); await settle(); assert.equal(drawer.props('open'),false); console.log('ANTD4_DRAWER actual body portal open=true -> Escape -> open=false at simulated width 360; no CSS geometry claim') })
 test('currentUser display is readonly, shared-reactive and freshness guarded without changing balance precision', async () => { assert.equal(typeof user.useCurrentUserDisplay,'function'); user.setStoredCurrentUser({id:37,role:'admin',balance:9.876543}); const scope=effectScope(); const state=scope.run(()=>user.useCurrentUserDisplay()); try { const guard=state.captureUpdateGuard(); assert.equal(isReadonly(state.currentUser),true); user.setStoredCurrentUser({id:37,role:'user',balance:1.234567}); await settle(); assert.equal(state.currentUser.value.role,'user'); assert.equal(state.currentUser.value.balance,1.234567); assert.equal(guard(),false) } finally { scope.stop() } })
 test('same-principal role downgrade immediately leaves new upstream location admin page and hides admin menu', async () => { await open('/ip-location-cache'); const shell=wrapper.find('.layout-shell').element; user.setStoredCurrentUser({id:37,role:'user',balance:9.876543}); await settle(); assert.equal(router.currentRoute.value.path,'/user-usage'); assert.equal(wrapper.find('.layout-shell').element,shell); const hrefs=exactNavigation(USER_HREFS); for (const path of ADMIN_HREFS.filter(href=>!USER_HREFS.includes(href))) assert.ok(!hrefs.includes(path), 'ordinary user cannot see administrator destination '+path); assert.ok([...document.querySelectorAll('.ant-message-notice')].some(x=>x.textContent.includes('管理权限已变更'))); assert.equal(document.querySelectorAll('.ant-modal-confirm').length,0); await wrapper.find('a[href="/tickets"]').trigger('click'); await settle(); assert.equal(router.currentRoute.value.path,'/tickets') })
-test('responsive and theme sources use Antd4 API, never removed upstream form or billing fields', () => { const app=fs.readFileSync(path.join(root,'src/App.vue'),'utf8'); assert.match(app,/:theme="antdTheme"/); const shell=fs.readFileSync(path.join(root,'src/layout/TikuAdapterLayout.vue'),'utf8'); assert.match(shell,/:open="drawerVisible"/); assert.match(shell,/@after-open-change/); assert.doesNotMatch(shell,/:visible="drawerVisible"/); assert.match(shell,/100dvh/); assert.match(shell,/ip-location-cache/); assert.match(shell,/phone-location-cache/) })
+test('responsive and theme sources use Antd4 API, never removed upstream form or billing fields', () => { const app=fs.readFileSync(path.join(root,'src/App.vue'),'utf8'); assert.match(app,/:theme="antdTheme"/); const shell=fs.readFileSync(path.join(root,'src/layout/TikuAdapterLayout.vue'),'utf8'); assert.match(shell,/:open="drawerVisible"/); assert.match(shell,/@after-open-change/); assert.doesNotMatch(shell,/:visible="drawerVisible"/); assert.match(shell,/100dvh/); assert.equal(productionRouter.resolve('/ip-location-cache').meta.adminOnly, true); assert.equal(productionRouter.resolve('/phone-location-cache').meta.adminOnly, true) })
 
 test('flat and grouped navigation highlight the current destination including detail paths', async () => {
   await open('/profile', 1440, 'user')
@@ -128,4 +130,40 @@ test('Ant primary, canvas and text use the current achromatic CSS palette', asyn
     }
     assert.notEqual(...palettes)
   } finally { style.remove() }
+})
+
+test('every administrator destination and detail route shares the same role gate as the shell', async () => {
+  for (const href of ADMIN_HREFS) {
+    const route = productionRouter.resolve(href)
+    assert.equal(Boolean(route.meta.adminOnly), !USER_HREFS.includes(href), href)
+  }
+  assert.equal(productionRouter.resolve('/ticket-admin/712').meta.adminOnly, true)
+  assert.equal(productionRouter.resolve('/ticket-admin/712').meta.viewMode, 'admin')
+  assert.equal(Boolean(productionRouter.resolve('/tickets/712').meta.adminOnly), false)
+})
+for (const path of ['/ticket-admin/712', '/recharge-orders', '/billing-admin', '/extension-logs']) {
+  test('role change unmounts the administrator view and leaves ' + path, async () => {
+    await open(path)
+    const oldLeaf = wrapper.get('#fixture-content').element
+    user.setStoredCurrentUser({ id: 37, role: 'user', status: 'enabled' })
+    await settle()
+    assert.equal(oldLeaf.isConnected, false)
+    assert.equal(router.currentRoute.value.path, '/user-usage')
+    assert.ok(!wrapper.find('a[href="/ticket-admin"]').exists())
+  })
+}
+
+test('an authoritative session refresh removes an obsolete admin view without needing a storage event', async () => {
+  await open('/recharge-orders')
+  const oldLeaf = wrapper.get('#fixture-content').element
+  heartbeatRole = 'user'
+  try {
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    await settle()
+    assert.equal(oldLeaf.isConnected, false)
+    assert.equal(user.getStoredCurrentUser().role, 'user')
+    assert.equal(router.currentRoute.value.path, '/user-usage')
+    assert.ok(!wrapper.find('a[href="/recharge-orders"]').exists())
+  } finally { heartbeatRole = undefined }
 })

@@ -135,7 +135,7 @@ const ReviewRebatePolicyVersion = "v1"
 // UAPIAPIKeySettingKey 是 UApiPro（uapis.cn）的 API 密钥。
 //
 // 用于查询手机号 / IP 归属地（用户管理、日志列表的归属地展示）。
-// 与其它密钥一样：只从数据库读取，不硬编码、不拼进 URL、响应里脱敏。
+// 系统设置仅供管理员核对，读取时返回已保存的明文。
 const UAPIAPIKeySettingKey = "uapi_api_key"
 
 const DefaultPaymentProvider = "epay"
@@ -272,6 +272,8 @@ type SystemSettingDetail struct {
 }
 
 type UpdateSystemSettingInput struct {
+	// HTTP 解码时设置。nil 保留原有 Go 调用方的整表写入语义。
+	SubmittedFields           []string  `json:"-"`
 	SiteHosts                 *[]string `json:"siteHosts"`
 	TrustedProxies            *[]string `json:"trustedProxies"`
 	RecordEmptyAnswer         *bool     `json:"recordEmptyAnswer"`
@@ -305,7 +307,7 @@ type UpdateSystemSettingInput struct {
 	SMSBaoCredentialType      string    `json:"smsbaoCredentialType"`
 	SMSBaoRegionMode          string    `json:"smsbaoRegionMode"`
 	// UAPIAPIKey 是 UApiPro 的 API 密钥；与其它密钥一样**明文**返回。
-	// 写入语义与其它密钥一致：空值或 ******** 表示保持原值，__CLEAR__ 表示清空。
+	// HTTP 请求省略此字段时保持原值；显式空串会清空，不解释旧式密钥占位符。
 	UAPIAPIKey            string  `json:"uapiApiKey"`
 	MaxLogSizeBytes       int64   `json:"maxLogSizeBytes"`
 	MaxAISearchModelCalls int     `json:"maxAISearchModelCalls"`
@@ -332,6 +334,8 @@ type UpdateSystemSettingInput struct {
 	// 黑名单总开关：同样是指针语义，nil = 未提交 = 保持现值。
 	// 旧客户端（不带该字段）不会因为一次「只改站点名」的 PUT 把黑名单打开或关掉。
 	BlacklistEnabled *bool `json:"blacklistEnabled"`
+	// 仅由服务端识别旧版黑名单页的单键请求，客户端不能指定写入范围。
+	BlacklistOnly bool `json:"-"`
 	// 两套登录限流：指针语义，nil = 未提交 = 保持现值。
 	// ⚠️ 刻意**没有** BlacklistAdminLoginEnabled —— 「不允许关闭」是结构性保证，
 	// 不接受该键，也不存在对应的 system_settings 键（见 login_rate_limit.go）。
@@ -545,6 +549,80 @@ func GetSystemSettingDetailWithDB(db *gorm.DB) (SystemSettingDetail, error) {
 	return detail, err
 }
 
+// HTTP 字段与配置键同名，区别仅为大小写和下划线。只匹配经过
+// DisallowUnknownFields 校验的 JSON 字段，不允许客户端指定数据库键。
+func (input UpdateSystemSettingInput) submitted(key string) bool {
+	if input.SubmittedFields == nil {
+		return true
+	}
+	field := strings.ReplaceAll(key, "_", "")
+	for _, name := range input.SubmittedFields {
+		if strings.EqualFold(name, field) {
+			return true
+		}
+	}
+	return false
+}
+
+// 对旧式密钥而言，空白或掩码表示不修改，不应把读到的旧值写回去。
+func (input UpdateSystemSettingInput) shouldWrite(key string) bool {
+	if input.SubmittedFields == nil {
+		return true
+	}
+	if !input.submitted(key) {
+		return false
+	}
+	var secret string
+	switch key {
+	case EPayMerchantPrivateKeySettingKey:
+		secret = input.EPayMerchantPrivateKey
+	case SMSBaoSecretSettingKey:
+		secret = input.SMSBaoSecret
+	case WechatAPIBearerTokenSettingKey:
+		secret = input.WechatAPIBearerToken
+	case CaptchaAPIKeySettingKey:
+		secret = input.CaptchaAPIKey
+	default:
+		return true
+	}
+	raw := strings.TrimSpace(secret)
+	return raw != "" && raw != SecretMask
+}
+
+// 微信登录需要联合校验三个开关。仅补齐参与计算的旧值，保存时仍按提交
+// 字段筛选。关闭总开关时读取接口会隐藏子项，故这里读取原始配置。
+func (input *UpdateSystemSettingInput) completeWechatSwitches(db *gorm.DB) error {
+	master := input.submitted(WechatLoginEnabledSettingKey)
+	scan := input.submitted(WechatScanLoginEnabledSettingKey)
+	code := input.submitted(WechatCodeLoginEnabledSettingKey)
+	if (master && scan && code) || (!master && !scan && !code && !input.submitted(WechatDefaultLoginModeSettingKey)) {
+		return nil
+	}
+	var rows []entity.SystemSetting
+	keys := []any{WechatLoginEnabledSettingKey, WechatScanLoginEnabledSettingKey, WechatCodeLoginEnabledSettingKey}
+	if err := db.Where(clause.IN{Column: clause.Column{Name: "key"}, Values: keys}).Find(&rows).Error; err != nil {
+		return err
+	}
+	flags := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if value := strings.TrimSpace(row.Value); value != "" {
+			flags[row.Key] = strings.EqualFold(value, "true")
+		}
+	}
+	if !master {
+		input.WechatLoginEnabled = flags[WechatLoginEnabledSettingKey]
+	}
+	if !scan {
+		// 只有已开启微信登录的旧库才默认启用扫码，不能根据本次请求推断。
+		value, exists := flags[WechatScanLoginEnabledSettingKey]
+		input.WechatScanLoginEnabled = value || (!exists && flags[WechatLoginEnabledSettingKey])
+	}
+	if !code {
+		input.WechatCodeLoginEnabled = flags[WechatCodeLoginEnabledSettingKey]
+	}
+	return nil
+}
+
 func updateSystemSettingDetailInTx(db *gorm.DB, input UpdateSystemSettingInput) (SystemSettingDetail, error) {
 	if input.DeviceIdleRevokeAfterDays != nil && (*input.DeviceIdleRevokeAfterDays < 0 || *input.DeviceIdleRevokeAfterDays > 3650) {
 		return SystemSettingDetail{}, ErrInvalidDeviceIdleRevokeDays
@@ -552,8 +630,13 @@ func updateSystemSettingDetailInTx(db *gorm.DB, input UpdateSystemSettingInput) 
 	if err := validateAISearchCountInputs(input.MaxAISearchModelCalls, input.MaxAISearches, input.MaxAISearchRetries, input.MaxAIWebReads); err != nil {
 		return SystemSettingDetail{}, err
 	}
-	if _, err := SetRegisterEnabledWithDB(db, input.RegisterEnabled); err != nil {
+	if err := input.completeWechatSwitches(db); err != nil {
 		return SystemSettingDetail{}, err
+	}
+	if input.submitted(RegisterEnabledSettingKey) {
+		if _, err := SetRegisterEnabledWithDB(db, input.RegisterEnabled); err != nil {
+			return SystemSettingDetail{}, err
+		}
 	}
 	bonusAmount, err := normalizeNewUserBonusAmount(input.NewUserBonusAmount)
 	if err != nil {
@@ -736,6 +819,9 @@ func updateSystemSettingDetailInTx(db *gorm.DB, input UpdateSystemSettingInput) 
 		{SensitiveWordCheckEnabledSettingKey, strconv.FormatBool(normalized.SensitiveWordCheckEnabled), "启用敏感词检测打标（默认关闭，不影响答题）"},
 	}
 	for _, item := range settings {
+		if !input.shouldWrite(item.key) {
+			continue
+		}
 		if err := saveSystemSettingValue(db, item.key, item.value, item.remark); err != nil {
 			return SystemSettingDetail{}, err
 		}

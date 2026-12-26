@@ -10,6 +10,7 @@
       <template v-else-if="phase === 'error'">
         <p role="alert">{{ feedback }}</p>
         <button type="button" data-web-agreement-retry @click="check()">重试读取协议</button>
+        <router-link v-if="networkRestricted" to="/admin-login">管理员登录</router-link>
       </template>
       <template v-else-if="phase === 'session-changed'">
         <p role="alert">当前登录状态已变化，请重新登录后继续。</p>
@@ -34,7 +35,7 @@ import { computed, onBeforeUnmount, onMounted, provide, readonly, ref, shallowRe
 import { useRouter } from 'vue-router'
 import { isWebAgreementRelease, readWebAgreementAccountConsent, requestWebAgreement, webAgreementAccountConsentKey } from '../api/WebAgreementApi'
 import { onWebAgreementRequired } from '../utils/webAgreementRecheck.mjs'
-import { clearStoredCurrentUser, useCurrentUserDisplay } from '../utils/currentUser'
+import { clearStoredCurrentUser, useCurrentUserDisplay, useCurrentSessionRevision, getCurrentSessionRevision } from '../utils/currentUser'
 import { currentUserIdentity } from '../utils/currentUserScope'
 
 const props = defineProps({ routeScope: { type: String, default: '' } })
@@ -44,7 +45,12 @@ const identity = computed(() => currentUserIdentity(currentUser.value))
 // A stored account visiting /login must reach LoginLayout's existing redirect
 // rather than be asked to provide a second, anonymous record.
 const scope = computed(() => props.routeScope === 'account' || (props.routeScope === 'browser' && !identity.value) ? props.routeScope : '')
-const ownerKey = computed(() => scope.value === 'account' ? 'account:' + identity.value : scope.value)
+const adminEntry = computed(() => scope.value === 'account' && currentUser.value?.adminEntry === true)
+const sessionRevision = useCurrentSessionRevision()
+const ownerKey = computed(() => scope.value === 'account'
+  ? JSON.stringify([adminEntry.value, identity.value, sessionRevision.value]) : scope.value)
+const networkRestricted = ref(false)
+let leaving = false
 const phase = ref('loading')
 const agreement = ref(null)
 const confirmedUserId = ref(null)
@@ -64,13 +70,21 @@ async function send(payload, handleResponse, onError) {
   cancelRequest()
   const request = new AbortController()
   active = request
-  const owns = () => active === request
+  const revision = scope.value === 'account' ? getCurrentSessionRevision() : null
+  const owns = () => active === request && (revision === null || revision === getCurrentSessionRevision())
   const timeout = setTimeout(() => request.abort(), 15_000)
   try {
-    const { status, data } = await requestWebAgreement(scope.value, request.signal, payload)
+    const { status, data } = await requestWebAgreement(scope.value, request.signal, payload, adminEntry.value)
     if (!owns()) return
-    if (scope.value === 'account' && status === 401) {
+    if (scope.value === 'account' && (status === 401 || (adminEntry.value && status === 403))) {
       returnToLogin()
+      return
+    }
+    if (!adminEntry.value && scope.value === 'account' && status === 403 && data?.code === 403) {
+      networkRestricted.value = true
+      accountConsent.value = null
+      agreement.value = null
+      fail('当前访问受限，暂时无法读取账号协议。')
       return
     }
     handleResponse(status, data)
@@ -92,6 +106,7 @@ function check(message = '', background = false) {
   // Returning to an unchanged tab should preserve its forms. A server denial
   // or a new notice immediately blocks the protected UI.
   if (!background) {
+    networkRestricted.value = false
     phase.value = 'loading'
     agreement.value = null
     confirmedUserId.value = null
@@ -159,12 +174,15 @@ function agree() {
 function returnToLogin() {
   cancelRequest()
   // Do not reuse a local display snapshot after the server rejects this session.
+  const destination = adminEntry.value ? '/admin-login' : '/login'
+  leaving = true
   clearStoredCurrentUser()
-  void router.replace('/login')
+  leaving = false
+  void router.replace(destination)
 }
 
 function trapTab(event) {
-  const controls = dialog.value?.querySelectorAll('button:not([disabled]), [tabindex="0"]')
+  const controls = dialog.value?.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]')
   if (!controls?.length) { event.preventDefault(); return }
   const first = controls[0], last = controls[controls.length - 1]
   const focus = document.activeElement
@@ -178,7 +196,7 @@ function trapTab(event) {
 watch(ownerKey, () => {
   cancelRequest()
   accountConsent.value = null
-  if (scope.value) check()
+  if (scope.value && !leaving) check()
 }, { immediate: true, flush: 'sync' })
 watch([dialog, phase], ([element, next]) => {
   if (element && ['consent', 'saving', 'error', 'session-changed'].includes(next)) element.focus({ preventScroll: true })
@@ -244,5 +262,14 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .web-agreement-dialog button:disabled { background: var(--disabled-bg); color: var(--disabled-text); cursor: wait; }
-.web-agreement-dialog :is(button, pre):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.web-agreement-dialog a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-inline-start: 1rem;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.web-agreement-dialog :is(button, pre, a):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 </style>

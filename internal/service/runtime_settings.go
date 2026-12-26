@@ -86,6 +86,22 @@ func runtimeSettings(db *gorm.DB, detail *SystemSettingDetail) error {
 }
 
 func UpdateSystemSettingDetailWithDB(db *gorm.DB, input UpdateSystemSettingInput) (SystemSettingDetail, error) {
+	if input.BlacklistOnly {
+		if input.BlacklistEnabled == nil {
+			return SystemSettingDetail{}, ErrRuntimeSettings
+		}
+		var detail SystemSettingDetail
+		err := db.Transaction(func(tx *gorm.DB) error {
+			if err := SetBlacklistEnabledWithDB(tx, *input.BlacklistEnabled); err != nil {
+				return err
+			}
+			// 保留旧 PUT 的响应形态，只读回配置，不走整份表单归一化和写入。
+			var err error
+			detail, err = GetSystemSettingDetailWithDB(tx)
+			return err
+		})
+		return detail, err
+	}
 	var err error
 	var hosts, proxies []string
 	if input.SiteHosts != nil {

@@ -297,7 +297,7 @@ import {
 import { getCurrentUser } from '@/api/TikuComponentApi'
 import { notifyWebAgreementRequired } from '@/utils/webAgreementRecheck.mjs'
 import { agreementScopes, clientKinds } from '@/utils/agreementScopes.mjs'
-import { getCurrentSessionRevision, getCurrentUserLogoutEpoch, isAdminUser, setStoredCurrentUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { getCurrentSessionRevision, getCurrentUserLogoutEpoch, isAdminUser, setStoredCurrentUser, useCurrentUserDisplay, refreshedUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 
@@ -466,7 +466,7 @@ async function recheckAccess(allowReopen) {
     }
     if (role !== 'admin' || status !== 'enabled') {
       // Only a fresh, same-account profile can update the shell's role/status.
-      setStoredCurrentUser({ ...currentUser.value, role, status })
+      setStoredCurrentUser(refreshedUserDisplay(currentUser.value, { ...currentUser.value, role, status }))
       return
     }
     if (allowReopen) {

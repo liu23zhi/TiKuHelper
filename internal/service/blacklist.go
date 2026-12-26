@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +15,7 @@ import (
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 黑名单的四类粒度（46-黑名单设计.md §1）。
@@ -63,6 +65,32 @@ const DefaultBlacklistEnabled = false
 // 发的是钱 → 宁可误拒；拦的是服务 → 查不到就放行。
 func GetBlacklistEnabledWithDB(db *gorm.DB) bool {
 	return getBoolSystemSetting(db, BlacklistEnabledSettingKey)
+}
+
+// ReadBlacklistSwitchWithDB 用于管理页。未配置时默认关闭，查询失败时不能误报已关闭。
+func ReadBlacklistSwitchWithDB(db *gorm.DB) (bool, error) {
+	if db == nil {
+		return false, ErrBlacklistCacheNoDatabase
+	}
+	row, exists, err := getSystemSettingByKey(db, BlacklistEnabledSettingKey)
+	if err != nil || !exists {
+		return DefaultBlacklistEnabled, err
+	}
+	return strconv.ParseBool(strings.TrimSpace(row.Value))
+}
+
+// SetBlacklistEnabledWithDB 只写总开关，不读取、回填或重置系统表单的其余配置。
+func SetBlacklistEnabledWithDB(db *gorm.DB, enabled bool) error {
+	if db == nil {
+		return ErrBlacklistCacheNoDatabase
+	}
+	row := entity.SystemSetting{
+		Key: BlacklistEnabledSettingKey, Value: strconv.FormatBool(enabled), Remark: "启用黑名单（默认关闭）",
+	}
+	return db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+	}).Create(&row).Error
 }
 
 // BlacklistHitAggregateWindow 是命中日志的聚合窗口（46-黑名单设计.md §2.2）。

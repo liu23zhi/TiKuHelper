@@ -82,3 +82,18 @@ for (const failure of ['SecurityError', 'QuotaExceededError']) {
     assert.equal(state.storage.has('adapter_current_user'), true)
   })
 }
+
+test('a rejected session returns to the matching entry, and non-session denials keep the page', async () => {
+  for (const adminEntry of [false, true]) {
+    const state = await loadRequest(async config => ({ status: 401, data: {}, config }))
+    state.storage.set('adapter_current_user', JSON.stringify({ id: 1, role: 'admin', adminEntry }))
+    await state.request({ url: '/api/blacklist', method: 'get' })
+    assert.equal(state.storage.has('adapter_current_user'), false)
+    assert.equal(state.browser.location.href, adminEntry ? '/admin-login' : '/login')
+  }
+  const state = await loadRequest(async config => ({ status: 403, data: {}, config }))
+  state.storage.set('adapter_current_user', JSON.stringify({ id: 1, role: 'admin', adminEntry: true }))
+  await state.request({ url: '/api/system-settings', method: 'get' })
+  assert.equal(state.storage.has('adapter_current_user'), true)
+  assert.equal(state.browser.location.href, '/profile')
+})

@@ -45,8 +45,8 @@ require.cache[apiPath]=api
 async function settle(){await nextTick();await flushPromises();await nextTick();await flushPromises();await nextTick()}
 function page(name){return require(path.join(root,'src/pages',name,'index.vue'))}
 function login(account=admin){user.setStoredCurrentUser(account)}
-async function mountPage(name){const ocrReadStart=ocrStatusReads;
- login();const Page=page(name),plugins=[Antd]
+async function mountPage(name, account = admin){const ocrReadStart=ocrStatusReads;
+ login(account);const Page=page(name),plugins=[Antd]
  if(name==='Profile'){
   router=createRouter({history:createMemoryHistory(),routes:[{path:'/profile',component:Page}]})
   await router.push('/profile');await router.isReady();plugins.push(router)
@@ -74,7 +74,32 @@ test('AI ordinary route leave has a real Antd4 confirmation; cancel retains nati
 test('AI successful save retains later edits while its fresh GET reconciles all upstream fields',async()=>{const ai=await mountAI();ai.vm.formState.maxAIWebReads=6;ai.vm.formState.prompt='submitted';deferConfig=true;ai.vm.submitSave('');await settle();const payload=calls.find(x=>x[0]==='save-config')[1];assert.equal(payload.maxAIWebReads,6);assert.equal(payload.smoothAIStagedTokenMultiplier,true);assert.equal(ai.vm.savedConfigSnapshot,null);ai.vm.formState.prompt='typed-after-save';pendingConfig.shift()(ok({...config,prompt:'submitted',maxAIWebReads:6}));await settle();assert.equal(ai.vm.formState.prompt,'typed-after-save');assert.equal(ai.vm.hasUnsavedChanges,true);assert.equal(ai.vm.formState.maxAIWebReads,6)})
 test('AI dirty logout reaches login directly without a discard dialog',async()=>{const ai=await mountAI();ai.vm.formState.prompt='fixture-unsaved';await settle();await router.push('/login');await settle();assert.equal(router.currentRoute.value.path,'/login');assert.equal(document.querySelectorAll('.ant-modal-confirm').length,0)})
 
-test('dirty actual AI administrator page unmounts on role downgrade without a discard confirmation',async()=>{login();const Shell=require(path.join(root,'src/layout/TikuAdapterLayout.vue'));router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:Shell,children:[{path:'ai-search-config',component:page('AISearchConfig')},{path:'user-usage',component:{render:()=>h('p','Personal workspace')}}]}]});await router.push('/ai-search-config');await router.isReady();wrapper=mount({render:()=>h(RouterView)},{attachTo:document.body,global:{plugins:[router,Antd]}});await settle();const ai=wrapper.findComponent(page('AISearchConfig'));await ai.find('textarea[placeholder="留空时将自动使用系统内置 Prompt"]').setValue('fixture-dirty-downgrade');user.setStoredCurrentUser({...admin,role:'user'});await settle();assert.equal(router.currentRoute.value.path,'/user-usage');assert.equal(wrapper.findComponent(page('AISearchConfig')).exists(),false);assert.equal(document.querySelectorAll('.ant-modal-confirm').length,0);assert.ok([...document.querySelectorAll('.ant-message-notice')].some(x=>x.textContent.includes('管理权限已变更')))})
+test('dirty actual AI administrator page unmounts on role downgrade without a discard confirmation', async () => {
+  login()
+  const Shell = require(path.join(root, 'src/layout/TikuAdapterLayout.vue'))
+  const production = require(path.join(root, 'src/router/router.js')).default
+  const portal = production.options.routes.find(record => record.name === 'adapterlayout')
+  const aiRoute = portal.children.find(record => record.name === 'ai-search-config')
+  assert.equal(aiRoute.meta.adminOnly, true)
+  router = createRouter({ history: createMemoryHistory(), routes: [{
+    path: '/', component: Shell, children: [
+      { ...aiRoute, component: page('AISearchConfig') },
+      { path: 'user-usage', component: { render: () => h('p', 'Personal workspace') } },
+    ],
+  }] })
+  await router.push('/ai-search-config')
+  await router.isReady()
+  wrapper = mount({ render: () => h(RouterView) }, { attachTo: document.body, global: { plugins: [router, Antd] } })
+  await settle()
+  const ai = wrapper.findComponent(page('AISearchConfig'))
+  await ai.find('textarea[placeholder="留空时将自动使用系统内置 Prompt"]').setValue('fixture-dirty-downgrade')
+  user.setStoredCurrentUser({ ...admin, role: 'user' })
+  await settle()
+  assert.equal(router.currentRoute.value.path, '/user-usage')
+  assert.equal(wrapper.findComponent(page('AISearchConfig')).exists(), false)
+  assert.equal(document.querySelectorAll('.ant-modal-confirm').length, 0)
+  assert.ok([...document.querySelectorAll('.ant-message-notice')].some(x => x.textContent.includes('管理权限已变更')))
+})
 
 
 test('useUnsavedDraft optional focusTriggerAfterClose preserves default and explicitly forwards false with real cancel behavior', async () => {
@@ -111,4 +136,32 @@ test('useUnsavedDraft optional focusTriggerAfterClose preserves default and expl
       await settle()
     }
   } finally { Antd.Modal.confirm = originalConfirm }
+})
+
+test('logout between extracting and running a route guard does not consult the retired draft', () => {
+  for (const name of ['SystemSettings', 'AISearchConfig']) {
+    const guard = page(name).beforeRouteLeave
+    assert.equal(guard.call(null, { path: '/admin-login' }), true, name)
+    assert.equal(guard.call({ requestRouteLeave: () => false }, { path: '/profile' }), false, name)
+  }
+})
+
+for (const name of ['Profile', 'UserUsage']) {
+  test(name + ' preserves the administrator login entry on a same-account profile refresh', async () => {
+    const prior = { ...admin, adminEntry: true, status: 'enabled' }
+    await mountPage(name, prior)
+    const server = { ...admin, balance: 2, status: 'enabled' }
+    pendingUser.shift()(ok(server))
+    await settle()
+    assert.deepEqual(user.getStoredCurrentUser(), { ...server, adminEntry: true })
+    assert.equal(wrapper.vm.currentUser.balance, 2)
+    assert.equal(Object.hasOwn(server, 'adminEntry'), false)
+  })
+}
+test('a profile refresh cannot select the administrator entry for another account or a demoted role', () => {
+  const recovery = { ...admin, status: 'enabled', adminEntry: true }
+  for (const profile of [{ ...recovery, id: 113 }, { ...recovery, role: 'user' }, { ...recovery, status: 'disabled' }]) {
+    assert.equal(user.refreshedUserDisplay(recovery, profile).adminEntry, undefined)
+  }
+  assert.equal(user.refreshedUserDisplay(admin, recovery).adminEntry, undefined)
 })

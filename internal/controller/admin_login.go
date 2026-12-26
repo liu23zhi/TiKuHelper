@@ -54,6 +54,27 @@ func adminLoginDB() *gorm.DB {
 	return raw.Session(&gorm.Session{NewDB: true})
 }
 
+const (
+	AdminSessionPath      = "/api/admin/session"
+	AdminLogoutPath       = "/api/admin/logout"
+	AdminWebAgreementPath = "/api/admin/web-agreement"
+)
+
+// AdminLoginSettings exposes only the public fields the password challenge
+// requires. The registration and other sign-in methods keep their own policy.
+func AdminLoginSettings(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	settings, err := loadPublicAuthSettings()
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "暂时无法读取管理员登录设置"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"siteName": settings.SiteName, "captchaProvider": settings.CaptchaProvider,
+		"captchaApiBaseUrl": settings.CaptchaAPIBaseURL, "captchaType": settings.CaptchaType,
+	})
+}
+
 // AdminLogin 是**管理员专用**登录入口（45-*.md §0.1.2 Q63 定稿）。
 //
 // 为什么需要它：按 Q63，普通登录（/user/login）现在**会被 IP 黑名单拦**——

@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import { parse, compileScript } from '@vue/compiler-sfc';
 import { ensureRequestFailure, inheritRequestFailureView } from './requestFailureView.mjs';
 import { inheritTransportRequestId } from './requestHelpers.mjs';
-import { isAdminUser } from './currentUser.js';
+import { isAdminUser, refreshedUserDisplay } from './currentUser.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -237,7 +237,7 @@ test('UserUsage refresh waits for balance, records and payment methods including
       balanceFailure: { value: null }, balanceFailureContextKey: { value: 0 }, balanceFailureOwner: () => false, ensureRequestFailure,
       active: true, refreshSequence: 0, canLoadForCurrentUser: () => true, captureUpdateGuard: () => () => true, captureDataOwner: () => () => true,
       minRechargeAmount: { value: 1 }, rechargeAmount: { value: 1 },
-      getCurrentUser: () => request.promise, normalizeMinRechargeAmount: Number, setStoredCurrentUser: value => { scope.currentUser.value = value; },
+      getCurrentUser: () => request.promise, normalizeMinRechargeAmount: Number, refreshedUserDisplay, setStoredCurrentUser: value => { scope.currentUser.value = value; },
     };
     for (const name of ['clearBalanceFailure', 'showBalanceFailure']) scope[name] = loadPageMethod(content, name, scope);
     const refresh = loadPageMethod(content, 'handleRefreshCurrentUser', scope)();

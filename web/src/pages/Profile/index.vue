@@ -315,7 +315,7 @@ import { getMyUserLevel } from '@/api/UserLevelApi'
 import AccountCard from './AccountCard.vue'
 import BalanceSummaryCard from '@/components/BalanceSummaryCard.vue'
 import { buildProfileBalanceDisplay } from '@/utils/profileBalance.mjs'
-import { captureCurrentUserLease, getCurrentUserLogoutEpoch, getStoredCurrentUser, setStoredCurrentUser, useCurrentUserDisplay } from '@/utils/currentUser.js'
+import { captureCurrentUserLease, getCurrentUserLogoutEpoch, getStoredCurrentUser, setStoredCurrentUser, useCurrentUserDisplay, refreshedUserDisplay } from '@/utils/currentUser.js'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { useSmsCooldown } from '@/utils/smsCooldown.js'
 import { createWechatQrStatusController } from '@/utils/wechatQrStatus.mjs'
@@ -660,7 +660,7 @@ export default defineComponent({
       clearCurrentUserFailure()
       // Mutation DTOs may be concurrent full snapshots. Merge only their changed
       // fields, so a phone response cannot revert a separately saved nickname.
-      const nextUser = fields ? { ...profileUser.value } : { ...user }
+      const nextUser = fields ? { ...profileUser.value } : refreshedUserDisplay(displayCurrentUser.value, user)
       if (fields) fields.forEach(key => { if (Object.prototype.hasOwnProperty.call(user, key)) nextUser[key] = user[key] })
       owner.expectedUser = JSON.stringify(nextUser)
       ownCommit = { owner, expectedUser: owner.expectedUser, observed: false }

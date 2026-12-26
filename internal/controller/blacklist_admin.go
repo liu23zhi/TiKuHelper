@@ -18,13 +18,14 @@ import (
 
 // 黑名单管理页的 HTTP 控制器（BL-5，46-黑名单设计.md §6）。
 //
-// 五条路由（全部 Auth + middleware.RequireAdmin，见 internal/api/router.go）：
+// 管理路由均经过 Auth + middleware.RequireAdmin，见 internal/api/router.go。
 //
-//	GET    /adapter-service/blacklist                 列表（分页 + kind/enabled/keyword）
-//	POST   /adapter-service/blacklist                 新增（归一化 + 校验 + reason 必填）
-//	PUT    /adapter-service/blacklist/:id/enabled      启停（单列写，不走 Save）
-//	DELETE /adapter-service/blacklist/:id              删除（硬删，命中记录保留）
-//	GET    /adapter-service/blacklist/hits             命中记录（分页 + 筛选）
+//	GET/PUT /api/admin/blacklist-switch 读取和修改总开关
+//	GET     /api/blacklist              列表（分页 + kind/enabled/keyword）
+//	POST    /api/blacklist              新增（归一化 + 校验 + reason 必填）
+//	PUT     /api/blacklist/:id/enabled  启停（单列写，不走 Save）
+//	DELETE  /api/blacklist/:id          删除（硬删，命中记录保留）
+//	GET     /api/blacklist/hits         命中记录（分页 + 筛选）
 //
 // 两条不可协商的性质：
 //
@@ -69,6 +70,53 @@ func requireBlacklistDB() (*gorm.DB, error) {
 		return nil, errBlacklistDBUnavailable
 	}
 	return withDatabasePriority(db, context.Background(), dbqueue.PriorityLow), nil
+}
+
+// BlacklistSwitch 只返回管理黑名单需要的开关，不读取支付、短信等完整系统配置。
+func BlacklistSwitch(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireAdmin(c) {
+		return
+	}
+	db, err := requireBlacklistDB()
+	if err != nil {
+		writeBlacklistAdminError(c, err)
+		return
+	}
+	enabled, err := service.ReadBlacklistSwitchWithDB(db)
+	if err != nil {
+		writeBlacklistAdminError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"blacklistEnabled": enabled})
+}
+
+func UpdateBlacklistSwitch(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	if !requireAdmin(c) {
+		return
+	}
+	input, ok := decodeSystemSettingUpdate(http.MaxBytesReader(c.Writer, c.Request.Body, 1024))
+	if !ok || !input.BlacklistOnly {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "请仅提交布尔值 blacklistEnabled"})
+		return
+	}
+	db, err := requireBlacklistDB()
+	if err != nil {
+		writeBlacklistAdminError(c, err)
+		return
+	}
+	enabled := *input.BlacklistEnabled
+	if err := service.SetBlacklistEnabledWithDB(db, enabled); err != nil {
+		writeBlacklistAdminError(c, err)
+		return
+	}
+	if err := reloadBlacklistCache(db); err != nil {
+		logger.SysWarn("黑名单总开关已保存，缓存刷新失败：" + err.Error())
+		c.JSON(http.StatusServiceUnavailable, gin.H{"code": "blacklist_cache_pending", "message": "总开关已保存，缓存尚未刷新"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"blacklistEnabled": enabled})
 }
 
 // blacklistPagination 解析分页参数。非法值回落到默认（与管理端其它列表一致），

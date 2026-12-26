@@ -1,5 +1,6 @@
-export async function requestWebAgreement(scope, signal, payload) {
-  const path = scope === 'account' ? '/api/user/agreement' : '/api/agreements/web-consent'
+export async function requestWebAgreement(scope, signal, payload, adminEntry = false) {
+  const accountPath = adminEntry ? '/api/admin/web-agreement' : '/api/user/agreement'
+  const path = scope === 'account' ? accountPath : '/api/agreements/web-consent'
   const response = await fetch(path, {
     method: payload ? 'POST' : 'GET',
     credentials: 'same-origin',
@@ -8,6 +9,13 @@ export async function requestWebAgreement(scope, signal, payload) {
     signal,
     ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}),
   })
+  // Keep the classified network restriction only. Never relay 403 bodies
+  // (application denials and upstream pages can contain unrelated text).
+  if (response.status === 403 && scope === 'account' && !adminEntry) {
+    let restricted = false
+    try { restricted = (await response.json())?.code === 403 } catch { /* generic refusal */ }
+    return { status: response.status, data: restricted ? { code: 403 } : null }
+  }
   return { status: response.status, data: response.status === 200 ? await response.json() : null }
 }
 

@@ -62,7 +62,7 @@ func AgreementSourcePolicy(explicit []string, gateway bool) gin.HandlerFunc {
 		// agreement credential and site-admission boundary (agreementRoute).
 		policyAuditWrite := c.Request.Method == http.MethodPut && path == "/api/admin/extension-logs/settings"
 		// Web account consent uses the source only for the receipt, not admission.
-		webAccountConsentWrite := c.Request.Method == http.MethodPost && path == WebAgreementAccountPath
+		webAccountConsentWrite := c.Request.Method == http.MethodPost && (path == WebAgreementAccountPath || path == AdminWebAgreementPath)
 		statusRoute := middleware.DiagnosticStatusTransportPath(path)
 		if (!agreementRoute(path) && !policyAuditWrite && !webAccountConsentWrite && !(path == WebAgreementBrowserPath && c.Request.Method == http.MethodPost)) ||
 			(statusRoute && c.Request.Method != http.MethodPost && c.Request.Method != http.MethodOptions) {

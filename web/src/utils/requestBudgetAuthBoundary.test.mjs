@@ -60,10 +60,10 @@ test('budget handling does not mutate backend payloads diagnostics or new quota 
   assert.equal(H.getTransportRequestId(payload), 'a'.repeat(32))
   assert.deepEqual(Object.keys(payload), ['data', 'status', 'message'])
 })
-test('unchanged real request consumer clears storage and navigates only inside shouldLogout', async () => {
+test('real request consumer clears storage and navigates only inside shouldLogout', async () => {
   const raw = await readFile(path.join(utils, 'request.js'), 'utf8')
   assert.match(raw, /const handling = buildAuthFailureHandling\(response\)/)
-  assert.match(raw, /if \(handling\.shouldLogout\) \{\s*clearStoredCurrentUser\(\)\s*window\.location\.href = '\/login'/)
+  assert.match(raw, /if \(handling\.shouldLogout\) \{\s*const adminEntry = [^\n]+\s*clearStoredCurrentUser\(\)\s*window\.location\.href = adminEntry \? '\/admin-login' : '\/login'/)
   assert.equal(H.buildAuthFailureHandling(quota({})).shouldLogout, false)
   assert.equal(H.buildAuthFailureHandling(balance({})).shouldLogout, false)
 })
