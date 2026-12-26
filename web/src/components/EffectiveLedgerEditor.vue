@@ -76,5 +76,5 @@ async function save(){
 onBeforeUnmount(()=>{alive=false})
 </script>
 <style scoped>
-.ledger-review{margin:12px 0 20px;padding:12px;border:1px solid #d5dbe3;border-radius:6px}.ledger-review label,.ledger-review details{display:block;margin:8px 0}.ledger-review input,.ledger-review select{display:block;width:100%;max-width:100%;padding:4px}.ledger-review summary,.ledger-review button{cursor:pointer}
+.ledger-review{margin:12px 0 20px;padding:12px;border:1px solid var(--border);border-radius:6px}.ledger-review label,.ledger-review details{display:block;margin:8px 0}.ledger-review input,.ledger-review select{display:block;width:100%;max-width:100%;padding:4px}.ledger-review summary,.ledger-review button{cursor:pointer}
 </style>

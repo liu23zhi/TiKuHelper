@@ -133,50 +133,48 @@ func blacklistPageHTML(escapedReason string) string {
 <meta name="robots" content="noindex, nofollow">
 <title>访问受限</title>
 <style>
-:root { color-scheme: light dark; }
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f6; --surface: #fff; --border: #e3e3e3; --ink: #1c1c1c; --muted: #646464;
+  --warning: #b42318; --warning-bg: #fff2f0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121212; --surface: #1c1c1c; --border: #373737; --ink: #f5f5f5; --muted: #b3b3b3;
+    --warning: #ffaba3; --warning-bg: #3a2220;
+  }
+}
 * { box-sizing: border-box; }
 body {
-  margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  background: #f5f6f8; color: #1f2328; padding: 24px;
+  margin: 0; min-height: 100vh; min-height: 100svh; display: grid; place-items: center;
+  padding: clamp(14px, 4vw, 32px); background: var(--bg); color: var(--ink);
+  font: 14px/1.7 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 .card {
-  max-width: 520px; width: 100%; background: #fff; border-radius: 12px;
-  padding: 32px 28px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 8px 24px rgba(0,0,0,.06);
-  border: 1px solid #e6e8eb;
+  width: min(100%, 520px); min-width: 0; padding: clamp(20px, 5vw, 36px);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 12px 36px -12px rgba(0,0,0,.14);
 }
 .icon {
-  width: 44px; height: 44px; border-radius: 50%; background: #fdecea; color: #c0392b;
-  display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 700;
-  margin-bottom: 18px;
+  display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px;
+  color: var(--warning); background: var(--warning-bg); font-size: 22px; font-weight: 700;
 }
-h1 { font-size: 19px; margin: 0 0 10px; font-weight: 600; }
-.status { font-size: 14px; color: #57606a; margin: 0 0 20px; line-height: 1.6; }
+h1 { margin: 16px 0 6px; font-size: 24px; line-height: 1.4; }
+.status, .reason-label, .hint { margin: 0; color: var(--muted); }
 .reason-box {
-  background: #f6f8fa; border: 1px solid #e6e8eb; border-left: 3px solid #d0d7de;
-  border-radius: 6px; padding: 12px 14px; margin: 0 0 22px;
+  margin: 22px 0; padding: 14px 16px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 10px;
 }
-.reason-label { font-size: 12px; color: #6e7781; margin: 0 0 6px; letter-spacing: .02em; }
-.reason { font-size: 14px; margin: 0; line-height: 1.65; word-break: break-word; white-space: pre-wrap; }
-.actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.reason-label { margin-bottom: 5px; font-size: 13px; }
+.reason { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .btn {
-  display: inline-block; padding: 9px 18px; border-radius: 6px; font-size: 14px;
-  text-decoration: none; font-weight: 500; border: 1px solid transparent;
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
+  padding: 8px 18px; background: var(--ink); color: var(--surface); border-radius: 8px;
+  text-decoration: none; font-weight: 600;
 }
-.btn-primary { background: #1f6feb; color: #fff; }
-.btn-primary:hover { background: #1a5fd0; }
-.btn-ghost { background: #fff; color: #57606a; border-color: #d0d7de; }
-.btn-ghost:hover { background: #f6f8fa; }
-.hint { margin: 18px 0 0; font-size: 12px; color: #8c959f; line-height: 1.6; }
-@media (prefers-color-scheme: dark) {
-  body { background: #0d1117; color: #e6edf3; }
-  .card { background: #161b22; border-color: #30363d; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
-  .status { color: #8b949e; }
-  .reason-box { background: #0d1117; border-color: #30363d; }
-  .reason-label { color: #8b949e; }
-  .btn-ghost { background: #21262d; color: #c9d1d9; border-color: #30363d; }
-  .hint { color: #6e7781; }
-}
+.btn:hover { opacity: .86; }
+.btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.hint { margin-top: 16px; font-size: 13px; }
 </style>
 </head>
 <body>

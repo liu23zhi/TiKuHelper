@@ -41,39 +41,51 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.theme-controls {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--header-actions-gap);
-}
+.theme-controls, .theme-control { display: inline-flex; align-items: center; }
+.theme-controls { flex-wrap: wrap; gap: 4px 16px; }
 .theme-control {
-  display: inline-flex;
-  align-items: center;
+  position: relative;
   gap: var(--control-icon-label-gap);
   min-height: var(--control-touch-min);
-  margin: var(--g-zero);
-  color: var(--text, #1D1D1F);
-  font-size: 14px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
   white-space: nowrap;
 }
-.theme-control-icon { font-size: 18px; }
+.theme-control-icon { font-size: 17px; line-height: 1; color: var(--text); }
 .theme-control select {
-  min-width: var(--theme-control-min-width);
-  min-height: var(--control-touch-min);
-  padding: var(--theme-control-padding);
-  border: var(--layout-divider-width) solid var(--control-border, #85858B);
-  border-radius: var(--control-radius);
-  background: var(--surface, #FFFFFF);
-  color: var(--text, #1D1D1F);
+  appearance: none;
+  min-width: 94px;
+  min-height: 36px;
+  padding: 6px 26px 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  color: var(--text);
   font: inherit;
   cursor: pointer;
 }
-.theme-control select:focus-visible {
-  outline: var(--focus-outline-width) solid var(--focus, #0066CC);
-  outline-offset: var(--focus-outline-offset);
+.theme-control::after {
+  content: '';
+  position: absolute;
+  right: 11px;
+  top: calc(50% - 4px);
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
 }
-@media (max-width: 480px) {
+.theme-control select:hover { border-color: var(--control-border); }
+.theme-control select:focus-visible { outline: var(--focus-outline-width) solid var(--focus); outline-offset: var(--focus-outline-offset); }
+@media (max-width: 640px) {
+  .theme-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .theme-control-icon { display: none; }
+  .theme-control select { min-width: 0; flex: 1; padding-inline: 8px 22px; }
+}
+@media (forced-colors: active) {
+  .theme-control select { appearance: auto; padding-right: 6px; }
+  .theme-control::after { display: none; }
 }
 </style>

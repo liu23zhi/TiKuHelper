@@ -50,6 +50,23 @@ test('extension update UI saves validated settings, refreshes once, retains fail
     assert.equal(await page.$eval('[data-edge-native]', node => node.textContent), '不支持')
     const testReads = () => fixture.requests.filter(request => request.url === '/api/admin/extension-test')
     assert.equal(testReads().length, 0, 'the closed panel never requests package state')
+    // Ant's grouped menu uses a more specific title style than the flat one.
+    // Check real geometry after the desktop -> tablet transition has settled.
+    await page.setViewport({ width: 820, height: 1024 })
+    const collapsed = '.layout-sider--collapsed .ant-menu-inline-collapsed'
+    await page.waitForSelector(collapsed + ' .ant-menu-item-selected')
+    await page.waitForFunction(selector => {
+      const nav = document.querySelector(selector)
+      const items = Array.from(nav.querySelectorAll('.ant-menu-item-group-list .ant-menu-item'))
+      return items.length > 0 && items.every(item => {
+        const row = item.getBoundingClientRect()
+        const icon = item.querySelector('.ant-menu-item-icon')?.getBoundingClientRect()
+        return icon?.width > 0 && Math.abs((row.left + row.right - icon.left - icon.right) / 2) < 1
+      })
+    }, { timeout: 5000 }, collapsed)
+    const selectedLink = collapsed + ' .ant-menu-item-selected a'
+    await page.focus(selectedLink)
+    assert.equal(await page.$eval(selectedLink, link => link === document.activeElement && link.pathname === '/extension-updates'), true)
     await page.setViewport({ width: 320, height: 732 })
     await page.waitForSelector('.mobile-menu-button', { visible: true })
     await page.evaluate(() => window.scrollTo(0, 0))

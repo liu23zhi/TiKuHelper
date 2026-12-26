@@ -114,6 +114,9 @@ onBeforeUnmount(() => { abort.abort(); releaseRequest?.controller.abort() })
   color: var(--console-text);
   overflow-wrap: anywhere;
 }
+.agreement-support header h1 { margin: 0 0 10px; font-size: clamp(24px, 3vw, 32px); font-weight: 700; }
+.agreement-support header p { margin: 0; color: var(--text-muted); }
+.agreement-support a { color: var(--link); font-weight: 600; text-decoration: underline; }
 .agreement-support__sections {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -127,9 +130,10 @@ onBeforeUnmount(() => { abort.abort(); releaseRequest?.controller.abort() })
   border: 1px solid var(--console-border);
   border-radius: var(--radius-card, .75rem);
   background: var(--console-surface);
+  box-shadow: var(--shadow-1);
 }
-.agreement-support h2 { margin-top: 0; }
-.agreement-support select { margin: 0 0 1rem .75rem; max-width: 100%; padding: .35rem; border-radius: 6px; color: inherit; background: var(--console-surface); }
+.agreement-support h2 { margin: 0 0 16px; font-size: 18px; font-weight: 650; }
+.agreement-support select { margin: 0 0 1rem .75rem; max-width: 100%; padding: .45rem .65rem; border: 1px solid var(--control-border); border-radius: var(--radius-control); color: inherit; background: var(--console-surface); }
 .agreement-support section > :last-child { margin-bottom: 0; }
 .agreement-support dt { font-weight: 600; }
 .agreement-support dd { margin: 0 0 .65rem; }
@@ -141,8 +145,8 @@ onBeforeUnmount(() => { abort.abort(); releaseRequest?.controller.abort() })
   color: inherit;
   font: inherit;
   white-space: normal;
-  border: 1px solid currentColor;
-  border-radius: .375rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
   background: transparent;
   cursor: pointer;
 }

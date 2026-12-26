@@ -129,7 +129,7 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.recharge-result-shell { max-width: 900px; margin: 0 auto; }
+.recharge-result-shell { max-width: 900px; margin: 0 auto; gap: var(--section-gap); padding: clamp(20px, 5vw, 60px) var(--panel-padding); }
 .notice { margin-bottom: 20px; }
 .details { display: grid; gap: 16px; padding-top: 20px; border-top: 1px solid var(--console-border); }
 .detail-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 16px; line-height: 1.7; }

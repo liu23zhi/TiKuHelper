@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -18 460 190" fill="none">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2=".2" y2="1">
+      <stop stop-color="#fff" stop-opacity=".84"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".18"/>
+    </linearGradient>
+    <path id="leaf" d="M-16 38C111 1 162 24 230 119C298 24 349 1 476 38"/>
+    <g id="fold">
+      <use href="#leaf"/>
+      <use href="#leaf" transform="translate(9.2 7) scale(.96 .96)"/>
+      <use href="#leaf" transform="translate(18.4 14) scale(.92 .92)"/>
+      <use href="#leaf" transform="translate(27.6 21) scale(.88 .88)"/>
+      <use href="#leaf" transform="translate(36.8 28) scale(.84 .84)"/>
+    </g>
+  </defs>
+  <g stroke="url(#paper)" stroke-width="1.2" transform="rotate(-9 230 120)">
+    <use href="#fold"/>
+    <use href="#fold" transform="translate(46 35) scale(.8 .8)"/>
+    <use href="#fold" transform="translate(82.8 63) scale(.64 .64)"/>
+    <use href="#fold" transform="translate(112.24 85.4) scale(.512 .512)"/>
+    <use href="#fold" transform="translate(135.792 103.32) scale(.4096 .4096)"/>
+    <use href="#fold" transform="translate(154.634 117.656) scale(.32768 .32768)"/>
+  </g>
+</svg>

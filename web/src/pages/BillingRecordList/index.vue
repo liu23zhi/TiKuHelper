@@ -860,7 +860,6 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.summary-card { padding: 20px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface); }
 .summary-hint { margin: 8px 0 0; font-size: 12px; color: var(--console-muted); line-height: 1.6; }
 .page-alert { margin-bottom: 20px; }
 .filter-form { display: flex; flex-wrap: wrap; gap: 12px 0; margin-bottom: 20px; }
@@ -869,12 +868,9 @@ export default defineComponent({
 .billing-time-cell { font-variant-numeric: tabular-nums; }
 .amount-income { color: var(--console-success, #15803d); }
 .amount-expense { color: var(--console-danger, #c13e41); }
+.filter-range-separator { margin: 0 8px; color: var(--text-muted); }
 .mobile-billing-list, .mobile-billing-pagination { display: none; }
-@media (min-width: 641px) and (max-width: 1279px) {
-  .billing-page :deep(.console-summary-grid) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
 @media (max-width: 640px) {
-  .summary-card { padding: 16px; }
   .filter-form { display: block; }
   .filter-form :deep(.ant-form-item) { margin: 0 0 12px; }
   .filter-form :deep(.ant-form-item-control), .filter-form :deep(.ant-input-search), .filter-form :deep(.ant-select) { width: 100% !important; }

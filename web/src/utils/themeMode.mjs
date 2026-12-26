@@ -9,7 +9,7 @@ const STORAGE_KEY = 'tiku.theme-mode.v1'
 export const MOTION_STORAGE_KEY = 'tiku.motion-mode.v1'
 const SYSTEM_QUERY = '(prefers-color-scheme: dark)'
 const MOTION_QUERY = '(prefers-reduced-motion: reduce)'
-const BACKGROUND = { light: '#F5F5F7', dark: '#111113' }
+const BACKGROUND = { light: '#F6F6F6', dark: '#121212' }
 
 export function normalizeThemeMode(raw) {
   return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system'

@@ -41,27 +41,40 @@ afterEach(async () => {
  user.clearStoredCurrentUser(); window.sessionStorage.clear(); window.localStorage.clear(); Antd.message.destroy(); Antd.Modal.destroyAll(); await settle(); document.body.replaceChildren(); calls.length = 0
 })
 
-test('UserList defaults to every original field and binds visible columns plus width to actual settings', async () => {
+const USER_COLUMNS = [
+ 'username', 'nickname', 'role', 'status', 'balance', 'phone', 'phoneBoundAt',
+ 'wechat', 'wechatBoundAt', 'registerSource', 'createdAt', 'lastLoginAt', 'lastLoginIp', 'registerIp', 'operation',
+]
+function assertIdentity(w) {
+ const identity = 'fixture-user（用户id：71）'
+ assert.equal(w.get('.desktop-user-table .ant-table-row > td:first-child').text(), identity)
+ assert.equal(w.get('.mobile-user-card strong').text(), identity)
+}
+test('UserList defaults to every field with one combined identity column and recalculates its visible width', async () => {
  const w = await page('UserList'), initial = keys(w)
- assert.equal(initial.length, 16); assert.ok(initial.includes('phone') && initial.includes('registerIp'))
+ assert.deepEqual(initial, USER_COLUMNS)
+ assertIdentity(w)
  const originalWidth = w.vm.tableScrollX
+ // Saved selections from the previous two-column layout may still include id.
  await choose(w, ['id', 'username', 'operation'])
- assert.deepEqual(keys(w), ['id', 'username', 'operation']); assert.ok(w.vm.tableScrollX < originalWidth)
+ assertIdentity(w)
+ assert.deepEqual(keys(w), ['username', 'operation']); assert.ok(w.vm.tableScrollX < originalWidth)
  const table = w.findAllComponents(Antd.Table)[0]; assert.deepEqual(table.props('columns').map(column => column.key), keys(w))
  assert.equal(table.props('scroll').x, w.vm.tableScrollX)
  console.log('USER_COLUMNS_OBSERVED ' + JSON.stringify({ initial: initial.length, selected: keys(w), width: w.vm.tableScrollX }))
 })
-test('UserList required ID identity and operation survive empty or tampered selection', async () => {
+test('UserList required combined identity and operation survive empty or tampered selection', async () => {
  const w = await page('UserList'); await choose(w, ['phone', 'not-an-authorized-column'])
- assert.deepEqual(keys(w), ['id', 'username', 'phone', 'operation'])
- await choose(w, []); assert.deepEqual(keys(w), ['id', 'username', 'operation'])
+ assert.deepEqual(keys(w), ['username', 'phone', 'operation'])
+ await choose(w, []); assert.deepEqual(keys(w), ['username', 'operation'])
+ assertIdentity(w)
 })
 test('UserList restores same-tab preferences without retaining keywords phones rows passwords or cross-account state', async () => {
  const a = await page('UserList'); a.vm.keywordInput = '13800138000'; a.vm.filters.keyword = 'PRIVATE_FIXTURE_QUERY'; a.vm.formState.password = 'PRIVATE_FIXTURE_PASSWORD'
  await choose(a, ['id', 'username', 'operation']); a.unmount()
- const b = await page('UserList'); assert.deepEqual(keys(b), ['id', 'username', 'operation'])
+ const b = await page('UserList'); assert.deepEqual(keys(b), ['username', 'operation'])
  const stored = JSON.stringify(storedPreferences()); assert.ok(!stored.includes('PRIVATE_FIXTURE') && !stored.includes('13800138000') && !stored.includes('Fixture'))
- b.unmount(); const other = await page('UserList', { ...admin, id: 93 }); assert.equal(keys(other).length, 16)
+ b.unmount(); const other = await page('UserList', { ...admin, id: 93 }); assert.deepEqual(keys(other), USER_COLUMNS)
 })
 test('UserList column reset returns all low-frequency fields rather than deleting their definitions', async () => {
  const w = await page('UserList'); const original = keys(w); await choose(w, ['id', 'username', 'operation'])
@@ -91,7 +104,7 @@ test('token column choices restore in the same tab without persisting token plai
 test('logout clears the retired user and token preference scope before relogin', async () => {
  const users = await page('UserList'), tokens = await page('AccessTokenManagement'); await choose(users, ['id', 'username', 'operation']); await choose(tokens, ['name', 'operation'])
  user.clearStoredCurrentUser(); await settle(); users.unmount(); tokens.unmount()
- const nextUsers = await page('UserList'), nextTokens = await page('AccessTokenManagement'); assert.equal(keys(nextUsers).length, 16); assert.ok(keys(nextTokens).includes('tokenValue'))
+ const nextUsers = await page('UserList'), nextTokens = await page('AccessTokenManagement'); assert.deepEqual(keys(nextUsers), USER_COLUMNS); assert.ok(keys(nextTokens).includes('tokenValue'))
 })
 
 test('UserList restores applied keyword in memory plus safe facets/page size after same-tab remount without persisting keyword', async () => {
@@ -120,12 +133,14 @@ test('native UserList column popover toggles a checkbox, locks required columns,
  const panel = document.querySelector('.column-settings-panel'); assert.ok(panel)
  const labels = [...panel.querySelectorAll('label.ant-checkbox-wrapper')]
  const nickname = labels.find(label => label.textContent.trim() === '昵称'); assert.ok(nickname)
- const required = labels.find(label => label.textContent.trim() === 'ID').querySelector('input'); assert.equal(required.disabled, true)
+ assert.ok(!labels.some(label => label.textContent.trim() === 'ID'))
+ const required = labels.find(label => label.textContent.trim() === '用户').querySelector('input'); assert.equal(required.disabled, true)
  nickname.querySelector('input').click(); await settle(); assert.ok(!keys(w).includes('nickname')); assert.ok(keys(w).includes('phone'))
  const common = [...panel.querySelectorAll('button')].find(button => button.textContent.trim() === '常用列'); assert.ok(common); common.click(); await settle()
- assert.deepEqual(keys(w), ['id', 'username', 'nickname', 'role', 'status', 'balance', 'operation'])
+ assert.deepEqual(keys(w), ['username', 'nickname', 'role', 'status', 'balance', 'operation'])
+ assertIdentity(w)
  const reset = [...panel.querySelectorAll('button')].find(button => button.textContent.trim() === '恢复全部列'); reset.click(); await settle(); assert.deepEqual(keys(w), original)
- console.log('USER_NATIVE_COLUMN_OBSERVED ' + JSON.stringify({ disabledID: required.disabled, restoredColumns: keys(w).length, lowFrequencyRetained: keys(w).includes('registerIp') }))
+ console.log('USER_NATIVE_COLUMN_OBSERVED ' + JSON.stringify({ disabledIdentity: required.disabled, restoredColumns: keys(w).length, lowFrequencyRetained: keys(w).includes('registerIp') }))
 })
 test('UserList rejects malformed saved session facets and excludes forbidden keyword fields from restoration', async () => {
  const a = await page('UserList'); a.vm.filters.role = 'user'; await settle(); a.unmount()

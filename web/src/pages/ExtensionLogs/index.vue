@@ -290,19 +290,22 @@ const submitPolicy = computed(() => owned(async () => {
   color: var(--console-text); background: var(--console-canvas); border: 1px solid var(--console-border, #d9d9d9);
   border-radius: .5rem; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
-.extension-log-table { overflow: auto; }
+.extension-log-table { overflow: auto; border: 1px solid var(--border); border-radius: 10px; scrollbar-width: thin; }
 .extension-log-table table { width: 100%; border-collapse: collapse; text-align: left; }
-.extension-log-table th, .extension-log-table td { padding: .55rem .4rem; white-space: nowrap; border-bottom: 1px solid var(--console-border, #d9d9d9); }
-.extension-log-table tr.run-log-selected { background: color-mix(in srgb, var(--console-accent, #1677ff) 8%, transparent); }
+.extension-log-table th { background: var(--table-header); color: var(--text-muted); font-size: 13px; font-weight: 600; }
+.extension-log-table th, .extension-log-table td { padding: .7rem .65rem; white-space: nowrap; border-bottom: 1px solid var(--console-border, #d9d9d9); }
+.extension-log-table tr:last-child td { border-bottom: 0; }
+.extension-log-table tr.run-log-selected { background: var(--surface-subtle); box-shadow: inset 3px 0 var(--primary); }
 .extension-log-table time { display: block; width: 11ch; white-space: normal; line-height: 1.45; }
 .browser-uuid { font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
 .extension-log-form { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem 1rem; }
 .extension-log-form label { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; gap: .25rem; }
 .extension-log-form input:not([type="checkbox"]), .extension-log-form select { min-width: 0; max-width: 100%; }
-.extension-log-form input, .extension-log-form select { color: var(--console-text); background: var(--console-surface); border: 1px solid var(--console-border, #aaa); border-radius: .4rem; padding: .4rem .55rem; }
+.extension-log-form input, .extension-log-form select { color: var(--text); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); padding: .4rem .55rem; }
 .extension-log-form .upload-toggle { display: flex; align-items: center; gap: .5rem; }
 .filter-form { margin-bottom: 1rem; }
-.hint { flex-basis: 100%; margin: 0; }
+.hint { flex-basis: 100%; margin: 0; color: var(--text-muted); font-size: 13px; }
+.hint[role="alert"] { color: var(--danger-fg); }
 .filter-form label { flex: 1 1 9rem; min-width: 0; }
 .filter-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 @media (max-width: 560px) {

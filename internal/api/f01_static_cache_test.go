@@ -4,13 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/gin-gonic/gin"
-	f01static "github.com/itihey/tikuAdapter/internal/api/testdata/f01static"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
+	f01static "github.com/itihey/tikuAdapter/internal/api/testdata/f01static"
+	"github.com/itihey/tikuAdapter/internal/registry/manager"
 )
 
 type f01CacheCheck struct {
@@ -31,6 +33,10 @@ type f01CacheLedger struct {
 
 // Actual SetWebRouter+synthetic embedded files only; no listener/DB/Provider.
 func TestF01HashedStaticCache(t *testing.T) {
+	// A previously installed manager would make the fallback consult its DB.
+	if manager.GetManager() != nil && !hostAdmissionChild(t) {
+		return
+	}
 	gin.SetMode(gin.TestMode)
 	index, err := f01static.Files.ReadFile("dist/index.html")
 	if err != nil {
@@ -147,6 +153,6 @@ func TestF01HashedStaticCache(t *testing.T) {
 			check(method+" API JSON404 uncached", w.Code == 404 && strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") && w.Header().Get("Cache-Control") == "" && w.Header().Get("ETag") == "")
 		}
 		w := request("GET", "/adapter/tiku", "*")
-		check("SPA fallback unchanged uncached", w.Code == 200 && w.Body.String() == string(index) && w.Header().Get("Cache-Control") == "" && w.Header().Get("ETag") == "")
+		check("SPA fallback unchanged uncached", w.Code == 200 && w.Body.String() == string(index) && w.Header().Get("Cache-Control") == "no-store" && w.Header().Get("ETag") == "")
 	})
 }

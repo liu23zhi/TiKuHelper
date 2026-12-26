@@ -1125,6 +1125,41 @@ func serveFavicon(embedded static.ServeFileSystem) gin.HandlerFunc {
 	}
 }
 
+// This fallback must be legible even when no frontend assets were embedded.
+const missingFrontendHTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>前端未构建</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f6f6; --surface: #fff; --border: #e3e3e3; --text: #1c1c1c; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #121212; --surface: #1c1c1c; --border: #373737; --text: #f5f5f5; }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100svh; display: grid; place-items: center;
+  background: var(--bg); color: var(--text); padding: clamp(14px, 4vw, 32px);
+  font: 14px/1.8 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+main {
+  min-width: 0; width: min(100%, 560px); padding: clamp(20px, 5vw, 36px);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 12px 36px -12px rgba(0,0,0,.14); overflow-wrap: anywhere;
+}
+h1 { margin: 0; font-size: 24px; line-height: 1.4; }
+p { margin: 14px 0 0; }
+code { background: var(--bg); padding: 2px 5px; border-radius: 4px; font-size: 13px; }
+</style>
+</head>
+<body><main>
+<h1>前端资源未就绪</h1>
+<p>当前二进制里没有嵌入前端产物（<code>cmd/adapter-service/dist/</code> 为空）。</p>
+<p>修复：<code>cd web &amp;&amp; npm run build</code>，然后把 <code>web/dist/*</code> 复制到 <code>cmd/adapter-service/dist/</code>，再重新 <code>go build</code>。</p>
+</main></body>
+</html>`
+
 // SetWebRouter 设置web路由
 func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 	router.Use(controller.ScriptPublicHostMiddleware)
@@ -1163,12 +1198,7 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 		// 空 body 会让浏览器显示一张白页，用户完全无从判断是「前端没构建」
 		// 还是「服务挂了」；白页也容易被误报成接口问题。
 		if len(indexPage) == 0 {
-			c.Data(http.StatusServiceUnavailable, "text/html; charset=utf-8",
-				[]byte("<!doctype html><meta charset=utf-8><title>前端未构建</title>"+
-					"<h1>前端资源未就绪</h1>"+
-					"<p>当前二进制里没有嵌入前端产物（<code>cmd/adapter-service/dist/</code> 为空）。</p>"+
-					"<p>修复：<code>cd web &amp;&amp; npm run build</code>，然后把 <code>web/dist/*</code> "+
-					"复制到 <code>cmd/adapter-service/dist/</code>，再重新 <code>go build</code>。</p>"))
+			c.Data(http.StatusServiceUnavailable, "text/html; charset=utf-8", []byte(missingFrontendHTML))
 			return
 		}
 		// The hashed JS/CSS bundles are immutable, but the shell that names the

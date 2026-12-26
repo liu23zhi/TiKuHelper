@@ -182,7 +182,7 @@ onBeforeUnmount(reset)
 }
 .balance-details {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(5em, 1fr) minmax(0, auto);
   gap: 8px 10px;
   margin: 12px 0 0;
   padding: 10px;

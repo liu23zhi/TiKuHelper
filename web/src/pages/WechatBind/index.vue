@@ -42,7 +42,7 @@
           <a-form-item name="username" label="用户名" :rules="[{ required: true, message: '请输入用户名' }]">
             <a-input :value="bindForm.username" @update:value="formHandlers.updateUsername" placeholder="请输入已有账号用户名" autocomplete="username" size="large">
               <template #prefix>
-                <UserOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                <UserOutlined style="color: var(--text-muted)" />
               </template>
             </a-input>
           </a-form-item>
@@ -50,7 +50,7 @@
           <a-form-item name="password" label="密码" :rules="[{ required: true, message: '请输入密码' }]">
             <a-input-password :value="bindForm.password" @update:value="formHandlers.updatePassword" placeholder="请输入已有账号密码" autocomplete="current-password" size="large">
               <template #prefix>
-                <LockOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                <LockOutlined style="color: var(--text-muted)" />
               </template>
             </a-input-password>
           </a-form-item>

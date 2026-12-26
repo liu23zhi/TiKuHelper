@@ -301,13 +301,13 @@ export default {
 .hash-value { word-break: break-all; font-size: 12px; }
 .table-block { margin-top: 20px; }
 .table-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
-.row-count { font-weight: 400; color: rgba(0, 0, 0, 0.45); }
-.hint { color: rgba(0, 0, 0, 0.45); font-size: 12px; }
+.row-count { font-weight: 400; color: var(--text-muted); }
+.hint { color: var(--text-muted); font-size: 12px; }
 .usage-steps { margin: 0 0 12px; padding-left: 20px; color: var(--console-text); font-size: 13px; line-height: 1.9; }
-.usage-steps code { padding: 1px 4px; border-radius: 3px; background: rgba(0, 0, 0, 0.05); font-size: 12px; word-break: break-all; }
+.usage-steps code { padding: 1px 4px; border-radius: 3px; background: var(--surface-subtle); font-size: 12px; word-break: break-all; }
 .upload-form .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
 .key-field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; max-width: 520px; }
-.key-field input { padding: 4px 11px; border: 1px solid #d9d9d9; border-radius: 6px; font-size: 13px; }
+.key-field input { padding: 4px 11px; border: 1px solid var(--control-border); border-radius: 6px; font-size: 13px; }
 .key-alert { margin-top: 12px; }
 .usage-lead { margin: 0 0 10px; line-height: 1.8; }
 .upload-form label { font-size: 13px; color: var(--console-text); }

@@ -91,8 +91,10 @@
               </a-space>
             </template>
           </template>
+          <template #emptyText>
+            <a-empty v-if="!loading && levels.length === 0" description="还没有等级。新增一个「基础会员」（排序号 1、两个门槛都填 0）作为兜底级。" />
+          </template>
         </a-table>
-        <a-empty v-if="!loading && levels.length === 0" description="还没有等级。新增一个「基础会员」（排序号 1、两个门槛都填 0）作为兜底级。" />
       </ConsolePanel>
 
       <!-- ───────────── 充值阶梯 ───────────── -->
@@ -164,8 +166,10 @@
               <a-button size="small" danger :disabled="busy()" @click="removeTierRow(record)">移除</a-button>
             </template>
           </template>
+          <template #emptyText>
+            <a-empty v-if="tierRows.length === 0" description="没有配置任何档位，保存后不会发放充值赠送。" />
+          </template>
         </a-table>
-        <a-empty v-if="tierRows.length === 0" description="没有配置任何档位，保存后不会发放充值赠送。" />
 
         <div class="tier-preview-box">
           <a-form layout="inline" :onFinish="runTierPreview">
@@ -579,6 +583,11 @@ export default {
 .tier-source-alert { margin-bottom: 12px; }
 .tier-preview { color: var(--console-muted); }
 .tier-preview-box { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--console-border); }
+.tier-preview-box :deep(.ant-form-inline) { gap: 12px; }
+.tier-preview-box :deep(.ant-form-item) { min-width: 0; max-width: 100%; margin: 0; }
+@media (max-width: 575px) {
+  .tier-preview-box :deep(.ant-form-item), .tier-preview-box :deep(.ant-btn) { width: 100%; }
+}
 .preview-result { margin: 8px 0 0; color: var(--console-text); }
 .filter-error { margin: 8px 0 0; color: var(--console-danger); }
 .level-form { max-width: 100%; }

@@ -1131,9 +1131,9 @@ const formState = ref({
   gap: 10px;
   margin-bottom: 16px;
   padding: 12px 14px;
-  border: 1px solid #fde68a;
+  border: 1px solid var(--warning-border);
   border-radius: 8px;
-  background: #fffbeb;
+  background: var(--warning-bg);
   color: var(--warning-fg);
   font-size: 13px;
   line-height: 1.6;
@@ -1148,7 +1148,7 @@ const formState = ref({
   height: 20px;
   margin-top: 1px;
   border-radius: 50%;
-  background: #f59e0b;
+  background: var(--warning-fg);
   color: var(--surface);
   font-size: 12px;
   font-weight: 800;
@@ -1205,7 +1205,7 @@ const formState = ref({
 .token-created-popup__copy {
   border: 1px solid var(--console-primary, #0f766e);
   background: var(--console-primary, #0f766e);
-  color: #ffffff;
+  color: var(--on-primary);
 }
 
 .token-created-popup__copy:hover {
@@ -1215,7 +1215,7 @@ const formState = ref({
 
 .token-created-popup__confirm {
   border: 1px solid var(--console-border, #dce5e1);
-  background: #ffffff;
+  background: var(--surface);
   color: var(--console-muted, #62766e);
 }
 

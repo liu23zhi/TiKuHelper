@@ -187,14 +187,14 @@ export default {
 
 .hint {
   margin-top: 6px;
-  color: #8c8c8c;
+  color: var(--text-muted);
   font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
 .hint-warning {
-  color: #d46b08;
+  color: var(--warning-fg);
 }
 
 .model-editor {

@@ -39,21 +39,21 @@
           <a-form-item name="username" :help="fieldHelp('username')" label="用户名" :rules="usernameRules">
             <a-input v-bind="fieldAttrs('username')" autocomplete="username" aria-required="true" :value="registerForm.username" @update:value="renderHandlers.setUsername" placeholder="请输入用户名" size="large">
               <template #prefix>
-                <UserOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                <UserOutlined style="color: var(--text-muted)" />
               </template>
             </a-input>
           </a-form-item>
           <a-form-item name="password" :help="fieldHelp('password')" label="密码" :rules="[{ required: true, message: '请输入密码' }]">
             <a-input-password v-bind="fieldAttrs('password')" autocomplete="new-password" aria-required="true" :value="registerForm.password" @update:value="renderHandlers.setPassword" placeholder="请输入密码" size="large">
               <template #prefix>
-                <LockOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                <LockOutlined style="color: var(--text-muted)" />
               </template>
             </a-input-password>
           </a-form-item>
           <a-form-item name="nickname" :help="fieldHelp('nickname')" label="昵称">
             <a-input v-bind="fieldAttrs('nickname')" autocomplete="nickname" :value="registerForm.nickname" @update:value="renderHandlers.setNickname" placeholder="可选，便于后台识别" size="large">
               <template #prefix>
-                <IdcardOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                <IdcardOutlined style="color: var(--text-muted)" />
               </template>
             </a-input>
           </a-form-item>
@@ -77,7 +77,7 @@
                 :maxlength="6"
               >
                 <template #prefix>
-                  <SafetyCertificateOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                  <SafetyCertificateOutlined style="color: var(--text-muted)" />
                 </template>
               </a-input>
               <a-button

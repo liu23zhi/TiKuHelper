@@ -434,15 +434,16 @@ export default {
 
 <style scoped>
 .layout-shell { min-height: 100vh; min-height: 100dvh; background: var(--bg); }
-.layout-main { display: flex; width: 100%; min-height: calc(100vh - var(--layout-header-height)); min-height: calc(100dvh - 64px); }
+.layout-main { display: flex; width: 100%; min-height: calc(100vh - var(--layout-header-height)); min-height: calc(100dvh - var(--layout-header-height)); }
 .layout-sider {
   position: sticky; top: 0; align-self: flex-start;
   width: var(--layout-sider-width); max-height: 100vh; max-height: 100dvh; overflow-y: auto; flex-shrink: 0;
   background: var(--surface); border-right: var(--layout-divider-width) solid var(--border);
-  box-shadow: var(--layout-sider-shadow-geometry) var(--shadow-color); transition: width 0.18s ease;
+  scrollbar-width: thin; scrollbar-color: var(--control-border) transparent; transition: width 0.18s ease;
 }
 .layout-sider--collapsed { width: var(--layout-sider-collapsed-width); }
 .layout-content { flex: 1; min-width: 0; padding: var(--layout-content-padding-desktop); }
+.layout-content:focus-visible { outline-offset: -3px; }
 .layout-content :deep(.ant-table-content), .layout-content :deep(.ant-table-body) { max-width: 100%; overflow-x: auto; }
 .layout-content :deep(.ant-card) { min-width: 0; }
 .skip-link {
@@ -455,11 +456,11 @@ export default {
   min-height: var(--mobile-navigation-bar-height); padding: var(--mobile-navigation-bar-padding); background: var(--surface); border-bottom: var(--layout-divider-width) solid var(--border);
 }
 .mobile-menu-button, .mobile-close-button { min-width: var(--control-touch-min); min-height: var(--control-touch-min); }
-.mobile-menu-button { display: inline-flex; align-items: center; gap: var(--mobile-menu-gap); border-radius: var(--mobile-menu-radius); }
+.mobile-menu-button { display: inline-flex; align-items: center; gap: var(--mobile-menu-gap); border-radius: var(--mobile-menu-radius); border-color: transparent; box-shadow: none; background: var(--surface-subtle); }
 .mobile-workspace-label { font-size: 14px; color: var(--text-muted); }
 @media (max-width: 767px) {
   .layout-content { padding: var(--layout-content-padding-mobile); }
-  .layout-main { min-height: calc(100vh - var(--layout-mobile-stack-height)); min-height: calc(100dvh - 120px); }
+  .layout-main { min-height: calc(100vh - var(--layout-mobile-stack-height)); min-height: calc(100dvh - var(--layout-mobile-stack-height)); }
 }
 @media (prefers-reduced-motion: reduce) { .layout-sider, .skip-link { transition: none; } }
 </style>
@@ -474,7 +475,7 @@ export default {
 }
 .mobile-navigation-heading h2 { margin: var(--g-zero); font-size: 18px; color: var(--text); }
 .mobile-navigation-dialog > nav {
-  max-height: calc(100vh - var(--layout-header-height)); max-height: calc(100dvh - 64px);
+  max-height: calc(100vh - var(--layout-header-height)); max-height: calc(100dvh - var(--layout-header-height));
   overflow-y: auto; overscroll-behavior: contain;
 }
 .mobile-navigation-drawer button:focus-visible, .mobile-navigation-drawer a:focus-visible { outline: var(--focus-outline-width) solid var(--focus); outline-offset: var(--focus-outline-offset); }

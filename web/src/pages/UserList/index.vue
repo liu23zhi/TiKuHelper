@@ -116,7 +116,8 @@
         @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
-          <span v-if="column.key === 'nickname'">{{ record.nickname || '-' }}</span>
+          <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.id) }}</span>
+          <span v-else-if="column.key === 'nickname'">{{ record.nickname || '-' }}</span>
           <a-tag v-else-if="column.key === 'role'" :color="roleColor(record.role)">{{ roleText(record.role) }}</a-tag>
           <a-space v-else-if="column.key === 'status'" size="small" wrap>
             <a-badge :status="statusBadge(record.status)" :text="statusText(record.status)" />

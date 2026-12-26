@@ -193,7 +193,7 @@ onBeforeUnmount(() => {
 }
 .ticket-attachment-error {
   margin: 6px 0 0;
-  color: #cf1322;
+  color: var(--danger-fg);
   font-size: 12px;
 }
 .ticket-attachment.is-loading {

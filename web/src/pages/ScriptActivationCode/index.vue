@@ -448,5 +448,5 @@ export default {
 .detail-descriptions { margin-bottom: 16px; }
 .section-title { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
 .timeline-title { display: flex; align-items: baseline; }
-.hint { color: rgba(0, 0, 0, 0.45); font-size: 12px; }
+.hint { color: var(--text-muted); font-size: 12px; }
 </style>

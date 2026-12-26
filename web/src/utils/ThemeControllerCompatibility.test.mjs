@@ -43,7 +43,7 @@ function assertRoot(f, mode, resolved) {
   assert.equal(f.root.getAttribute('data-theme-mode'), mode)
   assert.equal(f.root.getAttribute('data-theme'), resolved)
   assert.equal(f.root.style.colorScheme, resolved)
-  assert.equal(f.root.style.backgroundColor, resolved === 'dark' ? 'rgb(17, 17, 19)' : 'rgb(245, 245, 247)')
+  assert.equal(f.root.style.backgroundColor, resolved === 'dark' ? 'rgb(18, 18, 18)' : 'rgb(246, 246, 246)')
 }
 function boot(f) {
   assert.ok(existsSync(bootstrapPath), 'U-02 contract missing: synchronous theme-init.js must exist')

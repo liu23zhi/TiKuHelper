@@ -397,7 +397,7 @@ watch(selectedIds, ids => {
 .task-time { min-width: 174px; white-space: nowrap; }
 .task-links { display: flex; flex-wrap: wrap; gap: 10px; }
 .empty-tasks { text-align: center !important; color: var(--console-muted); padding: 18px !important; }
-.task-error { color: #b42318; margin: 10px 0; }
+.task-error { color: var(--danger-fg); margin: 10px 0; }
 .preview-question { display: block; max-height: 84px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .preview-pagination { margin-top: 14px; display: flex; justify-content: flex-end; }
 .format-options { display: flex; flex-wrap: wrap; gap: 8px 16px; }

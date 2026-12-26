@@ -221,7 +221,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-2);
 }
-.web-agreement-dialog h1 { margin: 0 0 1rem; font-size: 1.4rem; }
+.web-agreement-dialog h1 { margin: 0 0 1rem; font-size: 1.4rem; font-weight: 650; }
 .web-agreement-dialog pre {
   max-height: min(48vh, 29rem);
   overflow: auto;
@@ -230,6 +230,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   font: inherit;
+  line-height: 1.8;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

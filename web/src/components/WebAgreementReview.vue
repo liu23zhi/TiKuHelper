@@ -105,8 +105,8 @@ onBeforeUnmount(close)
 </script>
 
 <style scoped>
-.agreement-consent-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: 12px; }
-.agreement-consent-heading h2 { margin: 0; color: var(--console-text, #172b27); font-size: 16px; line-height: 1.5; }
+.agreement-consent-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.agreement-consent-heading h2 { margin: 0; color: var(--console-text, #172b27); font-size: 17px; font-weight: 650; line-height: 1.5; }
 .agreement-consent-heading p, .consent-empty { margin: 4px 0 0; color: var(--console-muted, #62766e); font-size: 13px; }
 .consent-empty { margin-top: 12px; }
 .agreement-consent-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px 16px; margin: 12px 0 0; }

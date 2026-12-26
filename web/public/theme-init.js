@@ -12,7 +12,7 @@
   root.setAttribute('data-theme-mode', mode)
   root.setAttribute('data-theme', resolved)
   root.style.colorScheme = resolved
-  root.style.backgroundColor = resolved === 'dark' ? '#111113' : '#F5F5F7'
+  root.style.backgroundColor = resolved === 'dark' ? '#121212' : '#F6F6F6'
   /* Motion choice is set early too, so a stored 'off' never flashes one frame of
      animation before the controller mounts. 'auto' is left implicit. */
   var motion = 'auto'

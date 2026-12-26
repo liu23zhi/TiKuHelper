@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -313,7 +314,11 @@ func readDiagnosticModeAfterRestart(t *testing.T, proof diagnosticModeRestartPro
 	if !reflect.DeepEqual(parseRestartDiagnosticRows(t, export), pageRows) {
 		t.Fatal("fresh admin NDJSON export does not match all cold pages in order")
 	}
-	assertDiagnosticModeRestartFilters(t, proof, list)
+	var other entity.User
+	if err := db.First(&other, proof.Other).Error; err != nil || other.Username == "" || owner.Username == "" {
+		t.Fatal("missing persisted diagnostic fixture usernames")
+	}
+	assertDiagnosticModeRestartFilters(t, proof, list, map[int32]string{owner.ID: owner.Username, other.ID: other.Username})
 	for _, mode := range []string{extensionlogs.ModeExtension, extensionlogs.ModeExam} {
 		body, _ := get(modeAdminList, url.Values{"mode": {mode}, "browser_id": {proof.Scopes[1].Raw.BrowserID}}, adminToken, http.StatusBadRequest)
 		var response struct{ Code string }
@@ -351,9 +356,17 @@ func restartOwnerQuery(owner int32) url.Values {
 	return url.Values{"user_id": {strconv.Itoa(int(owner))}}
 }
 
-func assertDiagnosticModeRestartFilters(t *testing.T, proof diagnosticModeRestartProof, list func(url.Values) extensionlogs.UnifiedDiagnosticPage) {
+func assertDiagnosticModeRestartFilters(t *testing.T, proof diagnosticModeRestartProof, list func(url.Values) extensionlogs.UnifiedDiagnosticPage, names map[int32]string) {
 	t.Helper()
 	for _, scope := range proof.Scopes {
+		// Preserve the writer's original rows for the private-file check below.
+		want := slices.Clone(scope.Rows)
+		for i := range want {
+			if want[i].UserID != scope.Owner || want[i].Username != "" {
+				t.Fatal("unexpected owner or username in the persisted receipt")
+			}
+			want[i].Username = names[scope.Owner]
+		}
 		raw := restartOwnerQuery(scope.Owner)
 		raw.Set("mode", scope.Raw.Mode)
 		raw.Set("device_id", scope.Raw.DeviceID)
@@ -361,7 +374,7 @@ func assertDiagnosticModeRestartFilters(t *testing.T, proof diagnosticModeRestar
 			raw.Set("browser_id", scope.Raw.BrowserID)
 		}
 		raw.Set("launch_id", strings.ToUpper(scope.Raw.LaunchID))
-		if got := list(raw); !reflect.DeepEqual(got.Entries, scope.Rows) || got.Next != "" {
+		if got := list(raw); !reflect.DeepEqual(got.Entries, want) || got.Next != "" {
 			t.Fatalf("raw filters did not recover their exact writer scope for %s", scope.Raw.Mode)
 		}
 		raw.Set("device_id", scope.Rows[0].DeviceID)
@@ -369,7 +382,7 @@ func assertDiagnosticModeRestartFilters(t *testing.T, proof diagnosticModeRestar
 			raw.Set("browser_id", scope.Rows[0].BrowserID)
 		}
 		raw.Set("launch_id", scope.Raw.LaunchID)
-		if got := list(raw); !reflect.DeepEqual(got.Entries, scope.Rows) || got.Next != "" {
+		if got := list(raw); !reflect.DeepEqual(got.Entries, want) || got.Next != "" {
 			t.Fatalf("masked filters did not recover their exact writer scope for %s", scope.Raw.Mode)
 		}
 	}

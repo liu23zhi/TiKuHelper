@@ -1396,7 +1396,7 @@ export default defineComponent({
       paymentMethodForm, paymentMethodMounted, paymentMethodKey, paymentMethodDeleting,
       settingsLoaded, settingsError, paymentMethodsLoaded, paymentMethodsError, canManageSettings,
       hasUnsavedChanges, requestRouteLeave,
-      labelCol: { style: { width: '140px' } }, wrapperCol: { span: 14 },
+      labelCol: { style: { width: '164px' } }, wrapperCol: { span: 14 },
       paymentMethodLabelCol: { style: { width: '110px' } }, paymentMethodWrapperCol: { span: 17 },
       useRemoteCaptcha: computed(() => formState.captchaProvider !== 'local'),
       tabLoading, saving, paymentMethodLoading, paymentMethodVisible, paymentMethodSubmitting, paymentMethodEditing,

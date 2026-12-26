@@ -1134,11 +1134,10 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.summary-card { padding: 20px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface); min-width: 0; }
 .recharge-summary-row { row-gap: 20px; }
-.balance-panel { display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 190px; padding: 24px; border-radius: 10px; background: var(--console-selected, #e7f3ef); border: 1px solid var(--console-border); }
+.balance-panel { display: flex; flex-direction: column; justify-content: center; height: 100%; min-height: 190px; padding: clamp(20px, 2.3vw, 36px); border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--border); }
 .balance-label { color: var(--console-muted); }
-.balance-value { margin: 12px 0; color: var(--console-primary); font-size: clamp(24px, 3vw, 36px); font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.balance-value { margin: 12px 0; color: var(--console-primary); font-size: clamp(26px, 3vw, 38px); font-weight: 650; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .balance-meta, .hint { color: var(--console-muted); font-size: 12px; line-height: 1.6; }
 .hint { margin-top: 8px; }
 .recharge-quick-amounts { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -1206,7 +1205,6 @@ export default defineComponent({
 .billing-filter-form :deep(.ant-form-item) { margin-bottom: 0; }
 .filter-range-separator { margin: 0 8px; color: var(--console-muted); }
 @media (max-width: 640px) {
-  .summary-card { padding: 16px; }
   .balance-panel { min-height: 150px; padding: 20px; }
   .recharge-actions :deep(.ant-btn) { width: 100%; }
   .payment-method-grid { grid-template-columns: 1fr; }

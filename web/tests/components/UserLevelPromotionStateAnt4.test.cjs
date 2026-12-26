@@ -54,6 +54,10 @@ afterEach(() => {
 test('empty promotion source stays empty and explains that no gift will be issued', async () => {
   const wrapper = await open('empty')
   assert.equal(wrapper.vm.tierSource, 'empty')
+  const hints = wrapper.findAll('.ant-empty-description').map(node => node.text())
+  assert.equal(hints.length, 2, 'one specific empty state per table')
+  assert.match(hints[0], /还没有等级。新增一个「基础会员」/)
+  assert.equal(hints[1], '没有配置任何档位，保存后不会发放充值赠送。')
   assert.match(wrapper.text(), /当前没有可用充值赠送档位，充值不会发放赠金/)
   assert.doesNotMatch(wrapper.text(), /正在使用系统默认六档|回退到系统默认六档/)
   await wrapper.vm.saveTiers()

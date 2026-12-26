@@ -2732,8 +2732,8 @@ watch(
 .ticket-refund-alloc__badge {
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--success, #52c41a);
-  color: #fff;
+  background: var(--success);
+  color: var(--surface);
   font-size: 11px;
   line-height: 16px;
 }

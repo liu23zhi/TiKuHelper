@@ -15,7 +15,7 @@
     @blur="handleBlur"
   >
     <template #prefix>
-      <MobileOutlined style="color: rgba(0, 0, 0, 0.25)" />
+      <MobileOutlined style="color: var(--text-muted)" />
     </template>
   </a-input>
 </template>

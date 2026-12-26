@@ -190,8 +190,13 @@ func TestSharedOrdinaryHostBanStopsBothBrowserInstancesAndKeepsHistory(t *testin
 			_, raw, err := readPrivateOrdinaryLogFile(path)
 			var fromFile extensionlogs.DiagnosticReceiptRow
 			if err != nil || !strings.HasSuffix(string(raw), "\n") ||
-				json.Unmarshal(raw, &fromFile) != nil || !reflect.DeepEqual(fromFile, row) {
-				t.Fatalf("scope %d admin row did not match a complete private JSONL view: %v", i, err)
+				json.Unmarshal(raw, &fromFile) != nil || fromFile.Username != "" {
+				t.Fatalf("scope %d expected a complete private JSONL row without username: %v", i, err)
+			}
+			// Only the administrator response joins the current username.
+			fromFile.Username = account.Username
+			if account.Username == "" || !reflect.DeepEqual(fromFile, row) {
+				t.Fatalf("scope %d administrator row did not match the named receipt", i)
 			}
 			result = append(result, retainedView{row, string(raw)})
 		}

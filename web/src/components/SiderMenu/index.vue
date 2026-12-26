@@ -342,12 +342,17 @@ export default defineComponent({
     const keysOfSection = (group) => (group.items || []).map((item) => item.key);
     const selectedKeyFor = (realKey) => {
       const section = (menuSections.value || []).find((group) => keysOfSection(group).includes(realKey));
-      return section ? section.key + REAL_KEY_SEPARATOR + realKey : realKey;
+      // Only the grouped menu template prefixes item keys.
+      return section?.title ? section.key + REAL_KEY_SEPARATOR + realKey : realKey;
     };
 
     const syncSelectedKeys = () => {
-      const pathSegments = String(route.path || '').split('/');
-      const currentKey = String(route.name || '') === 'tickets' ? 'tickets' : pathSegments[pathSegments.length - 1];
+      // Ticket details use the same route name as their list. A trailing
+      // slash or a detail ID should never become the active menu key.
+      const name = String(route.name || '');
+      const currentKey = visibleMenuItems.value.some(item => item.key === name)
+        ? name
+        : String(route.path || '').split('/').filter(Boolean).pop();
       const matched = visibleMenuItems.value.some((item) => item.key === currentKey)
         ? currentKey
         : visibleMenuItems.value[0]?.key;
@@ -355,7 +360,7 @@ export default defineComponent({
     };
 
     watch(
-      () => [route.path, visibleMenuItems.value.map((item) => item.key).join(',')],
+      () => [route.path, isAdmin.value, accountBanned.value, visibleMenuItems.value.map((item) => item.key).join(',')],
       syncSelectedKeys,
       { immediate: true }
     );
@@ -414,34 +419,15 @@ export default defineComponent({
   display: flex;
   flex-direction: column;
   min-height: calc(100dvh - var(--layout-header-height));
-  box-sizing: border-box;
   padding: var(--sider-menu-padding);
-  background: var(--surface, var(--surface));
-  color: var(--text, var(--text));
+  color: var(--text);
+  background: var(--surface);
 }
-
-.sider-menu-wrap.is-collapsed {
-  padding: 12px 0;
-}
-
-.menu-heading {
-  min-width: 0;
-}
-
-.menu-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--console-text);
-}
-
-.menu-subtitle {
-  margin-top: var(--sider-menu-subtitle-margin-top);
-  margin-bottom: var(--sider-menu-subtitle-margin-bottom);
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--console-muted);
-}
-
+.sider-menu-wrap.is-collapsed { padding: 14px 6px; align-items: center; }
+.menu-heading { min-width: 0; }
+.menu-heading:not(:empty) { padding: 0 10px 18px; }
+.menu-title { font-size: 16px; font-weight: 650; letter-spacing: .015em; }
+.menu-subtitle { margin-top: 4px; font-size: 12px; line-height: 1.65; color: var(--text-muted); }
 .collapse-button {
   display: flex;
   align-items: center;
@@ -452,71 +438,81 @@ export default defineComponent({
   height: auto;
   margin-top: var(--g-auto);
   padding: 8px 4px;
-  color: var(--console-muted);
-  border-radius: 6px;
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-control);
   flex-shrink: 0;
   line-height: 1.4;
   white-space: normal;
 }
-
-.collapse-button.is-collapsed {
-  padding: 8px 0;
-  font-size: 12px;
-}
-
-.collapse-button-icon {
-  font-size: 16px;
-}
-
-.collapse-button-label {
-  min-width: 0;
-}
-
-
-
-.collapse-button:hover,
-.collapse-button:focus {
-  color: var(--console-primary);
-  background: var(--console-selected);
-}
-
-/* 图标跟随按钮主色，与菜单项保持一致。 */
-.collapse-button :deep(.anticon) {
-  color: inherit;
-}
-
-.menu {
-  border-inline-end: none !important;
-  background: transparent;
+.collapse-button.is-collapsed { flex-direction: column; padding: 8px 0; font-size: 12px; }
+.collapse-button-icon { font-size: 16px; }
+.collapse-button-label { min-width: 0; }
+.collapse-button:hover, .collapse-button:focus-visible { color: var(--text); background: var(--selected); }
+.collapse-button :deep(.anticon) { color: inherit; }
+.menu.ant-menu {
   flex: 1;
   min-height: 0;
+  margin-bottom: 14px;
   overflow-y: auto;
+  border-inline-end: none;
+  background: transparent;
+  color: var(--text);
 }
-.menu :deep(.ant-menu-item) { min-height: 44px; height: auto; line-height: 1.5; padding-block: 12px; border-radius: 6px; }
-.menu :deep(.ant-menu-title-content) { white-space: normal; }
-/* 分区标题：两组之间用标题 + 一条细分隔线区分，不改变菜单项本身的排版。 */
-.menu :deep(.ant-menu-item-group-title) {
-  padding: 10px 12px 4px;
-  font-size: 12px;
-  font-weight: 600;
+.menu.ant-menu :deep(.ant-menu-item) {
+  min-height: 44px;
+  height: auto;
   line-height: 1.5;
-  color: var(--console-muted);
+  width: 100%;
+  margin: 2px 0;
+  padding-block: 10px;
+  border-radius: 9px;
+  color: var(--text-muted);
+}
+.menu.ant-menu :deep(.ant-menu-item-icon) { font-size: 17px; }
+.menu.ant-menu :deep(.ant-menu-title-content) { white-space: normal; }
+.menu.ant-menu :deep(.ant-menu-item:not(.ant-menu-item-selected):hover) {
+  background: var(--hover);
+  color: var(--text);
+}
+.menu.ant-menu :deep(.ant-menu-item.ant-menu-item-selected) {
+  color: var(--on-primary);
+  background: var(--primary);
+  font-weight: 600;
+}
+.menu.ant-menu :deep(.ant-menu-item .navigation-link) { color: inherit; text-decoration: none; }
+.menu :deep(.ant-menu-item-group-title) {
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: .05em;
+  color: var(--text-muted);
   white-space: normal;
 }
 .menu :deep(.ant-menu-item-group:not(:first-child) .ant-menu-item-group-title) {
-  margin-top: 4px;
-  border-top: 1px solid var(--console-border, rgba(0, 0, 0, 0.06));
-  padding-top: 10px;
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
 }
-.menu.ant-menu-inline-collapsed { width: 64px; }
-.menu.ant-menu-inline-collapsed :deep(.ant-menu-item) { padding-inline: 24px; }
-.menu.ant-menu-inline-collapsed :deep(.ant-menu-title-content) { display: none; }
-/* 折叠态只留图标，分区标题没有可读空间，直接隐藏（否则会撑坏 64px 宽度）。 */
+.menu.ant-menu-inline-collapsed { width: 60px; }
+.menu.ant-menu-inline-collapsed :deep(.ant-menu-item) { display: flex; justify-content: center; align-items: center; padding-inline: 0; }
+/* Keep the real link reachable by keyboard. Ant's group rules set display on
+   this span, so remove it from flex sizing instead of relying on display. */
+.menu.ant-menu-inline-collapsed :deep(.ant-menu-title-content) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .menu.ant-menu-inline-collapsed :deep(.ant-menu-item-group-title) { display: none; }
-.menu.ant-menu-inline-collapsed :deep(.ant-menu-item-group:not(:first-child)) { border-top: 1px solid var(--console-border, rgba(0, 0, 0, 0.06)); margin-top: 8px; padding-top: 8px; }
-
-.sider-menu-wrap.is-mobile { min-height: 0; }
-.navigation-link { color: inherit; text-decoration: none; }
-.menu :deep(.ant-menu-item:focus-within) { outline: var(--focus-outline-width) solid var(--focus); outline-offset: var(--focus-menu-outline-offset); }
+.menu.ant-menu-inline-collapsed :deep(.ant-menu-item-group:not(:first-child)) { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+.sider-menu-wrap.is-mobile { min-height: 0; padding-top: 18px; }
+.menu :deep(.ant-menu-item:focus-visible), .menu :deep(.ant-menu-item:has(a:focus-visible)) {
+  outline: var(--focus-outline-width) solid currentColor;
+  outline-offset: -3px;
+}
 @media (prefers-reduced-motion: reduce) { .sider-menu-wrap :deep(*) { transition-duration: 1ms !important; } }
 </style>

@@ -1193,8 +1193,8 @@ export default defineComponent({
 }
 
 .summary-value--small {
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.6;
 }
 
 /* 设备上限说明：必须能看到「已用设备数暂不可用」这句，否则用户会以为漏显示。 */
@@ -1225,11 +1225,11 @@ export default defineComponent({
   line-height: 1.5;
 }
 
-.account-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
+.account-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--section-gap); }
 .account-settings-heading { grid-column: 1 / -1; }
-.account-settings-heading h2 { margin: 0; color: var(--console-text, #172b27); font-size: 18px; line-height: 1.5; }
+.account-settings-heading h2 { margin: 0; color: var(--console-text, #172b27); font-size: 20px; font-weight: 650; line-height: 1.5; }
 .account-settings-heading p { margin: 4px 0 0; color: var(--console-muted, #62766e); font-size: 13px; }
-.account-column { min-width: 0; display: grid; gap: 16px; }
+.account-column { min-width: 0; display: grid; gap: var(--section-gap); }
 .binding-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 12px; }
 .binding-summary span { color: var(--console-muted, #62766e); font-size: 13px; }
 @media (max-width: 800px) { .account-settings { grid-template-columns: minmax(0, 1fr); } }
@@ -1239,7 +1239,7 @@ export default defineComponent({
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   align-items: start;
   gap: 4px 16px;
-  padding: 10px 0;
+  padding: 11px 0;
   border-bottom: 1px solid var(--console-border, #dce5e1);
   color: var(--console-text, #172b27);
   overflow-wrap: anywhere;
@@ -1334,13 +1334,14 @@ export default defineComponent({
   overflow: hidden;
   border: 1px solid var(--console-border, #dce5e1);
   border-radius: 12px;
-  background: #fff;
+  background: var(--surface);
 }
 
 .wechat-qrcode-frame img {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  background: var(--qr-surface);
 }
 
 @media (max-width: 640px) {

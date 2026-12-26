@@ -19,11 +19,11 @@ defineProps({
 </script>
 
 <style scoped>
-.account-card { min-width: 0; border: 1px solid var(--console-border, #dce5e1); border-radius: var(--console-radius, 12px); background: var(--console-surface, #fff); }
-header { padding: 14px clamp(14px, 3vw, 20px); border-bottom: 1px solid var(--console-border, #dce5e1); }
-h3 { margin: 0; color: var(--console-text, #172b27); font-size: 16px; line-height: 1.5; }
-header p, .account-card-note { margin: 4px 0 0; color: var(--console-muted, #62766e); font-size: 13px; }
-.account-card-body { min-width: 0; padding: 14px clamp(14px, 3vw, 20px); overflow-wrap: anywhere; }
+.account-card { min-width: 0; border: 1px solid var(--console-border, #dce5e1); border-radius: var(--console-radius, 12px); background: var(--surface); box-shadow: var(--shadow-1); }
+header { padding: 17px var(--panel-padding); border-bottom: 1px solid var(--console-border, #dce5e1); }
+h3 { margin: 0; color: var(--console-text, #172b27); font-size: 16px; font-weight: 650; line-height: 1.5; }
+header p, .account-card-note { margin: 4px 0 0; color: var(--console-muted, #62766e); font-size: 13px; line-height: 1.65; }
+.account-card-body { min-width: 0; padding: 17px var(--panel-padding); overflow-wrap: anywhere; }
 .account-card-note { margin: 0 0 10px; }
 .account-card-note:only-child { margin: 0; }
 .account-card-note.warning { color: var(--console-warning, #a16207); }

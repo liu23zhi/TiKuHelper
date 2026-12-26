@@ -44,14 +44,14 @@
           <a-form-item v-if="loginMode === 'password'" name="username" :help="fieldHelp('username')" label="用户名" :rules="[{ required: true, message: '请输入用户名' }]">
             <a-input v-bind="fieldAttrs('username')" autocomplete="username" aria-required="true" :value="loginForm.username" @update:value="renderHandlers.setUsername" placeholder="请输入用户名" size="large">
               <template #prefix>
-                <UserOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                <UserOutlined style="color: var(--text-muted)" />
               </template>
             </a-input>
           </a-form-item>
           <a-form-item v-if="loginMode === 'password'" name="password" :help="fieldHelp('password')" label="密码" :rules="[{ required: true, message: '请输入密码' }]">
             <a-input-password v-bind="fieldAttrs('password')" autocomplete="current-password" aria-required="true" :value="loginForm.password" @update:value="renderHandlers.setPassword" placeholder="请输入密码" size="large">
               <template #prefix>
-                <LockOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                <LockOutlined style="color: var(--text-muted)" />
               </template>
               <template #iconRender="visible">
                 <button type="button" class="auth-password-toggle" data-auth-password-toggle="true"
@@ -86,7 +86,7 @@
                   :maxlength="6"
                 >
                   <template #prefix>
-                    <SafetyCertificateOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                    <SafetyCertificateOutlined style="color: var(--text-muted)" />
                   </template>
                 </a-input>
                 <a-button
@@ -148,7 +148,7 @@
                     :maxlength="12"
                   >
                     <template #prefix>
-                      <SafetyCertificateOutlined style="color: rgba(0, 0, 0, 0.25)" />
+                      <SafetyCertificateOutlined style="color: var(--text-muted)" />
                     </template>
                   </a-input>
                 </a-form-item>
@@ -1055,7 +1055,7 @@ export default defineComponent({
   cursor: pointer;
 }
 .auth-password-toggle:focus-visible {
-  outline: var(--focus-outline-width, 2px) solid var(--focus, #0066CC);
+  outline: var(--focus-outline-width, 2px) solid var(--focus);
   outline-offset: var(--focus-outline-offset, 2px);
 }
 </style>

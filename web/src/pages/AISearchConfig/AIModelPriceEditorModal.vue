@@ -71,7 +71,7 @@ export default {
 <style scoped>
 .hint {
   margin-top: 6px;
-  color: #8c8c8c;
+  color: var(--text-muted);
   font-size: 12px;
   line-height: 1.6;
 }

@@ -16,10 +16,18 @@ export default {
 </script>
 
 <style scoped>
-.console-panel__heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 16px 24px; border-bottom: 1px solid var(--console-border); }
-.console-panel__heading h2 { margin: 0; font-size: 16px; color: var(--console-text); }
-.console-panel__heading p { margin: 4px 0 0; color: var(--console-muted); font-size: 13px; }
-.console-panel__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.console-panel__body { min-width: 0; padding: 24px; }
-@media (max-width: 768px) { .console-panel__heading, .console-panel__body { padding: 16px; } }
+.console-panel__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 17px var(--panel-padding);
+  border-bottom: 1px solid var(--border);
+}
+.console-panel__heading > div:first-child { min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
+.console-panel__heading h2 { margin: 0; font-size: 17px; font-weight: 650; line-height: 1.5; color: var(--text); }
+.console-panel__heading p { margin: 4px 0 0; color: var(--text-muted); font-size: 13px; line-height: 1.7; }
+.console-panel__actions { display: flex; align-items: center; min-width: 0; gap: 8px; flex-wrap: wrap; }
+.console-panel__body { min-width: 0; padding: var(--panel-padding); }
 </style>

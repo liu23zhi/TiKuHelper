@@ -70,55 +70,62 @@ export default defineComponent({
 
 <style scoped>
 .page-header {
-  width: 100%;
-  min-height: 64px;
-  flex-shrink: 0;
-  background: var(--console-surface);
-  border-bottom: 1px solid var(--console-border);
-  border-top: 2px solid var(--console-primary);
+  min-height: var(--layout-header-height);
+  padding: 8px clamp(16px, 2.35vw, 44px);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 24px;
-  color: var(--console-text);
+  gap: 6px 24px;
+  color: var(--text);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand, .actions, .logout-btn {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 .brand {
-  display: flex;
-  align-items: center;
   gap: var(--header-brand-gap);
-  min-width: 0;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
-  min-width: 0;
+  letter-spacing: .02em;
 }
-
-.brand-text {
-  color: var(--console-text);
-  overflow-wrap: anywhere;
-}
-
-.actions {
-  display: flex;
-  align-items: center;
+.brand > .anticon {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
+  color: var(--on-primary);
+  background: var(--primary);
+  border-radius: 10px;
 }
-
+.brand-text { overflow-wrap: anywhere; }
+.source-version {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font: 11px/1.35 var(--console-mono);
+  color: var(--text-muted);
+  letter-spacing: 0;
+}
+.actions { flex-wrap: wrap; justify-content: flex-end; gap: var(--header-actions-gap); }
 .logout-btn {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-  color: var(--console-text);
-  border-radius: 6px;
+  min-height: 40px;
+  padding-inline: 12px;
+  color: var(--text-muted);
+  border-radius: var(--radius-control);
 }
-.logout-btn:hover,
-.logout-btn:focus {
-  color: var(--console-primary);
-  background: var(--console-selected);
+.logout-btn:hover, .logout-btn:focus-visible { color: var(--text); background: var(--hover); }
+@media (max-width: 640px) {
+  .page-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding-block: 10px 6px; }
+  .brand { font-size: 17px; gap: 8px; }
+  .brand > .anticon { width: 30px; height: 30px; border-radius: 8px; }
+  .actions { display: contents; }
+  .actions :deep(.theme-controls) { grid-row: 2; grid-column: 1 / -1; }
+  .logout-btn { grid-row: 1; grid-column: 2; padding-inline: 6px; }
 }
-@media (max-width: 768px) { .page-header { padding: 0 16px; } .brand { font-size: 18px; } }
-@media (max-width: 480px) {
-  .page-header { flex-wrap: wrap; gap: var(--header-actions-gap); padding-block: 8px; }
-  .actions { flex-wrap: wrap; gap: var(--header-actions-gap); max-width: 100%; }
-}
-.source-version { font-size: 11px; font-family: monospace; font-weight: 400; color: var(--console-muted); overflow-wrap: anywhere; }
 </style>

@@ -105,7 +105,7 @@ export default {
 /* 选中的样式 */
 .Check {
   background-color: var(--primary);
-  color: var(--surface);
+  color: var(--on-primary);
   border: 1px solid var(--primary);
 }
 
@@ -118,27 +118,20 @@ export default {
 }
 
 .addBut {
-  color: rgba(0,0,0,.65);
+  color: var(--text-muted);
   background-color: var(--surface);
-  border-color: #d9d9d9;
-  border-style: dashed;
+  border: 1px dashed var(--control-border);
   padding: 0 15px;
   font-size: 14px;
-  border-radius: 4px;
-  height: 32px;
+  border-radius: var(--radius-control);
+  min-height: 36px;
+}
+.addBut:hover, .addBut:focus-visible {
+  color: var(--primary);
+  background: var(--hover);
+  border-color: var(--primary);
 }
 
-.addBut:focus{
-  color: #108ee9;
-  background-color: var(--surface);
-  border-color: #108ee9;
-}
-
-.addBut:hover{
-  color: #108ee9;
-  background-color: var(--surface);
-  border-color: #108ee9;
-}
 /* Authored accessible labels/live updates do not change the existing row grid. */
 .answer-label,
 .answer-status {
