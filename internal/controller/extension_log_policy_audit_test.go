@@ -31,7 +31,7 @@ func diagnosticPolicyAuditFixture(t *testing.T) *gorm.DB {
 	}
 	conn.SetMaxOpenConns(1)
 	t.Cleanup(func() { conn.Close() })
-	if err := db.AutoMigrate(&entity.Log{}); err != nil {
+	if err := db.AutoMigrate(&entity.Log{}, &entity.ClientRunLog{}); err != nil {
 		t.Fatal(err)
 	}
 	old := diagnosticDB

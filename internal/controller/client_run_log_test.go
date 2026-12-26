@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -19,7 +21,7 @@ import (
 
 func TestScriptRunLogUploadAndAdminView(t *testing.T) {
 	db, owner, _, version := localHTTPControllerFixture(t)
-	if err := db.AutoMigrate(&entity.ClientRunLog{}); err != nil {
+	if err := db.AutoMigrate(&entity.ClientRunLog{}, &entity.IdempotencyRecord{}); err != nil {
 		t.Fatal(err)
 	}
 	// Match the production SQLite pool. Writing through the outer DB handle
@@ -60,9 +62,16 @@ func TestScriptRunLogUploadAndAdminView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	previousFiles := extensionLogFiles
+	extensionLogFiles = extensionlogs.New(filepath.Join(t.TempDir(), "private"))
+	t.Cleanup(func() { extensionLogFiles = previousFiles })
+	if err := db.Create(&entity.ClientRunLog{UserID: owner.ID, Mode: extensionlogs.ModeBrowser, LaunchID: "11111111-1111-4111-8111-111111111100",
+		Text: strings.Repeat("x", 980), ByteCount: 980, ReceivedAt: time.Now().UTC().Add(-time.Minute), StartedAt: time.Now().UTC()}).Error; err != nil {
+		t.Fatal(err)
+	}
 	previousPolicy := clientRunLogPolicy
 	clientRunLogPolicy = func() (extensionlogs.Policy, error) {
-		return extensionlogs.Policy{Enabled: true, RetentionDays: 7, MaxSize: 0}, nil
+		return extensionlogs.Policy{Enabled: true, RetentionDays: 7, MaxSize: 1, MaxUnit: "KB"}, nil
 	}
 	t.Cleanup(func() { clientRunLogPolicy = previousPolicy })
 	previousDiagnosticDB := diagnosticDB

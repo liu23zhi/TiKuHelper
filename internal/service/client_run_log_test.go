@@ -21,7 +21,12 @@ func newClientRunLogTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&entity.ClientRunLog{}); err != nil {
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	if err := db.AutoMigrate(&entity.ClientRunLog{}, &entity.IdempotencyRecord{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec("CREATE TABLE users (id integer PRIMARY KEY, username text)").Error; err != nil {
@@ -104,7 +109,7 @@ func TestClientRunLogSurvivesReopenAndRepeatedAutoMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.AutoMigrate(&entity.ClientRunLog{}); err != nil {
+		if err := db.AutoMigrate(&entity.ClientRunLog{}, &entity.IdempotencyRecord{}); err != nil {
 			t.Fatal(err)
 		}
 		return db

@@ -179,6 +179,10 @@ type Store struct {
 	total, seq        int64
 	nextSweep         time.Time
 	legacyBudgetBytes int64
+	// Only a completed sweep can clear a storage failure. A stat-only
+	// calculation must not authorize SQL eviction after a failed file read.
+	runLogBudgetErr   error
+	runLogFiles       map[string]os.FileInfo
 	recoveredStaging  bool
 	wakeCleanup       chan struct{}
 	projectionDirty   bool
@@ -544,7 +548,7 @@ func (s *Store) sweepReceipts() error {
 	}
 	return errors.Join(retained, projected)
 }
-func (s *Store) RunCleanup(ctx context.Context, onError func(error)) {
+func (s *Store) RunCleanup(ctx context.Context, onError func(error), afterSweep ...func(context.Context) error) {
 	var errorMu sync.Mutex
 	report := func(err error) {
 		if onError != nil {
@@ -557,6 +561,15 @@ func (s *Store) RunCleanup(ctx context.Context, onError func(error)) {
 	go func() {
 		for ctx.Err() == nil {
 			err := s.sweepReceipts()
+			// SQL-backed run logs share the budget. Never enter the application
+			// database while holding s.mu: uploads acquire these locks in reverse.
+			if err == nil || IsReceiptCapacityOnly(err) {
+				for _, cleanup := range afterSweep {
+					if cleanup != nil && ctx.Err() == nil {
+						err = errors.Join(err, cleanup(ctx))
+					}
+				}
+			}
 			if err != nil {
 				report(err)
 			}

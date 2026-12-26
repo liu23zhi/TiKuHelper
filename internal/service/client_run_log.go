@@ -65,10 +65,23 @@ func normalizeClientRunLogDeviceID(value string) string {
 	return "h:" + strings.TrimPrefix(value, "h:")
 }
 
+// ClientRunLogStore scopes both native modes to the same retention budget.
+// Save and prune operations use the caller's transaction, including the
+// existing authorization transaction for a diagnostic upload.
+type ClientRunLogStore struct {
+	DB     *gorm.DB
+	Limits extensionlogs.RunLogLimits
+}
+
 // SaveScriptClientRunLogWithDB persists exactly one complete host log for an
 // authorized script run. The owner/device/launch are derived by the caller
 // from the live leased session, never accepted from the request body.
 func SaveScriptClientRunLogWithDB(db *gorm.DB, grant ScriptReadyGrant, version, text string, truncated bool) error {
+	return (ClientRunLogStore{DB: db}).SaveScript(grant, version, text, truncated)
+}
+
+func (s ClientRunLogStore) SaveScript(grant ScriptReadyGrant, version, text string, truncated bool) error {
+	db := s.DB
 	if db == nil || grant.Owner <= 0 || grant.Launch == "" || grant.Device == "" || grant.ActivatedAt.IsZero() {
 		return ErrClientRunLogInvalid
 	}
@@ -84,24 +97,7 @@ func SaveScriptClientRunLogWithDB(db *gorm.DB, grant ScriptReadyGrant, version, 
 		LineCount: lineCount(text), Truncated: truncated,
 		StartedAt: grant.ActivatedAt.UTC(), ReceivedAt: time.Now().UTC(),
 	}
-	result := db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "user_id"}, {Name: "mode"}, {Name: "launch_id"}},
-		DoNothing: true,
-	}).Create(&entry)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 1 {
-		return nil
-	}
-	var existing entity.ClientRunLog
-	if err := db.Where("user_id = ? AND mode = ? AND launch_id = ?", entry.UserID, entry.Mode, entry.LaunchID).First(&existing).Error; err != nil {
-		return err
-	}
-	if existing.ContentHash != entry.ContentHash {
-		return ErrClientRunLogConflict
-	}
-	return nil
+	return s.save(entry)
 }
 
 // SaveNativeBrowserClientRunLogWithDB persists one complete audit log for a
@@ -110,6 +106,11 @@ func SaveScriptClientRunLogWithDB(db *gorm.DB, grant ScriptReadyGrant, version, 
 // session identifiers use the same validation/pseudonymisation as receipt-v1,
 // so admin filtering sees the same hashed device ID as the receipt view.
 func SaveNativeBrowserClientRunLogWithDB(db *gorm.DB, owner int32, session extensionlogs.Session, text string, truncated bool, startedAt time.Time) error {
+	return (ClientRunLogStore{DB: db}).SaveNativeBrowser(owner, session, text, truncated, startedAt)
+}
+
+func (s ClientRunLogStore) SaveNativeBrowser(owner int32, session extensionlogs.Session, text string, truncated bool, startedAt time.Time) error {
+	db := s.DB
 	if db == nil || owner <= 0 || session.Mode != extensionlogs.ModeBrowser || !session.Valid() {
 		return ErrClientRunLogInvalid
 	}
@@ -124,22 +125,81 @@ func SaveNativeBrowserClientRunLogWithDB(db *gorm.DB, owner int32, session exten
 		ContentHash: hex.EncodeToString(digest[:]), ByteCount: len(text), LineCount: lineCount(text),
 		Truncated: truncated, StartedAt: startedAt.UTC(), ReceivedAt: time.Now().UTC(),
 	}
-	result := db.Clauses(clause.OnConflict{
+	return s.save(entry)
+}
+
+func (s ClientRunLogStore) save(entry entity.ClientRunLog) error {
+	if _, active := s.DB.Statement.ConnPool.(gorm.TxCommitter); active {
+		return s.saveInTx(entry)
+	}
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		s.DB = tx
+		return s.saveInTx(entry)
+	})
+}
+
+func (s ClientRunLogStore) saveInTx(entry entity.ClientRunLog) error {
+	// Eviction removes the body's unique key. Keep only a short-lived,
+	// hashed receipt in the existing idempotency table so a lost 204 cannot
+	// cause the same launch to evict newer logs. Never store the text twice.
+	scope := fmt.Sprintf("run-log:%d:%s", entry.UserID, entry.Mode)
+	receipt, fresh, err := ClaimIdempotencyWithDB(s.DB, scope, "client-run-log", entry.LaunchID, []byte(entry.ContentHash))
+	if errors.Is(err, ErrIdempotencyConflict) {
+		return ErrClientRunLogConflict
+	}
+	if err != nil {
+		return err
+	}
+	if !fresh {
+		if receipt.Status != IdempotencyStatusSucceeded {
+			return ErrIdempotencyPending
+		}
+		return nil
+	}
+	if err := s.saveBody(entry); err != nil {
+		return err
+	}
+	return CompleteIdempotencyWithDB(s.DB, receipt.ID, 204, nil)
+}
+
+func (s ClientRunLogStore) saveBody(entry entity.ClientRunLog) error {
+	// Reject an individually impossible upload before it can evict any history.
+	if s.Limits.Limited && int64(entry.ByteCount) > s.Limits.RemainingBytes {
+		return extensionlogs.ErrReceiptCapacity
+	}
+	result := s.DB.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "user_id"}, {Name: "mode"}, {Name: "launch_id"}},
 		DoNothing: true,
 	}).Create(&entry)
 	if result.Error != nil {
 		return result.Error
 	}
-	if result.RowsAffected == 1 {
-		return nil
+	// CLIENT_FOUND_ROWS can report a matched MySQL no-op as one affected row.
+	// Never reload a multi-megabyte body merely to validate a retry.
+	if result.RowsAffected != 1 || s.DB.Dialector.Name() == "mysql" {
+		var existing entity.ClientRunLog
+		if err := s.DB.Select("id", "content_hash").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ? AND mode = ? AND launch_id = ?", entry.UserID, entry.Mode, entry.LaunchID).
+			First(&existing).Error; err != nil {
+			return err
+		}
+		if existing.ContentHash != entry.ContentHash {
+			return ErrClientRunLogConflict
+		}
+		entry.ID = existing.ID
 	}
-	var existing entity.ClientRunLog
-	if err := db.Where("user_id = ? AND mode = ? AND launch_id = ?", entry.UserID, entry.Mode, entry.LaunchID).First(&existing).Error; err != nil {
+	removed, err := s.prune()
+	if err != nil || removed == 0 {
 		return err
 	}
-	if existing.ContentHash != entry.ContentHash {
-		return ErrClientRunLogConflict
+	// A retry never advances the original receiving time. Do not acknowledge
+	// success if the entry itself fell outside the retained prefix.
+	var kept int64
+	if err = s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", entry.ID).Count(&kept).Error; err != nil {
+		return err
+	}
+	if kept != 1 {
+		return extensionlogs.ErrReceiptCapacity
 	}
 	return nil
 }
@@ -156,11 +216,19 @@ func lineCount(text string) int {
 }
 
 func ListClientRunLogsWithDB(db *gorm.DB, filter ClientRunLogFilter, limit int, beforeID int64) ([]ClientRunLogSummary, int64, error) {
+	return (ClientRunLogStore{DB: db}).List(filter, limit, beforeID)
+}
+
+func (s ClientRunLogStore) List(filter ClientRunLogFilter, limit int, beforeID int64) ([]ClientRunLogSummary, int64, error) {
+	db := s.DB
 	if db == nil || limit < 1 || limit > 100 {
 		return nil, 0, ErrClientRunLogInvalid
 	}
-	q := db.Model(&entity.ClientRunLog{}).
-		Select("id, user_id, mode, launch_id, device_key, browser_id, version, byte_count, line_count, truncated, started_at, received_at")
+	q, err := s.visible()
+	if err != nil {
+		return nil, 0, err
+	}
+	q = q.Select("id, user_id, mode, launch_id, device_key, browser_id, version, byte_count, line_count, truncated, started_at, received_at")
 	if filter.UserID > 0 {
 		q = q.Where("user_id = ?", filter.UserID)
 	}
@@ -198,22 +266,120 @@ func ListClientRunLogsWithDB(db *gorm.DB, filter ClientRunLogFilter, limit int, 
 }
 
 func ReadClientRunLogWithDB(db *gorm.DB, id int64) (ClientRunLogDetail, error) {
+	return (ClientRunLogStore{DB: db}).Read(id)
+}
+
+func (s ClientRunLogStore) Read(id int64) (ClientRunLogDetail, error) {
+	db := s.DB
 	if db == nil || id <= 0 {
 		return ClientRunLogDetail{}, gorm.ErrRecordNotFound
 	}
+	q, err := s.visible()
+	if err != nil {
+		return ClientRunLogDetail{}, err
+	}
 	var row entity.ClientRunLog
-	if err := db.First(&row, id).Error; err != nil {
+	if err := q.First(&row, id).Error; err != nil {
 		return ClientRunLogDetail{}, err
 	}
 	usernames, _ := LookupUsernamesWithDB(db, []int32{row.UserID})
 	return ClientRunLogDetail{ClientRunLogSummary: clientRunLogSummary(row, usernames[row.UserID]), Text: row.Text}, nil
 }
 
+// Only these two complete-log modes take part in this budget. Receipt
+// records and other modes are not candidates for SQL cleanup.
+func (s ClientRunLogStore) managed() *gorm.DB {
+	return s.DB.Model(&entity.ClientRunLog{}).Where("mode IN ?", []string{extensionlogs.ModeBrowser, extensionlogs.ModeExam})
+}
+
+// retention computes one global predicate before filtering or pagination.
+// The byte count is measured from the UTF-8 text on ingestion. The SUM stays
+// in SQL. Only an over-budget store needs to stream the oldest metadata
+// until it has identified the exact (received_at, id) removal boundary.
+func (s ClientRunLogStore) retention() (string, []any, error) {
+	var conditions []string
+	var args []any
+	if !s.Limits.Cutoff.IsZero() {
+		conditions = append(conditions, "received_at > ?")
+		args = append(args, s.Limits.Cutoff)
+	}
+	if !s.Limits.Limited {
+		return strings.Join(conditions, " AND "), args, nil
+	}
+	if s.Limits.RemainingBytes < 0 {
+		return "", nil, extensionlogs.ErrPolicy
+	}
+	if s.Limits.RemainingBytes == 0 {
+		return "1 = 0", nil, nil
+	}
+	// A previously permitted single log may exceed a newly lowered cap.
+	// Discard such entries first, rather than losing all smaller ones too.
+	conditions = append(conditions, "byte_count <= ?")
+	args = append(args, s.Limits.RemainingBytes)
+	where := strings.Join(conditions, " AND ")
+	var total int64
+	if err := s.managed().Where(where, args...).Select("COALESCE(SUM(byte_count), 0)").Scan(&total).Error; err != nil {
+		return "", nil, err
+	}
+	excess := total - s.Limits.RemainingBytes
+	if excess <= 0 {
+		return where, args, nil
+	}
+	rows, err := s.managed().Where(where, args...).Select("id, received_at, byte_count").Order("received_at ASC, id ASC").Rows()
+	if err != nil {
+		return "", nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, size int64
+		var received time.Time
+		if err := rows.Scan(&id, &received, &size); err != nil {
+			return "", nil, err
+		}
+		excess -= size
+		if excess <= 0 {
+			if err := rows.Close(); err != nil {
+				return "", nil, err
+			}
+			return where + " AND (received_at > ? OR (received_at = ? AND id > ?))", append(args, received, received, id), nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", nil, err
+	}
+	return "", nil, errors.New("run-log retention boundary unavailable")
+}
+
+func (s ClientRunLogStore) visible() (*gorm.DB, error) {
+	where, args, err := s.retention()
+	if err != nil {
+		return nil, err
+	}
+	return s.managed().Where(where, args...), nil
+}
+
+func (s ClientRunLogStore) prune() (int64, error) {
+	if s.DB == nil {
+		return 0, ErrClientRunLogInvalid
+	}
+	where, args, err := s.retention()
+	if err != nil || where == "" {
+		return 0, err
+	}
+	res := s.managed().Where("NOT ("+where+")", args...).Delete(&entity.ClientRunLog{})
+	return res.RowsAffected, res.Error
+}
+
+func (s ClientRunLogStore) Prune() error {
+	_, err := s.prune()
+	return err
+}
+
 func PruneClientRunLogsWithDB(db *gorm.DB, cutoff time.Time) error {
 	if db == nil || cutoff.IsZero() {
 		return nil
 	}
-	return db.Where("received_at < ?", cutoff).Delete(&entity.ClientRunLog{}).Error
+	return (ClientRunLogStore{DB: db, Limits: extensionlogs.RunLogLimits{Cutoff: cutoff}}).Prune()
 }
 
 // CheckpointClientRunLogs forces committed SQLite WAL frames into the main

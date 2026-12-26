@@ -22,7 +22,7 @@ var extensionLogFiles = extensionlogs.Default
 // Every production policy edit goes through SetExtensionLogPolicy. Serialize
 // its pre-audit and file change without holding the Store's lock while using
 // MariaDB: diagnostic ingest acquires DB access before writing to the store.
-var diagnosticPolicyUpdateMu sync.Mutex
+var diagnosticPolicyUpdateMu sync.RWMutex
 var diagnosticDB = func() *gorm.DB {
 	m := manager.GetManager()
 	if m == nil {
@@ -270,7 +270,16 @@ func SetExtensionLogPolicy(c *gin.Context) {
 	// I/O error can follow persistence; pruned payloads cannot be restored by
 	// reapplying the earlier policy.
 	err = extensionLogFiles.SetPolicy(policy)
-	if errors.Is(err, extensionlogs.ErrReceiptCapacity) {
+	full := extensionlogs.IsReceiptCapacityOnly(err)
+	if err == nil || full {
+		// The file policy is already durable in either case. Apply the
+		// remaining SQL budget before reporting whether the update succeeded.
+		if cleanupErr := pruneClientRunLogs(c.Request.Context(), db, policy); cleanupErr != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "日志策略未完全应用，请刷新后核实"})
+			return
+		}
+	}
+	if full {
 		// The setting was persisted. Protected proof rows cannot be evicted.
 		c.JSON(http.StatusConflict, gin.H{"code": "diagnostic_capacity", "policy": policy})
 		return

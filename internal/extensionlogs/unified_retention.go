@@ -234,7 +234,24 @@ func notifyEarlier(next *time.Time, r, d time.Time) {
 	}
 }
 
-func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
+func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) (sweepErr error) {
+	// A fast ingestion check may skip the files that failed on the last
+	// sweep. Only a full, successful pass verifies recovery.
+	defer func() {
+		if sweepErr != nil && !IsReceiptCapacityOnly(sweepErr) {
+			if !force && s.runLogBudgetErr == nil {
+				// Do not wait up to an hour after a failed ingestion check.
+				// The maintenance loop backs off on repeated errors.
+				select {
+				case s.wakeCleanup <- struct{}{}:
+				default:
+				}
+			}
+			s.runLogBudgetErr = sweepErr
+		} else if force {
+			s.runLogBudgetErr = nil
+		}
+	}()
 	j := s.receiptJournal(p)
 	budget := p.budget(s.unitBytes)
 	journal, err := j.physicalSize()
@@ -282,6 +299,7 @@ func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
 		}
 		return nil
 	}
+	checked := make(map[string]os.FileInfo, len(files))
 	for _, f := range files {
 		expired := false
 		err = f.visitRows(ctx, root, true, func(r Record, _ []byte) error {
@@ -300,8 +318,11 @@ func (s *Store) sweepReceiptBudget(p Policy, now time.Time, force bool) error {
 			if err = f.keep(ctx, root, func(r Record) bool { return r.ReceivedAt.After(cut) }); err != nil {
 				return err
 			}
+		} else {
+			checked[f.name] = f.info
 		}
 	}
+	s.runLogFiles = checked
 	receiptTime, err := j.oldestReceiptTime(ctx)
 	if err != nil {
 		return err

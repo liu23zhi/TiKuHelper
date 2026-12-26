@@ -1,9 +1,12 @@
 package registry
 
 import (
+	"errors"
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/service"
 )
@@ -56,7 +59,8 @@ func TestMariaDBExtensionSwitchUpgradeAndDedup(t *testing.T) {
 		return service.AgreementCredentials{Authorization: "Bearer " + key, Secret: secret, IP: "127.0.0.1"}
 	}
 	a := seed("switch-a")
-	if _, err := store.Accept(a, old.Version); err != nil {
+	receipt, err := store.Accept(a, old.Version)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -67,8 +71,23 @@ func TestMariaDBExtensionSwitchUpgradeAndDedup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if current, err := store.Current(); err != nil || current.Body != old.Body {
-		t.Fatal("startup replaced the published notice", err)
+	// Following the per-client split the common notice is historical.
+	// Query it by its original ID, separately from the active extension head.
+	var original entity.AgreementRelease
+	if err := db.First(&original, receipt.ReleaseID).Error; err != nil || original.Scope != "" ||
+		original.Version != old.Version || original.Summary != old.Summary || original.Body != old.Body {
+		t.Fatal("startup changed the historical publication", err)
+	}
+	var saved entity.AgreementConsent
+	if err := db.First(&saved, receipt.ID).Error; err != nil || !reflect.DeepEqual(saved, receipt) {
+		t.Fatal("startup changed the original consent", err)
+	}
+	store = service.AgreementStore{DB: db, Scope: service.ClientKindExtension}
+	current, err := store.Current()
+	template := service.AgreementTemplate(service.ClientKindExtension)
+	if err != nil || current.ID == original.ID || current.Scope != service.ClientKindExtension ||
+		current.Version != template.Version || current.Body != template.Body || current.Summary != template.Summary {
+		t.Fatal("wrong active extension release after migration", err)
 	}
 	requireCount := func(row any, want int64) {
 		t.Helper()
@@ -80,15 +99,26 @@ func TestMariaDBExtensionSwitchUpgradeAndDedup(t *testing.T) {
 	requireCount(&entity.ExtensionSwitchState{}, 0)
 	requireCount(&entity.ExtensionSwitchHour{}, 0)
 	requireCount(&entity.AgreementConsent{}, 1)
-	publish(service.ApprovedDiagnosticAgreementTemplate())
 	policy := func() error { return nil }
+	if err := store.LinkExtensionSwitch(a, id, "migration-instance", policy); !errors.Is(err, service.ErrDiagnosticConsent) {
+		t.Fatal("legacy consent must not authorize extension state", err)
+	}
+	requireCount(&entity.ExtensionSwitchState{}, 0)
 	for i := 0; i < 2; i++ {
 		credential := a
 		if i == 1 {
 			credential = seed("switch-b")
 		}
-		if _, err := store.Accept(credential, service.ApprovedDiagnosticAgreementVersion); err != nil {
-			t.Fatal(err)
+		pending, err := store.DecisionStatus(credential)
+		if err != nil || pending.Accepted || pending.ContentHash != service.AgreementContentHash(current.Body) {
+			t.Fatal("expected an explicit decision for the active release", err)
+		}
+		decision, err := store.ApplyDecision(credential, service.AgreementDecisionInput{
+			Version: pending.Version, ContentHash: pending.ContentHash, Epoch: &pending.Epoch,
+			Action: "accept", RequestID: uuid.NewString(),
+		})
+		if err != nil || !decision.Accepted {
+			t.Fatal("extension decision failed", err)
 		}
 		if err := store.LinkExtensionSwitch(credential, id, "migration-instance", policy); err != nil {
 			t.Fatal(err)

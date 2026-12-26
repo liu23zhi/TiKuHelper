@@ -66,9 +66,9 @@
           </template>
         </section>
       </ConsolePanel>
-      <ConsolePanel title="回传与保留设置" description="按账号、设备和启动区分，达到保留期限或容量上限时优先清理最早收到的日志。">
+      <ConsolePanel title="回传与保留设置" description="按账号、设备和启动区分。旧版日志文件和回执先计入总容量，脚本和多浏览器的完整日志共用剩余额度，超限时先清理最早收到的完整日志。">
         <p v-if="policyError" role="alert">{{ policyError }}</p>
-        <p v-if="policyNotice" role="status">{{ policyNotice }}</p>
+        <p v-if="policyNotice && !policyDirty" role="status">{{ policyNotice }}</p>
         <p v-if="policyReading" role="status">正在读取保留设置…</p>
         <a-button v-else-if="!saved" :onClick="owned(loadPolicy)">重试读取设置</a-button>
         <form v-if="saved" class="extension-log-form" aria-label="回传与保留设置" @submit.prevent="submitPolicy">
@@ -137,8 +137,9 @@ const policyError = ref(''), policyNotice = ref(''), generation = ref(0)
 const units = { KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }
 const valid = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max
 const validLimits = (d, n, u) => valid(d, 106751) && Object.hasOwn(units, u) && valid(n, Number.MAX_SAFE_INTEGER) && n * units[u] < 2 ** 63
-const canSave = computed(() => authorized.value && saved.value && !saving.value && validLimits(days.value, maxSize.value, unit.value) &&
+const policyDirty = computed(() => saved.value &&
   (enabled.value !== saved.value.enabled || days.value !== saved.value.retention_days || maxSize.value !== saved.value.max_size || unit.value !== saved.value.max_unit))
+const canSave = computed(() => authorized.value && policyDirty.value && !saving.value && validLimits(days.value, maxSize.value, unit.value))
 function clear() {
   generation.value++
   runLogRequest++
@@ -205,8 +206,8 @@ async function loadRunLogs(append) {
   if (!authorized.value || !scope.canLoadForCurrentUser() || (append && !runLogCursor.value)) return
   const live = capture()
   const request = ++runLogRequest
-  if (!append) { runLogReading.value = true; runLogError.value = '' }
-  else runLogReading.value = true
+  runLogReading.value = true
+  runLogError.value = ''
   try {
     const result = await listClientRunLogs(applied.value, append ? runLogCursor.value : '')
     if (!live() || request !== runLogRequest) return
@@ -245,15 +246,18 @@ function setPolicy(value) {
   enabled.value = value.enabled; days.value = value.retention_days; maxSize.value = size; unit.value = name
 }
 async function loadPolicy() {
-  if (!authorized.value || !scope.canLoadForCurrentUser() || policyReading.value || saving.value) return
+  if (!authorized.value || !scope.canLoadForCurrentUser() || policyReading.value || saving.value || policyDirty.value) return
   const live = capture()
+  // 刷新期间可以继续编辑或保存。保存成功后表单重新变为干净，但基准已变。
+  const baseline = saved.value
+  const canApply = () => live() && saved.value === baseline && !saving.value && !policyDirty.value
   policyReading.value = true; policyError.value = policyNotice.value = ''
   try {
     const result = await getExtensionLogPolicy()
-    if (!live()) return
+    if (!canApply()) return
     if (result?.status !== 200) throw new Error()
     setPolicy(result.data)
-  } catch { if (live()) policyError.value = '保留设置读取失败，请重试。' }
+  } catch { if (canApply()) policyError.value = '保留设置读取失败，请重试。' }
   finally { if (live()) policyReading.value = false }
 }
 const submitPolicy = computed(() => owned(async () => {

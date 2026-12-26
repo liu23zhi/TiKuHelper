@@ -285,6 +285,26 @@ func (s *Store) selectUnified(ctx context.Context, f Filter, limit int, token st
 	return out[:min(limit, len(out))], w, nil
 }
 
+// An interrupted first write can leave a zero-byte file or a SQLite header.
+// Reads accept an empty placeholder but never adopt an unrelated schema.
+func checkReadableReceiptDB(ctx context.Context, q receiptQuery) (bool, error) {
+	ready, err := checkReceiptDB(ctx, q)
+	if err != nil || ready {
+		return ready, err
+	}
+	var pages, objects int
+	if err := q.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
+		return false, err
+	}
+	if err := q.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
+		return false, err
+	}
+	if pages > 1 || objects != 0 {
+		return false, &receiptStorageError{receiptFilename, "unmarked SQLite file contains pages or schema objects"}
+	}
+	return false, nil
+}
+
 func (j *ReceiptJournal) unifiedReceipts(ctx context.Context, w *unifiedWindow, limit int, cut time.Time, existing bool) ([]unifiedEntry, error) {
 	if existing && w.Database == "" {
 		return nil, nil
@@ -309,21 +329,9 @@ func (j *ReceiptJournal) unifiedReceipts(ctx context.Context, w *unifiedWindow, 
 		return nil, err
 	}
 	defer tx.Rollback()
-	if ready, e := checkReceiptDB(ctx, tx); e != nil {
+	if ready, e := checkReadableReceiptDB(ctx, tx); e != nil {
 		return nil, e
 	} else if !ready {
-		// An interrupted first write may leave either a zero-byte file or
-		// just SQLite's header page. Never adopt another application's schema.
-		var pages, objects int
-		if e := tx.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); e != nil {
-			return nil, e
-		}
-		if e := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&objects); e != nil {
-			return nil, e
-		}
-		if pages > 1 || objects != 0 {
-			return nil, ErrReceiptPath
-		}
 		if existing {
 			return nil, ErrCursor
 		}

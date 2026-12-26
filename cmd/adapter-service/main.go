@@ -171,7 +171,7 @@ func main() {
 	defer stopLogRetention()
 	extensionlogs.Default.RunCleanup(shutdownContext, func(err error) {
 		logger.SysError("清理扩展诊断日志失败：" + err.Error())
-	})
+	}, controller.CleanupClientRunLogs)
 
 	// 工单图片清理（T-11：按时间 180 天 + 按总占用 20 GiB）。
 	// 与日志清理的一处刻意差异：启动后**先立即跑一轮**再进入定时 —— 服务重启往往

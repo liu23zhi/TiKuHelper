@@ -108,3 +108,48 @@ func (p Policy) cutoff(now time.Time) time.Time {
 	}
 	return now.Add(-p.age())
 }
+
+// RunLogLimits applies the shared retention policy to SQL run-log bodies.
+// A fully consumed finite budget has zero bytes left; it is not unlimited.
+type RunLogLimits struct {
+	Cutoff         time.Time
+	Limited        bool
+	RemainingBytes int64
+}
+
+// RunLogLimits measures the same managed files as sweepReceiptBudget. The
+// journal includes protected receipt proofs. Its derived views aren't charged
+// a second time. Neither reading limits nor applying SQL retention mutates them.
+func (s *Store) RunLogLimits(p Policy) (RunLogLimits, error) {
+	if !p.valid() {
+		return RunLogLimits{}, ErrPolicy
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	limits := RunLogLimits{Cutoff: p.cutoff(s.now().UTC()), Limited: p.MaxSize > 0}
+	if !limits.Limited {
+		return limits, nil
+	}
+	if s.runLogBudgetErr != nil {
+		return RunLogLimits{}, s.runLogBudgetErr
+	}
+	journal, err := s.receiptJournal(p).readableRunLogBudgetSize()
+	if err != nil {
+		return RunLogLimits{}, err
+	}
+	root, files, _, err := s.legacyFiles()
+	if err != nil {
+		return RunLogLimits{}, err
+	}
+	if root != nil {
+		defer root.Close()
+	}
+	if err := s.validateRunLogFiles(root, files); err != nil {
+		return RunLogLimits{}, err
+	}
+	limits.RemainingBytes = max(0, p.budget(s.unitBytes)-journal)
+	for _, file := range files {
+		limits.RemainingBytes = max(0, limits.RemainingBytes-file.info.Size())
+	}
+	return limits, nil
+}

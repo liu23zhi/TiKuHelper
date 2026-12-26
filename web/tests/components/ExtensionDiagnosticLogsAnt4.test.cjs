@@ -187,6 +187,73 @@ test('查看更多运行日志追加下一页，不替换当前展开的完整�
   assert.match(logRows(w)[2].text(), new RegExp(launch3))
 })
 
+test('追加失败保留当前日志与游标，重试成功后移除旧错误', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  let attempts = 0
+  setResponse({ list: c => {
+    if (!c.params.cursor) return status({ entries: [entry2], next_cursor: 'older' })
+    if (++attempts === 1) return status({ message: 'unavailable' }, 503)
+    return status({ entries: [entry1], next_cursor: '' })
+  } })
+  const w = await open()
+  await by(w, 'more-run-logs').trigger('click'); await settle()
+  assert.match(w.text(), /完整客户端日志读取失败/)
+  assert.equal(logRows(w).length, 1)
+  assert.equal(logText(w), full2)
+  await by(w, 'more-run-logs').trigger('click'); await settle()
+  assert.deepEqual(calls.filter(c => c.params?.cursor).map(c => c.params.cursor), ['older', 'older'])
+  assert.equal(logRows(w).length, 2)
+  assert.equal(logText(w), full2)
+  assert.doesNotMatch(w.text(), /完整客户端日志读取失败/)
+})
+
+test('刷新日志保留未保存的设置，包括无效草稿，干净表单仍同步最新设置', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  setResponse()
+  const w = await open()
+  const days = w.get('#extension-log-retention')
+  defaultPolicy = { ...defaultPolicy, retention_days: 9 }
+  await by(w, 'refresh').trigger('click'); await settle()
+  assert.equal(days.element.value, '9')
+  for (const value of ['14', '']) {
+    await days.setValue(value)
+    await by(w, 'refresh').trigger('click'); await settle()
+    assert.equal(days.element.value, value)
+    assert.equal(by(w, 'save').element.disabled, value === '')
+  }
+  assert.equal(calls.filter(c => c.path === logsPath).length, 4)
+  assert.equal(calls.some(c => c.method !== 'get'), false)
+})
+
+test('刷新期间输入或提交的新设置不会被较早发起的读取覆盖', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  setResponse()
+  const w = await open()
+  const days = w.get('#extension-log-retention')
+  const previous = defaultPolicy
+  defaultPolicy = null
+  const normalResponse = respond
+  let finish
+  respond = c => {
+    if (c.path !== policyPath) return normalResponse(c)
+    if (c.method === 'put') return status(c.data)
+    return new Promise(resolve => { finish = () => resolve(status(previous)) })
+  }
+  await by(w, 'refresh').trigger('click'); await settle()
+  await days.setValue('14')
+  finish(); await settle()
+  assert.equal(days.element.value, '14')
+  await days.setValue('7')
+  await by(w, 'refresh').trigger('click'); await settle()
+  await days.setValue('15')
+  await w.get('form[aria-label="回传与保留设置"]').trigger('submit'); await settle()
+  assert.equal(calls.filter(c => c.method === 'put').length, 1)
+  finish(); await settle()
+  assert.equal(days.element.value, '15')
+  assert.equal(by(w, 'save').element.disabled, true)
+  assert.match(w.text(), /设置已保存/)
+})
+
 test('截断日志在正文上方明确提示且仍显示服务端提供的全部文本', async () => {
   defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
   const truncated = { ...entry2, truncated: true }

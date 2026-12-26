@@ -4,12 +4,10 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/service"
-	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -69,21 +67,14 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 		return
 	}
 	store := service.AgreementStore{DB: db.WithContext(r.Context())}
-	err := store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
-		policy, err := clientRunLogPolicy()
-		if err != nil {
-			return err
-		}
-		if !policy.Enabled {
-			return extensionlogs.ErrDisabled
-		}
-		if err := service.SaveScriptClientRunLogWithDB(tx, grant, input.Version, input.Text, input.Truncated); err != nil {
-			return err
-		}
-		if policy.RetentionDays > 0 {
-			_ = service.PruneClientRunLogsWithDB(tx, time.Now().Add(-time.Duration(policy.RetentionDays)*24*time.Hour))
-		}
-		return nil
+	err := commitClientRunLog(db, func() error {
+		return store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
+			logs, err := currentClientRunLogs(tx, true)
+			if err != nil {
+				return err
+			}
+			return logs.SaveScript(grant, input.Version, input.Text, input.Truncated)
+		})
 	})
 	if errors.Is(err, service.ErrClientRunLogConflict) {
 		c.JSON(http.StatusConflict, gin.H{"code": "run_log_conflict"})
@@ -92,12 +83,6 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 	if err != nil {
 		diagnosticReceiptError(c, err)
 		return
-	}
-	// The log is already committed. Flush SQLite's WAL into the main file now:
-	// otherwise a container recreation on a Docker Desktop bind mount can lose
-	// the just-written run log even though this request succeeded.
-	if checkpointErr := service.CheckpointClientRunLogs(db); checkpointErr != nil {
-		logger.SysError("完整运行日志持久化检查点失败：" + logger.RedactSecrets(checkpointErr.Error()))
 	}
 	c.Status(http.StatusNoContent)
 }

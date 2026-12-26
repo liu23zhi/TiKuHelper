@@ -117,7 +117,7 @@ func (j *ReceiptJournal) sweepExpired(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	ready, err := checkReceiptDB(ctx, tx)
+	ready, err := checkRetentionJournal(ctx, tx)
 	if err != nil || !ready {
 		return err
 	}
