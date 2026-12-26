@@ -2,6 +2,7 @@ package service
 
 import (
 	"math/big"
+	"slices"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
@@ -173,13 +174,5 @@ func (batch ledgerBatch) readDecimalCharges(db *gorm.DB, ids []int32) error {
 	return nil
 }
 func knownNonCharge(k string) bool {
-	if k == AdminGrantBillingRecordType || k == AdminGrantReversalBillingRecordType || k == "test" {
-		return true
-	}
-	for _, t := range nonConsumptionBillingRecordTypes {
-		if t == k {
-			return true
-		}
-	}
-	return false
+	return k == "test" || slices.Contains(nonConsumptionBillingRecordTypes, k)
 }

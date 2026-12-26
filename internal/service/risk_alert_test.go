@@ -3461,3 +3461,37 @@ func TestRiskLoginWindowUsesShanghaiNaturalDay(t *testing.T) {
 		}
 	}
 }
+
+func TestRiskBatchDebtCombinesCompactAndLegacyPrincipalIDs(t *testing.T) {
+	db := newRiskAlertTestDB(t)
+	now := time.Now()
+	anchor := "batch-" + strings.Repeat("x", 42)
+	old := "admin_grant_reversal_principal_3_" + anchor
+	rows := []entity.BillingRecord{
+		{UserID: 1, RequestID: "admin_grant_reversal_principal_1_" + anchor},
+		{UserID: 2, RequestID: AdminGrantReversalPrincipalRequestID(2, anchor)},
+		{UserID: 3, RequestID: old[:64], UnitPriceSnapshot: "anchor=" + anchor},
+		{UserID: 4, RequestID: AdminGrantReversalGiftRequestID(4, anchor)},
+	}
+	for i := range rows {
+		rows[i].Type = AdminGrantReversalBillingRecordType
+		rows[i].BalanceAfter = -400
+		rows[i].Amount = 400
+		rows[i].CreatedAt = now.Add(-time.Minute)
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	rule := entity.RiskRule{RuleID: entity.RiskRuleIDDebtBatch, Threshold: 1000}
+	items, err := collectBatchDebtCandidates(db, rule, now)
+	if err != nil || len(items) != 1 || items[0].Subject != "batch:"+anchor {
+		t.Fatalf("mixed-ID debt candidates: %+v, err=%v", items, err)
+	}
+	var detail struct {
+		DebtAmount float64
+		UserCount  int
+	}
+	if err := json.Unmarshal([]byte(items[0].Detail), &detail); err != nil || detail.DebtAmount != 1200 || detail.UserCount != 3 {
+		t.Fatalf("only the three principal rows may contribute: %+v, err=%v", detail, err)
+	}
+}

@@ -8,38 +8,12 @@
  *   排查成本极高且没有任何报错。所以类型值、参数组装、已启用条件数一律只在这里定义，
  *   两页 import 同一份。
  *
- * 类型值来源（**不要自造**）：`BillingRecordList/index.vue` 原有的 typeOptions 列表，
- * 与后端 `internal/service/billing_record.go` 里真实写入的 type 逐项对应：
- *   normal_search            题目消费
- *   recharge                 充值入账
- *   registration_bonus       新用户赠送
- *   balance_adjustment       管理员调整余额
- *   referral_rebate          邀请返佣
- *   referral_rebate_reversal 邀请返佣冲回
- *   review_rebate            评价返现
- *   script_reservation       脚本预扣
- *   script_refund            脚本退款
- * 新增后端 type 时必须同时改这里，否则新类型在两页都筛不到（可见的漏筛，不是静默错误）。
- *
+ * 与后端 internal/service/billing_record.go 已写入的 type 对齐。
  * 方向（收入 / 支出）**不是**独立筛选维度：它由 type 隐含决定，且后端
  * `BillingRecordListQuery` 没有 direction 字段（138 §3.2.3 末段）。
  */
 import { buildSearchParams, countActiveFilters, normalizeSearchKeyword } from './listSearchHelpers.mjs'
 import { buildPersonalUsageBillingRecordParams } from './userPortalHelpers.mjs'
-
-/** 9 个真实账单类型取值（顺序即下拉框顺序，与重构前一致）。 */
-export const BILLING_RECORD_TYPE_VALUES = Object.freeze([
-  'normal_search',
-  'recharge',
-  'registration_bonus',
-  'balance_adjustment',
-  'referral_rebate',
-  'referral_rebate_reversal',
-  'review_rebate',
-  'review_rebate_clawback',
-  'script_reservation',
-  'script_refund',
-])
 
 /**
  * 类型下拉框选项：**两页共用同一份**（B3 判据）。
@@ -59,7 +33,14 @@ export const BILLING_TYPE_OPTIONS = Object.freeze([
   Object.freeze({ label: '评价返现追缴', value: 'review_rebate_clawback' }),
   Object.freeze({ label: '脚本预扣', value: 'script_reservation' }),
   Object.freeze({ label: '脚本退款', value: 'script_refund' }),
+  Object.freeze({ label: '管理员赠送', value: 'admin_grant' }),
+  Object.freeze({ label: '管理员赠送追缴', value: 'admin_grant_reversal' }),
+  Object.freeze({ label: '充值赠送', value: 'recharge_promotion' }),
+  Object.freeze({ label: '新用户赠送追回', value: 'registration_bonus_clawback' }),
+  Object.freeze({ label: '脚本激活码购买', value: 'script_activation_purchase' }),
 ])
+
+export const BILLING_RECORD_TYPE_VALUES = Object.freeze(BILLING_TYPE_OPTIONS.map(option => option.value))
 
 /** 搜索模式选项（admin 侧筛选维度，同样只此一份）。 */
 export const BILLING_SEARCH_MODE_OPTIONS = Object.freeze([

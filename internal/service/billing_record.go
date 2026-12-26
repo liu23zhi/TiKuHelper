@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,8 @@ var nonConsumptionBillingRecordTypes = []string{
 	ReferralRebateBillingRecordType,
 	ReferralRebateReversalBillingRecordType,
 	balanceAdjustmentBillingRecordType,
+	AdminGrantBillingRecordType,
+	AdminGrantReversalBillingRecordType,
 	scriptRefundBillingRecordType,
 	RegistrationBonusClawbackBillingRecordType,
 	registrationBonusRevokedBillingRecordType,
@@ -228,6 +231,10 @@ func buildBillingRecordTypeLabel(recordType string) string {
 		return "邀请返佣冲回"
 	case balanceAdjustmentBillingRecordType:
 		return "管理员调整余额"
+	case AdminGrantBillingRecordType:
+		return "管理员赠送"
+	case AdminGrantReversalBillingRecordType:
+		return "管理员赠送追缴"
 	case scriptReservationBillingRecordType:
 		return "脚本预扣"
 	case scriptRefundBillingRecordType:
@@ -242,12 +249,9 @@ func buildBillingRecordTypeLabel(recordType string) string {
 }
 
 func buildBillingRecordDirection(recordType string) string {
-	if strings.TrimSpace(recordType) == rechargeBillingRecordType ||
-		strings.TrimSpace(recordType) == registrationBonusBillingRecordType ||
-		strings.TrimSpace(recordType) == rechargePromotionBillingRecordType ||
-		strings.TrimSpace(recordType) == ReviewRebateBillingRecordType ||
-		strings.TrimSpace(recordType) == ReferralRebateBillingRecordType ||
-		strings.TrimSpace(recordType) == scriptRefundBillingRecordType {
+	switch strings.TrimSpace(recordType) {
+	case rechargeBillingRecordType, registrationBonusBillingRecordType, rechargePromotionBillingRecordType,
+		ReviewRebateBillingRecordType, ReferralRebateBillingRecordType, AdminGrantBillingRecordType, scriptRefundBillingRecordType:
 		return "income"
 	}
 	return "expense"
@@ -767,6 +771,9 @@ func decorateBillingRecord(record BillingRecordListItem) BillingRecordListItem {
 	if record.Type == balanceAdjustmentBillingRecordType {
 		record.ProviderLabel = "管理员调整"
 	}
+	if record.Type == AdminGrantBillingRecordType || record.Type == AdminGrantReversalBillingRecordType {
+		record.ProviderLabel = record.TypeLabel
+	}
 	if cachedLabel := buildCachedLocalProviderLabel(record.Provider, record.UnitPriceSnapshot); cachedLabel != "" {
 		record.ProviderLabel = cachedLabel
 	}
@@ -1243,6 +1250,11 @@ func billingRecordExpenseKey(row BillingRecordListItem) (billingSearchGroupKey, 
 	return billingSearchGroupKey{UserID: row.UserID, RequestID: strings.TrimSpace(row.RequestID)}, true
 }
 
+// SQL TRIM treats only spaces as whitespace by default. Some imported
+// statements include tabs or line endings around the original type. Use
+// one expression for the type filter and the aggregate on all three dialects.
+const statementTypeSQL = "TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(billing_records.type, '\t', ' '), '\r', ' '), '\n', ' '), '\v', ' '), '\f', ' '))"
+
 // loadBillingRecordSummary keeps all-page aggregation in SQL. Only scalar sums
 // cross the database boundary; no historical snapshots or per-request maps are
 // loaded into Go. Exact totals still read the matching range in the database.
@@ -1260,7 +1272,7 @@ func loadBillingRecordSummary(db *gorm.DB, operator entity.User, filter BillingR
 			THEN CASE WHEN billing_records.cached_input_tokens > billing_records.input_tokens
 				THEN billing_records.input_tokens ELSE billing_records.cached_input_tokens END
 			ELSE 0 END) AS cached_input_tokens`, util.MoneyPrecision).
-		Where("TRIM(billing_records.type) NOT IN ?", nonConsumptionBillingRecordTypes).
+		Where(statementTypeSQL+" NOT IN ?", nonConsumptionBillingRecordTypes).
 		Group(`billing_records.user_id, billing_records.type, billing_records.request_id,
 			CASE WHEN billing_records.type = 'normal_search' AND TRIM(COALESCE(billing_records.request_id, '')) <> ''
 				THEN 0 ELSE billing_records.id END`)
@@ -1327,18 +1339,11 @@ func attachBillingScriptTokenNames(db *gorm.DB, rows []BillingRecordListItem) er
 	return nil
 }
 
-// sumBillingExpenseAmount 累加「支出」金额；充值入账与新用户赠送属于收入，不计入消费。
-//
-// `registration_bonus_clawback` / `registration_bonus_revoked` 方向是支出（钱离开钱包），
-// 但它们是**钱包口径修正**而不是消费，与 `balance_adjustment` 同类：
-// 计入「累计消费金额」会让用户看到「我这一页消费了 X 元」，而其中 X 其实是被追回的赠送。
+// 追回赠金、返佣冲回等也属支出。分页小计和全量 SQL 必须共用非消费类型清单。
 func sumBillingExpenseAmount(rows []BillingRecordListItem) float64 {
 	total := 0.0
 	for _, row := range rows {
-		if row.Direction == "income" || row.Type == balanceAdjustmentBillingRecordType {
-			continue
-		}
-		if row.Type == RegistrationBonusClawbackBillingRecordType || row.Type == registrationBonusRevokedBillingRecordType || row.Type == ReviewRebateClawbackBillingType {
+		if row.Direction == "income" || slices.Contains(nonConsumptionBillingRecordTypes, strings.TrimSpace(row.Type)) {
 			continue
 		}
 		if amount := row.Amount; amount > 0 {
@@ -1357,7 +1362,7 @@ func applyBillingRecordFilters(query *gorm.DB, filter BillingRecordListQuery, in
 		query = query.Where("billing_records.request_id = ?", requestID)
 	}
 	if recordType := strings.TrimSpace(filter.Type); recordType != "" {
-		query = query.Where("billing_records.type = ?", recordType)
+		query = query.Where(statementTypeSQL+" = ?", recordType)
 	}
 
 	// 代表行或同请求兄弟明细都必须满足筛选。账单展示会先按 request_id 去重，

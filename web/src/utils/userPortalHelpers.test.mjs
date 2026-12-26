@@ -199,6 +199,10 @@ test('billing record helpers render recharge and search ledger rows', () => {
   assert.equal(buildBillingRecordTypeText({ type: 'script_reservation' }), '脚本预扣');
   assert.equal(buildBillingRecordTypeText({ type: 'script_refund' }), '脚本退款');
   assert.equal(buildBillingRecordTypeText({ type: 'script_activation_purchase' }), '脚本激活码购买');
+  assert.equal(buildBillingRecordTypeText({ type: 'registration_bonus_clawback' }), '新用户赠送追回');
+  assert.equal(buildBillingRecordTypeText({ type: 'recharge_promotion' }), '充值赠送');
+  assert.equal(buildBillingRecordTypeText({ type: 'admin_grant' }), '管理员赠送');
+  assert.equal(buildBillingRecordTypeText({ type: 'admin_grant_reversal' }), '管理员赠送追缴');
   // 邀请返佣（task_doc/70 需求 2）：结算入赠送余额、原订单退款时冲回。
   // 这两条必须有自己的中文名，否则会落到兜底 `return type` 直接显示英文类型。
   assert.equal(buildBillingRecordTypeText({ type: 'referral_rebate' }), '邀请返佣（入赠送余额）');
@@ -208,6 +212,10 @@ test('billing record helpers render recharge and search ledger rows', () => {
   assert.equal(buildBillingRecordSubjectText(search), '搜索题目');
   assert.equal(buildBillingRecordSourceText(search), 'Icodef 题库');
   assert.equal(buildBillingRecordReferenceText(search), 'req-search');
+  for (const prefix of ['admin_grant_reversal_principal_', 'agrp_', 'agrg_', 'ag_']) {
+    const referenceNo = prefix + '2147483647_batch-' + 'L'.repeat(42);
+    assert.equal(buildBillingRecordReferenceText({ referenceNo }), referenceNo);
+  }
   assert.equal(buildBillingRecordAmountText(search), '-¥ 1.25');
 });
 

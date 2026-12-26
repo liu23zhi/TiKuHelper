@@ -157,7 +157,7 @@ type AdminGrantReverseResult struct {
 	// GiftRecordID / PrincipalRecordID 为 0 表示**这一笔金额为 0、按约定没有写流水**（118 §5.4）。
 	GiftRecordID      int32
 	PrincipalRecordID int32
-	// Skipped 表示两笔流水都已存在（同一 anchor 重放），本次没有任何资金动作。
+	// Skipped 表示同一锚点已足额追缴，本次无需再动余额。单笔也可能已足额。
 	Skipped bool
 }
 
@@ -208,15 +208,15 @@ func BuildAdminGrantAnchor(batchID string) string {
 
 // AdminGrantRequestID 是赠送流水的 request_id，同时是**持久幂等锚点**。
 //
-// 形态：`admin_grant_<userID>_<anchor>`。回滚按 `_<anchor>` 后缀反查该批次的全部赠送行，
+// 保留 `<userID>_<anchor>` 尾部。回滚按 `_<anchor>` 后缀反查该批次的全部赠送行，
 // 因此 anchor 里**不允许出现下划线**（batch-xxx / single-xxx 都只有短横线）。
 func AdminGrantRequestID(userID int32, anchor string) string {
-	return fmt.Sprintf("%s_%d_%s", AdminGrantBillingRecordType, userID, anchor)
+	return grantID.requestID(userID, anchor)
 }
 
 // AdminGrantReversalGiftRequestID 是回滚「赠金部分」流水的 request_id。
 func AdminGrantReversalGiftRequestID(userID int32, anchor string) string {
-	return fmt.Sprintf("%s_gift_%d_%s", AdminGrantReversalBillingRecordType, userID, anchor)
+	return giftReversalID.requestID(userID, anchor)
 }
 
 // AdminGrantReversalPrincipalRequestID 是回滚「本金部分」流水的 request_id。
@@ -224,7 +224,7 @@ func AdminGrantReversalGiftRequestID(userID int32, anchor string) string {
 // ⚠️ 必须与赠金那笔**分开**（118-*.md §5.3）：共用的话，「赠金笔已存在」会让本金笔
 // 一起被跳过，而上一次可能恰好在本金步之前中断 —— 那部分钱就永久追不回来了。
 func AdminGrantReversalPrincipalRequestID(userID int32, anchor string) string {
-	return fmt.Sprintf("%s_principal_%d_%s", AdminGrantReversalBillingRecordType, userID, anchor)
+	return principalReversalID.requestID(userID, anchor)
 }
 
 // normalizeAdminGrantAmount 校验并取整赠送/追缴金额。
@@ -302,10 +302,20 @@ func adminGrantInTx(tx *gorm.DB, req AdminGrantRequest, anchor string, amount fl
 	requestID := AdminGrantRequestID(req.UserID, anchor)
 	result.RequestID = requestID
 
+	// 先锁钱包再查流水，避免并发等待者在加锁之前读到旧的事务快照。
+	var user entity.User
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, req.UserID).Error; err != nil {
+		return err
+	}
+
 	// ① 持久幂等：该 anchor 已赠送过 → 直接返回历史值，不动任何余额。
-	if existing, found, err := loadAdminGrantRecord(tx, requestID); err != nil {
+	if existing, found, err := grantID.find(tx, req.UserID, anchor); err != nil {
 		return err
 	} else if found {
+		if existing.Amount != amount {
+			return ErrIdempotencyConflict
+		}
+		result.RequestID = existing.RequestID
 		result.AlreadyGranted = true
 		result.UserID = existing.UserID
 		result.Amount = util.RoundMoney(existing.Amount)
@@ -319,10 +329,6 @@ func adminGrantInTx(tx *gorm.DB, req AdminGrantRequest, anchor string, amount fl
 		return nil
 	}
 
-	var user entity.User
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, req.UserID).Error; err != nil {
-		return err
-	}
 	if err := ensureAdminGrantUserAvailable(user); err != nil {
 		return err
 	}
@@ -437,24 +443,6 @@ func ensureAdminGrantUserAvailable(user entity.User) error {
 	return nil
 }
 
-// loadAdminGrantRecord 按 request_id 取赠送流水（持久幂等层）。
-func loadAdminGrantRecord(tx *gorm.DB, requestID string) (entity.BillingRecord, bool, error) {
-	var record entity.BillingRecord
-	if strings.TrimSpace(requestID) == "" {
-		return record, false, nil
-	}
-	err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
-		Where("request_id = ? AND type = ?", requestID, AdminGrantBillingRecordType).
-		Order("id asc").First(&record).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return record, false, nil
-	}
-	if err != nil {
-		return record, false, err
-	}
-	return record, true, nil
-}
-
 // parseGiftSnapshot 从 key=value 快照里取赠金桶前后值。
 //
 // ⚠️ 用 ExtractBillingSnapshotField 而不是 parseBillingSnapshotPairs：本仓的
@@ -520,6 +508,10 @@ func AdminGrantReverse(db *gorm.DB, req AdminGrantReverseRequest) (AdminGrantRev
 	if err != nil {
 		return result, err
 	}
+	// 追缴必须复用原业务标识，缺省时生成新编号会让每次重试都重新扣款。
+	if strings.TrimSpace(req.Anchor) == "" {
+		return result, fmt.Errorf("%w：追缴必须提供原赠送的业务标识（anchor）", ErrInvalidAdminGrant)
+	}
 	anchor, err := normalizeAdminGrantAnchor(req.Anchor)
 	if err != nil {
 		return result, err
@@ -540,80 +532,78 @@ func adminGrantReverseInTx(tx *gorm.DB, req AdminGrantReverseRequest, anchor str
 	result.UserID = req.UserID
 	result.Expected = amount
 
-	giftRecord, giftDone, err := loadAdminGrantReversalRecord(tx, giftRequestID)
-	if err != nil {
-		return err
-	}
-	principalRecord, principalDone, err := loadAdminGrantReversalRecord(tx, principalRequestID)
-	if err != nil {
-		return err
-	}
-
+	// 在同一用户锁内判重。尤其是 MySQL 的可重复读，先普通查询再等待用户锁
+	// 会让后续查流水仍看不到前一笔已提交的追缴。
 	var user entity.User
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, req.UserID).Error; err != nil {
 		return err
 	}
+	giftRecord, giftDone, err := giftReversalID.find(tx, req.UserID, anchor)
+	if err != nil {
+		return err
+	}
+	principalRecord, principalDone, err := principalReversalID.find(tx, req.UserID, anchor)
+	if err != nil {
+		return err
+	}
 	balanceBefore := util.RoundMoney(user.Balance)
 	giftBefore := util.RoundMoney(user.GiftBalance)
+	result.GiftRecordID, result.PrincipalRecordID = giftRecord.ID, principalRecord.ID
 
-	if giftDone && principalDone {
-		// 两笔都在：整笔已追缴完，本次零资金动作（同一 anchor 重放必然走到这里）。
-		result.Skipped = true
-		result.FromGift = util.RoundMoney(giftRecord.Amount)
-		result.FromBalance = util.RoundMoney(principalRecord.Amount)
-		result.Shortfall = util.RoundMoney(amount - result.FromGift)
-		result.BalanceBefore = balanceBefore
-		result.BalanceAfter = balanceBefore
-		result.GiftBefore = giftBefore
-		result.GiftAfter = giftBefore
-		result.GiftRecordID = giftRecord.ID
-		result.PrincipalRecordID = principalRecord.ID
-		return nil
-	}
-
-	// ① 赠金部分。
-	//
-	// 若赠金笔已写过，赠金桶**已经**被扣过了，这里绝不能再扣一次
-	// （重放场景下 giftBefore 就是扣后的值，再算一遍会把本金也扣穿）。
-	fromGift := util.RoundMoney(giftRecord.Amount)
-	giftAfter := giftBefore
-	shortfall := util.RoundMoney(amount - fromGift)
-	if !giftDone {
-		var plannedGiftAfter float64
-		fromGift, shortfall, plannedGiftAfter, _ = planAdminGrantReversal(balanceBefore, giftBefore, amount)
-		giftAfter = plannedGiftAfter
-	}
-
-	// ② 本金部分：不设上限，允许变负。同理，本金笔已写过就不再重复扣。
-	fromBalance := util.RoundMoney(principalRecord.Amount)
-	balanceAfter := balanceBefore
-	if !principalDone {
-		fromBalance = shortfall
-		balanceAfter = util.RoundMoney(balanceBefore - shortfall)
-	}
-
-	// applied 表示本次真的动了钱。它是 Skipped 的唯一判据：
-	// 「赠金笔已写、且没有任何差额需要走本金」也是完整追缴完毕（金额为 0 的那笔本来就不写）。
-	applied := (!giftDone && fromGift > 0) || (!principalDone && fromBalance > 0)
-	if !applied {
-		// 纯重放：一个字节都没动，连审计日志也不写（否则每次轮询式重试都会留下一条
-		// 「管理员追缴了 0 元」的噪音记录，掩盖真实操作）。
-		result.FromGift = fromGift
-		result.FromBalance = fromBalance
-		result.Shortfall = util.RoundMoney(amount - fromGift)
-		result.BalanceBefore = balanceBefore
-		result.BalanceAfter = balanceBefore
-		result.GiftBefore = giftBefore
-		result.GiftAfter = giftBefore
-		result.Skipped = true
-		if giftDone {
-			result.GiftRecordID = giftRecord.ID
+	// 金额为零的部分没有流水。只要历史实扣合计已经足额，单桶也代表完成。
+	// 严禁按重试时的余额重新分配已经扣过的本金或赠金。
+	var fromGift, fromBalance, giftAfter, balanceAfter float64
+	if giftDone || principalDone {
+		fromGift, fromBalance = util.RoundMoney(giftRecord.Amount), util.RoundMoney(principalRecord.Amount)
+		hasExpected := false
+		for _, row := range []entity.BillingRecord{giftRecord, principalRecord} {
+			if row.ID == 0 {
+				continue
+			}
+			if row.Amount <= 0 || row.Amount != util.RoundMoney(row.Amount) {
+				return ErrIdempotencyConflict
+			}
+			present, err := checkGrantSnapshotAmount(row.UnitPriceSnapshot, "expected", amount)
+			if err != nil {
+				return err
+			}
+			hasExpected = hasExpected || present
 		}
-		if principalDone {
-			result.PrincipalRecordID = principalRecord.ID
+		deducted := util.RoundMoney(fromGift + fromBalance)
+		if deducted == amount {
+			result.Skipped = true
+			result.FromGift, result.FromBalance, result.Shortfall = fromGift, fromBalance, fromBalance
+			result.BalanceBefore, result.BalanceAfter = balanceBefore, balanceBefore
+			result.GiftBefore, result.GiftAfter = giftBefore, giftBefore
+			return nil
 		}
-		return nil
+		// 本金笔是最后一步。只有明确记载预期金额的赠金笔可以续补尚未扣的本金；
+		// 对金额冲突、凭据不足的历史记录保持原状，交由管理员核对。
+		if principalDone || deducted > amount || !hasExpected {
+			return ErrIdempotencyConflict
+		}
+		fromBalance = util.RoundMoney(amount - fromGift)
+		if _, err := checkGrantSnapshotAmount(giftRecord.UnitPriceSnapshot, "shortfall", fromBalance); err != nil {
+			return err
+		}
+		giftAfter, balanceAfter = giftBefore, util.RoundMoney(balanceBefore-fromBalance)
+	} else {
+		fromGift, fromBalance, giftAfter, balanceAfter = planAdminGrantReversal(balanceBefore, giftBefore, amount)
 	}
+	// Historical standalone adjustments may lack a grant row. When the
+	// original grant is identifiable, never charge more than its full value
+	// (including the part that may have paid off an earlier debt).
+	if grant, found, err := grantID.find(tx, req.UserID, anchor); err != nil {
+		return err
+	} else if found {
+		if _, err := normalizeAdminGrantAmount(grant.Amount); err != nil {
+			return ErrIdempotencyConflict
+		}
+		if amount > grant.Amount {
+			return fmt.Errorf("%w：追缴金额不能超过原赠送金额", ErrInvalidAdminGrant)
+		}
+	}
+	shortfall := fromBalance
 	if giftAfter != giftBefore || balanceAfter != balanceBefore {
 		if err := tx.Model(&entity.User{}).Where("id = ?", user.ID).Updates(map[string]any{
 			"balance":      balanceAfter,
@@ -646,12 +636,10 @@ func adminGrantReverseInTx(tx *gorm.DB, req AdminGrantReverseRequest, anchor str
 			return err
 		}
 		result.GiftRecordID = record.ID
-	} else if giftDone {
-		result.GiftRecordID = giftRecord.ID
 	}
 
 	// ④ 本金笔：同样金额为 0 不写。
-	if !principalDone && fromBalance > 0 {
+	if fromBalance > 0 {
 		record := entity.BillingRecord{
 			UserID:           user.ID,
 			Type:             AdminGrantReversalBillingRecordType,
@@ -672,8 +660,6 @@ func adminGrantReverseInTx(tx *gorm.DB, req AdminGrantReverseRequest, anchor str
 			return err
 		}
 		result.PrincipalRecordID = record.ID
-	} else if principalDone {
-		result.PrincipalRecordID = principalRecord.ID
 	}
 
 	before, _ := json.Marshal(map[string]any{
@@ -698,29 +684,18 @@ func adminGrantReverseInTx(tx *gorm.DB, req AdminGrantReverseRequest, anchor str
 	result.BalanceAfter = balanceAfter
 	result.GiftBefore = giftBefore
 	result.GiftAfter = giftAfter
-	// skipped 的语义是「本次没有产生任何新的资金动作」，它必须由 applied 决定而不是
-	// 由「两笔都判重」决定 —— 否则「赠金笔已写、本金差额为 0」的完整追缴会被误报成
-	// 未跳过（实测：重放时 skipped=false，而实际上一个字节都没动）。
-	result.Skipped = !applied
 	return nil
 }
 
-// loadAdminGrantReversalRecord 按 request_id 取回滚流水（两笔各用各的键）。
-func loadAdminGrantReversalRecord(tx *gorm.DB, requestID string) (entity.BillingRecord, bool, error) {
-	var record entity.BillingRecord
-	if strings.TrimSpace(requestID) == "" {
-		return record, false, nil
+func checkGrantSnapshotAmount(snapshot, field string, want float64) (bool, error) {
+	raw, err := grantSnapshotField(snapshot, field)
+	if err != nil || raw == "" {
+		return false, err
 	}
-	err := tx.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
-		Where("request_id = ? AND type = ?", requestID, AdminGrantReversalBillingRecordType).
-		Order("id asc").First(&record).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return record, false, nil
+	if value, err := strconv.ParseFloat(raw, 64); err != nil || value != want {
+		return false, ErrIdempotencyConflict
 	}
-	if err != nil {
-		return record, false, err
-	}
-	return record, true, nil
+	return true, nil
 }
 
 // buildAdminGrantReversalGiftRemark 拼赠金笔备注。

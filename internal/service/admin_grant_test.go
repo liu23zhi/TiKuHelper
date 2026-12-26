@@ -44,6 +44,11 @@ func newAdminGrantTestDB(t *testing.T) *gorm.DB {
 	dsn := util.SQLiteConcurrentDSN(
 		"file:admin-grant-" + strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()) +
 			"-" + strconv.FormatInt(adminGrantDBSeq.Add(1), 10) + "?mode=memory&cache=shared")
+	return newAdminGrantDBWithDSN(t, dsn)
+}
+
+func newAdminGrantDBWithDSN(t *testing.T, dsn string) *gorm.DB {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("open test db: %v", err)

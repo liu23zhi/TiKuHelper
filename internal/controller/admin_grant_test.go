@@ -158,6 +158,19 @@ func TestAdminGrantHandlerReportsShortfallColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, raw := range []string{
+		`{"amount":2}`, `{"amount":2,"anchor":null}`,
+		`{"amount":2,"anchor":""}`, `{"amount":2,"anchor":" \t　"}`,
+	} {
+		ctx, recorder := adminGrantTestContext(t, http.MethodPost, "/admin/user/2/grant-reversal", raw,
+			gin.Params{{Key: "id", Value: "2"}})
+		ctx.Set("user", &admin)
+		AdminGrantReverse(ctx)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("invalid reversal %s: %d %s", raw, recorder.Code, recorder.Body.String())
+		}
+	}
+
 	ctx, recorder := adminGrantTestContext(t, http.MethodPost, "/admin/user/2/grant-reversal",
 		`{"amount":10,"anchor":"batch-handler","reason":"撤销"}`,
 		gin.Params{{Key: "id", Value: "2"}})

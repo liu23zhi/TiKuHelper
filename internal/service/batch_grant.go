@@ -21,7 +21,7 @@ import (
 //
 // 批次状态**全部从 billing_records 反推**：
 //
-//	该批次送了谁   request_id = 'admin_grant_<uid>_<anchor>'
+//	该批次送了谁   request_id 中的用户 ID 和批次锚点
 //	送了多少       amount
 //	谁失败了       「名单里有、但账单里没有」
 //
@@ -713,31 +713,39 @@ func batchGrantGrantedUserIDsWithDB(db *gorm.DB, batchID string) (map[int32]stru
 	return done, nil
 }
 
-// loadBatchGrantRecordsWithDB 取某批次的全部赠送流水。
-//
-// 用 `suffix` 匹配而不是 `LIKE prefix%`：request_id 的形态是
-// `admin_grant_<uid>_<anchor>`，anchor 在**尾部**（prefix 里的 uid 是变量）。
-//
-// ⚠️ 两层防护，缺一层批次边界都会失真：
-//
-//  1. **白名单校验 batchID**（normalizeAdminGrantAnchor）：`_` `%` `\` 都不允许出现。
-//     放在这里而不是只放在 BatchGrantExecute —— 本函数有 3 个调用方
-//     （Execute / Progress / Rollback），只在 Execute 校验会让另外两个入口
-//     把带 `%` 的批次号直接拼进 LIKE。
-//  2. **转义 `_` 并声明 ESCAPE**：`_` 在 LIKE 里是单字符通配符，不转义时
-//     `%_batch-7f3a` 还会匹配 `admin_grant_21Xbatch-7f3a`。
+// loadBatchGrantRecordsWithDB 兼容旧长编号、紧凑编号和能由快照证实的历史截断。
+// 从固定前缀开始匹配，转义分隔符，避免用反斜杠作为不同 SQL 方言的转义字符。
 func loadBatchGrantRecordsWithDB(db *gorm.DB, batchID string) ([]entity.BillingRecord, error) {
-	trimmedBatchID := strings.TrimSpace(batchID)
-	if _, err := normalizeAdminGrantAnchor(adminGrantAnchorKindBatch + trimmedBatchID); err != nil {
+	anchor := adminGrantAnchorKindBatch + strings.TrimSpace(batchID)
+	if _, err := normalizeAdminGrantAnchor(anchor); err != nil {
 		return nil, fmt.Errorf("%w：批次号只能包含字母、数字与短横线", ErrBatchGrantInvalid)
 	}
-	suffix := strings.ReplaceAll(
-		fmt.Sprintf("_%s%s", adminGrantAnchorKindBatch, trimmedBatchID), "_", `\_`)
+	legacyPattern := grantLikePrefix(grantID.legacy) + "%!_"
+	match := db.Session(&gorm.Session{NewDB: true}).Where("request_id LIKE ? ESCAPE '!'", legacyPattern+anchor).
+		Or("request_id LIKE ? ESCAPE '!'", grantLikePrefix(grantID.compact)+"%!_"+anchor)
+	// 32 位用户 ID 最多十位，只有长锚点才可能在旧库被截断。
+	minAnchor := grantRequestIDLimit - len(grantID.legacy) - 10 - 1
+	if len(anchor) > minAnchor {
+		match = match.Or("LENGTH(request_id) = ? AND request_id LIKE ? ESCAPE '!'", grantRequestIDLimit, legacyPattern+anchor[:minAnchor]+"%")
+	}
 	var records []entity.BillingRecord
-	err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
-		Where(`type = ? AND request_id LIKE ? ESCAPE '\'`, AdminGrantBillingRecordType, "%"+suffix).
-		Order("id asc").Find(&records).Error
-	return records, err
+	if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
+		Select("user_id, request_id, amount, unit_price_snapshot").
+		Where("type = ?", AdminGrantBillingRecordType).Where(match).
+		Order("id asc").Find(&records).Error; err != nil {
+		return nil, err
+	}
+	matched := records[:0]
+	for _, record := range records {
+		actual, err := grantID.storedAnchor(record)
+		if err != nil {
+			return nil, err
+		}
+		if actual == anchor {
+			matched = append(matched, record)
+		}
+	}
+	return matched, nil
 }
 
 // countBatchGrantRecordsWithDB 返回批次的赠送人数与金额合计。

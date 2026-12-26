@@ -19,9 +19,8 @@ import {
 
 // ─────────────────────── 类型取值（B1-4 / B3）───────────────────────
 
-test('账单类型取值恰好是后端真实写入的 9 个，不含自造值', () => {
-  // 这 9 个值来自 BillingRecordList 原有 typeOptions，并与后端
-  // internal/service/billing_record.go 里真实写入的 type 一一对应。
+test('账单筛选覆盖已写入的消费、充值、赠送及追回类型', () => {
+  // 对照后端 internal/service/billing_record.go 真实写入的 type。
   // 写字面量（而不是引用常量自比）是为了让「有人改错了其中一个」必然变红 ——
   // 期望值若也从同一常量取，常量漂移时两侧同步漂移，断言恒真。
   assert.deepEqual([...BILLING_RECORD_TYPE_VALUES], [
@@ -35,8 +34,12 @@ test('账单类型取值恰好是后端真实写入的 9 个，不含自造值',
     'review_rebate_clawback',
     'script_reservation',
     'script_refund',
+    'admin_grant',
+    'admin_grant_reversal',
+    'recharge_promotion',
+    'registration_bonus_clawback',
+    'script_activation_purchase',
   ])
-  assert.equal(BILLING_RECORD_TYPE_VALUES.length, 10, '包含独立的评价返现追缴类型')
   // 选项与取值必须一一对应：多一个选项就是自造值，少一个就是漏筛。
   assert.deepEqual(BILLING_TYPE_OPTIONS.map(option => option.value), [...BILLING_RECORD_TYPE_VALUES])
 })
@@ -54,6 +57,11 @@ test('类型选项文案与页面原有文案逐条一致', () => {
     'review_rebate_clawback=评价返现追缴',
     'script_reservation=脚本预扣',
     'script_refund=脚本退款',
+    'admin_grant=管理员赠送',
+    'admin_grant_reversal=管理员赠送追缴',
+    'recharge_promotion=充值赠送',
+    'registration_bonus_clawback=新用户赠送追回',
+    'script_activation_purchase=脚本激活码购买',
   ])
 })
 

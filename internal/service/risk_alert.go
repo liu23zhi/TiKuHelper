@@ -60,8 +60,7 @@ var (
 // 三条欠款规则依赖的账单形态（118 §5.2）：批量回滚分两笔记账，
 // 只有 principal 那一笔能把余额扣成负数（赠金桶下限 0，扣不出欠款）。
 const (
-	riskBatchReversalBillingType      = "admin_grant_reversal"
-	riskBatchReversalPrincipalPrefix  = "admin_grant_reversal_principal_"
+	riskBatchReversalBillingType      = AdminGrantReversalBillingRecordType
 	riskBatchReversalInspectionWindow = 24 * time.Hour
 	riskIndebtedUserScanLimit         = 500
 	riskSystemDebtWindow              = 24 * time.Hour
@@ -2717,7 +2716,7 @@ func collectUserDebtCandidates(db *gorm.DB, rule entity.RiskRule, now time.Time)
 // collectBatchDebtCandidates 收集「单批次回滚产生的欠款 >= 阈值」的命中（118 §2.4 触发 2）。
 //
 // 数据源是 billing_records 里批量回滚的**本金**那一笔（118 §5.2）：
-// request_id 形如 `admin_grant_reversal_principal_<uid>_<batchId>`。
+// 本金流水同时兼容原始与紧凑前缀。
 //
 // 「这一笔产生了多少欠款」用账前的欠款与账后的欠款之差算，而不是直接看 amount：
 //
@@ -2735,8 +2734,10 @@ func collectBatchDebtCandidates(db *gorm.DB, rule entity.RiskRule, now time.Time
 	}
 	var records []entity.BillingRecord
 	if err := db.Session(&gorm.Session{NewDB: true}).
-		Where("type = ? AND request_id LIKE ? AND created_at >= ?",
-			riskBatchReversalBillingType, riskBatchReversalPrincipalPrefix+"%", now.Add(-riskBatchReversalInspectionWindow)).
+		Select("user_id, request_id, balance_before, balance_after, CASE WHEN LENGTH(request_id) = ? THEN unit_price_snapshot ELSE '' END AS unit_price_snapshot", grantRequestIDLimit).
+		Where("type = ? AND created_at >= ? AND (request_id LIKE ? ESCAPE '!' OR request_id LIKE ? ESCAPE '!')",
+			riskBatchReversalBillingType, now.Add(-riskBatchReversalInspectionWindow),
+			grantLikePrefix(principalReversalID.legacy)+"%", grantLikePrefix(principalReversalID.compact)+"%").
 		Order("id ASC").
 		Find(&records).Error; err != nil {
 		return nil, err
@@ -2748,6 +2749,14 @@ func collectBatchDebtCandidates(db *gorm.DB, rule entity.RiskRule, now time.Time
 	batches := map[string]*batchAggregate{}
 	for _, record := range records {
 		batchID := riskBatchIDFromRequestID(record.RequestID)
+		if len(record.RequestID) == grantRequestIDLimit && strings.HasPrefix(record.RequestID, principalReversalID.legacy) {
+			// 不把共用前缀、缺少批次证据的历史截断流水合成一笔告警。
+			if anchor, err := principalReversalID.storedAnchor(record); err == nil {
+				batchID = anchor
+			} else {
+				continue
+			}
+		}
 		if batchID == "" {
 			continue
 		}
@@ -2897,10 +2906,12 @@ func riskDefaultThreshold(ruleID string) float64 {
 // 三段式是幂等键契约；猜错会把两个批次合成一个，产生假告警。
 func riskBatchIDFromRequestID(requestID string) string {
 	trimmed := strings.TrimSpace(requestID)
-	if !strings.HasPrefix(trimmed, riskBatchReversalPrincipalPrefix) {
-		return ""
+	rest, ok := strings.CutPrefix(trimmed, principalReversalID.legacy)
+	if !ok {
+		if rest, ok = strings.CutPrefix(trimmed, principalReversalID.compact); !ok {
+			return ""
+		}
 	}
-	rest := strings.TrimPrefix(trimmed, riskBatchReversalPrincipalPrefix)
 	separator := strings.Index(rest, "_")
 	if separator <= 0 || separator == len(rest)-1 {
 		return ""

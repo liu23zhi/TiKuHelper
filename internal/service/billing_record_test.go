@@ -1513,3 +1513,90 @@ func TestListBillingRecordsWithDBUsesProviderLabelAsAnswerSourceForRemoteSearch(
 		t.Fatalf("expected remote answer source label Icodef 题库, got %q", result.Data[0].AnswerSourceLabel)
 	}
 }
+
+func TestBillingWalletChangesDoNotInflateConsumption(t *testing.T) {
+	db := newAdminGrantTestDB(t)
+	if err := db.AutoMigrate(&entity.AccessToken{}); err != nil {
+		t.Fatal(err)
+	}
+	admin := seedAdminGrantAdmin(t, db)
+	user := seedAdminGrantUser(t, db, 2, "bill-owner", 0, 0)
+	if _, err := AdminGrant(db, AdminGrantRequest{Operator: admin, UserID: user.ID, Amount: 2, Anchor: "grant-bills"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AdminGrantReverse(db, AdminGrantReverseRequest{Operator: admin, UserID: user.ID, Amount: 2, Anchor: "grant-bills"}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []entity.BillingRecord{
+		{UserID: user.ID, Type: rechargePromotionBillingRecordType, Amount: 8},
+		{UserID: user.ID, Type: RegistrationBonusClawbackBillingRecordType, Amount: 3},
+		{UserID: user.ID, Type: ScriptActivationPurchaseBillingType, Amount: 1.25},
+		{UserID: user.ID, Type: ReferralRebateReversalBillingRecordType, Amount: 2},
+		{UserID: user.ID, Type: normalSearchBillingRecordType, Amount: 0.5, RequestID: "paid-search"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []entity.User{user, admin} {
+		for _, tc := range []struct {
+			kind, label, direction string
+			consumed               float64
+		}{
+			{AdminGrantBillingRecordType, "管理员赠送", "income", 0},
+			{AdminGrantReversalBillingRecordType, "管理员赠送追缴", "expense", 0},
+			{ReferralRebateReversalBillingRecordType, "邀请返佣冲回", "expense", 0},
+			{rechargePromotionBillingRecordType, "充值赠送", "income", 0},
+			{RegistrationBonusClawbackBillingRecordType, "新用户赠送追回", "expense", 0},
+			{ScriptActivationPurchaseBillingType, "脚本激活码购买", "expense", 1.25},
+		} {
+			result, err := ListBillingRecordsWithDB(db, actor, BillingRecordListQuery{Type: tc.kind}, 1, 10)
+			if err != nil || result.Total != 1 || len(result.Data) != 1 {
+				t.Fatalf("%s filter %s: got %d, err=%v", actor.Role, tc.kind, result.Total, err)
+			}
+			row := result.Data[0]
+			if row.Type != tc.kind || row.TypeLabel != tc.label || row.Direction != tc.direction ||
+				result.Summary.CurrentPageAmount != tc.consumed || result.Summary.TotalAmount != tc.consumed {
+				t.Fatalf("%s %s: got label=%s direction=%s amounts=%+v", actor.Role, tc.kind, row.TypeLabel, row.Direction, result.Summary)
+			}
+			if row.Provider == "admin" && (row.Subject != tc.label || row.ProviderLabel != tc.label) {
+				t.Fatalf("untranslated grant row: %q / %q", row.Subject, row.ProviderLabel)
+			}
+		}
+		for i, want := range []float64{0.5, 1.25, 0, 0} {
+			result, err := ListBillingRecordsWithDB(db, actor, BillingRecordListQuery{}, i+1, 2)
+			if err != nil || result.Total != 7 || result.Summary.CurrentPageAmount != want || result.Summary.TotalAmount != 1.75 {
+				t.Fatalf("%s mixed page %d: amount=%+v total=%d err=%v", actor.Role, i+1, result.Summary, result.Total, err)
+			}
+		}
+	}
+}
+
+func TestBillingSummaryTrimsLegacyTypeWhitespace(t *testing.T) {
+	db := newAdminGrantTestDB(t)
+	if err := db.AutoMigrate(&entity.AccessToken{}); err != nil {
+		t.Fatal(err)
+	}
+	admin := seedAdminGrantAdmin(t, db)
+	user := seedAdminGrantUser(t, db, 2, "legacy-billing", 5, 0)
+	rows := []entity.BillingRecord{
+		{UserID: user.ID, Type: "\tadmin_grant\t", Amount: 2},
+		{UserID: user.ID, Type: "\r\n referral_rebate_reversal \t", Amount: 2},
+		{UserID: user.ID, Type: "\tadmin_grant_reversal ", Amount: 2},
+		{UserID: user.ID, Type: ScriptActivationPurchaseBillingType, Amount: 1.25},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []entity.User{admin, user} {
+		for _, kind := range []string{"", AdminGrantBillingRecordType, ReferralRebateReversalBillingRecordType, AdminGrantReversalBillingRecordType} {
+			result, err := ListBillingRecordsWithDB(db, actor, BillingRecordListQuery{Type: kind}, 1, 10)
+			want, n := 0.0, 1
+			if kind == "" {
+				want, n = 1.25, 4
+			}
+			if err != nil || len(result.Data) != n || result.Summary.CurrentPageAmount != want || result.Summary.TotalAmount != want {
+				t.Fatalf("actor=%s kind=%q rows=%d summary=%+v err=%v", actor.Role, kind, len(result.Data), result.Summary, err)
+			}
+		}
+	}
+}

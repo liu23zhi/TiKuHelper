@@ -240,9 +240,10 @@ export function buildBillingRecordTypeText(record) {
   if (type === 'review_rebate_clawback') {
     return '评价返现追缴'
   }
-  if (type === 'registration_bonus_clawback') {
-    return '新用户赠送追缴'
-  }
+  if (type === 'registration_bonus_clawback') return '新用户赠送追回'
+  if (type === 'admin_grant') return '管理员赠送'
+  if (type === 'admin_grant_reversal') return '管理员赠送追缴'
+  if (type === 'recharge_promotion') return '充值赠送'
   return type || '题目消费'
 }
 
