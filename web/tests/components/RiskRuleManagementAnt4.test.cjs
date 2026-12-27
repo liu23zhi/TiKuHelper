@@ -10,7 +10,7 @@ const axios = require('axios')
 const currentUser = require('../../src/utils/currentUser.js')
 
 const originalAdapter = axios.defaults.adapter
-let records, calls, holdSave, failSave, thresholdValue, configValue, holdThreshold
+let records, calls, holdSave, failSave, thresholdValue, configValue, holdThreshold, intercept
 const wrappers = [], routers = []
 const builtin = () => ({ ruleId: 'debt_user', name: '用户欠费', type: 'debt_user', source: 'builtin', threshold: 10, unit: '元', enabled: true, severity: 'medium', description: '内置默认', throttleSeconds: 60, updatedAt: '2026-11-20T08:00:00Z', updatedBy: 1 })
 const custom = () => ({ ...builtin(), ruleId: 'custom_demo', name: '自定义欠费', source: 'custom', threshold: 25, description: '自定义说明', updatedBy: 7 })
@@ -18,6 +18,8 @@ const response = (config, data, status = 200) => ({ config, data, status, header
 axios.defaults.adapter = async config => {
   const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
   calls.push({ method: config.method, url: config.url, body })
+  const override = intercept?.(config, body)
+  if (override) return override
   if (config.url === '/api/risk/alerts') return response(config, { data: [], total: 0, page: 1, pageSize: 20 })
   if (config.url === '/api/risk/webhook') return response(config, { data: { enabled: false, configured: false, webhookUrl: '', preview: '', mentionedList: [] } })
   const threshold = () => ({ key: 'risk_rule_debt_user_threshold', ruleId: 'debt_user', label: '用户欠费阈值', value: thresholdValue, defaultValue: 10, unit: '元', configured: true })
@@ -68,7 +70,8 @@ axios.defaults.adapter = async config => {
 const RiskAdmin = require('../../src/pages/RiskAdmin/index.vue')
 
 async function settle() { await nextTick(); await flushPromises(); await nextTick(); await flushPromises() }
-async function openPage(otherRules = true, ruleRecords = [builtin(), custom()]) {
+async function openPage(otherRules = true, ruleRecords = [builtin(), custom()], override = null) {
+  intercept = override
   records = ruleRecords; calls = []; holdSave = holdThreshold = null; failSave = ''; thresholdValue = 10; configValue = 'AS15169'
   currentUser.setStoredCurrentUser({ id: 7, role: 'admin', username: 'synthetic-admin' })
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: RiskAdmin }] })
@@ -92,6 +95,153 @@ afterEach(async () => {
   await settle(); document.body.replaceChildren()
 })
 after(() => { axios.defaults.adapter = originalAdapter })
+
+test('告警级别参与服务端查询，筛选或翻页失败时保留旧行、统计和实际筛选范围', async () => {
+  let fail = false
+  const queries = []
+  const wrapper = await openPage(false, [], config => {
+    if (config.url !== '/api/risk/alerts') return
+    const { page, pageSize, severity } = config.params
+    queries.push(config.params)
+    if (fail) return response(config, { message: 'fixture' }, 400)
+    const data = [{ id: page, severity: severity || 'low', ruleId: 'debt_user', subjectKey: '记录-' + page }]
+    return response(config, { data, total: 41, page, pageSize })
+  })
+  await wrapper.get('button[data-risk-nav="alerts"]').trigger('click'); await settle()
+  assert.ok(wrapper.find('label[for$="-severity"]').exists())
+  const level = wrapper.findAllComponents(Antd.Select).find(select => select.classes().includes('filter-level'))
+  level.vm.$emit('update:value', 'high'); await settle()
+  assert.equal(wrapper.vm.alertFilters.severity, 'high')
+  await wrapper.get('form.filter-form').trigger('submit'); await settle()
+  assert.deepEqual(queries.at(-1), { severity: 'high', page: 1, pageSize: 20 })
+  assert.match(wrapper.get('.risk-summary').text(), /本页高级别\s*1/)
+  await wrapper.vm.onTableChange({ current: 2, pageSize: 20 }); await settle()
+  assert.deepEqual(queries.at(-1), { severity: 'high', page: 2, pageSize: 20 })
+  const previousScope = wrapper.vm.alertScopeDescription
+  assert.match(previousScope, /级别：高/)
+  fail = true
+  wrapper.vm.setFilter('severity', 'low')
+  await wrapper.vm.reloadAlerts()
+  assert.deepEqual(queries.at(-1), { severity: 'low', page: 1, pageSize: 20 })
+  await wrapper.vm.onTableChange({ current: 1, pageSize: 50 }); await settle()
+  assert.deepEqual(queries.at(-1), { severity: 'high', page: 1, pageSize: 50 })
+  assert.equal(wrapper.vm.alertFilters.severity, 'low', 'draft remains editable')
+  assert.equal(wrapper.vm.alertScopeDescription, previousScope)
+  assert.equal(wrapper.vm.alertPagination.current, 2)
+  assert.equal(wrapper.vm.alertPagination.pageSize, 20)
+  assert.equal(wrapper.vm.alertPagination.total, 41)
+  assert.match(wrapper.text(), /记录-2/)
+  assert.match(wrapper.vm.alertError, /上次读取/)
+  fail = false
+  await button(wrapper, '刷新告警').trigger('click'); await settle()
+  assert.deepEqual(queries.at(-1), { severity: 'high', page: 2, pageSize: 20 })
+  await wrapper.vm.resetFilters(); await settle()
+  assert.deepEqual(queries.at(-1), { page: 1, pageSize: 20 })
+  assert.equal(wrapper.vm.alertError, '')
+})
+
+test('旧详情请求及告警编号不匹配的响应不能覆盖当前证据或加载错误处置目标', async () => {
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  const wrapper = await openPage(false, [], config => {
+    const id = Number(config.url.match(/^\/api\/risk\/alerts\/(\d+)$/)?.[1])
+    if (config.url.endsWith('/response')) return response(config, { data: { eligible: false, history: [] } })
+    if (id === 1) return delayed.then(() => response(config, { data: { id, subjectKey: '旧证据' } }))
+    if (id) return response(config, { data: { id: id === 3 ? 4 : id, subjectKey: '证据-' + id } })
+  })
+  const pending = wrapper.vm.openDetail({ id: 1 }); await settle()
+  wrapper.vm.closeDetail()
+  await wrapper.vm.openDetail({ id: 2 }); await settle()
+  release(); await pending; await settle()
+  assert.equal(wrapper.vm.detail.id, 2)
+  assert.match(document.body.textContent, /证据-2/)
+  assert.doesNotMatch(document.body.textContent, /旧证据/)
+  await wrapper.vm.openDetail({ id: 3 }); await settle()
+  assert.equal(wrapper.vm.detail, null)
+  assert.ok(wrapper.vm.detailError)
+  assert.deepEqual(calls.filter(call => call.url.endsWith('/response')).map(call => call.url), ['/api/risk/alerts/2/response'])
+})
+
+test('通知配置清除入口可用，写入前可取消，不回显凭据且测试只针对已保存地址', async () => {
+  const wrapper = await openPage(false, [], (config, body) => {
+    if (config.url !== '/api/risk/webhook') return
+    const configured = !body?.clearWebhook
+    return response(config, { data: { enabled: true, configured, webhookUrl: 'hidden-fixture-key',
+      preview: configured ? 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=已配置' : '', mentionedList: ['ops'] } })
+  })
+  await wrapper.get('button[data-risk-nav="global"]').trigger('click'); await settle()
+  assert.equal(wrapper.get('input[type="url"]').element.value, '')
+  assert.doesNotMatch(wrapper.html(), /hidden-fixture-key/)
+  await button(wrapper, '清除风控地址').trigger('click')
+  assert.equal(calls.filter(call => call.method !== 'get').length, 0)
+  await button(wrapper, '发送测试消息').trigger('click'); await settle()
+  assert.equal(calls.filter(call => call.method !== 'get').length, 0)
+  await button(wrapper, '保留风控地址').trigger('click')
+  assert.equal(wrapper.vm.config.clearWebhook, false)
+  assert.equal(button(wrapper, '发送测试消息').attributes('disabled'), undefined)
+  await button(wrapper, '清除风控地址').trigger('click')
+  await wrapper.get('form.risk-config-form').trigger('submit'); await settle()
+  const writes = calls.filter(call => call.method === 'put')
+  assert.deepEqual(writes, [{ method: 'put', url: '/api/risk/webhook',
+    body: { enabled: true, clearWebhook: true, mentionedList: ['ops'] } }])
+  assert.doesNotMatch(wrapper.text(), /清除风控地址/)
+  assert.match(wrapper.get('[data-risk-preview]').text(), /未配置/)
+})
+
+test('切换管理员后不继承告警筛选、旧管理员的详情或通知配置', async () => {
+  let release, first = true
+  const delayed = new Promise(resolve => { release = resolve })
+  const wrapper = await openPage(false, [], config => {
+    if (config.url === '/api/risk/alerts/9') return delayed.then(() => response(config, { data: { id: 9 } }))
+    if (config.url !== '/api/risk/webhook') return
+    if (first) {
+      first = false
+      return delayed.then(() => response(config, { data: { enabled: true, configured: true, mentionedList: ['old'] } }))
+    }
+    return response(config, { data: { enabled: false, configured: false, mentionedList: ['current'] } })
+  })
+  wrapper.vm.setFilter('userId', '38')
+  await wrapper.vm.reloadAlerts()
+  const pending = wrapper.vm.openDetail({ id: 9 }); await settle()
+  currentUser.setStoredCurrentUser({ id: 88, role: 'admin', username: 'next-admin' }); await settle()
+  release(); await pending; await settle()
+  assert.equal(wrapper.vm.detail, null)
+  assert.equal(wrapper.vm.loadingDetail, false)
+  assert.equal(wrapper.vm.detailVisible, false)
+  assert.equal(wrapper.vm.alertFilters.userId, '')
+  assert.equal(wrapper.vm.appliedFilters.userId || '', '')
+  assert.equal(wrapper.vm.config.mentionedList, 'current')
+  assert.equal(wrapper.vm.settings.configured, false)
+  const count = calls.length
+  currentUser.setStoredCurrentUser({ id: 88, role: 'admin', username: 'next-admin', status: 'banned' }); await settle()
+  assert.equal(wrapper.vm.canManage(), false)
+  assert.equal(wrapper.vm.config.mentionedList, '')
+  assert.equal(calls.length, count, 'blocked accounts do not refresh risk data')
+})
+
+test('首次读取失败与未配置可区分，重新读取后才允许使用服务端配置', async () => {
+  let first = true
+  const wrapper = await openPage(false, [], config => {
+    if (config.url === '/api/risk/alerts') return response(config, { data: [], total: null })
+    if (config.url !== '/api/risk/webhook') return
+    if (first) {
+      first = false
+      return response(config, { message: '读取风控配置失败' }, 400)
+    }
+    return response(config, { data: { enabled: false, configured: true, mentionedList: ['current'] } })
+  })
+  await wrapper.get('button[data-risk-nav="alerts"]').trigger('click'); await settle()
+  assert.match(wrapper.get('.risk-summary').text(), /读取失败/)
+  assert.doesNotMatch(wrapper.vm.alertError, /上次读取/)
+  assert.equal(wrapper.vm.hasLoadedAlerts, false)
+  await wrapper.get('button[data-risk-nav="global"]').trigger('click'); await settle()
+  assert.equal(button(wrapper, '保存风控通知设置').attributes('disabled'), '')
+  await button(wrapper, '重新读取通知配置').trigger('click'); await settle()
+  assert.equal(wrapper.vm.config.mentionedList, 'current')
+  assert.equal(wrapper.vm.configError, '')
+  assert.equal(button(wrapper, '保存风控通知设置').attributes('disabled'), undefined)
+  assert.equal(button(wrapper, '发送测试消息').attributes('disabled'), '')
+})
 
 test('new and existing rule editors expose one associated control for each field', async () => {
   const wrapper = await openPage()

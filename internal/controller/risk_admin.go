@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
@@ -155,6 +156,13 @@ func RiskWarningList(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "筛选参数 notified 只能是 true 或 false"})
 		return
 	}
+	severity := strings.TrimSpace(c.Query("severity"))
+	switch severity {
+	case "", entity.RiskSeverityLow, entity.RiskSeverityMedium, entity.RiskSeverityHigh:
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"message": "筛选参数 severity 只能是 low、medium 或 high"})
+		return
+	}
 	createdFrom, fromErr := parseRiskTimeQuery(c.Query("createdFrom"), false)
 	if fromErr != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "创建时间起（createdFrom）格式无效"})
@@ -181,6 +189,7 @@ func RiskWarningList(c *gin.Context) {
 	}
 	result, err := service.RiskWarningList(db, service.RiskWarningFilter{
 		RuleID:      strings.TrimSpace(c.Query("ruleId")),
+		Severity:    severity,
 		UserID:      userID,
 		Notified:    notified,
 		CreatedFrom: createdFrom,

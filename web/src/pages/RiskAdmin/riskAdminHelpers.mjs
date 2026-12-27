@@ -185,6 +185,8 @@ export function describeRiskWebhookState(settings) {
 //
 // 返回空串表示通过。
 export function validateRiskAlertFilters(filters) {
+  const severity = String(filters?.severity ?? '').trim()
+  if (severity && !Object.hasOwn(RISK_SEVERITY_META, severity)) return '告警级别只能是高、中或低'
   const userId = String(filters?.userId ?? '').trim()
   if (userId && !/^[0-9]+$/.test(userId)) return '用户 ID 只能是正整数'
   if (userId && Number(userId) <= 0) return '用户 ID 只能是正整数'
@@ -230,6 +232,8 @@ export function buildRiskAlertListParams(filters, page, pageSize) {
   }
   const ruleId = String(filters?.ruleId ?? '').trim()
   if (ruleId) params.ruleId = ruleId
+  const severity = String(filters?.severity ?? '').trim()
+  if (Object.hasOwn(RISK_SEVERITY_META, severity)) params.severity = severity
   const userId = String(filters?.userId ?? '').trim()
   if (userId) params.userId = userId
   const notified = String(filters?.notified ?? '').trim()
@@ -307,7 +311,8 @@ export function readRiskListBody(response) {
   const body = response?.data
   const items = body?.data
   const total = Number(body?.total)
-  const ok = Number(response?.status) === 200 && Array.isArray(items) && Number.isFinite(total) && total >= 0
+  const ok = Number(response?.status) === 200 && Array.isArray(items) && body?.total != null &&
+    Number.isSafeInteger(total) && total >= 0
   return {
     ok,
     items: ok ? items.filter(item => item && typeof item === 'object').map(item => ({ ...item })) : [],

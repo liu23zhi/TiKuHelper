@@ -61,7 +61,7 @@
           :message="configError"
         />
 
-        <a-form layout="vertical" class="risk-config-form" :on-finish="saveSettings">
+        <a-form layout="vertical" class="risk-config-form" :model="config" @finish="saveSettings">
           <div class="config-grid">
             <a-form-item label="启用风控通知">
               <a-switch
@@ -88,7 +88,7 @@
                 placeholder="输入新地址以替换已保存的风控地址"
                 @update:value="value => setConfig('webhookUrl', value)"
               />
-              <div v-if="config.configured" class="config-address-actions">
+              <div v-if="settings.configured" class="config-address-actions">
                 <span>{{ config.clearWebhook ? '保存后将清除当前风控地址' : '已配置风控机器人' }}</span>
                 <a-button
                   v-if="!config.clearWebhook"
@@ -107,7 +107,7 @@
                 >保留风控地址</a-button>
               </div>
               <div class="field-hint" data-risk-preview>
-                {{ describeRiskWebhookState(settings) }}
+                {{ describeRiskWebhookState(configLoaded ? settings : null) }}
               </div>
             </a-form-item>
 
@@ -129,16 +129,14 @@
               :loading="writing"
               :disabled="!configLoaded || writing"
             >保存风控通知设置</a-button>
-            <a-button
-              :loading="writing"
-              :disabled="!configLoaded || writing"
-              @click="sendTest"
-            >发送测试消息</a-button>
-            <span v-if="config.configured" class="config-hint">当前已配置风控 Webhook</span>
+            <a-button :disabled="!canSendTest" @click="sendTest">发送测试消息</a-button>
+            <a-button v-if="!configLoaded && configError" :loading="loadingConfig" @click="loadConfig">重新读取通知配置</a-button>
+            <span v-if="configLoaded && !writing" class="config-hint">
+              {{ canSendTest ? '测试消息使用已保存的风控通知设置。' : '请先配置并启用风控通知，保存更改后再发送测试消息。' }}
+            </span>
           </a-space>
         </a-form>
 
-        <p v-if="configError" class="filter-error" role="alert">{{ configError }}</p>
         <p v-if="configSuccess" class="config-success" role="status">{{ configSuccess }}</p>
       </ConsolePanel>
 
@@ -324,27 +322,45 @@
           <div class="summary-value">{{ hasLoadedAlerts ? alertsTotal : '--' }} 条</div>
         </div>
         <div>
+          <div class="summary-label">本页高级别</div>
+          <div class="summary-value">{{ hasLoadedAlerts ? highOnPage : '--' }} 条</div>
+        </div>
+        <div>
           <div class="summary-label">本页已推送</div>
-          <div class="summary-value">{{ pushedOnPage }} / {{ alerts.length }}</div>
+          <div class="summary-value">{{ hasLoadedAlerts ? pushedOnPage + ' / ' + alerts.length : '--' }}</div>
         </div>
         <div>
           <div class="summary-label">风控通知状态</div>
-          <div class="summary-value summary-value-sm">{{ settings.configured ? (settings.enabled ? '已启用' : '已配置未启用') : '未配置' }}</div>
+          <div class="summary-value summary-value-sm">{{ notificationStatus }}</div>
         </div>
       </ConsoleSummaryGrid>
 
       <ConsolePanel v-if="section === 'alerts'" title="筛选" description="时间按北京时间计算；结束日期含当天。">
-        <a-form layout="inline" class="filter-form" :on-finish="reloadAlerts">
+        <a-form layout="inline" class="filter-form" :model="alertFilters" @finish="reloadAlerts">
           <a-form-item label="规则" :html-for="fieldId('ruleId')">
             <a-select
               :id="fieldId('ruleId')"
               :value="alertFilters.ruleId"
               :options="ruleOptions"
               allow-clear
+              show-search
+              option-filter-prop="label"
               placeholder="全部规则"
               class="filter-rule"
               :disabled="loadingAlerts"
               @update:value="value => setFilter('ruleId', value)"
+            />
+          </a-form-item>
+          <a-form-item label="告警级别" :html-for="fieldId('severity')">
+            <a-select
+              :id="fieldId('severity')"
+              :value="alertFilters.severity"
+              :options="severityOptions"
+              allow-clear
+              placeholder="全部级别"
+              class="filter-level"
+              :disabled="loadingAlerts"
+              @update:value="value => setFilter('severity', value)"
             />
           </a-form-item>
           <a-form-item label="用户 ID" :html-for="fieldId('userId')">
@@ -357,7 +373,6 @@
               class="filter-user"
               :disabled="loadingAlerts"
               @update:value="value => setFilter('userId', value)"
-              @press-enter="reloadAlerts"
             />
           </a-form-item>
           <a-form-item label="推送状态" :html-for="fieldId('notified')">
@@ -640,7 +655,7 @@ const coreDetectors = [
 ]
 const coreType = type => coreDetectors.some(item => item.type === type)
 const sections = [{ key: 'core', label: '核心保护' }, { key: 'other', label: '其他规则' }, { key: 'shared', label: '类型共享条件' }, { key: 'alerts', label: '告警与处置' }, { key: 'global', label: '全站设置' }]
-const emptyFilters = () => ({ ruleId: undefined, userId: '', notified: undefined, createdFrom: '', createdTo: '' })
+const emptyFilters = () => ({ ruleId: undefined, severity: undefined, userId: '', notified: undefined, createdFrom: '', createdTo: '' })
 const emptyConfig = () => ({ enabled: false, webhookUrl: '', mentionedList: '', clearWebhook: false })
 const emptySettings = () => ({ enabled: false, configured: false, webhookUrl: '', preview: '', mentionedList: [] })
 
@@ -680,6 +695,16 @@ export default {
     const writing = ref(false)
     const configError = ref('')
     const configSuccess = ref('')
+    const notificationStatus = computed(() => {
+      if (!configLoaded.value) return loadingConfig.value ? '读取中' : '读取失败'
+      if (!settings.value.configured) return '未配置'
+      return settings.value.enabled ? '已启用' : '已配置未启用'
+    })
+    // 测试请求只使用服务端已保存的配置，不能把草稿当成测试接收方。
+    const canSendTest = computed(() => configLoaded.value && !loadingConfig.value && !writing.value &&
+      settings.value.configured && settings.value.enabled && config.enabled && !config.clearWebhook &&
+      !String(config.webhookUrl || '').trim() &&
+      formatMentionedInput(config.mentionedList) === formatMentionedInput(settings.value.mentionedList))
 
     // 规则阈值（可写，落库后判定立即生效）
     //
@@ -771,6 +796,7 @@ export default {
     let alive = true
     let mounted = false
     let readVersion = 0
+    let detailReadVersion = 0
     let writeVersion = 0
     let ruleScopeVersion = 0
     let rulesReadVersion = 0
@@ -784,7 +810,7 @@ export default {
       const user = currentUser.value
       const id = Number(user?.id)
       return Number.isSafeInteger(id) && id > 0 && id <= 2147483647 && isAdminUser(user)
-        && !['disabled', '0'].includes(String(user?.status ?? 'enabled'))
+        && !['disabled', 'banned', '0'].includes(String(user?.status ?? 'enabled').trim().toLowerCase())
     }
     const canManage = () => alive && route.path === mountedPath
       && getCurrentUserLogoutEpoch() === mountedLogoutEpoch && validAdmin()
@@ -819,12 +845,14 @@ export default {
     ]
 
     const pushedOnPage = computed(() => alerts.value.filter(row => row?.notified === true).length)
+    const highOnPage = computed(() => alerts.value.filter(row => row.severity === 'high').length)
     const evidenceRows = computed(() => (detail.value ? buildRiskEvidenceRows(detail.value.detail) : []))
 
     const alertScopeDescription = computed(() => {
       const scope = appliedFilters.value
       const parts = [
         scope.ruleId && `规则：${riskRuleLabel(scope.ruleId, '', rules.value)}`,
+        scope.severity && `级别：${riskSeverityMeta(scope.severity).label}`,
         scope.userId && formatAdminUserIdentity(alerts.value.find(row => Number(row.userId) === Number(scope.userId))?.username, scope.userId),
         scope.notified && `推送：${scope.notified === 'true' ? '已推送' : '未推送'}`,
         scope.createdFrom && `起：${scope.createdFrom}`,
@@ -837,34 +865,37 @@ export default {
       : hasLoadedAlerts.value ? '暂无符合条件的风控告警' : '风控告警尚未读取成功'))
 
     // ---- 列表 ----
-    const loadAlerts = async () => {
+    const requestAlerts = async (filters, current, size) => {
       if (!canManage()) return false
       const ticket = ++readVersion
       const owns = () => canManage() && ticket === readVersion
+      const { page, pageSize, ...scope } = buildRiskAlertListParams(filters, current, size)
+      const failure = hasLoadedAlerts.value ? '风控告警刷新失败，页面显示的仍是上次读取的结果。' : '风控告警读取失败，请重试。'
       loadingAlerts.value = true
       try {
-        const res = await getRiskAlerts(buildRiskAlertListParams(appliedFilters.value, alertPagination.current, alertPagination.pageSize))
+        const res = await getRiskAlerts({ page, pageSize, ...scope })
         if (!owns()) return false
         const parsed = readRiskListBody(res)
-        // 失败必须保留上一批行：渲染成空列表会让运营以为告警被清空了。
+        // 筛选范围、分页与结果一同生效，失败时不能给上一批行套上新的查询条件。
         if (!parsed.ok) {
-          alertError.value = '风控告警刷新失败，页面显示的仍是上次读取的结果。'
+          alertError.value = failure
           return false
         }
+        appliedFilters.value = scope
         alerts.value = parsed.items
         alertsTotal.value = parsed.total
-        alertPagination.total = parsed.total
+        Object.assign(alertPagination, { current: page, pageSize, total: parsed.total })
         hasLoadedAlerts.value = true
         alertError.value = ''
         return true
-      } catch (error) {
-        if (owns()) alertError.value = '风控告警刷新失败，页面显示的仍是上次读取的结果。'
-        void error
+      } catch {
+        if (owns()) alertError.value = failure
         return false
       } finally {
         if (owns()) loadingAlerts.value = false
       }
     }
+    const loadAlerts = () => requestAlerts(appliedFilters.value, alertPagination.current, alertPagination.pageSize)
 
     const setFilter = (field, value) => {
       if (!canManage() || loadingAlerts.value || !Object.hasOwn(alertFilters, field)) return
@@ -875,57 +906,54 @@ export default {
       const problem = validateRiskAlertFilters(alertFilters)
       if (problem) { filterError.value = problem; return }
       filterError.value = ''
-      appliedFilters.value = {
-        ruleId: alertFilters.ruleId || '',
-        userId: String(alertFilters.userId || '').trim(),
-        notified: alertFilters.notified || '',
-        createdFrom: String(alertFilters.createdFrom || '').trim(),
-        createdTo: String(alertFilters.createdTo || '').trim(),
-      }
-      alertPagination.current = 1
-      return loadAlerts()
+      return requestAlerts(alertFilters, 1, alertPagination.pageSize)
     }
     const resetFilters = () => {
       if (!canManage() || loadingAlerts.value || writing.value) return
       Object.assign(alertFilters, emptyFilters())
       filterError.value = ''
-      appliedFilters.value = {}
-      alertPagination.current = 1
-      return loadAlerts()
+      return requestAlerts({}, 1, alertPagination.pageSize)
     }
     const onTableChange = page => {
       if (!canManage() || loadingAlerts.value) return
-      alertPagination.current = page?.pageSize === alertPagination.pageSize ? Number(page.current) || 1 : 1
-      alertPagination.pageSize = Number(page?.pageSize) || alertPagination.pageSize
-      return loadAlerts()
+      const pageSize = Number(page?.pageSize) || alertPagination.pageSize
+      const current = pageSize === alertPagination.pageSize ? Number(page?.current) || 1 : 1
+      return requestAlerts(appliedFilters.value, current, pageSize)
     }
 
-    // ---- 详情（只读） ----
+    // 详情决定处置组件的告警 ID，过期请求或编号不符的回包不能进入该组件。
     const openDetail = async record => {
       if (!canManage()) return
       const id = Number(record?.id)
-      if (!Number.isInteger(id) || id <= 0) return
+      if (!Number.isSafeInteger(id) || id <= 0) return
+      const ticket = ++detailReadVersion
+      const owns = () => canManage() && ticket === detailReadVersion
       detailVisible.value = true
       detail.value = null
       detailError.value = ''
       loadingDetail.value = true
       try {
         const res = await getRiskAlertDetail(id)
-        if (!canManage()) return
+        if (!owns()) return
         if (Number(res?.status) !== 200) {
           detailError.value = readRiskMessage(res, '读取风控告警详情失败')
           return
         }
         const row = res?.data?.data
-        detail.value = row && typeof row === 'object' ? { ...row } : null
-        if (!detail.value) detailError.value = '读取风控告警详情失败'
+        if (Number(row?.id) !== id) {
+          detailError.value = '告警编号不匹配，请关闭详情后重新查询。'
+          return
+        }
+        detail.value = { ...row, id }
       } catch (error) {
-        if (canManage()) detailError.value = readRiskThrownMessage(error, '读取风控告警详情失败')
+        if (owns()) detailError.value = readRiskThrownMessage(error, '读取风控告警详情失败')
       } finally {
-        loadingDetail.value = false
+        if (owns()) loadingDetail.value = false
       }
     }
     const closeDetail = () => {
+      detailReadVersion += 1
+      loadingDetail.value = false
       detailVisible.value = false
       detail.value = null
       detailError.value = ''
@@ -944,12 +972,13 @@ export default {
     }
 
     const loadConfig = async () => {
-      if (!canManage()) return false
+      if (!canManage() || loadingConfig.value || writing.value) return false
+      const owns = captureRuleScope()
       loadingConfig.value = true
       configError.value = ''
       try {
         const res = await getRiskWebhookSettings()
-        if (!canManage()) return false
+        if (!owns()) return false
         if (Number(res?.status) !== 200) {
           configError.value = readRiskMessage(res, '读取风控通知配置失败')
           return false
@@ -957,10 +986,10 @@ export default {
         applySettings(res?.data?.data)
         return true
       } catch (error) {
-        if (canManage()) configError.value = readRiskThrownMessage(error, '读取风控通知配置失败')
+        if (owns()) configError.value = readRiskThrownMessage(error, '读取风控通知配置失败')
         return false
       } finally {
-        if (canManage()) loadingConfig.value = false
+        if (owns()) loadingConfig.value = false
       }
     }
 
@@ -1516,7 +1545,7 @@ export default {
     }
 
     const sendTest = async () => {
-      if (!canManage() || writing.value) return
+      if (!canManage() || !canSendTest.value) return
       const ticket = ++writeVersion
       const owns = () => canManage() && ticket === writeVersion
       writing.value = true
@@ -1544,6 +1573,23 @@ export default {
       readVersion += 1
       writeVersion += 1
       ruleScopeVersion += 1
+      closeDetail()
+      alerts.value = []
+      alertsTotal.value = 0
+      hasLoadedAlerts.value = false
+      loadingAlerts.value = false
+      alertError.value = ''
+      filterError.value = ''
+      Object.assign(alertFilters, emptyFilters())
+      appliedFilters.value = {}
+      Object.assign(alertPagination, { current: 1, pageSize: 20, total: 0 })
+      settings.value = emptySettings()
+      Object.assign(config, emptyConfig())
+      configLoaded.value = false
+      loadingConfig.value = false
+      writing.value = false
+      configError.value = ''
+      configSuccess.value = ''
       rules.value = []
       ruleTypes.value = []
       rulesLoading.value = false
@@ -1571,25 +1617,15 @@ export default {
 
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
       retire()
-      alerts.value = []; alertsTotal.value = 0; alertPagination.total = 0; hasLoadedAlerts.value = false
-      detailVisible.value = false; detail.value = null
-      configLoaded.value = false
-      settings.value = emptySettings()
-      Object.assign(config, emptyConfig())
       if (mounted && canManage()) { void loadAlerts(); void loadConfig(); void loadThresholds(); void loadRules(); void loadRuleTypes(); void loadConfigItems() }
     }, { flush: 'sync' })
     watch(() => getCurrentUserLogoutEpoch(), value => {
       if (value === observedLogout) return
       observedLogout = value
       retire()
-      alerts.value = []; alertsTotal.value = 0; alertPagination.total = 0; hasLoadedAlerts.value = false
-      detailVisible.value = false; detail.value = null
-      configLoaded.value = false
-      alertError.value = ''; configError.value = ''; detailError.value = ''; filterError.value = ''
     }, { flush: 'sync' })
     watch(() => route.path, () => {
       retire()
-      detailVisible.value = false; detail.value = null
     }, { flush: 'sync' })
 
     onMounted(() => {
@@ -1623,9 +1659,10 @@ export default {
       alerts, alertsTotal, hasLoadedAlerts, loadingAlerts, alertError, filterError,
       alertFilters, appliedFilters, alertPagination, alertColumns, evidenceColumns,
       ruleOptions, notifiedOptions,
-      pushedOnPage, evidenceRows, alertScopeDescription, alertEmptyText,
+      pushedOnPage, highOnPage, evidenceRows, alertScopeDescription, alertEmptyText,
       detail, detailVisible, loadingDetail, detailError,
       settings, config, configLoaded, loadingConfig, writing, configError, configSuccess,
+      canSendTest, notificationStatus,
       setFilter, reloadAlerts, resetFilters, onTableChange, loadAlerts,
       openDetail, closeDetail,
       setConfig, toggleConfigEnabled, clearSavedWebhook, keepSavedWebhook, saveSettings, sendTest, loadConfig,
@@ -1664,7 +1701,9 @@ export default {
 .summary-label { color: var(--console-muted); font-size: 14px; }
 .summary-value { margin-top: 8px; color: var(--console-text); font-size: clamp(18px, 2.2vw, 24px); font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .summary-value-sm { font-size: clamp(15px, 1.7vw, 18px); }
+.filter-form { row-gap: 12px; }
 .filter-rule, .filter-notified { width: 180px; }
+.filter-level { width: 130px; }
 .filter-user, .filter-date { width: 160px; }
 .filter-error { margin: 0 0 16px; color: var(--console-danger, #c13e41); font-size: 13px; }
 .field-hint { margin: 6px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.6; }
@@ -1678,7 +1717,8 @@ export default {
 .detail-evidence-title { margin: 0 0 4px; font-size: 15px; color: var(--console-text); }
 @media (max-width: 640px) {
   .filter-form :deep(.ant-form-item) { width: 100%; margin-inline-end: 0; }
-  .filter-rule, .filter-notified, .filter-user, .filter-date { width: 100%; }
+  .filter-rule, .filter-notified, .filter-level, .filter-user, .filter-date { width: 100%; }
+  .detail-row { grid-template-columns: 72px minmax(0, 1fr); gap: 8px; padding: 8px 10px; }
 }
 /* ============ 规则清单（启停 + 说明） ============ */
 .risk-rule-list { display: flex; flex-direction: column; gap: 10px; }

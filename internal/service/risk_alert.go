@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,8 +117,9 @@ const (
 
 // RiskWarningFilter 是告警列表的查询条件（管理页只读）。
 type RiskWarningFilter struct {
-	RuleID string
-	UserID int32
+	RuleID   string
+	Severity string
+	UserID   int32
 	// Notified 为 nil 表示不筛选；裸 bool 会把「不筛选」退化成「只看未推送」。
 	Notified    *bool
 	CreatedFrom *time.Time
@@ -195,7 +197,7 @@ func GetRiskWecomSettings(db *gorm.DB) (RiskWecomSettings, error) {
 		Configured: strings.TrimSpace(config.WebhookURL) != "",
 		// 恒为空：风控 webhook 是凭据，绝不回显。
 		WebhookURL:    "",
-		Preview:       maskTicketWebhookURL(config.WebhookURL),
+		Preview:       RiskWebhookPreview(config.WebhookURL),
 		MentionedList: config.MentionedList,
 	}, nil
 }
@@ -270,8 +272,13 @@ func validateRiskWecomWebhookURL(raw string) error {
 	return nil
 }
 
-// RiskWebhookPreview 返回脱敏预览（供测试与控件复用）。
-func RiskWebhookPreview(raw string) string { return maskTicketWebhookURL(raw) }
+// 停用期间可能保存过非标准地址，不能将其主机名或路径作为脱敏预览返回。
+func RiskWebhookPreview(raw string) string {
+	if validateRiskWecomWebhookURL(raw) != nil {
+		return ""
+	}
+	return maskTicketWebhookURL(raw)
+}
 
 // notifyRiskWebhook 推送一条风控告警。
 //
@@ -2657,13 +2664,16 @@ func riskUsernamesByID(db *gorm.DB, ids []int32) map[int32]string {
 		ID       int32
 		Username string
 	}
-	var rows []row
-	if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).
-		Select("id, username").Where("id IN ?", ids).Scan(&rows).Error; err != nil {
-		return result
-	}
-	for _, item := range rows {
-		result[item.ID] = item.Username
+	// 同一窗口内可能命中大量账号，限制单次 IN 查询的绑定参数数量。
+	for batch := range slices.Chunk(ids, 500) {
+		var rows []row
+		if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).
+			Select("id, username").Where("id IN ?", batch).Scan(&rows).Error; err != nil {
+			return result
+		}
+		for _, item := range rows {
+			result[item.ID] = item.Username
+		}
 	}
 	return result
 }
@@ -2977,6 +2987,10 @@ func RiskWarningList(db *gorm.DB, filter RiskWarningFilter) (RiskWarningListResu
 	query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.RiskWarning{})
 	if ruleID := strings.TrimSpace(filter.RuleID); ruleID != "" {
 		query = query.Where("rule_id = ?", ruleID)
+	}
+	// 根据告警触发时的级别筛选，规则之后的级别变更不影响历史记录。
+	if filter.Severity != "" {
+		query = query.Where("severity = ?", filter.Severity)
 	}
 	if filter.UserID > 0 {
 		query = query.Where("user_id = ?", filter.UserID)

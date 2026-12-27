@@ -2,7 +2,7 @@ import request from '../utils/request'
 
 // 风控管理：告警/通知、规则和共享配置；两项核心保护的处置独立于告警级别。
 // 后端契约（internal/controller/risk_admin.go，路由需在 internal/api/router.go 接线）：
-//   GET  /api/risk/alerts            告警列表：分页 + ruleId / userId / notified / createdFrom / createdTo
+//   GET  /api/risk/alerts            告警列表：分页 + ruleId / severity / userId / notified / createdFrom / createdTo
 //   GET  /api/risk/alerts/:id        告警详情：Detail 是触发时刻的证据快照 JSON
 //   GET  /api/risk/webhook           风控 webhook 配置：webhookUrl 恒为空 + 脱敏 preview
 //   PUT  /api/risk/webhook           风控 webhook 配置：空白/掩码 = 保持原值，clearWebhook = 清空
@@ -29,7 +29,7 @@ function localRequest(config) {
 
 function readPositiveId(value, label) {
   const parsed = Number(value)
-  if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(label + '参数错误')
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new Error(label + '参数错误')
   return parsed
 }
 

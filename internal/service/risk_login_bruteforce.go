@@ -39,6 +39,7 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,6 +141,7 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 	// ── 维度二：IP（全算，含 user_id=0）──
 	ipCounts := make(map[string]int, 8)
 	passwordCounts := make(map[string]int)
+	ipOwnerID := make(map[string]int32, 8)
 	ipUsernames := make(map[string]map[string]struct{}, 8)
 	ipOrder := make([]string, 0, 8)
 
@@ -167,6 +169,10 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 				ipUsernames[ip] = make(map[string]struct{}, 4)
 			}
 			ipCounts[ip]++
+			// 取该 IP 触达的第一个真实账号作为关联账号，不参与 IP 计数。
+			if row.UserID > 0 && ipOwnerID[ip] == 0 {
+				ipOwnerID[ip] = row.UserID
+			}
 			if (row.Scene == entity.LoginFailureScenePassword || row.Scene == entity.LoginFailureSceneAdminPassword) &&
 				(row.Reason == entity.LoginFailureReasonBadPassword || row.Reason == entity.LoginFailureReasonUserNotFound) {
 				passwordCounts[ip]++
@@ -179,20 +185,13 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 
 	candidates := make([]riskWarningCandidate, 0, 8)
 
-	// ── 输出账号维度命中 ──
-	for _, userID := range accountOrder {
+	// 只批量补全实际命中的账号，避免每条证据都查一遍用户表。
+	matchedAccounts := slices.DeleteFunc(accountOrder, func(id int32) bool {
+		return float64(accountCounts[id]) < threshold
+	})
+	usernames := riskUsernamesByID(db, matchedAccounts)
+	for _, userID := range matchedAccounts {
 		count := accountCounts[userID]
-		if float64(count) < threshold {
-			continue
-		}
-		sampleIPs := make([]string, 0, 3)
-		for ip := range accountIPs[userID] {
-			if len(sampleIPs) >= 3 {
-				break
-			}
-			sampleIPs = append(sampleIPs, ip)
-		}
-		sortStrings(sampleIPs)
 		// A moving window is evidence, not an identity. Including its start would defeat the configured cooldown.
 		subject := rule.RuleID + ":" + riskBruteforceKindAccount + ":" + strconv.FormatInt(int64(userID), 10)
 		detail, err := json.Marshal(map[string]any{
@@ -200,12 +199,12 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 			"subjectKey":    subject,
 			"dimension":     riskBruteforceKindAccount,
 			"userId":        userID,
-			"username":      riskUsernamesByID(db, []int32{userID})[userID],
+			"username":      usernames[userID],
 			"threshold":     threshold,
 			"value":         count,
 			"failCount":     count,
 			"ipCount":       len(accountIPs[userID]),
-			"sampleIps":     sampleIPs,
+			"sampleIps":     riskLoginSample(accountIPs[userID]),
 			"windowMinutes": int(riskBruteforceWindow / time.Minute),
 			"windowKind":    "rolling",
 			"windowStart":   windowStart.Format(time.RFC3339),
@@ -238,17 +237,6 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 		RuleID:    entity.RiskRuleIDCredentialStuffing,
 		Threshold: riskDefaultThreshold(entity.RiskRuleIDCredentialStuffing),
 	}, riskDefaultThreshold(entity.RiskRuleIDCredentialStuffing))
-	// IP 触达的代表账号，取第一个真实 user_id 以便告警能关联到人（IP 维度本身不要求）。
-	ipOwnerID := make(map[string]int32, len(ipOrder))
-	for _, row := range rows {
-		ip := strings.TrimSpace(row.ClientIP)
-		if ip == "" || row.UserID <= 0 {
-			continue
-		}
-		if _, ok := ipOwnerID[ip]; !ok {
-			ipOwnerID[ip] = row.UserID
-		}
-	}
 	for _, ip := range ipOrder {
 		count := ipCounts[ip]
 		if float64(count) < threshold {
@@ -259,14 +247,6 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 		if stuffingThreshold > 0 && float64(len(ipUsernames[ip])) >= stuffingThreshold {
 			continue
 		}
-		sampleUsernames := make([]string, 0, 3)
-		for username := range ipUsernames[ip] {
-			if len(sampleUsernames) >= 3 {
-				break
-			}
-			sampleUsernames = append(sampleUsernames, username)
-		}
-		sortStrings(sampleUsernames)
 		qualified := float64(passwordCounts[ip]) >= threshold
 		subject := rule.RuleID + ":" + riskBruteforceKindIP + ":" + ip
 		if qualified {
@@ -284,7 +264,7 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 			"value":                    count,
 			"failCount":                count,
 			"accountCount":             len(ipUsernames[ip]),
-			"sampleUsers":              sampleUsernames,
+			"sampleUsers":              riskLoginSample(ipUsernames[ip]),
 			"windowMinutes":            int(riskBruteforceWindow / time.Minute),
 			"windowKind":               "rolling",
 			"windowStart":              windowStart.Format(time.RFC3339),
@@ -315,11 +295,19 @@ func collectLoginBruteforceCandidates(db *gorm.DB, rule entity.RiskRule, now tim
 	return candidates, nil
 }
 
-// sortStrings 是 sort.Strings 的薄包装（避免本文件额外 import sort 与既有命名冲突）。
-func sortStrings(values []string) {
-	for i := 1; i < len(values); i++ {
-		for j := i; j > 0 && values[j] < values[j-1]; j-- {
-			values[j], values[j-1] = values[j-1], values[j]
+// 只保留字典序最小的三个值，避免 map 遍历顺序让同一批证据的样本漂移。
+func riskLoginSample(values map[string]struct{}) []string {
+	const limit = 3
+	sample := make([]string, 0, limit)
+	for value := range values {
+		if len(sample) < limit {
+			sample = append(sample, value)
+		} else if value < sample[limit-1] {
+			sample[limit-1] = value
+		} else {
+			continue
 		}
+		slices.Sort(sample)
 	}
+	return sample
 }

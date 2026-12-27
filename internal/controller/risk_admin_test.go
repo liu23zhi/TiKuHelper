@@ -199,6 +199,53 @@ func TestRiskWarningListController(t *testing.T) {
 	}
 }
 
+func TestRiskWarningListFiltersSeverityBeforePagination(t *testing.T) {
+	db := newRiskControllerTestDB(t)
+	withRiskControllerDB(t, db)
+	admin := &entity.User{ID: 99, Role: "admin"}
+	for i, level := range []string{"high", "low", "high", "medium", "high"} {
+		row := entity.RiskWarning{
+			RuleID:     entity.RiskRuleIDLoginBruteforce,
+			SubjectKey: "test:" + strconv.Itoa(i),
+			Severity:   level,
+			Notified:   i == 4,
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp := performRiskRequest(t, admin, http.MethodGet, "/risk/alerts?severity=high&notified=false&page=2&pageSize=1", "", nil, RiskWarningList)
+	var list struct {
+		Data  []entity.RiskWarning
+		Total int64
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code != http.StatusOK || list.Total != 2 || len(list.Data) != 1 || list.Data[0].SubjectKey != "test:0" {
+		t.Errorf("expected the second unnotified high alert, got status=%d body=%s", resp.Code, resp.Body)
+	}
+	resp = performRiskRequest(t, admin, http.MethodGet, "/risk/alerts?severity=unknown", "", nil, RiskWarningList)
+	if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "severity") {
+		t.Fatalf("invalid severity: status=%d body=%s", resp.Code, resp.Body)
+	}
+}
+
+func TestRiskDisabledWebhookDoesNotExposeUntrustedPreview(t *testing.T) {
+	db := newRiskControllerTestDB(t)
+	withRiskControllerDB(t, db)
+	admin := &entity.User{ID: 99, Role: "admin"}
+	// Disabled legacy settings need not be valid WeCom endpoints. A secret
+	// embedded in a URL path must not be echoed as part of the preview.
+	if err := db.Create(&entity.SystemSetting{Key: service.RiskWecomWebhookURLSettingKey, Value: "https://example.test/private-path-token"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	resp := performRiskRequest(t, admin, http.MethodGet, "/risk/webhook", "", nil, RiskWecomSettings)
+	if resp.Code != http.StatusOK || strings.Contains(resp.Body.String(), "private-path-token") || !strings.Contains(resp.Body.String(), `"configured":true`) {
+		t.Fatalf("legacy webhook preview must be redacted but removable, status=%d", resp.Code)
+	}
+}
+
 // 详情：非法 id → 400，不存在 → 404，正常 → 200。
 func TestRiskWarningDetailController(t *testing.T) {
 	db := newRiskControllerTestDB(t)

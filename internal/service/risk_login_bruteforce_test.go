@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,6 +41,76 @@ func seedR2Failure(t *testing.T, db *gorm.DB, userID int32, username, ip string,
 		Scene: entity.LoginFailureScenePassword, Reason: entity.LoginFailureReasonBadPassword,
 	}).Error; err != nil {
 		t.Fatalf("create: %v", err)
+	}
+}
+
+func TestRiskLoginBruteforceBatchesUsersAndStabilizesEvidence(t *testing.T) {
+	db := newRiskAlertTestDB(t)
+	now := riskR1TestTime()
+	rule := entity.RiskRule{RuleID: entity.RiskRuleIDLoginBruteforce, Threshold: 5}
+	for i := int32(5); i >= 1; i-- {
+		user := entity.User{ID: i, Username: "current-" + itoaRisk(i), Password: "x", Status: "enabled", Role: "user"}
+		if err := db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		for j := int32(5); j >= 1; j-- {
+			seedR2Failure(t, db, i, "attempt-"+itoaRisk(i), "192.0.2."+itoaRisk(j), now.Add(-time.Minute))
+		}
+	}
+	// Below-threshold accounts do not need a username lookup.
+	seedR2Failure(t, db, 9, "below", "192.0.2.9", now.Add(-time.Minute))
+	var userQueries []int
+	if err := db.Callback().Row().After("gorm:row").Register("test:risk_login_usernames", func(tx *gorm.DB) {
+		if tx.Statement.Table == entity.TableNameUser {
+			userQueries = append(userQueries, len(tx.Statement.Vars))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := collectLoginBruteforceCandidates(db, rule, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(userQueries, []int{5}) {
+		t.Errorf("wanted one username query for 5 matching accounts, got argument counts %v", userQueries)
+	}
+	if len(rows) != 10 {
+		t.Fatalf("expected five account and five IP matches, got %d", len(rows))
+	}
+	for _, row := range rows {
+		var evidence struct {
+			Dimension, Username    string
+			SampleIPs, SampleUsers []string
+		}
+		if err := json.Unmarshal([]byte(row.Detail), &evidence); err != nil {
+			t.Fatal(err)
+		}
+		switch evidence.Dimension {
+		case "account":
+			if row.UserID == nil || evidence.Username != "current-"+itoaRisk(*row.UserID) || !slices.Equal(evidence.SampleIPs, []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"}) {
+				t.Fatalf("unexpected account evidence: %+v", evidence)
+			}
+		case "ip":
+			if !slices.Equal(evidence.SampleUsers, []string{"attempt-1", "attempt-2", "attempt-3"}) {
+				t.Fatalf("unexpected IP evidence: %+v", evidence)
+			}
+		default:
+			t.Fatalf("unexpected dimension: %q", evidence.Dimension)
+		}
+	}
+
+	// 账号量超过一批时，后续批次仍能补齐用户名，已归档账号缺失不影响其他证据。
+	userQueries = nil
+	if err := db.Create(&entity.User{ID: 501, Username: "next-batch", Password: "x", Status: "enabled", Role: "user"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]int32, 501)
+	for i := range ids {
+		ids[i] = int32(i + 1)
+	}
+	names := riskUsernamesByID(db, ids)
+	if !slices.Equal(userQueries, []int{500, 1}) || names[1] != "current-1" || names[501] != "next-batch" || len(names) != 6 {
+		t.Fatalf("unexpected batch result: counts=%v names=%v", userQueries, names)
 	}
 }
 

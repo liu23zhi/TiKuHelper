@@ -396,6 +396,19 @@ test('筛选校验：userId 必须是正整数（后端 400 的同一判据）',
   assert.match(validateRiskAlertFilters({ userId: '99999999999' }), /超出范围/)
 })
 
+test('告警级别与服务端取值一致，清空筛选不传参', () => {
+  for (const severity of ['low', 'medium', 'high']) {
+    assert.equal(validateRiskAlertFilters({ severity }), '')
+    assert.equal(buildRiskAlertListParams({ severity }).severity, severity)
+  }
+  assert.equal(validateRiskAlertFilters({ severity: undefined }), '')
+  assert.equal(Object.hasOwn(buildRiskAlertListParams({ severity: '' }), 'severity'), false)
+  for (const severity of ['HIGH', 'urgent', 'constructor']) {
+    assert.match(validateRiskAlertFilters({ severity }), /级别/)
+    assert.equal(Object.hasOwn(buildRiskAlertListParams({ severity }), 'severity'), false)
+  }
+})
+
 test('筛选校验：notified 只接受 true / false', () => {
   assert.equal(validateRiskAlertFilters({ notified: '' }), '')
   assert.equal(validateRiskAlertFilters({ notified: 'true' }), '')
@@ -587,6 +600,7 @@ test('列表响应解析：失败与「真的为空」必须区分开', () => {
   const failed = readRiskListBody({ status: 500, data: { message: 'boom' } })
   assert.equal(failed.ok, false)
   assert.equal(failed.total, null, '失败时 total 必须是 null（0 会被渲染成「空列表」）')
+  assert.equal(readRiskListBody({ status: 200, data: { data: [], total: null } }).ok, false)
   const empty = readRiskListBody({ status: 200, data: { data: [], total: 0 } })
   assert.equal(empty.ok, true)
   assert.equal(empty.total, 0)
