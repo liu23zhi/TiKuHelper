@@ -23,7 +23,7 @@ for (let index = 2; index < process.argv.length; index += 1) {
   if (arg.startsWith('--')) args.set(arg.slice(2), process.argv[index + 1] || 'true')
 }
 const fqbn = args.get('fqbn') || defaultFqbn
-const version = args.get('version') || '2026.12.28.1'
+const version = args.get('version') || '2026.12.28.2'
 
 function parseIntelHex(text) {
   const bytes = new Map()
@@ -90,7 +90,12 @@ async function main() {
     const image = new Uint8Array(HID_FIRMWARE_LAYOUT.imageSize).fill(0xff)
     image.set(raw, 0)
     const placeholder = buildFirmwareManifest({ firmwareVersion: version, imageSha256: '0'.repeat(64) })
-    const defaultRecord = encodeFirmwareRecord(placeholder, { action: 'url', format: 'url', command: '' })
+    const defaultRecord = encodeFirmwareRecord(placeholder, {
+      action: 'url',
+      format: 'url',
+      command: '',
+      imeMode: HID_FIRMWARE_LAYOUT.defaultImeMode,
+    })
     image.set(defaultRecord, HID_FIRMWARE_LAYOUT.config.address)
 
     const imageSha256 = await sha256Hex(image)

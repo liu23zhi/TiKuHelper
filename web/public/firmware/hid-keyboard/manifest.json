@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "firmwareVersion": "2026.12.28.1",
+  "firmwareVersion": "2026.12.28.2",
   "imageFile": "HidKeyboard.bin",
   "imageSize": 14336,
-  "imageSha256": "6c77c91df567ac2e8a7fa3cc64abd5b84557b0108740f3fb62ac3863dfa78a66",
+  "imageSha256": "6b899b086e30e8cac952df2bbbac7ddc6c2257ad1cbc086716113ee3fcf63db8",
   "codeLimit": 9216,
   "runCommandLimit": 255,
   "config": {
@@ -28,6 +28,11 @@
     "ps1": 1,
     "hta": 2
   },
+  "imeModes": {
+    "altCode": 0,
+    "capsLock": 1
+  },
+  "defaultImeMode": "altCode",
   "defaultUrl": "https://tiku.zelly.cn",
   "usb": {
     "hid": {

@@ -24,7 +24,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
   - 超过 255 字符：HTA 走 `Win+R` → `cmd` → 回车，PS1 走 `Win+R` → `powershell` → 回车，再输入完整命令。
   - HTA 路径不依赖 PowerShell，适配 Windows 7。
 - 保留 `CH552ISP` HID Feature Report 引导入口，可从网页进入出厂 USB bootloader。
-- 按标准 US/QWERTY 键码输入，并根据主机 Caps Lock LED 状态校正字母大小写；动作结束时释放所有按键。
+- 支持两种输入法处理：默认 Alt 码兼容模式完全绕过 IME；CapsLock 快速模式适合微软拼音等支持 CapsLock 切英文的输入法。动作结束时恢复初始 CapsLock/NumLock 状态并释放所有按键。
 
 ## 目录
 
@@ -54,7 +54,9 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | 魔数 / 版本 | `TKHW` / 1 |
 | 校验 | CRC-16/CCITT |
 
-记录字段依次为：魔数、版本、动作（默认网站 / 长命令）、命令格式（URL / PS1 / HTA）、命令长度、保留字段和 CRC。配置记录无效时回退到 Windows 默认网站动作。命令必须是 0x20–0x7E 的可打印 ASCII。
+记录字段依次为：魔数、版本、动作（默认网站 / 长命令）、命令格式（URL / PS1 / HTA）、输入法模式、命令长度、保留字段和 CRC。配置记录无效时回退到 Windows 默认网站动作。命令必须是 0x20–0x7E 的可打印 ASCII。
+
+第 7 字节原为保留位，现用于输入法模式：`0` 为 Alt 码兼容（默认），`1` 为 CapsLock 快速。旧记录该字节为 `0`，升级后会使用默认 Alt 码模式。
 
 ## 构建
 
@@ -74,8 +76,8 @@ CH55xDuino:mcs51:ch552:usb_settings=user148,bootloader_pin=p36
 
 1. 由 `web/src/utils/hidFirmwareImage.mjs` 生成 `FirmwareGenerated.h`。
 2. 编译固件并检查代码结束地址低于 `0x2400`。
-3. 写入默认网站配置记录，生成 `web/public/firmware/hid-keyboard/HidKeyboard.bin`。
-4. 生成带 SHA-256、布局、USB ID 和命令上限的 `manifest.json`。
+3. 写入默认网站配置记录（输入法默认 Alt 码），生成 `web/public/firmware/hid-keyboard/HidKeyboard.bin`。
+4. 生成带 SHA-256、布局、USB ID、命令上限和输入法模式的 `manifest.json`。
 
 只导出普通二进制：
 
@@ -97,7 +99,12 @@ pwsh ./tools/export-binaries.ps1
 
 网页不使用任何服务端烧录接口；固件、manifest 和镜像都由静态站点提供。
 
-弹窗提供「下载镜像」按钮：它把当前选择的模式（默认网站，或指定脚本的 PS1/HTA 长命令）写入配置区，然后下载为**原始 `.bin` 二进制文件**（文件名 `HidKeyboard.bin`，固定 14,336 字节 / 0x3800）。下载不依赖 WebHID/WebUSB，可在驱动有问题的电脑上先保存镜像，再用 CH375 驱动配合 WCHISPStudio 手动烧录；WCHISPStudio 询问起始地址时填 `0x0000`。
+弹窗的「输入法处理」随镜像一起写入配置区，默认选择 **Alt 码兼容**。两种模式的差异：
+
+- **Alt 码兼容（默认）**：每个字符通过 `Alt+小键盘数字` 输入，完全绕过输入法状态；兼容 Windows 7/10/11 和常见第三方输入法。缺点是逐字发送较慢，长命令会明显延长输入时间；窗口需要支持 Alt 小键盘码（Windows 7/10 conhost 和现代 Windows Terminal 支持，旧终端需更新或改用快速模式）。输入前自动打开 NumLock，结束时恢复原状态。
+- **CapsLock 快速**：按标准 US/QWERTY 键码输入，每个文字焦点（运行框、cmd、PowerShell）都执行一次 CapsLock 预处理；完成后恢复初始大写锁定状态。该模式依赖输入法把 CapsLock 当作进入英文的单向开关（如微软拼音）；Windows 7 或自定义输入法建议保持默认 Alt 码模式。输入法本身会停留在英文状态，由用户按自己的输入法习惯切回中文。
+
+弹窗提供「下载镜像」按钮：它把当前选择的动作（默认网站，或指定脚本的 PS1/HTA 长命令）和输入法处理模式写入配置区，然后下载为**原始 `.bin` 二进制文件**（文件名 `HidKeyboard.bin`，固定 14,336 字节 / 0x3800）。下载不依赖 WebHID/WebUSB，可在驱动有问题的电脑上先保存镜像，再用 CH375 驱动配合 WCHISPStudio 手动烧录；WCHISPStudio 询问起始地址时填 `0x0000`。
 
 ### Windows 安装 WinUSB（`USBDevice Access denied` / 代码 10）
 
@@ -125,7 +132,7 @@ pwsh ./tools/export-binaries.ps1
 6. **浏览器和协议**：使用桌面版 Chrome/Edge，页面需为 HTTPS 或 localhost。Firefox、Safari 没有 WebHID/WebUSB，不会显示可用的更新流程。
 7. **手动进入引导模式**：如果 WebHID 无法触发或当前固件较旧，按板卡说明在重新上电时进入 bootloader（本构建使用 P3.6 作为 bootloader 引脚；具体电平/按键以板卡原理图为准），然后使用弹窗里的手动选择设备入口。也可先运行 [Enter-Bootloader.ps1](./tools/Enter-Bootloader.ps1) 检查并触发 HID 引导签名；该脚本只发送报告，不负责后续烧录。
 8. **每次更新是整片应用镜像重写**：不是只保存单条命令的配置写入。不要依赖频繁重复烧录；同一个 CH552 可以换成另一个脚本，但需要重新走完整的擦除、写入和校验流程。
-9. **烧录后的首次动作**：设备复位约两秒后会立即执行写入的动作。默认网站模式会打开 `https://tiku.zelly.cn`；长命令模式会打开 `Win+R` 或对应的 `cmd` / PowerShell 窗口。更新时请先保存当前窗口工作，避免按键输入落到其他程序。
+9. **烧录后的首次动作**：设备复位约两秒后开始执行写入的动作；Alt 码兼容模式会继续逐字发送，长命令耗时更长。默认网站模式会打开 `https://tiku.zelly.cn`；长命令模式会打开 `Win+R` 或对应的 `cmd` / PowerShell 窗口。更新时请先保存当前窗口工作，避免按键输入落到其他程序。
 10. **网页之外的工具**：`export-binaries.ps1` 只生成 `.hex` / `.bin`，不执行烧录。弹窗的「下载镜像」提供当前配置的 14 KiB `.bin`，供 WCHISPStudio 等工具手动烧录（在 WCHISPStudio 中从 `0x0000` 写入）。若要用 WCHISPTool 等外部工具，需要按工具要求进入 bootloader 并自行确认地址和镜像大小；网页在线烧录会校验站点镜像的 SHA-256。
 
 ## 编码约定

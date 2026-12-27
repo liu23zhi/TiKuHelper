@@ -105,6 +105,22 @@
         <code class="firmware-command">{{ defaultUrl }}</code>
       </template>
 
+      <label class="firmware-field-label" for="firmware-ime-select">输入法处理</label>
+      <select
+        id="firmware-ime-select"
+        class="firmware-select"
+        :value="imeMode"
+        :disabled="busy || bundleLoading"
+        data-firmware-ime
+        @change="changeImeMode($event.target.value)"
+      >
+        <option value="altCode">Alt 码兼容（默认，完全绕过输入法）</option>
+        <option value="capsLock">CapsLock 快速（依赖输入法支持）</option>
+      </select>
+      <p class="firmware-hint">
+        Alt 码模式逐个字符发送，长命令较慢；需要目标窗口支持 Alt+小键盘码。CapsLock 模式更快，仅适合微软拼音等支持 CapsLock 切换英文的输入法。Windows 7 或第三方输入法建议保持 Alt 码模式。
+      </p>
+
       <div v-if="bundleError" class="firmware-error" role="alert">
         {{ bundleError }}
         <button type="button" class="firmware-link" :disabled="busy || bundleLoading" @click="loadBundle">重试读取固件</button>
@@ -202,6 +218,7 @@ const PHASE_LABEL = Object.freeze({
 const mode = ref('script')
 const selectedScriptId = ref('')
 const selectedFormat = ref('ps1')
+const imeMode = ref(HID_FIRMWARE_LAYOUT.defaultImeMode)
 const bundle = shallowRef(null)
 const bundleLoading = ref(false)
 const bundleError = ref('')
@@ -334,9 +351,15 @@ function setFormat(next) {
   resetOutcome()
 }
 
+function changeImeMode(next) {
+  if (busy.value || !Object.prototype.hasOwnProperty.call(HID_FIRMWARE_LAYOUT.imeModes, next)) return
+  imeMode.value = next
+  resetOutcome()
+}
+
 function selection() {
-  if (mode.value === 'url') return { action: 'url', format: 'url', command: '' }
-  return { action: 'script', format: selectedFormat.value, command: currentCommand.value }
+  if (mode.value === 'url') return { action: 'url', format: 'url', command: '', imeMode: imeMode.value }
+  return { action: 'script', format: selectedFormat.value, command: currentCommand.value, imeMode: imeMode.value }
 }
 
 function prepareImage() {
@@ -499,6 +522,7 @@ async function resetForOpen() {
   bundleError.value = ''
   bundleLoading.value = false
   resetOutcome()
+  imeMode.value = HID_FIRMWARE_LAYOUT.defaultImeMode
   chooseDefaultSelection()
   syncMenu()
   loadBundle()

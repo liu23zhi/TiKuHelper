@@ -7,6 +7,7 @@
 typedef struct {
     uint8_t action;
     uint8_t format;
+    uint8_t imeMode;
     uint16_t length;
     const __code uint8_t *data;
 } FirmwareRequest;

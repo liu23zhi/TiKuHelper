@@ -21,6 +21,7 @@ static void firmwareConfigDefault(FirmwareRequest *request)
 {
     request->action = FW_ACTION_URL;
     request->format = FW_FORMAT_URL;
+    request->imeMode = FW_IME_MODE_DEFAULT;
     request->length = 0;
     request->data = (const __code uint8_t *)0;
 }
@@ -34,6 +35,7 @@ void FirmwareConfig_Read(FirmwareRequest *request)
     uint16_t i;
     uint8_t action;
     uint8_t format;
+    uint8_t imeMode;
 
     firmwareConfigDefault(request);
     record = (const __code uint8_t *)FW_CONFIG_ADDR;
@@ -48,6 +50,10 @@ void FirmwareConfig_Read(FirmwareRequest *request)
 
     action = record[5];
     format = record[6];
+    imeMode = record[7];
+    if (imeMode != FW_IME_MODE_ALT_CODE && imeMode != FW_IME_MODE_CAPS_LOCK) {
+        return;
+    }
     length = (uint16_t)record[8] | ((uint16_t)record[9] << 8);
     if (length > FW_MAX_COMMAND_BYTES) {
         return;
@@ -86,6 +92,7 @@ void FirmwareConfig_Read(FirmwareRequest *request)
 
     request->action = action;
     request->format = format;
+    request->imeMode = imeMode;
     request->length = length;
     request->data = record + FW_RECORD_HEADER_SIZE;
 }

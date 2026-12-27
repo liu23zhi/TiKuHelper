@@ -10,6 +10,7 @@ const Modal = require('../../src/pages/ScriptManagement/FirmwareUpdateModal.vue'
 const { patchFirmwareImage } = require('../../src/utils/hidFirmwareImage.mjs')
 const manifestText = fs.readFileSync(path.resolve(__dirname, '../../public/firmware/hid-keyboard/manifest.json'), 'utf8')
 const image = fs.readFileSync(path.resolve(__dirname, '../../public/firmware/hid-keyboard/HidKeyboard.bin'))
+const manifest = JSON.parse(manifestText)
 
 let wrapper
 function restoreBrowser() {
@@ -87,6 +88,14 @@ test('script mode offers both Windows formats and keeps the chosen long command'
   assert.match(document.querySelector('[data-firmware-format="hta"]').textContent, /Windows 7/)
   assert.match(document.querySelector('.firmware-command').textContent, /powershell -EncodedCommand ZgA=/)
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, false)
+  const imeSelect = document.querySelector('[data-firmware-ime]')
+  assert.equal(imeSelect.value, 'altCode')
+  assert.match(document.body.textContent, /Alt 码兼容（默认，完全绕过输入法）/)
+  assert.match(document.body.textContent, /CapsLock 快速（依赖输入法支持）/)
+  imeSelect.value = 'capsLock'
+  imeSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  await settle()
+  assert.equal(document.querySelector('[data-firmware-ime]').value, 'capsLock')
 
   const select = document.querySelector('#firmware-script-select')
   select.value = '2'
@@ -118,6 +127,7 @@ test('default website mode clears the script requirement and uses the bundled UR
   assert.match(document.querySelector('.firmware-command').textContent, /https:\/\/tiku\.zelly\.cn/)
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, false)
   assert.equal(document.querySelector('[data-firmware-download]').disabled, false)
+  assert.equal(document.querySelector('[data-firmware-ime]').value, 'altCode')
 })
 
 test('unsupported browsers show a WebHID/WebUSB explanation instead of enabling the action', async () => {
@@ -131,6 +141,10 @@ test('the image download works without WebUSB and contains the selected long com
   installFirmwareFetch()
   await openModal(scripts)
   document.querySelector('[data-firmware-format="hta"]').click()
+  await settle()
+  const imeSelect = document.querySelector('[data-firmware-ime]')
+  imeSelect.value = 'capsLock'
+  imeSelect.dispatchEvent(new Event('change', { bubbles: true }))
   await settle()
 
   const button = document.querySelector('[data-firmware-download]')
@@ -162,9 +176,10 @@ test('the image download works without WebUSB and contains the selected long com
   assert.deepEqual(clicked, { download: 'HidKeyboard.bin', href: 'blob:firmware-download' })
   const expected = patchFirmwareImage(
     image,
-    JSON.parse(manifestText),
-    { action: 'script', format: 'hta', command: scripts[0].hta },
+    manifest,
+    { action: 'script', format: 'hta', command: scripts[0].hta, imeMode: 'capsLock' },
   )
+  assert.equal(expected[manifest.config.address + 7], 1, 'the downloaded image carries the selected input-method mode')
   assert.equal(createdBlob.size, expected.length)
   assert.deepEqual(Buffer.from(await createdBlob.arrayBuffer()), Buffer.from(expected))
 })

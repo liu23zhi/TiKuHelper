@@ -64,6 +64,8 @@ void USB_CheckBootloader(void);
 
 uint8_t Keyboard_press(uint8_t k);
 uint8_t Keyboard_release(uint8_t k);
+uint8_t Keyboard_pressUsage(uint8_t usage);
+uint8_t Keyboard_releaseUsage(uint8_t usage);
 void Keyboard_releaseAll(void);
 
 uint8_t Keyboard_write(uint8_t c);

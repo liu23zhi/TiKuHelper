@@ -47,6 +47,12 @@ test('published web firmware matches its manifest and generated firmware constan
   assert.equal(define('FW_ACTION_SCRIPT'), HID_FIRMWARE_LAYOUT.actions.script)
   assert.equal(define('FW_FORMAT_PS1'), HID_FIRMWARE_LAYOUT.formats.ps1)
   assert.equal(define('FW_FORMAT_HTA'), HID_FIRMWARE_LAYOUT.formats.hta)
+  assert.equal(define('FW_IME_MODE_ALT_CODE'), HID_FIRMWARE_LAYOUT.imeModes.altCode)
+  assert.equal(define('FW_IME_MODE_CAPS_LOCK'), HID_FIRMWARE_LAYOUT.imeModes.capsLock)
+  assert.match(header, /#define FW_IME_MODE_DEFAULT FW_IME_MODE_ALT_CODE/)
+  assert.equal(manifest.imeModes.altCode, HID_FIRMWARE_LAYOUT.imeModes.altCode)
+  assert.equal(manifest.imeModes.capsLock, HID_FIRMWARE_LAYOUT.imeModes.capsLock)
+  assert.equal(manifest.defaultImeMode, HID_FIRMWARE_LAYOUT.defaultImeMode)
 })
 
 test('the bundled image contains a valid default Windows website record', async () => {

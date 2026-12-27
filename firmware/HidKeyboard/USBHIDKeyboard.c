@@ -273,6 +273,42 @@ void Keyboard_releaseAll(void){
 	USB_EP1_send();
 }
 
+uint8_t Keyboard_pressUsage(uint8_t usage) {
+	uint8_t i;
+	if (usage == 0) {
+		return 0;
+	}
+	if (HIDKey[2] != usage && HIDKey[3] != usage &&
+		HIDKey[4] != usage && HIDKey[5] != usage &&
+		HIDKey[6] != usage && HIDKey[7] != usage) {
+		for (i = 2; i < 8; i++) {
+			if (HIDKey[i] == 0x00) {
+				HIDKey[i] = usage;
+				break;
+			}
+		}
+		if (i == 8) {
+			return 0;
+		}
+	}
+	USB_EP1_send();
+	return 1;
+}
+
+uint8_t Keyboard_releaseUsage(uint8_t usage) {
+	uint8_t i;
+	if (usage == 0) {
+		return 0;
+	}
+	for (i = 2; i < 8; i++) {
+		if (HIDKey[i] == usage) {
+			HIDKey[i] = 0x00;
+		}
+	}
+	USB_EP1_send();
+	return 1;
+}
+
 uint8_t Keyboard_write(uint8_t c){
 	uint8_t p = Keyboard_press(c);  // Keydown
 	Keyboard_release(c);            // Keyup
