@@ -66,7 +66,12 @@ func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (Scr
 		(u.Scheme != "https" && !(u.Scheme == "http" && IsPrivateScriptHost(u.Host))) {
 		return result, ErrScriptInspectAddress
 	}
-	host := normalizeScriptLauncherHost(u.Host)
+	// Keep explicit HTTP ports (including :443) when checking a pasted URL.
+	defaultPort := 443
+	if u.Scheme == "http" {
+		defaultPort = 0
+	}
+	host := normalizeScriptAuthority(u.Host, defaultPort)
 	path, err := cleanScriptRequestPath(u.Path)
 	if host == "" || !strings.EqualFold(u.Host, host) || err != nil ||
 		(path != u.Path && u.Path != "/") {

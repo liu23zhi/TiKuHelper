@@ -180,9 +180,37 @@ test('the presentation origin accepts domain names and IPs independently of shor
   assert.equal(isBuiltinScriptHostReserved('https://127.0.0.1:18060'), true)
 })
 
+test('explicit local HTTP keeps the origin and uses port 80 as its only default', () => {
+  for (const [input, want] of [
+    ['http://127.0.0.1:8060', 'http://127.0.0.1:8060'],
+    [' HTTP://LOCALHOST.:00080/ ', 'http://localhost'],
+    ['http://app.localhost:8080', 'http://app.localhost:8080'],
+    ['http://127.1.2.3', 'http://127.1.2.3'],
+    ['http://10.0.0.8:443', 'http://10.0.0.8:443'],
+    ['http://172.16.0.1:8680', 'http://172.16.0.1:8680'],
+    ['http://172.31.255.254', 'http://172.31.255.254'],
+    ['http://192.168.0.1:080/', 'http://192.168.0.1'],
+    ['http://169.254.1.2', 'http://169.254.1.2'],
+    ['http://[::1]:8060', 'http://[::1]:8060'],
+    ['http://[fd00:0::7]:80', 'http://[fd00::7]'],
+    ['http://[fe80::1]:8680/', 'http://[fe80::1]:8680'],
+    ['http://[::ffff:10.0.0.8]', 'http://10.0.0.8'],
+    ['https://127.0.0.1:80', 'https://127.0.0.1:80'],
+  ]) {
+    assert.equal(normalizeScriptServerAddress(input), want, input)
+    const longAddress = want + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef'
+    assert.equal(readScriptLongAddress({ id: 7, longAddress }, want), longAddress)
+    assert.equal(readScriptLongAddress({ id: 7, longAddress }, 'https://old.test'), '')
+  }
+})
+
 test('the long address setting rejects paths, URL decorations, templates and ambiguous hosts', () => {
   for (const input of [
-    undefined, null, 123, {}, '/', 'https://', 'http://localhost', 'ftp://site', '//host',
+    undefined, null, 123, {}, '/', 'https://', 'http://site.test', 'ftp://site', '//host',
+    'http://localhost.example.test', 'http://local', 'http://192.168.0.1.example.test', 'http://8.8.8.8',
+    'http://172.15.255.255', 'http://172.32.0.1', 'http://192.169.1.2', 'http://[2001:db8::1]',
+    'http://[::ffff:192.0.2.1]', 'http://[::]', 'http://[::1.]', 'http://0.0.0.0', 'http://127.1', 'http://0177.0.0.1',
+    'http://0x7f000001', 'http://example.test@127.0.0.1', 'http://127.0.0.1/path', 'http://[::1]:65536',
     'https://user:pass@host', 'https://@host', 'host?', 'host#', 'site/#fragment', 'site?key=value',
     'a.test/.', 'site//', 'site/../', 'host/api', 'host\\x', '*.host', 'host/*', 'https://ho st',
     '.example', '-host', 'host-', 'host..test', 'host..', 'a'.repeat(64) + '.test',

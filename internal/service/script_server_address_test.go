@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestScriptServerAddressIsOneHTTPSOrigin(t *testing.T) {
+func TestScriptServerAddressIsOneOrigin(t *testing.T) {
 	for raw, want := range map[string]string{
 		"":                           "",
 		"  HOST.Example.:00443/ ":    "https://host.example",
@@ -22,6 +22,20 @@ func TestScriptServerAddressIsOneHTTPSOrigin(t *testing.T) {
 		"[::1]:8060":                 "https://[::1]:8060",
 		"https://[2001:0db8::7]/":    "https://[2001:db8::7]",
 		"[::ffff:192.0.2.19]:10086":  "https://192.0.2.19:10086",
+		"http://127.0.0.1:8060":      "http://127.0.0.1:8060",
+		" HTTP://LOCALHOST.:00080/ ": "http://localhost",
+		"http://app.localhost:8080":  "http://app.localhost:8080",
+		"http://127.1.2.3":           "http://127.1.2.3",
+		"http://10.0.0.8:443":        "http://10.0.0.8:443",
+		"http://172.16.0.1:8680":     "http://172.16.0.1:8680",
+		"http://172.31.255.254":      "http://172.31.255.254",
+		"http://192.168.0.1:080/":    "http://192.168.0.1",
+		"http://169.254.1.2":         "http://169.254.1.2",
+		"http://[::1]:8060":          "http://[::1]:8060",
+		"http://[fd00:0::7]:80":      "http://[fd00::7]",
+		"http://[fe80::1]:8680/":     "http://[fe80::1]:8680",
+		"http://[::ffff:10.0.0.8]":   "http://10.0.0.8",
+		"https://127.0.0.1:80":       "https://127.0.0.1:80",
 	} {
 		if got, err := normalizeScriptServerAddress(raw); err != nil || got != want {
 			t.Errorf("normalize %q = %q, %v, want %q", raw, got, err, want)
@@ -30,6 +44,20 @@ func TestScriptServerAddressIsOneHTTPSOrigin(t *testing.T) {
 	for _, bad := range []string{"http://site.test", "ftp://site.test", "//site.test", "https://", "site.test/path", "site.test//", "site.test/*", "*.test", "https://user@site.test", "a.test?a=b", "site.test#", "[::]", "0.0.0.0", "::1", "[site.test]", "[127.0.0.1]", "site.test:", "site.test:0", "site.test:65536", "a b", "a.test\nb.test", "site.test%2F", "010.1.2.3", "192.168.1", "1.2.3.500", "0xc0000201", "3232235777", "[fe80::1%25eth0]"} {
 		if got, err := normalizeScriptServerAddress(bad); !errors.Is(err, ErrScriptServerAddressInvalid) || got != "" {
 			t.Errorf("invalid %q returned %q %v", bad, got, err)
+		}
+	}
+}
+
+func TestScriptServerAddressHTTPRequiresLocalHost(t *testing.T) {
+	for _, host := range []string{
+		"localhost.example.test", "local", "192.168.0.1.example.test", "10.0.0.1@example.test",
+		"example.test@127.0.0.1", "127.0.0.1?url=x", "127.0.0.1#fragment", "127.0.0.1/path",
+		"8.8.8.8", "172.15.255.255", "172.32.0.1", "192.169.1.2", "[2001:db8::1]",
+		"[::ffff:192.0.2.1]", "[::]", "0.0.0.0", "127.1", "0177.0.0.1", "0x7f000001",
+		"127.0.0.1:0", "[::1]:65536", "[::1.]", "[fe80::1%25eth0]", "127.0.0.1//",
+	} {
+		if got, err := normalizeScriptServerAddress("http://" + host); !errors.Is(err, ErrScriptServerAddressInvalid) || got != "" {
+			t.Errorf("invalid HTTP host %q returned %q %v", host, got, err)
 		}
 	}
 }
@@ -81,12 +109,15 @@ func TestScriptLongAddressDisplayFollowsSettingsWithoutChangingOwnership(t *test
 		t.Fatal("unconfigured UI must not guess an origin")
 	}
 	before := seed.UserScript
-	for _, origin := range []string{"https://api.example.test", "https://[2001:db8::5]:8080", "https://192.0.2.10"} {
+	for _, origin := range []string{"https://api.example.test", "https://[2001:db8::5]:8080", "https://192.0.2.10", "http://127.0.0.1:8060", "http://192.168.1.8:8680", "http://[fd00::1]:443"} {
 		_, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{ServerAddress: &origin})
 		if err != nil {
 			t.Fatal(err)
 		}
 		raw := origin + fmt.Sprintf("/api/script-long-addresses/%d/%s", seed.ID, seed.LongAddressID)
+		if _, err := InspectOwnedScriptAddressWithDB(db, owner.ID, raw); err != nil {
+			t.Fatalf("cannot inspect configured URL on %s: %v", origin, err)
+		}
 		for _, user := range []entity.User{owner, admin} {
 			list, err := ListUserScriptsWithDB(db, user, true)
 			if err != nil || len(list) != 1 || list[0].LongAddress != raw {

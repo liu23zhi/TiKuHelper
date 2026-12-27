@@ -22,7 +22,7 @@ const api = new Module(apiPath); api.loaded = true
 api.exports = {
   getScripts: async () => {
     listReads++
-    const data = [{ id: 7, name: '示例脚本', ownerId: 111, longAddress: saved.serverAddress ? saved.serverAddress + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef' : '' }]
+    const data = [{ id: 7, name: '示例脚本', ownerId: user.getStoredCurrentUser()?.id, longAddress: saved.serverAddress ? saved.serverAddress + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef' : '' }]
     if (holdList) return new Promise(resolve => lists.push({ resolve }))
     return okay(data)
   },
@@ -303,10 +303,37 @@ test('one HTTPS display origin is independent of the short templates and existin
   assert.equal(listReads, before + 1, 'expiry only does not disturb the list')
 })
 
+test('local HTTP can be saved and copied by the administrator and read back in the personal list', async t => {
+  const copied = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => copied.push(value) } })
+  t.after(() => { delete navigator.clipboard })
+  const { page } = await open()
+  const origin = originInput(page)
+  await origin.setValue('http://127.0.0.1:8060')
+  assert.equal(origin.attributes('aria-invalid'), 'false')
+  assert.equal(saveButton(page).element.disabled, false)
+  const request = await save(page)
+  assert.deepEqual(request.payload, { ...settings(), serverAddress: 'http://127.0.0.1:8060' })
+  saved = request.payload
+  request.resolve(okay(saved)); await settle()
+  const expected = saved.serverAddress + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef'
+  assert.equal(page.get('[data-script-long-address] code').text(), expected)
+  await page.get('[data-script-copy-address]').trigger('click')
+  assert.deepEqual(copied, [expected])
+  await origin.setValue('http://192.168.1.10:8680')
+  assert.equal(saveButton(page).element.disabled, false)
+  assert.equal(page.get('[data-script-long-address] code').text(), expected, 'unsaved origin must not replace the URL')
+  const { page: personal } = await open(normal, 'self')
+  assert.equal(personal.get('[data-script-long-address] code').text(), expected)
+  assert.match(personal.get('[data-script-long-address]').text(), /HTTP 未加密/)
+  await personal.get('[data-script-copy-address]').trigger('click')
+  assert.deepEqual(copied, [expected, expected])
+})
+
 test('an invalid origin neither changes the saved address nor submits through either save action', async () => {
   saved.serverAddress = 'https://valid.example.test'
   const { state, page } = await open()
-  for (const invalid of ['', 'http://localhost', 'https://host/path', 'host?x', '*.test', 'a.test/*', 'https://@host', '0.0.0.0', '[::]']) {
+  for (const invalid of ['', 'http://localhost.example.test', 'http://192.0.2.1', 'http://127.0.0.1/x', 'https://host/path', 'host?x', '*.test', 'a.test/*', 'https://@host', '0.0.0.0', '[::]']) {
     await originInput(page).setValue(invalid)
     assert.equal(originInput(page).attributes('aria-invalid'), 'true')
     assert.match(page.get('[role="alert"]').text(), /不能为空|HTTPS/)

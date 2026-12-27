@@ -63,9 +63,9 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 		return util.GenerateJwtForUser(u.ID, u.Password)
 	}
 	owner, other, admin := account(771, "user"), account(772, "user"), account(773, "admin")
-	call := func(method, host, route, token string, want int) *httptest.ResponseRecorder {
+	callOrigin := func(method, origin, route, token string, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest("GET", "https://"+host+route, nil)
+		req := httptest.NewRequest("GET", origin+route, nil)
 		req.Method = method
 		if token != "" {
 			req.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -74,9 +74,13 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		if w.Code != want || w.Header().Get("Location") != "" {
-			t.Fatalf("%s %s%s returned %d, want %d without redirect", method, host, route, w.Code, want)
+			t.Fatalf("%s %s%s returned %d, want %d without redirect", method, origin, route, w.Code, want)
 		}
 		return w
+	}
+	call := func(method, host, route, token string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		return callOrigin(method, "https://"+host, route, token, want)
 	}
 	preflight := call("OPTIONS", site, path, "", 204)
 	if !strings.Contains(preflight.Header().Get("Access-Control-Allow-Methods"), "PATCH") {
@@ -173,6 +177,17 @@ func TestScriptLongAddressOrdinaryAPIRoute(t *testing.T) {
 	checkDisplay("https://[2001:db8::7]:9443")
 	setOrigins(admin, `{"serverAddress":"192.0.2.7:10443"}`, 200)
 	checkDisplay("https://192.0.2.7:10443")
+	for _, origin := range []string{"http://127.0.0.1:8060", "http://192.168.1.8:8680", "http://[fd00::8]:8060"} {
+		setOrigins(admin, `{"serverAddress":"`+origin+`/"}`, 200)
+		checkDisplay(origin)
+		callOrigin("GET", origin, path, "", 401)
+		callOrigin("GET", origin, path, other, 404)
+		if got := callOrigin("GET", origin, path, owner, 200).Body.String(); got != unconfigured {
+			t.Fatalf("HTTP changed the status view on %s", origin)
+		}
+	}
+	setOrigins(admin, `{"serverAddress":"http://public.example.test","domains":[]}`, 400)
+	checkDisplay("http://[fd00::8]:8060")
 	for _, host := range []string{site, "other.fixture.invalid", "display.fixture.test:8443", "short.fixture.test", "192.0.2.7",
 		"10.3.2.1:8060", "127.0.0.1:8060", "[2001:db8::7]", "[::1]:9443"} {
 		for _, method := range []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "TRACE", "CONNECT", "PROPFIND"} {

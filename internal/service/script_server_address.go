@@ -11,7 +11,7 @@ import (
 
 var (
 	ErrScriptServerAddressRequired = errors.New("请填写长地址的服务器地址")
-	ErrScriptServerAddressInvalid  = errors.New("服务器地址仅支持 HTTPS 域名或 IP，可带端口，不能包含路径、账号、通配符或查询参数")
+	ErrScriptServerAddressInvalid  = errors.New("请填写域名或 IP，可带端口，不能包含路径、凭据、通配符或查询参数。默认使用 HTTPS，HTTP 仅限本机或局域网 IP")
 )
 
 // normalizeScriptServerAddress accepts a single origin, never a URL
@@ -21,14 +21,19 @@ func normalizeScriptServerAddress(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
-	if len(raw) >= len("https://") && strings.EqualFold(raw[:len("https://")], "https://") {
-		raw = raw[len("https://"):]
+	scheme := "https"
+	if prefix, authority, found := strings.Cut(raw, "://"); found {
+		scheme = strings.ToLower(prefix)
+		if scheme != "https" && scheme != "http" {
+			return "", ErrScriptServerAddressInvalid
+		}
+		raw = authority
 	}
 	raw = strings.TrimSuffix(raw, "/")
 	if raw == "" || strings.ContainsAny(raw, "/@%?#*\\") || strings.IndexFunc(raw, func(r rune) bool { return r <= ' ' || r >= 127 }) >= 0 {
 		return "", ErrScriptServerAddressInvalid
 	}
-	u, err := url.Parse("https://" + raw)
+	u, err := url.Parse(scheme + "://" + raw)
 	if err != nil || u.Host != raw || u.User != nil {
 		return "", ErrScriptServerAddressInvalid
 	}
@@ -54,11 +59,19 @@ func normalizeScriptServerAddress(raw string) (string, error) {
 			return "", ErrScriptServerAddressInvalid
 		}
 	}
-	authority := normalizeScriptLauncherHost(raw)
+	var authority string
+	if scheme == "http" {
+		if !IsPrivateScriptHost(raw) {
+			return "", ErrScriptServerAddressInvalid
+		}
+		authority = NormalizeScriptHTTPRequestHost(raw)
+	} else {
+		authority = normalizeScriptLauncherHost(raw)
+	}
 	if authority == "" {
 		return "", ErrScriptServerAddressInvalid
 	}
-	return "https://" + authority, nil
+	return scheme + "://" + authority, nil
 }
 
 const LongAddressPrefix = "/api/script-long-addresses/"

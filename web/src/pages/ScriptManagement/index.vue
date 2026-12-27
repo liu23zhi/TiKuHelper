@@ -142,7 +142,8 @@
           placeholder="https://example.test:8443" :disabled="domainSaving || !domainReady" autocomplete="off" />
         <p v-if="serverAddressError" :id="fieldId('serverAddressHint')" class="form-error" role="alert">{{ serverAddressError }}</p>
         <p v-else :id="fieldId('serverAddressHint')" class="hint">
-          支持域名、IPv4 或方括号内的 IPv6，可指定端口。省略协议时使用 HTTPS。只填写服务器地址，不含路径。可使用保留站点，GET、POST 等请求均只读展示脚本状态。
+          填写域名、IPv4 或方括号内的 IPv6，可带端口，不含路径。省略协议时使用 HTTPS。
+          本机或可信局域网可填写 HTTP 地址，如 <code>http://127.0.0.1:8060</code>。HTTP 传输不加密。
         </p>
       </div>
       <div class="domain-field">
@@ -186,7 +187,7 @@
           <a-form-item label="允许 HTA 使用明文 HTTP（Win7 等旧版系统）" :html-for="fieldId('allowHtaHttp')">
             <a-popconfirm
               title="开启 HTA 明文 HTTP 兼容？"
-              description="明文 HTTP 下发易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows；PowerShell（PS1）、Web 控制台、业务接口与远程自毁仍强制 HTTPS。"
+              description="明文 HTTP 下发易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows。此开关仅影响 HTA 引导与下载。"
               ok-text="确认开启"
               cancel-text="取消"
               :disabled="allowHtaHttp || !domainReady || domainSaving"
@@ -211,7 +212,7 @@
           data-script-hta-http-warning
           class="page-alert"
           message="已开启 HTA 明文 HTTP 兼容（存在明文传输风险）"
-          description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用；PS1、Web 控制台、业务接口与远程自毁仍强制 HTTPS。"
+          description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用。此开关不影响长地址、PS1 或其他接口。"
         />
         <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty || !!serverAddressError" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
       </a-form>
@@ -434,7 +435,7 @@
           </a-form-item>
         </ConsolePanel>
         <a-form-item label="启用状态" :html-for="fieldId('enabled')"><a-switch :id="fieldId('enabled')" :checked="form.enabled" :onUpdate:checked="editorEntry.bind(setFormField, 'enabled')" /></a-form-item>
-        <ConsolePanel title="脚本计费与运行" description="创建后不能切换计费模式。新模式均要求 HTTPS。" class="billing-panel">
+        <ConsolePanel title="脚本计费与运行" description="创建后不能切换计费模式。公网启动地址须使用 HTTPS。" class="billing-panel">
           <a-form-item label="计费模式" :html-for="fieldId('billingMode')">
             <a-select :id="fieldId('billingMode')" :value="form.billingMode" :disabled="editing || activationBusy" :onUpdate:value="editorEntry.bind(setFormField, 'billingMode')">
               <a-select-option value="escrow">冻结金模式</a-select-option>
@@ -850,7 +851,7 @@ const serverAddress = ref(''), savedServerAddress = ref('')
 const normalizedServerAddress = computed(() => normalizeScriptServerAddress(serverAddress.value))
 const serverAddressError = computed(() => {
   if (!isAdmin.value) return ''
-  if (normalizedServerAddress.value === null) return '请填写有效的 HTTPS 域名或 IP 地址，可带端口，不能包含路径、凭据或通配符。'
+  if (normalizedServerAddress.value === null) return '请填写域名或 IP，可带端口，不能包含路径、凭据、通配符或查询参数。默认使用 HTTPS，HTTP 仅限本机或局域网 IP。'
   if (!normalizedServerAddress.value && savedServerAddress.value) return '已设置的长地址服务器地址不能为空。'
   return ''
 })
@@ -1673,7 +1674,8 @@ function longAddress(record) {
 }
 function longAddressHint(record) {
   if (record?.longAddressPaused && savedServerAddress.value) return '旧长地址已暂停，请重新生成。'
-  if (longAddress(record) || (!record && savedServerAddress.value)) return '登录后只读查询脚本状态，不含启动凭据。'
+  const address = record ? longAddress(record) : savedServerAddress.value
+  if (address) return '登录后只读查询脚本状态，不含启动凭据。' + (address.startsWith('http://') ? 'HTTP 未加密，仅限可信网络。' : '')
   if (record?.longAddress || savedServerAddress.value) return '未能确认当前长地址，请刷新列表。'
   return isAdmin.value ? '请先在「脚本地址设置」填写长地址服务器地址。' : '请联系管理员设置长地址服务器地址。'
 }

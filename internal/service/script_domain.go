@@ -152,6 +152,12 @@ func scriptAddressWithScheme(scheme, domain, slot string, wildcard bool) string 
 }
 
 func normalizeScriptLauncherHost(raw string) string {
+	return normalizeScriptAuthority(raw, 443)
+}
+
+// Only omit the default port of the actual URL scheme. Use 0 when comparing
+// literal authorities that must retain every explicitly supplied port.
+func normalizeScriptAuthority(raw string, defaultPort int) string {
 	if raw == "" || strings.ContainsAny(raw, "'\"\\%/?# \t\r\n") {
 		return ""
 	}
@@ -170,7 +176,7 @@ func normalizeScriptLauncherHost(raw string) string {
 		if err != nil || n < 1 || n > 65535 {
 			return ""
 		}
-		if n != 443 {
+		if n != defaultPort {
 			return net.JoinHostPort(host, strconv.Itoa(n))
 		}
 	}
@@ -183,18 +189,7 @@ func normalizeScriptLauncherHost(raw string) string {
 // NormalizeScriptHTTPRequestHost normalizes a plaintext HTTP Host header,
 // stripping explicit default port :80 so it matches stored portless domains.
 func NormalizeScriptHTTPRequestHost(raw string) string {
-	normalized := normalizeScriptLauncherHost(raw)
-	if normalized == "" {
-		return ""
-	}
-	host, port, err := net.SplitHostPort(normalized)
-	if err == nil && port == "80" {
-		if strings.Contains(host, ":") {
-			return "[" + host + "]"
-		}
-		return host
-	}
-	return normalized
+	return normalizeScriptAuthority(raw, 80)
 }
 
 func validScriptLauncherDNSName(host string) bool {
