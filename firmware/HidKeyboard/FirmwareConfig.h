@@ -1,0 +1,18 @@
+#ifndef FIRMWARE_CONFIG_H
+#define FIRMWARE_CONFIG_H
+
+#include <stdint.h>
+#include "include/ch5xx.h"
+
+typedef struct {
+    uint8_t action;
+    uint8_t format;
+    uint16_t length;
+    const __code uint8_t *data;
+} FirmwareRequest;
+
+/* Reads and verifies the record reserved by the browser updater. Invalid or
+ * missing records leave a safe URL action in request. */
+void FirmwareConfig_Read(FirmwareRequest *request);
+
+#endif

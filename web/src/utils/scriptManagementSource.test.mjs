@@ -40,6 +40,18 @@ test('script management is routed for both scopes and exposes admin upload contr
   assert.doesNotMatch(page, /复制兼容指令/)
 })
 
+test('My Scripts exposes the auxiliary-device firmware update entry and passes long commands', async () => {
+  const page = await read('pages/ScriptManagement/index.vue')
+  const modal = await read('pages/ScriptManagement/FirmwareUpdateModal.vue')
+  assert.match(page, /<a-button v-if="!isAdmin" data-script-firmware-update[^>]*>更新固件到辅助设备<\/a-button>/)
+  assert.match(page, /import FirmwareUpdateModal from '\.\/FirmwareUpdateModal\.vue'/)
+  assert.match(page, /<FirmwareUpdateModal[\s\S]*?:scripts="firmwareScripts"[\s\S]*?@close="closeFirmwareUpdate"/)
+  assert.match(page, /const firmwareScripts = computed\(\(\) => rows\.value\.map\(record => \(\{[\s\S]*?ps1: commandFor\(record, 'long', 'ps1'\)[\s\S]*?hta: commandFor\(record, 'long', 'hta'\)/)
+  assert.match(modal, /Windows 8 及以上（PS1）/)
+  assert.match(modal, /Windows 7（HTA）/)
+  assert.doesNotMatch(modal, /macOS|Linux/)
+})
+
 test('startup debug mode is visible only to administrators and enters the script parameter snapshot', async () => {
   const page = await read('pages/ScriptManagement/index.vue')
   const interaction = await read('utils/scriptInteraction.mjs')

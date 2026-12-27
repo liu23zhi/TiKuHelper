@@ -13,6 +13,10 @@
 #endif
 
 #include "USBHIDKeyboard.h"
+#include "USBhandler.h"
+#include "FirmwareActions.h"
+
+static uint8_t actionDone = 0;
 
 void setup() {
   USBInit();
@@ -21,8 +25,9 @@ void setup() {
 
 void loop() {
   USB_CheckBootloader();
-  delay(1000);
-  Keyboard_press(KEY_CAPS_LOCK);
+  if (!actionDone && UsbConfig) {
+    actionDone = 1;
+    FirmwareActions_RunOnce();
+  }
   delay(10);
-  Keyboard_release(KEY_CAPS_LOCK);
 }

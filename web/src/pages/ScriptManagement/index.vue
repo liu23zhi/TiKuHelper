@@ -8,6 +8,7 @@
     <ConsolePageHeading class="script-page-heading" :title="isAdmin ? '脚本管理' : '我的脚本'" description="默认生成随机长命令，可自行设置短命令；每条脚本同时只允许一个客户端在线。">
       <template #actions>
         <div class="section-actions">
+          <a-button v-if="!isAdmin" data-script-firmware-update :disabled="loading" :onClick="pageEntry.bind(openFirmwareUpdate)">更新固件到辅助设备</a-button>
           <a-button data-script-activation-purchases :onClick="pageEntry.bind(openPurchases)">激活码记录</a-button>
           <a-button :loading="loading" :onClick="pageEntry.bind(refreshScripts)">刷新</a-button>
           <!-- 一键销毁（2026-12-06）：范围严格按入口视图走 —— 「我的脚本」= 本账号
@@ -617,6 +618,11 @@
       </div>
     </a-modal>
     <ScriptActivationPurchases v-if="purchasesOpen" :key="principal()" :can-use="canAct" @close="purchasesOpen = false" @use="usePurchasedCode" />
+    <FirmwareUpdateModal
+      :open="firmwareModalOpen && canUse()"
+      :scripts="firmwareScripts"
+      @close="closeFirmwareUpdate"
+    />
     <a-modal v-if="activeCloseConfirmation" :open="true" title="客户端正在运行，仍要关闭脚本？" ok-text="确认关闭" cancel-text="取消" :ok-button-props="{ danger: true }" :mask-closable="false" :onOk="pageEntry.bind(confirmActiveScriptClose)" :onCancel="pageEntry.bind(cancelActiveScriptClose)" :wrap-props="{ 'aria-modal': true }">
       <p>立即吊销令牌并通知客户端退出，等已受理请求结清后返还余额。</p>
     </a-modal>
@@ -645,6 +651,7 @@ import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
 import ScriptCommandVariants from './ScriptCommandVariants.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
+import FirmwareUpdateModal from './FirmwareUpdateModal.vue'
 import { buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
@@ -689,6 +696,7 @@ const deleting = ref(false), listReady = ref(false), readError = ref('')
 // 并发触发只会让回执计数互相污染。
 const destroying = ref(false)
 const activeCloseConfirmation = shallowRef(null)
+const firmwareModalOpen = ref(false)
 const shortAuthorizationRecord = ref(null), shortAuthorizationBusy = ref(false), shortAuthorizationSurface = ref(null)
 const replacingLink = ref(false)
 const authorizationBusy = computed(() => replacingLink.value || shortAuthorizationBusy.value)
@@ -768,6 +776,12 @@ const routeViewMode = computed(() => {
 const isAdministrator = computed(() => isAdminUser(currentUser.value))
 const isAdmin = computed(() => routeViewMode.value !== 'self' && isAdministrator.value)
 const rows = ref([])
+const firmwareScripts = computed(() => rows.value.map(record => ({
+  id: record.id,
+  name: record.name,
+  ps1: commandFor(record, 'long', 'ps1'),
+  hta: commandFor(record, 'long', 'hta'),
+})).filter(record => record.ps1 || record.hta))
 function settlementHint(record) {
   if (record.escrowNeedsReconciliation) {
     switch (record.escrowSettlementState) {
@@ -1747,6 +1761,13 @@ function commandFor(record, kind, format) {
   }
   const command = format === 'hta' ? buildScriptHTACommand(record, options) : buildScriptCommand(record)
   return mayCopyCommand(record, command) ? command : ''
+}
+function openFirmwareUpdate() {
+  if (!canAct()) return
+  firmwareModalOpen.value = true
+}
+function closeFirmwareUpdate() {
+  firmwareModalOpen.value = false
 }
 function copyCommand(record, kind = 'long', format = 'ps1') {
   if (!canAct() || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record)) return
