@@ -7,7 +7,8 @@ const { createInterface } = require('node:readline')
 const { pathToFileURL } = require('node:url')
 const { chromium } = require('playwright')
 
-const html = pathToFileURL(path.resolve(__dirname, '../flash.html')).href
+const recovery = process.argv.includes('--recovery')
+const html = pathToFileURL(path.resolve(__dirname, recovery ? '../recover.html' : '../flash.html')).href
 const bin = process.argv[2]
 if (!bin) throw Error('Usage: node tests/browser.cjs PATH_TO_DEVICE_TEST_BINARY')
 
@@ -92,6 +93,7 @@ async function test() {
     })
     await page.addInitScript(installMock)
     await page.goto(html)
+    if (recovery) await page.click('#tabVerify')
     const click = id => page.locator('#' + id).click()
     const wait = state => page.waitForSelector('body[data-state="' + state + '"]')
     const text = id => page.locator('#' + id).textContent()
@@ -126,6 +128,10 @@ async function test() {
     await wait('online')
     assert.equal(await text('version'), '维护模式')
     await install(1)
+    if (recovery) {
+      await wait('busy')
+      assert.ok(await page.isDisabled('#tabRecover'))
+    }
     await success(1, 'A')
     await page.waitForFunction(() => Number(document.querySelector('#beat').textContent) >= 2)
     if (process.env.SCREENSHOTS)
@@ -181,6 +187,7 @@ async function test() {
     const unsupported = await browser.newPage()
     await unsupported.addInitScript(() => Object.defineProperty(navigator, 'hid', { value: null }))
     await unsupported.goto(html)
+    if (recovery) await unsupported.click('#tabVerify')
     assert.ok(await unsupported.isDisabled('#connect'))
     assert.match(await unsupported.textContent('#status'), /WebHID/)
     assert.deepEqual(errors, [])

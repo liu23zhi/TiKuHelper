@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the two leaf programs, the CH552 resident and one offline HTML file."""
+"""Build the two leaf programs, the CH552 resident and both offline HTML files."""
 import argparse
 import binascii
 from hashlib import sha256
@@ -113,6 +113,30 @@ def make_html(apps):
     return template.replace('/*__APP__*/', script).encode('utf-8')
 
 
+def make_recovery(html, firmware_hex):
+    # Reuse the exact offline workbench and its device checks. The only recovery
+    # payload is the resident HEX generated in this build, never a keyboard image.
+    page = html.decode('utf-8')
+    panel = (ROOT / 'ui/recover.panel.html').read_text('utf-8')
+    css = (ROOT / 'ui/recover.css').read_text('utf-8')
+    script = (ROOT / 'ui/recover.js').read_text('utf-8')
+    payload = (f'<script type="text/plain" id="embeddedHex" data-sha256="{sha256(firmware_hex).hexdigest()}">'
+               + firmware_hex.decode('ascii') + '</script>')
+    changes = {
+        '<title>CH552 烧录台 · WebHID</title>': '<title>CH552 固件恢复与验证</title>',
+        '</head>': f'<style>\n{css}</style>\n</head>',
+        '<body data-state="offline">': '<body data-state="offline">\n' + panel +
+            '<div id="workbench" role="tabpanel" aria-labelledby="tabVerify" hidden>\n',
+        '  <script>': '</div>\n  <script>',
+        '</body>': f'{payload}\n<script>\n{script}</script>\n</body>',
+    }
+    for marker, replacement in changes.items():
+        if page.count(marker) != 1:
+            raise ValueError(f'Expected a unique recovery insertion point: {marker}')
+        page = page.replace(marker, replacement)
+    return page.encode('utf-8')
+
+
 def build_firmware(work, header):
     # Keep temporary objects, CLI library scans and auto-generated sources outside the sketch.
     sketch = work / 'Ch552WebHid'
@@ -143,6 +167,7 @@ def build(work, check):
         'flash.html': make_html(apps),
         **{f'apps/heartbeat-v{v}.bin': data for v, data in apps.items()}
     }
+    outputs['recover.html'] = make_recovery(outputs['flash.html'], outputs['Ch552WebHid.hex'])
     for name, data in outputs.items():
         path = ROOT / name
         if check:

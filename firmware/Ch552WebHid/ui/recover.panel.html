@@ -1,0 +1,134 @@
+  <nav class="rc-nav" aria-label="CH552 工具">
+    <div class="rc-bar">
+      <div class="rc-tabs" role="tablist" aria-label="设备操作">
+        <button type="button" id="tabRecover" role="tab" aria-controls="recovery" data-selected="true" aria-selected="true">
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 5v6h6M3 11a9 9 0 1 1 2 7M9 14h2l1.5-5 2 7 1-3H18"/>
+          </svg>
+          恢复旧设备
+        </button>
+        <button type="button" id="tabVerify" role="tab" aria-controls="workbench" data-selected="false" aria-selected="false">
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="5" width="14" height="14" rx="3"/>
+            <path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 12l2 2 4-4"/>
+          </svg>
+          验证新固件
+        </button>
+      </div>
+      <span class="rc-local">
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="13" rx="2"/>
+          <path d="M8 21h8m-4-4v4m-3-11 2 2 4-4"/>
+        </svg>
+        离线使用 · 桌面版 Chrome / Edge
+      </span>
+    </div>
+  </nav>
+  <div id="recovery" role="tabpanel" aria-labelledby="tabRecover">
+    <div class="rc-heading">
+      <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="11" fill="#0e4547"/>
+        <path d="M7 22h7l4-12 5 19 4-11h6" stroke="#98eed0" fill="none" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+      </svg>
+      <h1>CH552 设备恢复</h1>
+      <p>适配 <code>51d82fa6</code> 版旧设备。心跳固件会替换键盘应用，设备不再自动输入。</p>
+    </div>
+    <aside class="rc-cautions" aria-label="操作前确认">
+      <div>
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14 2 4 14h7l-1 8 10-12h-7Z"/>
+        </svg>
+        <p>请先核对芯片 <strong>VCC 实际为 5&nbsp;V</strong>。固定 3.3&nbsp;V 板严禁试写。</p>
+      </div>
+      <div>
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="5" width="20" height="14" rx="3"/>
+          <path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"/>
+        </svg>
+        <p>旧固件插入时可能自动输入。<strong>优先按板卡说明用 BOOT 进入引导</strong>，避免反复插拔。</p>
+      </div>
+    </aside>
+    <div class="rc-layout">
+      <section class="rc-file" aria-labelledby="rc-file-title">
+        <h2 id="rc-file-title"><span class="rc-number">01</span>准备恢复固件</h2>
+        <div class="rc-image" aria-hidden="true">
+          <svg viewBox="0 0 308 96" width="308" height="96" xmlns="http://www.w3.org/2000/svg">
+            <g fill="none" stroke="#538a82" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+              <path d="M32 21h17l12 12h52M17 47h92M40 78h16l13-13h45M86 80h15l15-15h8"/>
+              <path d="M40 15h16l10 10h42M31 62h18l7-7h46M5 38h37l3 3h27" opacity=".65"/>
+              <circle cx="29" cy="21" r="2.8"/><circle cx="37" cy="78" r="2.8"/><circle cx="83" cy="80" r="2.8"/>
+              <circle cx="14" cy="47" r="2.8"/><circle cx="28" cy="62" r="2.8"/>
+              <path d="M189 39h25l17-17h37M193 66h31l14 14h40M200 57h41l11 11h12M257 37h30l9-9"/>
+              <circle cx="271" cy="22" r="2.8"/><circle cx="281" cy="80" r="2.8"/><circle cx="267" cy="68" r="2.8"/>
+              <path d="M218 49h14l9-17 10 30 7-13h34" stroke="#8decc9" stroke-width="2.25"/>
+              <circle cx="296" cy="49" r="3" stroke="#8decc9"/>
+            </g>
+            <rect x="104" y="20" width="98" height="58" rx="6" fill="#0b292e" stroke="#669a91"/>
+            <path d="M113 16h82M113 82h82" stroke="#90bead" stroke-width="7" stroke-dasharray="6 5"/>
+            <path d="M132 6h31l17 17v60a5 5 0 0 1-5 5h-43a5 5 0 0 1-5-5V11a5 5 0 0 1 5-5Z" fill="#d2f9ea" stroke="#fff" stroke-width="1.5"/>
+            <path d="M163 6v13q0 4 4 4h13" fill="#70bfa5" stroke="#4e9b88"/>
+            <path d="M137 69h33m-33 7h18" fill="none" stroke="#64a894" stroke-linecap="round" stroke-width="2"/>
+            <rect x="119" y="34" width="69" height="25" rx="5" fill="#087266" stroke="#83e2c3"/>
+            <text x="154" y="52" fill="white" font-family="Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="700" text-anchor="middle" letter-spacing="2">HEX</text>
+          </svg>
+        </div>
+        <div class="rc-filename">Ch552WebHid.hex</div>
+        <button type="button" id="saveHex" disabled>
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+          保存 HEX 固件
+        </button>
+        <div class="rc-digest">
+          <span>SHA-256</span>
+          <code id="hexDigest">—</code>
+        </div>
+        <p class="rc-prepare">请先保留原固件。打开 <strong>WCHISPStudio</strong>，选择 CH552，将保存的 HEX 载入用户程序。保留原厂 ISP 和原有引导脚配置。</p>
+      </section>
+      <div class="rc-steps">
+        <section aria-labelledby="rc-boot-title">
+          <h2 id="rc-boot-title"><span class="rc-number">02</span>进入原厂 ISP</h2>
+          <p class="rc-copy">已用 BOOT 进入引导可跳到第 3 步。旧键盘已连接时，选择「CH55xduino」先只读检查再切换。</p>
+          <div class="rc-device">
+            <div>
+              <div class="rc-identity">旧设备 <code>HID 1209:C55D</code></div>
+              <span id="oldState">未检查</span>
+            </div>
+            <div class="rc-actions">
+              <button type="button" id="probeOld">选择并检查</button>
+              <button type="button" id="enterIsp" disabled>请求进入 ISP</button>
+            </div>
+          </div>
+          <div class="rc-device">
+            <div>
+              <div class="rc-identity">原厂引导 <code>4348:55E0 / 1A86:55E0</code></div>
+              <span id="ispState">未查看</span>
+            </div>
+            <div class="rc-actions">
+              <button type="button" id="checkIsp">仅查看引导设备（可选）</button>
+            </div>
+          </div>
+          <p class="rc-hint">查看时只读取设备标识，不打开 USB 连接。WinUSB 报代码 10 时，仅为引导设备恢复 WCH 官方驱动，保留应用模式的系统 HID 驱动。</p>
+        </section>
+        <section class="rc-last" aria-labelledby="rc-verify-title">
+          <h2 id="rc-verify-title"><span class="rc-number">03</span>写入并验证</h2>
+          <p class="rc-copy">用 WCHISPStudio 写入并校验，完成后关闭工具。让设备正常启动，回到本页连接新固件，首次应显示「维护模式」。</p>
+          <button type="button" id="goVerify">验证新固件
+            <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>
+          </button>
+        </section>
+      </div>
+    </div>
+    <div class="rc-feedback">
+      <div class="rc-status">
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3h.01"/></svg>
+        <p id="rescueStatus" role="status" aria-live="polite" aria-atomic="true">请先保存 HEX 并准备好 WCHISPStudio，再进入引导模式，以免设备等候超时。</p>
+      </div>
+      <details class="rc-history">
+        <summary>
+          操作日志
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <ol id="rescueLog" role="log" aria-label="恢复操作日志" tabindex="0"></ol>
+      </details>
+    </div>
+    <p class="rc-note">恢复后日常更新仅用 WebHID，设备不模拟按键或执行脚本。以后如需进入原厂 ISP，请按板卡说明使用 BOOT。</p>
+  </div>
