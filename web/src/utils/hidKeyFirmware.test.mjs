@@ -38,8 +38,8 @@ test('the CH552ISP feature report is verified before triggering the bootloader',
   const device = {
     opened: false,
     async open() { this.opened = true; events.push('open') },
-    async getFeatureReport(reportId, length) {
-      events.push(['get', reportId, length])
+    async receiveFeatureReport(reportId) {
+      events.push(['receive', reportId])
       return view(Uint8Array.from(new TextEncoder().encode('CH552ISP')))
     },
     async sendFeatureReport(reportId, data) {
@@ -49,14 +49,14 @@ test('the CH552ISP feature report is verified before triggering the bootloader',
   const signature = await readCh552Signature(device)
   assert.equal(signature, 'CH552ISP')
   await enterCh552Bootloader(device)
-  assert.deepEqual(events.slice(0, 2), ['open', ['get', 0, 8]])
+  assert.deepEqual(events.slice(0, 2), ['open', ['receive', 0]])
   assert.deepEqual(events.at(-1), ['send', 0, 'CH552ISP'])
 })
 
 test('a non-CH552 feature response or missing WebHID is reported', async () => {
   const device = {
     opened: true,
-    async getFeatureReport() { return view(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7])) },
+    async receiveFeatureReport() { return view(new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7])) },
   }
   await assert.rejects(readCh552Signature(device), /CH552/)
   await assert.rejects(requestCh552HidDevice(undefined), /WebHID/)

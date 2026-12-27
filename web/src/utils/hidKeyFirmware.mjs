@@ -33,7 +33,7 @@ export async function requestCh552HidDevice(hid = globalThis.navigator?.hid) {
 
 export async function readCh552Signature(device) {
   await ensureOpen(device)
-  const report = await device.getFeatureReport(HID.featureReportId, HID.featureSignature.length)
+  const report = await device.receiveFeatureReport(HID.featureReportId)
   const bytes = bytesOf(report)
   let text = ascii(bytes)
   if (bytes.length === HID.featureSignature.length + 1 && bytes[0] === 0) {
