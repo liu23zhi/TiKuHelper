@@ -9,7 +9,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | MCU | CH552（Chip ID `0x52`，设备类型 `0x11`） |
 | 工具链 | CH55xDuino，FQBN `CH55xDuino:mcs51:ch552:usb_settings=user148,bootloader_pin=p36` |
 | 应用 USB | VID `1209`、PID `C55D`，HID 键盘接口 |
-| 配置更新接口 | 同一 HID 接口内的顶层厂商集合：Usage Page `0xFF52`、Usage `1`，8 字节 Feature Report，Report ID `0` |
+| 配置更新接口 | 键盘 HID 顶层集合内的厂商 Feature Report：Usage Page `0xFF52`、Usage `1`，8 字节，Report ID `0`；单个顶层集合 |
 | 引导模式 | 片内出厂 bootloader，VID `4348` 或 `1A86`、PID `55E0` |
 | 应用代码区 | 14 KiB（`0x0000–0x37FF`），固件保留 `0x3800` 后的片内 bootloader |
 | 网页镜像大小 | 14,336 字节，`0x2400` 起保留配置区 |
@@ -36,7 +36,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | [FirmwareUpdateHid.c](./FirmwareUpdateHid.c) / [FirmwareUpdateHid.h](./FirmwareUpdateHid.h) | 厂商 Feature Report 协议、会话状态、配置 Flash 写入和读回 |
 | [FirmwareActions.c](./FirmwareActions.c) / [FirmwareActions.h](./FirmwareActions.h) | Win+R、cmd、PowerShell 和键盘输入序列 |
 | [FirmwareGenerated.h](./FirmwareGenerated.h) | 由网页布局定义生成的常量，请勿手工修改 |
-| [USBconstant.c](./USBconstant.c) | HID 报告描述符（键盘集合 + 厂商更新集合） |
+| [USBconstant.c](./USBconstant.c) | HID 报告描述符（单个键盘集合，内含厂商更新 Feature Report） |
 | [USBhandler.c](./USBhandler.c) | USB 控制请求、HID Feature Report 转发和 LED 状态 |
 | [USBHIDKeyboard.c](./USBHIDKeyboard.c) | 8 字节 HID 键盘报告 |
 | [tools/export-web-firmware.mjs](./tools/export-web-firmware.mjs) | 编译固件、生成 14 KiB 网页镜像和 manifest |
@@ -65,7 +65,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 
 ## WebHID 配置更新协议
 
-网页端实现位于 `web/src/utils/hidKeyboardUpdater.mjs`。设备使用同一个 HID 接口里的独立顶层厂商集合，避免 Chrome 对键盘集合内报告的保护。
+网页端实现位于 `web/src/utils/hidKeyboardUpdater.mjs`。设备沿用单个键盘顶层集合，在同一个 HID 接口内提供 8 字节厂商 Feature Report。Windows 不接受多个没有 Report ID 的顶层集合，因此页面按 VID/PID 过滤设备，不把厂商 Usage 用作顶层集合过滤条件。
 
 Feature Report 固定 8 字节，Report ID `0`：
 
@@ -81,7 +81,7 @@ Feature Report 固定 8 字节，Report ID `0`：
 - 设备维护 16 位 token 和递增 sequence；空闲会话 30 秒超时。状态码为 OK、FRAME、BUSY、ORDER、CONTENT、FLASH_ERROR、POWER、CHIP。
 - 写入完成后不自动重启，需重新插拔设备执行新配置。
 
-`INFO` 用于确认协议版本和新固件。旧固件的键盘集合没有该厂商集合，网页会提示先用 BIN 固件完成首次烧录。
+`INFO` 用于确认协议版本和新固件。旧固件没有当前配置更新协议，页面握手失败时停止写入；需先按首次安装步骤烧录最新 BIN。
 
 ## 构建
 
@@ -102,7 +102,7 @@ CH55xDuino:mcs51:ch552:usb_settings=user148,bootloader_pin=p36
 1. 由 `web/src/utils/hidFirmwareImage.mjs` 生成 `FirmwareGenerated.h`。
 2. 编译固件并检查代码结束地址低于 `0x2400`。
 3. 写入默认网站配置记录（输入法默认 Alt 码），生成 `web/public/firmware/hid-keyboard/HidKeyboard.bin`。
-4. 生成带 SHA-256、布局、USB 厂商集合、命令上限和输入法模式的 `manifest.json`。
+4. 生成带 SHA-256、布局、USB HID 更新字段、命令上限和输入法模式的 `manifest.json`。
 
 只导出普通二进制：
 
@@ -128,11 +128,11 @@ firmware_update_hid_test.exe
 在「我的脚本」点击「更新固件到辅助设备」：
 
 1. 页面读取站点内置的 BIN 和 manifest，按当前选择构造配置记录。
-2. 浏览器弹出 WebHID 设备选择器，按 VID/PID 和 `0xFF52/1` 厂商集合过滤设备。
+2. 浏览器弹出 WebHID 设备选择器，按 VID/PID 过滤设备。
 3. 页面确认协议版本，发送 BEGIN、每帧 4 字节的 DATA、COMMIT；成功后提示重新插拔辅助设备。
 4. 在线写入只更新配置区。完整键盘应用代码更新和首次安装仍使用下载的 BIN。
 
-要求桌面版 Chrome/Edge，页面运行在 HTTPS 或 localhost。网页不调用 WebUSB，也不请求引导设备；浏览器只访问带配置更新厂商集合的 CH552。网页不使用服务端烧录接口，固件、manifest 和镜像都由静态站点提供。
+要求桌面版 Chrome/Edge，页面运行在 HTTPS 或 localhost。网页不调用 WebUSB，也不请求引导设备；浏览器访问 CH552 HID 接口。网页不使用服务端烧录接口，固件、manifest 和镜像都由静态站点提供。
 
 ### 首次安装或完整固件升级
 
@@ -143,6 +143,8 @@ firmware_update_hid_test.exe
 3. 按住 BOOT/P3.6 重新插入设备进入原厂引导模式；在 WCHISPStudio 中选择 CH552，从地址 `0x0000` 烧录并校验。
 4. 重新插拔回到正常模式，再回到页面使用 WebHID 更新配置。
 
+如果 Windows 当前提示「该设备无法启动（代码 10）」并显示「HID 报告描述符验证失败」，原因是此前测试版把厂商 Feature Report 放在第二个顶层集合，多个未声明 Report ID 的顶层集合不被 Windows 接受。按上面的 WCHISPStudio 步骤重新烧录本版 BIN 后，设备应恢复为单个键盘顶层集合并正常枚举。
+
 弹窗的「输入法处理」随配置记录一起写入，默认选择 **Alt 码兼容**。两种模式的差异：
 
 - **Alt 码兼容（默认）**：每个字符通过 `Alt+小键盘数字` 输入，完全绕过输入法状态；兼容 Windows 7/10/11 和常见第三方输入法。缺点是逐字发送较慢，长命令会明显延长输入时间；窗口需要支持 Alt 小键盘码（Windows 7/10 conhost 和现代 Windows Terminal 支持，旧终端需更新或改用快速模式）。输入前自动打开 NumLock，结束时恢复原状态。
@@ -151,7 +153,7 @@ firmware_update_hid_test.exe
 ## 烧录注意事项
 
 1. **确认芯片和固件匹配**：只用于 CH552。不要把本站点镜像烧到 CH551、CH554 或其他芯片。使用 Arduino CLI 时保持 `usb_settings=user148,bootloader_pin=p36` 与本板配置一致。
-2. **首次连接应用设备**：应用模式 `1209:C55D` 使用系统 HID 驱动。浏览器弹出的 WebHID 选择器只会列出带 `0xFF52/1` 厂商集合的新版固件；旧固件需要先按上面的首次安装步骤烧录 BIN。
+2. **首次连接应用设备**：应用模式 `1209:C55D` 使用系统 HID 驱动。浏览器弹出的 WebHID 选择器按 VID/PID 列出 CH552；旧固件没有当前更新协议，需要先按上面的首次安装步骤烧录 BIN。
 3. **保留 bootloader**：镜像大小固定 `0x3800`，程序代码必须在 `0x2400` 前结束。构建脚本会检查代码边界，手动构建后也要确认编译输出的代码大小。
 4. **供电和写入**：CH552 配置 Flash 写入要求稳定的 5V 供电。页面自动发送写入使能位，不显示单独的确认勾选。写入期间不要拔线或断电；每帧写入都会读回，失败时网页会显示状态并结束会话。
 5. **浏览器和页面**：使用桌面版 Chrome/Edge，页面需为 HTTPS 或 localhost。网页只依赖 WebHID。

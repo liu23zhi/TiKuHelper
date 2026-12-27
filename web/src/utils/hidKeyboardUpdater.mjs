@@ -91,8 +91,6 @@ export async function requestKeyboardUpdater(hid = globalThis.navigator?.hid) {
       filters: [{
         vendorId: HID.vendorId,
         productId: HID.productId,
-        usagePage: HID.usagePage,
-        usage: HID.usage,
       }],
     })
   } catch (error) {
@@ -105,11 +103,6 @@ export async function requestKeyboardUpdater(hid = globalThis.navigator?.hid) {
   }
   const device = Array.isArray(selected) ? selected[0] : selected
   if (!device) throw new Error('没有选择辅助设备')
-  const hasUpdaterCollection = Array.isArray(device.collections) && device.collections.some(collection =>
-    collection.usagePage === HID.usagePage && collection.usage === HID.usage)
-  if (!hasUpdaterCollection) {
-    throw new Error('所选设备未提供 WebHID 配置更新接口，请先用最新 BIN 固件完成首次烧录')
-  }
   await ensureOpen(device)
   return device
 }

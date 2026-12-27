@@ -25,6 +25,8 @@ export const HID_FIRMWARE_LAYOUT = Object.freeze({
     hid: Object.freeze({
       vendorId: 0x1209,
       productId: 0xc55d,
+      // Feature-field usage inside the single keyboard top-level collection;
+      // this is not a WebHID top-level collection filter.
       usagePage: 0xff52,
       usage: 1,
       featureReportId: 0,

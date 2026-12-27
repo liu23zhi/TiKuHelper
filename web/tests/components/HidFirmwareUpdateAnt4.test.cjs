@@ -55,7 +55,6 @@ function makeUpdaterDevice() {
   const device = {
     opened: false,
     closed: false,
-    collections: [{ usagePage: manifest.usb.hid.usagePage, usage: manifest.usb.hid.usage }],
     async open() { this.opened = true },
     async close() { this.closed = true },
     async sendFeatureReport(reportId, bytes) {
@@ -197,8 +196,10 @@ test('the primary action writes the selected record through WebHID and asks for 
   const device = makeUpdaterDevice()
   installBrowserHid({
     async requestDevice(options) {
-      assert.equal(options.filters[0].usagePage, manifest.usb.hid.usagePage)
-      assert.equal(options.filters[0].usage, manifest.usb.hid.usage)
+      assert.equal(options.filters[0].vendorId, manifest.usb.hid.vendorId)
+      assert.equal(options.filters[0].productId, manifest.usb.hid.productId)
+      assert.equal(options.filters[0].usagePage, undefined)
+      assert.equal(options.filters[0].usage, undefined)
       return [device]
     },
   })

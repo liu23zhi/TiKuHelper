@@ -18,7 +18,7 @@ function dataView(bytes) {
 class FakeUpdater {
   constructor() {
     this.opened = false
-    this.collections = [{ usagePage: HID.usagePage, usage: HID.usage, collectionType: 1 }]
+    this.collections = [{ usagePage: 0x01, usage: 0x06, collectionType: 1 }]
     this.record = new Uint8Array(5120)
     this.frames = []
     this.response = Uint8Array.from([STATUS.ok, 0, 0, 0, 0, 0, 0, HID.protocolVersion])
@@ -96,15 +96,13 @@ class FakeUpdater {
   }
 }
 
-test('WebHID updater selection uses the vendor collection filter and the first returned device', async () => {
+test('WebHID updater selection uses the CH552 VID/PID filter and the first returned device', async () => {
   const device = new FakeUpdater()
   const hid = {
     async requestDevice(options) {
       assert.deepEqual(options.filters, [{
         vendorId: HID.vendorId,
         productId: HID.productId,
-        usagePage: HID.usagePage,
-        usage: HID.usage,
       }])
       return [device]
     },
@@ -113,10 +111,11 @@ test('WebHID updater selection uses the vendor collection filter and the first r
   assert.equal(device.opened, true)
 })
 
-test('WebHID updater selection rejects a device without the vendor collection', async () => {
-  const device = { opened: false, collections: [] }
+test('WebHID updater selection does not require a top-level vendor collection', async () => {
+  const device = { opened: false, collections: [], async open() { this.opened = true } }
   const hid = { async requestDevice() { return [device] } }
-  await assert.rejects(requestKeyboardUpdater(hid), /配置更新接口/)
+  assert.equal(await requestKeyboardUpdater(hid), device)
+  assert.equal(device.opened, true)
 })
 
 test('WebHID updater selection explains missing compatible firmware and user cancellation', async () => {

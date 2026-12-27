@@ -62,19 +62,17 @@ __code uint8_t ReportDesc[] ={
     0x95, 0x01,                    //   REPORT_COUNT (1)
     0x75, 0x03,                    //   REPORT_SIZE (3)
     0x91, 0x03,                    //   OUTPUT (Cnst,Var,Abs)
-    0xc0,                          // END_COLLECTION (Keyboard)
-    /* The updater feature report lives in its own vendor top-level collection,
-     * outside Chrome's protected keyboard collection. */
+    /* Keep the updater feature in the single keyboard top-level collection.
+     * Windows rejects complex HID descriptors with multiple unnumbered TLCs. */
     0x06, (uint8_t)(FW_UPDATER_USAGE_PAGE & 0xff),
     (uint8_t)(FW_UPDATER_USAGE_PAGE >> 8), // USAGE_PAGE (Vendor 0xFF52)
     0x09, (uint8_t)FW_UPDATER_USAGE,        // USAGE (1)
-    0xa1, 0x01,                    // COLLECTION (Application)
     0x15, 0x00,                    // LOGICAL_MINIMUM (0)
     0x26, 0xff, 0x00,              // LOGICAL_MAXIMUM (255)
     0x75, 0x08,                    // REPORT_SIZE (8)
     0x95, (uint8_t)FW_UPDATER_FEATURE_SIZE, // REPORT_COUNT (8)
     0xb1, 0x02,                    // FEATURE (Data,Var,Abs)
-    0xc0                           // END_COLLECTION (Vendor updater)
+    0xc0                           // END_COLLECTION (Keyboard with feature report)
 };
 
 __code uint16_t CfgDescLen = sizeof(CfgDesc);

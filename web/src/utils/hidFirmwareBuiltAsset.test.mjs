@@ -60,7 +60,7 @@ test('published web firmware matches its manifest and generated firmware constan
   assert.deepEqual(manifest.usb.hid, HID_FIRMWARE_LAYOUT.usb.hid)
 })
 
-test('the firmware exposes the updater on a separate vendor collection and keeps the bootloader trigger removed', async () => {
+test('the firmware keeps the updater in one keyboard collection and the bootloader trigger removed', async () => {
   const [descriptor, handler, updater, actions, sketch] = await Promise.all([
     readFile(resolve(repoRoot, 'firmware/HidKeyboard/USBconstant.c'), 'utf8'),
     readFile(resolve(repoRoot, 'firmware/HidKeyboard/USBhandler.c'), 'utf8'),
@@ -70,6 +70,8 @@ test('the firmware exposes the updater on a separate vendor collection and keeps
   ])
   assert.match(descriptor, /FW_UPDATER_USAGE_PAGE/)
   assert.match(descriptor, /0xb1, 0x02/)
+  assert.equal((descriptor.match(/0xa1, 0x01/g) || []).length, 1)
+  assert.equal((descriptor.match(/0xc0/g) || []).length, 1)
   assert.doesNotMatch(descriptor, /CH552ISP/)
   assert.match(handler, /FirmwareUpdateHid_GetReport/)
   assert.match(handler, /FirmwareUpdateHid_SetReport/)
