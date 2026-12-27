@@ -40,7 +40,7 @@
       </ConsoleSummaryGrid>
 
       <ConsolePanel title="筛选" description="搜索同时匹配设备 ID 与用户名。状态三档：使用中 / 已移除 / 已拉黑（拉黑优先级最高）。">
-        <a-form layout="inline" class="filter-form" :on-finish="reload">
+        <a-form layout="inline" class="filter-form" :model="filters" @finish="reload">
           <a-form-item label="关键词" :html-for="fieldId('keyword')">
             <a-input
               :id="fieldId('keyword')"
@@ -50,7 +50,6 @@
               class="filter-keyword"
               :disabled="busy()"
               @update:value="value => setFilter('keyword', value)"
-              @press-enter="reload"
             />
           </a-form-item>
           <a-form-item label="状态" :html-for="fieldId('status')">
@@ -92,7 +91,7 @@
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
-              <span v-if="column.key === 'deviceId'" class="mono-cell" :title="record.deviceId">{{ shortDeviceId(record.deviceId) }}</span>
+              <code v-if="column.key === 'deviceId'" class="device-id">{{ record.deviceId || '—' }}</code>
               <span v-else-if="column.key === 'deviceLabel'">{{ record.deviceLabel || '—' }}</span>
               <span v-else-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
               <span v-else-if="column.key === 'firstIp' || column.key === 'lastIp'" class="ip-cell">{{ ipText(record[column.key]) }}</span>
@@ -152,22 +151,26 @@
         title="未绑定设备的封禁"
         description="这些设备 ID 已被封禁，但当前没有任何绑定行（账号已解绑或从未绑定）。不处理它们会一直拦着这台设备。"
       >
-        <a-table
-          :data-source="orphanBans"
-          :columns="orphanColumns"
-          :pagination="false"
-          row-key="entryId"
-          size="small"
-        >
-          <template #bodyCell="{ column, record }">
-            <span v-if="column.key === 'deviceId'" class="mono-cell" :title="record.deviceId">{{ shortDeviceId(record.deviceId) }}</span>
-            <span v-else-if="column.key === 'expiresAt'" class="time-cell">{{ banExpiryText(record.expiresAt, formatDateTime) }}</span>
-            <span v-else-if="column.key === 'reason'">{{ record.reason || '—' }}</span>
-            <template v-else-if="column.key === 'action'">
-              <a-button type="link" :disabled="busy()" @click="openUnbanModal(record)">解封</a-button>
+        <ConsoleTableShell label="未绑定设备的封禁列表">
+          <a-table
+            table-layout="fixed"
+            :data-source="orphanBans"
+            :columns="orphanColumns"
+            :pagination="false"
+            :scroll="{ x: sumTableColumnWidths(orphanColumns) }"
+            row-key="entryId"
+            size="small"
+          >
+            <template #bodyCell="{ column, record }">
+              <code v-if="column.key === 'deviceId'" class="device-id">{{ record.deviceId || '—' }}</code>
+              <span v-else-if="column.key === 'expiresAt'" class="time-cell">{{ banExpiryText(record.expiresAt, formatDateTime) }}</span>
+              <span v-else-if="column.key === 'reason'">{{ record.reason || '—' }}</span>
+              <template v-else-if="column.key === 'action'">
+                <a-button type="link" :disabled="busy()" @click="openUnbanModal(record)">解封</a-button>
+              </template>
             </template>
-          </template>
-        </a-table>
+          </a-table>
+        </ConsoleTableShell>
       </ConsolePanel>
 
       <a-modal
@@ -188,11 +191,13 @@
         <p v-if="banTarget" class="field-hint">最近使用：{{ formatDeviceUsageTime(banTarget.lastSeenAt) }} · {{ ipText(banTarget.lastIp) }}</p>
         <a-form layout="vertical">
           <a-form-item label="设备 ID" required :html-for="fieldId('ban-device')">
+            <output v-if="banTarget" :id="fieldId('ban-device')" class="device-id">{{ draft.deviceId }}</output>
             <a-input
+              v-else
               :id="fieldId('ban-device')"
               :value="draft.deviceId"
               placeholder="如 exe:a1b2c3d4"
-              :disabled="writing || Boolean(banTarget)"
+              :disabled="writing"
               @update:value="value => setDraft('deviceId', value)"
             />
           </a-form-item>
@@ -237,7 +242,7 @@
         @cancel="closeUnbanModal"
       >
         <template v-if="unbanTarget">
-          <p class="unban-device">设备 ID：{{ unbanTarget.deviceId }}</p>
+          <p>设备 ID：<code class="device-id">{{ unbanTarget.deviceId }}</code></p>
           <p>解封影响使用该设备的所有账号，但不会自动恢复任何绑定。</p>
           <template v-if="unbanTarget.restore">
             <p>恢复对象：{{ formatAdminUserIdentity(unbanTarget.restore.username, unbanTarget.restore.userId) }}（绑定 #{{ unbanTarget.restore.bindingId }}）</p>
@@ -280,7 +285,6 @@ import {
   deviceStatusText,
   readDeviceCount,
   revokeReasonText,
-  shortDeviceId,
   unbindBlockedHint,
 } from '@/utils/deviceAdminHelpers.mjs'
 
@@ -408,7 +412,7 @@ export default {
     ]
 
     const columns = [
-      { title: '设备 ID', dataIndex: 'deviceId', key: 'deviceId', width: 190 },
+      { title: '设备 ID', dataIndex: 'deviceId', key: 'deviceId', width: 252 },
       { title: '设备名', dataIndex: 'deviceLabel', key: 'deviceLabel', width: 150 },
       { title: '用户', dataIndex: 'username', key: 'username', width: 230 },
       { title: '首次使用 IP', key: 'firstIp', width: 180 },
@@ -422,7 +426,7 @@ export default {
     ]
 
     const orphanColumns = [
-      { title: '设备 ID', dataIndex: 'deviceId', key: 'deviceId', width: 190 },
+      { title: '设备 ID', dataIndex: 'deviceId', key: 'deviceId', width: 252 },
       { title: '封禁原因', dataIndex: 'reason', key: 'reason', width: 220 },
       { title: '到期时间', dataIndex: 'expiresAt', key: 'expiresAt', width: 165 },
       { title: '操作', key: 'action', width: 90 },
@@ -595,7 +599,7 @@ export default {
       if (!canUnbindDevice(record, revocationSupported.value) || !canManage() || busy()) return false
       const result = await Swal.fire({
         title: '确认强制解绑这台设备？',
-        text: `设备 ${shortDeviceId(record.deviceId)}，账号 ${formatAdminUserIdentity(record.username, record.userId)}。`
+        text: `设备 ${record.deviceId || '—'}，账号 ${formatAdminUserIdentity(record.username, record.userId)}。`
           + '解绑只释放槽位，下次请求会静默重绑；要拦住这台设备请用「封禁」。',
         icon: 'warning',
         showCancelButton: true,
@@ -773,7 +777,7 @@ export default {
       confirmUnbind, confirmDelete, openBanModal, banVisible, banTarget, banError, draft, setDraft, submitBan, closeBanModal,
       unbanTarget, unbanRestoreSelected, unbanError, unbanFeedback, openUnbanModal, closeUnbanModal, submitUnban, loadRows,
       // 纯展示 helper 直出给模板（页面不再重复一份格式化逻辑）。
-      shortDeviceId, deviceStatusText, deviceStatusColor, revokeReasonText,
+      deviceStatusText, deviceStatusColor, revokeReasonText,
       banExpiryText, canUnbindDevice, unbindBlockedHint, deviceBanAction,
       sumTableColumnWidths, formatAdminUserIdentity,
     }
@@ -782,7 +786,15 @@ export default {
 </script>
 
 <style scoped>
-.unban-device { overflow-wrap: anywhere; }
+.device-id {
+  display: inline-block;
+  max-width: 100%;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font: 13px/1.5 ui-monospace, Consolas, monospace;
+}
 .page-alert, .filter-form, .status-alert { margin-bottom: 16px; }
 .device-summary { margin-bottom: 16px; }
 .summary-label { color: var(--console-muted); font-size: 14px; }
@@ -794,7 +806,7 @@ export default {
 .modal-alert { margin-bottom: 16px; }
 .summary-status { margin-top: 6px; color: var(--console-muted); }
 .ip-cell { white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.mono-cell, .time-cell, .number-cell { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.time-cell { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .revoke-reason { color: var(--console-muted); font-size: 12px; }
 @media (max-width: 640px) {
   .filter-form :deep(.ant-form-item) { width: 100%; margin-inline-end: 0; }

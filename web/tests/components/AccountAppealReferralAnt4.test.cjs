@@ -10,6 +10,10 @@ axios.defaults.adapter=config=>{
  const method=String(config.method||'get'),url=String(config.url),data=typeof config.data==='string'?JSON.parse(config.data):config.data;calls.push({method,url,data})
  let body,status=200
  if(url==='/api/user/review-rebate/availability'&&method==='get')body={enabled:true}
+ else if(url==='/api/admin/referral-invites'&&method==='get')body={data:[
+  {userId:2147483647,username:'fixture-owner',nickname:'持有人',code:'ABCDEFGH',invitedCount:0},
+  {userId:9,username:' ',nickname:'旧账号',code:'JKLMNPQR',invitedCount:4},
+ ],total:2}
  else if(url==='/api/tickets/31/account-action'&&method==='post'){
   if(data.action==='resolve_appeal'&&resolveReply)({body,status}=resolveReply)
   else body={message:'账号处理完成'}
@@ -29,6 +33,18 @@ test('banned administrator sees only feedback and enabled administrator shares r
  assert.doesNotMatch(wrapper.text(),/系统管理|个人中心|我的邀请|评价返现|工单管理/)
  await wrapper.setProps({currentUser:admin});await settle()
  assert.match(wrapper.text(),/我的邀请/);assert.equal(wrapper.get('a[href="/review-rebate"]').text(),'评价返现');assert.match(wrapper.text(),/邀请码管理/)
+})
+test('referral invites show the ID and username separately and clear both when admin access ends', async () => {
+ const wrapper = await page(require('../../src/pages/ReferralInvites/index.vue'))
+ const table = wrapper.get('[aria-label="邀请码列表"]')
+ assert.deepEqual(table.findAll('thead th').map(cell => cell.text()), ['用户 ID', '用户名', '昵称', '邀请码', '邀请人数', '生成时间'])
+ const cells = id => table.findAll('tr[data-row-key="' + id + '"] > td').map(cell => cell.text())
+ assert.deepEqual(cells(2147483647), ['2147483647', 'fixture-owner', '持有人', 'ABCDEFGH', '0', '—'])
+ assert.deepEqual(cells(9), ['9', '—', '旧账号', 'JKLMNPQR', '4', '—'])
+ user.setStoredCurrentUser({...admin, role: 'user'})
+ await settle()
+ assert.equal(wrapper.findAll('tr[data-row-key]').length, 0)
+ assert.equal(calls.length, 1)
 })
 test('review program HTTP400 displays the concrete server reason and retires it on identity change',async()=>{
  const wrapper=await page(Review)

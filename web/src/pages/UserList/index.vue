@@ -116,7 +116,8 @@
         @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
-          <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.id) }}</span>
+          <span v-if="column.key === 'id'">{{ record.id || '—' }}</span>
+          <span v-else-if="column.key === 'username'">{{ record.username?.trim() || '—' }}</span>
           <span v-else-if="column.key === 'nickname'">{{ record.nickname || '-' }}</span>
           <a-tag v-else-if="column.key === 'role'" :color="roleColor(record.role)">{{ roleText(record.role) }}</a-tag>
           <a-space v-else-if="column.key === 'status'" size="small" wrap>
@@ -163,10 +164,10 @@
       <div class="mobile-user-list">
         <article v-for="record in dataSource" :key="record.id" class="mobile-user-card">
           <header class="mobile-user-card__header">
-            <div class="mobile-user-card__identity">
-              <strong>{{ formatAdminUserIdentity(record.username, record.id) }}</strong>
-              <span>{{ record.nickname || '—' }}</span>
-            </div>
+            <dl class="mobile-user-card__identity">
+              <div><dt>用户 ID</dt><dd>{{ record.id || '—' }}</dd></div>
+              <div><dt>用户名</dt><dd><strong>{{ record.username?.trim() || '—' }}</strong></dd></div>
+            </dl>
             <a-space size="small" class="mobile-user-card__actions">
               <a-button type="link" @click="openEditModal(record)">编辑</a-button>
               <a-popconfirm :key="actionContextKey + ':' + record.id" title="确定删除该用户吗？" ok-text="确定" cancel-text="取消" :onConfirm="deleteConfirmation(record.id)">
@@ -175,6 +176,7 @@
             </a-space>
           </header>
           <dl class="mobile-user-card__meta">
+            <div><dt>昵称</dt><dd>{{ record.nickname || '—' }}</dd></div>
             <div><dt>余额</dt><dd><AdminUserBalance :account="record" /></dd></div>
             <div><dt>角色</dt><dd>{{ roleText(record.role) }}</dd></div>
             <div><dt>状态</dt><dd>{{ statusText(record.status) }}<template v-if="record.banned && record.status !== 'banned'"> · 已封禁</template></dd></div>
@@ -1311,7 +1313,8 @@ function clearPrincipalState() {
 }
 
 const userTableColumnWidths = Object.freeze({
-  username: 250,
+  id: 116,
+  username: 170,
   nickname: 170,
   role: 104,
   status: 104,
@@ -1464,7 +1467,13 @@ export default defineComponent({
 
     const allColumns = computed(() => [
         {
-          title: '用户',
+          title: '用户 ID',
+          dataIndex: 'id',
+          key: 'id',
+          width: userTableColumnWidths.id,
+        },
+        {
+          title: '用户名',
           dataIndex: 'username',
           key: 'username',
           width: userTableColumnWidths.username,
@@ -1834,9 +1843,9 @@ export default defineComponent({
       const identity = currentUser.value?.id ? 'id:' + currentUser.value.id : ''
       return identity ? `${identity}:${isAdminUser(currentUser.value) ? 'admin' : 'user'}` : ''
     })
-    const priorityColumnKeys = ['username', 'nickname', 'role', 'status', 'balance', 'operation']
+    const priorityColumnKeys = ['id', 'username', 'nickname', 'role', 'status', 'balance', 'operation']
     const { visibleColumns, selectedKeys, columnOptions, scopeKey: columnContextKey, setSelectedKeys, resetColumns } = useTableColumnPreferences({
-      pageKey: 'user-list', columns: allColumns, scope: columnScope, requiredKeys: ['username', 'operation'], priorityKeys: priorityColumnKeys,
+      pageKey: 'user-list', columns: allColumns, scope: columnScope, requiredKeys: ['id', 'username', 'operation'], priorityKeys: priorityColumnKeys,
     })
     // Only enum/number facets enter sessionStorage; applied keyword restoration
     // uses the separate bounded principal-scoped memory above.
@@ -3393,6 +3402,7 @@ export default defineComponent({
 
   .mobile-user-card__header {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     justify-content: space-between;
     gap: 8px;
@@ -3400,22 +3410,16 @@ export default defineComponent({
 
   .mobile-user-card__identity {
     display: grid;
-    gap: 3px;
+    grid-template-columns: 10ch minmax(0, 1fr);
+    gap: 12px;
+    flex: 1 1 190px;
     min-width: 0;
-  }
-
-  .mobile-user-card__identity strong,
-  .mobile-user-card__identity span {
-    overflow-wrap: anywhere;
-  }
-
-  .mobile-user-card__identity span {
-    color: var(--console-muted, var(--text-muted));
-    font-size: 12px;
+    margin: 0;
   }
 
   .mobile-user-card__actions {
     flex-shrink: 0;
+    margin-inline-start: auto;
   }
 
   .mobile-user-card__actions :deep(.ant-btn) {
@@ -3442,12 +3446,12 @@ export default defineComponent({
     min-width: 0;
   }
 
-  .mobile-user-card__meta dt {
+  .mobile-user-card dt {
     color: var(--console-muted, var(--text-muted));
     font-size: 11px;
   }
 
-  .mobile-user-card__meta dd {
+  .mobile-user-card dd {
     margin: 2px 0 0;
     overflow-wrap: anywhere;
     color: var(--console-text, var(--text));

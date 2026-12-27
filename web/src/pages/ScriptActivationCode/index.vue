@@ -18,10 +18,10 @@
     />
 
     <template v-if="canManage()">
-      <ConsolePanel title="生成激活码" description="单次最多 100 个。生成的码只在生成结果里显示一次全码。">
+      <ConsolePanel title="生成激活码" :description="`每次最多生成 ${batchLimit} 个，可在生成后批量复制。有效期留空表示永不过期。`">
         <a-form layout="vertical" :model="createForm" @finish="submitCreate">
-          <a-row :gutter="16">
-            <a-col :xs="24" :md="6">
+          <a-row :gutter="16" align="bottom">
+            <a-col :xs="24" :md="5">
               <a-form-item label="生成数量">
                 <a-input-number
                   :value="createForm.count"
@@ -34,7 +34,7 @@
               </a-form-item>
             </a-col>
             <a-col :xs="24" :md="10">
-              <a-form-item label="备注 / 用途（客服记录工单号）">
+              <a-form-item label="备注 / 用途">
                 <a-input
                   :value="createForm.remark"
                   :maxlength="255"
@@ -43,29 +43,27 @@
                 />
               </a-form-item>
             </a-col>
-            <a-col :xs="24" :md="8">
-              <a-form-item label="有效期（留空 = 永不过期）">
+            <a-col :xs="24" :md="9">
+              <a-form-item label="有效期（北京时间）">
                 <a-input
                   :value="createForm.expiresAt"
-                  placeholder="YYYY-MM-DD HH:mm:ss（北京时间）"
+                  placeholder="YYYY-MM-DD HH:mm:ss"
                   @update:value="value => (createForm.expiresAt = value)"
                 />
               </a-form-item>
             </a-col>
           </a-row>
-          <a-space wrap>
-            <a-button type="primary" html-type="submit" :loading="writing" :disabled="writing">生成</a-button>
-            <span class="hint">上限 {{ batchLimit }} 个 / 次；超过会被拒绝（不会静默截断）。</span>
-          </a-space>
+          <a-button type="primary" html-type="submit" :loading="writing" :disabled="writing">生成</a-button>
         </a-form>
 
-        <a-alert v-if="createError" type="error" show-icon :message="createError" class="page-alert" />
+        <a-alert v-if="createError" type="error" show-icon :message="createError" class="created-block" />
 
         <div v-if="createdCodes.length > 0" class="created-block">
           <a-alert type="success" show-icon :message="`已生成 ${createdCodes.length} 个激活码，请立即复制保存`" />
           <a-textarea
             :value="createdCodes.map(item => item.code).join('\n')"
-            :rows="Math.min(createdCodes.length, 8)"
+            :auto-size="{ minRows: 1, maxRows: 8 }"
+            aria-label="本次生成的激活码"
             readonly
             class="created-codes"
           />
@@ -73,51 +71,46 @@
       </ConsolePanel>
 
       <ConsolePanel title="激活码列表" description="只显示后 4 位；点击「详情」查看全码与使用记录。">
-        <a-space wrap class="filter-bar">
+        <div class="filter-bar">
           <a-select
             :value="filters.status"
-            style="width: 160px"
+            class="filter-status"
+            aria-label="激活码状态"
             :options="statusOptions"
             @update:value="value => { filters.status = value; searchCodes() }"
           />
           <a-input
             :value="filters.usedBy"
-            style="width: 180px"
+            aria-label="使用者 ID"
             placeholder="按使用者 ID 筛选"
             @update:value="value => (filters.usedBy = value)"
             @press-enter="searchCodes"
           />
           <a-button :loading="loading" @click="searchCodes">查询</a-button>
-        </a-space>
+        </div>
 
         <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="page-alert" />
 
-        <a-table
-          :columns="columns"
-          :data-source="codes"
-          :loading="loading"
-          :pagination="pagination"
-          size="small"
-          row-key="id"
-          :scroll="{ x: 'max-content' }"
-          @change="handleTableChange"
-        >
-          <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'codeMask'">
-              <code class="code-mask">{{ record.codeMask }}</code>
-              <span v-if="masksCode(record)" class="hint">（仅后 4 位）</span>
-            </template>
-            <template v-else-if="column.key === 'status'">
-              <a-tag :color="statusMeta(record.status).color">{{ statusMeta(record.status).label }}</a-tag>
-            </template>
-            <template v-else-if="column.key === 'usedBy'">
-              <span v-if="record.usedBy">{{ formatAdminUserIdentity(record.usedByUsername, record.usedBy) }}</span>
-              <span v-else>—</span>
-            </template>
-            <span v-else-if="column.key === 'usedAt'">{{ formatTime(record.usedAt) || '未使用' }}</span>
-            <span v-else-if="column.key === 'expiresAt'">{{ formatTime(record.expiresAt) || '永不过期' }}</span>
-            <template v-else-if="column.key === 'actions'">
-              <a-space>
+        <ConsoleTableShell label="激活码列表">
+          <a-table
+            table-layout="fixed"
+            :columns="columns"
+            :data-source="codes"
+            :loading="loading"
+            :pagination="pagination"
+            size="small"
+            row-key="id"
+            :scroll="{ x: tableScrollX }"
+            @change="handleTableChange"
+          >
+            <template #bodyCell="{ column, record }">
+              <code v-if="column.key === 'codeMask'" class="code-mask" :title="masksCode(record) ? '仅显示后 4 位' : undefined">{{ record.codeMask }}</code>
+              <a-tag v-else-if="column.key === 'status'" :color="statusMeta(record.status).color">{{ statusMeta(record.status).label }}</a-tag>
+              <span v-else-if="column.key === 'remark'" class="remark-preview" :title="record.remark">{{ record.remark || '—' }}</span>
+              <span v-else-if="column.key === 'usedBy'">{{ record.usedBy ? formatAdminUserIdentity(record.usedByUsername, record.usedBy) : '—' }}</span>
+              <span v-else-if="column.key === 'usedAt'">{{ formatTime(record.usedAt) || '未使用' }}</span>
+              <span v-else-if="column.key === 'expiresAt'">{{ formatTime(record.expiresAt) || '永不过期' }}</span>
+              <a-space v-else-if="column.key === 'actions'">
                 <a-button size="small" @click="openDetail(record)">详情</a-button>
                 <a-button
                   size="small"
@@ -126,8 +119,8 @@
                 >{{ record.status === 'disabled' ? '启用' : '禁用' }}</a-button>
               </a-space>
             </template>
-          </template>
-        </a-table>
+          </a-table>
+        </ConsoleTableShell>
       </ConsolePanel>
     </template>
 
@@ -189,8 +182,10 @@ import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
+import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
 import { isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
+import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import {
   createScriptActivationCodes,
   getScriptActivationCodes,
@@ -209,7 +204,7 @@ import {
 
 export default {
   name: 'ScriptActivationCodePage',
-  components: { ConsolePageHeading, ConsolePanel },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell },
   setup() {
     const route = useRoute()
     const { currentUser, captureUpdateGuard } = useCurrentUserDisplay()
@@ -271,14 +266,15 @@ export default {
     ]
 
     const columns = [
-      { title: '激活码', key: 'codeMask', dataIndex: 'codeMask' },
-      { title: '状态', key: 'status', dataIndex: 'status' },
-      { title: '备注', key: 'remark', dataIndex: 'remark', ellipsis: true },
-      { title: '使用者', key: 'usedBy', dataIndex: 'usedBy' },
-      { title: '使用时间', key: 'usedAt', dataIndex: 'usedAt' },
-      { title: '有效期至', key: 'expiresAt', dataIndex: 'expiresAt' },
-      { title: '操作', key: 'actions' },
+      { title: '激活码', key: 'codeMask', dataIndex: 'codeMask', width: 100 },
+      { title: '状态', key: 'status', dataIndex: 'status', width: 124 },
+      { title: '备注', key: 'remark', dataIndex: 'remark', width: 140 },
+      { title: '使用者', key: 'usedBy', dataIndex: 'usedBy', width: 148 },
+      { title: '使用时间', key: 'usedAt', dataIndex: 'usedAt', width: 150 },
+      { title: '有效期至', key: 'expiresAt', dataIndex: 'expiresAt', width: 150 },
+      { title: '操作', key: 'actions', width: 120, fixed: 'right' },
     ]
+    const tableScrollX = sumTableColumnWidths(columns)
 
     const pagination = computed(() => ({
       current: filters.page,
@@ -436,7 +432,7 @@ export default {
 
     return {
       canManage, batchLimit, loading, writing, loadError, createError,
-      codes, total, createdCodes, createForm, filters, statusOptions, columns,
+      codes, total, createdCodes, createForm, filters, statusOptions, columns, tableScrollX,
       pagination, detailOpen, detailLoading, detailError, detail, summary, timeline,
       loadCodes, searchCodes, submitCreate, openDetail, closeDetail, toggleDisabled,
       handleTableChange, formatTime, statusMeta, masksCode,
@@ -447,14 +443,27 @@ export default {
 </script>
 
 <style scoped>
-.script-activation-code-page .page-alert { margin-bottom: 16px; }
-.filter-bar { margin-bottom: 16px; }
+.page-alert { margin-bottom: 16px; }
+.filter-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 160px) minmax(0, 180px) auto;
+  justify-content: start;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+@media (max-width: 560px) {
+  .filter-bar { grid-template-columns: minmax(0, 1fr) auto; }
+  .filter-status { grid-column: 1 / -1; }
+}
+.remark-preview { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .created-block { margin-top: 16px; }
 .created-codes { margin-top: 8px; font-family: monospace; }
 .code-mask, .code-full { font-family: monospace; }
 .code-full { font-size: 14px; word-break: break-all; }
 .detail-descriptions { margin-bottom: 16px; }
+.detail-descriptions :deep(.ant-descriptions-item-label) { width: 92px; white-space: nowrap; }
 .section-title { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
-.timeline-title { display: flex; align-items: baseline; }
+.timeline-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .hint { color: var(--text-muted); font-size: 12px; }
 </style>

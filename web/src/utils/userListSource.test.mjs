@@ -29,11 +29,13 @@ test('UserList password forms state that weak passwords require confirmation', a
   assert.match(content, /async submitResetPassword\(\)/);
 });
 
-test('UserList table exposes one combined username and user id column first', async () => {
+test('UserList exposes separate ID and username columns without changing the identity in account dialogs', async () => {
   const content = await readFile(userListPagePath, 'utf8');
 
-  assert.match(content, /title: '用户',\s+dataIndex: 'username',\s+key: 'username',/);
-  assert.match(content, /formatAdminUserIdentity\(record\.username, record\.id\)/);
+  assert.match(content, /title: '用户 ID',\s+dataIndex: 'id',\s+key: 'id',/);
+  assert.match(content, /title: '用户名',\s+dataIndex: 'username',\s+key: 'username',/);
+  assert.doesNotMatch(content, /formatAdminUserIdentity\(record\.username, record\.id\)/);
+  assert.match(content, /formatAdminUserIdentity\(resetPasswordForm\.username, resetPasswordForm\.id\)/);
 });
 
 test('UserList follows fixed, centered table layout with two-line Shanghai times and locations', async () => {
