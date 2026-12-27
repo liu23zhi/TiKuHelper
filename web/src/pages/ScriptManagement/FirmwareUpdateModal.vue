@@ -12,7 +12,8 @@
   >
     <div class="firmware-modal">
       <p class="firmware-lead">
-        辅助设备是 CH552 HID 键盘。写入长命令后，插入设备会自动运行；写入默认网页时，会通过 Windows 的 Win+R 打开
+        辅助设备是 CH552 HID 键盘。本页通过 WebHID 写入当前配置；写入后重新插拔设备，设备下次上电时执行所选动作。
+        默认网页模式会通过 Windows 的 Win+R 打开
         <code>{{ defaultUrl }}</code>。
       </p>
 
@@ -100,7 +101,7 @@
 
       <template v-else>
         <p class="firmware-hint">
-          该模式只恢复默认网站。设备复位后会自动打开 Windows 运行框，输入网址并回车，使用默认浏览器打开。
+          该模式只恢复默认网站。重新插拔设备后，设备会打开 Windows 运行框，输入网址并回车，使用默认浏览器打开。
         </p>
         <code class="firmware-command">{{ defaultUrl }}</code>
       </template>
@@ -121,6 +122,16 @@
         Alt 码模式逐个字符发送，长命令较慢；需要目标窗口支持 Alt+小键盘码。CapsLock 模式更快，仅适合微软拼音等支持 CapsLock 切换英文的输入法。Windows 7 或第三方输入法建议保持 Alt 码模式。
       </p>
 
+      <label class="firmware-supply">
+        <input
+          v-model="supplyConfirmed"
+          type="checkbox"
+          :disabled="busy || completed"
+          data-firmware-supply
+        />
+        <span>已确认板卡 CH552 的 VCC 实际为 5V，允许写入配置 Flash</span>
+      </label>
+
       <div v-if="bundleError" class="firmware-error" role="alert">
         {{ bundleError }}
         <button type="button" class="firmware-link" :disabled="busy || bundleLoading" @click="loadBundle">重试读取固件</button>
@@ -134,7 +145,7 @@
         v-if="busy || completed"
         class="firmware-progress"
         role="progressbar"
-        aria-label="固件更新进度"
+        aria-label="配置写入进度"
         :aria-valuemin="0"
         :aria-valuemax="100"
         :aria-valuenow="progressPercent"
@@ -151,12 +162,6 @@
           @click="handlePrimary"
         >{{ primaryLabel }}</a-button>
         <a-button
-          v-if="canUseManual && !busy && !completed && phase !== 'waiting-bootloader'"
-          data-firmware-manual
-          :disabled="bundleLoading"
-          @click="chooseBootloaderAndFlash"
-        >我已进入引导模式，选择设备并写入</a-button>
-        <a-button
           v-if="!busy"
           data-firmware-download
           :disabled="!canDownload"
@@ -167,20 +172,18 @@
       </div>
 
       <p class="firmware-hint firmware-requirements">
-        需要桌面版 Chrome 或 Edge，并在 HTTPS 或 localhost 下打开。Windows 首次连接引导设备需要为其准备 WinUSB 驱动；浏览器会先请求访问辅助设备，再请求选择引导设备。
-        设备更新后会自动复位，约两秒后执行所选动作。可手动按住 BOOT 键重新插入设备进入引导模式。
-        「下载镜像（.bin）」会生成包含当前配置的 14 KiB 原始 BIN 文件（<code>HidKeyboard.bin</code>），供 WCHISPStudio 等工具在地址 <code>0x0000</code> 手动烧录。
+        需要桌面版 Chrome 或 Edge，并在 HTTPS 或 localhost 下打开。本页通过 WebHID 写入当前配置；写入完成后重新插拔辅助设备，下一次上电会执行所选动作。
+        「下载镜像（.bin）」会生成包含当前配置的 14 KiB 原始 BIN 文件（<code>HidKeyboard.bin</code>），供首次安装或完整固件升级使用。
       </p>
-      <details class="firmware-driver-help" data-firmware-driver-help>
-        <summary>Windows 提示 USBDevice Access denied 或设备代码 10 时</summary>
+      <details class="firmware-driver-help" data-firmware-setup-help>
+        <summary>首次安装或完整固件升级</summary>
         <ol>
-          <li>关闭 WCHISPTool、Zadig 以及其他占用设备的程序和浏览器标签页，只保留当前页面。</li>
-          <li>让 CH552 进入引导模式；以管理员身份运行 <a href="https://zadig.akeo.ie/" target="_blank" rel="noopener noreferrer">Zadig</a>，打开 <code>Options → List All Devices</code>，选择 <code>4348:55E0</code> 或 <code>1A86:55E0</code> 引导设备。</li>
-          <li>把目标驱动设为 WinUSB，点击 Replace Driver / Install Driver。只对引导设备操作，不要给应用模式的 <code>1209:C55D</code> 键盘替换驱动。</li>
-          <li>重新插拔设备，回到本页点击「我已进入引导模式，选择设备并写入」；后续更新会复用已授权设备。</li>
+          <li>点击「下载镜像（.bin）」保存当前镜像。首次使用前先安装 WCHISPStudio（使用 WCH CH375 驱动）。</li>
+          <li>按住 BOOT/P3.6 重新插入设备进入原厂引导模式，在 WCHISPStudio 中选择 CH552，从地址 <code>0x0000</code> 烧录该 BIN 并校验。</li>
+          <li>重新插拔设备回到正常模式，再打开本页点击「更新固件到辅助设备」。网页会通过 WebHID 设备选择器请求访问带厂商集合的 CH552。</li>
+          <li>在线路径写入的是当前动作和长命令配置；完整键盘应用代码升级使用同一 BIN 下载路径完成。</li>
         </ol>
-        <p>这一步是在 Windows 上绑定 WinUSB；驱动绑定需要在 Windows 侧完成，网页会提示步骤。</p>
-        <p><strong>如果设备管理器显示 <code>USB Module</code>（WinChipHead）且状态为代码 10：</strong>这是 Windows 没有正常启动 WinUSB 引导设备。先关闭占用程序，卸载设备及其驱动，换直连 USB 口或 USB 2.0 集线器，重新进入引导模式后再试。部分 Windows 11 版本上，Windows 启动 WCH bootloader 的 WinUSB 设备会返回 <code>0xC0000001</code>；此时网页 WebUSB 会停在这一步，请换一台能正常启动该设备的电脑完成网页烧录，或在当前电脑改用 CH375 驱动配合 WCHISPStudio 烧录。也可以点击「下载镜像」保存当前配置，再用 WCHISPStudio 手动烧录。</p>
+        <p>只有确认 CH552 的 VCC 实际为 5V 时才写入 Flash。配置写入成功后需要重新插拔设备，新动作在下一次上电时执行。</p>
       </details>
     </div>
   </a-modal>
@@ -188,17 +191,11 @@
 
 <script setup>
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
-import { HID_FIRMWARE_LAYOUT, patchFirmwareImage } from '@/utils/hidFirmwareImage.mjs'
+import { HID_FIRMWARE_LAYOUT, encodeFirmwareRecord, patchFirmwareImage } from '@/utils/hidFirmwareImage.mjs'
 import { loadFirmwareBundle } from '@/utils/hidFirmwareBundle.mjs'
-import { enterCh552Bootloader, requestCh552HidDevice } from '@/utils/hidKeyFirmware.mjs'
+import { requestKeyboardUpdater, writeKeyboardRecord } from '@/utils/hidKeyboardUpdater.mjs'
 import { downloadFirmwareImage } from '@/utils/firmwareDownload.mjs'
 import { isPlaintextHTACommand } from '@/utils/scriptManagementHelpers.mjs'
-import {
-  WebUsbIspTransport,
-  authorizedBootloaderDevices,
-  programCh552,
-  requestBootloaderTransport,
-} from '@/utils/ch552Isp.mjs'
 
 const props = defineProps({
   open: Boolean,
@@ -207,12 +204,10 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 
 const PHASE_LABEL = Object.freeze({
-  identify: '正在识别辅助设备',
-  'read-config': '正在读取辅助设备信息',
-  erase: '正在擦除固件',
-  write: '正在写入固件',
-  verify: '正在校验固件',
-  reset: '正在重启辅助设备',
+  begin: '正在写入配置',
+  write: '正在写入配置',
+  verify: '正在校验配置',
+  complete: '配置已写入',
 })
 
 const mode = ref('script')
@@ -224,6 +219,7 @@ const bundleLoading = ref(false)
 const bundleError = ref('')
 const actionError = ref('')
 const notification = ref('')
+const supplyConfirmed = ref(false)
 const phase = ref('idle')
 const completed = ref(false)
 const progressPercent = ref(0)
@@ -231,7 +227,7 @@ const progressText = ref('')
 let loadToken = 0
 let operationToken = 0
 
-const busy = computed(() => ['connecting', 'selecting', 'flashing'].includes(phase.value))
+const busy = computed(() => ['connecting', 'flashing'].includes(phase.value))
 const eligibleScripts = computed(() => (props.scripts || []).filter(script => script && (script.ps1 || script.hta)))
 const currentScript = computed(() => eligibleScripts.value.find(script => String(script.id) === String(selectedScriptId.value)) || null)
 const currentCommand = computed(() => {
@@ -254,32 +250,23 @@ const commandError = computed(() => {
   return ''
 })
 const browserMessage = computed(() => {
-  if (typeof window === 'undefined') return '当前页面环境缺少 USB 连接接口'
+  if (typeof window === 'undefined') return '当前页面环境缺少 WebHID 接口'
   if (!window.isSecureContext) return '请使用 HTTPS 或 localhost 打开本页后再更新固件'
-  if (!navigator.hid || !navigator.usb) return '当前浏览器没有 WebHID/WebUSB，请使用桌面版 Chrome 或 Edge'
+  if (!navigator.hid) return '当前浏览器没有 WebHID，请使用桌面版 Chrome 或 Edge'
   return ''
 })
-const canUseManual = computed(() => !browserMessage.value && Boolean(bundle.value) && !commandError.value)
-const canStart = computed(() => !busy.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value)
+const canStart = computed(() => !busy.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value && supplyConfirmed.value)
 const canDownload = computed(() => !busy.value && !bundleLoading.value && Boolean(bundle.value) && !commandError.value)
 const primaryLabel = computed(() => {
   if (completed.value) return '已完成'
-  if (phase.value === 'waiting-bootloader') return '选择引导设备并开始写入'
   if (phase.value === 'connecting') return '正在连接辅助设备…'
-  if (phase.value === 'selecting') return '正在打开引导设备…'
-  if (phase.value === 'flashing') return '正在更新固件…'
+  if (phase.value === 'flashing') return '正在写入配置…'
   return '更新固件到辅助设备'
 })
 
 function errorMessage(error) {
   const message = error && typeof error === 'object' && 'message' in error ? error.message : String(error || '')
   return message || '操作未完成，请重试'
-}
-
-function usbAccessHint(error) {
-  const message = errorMessage(error)
-  if (!/USBDevice/i.test(message) || !/Access denied|SecurityError/i.test(message)) return ''
-  return 'Windows 拒绝把引导设备交给浏览器：请关闭 WCHISPTool、Zadig 和其他占用设备的程序，用 Zadig 只给 4348:55E0 / 1A86:55E0 安装 WinUSB，重新插拔后再试；若设备管理器里的该设备显示代码 10，请看下方的驱动帮助'
 }
 
 function stopOperation() {
@@ -334,6 +321,7 @@ async function loadBundle() {
 function setMode(next) {
   if (busy.value || next === mode.value) return
   mode.value = next
+  supplyConfirmed.value = false
   resetOutcome()
 }
 
@@ -342,18 +330,21 @@ function changeScript(value) {
   selectedScriptId.value = value
   const script = currentScript.value
   if (script && !script[selectedFormat.value]) selectedFormat.value = script.ps1 ? 'ps1' : (script.hta ? 'hta' : 'ps1')
+  supplyConfirmed.value = false
   resetOutcome()
 }
 
 function setFormat(next) {
   if (busy.value || !currentScript.value?.[next]) return
   selectedFormat.value = next
+  supplyConfirmed.value = false
   resetOutcome()
 }
 
 function changeImeMode(next) {
   if (busy.value || !Object.prototype.hasOwnProperty.call(HID_FIRMWARE_LAYOUT.imeModes, next)) return
   imeMode.value = next
+  supplyConfirmed.value = false
   resetOutcome()
 }
 
@@ -381,131 +372,63 @@ function downloadImage() {
 function handleProgress(event) {
   const total = event.total || 1
   const done = Math.min(Math.max(event.done || 0, 0), total)
-  if (event.phase === 'identify') progressPercent.value = 3
-  else if (event.phase === 'read-config') progressPercent.value = 6
-  else if (event.phase === 'erase') progressPercent.value = 15
-  else if (event.phase === 'write') progressPercent.value = 15 + Math.round((done / total) * 65)
-  else if (event.phase === 'verify') progressPercent.value = 80 + Math.round((done / total) * 17)
-  else if (event.phase === 'reset') progressPercent.value = 99
-  progressText.value = PHASE_LABEL[event.phase] || '正在更新固件'
+  if (event.phase === 'begin') progressPercent.value = 1
+  else if (event.phase === 'write') progressPercent.value = 5 + Math.round((done / total) * 90)
+  else if (event.phase === 'verify') progressPercent.value = 96
+  else if (event.phase === 'complete') progressPercent.value = 100
+  progressText.value = PHASE_LABEL[event.phase] || '正在写入配置'
   notification.value = progressText.value
 }
 
-async function flashWithTransport(transport, image) {
-  phase.value = 'flashing'
-  actionError.value = ''
-  progressPercent.value = 0
-  try {
-    await programCh552(transport, image, {
-      maxImageSize: bundle.value.manifest.imageSize,
-      onProgress: handleProgress,
-    })
-    progressPercent.value = 100
-    completed.value = true
-    phase.value = 'success'
-    notification.value = '固件已更新，设备复位后会自动执行所选动作。'
-  } finally {
-    await transport.close?.()
-  }
-}
-
-async function waitForAuthorizedBootloader(timeoutMs = 1500) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const devices = await authorizedBootloaderDevices(navigator.usb, bundle.value.manifest.usb.bootloader)
-    if (devices.length) {
-      const transport = new WebUsbIspTransport(devices[0])
-      await transport.open()
-      return transport
-    }
-    await new Promise(resolve => setTimeout(resolve, 250))
-  }
-  return null
-}
-
-async function connectAndFlash() {
+async function connectAndUpdate() {
   if (busy.value) return
   const token = ++operationToken
   resetOutcome()
-  let image
+  let record
   try {
-    image = prepareImage()
+    record = encodeFirmwareRecord(bundle.value.manifest, selection())
   } catch (error) {
     actionError.value = errorMessage(error)
     return
   }
   phase.value = 'connecting'
-  notification.value = '请选择辅助设备，随后为引导设备授权。'
+  notification.value = '请在浏览器中选择 CH552 辅助设备…'
+  let device
   try {
-    const manifest = bundle.value.manifest
-    const alreadyAuthorized = await authorizedBootloaderDevices(navigator.usb, manifest.usb.bootloader)
-    if (alreadyAuthorized.length) {
-      const transport = new WebUsbIspTransport(alreadyAuthorized[0])
-      await transport.open()
-      await flashWithTransport(transport, image)
-      return
-    }
-    const hid = await requestCh552HidDevice()
+    device = await requestKeyboardUpdater()
     if (token !== operationToken) return
-    await enterCh552Bootloader(hid)
+    phase.value = 'flashing'
+    actionError.value = ''
+    await writeKeyboardRecord(device, record, {
+      supplyConfirmed: supplyConfirmed.value,
+      onProgress: event => {
+        if (token === operationToken) handleProgress(event)
+      },
+    })
     if (token !== operationToken) return
-    phase.value = 'selecting'
-    notification.value = '正在等待辅助设备进入引导模式…'
-    const transport = await waitForAuthorizedBootloader()
-    if (token !== operationToken) return
-    if (!transport) {
-      phase.value = 'waiting-bootloader'
-      notification.value = '设备已进入引导模式。请点击“选择引导设备并开始写入”，首次使用需要允许浏览器访问。'
-      return
-    }
-    await flashWithTransport(transport, image)
+    progressPercent.value = 100
+    completed.value = true
+    phase.value = 'success'
+    notification.value = '配置已写入；请重新插拔辅助设备，设备下次上电时会执行新动作。'
   } catch (error) {
     if (token !== operationToken) return
     phase.value = 'idle'
-    const usbHint = usbAccessHint(error)
-    actionError.value = usbHint
-      ? `${errorMessage(error)}。${usbHint}。`
-      : `${errorMessage(error)}。若设备已手动进入引导模式，可点击“我已进入引导模式，选择设备并写入”。`
-  }
-}
-
-async function chooseBootloaderAndFlash() {
-  if (busy.value) return
-  let image
-  try {
-    image = prepareImage()
-  } catch (error) {
+    notification.value = ''
     actionError.value = errorMessage(error)
-    return
-  }
-  const token = ++operationToken
-  resetOutcome()
-  phase.value = 'selecting'
-  notification.value = '请在浏览器中选择 WCH 引导设备。'
-  try {
-    const transport = await requestBootloaderTransport(navigator.usb, bundle.value.manifest.usb.bootloader)
-    if (token !== operationToken) {
-      await transport.close?.()
-      return
+  } finally {
+    if (device?.opened) {
+      try {
+        await device.close?.()
+      } catch {
+        // The device can disappear while closing; the write result is already decided.
+      }
     }
-    await flashWithTransport(transport, image)
-  } catch (error) {
-    if (token !== operationToken) return
-    phase.value = 'idle'
-    const usbHint = usbAccessHint(error)
-    actionError.value = usbHint
-      ? `${errorMessage(error)}。${usbHint}。`
-      : `${errorMessage(error)}。请确认引导设备已连接，且 Windows 已为其准备 WinUSB 驱动。`
   }
 }
 
 async function handlePrimary() {
-  if (phase.value === 'waiting-bootloader') {
-    await chooseBootloaderAndFlash()
-    return
-  }
   if (!canStart.value) return
-  await connectAndFlash()
+  await connectAndUpdate()
 }
 
 function handleCancel() {
@@ -521,6 +444,7 @@ async function resetForOpen() {
   bundle.value = null
   bundleError.value = ''
   bundleLoading.value = false
+  supplyConfirmed.value = false
   resetOutcome()
   imeMode.value = HID_FIRMWARE_LAYOUT.defaultImeMode
   chooseDefaultSelection()
@@ -539,6 +463,7 @@ watch(() => props.open, (open) => {
 watch(() => props.scripts, () => {
   if (!props.open || busy.value) return
   syncMenu()
+  supplyConfirmed.value = false
   resetOutcome()
 }, { deep: true })
 </script>
@@ -560,6 +485,8 @@ watch(() => props.scripts, () => {
 .firmware-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .firmware-link { padding: 0; border: 0; background: transparent; color: var(--primary); cursor: pointer; text-decoration: underline; }
 .firmware-requirements { margin-top: 2px; font-size: 12px; }
+.firmware-supply { display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; line-height: 1.5; }
+.firmware-supply input { margin-top: 3px; }
 .firmware-driver-help { padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-muted); font-size: 12px; line-height: 1.7; }
 .firmware-driver-help summary { cursor: pointer; color: var(--text); font-weight: 600; }
 .firmware-driver-help ol { margin: 8px 0 0; padding-left: 20px; }

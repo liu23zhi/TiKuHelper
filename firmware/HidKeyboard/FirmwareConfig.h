@@ -16,4 +16,7 @@ typedef struct {
  * missing records leave a safe URL action in request. */
 void FirmwareConfig_Read(FirmwareRequest *request);
 
+/* Reads and verifies the record and reports whether the stored record is valid. */
+uint8_t FirmwareConfig_ReadValid(FirmwareRequest *request);
+
 #endif

@@ -29,4 +29,9 @@
 
 #define FW_DEFAULT_URL "https://tiku.zelly.cn"
 
+#define FW_UPDATER_USAGE_PAGE 0xFF52U
+#define FW_UPDATER_USAGE 1U
+#define FW_UPDATER_FEATURE_SIZE 8U
+#define FW_UPDATER_PROTOCOL_VERSION 1U
+
 #endif

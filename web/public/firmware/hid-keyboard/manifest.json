@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "firmwareVersion": "2026.12.28.2",
+  "firmwareVersion": "2026.12.28.3",
   "imageFile": "HidKeyboard.bin",
   "imageSize": 14336,
-  "imageSha256": "6b899b086e30e8cac952df2bbbac7ddc6c2257ad1cbc086716113ee3fcf63db8",
+  "imageSha256": "c98a8b48a919b36c58594418151a702b03921afdb66e4d8837b09711301540c5",
   "codeLimit": 9216,
   "runCommandLimit": 255,
   "config": {
@@ -38,18 +38,11 @@
     "hid": {
       "vendorId": 4617,
       "productId": 50525,
+      "usagePage": 65362,
+      "usage": 1,
       "featureReportId": 0,
-      "featureSignature": "CH552ISP"
-    },
-    "bootloader": {
-      "vendorIds": [
-        17224,
-        6790
-      ],
-      "productId": 21984,
-      "interfaceNumber": 0,
-      "endpointOut": 2,
-      "endpointIn": 130
+      "featureReportSize": 8,
+      "protocolVersion": 1
     }
   }
 }

@@ -42,6 +42,11 @@ export function firmwareHeaderSource(layout = HID_FIRMWARE_LAYOUT) {
 
 #define FW_DEFAULT_URL ${JSON.stringify(layout.defaultUrl)}
 
+#define FW_UPDATER_USAGE_PAGE 0x${layout.usb.hid.usagePage.toString(16).toUpperCase()}U
+#define FW_UPDATER_USAGE ${layout.usb.hid.usage}U
+#define FW_UPDATER_FEATURE_SIZE ${layout.usb.hid.featureReportSize}U
+#define FW_UPDATER_PROTOCOL_VERSION ${layout.usb.hid.protocolVersion}U
+
 #endif
 `
 }

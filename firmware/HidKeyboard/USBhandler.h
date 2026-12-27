@@ -52,7 +52,6 @@ void USBInterrupt(void);
 void USBDeviceCfg();
 void USBDeviceIntCfg();
 void USBDeviceEndPointCfg();
-void USB_CheckBootloader(void);
 
 #ifdef __cplusplus
 } // extern "C"

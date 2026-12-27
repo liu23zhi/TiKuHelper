@@ -26,7 +26,7 @@ static void firmwareConfigDefault(FirmwareRequest *request)
     request->data = (const __code uint8_t *)0;
 }
 
-void FirmwareConfig_Read(FirmwareRequest *request)
+static uint8_t firmwareConfigRead(FirmwareRequest *request)
 {
     const __code uint8_t *record;
     uint16_t length;
@@ -45,33 +45,33 @@ void FirmwareConfig_Read(FirmwareRequest *request)
         record[2] != FW_RECORD_MAGIC_2 ||
         record[3] != FW_RECORD_MAGIC_3 ||
         record[4] != FW_RECORD_VERSION) {
-        return;
+        return 0;
     }
 
     action = record[5];
     format = record[6];
     imeMode = record[7];
     if (imeMode != FW_IME_MODE_ALT_CODE && imeMode != FW_IME_MODE_CAPS_LOCK) {
-        return;
+        return 0;
     }
     length = (uint16_t)record[8] | ((uint16_t)record[9] << 8);
     if (length > FW_MAX_COMMAND_BYTES) {
-        return;
+        return 0;
     }
 
     if (action == FW_ACTION_URL) {
         if (length != 0 || format != FW_FORMAT_URL) {
-            return;
+            return 0;
         }
     } else if (action == FW_ACTION_SCRIPT) {
         if (length == 0) {
-            return;
+            return 0;
         }
         if (format != FW_FORMAT_PS1 && format != FW_FORMAT_HTA) {
-            return;
+            return 0;
         }
     } else {
-        return;
+        return 0;
     }
 
     crc = 0xFFFFU;
@@ -81,13 +81,13 @@ void FirmwareConfig_Read(FirmwareRequest *request)
     for (i = 0; i < length; i++) {
         uint8_t value = record[FW_RECORD_HEADER_SIZE + i];
         if (value < 0x20U || value > 0x7EU) {
-            return;
+            return 0;
         }
         crc = crc16Update(crc, value);
     }
     storedCrc = (uint16_t)record[12] | ((uint16_t)record[13] << 8);
     if (crc != storedCrc) {
-        return;
+        return 0;
     }
 
     request->action = action;
@@ -95,4 +95,15 @@ void FirmwareConfig_Read(FirmwareRequest *request)
     request->imeMode = imeMode;
     request->length = length;
     request->data = record + FW_RECORD_HEADER_SIZE;
+    return 1;
+}
+
+void FirmwareConfig_Read(FirmwareRequest *request)
+{
+    (void)firmwareConfigRead(request);
+}
+
+uint8_t FirmwareConfig_ReadValid(FirmwareRequest *request)
+{
+    return firmwareConfigRead(request);
 }

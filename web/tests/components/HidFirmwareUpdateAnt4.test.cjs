@@ -7,7 +7,7 @@ const { mount, flushPromises } = require('@vue/test-utils')
 const Antd = require('ant-design-vue')
 
 const Modal = require('../../src/pages/ScriptManagement/FirmwareUpdateModal.vue')
-const { patchFirmwareImage } = require('../../src/utils/hidFirmwareImage.mjs')
+const { encodeFirmwareRecord, patchFirmwareImage } = require('../../src/utils/hidFirmwareImage.mjs')
 const manifestText = fs.readFileSync(path.resolve(__dirname, '../../public/firmware/hid-keyboard/manifest.json'), 'utf8')
 const image = fs.readFileSync(path.resolve(__dirname, '../../public/firmware/hid-keyboard/HidKeyboard.bin'))
 const manifest = JSON.parse(manifestText)
@@ -39,10 +39,61 @@ function installFirmwareFetch() {
   }
 }
 
-function installBrowserUsb() {
+function installBrowserHid(hid = {}) {
   window.isSecureContext = true
-  Object.defineProperty(navigator, 'hid', { configurable: true, value: {} })
-  Object.defineProperty(navigator, 'usb', { configurable: true, value: {} })
+  Object.defineProperty(navigator, 'hid', { configurable: true, value: hid })
+}
+
+function makeUpdaterDevice() {
+  const frames = []
+  const record = new Uint8Array(5120)
+  let active = false
+  let token = 0
+  let target = 0
+  let received = 0
+  let response = new Uint8Array(8)
+  const device = {
+    opened: false,
+    closed: false,
+    collections: [{ usagePage: manifest.usb.hid.usagePage, usage: manifest.usb.hid.usage }],
+    async open() { this.opened = true },
+    async close() { this.closed = true },
+    async sendFeatureReport(reportId, bytes) {
+      assert.equal(reportId, manifest.usb.hid.featureReportId)
+      const frame = Uint8Array.from(bytes)
+      frames.push(frame)
+      const op = frame[0]
+      const seq = frame[1]
+      const frameToken = frame[2] | (frame[3] << 8)
+      let status = 0
+      if (op === 2) {
+        target = frame[4] | (frame[5] << 8)
+        token = frameToken
+        active = true
+        received = 0
+      } else if (op === 3) {
+        if (!active || frameToken !== token) status = 3
+        else {
+          record.set(frame.subarray(4, 8), received)
+          received += 4
+        }
+      } else if (op === 4) {
+        if (!active || frameToken !== token || received !== target) status = 3
+        else { active = false; received = 0 }
+      }
+      response = Uint8Array.from([
+        status, seq, frameToken & 0xff, (frameToken >> 8) & 0xff,
+        received & 0xff, (received >> 8) & 0xff,
+        op, manifest.usb.hid.protocolVersion,
+      ])
+    },
+    async receiveFeatureReport() {
+      return new DataView(response.slice().buffer)
+    },
+    frames,
+    record,
+  }
+  return device
 }
 
 async function settle() {
@@ -78,7 +129,7 @@ const scripts = [
 afterEach(restoreBrowser)
 
 test('script mode offers both Windows formats and keeps the chosen long command', async () => {
-  installBrowserUsb()
+  installBrowserHid()
   installFirmwareFetch()
   await openModal(scripts)
 
@@ -87,7 +138,12 @@ test('script mode offers both Windows formats and keeps the chosen long command'
   assert.match(document.querySelector('[data-firmware-format="ps1"]').textContent, /Windows 8 及以上/)
   assert.match(document.querySelector('[data-firmware-format="hta"]').textContent, /Windows 7/)
   assert.match(document.querySelector('.firmware-command').textContent, /powershell -EncodedCommand ZgA=/)
-  assert.equal(document.querySelector('[data-firmware-primary]').disabled, false)
+  const primary = document.querySelector('[data-firmware-primary]')
+  assert.equal(primary.disabled, true)
+  const supply = document.querySelector('[data-firmware-supply]')
+  supply.click()
+  await settle()
+  assert.equal(primary.disabled, false)
   const imeSelect = document.querySelector('[data-firmware-ime]')
   assert.equal(imeSelect.value, 'altCode')
   assert.match(document.body.textContent, /Alt 码兼容（默认，完全绕过输入法）/)
@@ -96,6 +152,7 @@ test('script mode offers both Windows formats and keeps the chosen long command'
   imeSelect.dispatchEvent(new Event('change', { bubbles: true }))
   await settle()
   assert.equal(document.querySelector('[data-firmware-ime]').value, 'capsLock')
+  assert.equal(primary.disabled, true, 'changing the input method requires confirming 5V again')
 
   const select = document.querySelector('#firmware-script-select')
   select.value = '2'
@@ -109,7 +166,7 @@ test('script mode offers both Windows formats and keeps the chosen long command'
 })
 
 test('oversized or unavailable long commands explain the limit and disable the primary action', async () => {
-  installBrowserUsb()
+  installBrowserHid()
   installFirmwareFetch()
   await openModal([
     { id: 3, name: '超长脚本', ps1: 'powershell ' + 'a'.repeat(5104), hta: 'mshta https://fixture.example.test/ok.hta' },
@@ -120,24 +177,61 @@ test('oversized or unavailable long commands explain the limit and disable the p
 })
 
 test('default website mode clears the script requirement and uses the bundled URL', async () => {
-  installBrowserUsb()
+  installBrowserHid()
   installFirmwareFetch()
   await openModal([])
   assert.equal(document.querySelector('[data-firmware-mode="url"]').getAttribute('aria-checked'), 'true')
   assert.match(document.querySelector('.firmware-command').textContent, /https:\/\/tiku\.zelly\.cn/)
+  assert.equal(document.querySelector('[data-firmware-primary]').disabled, true)
+  document.querySelector('[data-firmware-supply]').click()
+  await settle()
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, false)
   assert.equal(document.querySelector('[data-firmware-download]').disabled, false)
   assert.equal(document.querySelector('[data-firmware-ime]').value, 'altCode')
 })
 
-test('unsupported browsers show a WebHID/WebUSB explanation instead of enabling the action', async () => {
+test('unsupported browsers show a WebHID explanation instead of enabling the action', async () => {
   installFirmwareFetch()
   await openModal(scripts)
-  assert.match(document.body.textContent, /当前浏览器没有 WebHID\/WebUSB|当前浏览器或页面环境/)
+  assert.match(document.body.textContent, /当前浏览器没有 WebHID|当前浏览器或页面环境/)
+  assert.match(document.body.textContent, /当前浏览器或页面环境缺少直接连接辅助设备的能力/)
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, true)
 })
 
-test('the image download works without WebUSB and contains the selected long command', async () => {
+test('the primary action writes the selected record through WebHID and asks for a replug', async () => {
+  const device = makeUpdaterDevice()
+  installBrowserHid({
+    async requestDevice(options) {
+      assert.equal(options.filters[0].usagePage, manifest.usb.hid.usagePage)
+      assert.equal(options.filters[0].usage, manifest.usb.hid.usage)
+      return [device]
+    },
+  })
+  installFirmwareFetch()
+  await openModal(scripts)
+  document.querySelector('[data-firmware-supply]').click()
+  await settle()
+
+  document.querySelector('[data-firmware-primary]').click()
+  await settle()
+  await settle()
+
+  const expectedRecord = encodeFirmwareRecord(manifest, {
+    action: 'script',
+    format: 'ps1',
+    command: scripts[0].ps1,
+    imeMode: 'altCode',
+  })
+  assert.deepEqual(device.record.subarray(0, expectedRecord.length), expectedRecord)
+  assert.equal(device.frames[0][0], 1, 'the updater starts with INFO')
+  assert.equal(device.frames[1][0], 2, 'then BEGIN')
+  assert.equal(device.frames.at(-1)[0], 4, 'and finishes with COMMIT')
+  assert.equal(device.closed, true)
+  assert.match(document.body.textContent, /配置已写入；请重新插拔辅助设备/)
+  assert.equal(document.querySelector('[data-firmware-primary]').disabled, true)
+})
+
+test('the image download works without a HID connection and contains the selected long command', async () => {
   installFirmwareFetch()
   await openModal(scripts)
   document.querySelector('[data-firmware-format="hta"]').click()

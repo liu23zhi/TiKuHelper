@@ -27,7 +27,6 @@ static void firmwareDelayMs(uint16_t milliseconds)
 {
     while (milliseconds > 0) {
         delayMicroseconds(1000);
-        USB_CheckBootloader();
         milliseconds--;
     }
 }

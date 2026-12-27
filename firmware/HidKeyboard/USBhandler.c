@@ -1,6 +1,8 @@
 #include "USBhandler.h"
 
 #include "USBconstant.h"
+#include "FirmwareGenerated.h"
+#include "FirmwareUpdateHid.h"
 
 //Keyboard functions:
 
@@ -22,24 +24,6 @@ uint8_t SetupReq,UsbConfig;
 __code uint8_t *pDescr;
 
 volatile uint8_t usbMsgFlags=0;    // uint8_t usbMsgFlags copied from VUSB
-
-#define ISP_FEATURE_LEN 8
-__code const uint8_t IspFeatureSignature[ISP_FEATURE_LEN] = {
-    'C', 'H', '5', '5', '2', 'I', 'S', 'P'
-};
-volatile uint8_t bootloaderPending = 0;
-
-void delayMicroseconds(uint16_t us);
-
-static uint8_t IsIspFeatureSignature(void)
-{
-    for (uint8_t i = 0; i < ISP_FEATURE_LEN; i++) {
-        if (Ep0Buffer[i] != IspFeatureSignature[i]) {
-            return 0;
-        }
-    }
-    return 1;
-}
 
 inline void NOP_Process(void) {}
 
@@ -76,11 +60,9 @@ void USB_EP0_SETUP(){
                         case HID_GET_REPORT:
                             if (UsbSetupBuf->wValueH == 3 &&
                                 UsbSetupBuf->wValueL == 0 &&
-                                SetupLen == ISP_FEATURE_LEN) {
-                                for (uint8_t i = 0; i < ISP_FEATURE_LEN; i++) {
-                                    Ep0Buffer[i] = IspFeatureSignature[i];
-                                }
-                                len = ISP_FEATURE_LEN;
+                                SetupLen == FW_UPDATER_FEATURE_SIZE) {
+                                FirmwareUpdateHid_GetReport(Ep0Buffer);
+                                len = FW_UPDATER_FEATURE_SIZE;
                             }
                             else {
                                 len = 0xFF;
@@ -89,7 +71,7 @@ void USB_EP0_SETUP(){
                         case HID_SET_REPORT:
                             if ((UsbSetupBuf->wValueH == 3 &&
                                  UsbSetupBuf->wValueL == 0 &&
-                                 SetupLen == ISP_FEATURE_LEN) ||
+                                 SetupLen == FW_UPDATER_FEATURE_SIZE) ||
                                 (UsbSetupBuf->wValueH == 2 && SetupLen <= 1)) {
                                 break;
                             }
@@ -389,10 +371,9 @@ void USB_EP0_IN(){
 
 void USB_EP0_OUT(){
     if (SetupReq == HID_SET_REPORT &&
-        USB_RX_LEN == ISP_FEATURE_LEN &&
-        U_TOG_OK && IsIspFeatureSignature()) {
-        // Defer the jump until loop() so it never runs inside USBInterrupt().
-        bootloaderPending = 1;
+        USB_RX_LEN == FW_UPDATER_FEATURE_SIZE &&
+        U_TOG_OK) {
+        FirmwareUpdateHid_SetReport(Ep0Buffer);
     }
     else if (SetupReq == HID_SET_REPORT && USB_RX_LEN == 1) {
         // Preserve the keyboard LED state for hosts that use the control pipe.
@@ -400,25 +381,6 @@ void USB_EP0_OUT(){
     }
     UEP0_T_LEN = 0;
     UEP0_CTRL ^= bUEP_R_TOG;
-}
-
-void USB_CheckBootloader(void)
-{
-    if (!bootloaderPending) {
-        return;
-    }
-
-    bootloaderPending = 0;
-    USB_CTRL = 0;
-    EA = 0;
-    TMOD = 0;
-    delayMicroseconds(50000);
-    delayMicroseconds(50000);
-
-    __asm__("lcall #0x3800");
-    while (1) {
-        ;
-    }
 }
 
 
@@ -489,6 +451,7 @@ void USBInterrupt(void) {   //inline not really working in multiple files in SDC
         UEP1_CTRL = bUEP_AUTO_TOG | UEP_T_RES_NAK | UEP_R_RES_ACK;
         
         USB_DEV_AD = 0x00;
+        FirmwareUpdateHid_Reset();
         UIF_SUSPEND = 0;
         UIF_TRANSFER = 0;
         UIF_BUS_RST = 0;                                                        // Clear interrupt flag

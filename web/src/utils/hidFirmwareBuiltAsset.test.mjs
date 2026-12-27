@@ -53,6 +53,31 @@ test('published web firmware matches its manifest and generated firmware constan
   assert.equal(manifest.imeModes.altCode, HID_FIRMWARE_LAYOUT.imeModes.altCode)
   assert.equal(manifest.imeModes.capsLock, HID_FIRMWARE_LAYOUT.imeModes.capsLock)
   assert.equal(manifest.defaultImeMode, HID_FIRMWARE_LAYOUT.defaultImeMode)
+  assert.equal(define('FW_UPDATER_USAGE_PAGE'), HID_FIRMWARE_LAYOUT.usb.hid.usagePage)
+  assert.equal(define('FW_UPDATER_USAGE'), HID_FIRMWARE_LAYOUT.usb.hid.usage)
+  assert.equal(define('FW_UPDATER_FEATURE_SIZE'), HID_FIRMWARE_LAYOUT.usb.hid.featureReportSize)
+  assert.equal(define('FW_UPDATER_PROTOCOL_VERSION'), HID_FIRMWARE_LAYOUT.usb.hid.protocolVersion)
+  assert.deepEqual(manifest.usb.hid, HID_FIRMWARE_LAYOUT.usb.hid)
+})
+
+test('the firmware exposes the updater on a separate vendor collection and keeps the bootloader trigger removed', async () => {
+  const [descriptor, handler, updater, actions, sketch] = await Promise.all([
+    readFile(resolve(repoRoot, 'firmware/HidKeyboard/USBconstant.c'), 'utf8'),
+    readFile(resolve(repoRoot, 'firmware/HidKeyboard/USBhandler.c'), 'utf8'),
+    readFile(resolve(repoRoot, 'firmware/HidKeyboard/FirmwareUpdateHid.c'), 'utf8'),
+    readFile(resolve(repoRoot, 'firmware/HidKeyboard/FirmwareActions.c'), 'utf8'),
+    readFile(resolve(repoRoot, 'firmware/HidKeyboard/HidKeyboard.ino'), 'utf8'),
+  ])
+  assert.match(descriptor, /FW_UPDATER_USAGE_PAGE/)
+  assert.match(descriptor, /0xb1, 0x02/)
+  assert.doesNotMatch(descriptor, /CH552ISP/)
+  assert.match(handler, /FirmwareUpdateHid_GetReport/)
+  assert.match(handler, /FirmwareUpdateHid_SetReport/)
+  assert.doesNotMatch(handler, /USB_CheckBootloader|bootloaderPending/)
+  assert.match(updater, /FW_UPDATER_FEATURE_SIZE/)
+  assert.match(updater, /FirmwareConfig_ReadValid/)
+  assert.doesNotMatch(actions, /USB_CheckBootloader/)
+  assert.match(sketch, /FirmwareUpdateHid_Tick/)
 })
 
 test('the bundled image contains a valid default Windows website record', async () => {

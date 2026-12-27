@@ -25,15 +25,11 @@ export const HID_FIRMWARE_LAYOUT = Object.freeze({
     hid: Object.freeze({
       vendorId: 0x1209,
       productId: 0xc55d,
+      usagePage: 0xff52,
+      usage: 1,
       featureReportId: 0,
-      featureSignature: 'CH552ISP',
-    }),
-    bootloader: Object.freeze({
-      vendorIds: Object.freeze([0x4348, 0x1a86]),
-      productId: 0x55e0,
-      interfaceNumber: 0,
-      endpointOut: 0x02,
-      endpointIn: 0x82,
+      featureReportSize: 8,
+      protocolVersion: 1,
     }),
   }),
 })
@@ -72,6 +68,13 @@ function assertManifest(manifest) {
     || manifest.imeModes?.altCode !== IME_MODE.altCode
     || manifest.imeModes?.capsLock !== IME_MODE.capsLock
     || manifest.defaultImeMode !== HID_FIRMWARE_LAYOUT.defaultImeMode
+    || manifest.usb?.hid?.vendorId !== HID_FIRMWARE_LAYOUT.usb.hid.vendorId
+    || manifest.usb?.hid?.productId !== HID_FIRMWARE_LAYOUT.usb.hid.productId
+    || manifest.usb?.hid?.usagePage !== HID_FIRMWARE_LAYOUT.usb.hid.usagePage
+    || manifest.usb?.hid?.usage !== HID_FIRMWARE_LAYOUT.usb.hid.usage
+    || manifest.usb?.hid?.featureReportId !== HID_FIRMWARE_LAYOUT.usb.hid.featureReportId
+    || manifest.usb?.hid?.featureReportSize !== HID_FIRMWARE_LAYOUT.usb.hid.featureReportSize
+    || manifest.usb?.hid?.protocolVersion !== HID_FIRMWARE_LAYOUT.usb.hid.protocolVersion
   ) {
     throw firmwareError('固件清单布局与当前网页版本不一致，请刷新页面后重试')
   }
@@ -124,13 +127,6 @@ export function buildFirmwareManifest({ firmwareVersion = '1.0.0', imageSha256 }
     defaultUrl: HID_FIRMWARE_LAYOUT.defaultUrl,
     usb: {
       hid: { ...HID_FIRMWARE_LAYOUT.usb.hid },
-      bootloader: {
-        vendorIds: [...HID_FIRMWARE_LAYOUT.usb.bootloader.vendorIds],
-        productId: HID_FIRMWARE_LAYOUT.usb.bootloader.productId,
-        interfaceNumber: HID_FIRMWARE_LAYOUT.usb.bootloader.interfaceNumber,
-        endpointOut: HID_FIRMWARE_LAYOUT.usb.bootloader.endpointOut,
-        endpointIn: HID_FIRMWARE_LAYOUT.usb.bootloader.endpointIn,
-      },
     },
   }
 }

@@ -15,16 +15,18 @@
 #include "USBHIDKeyboard.h"
 #include "USBhandler.h"
 #include "FirmwareActions.h"
+#include "FirmwareUpdateHid.h"
 
 static uint8_t actionDone = 0;
 
 void setup() {
   USBInit();
+  FirmwareUpdateHid_Reset();
   delay(500);
 }
 
 void loop() {
-  USB_CheckBootloader();
+  FirmwareUpdateHid_Tick((uint16_t)millis());
   if (!actionDone && UsbConfig) {
     actionDone = 1;
     FirmwareActions_RunOnce();

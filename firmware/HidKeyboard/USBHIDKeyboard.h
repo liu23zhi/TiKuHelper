@@ -60,7 +60,6 @@ extern "C" {
 #endif
 
 void USBInit(void);
-void USB_CheckBootloader(void);
 
 uint8_t Keyboard_press(uint8_t k);
 uint8_t Keyboard_release(uint8_t k);
