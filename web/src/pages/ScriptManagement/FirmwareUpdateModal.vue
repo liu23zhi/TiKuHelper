@@ -148,14 +148,15 @@
         设备更新后会自动复位，约两秒后执行所选动作。可手动按住 BOOT 键重新插入设备进入引导模式。
       </p>
       <details class="firmware-driver-help" data-firmware-driver-help>
-        <summary>Windows 提示 USBDevice Access denied 时</summary>
+        <summary>Windows 提示 USBDevice Access denied 或设备代码 10 时</summary>
         <ol>
           <li>关闭 WCHISPTool、Zadig 以及其他占用设备的程序和浏览器标签页，只保留当前页面。</li>
           <li>让 CH552 进入引导模式；以管理员身份运行 <a href="https://zadig.akeo.ie/" target="_blank" rel="noopener noreferrer">Zadig</a>，打开 <code>Options → List All Devices</code>，选择 <code>4348:55E0</code> 或 <code>1A86:55E0</code> 引导设备。</li>
           <li>把目标驱动设为 WinUSB，点击 Replace Driver / Install Driver。只对引导设备操作，不要给应用模式的 <code>1209:C55D</code> 键盘替换驱动。</li>
           <li>重新插拔设备，回到本页点击「我已进入引导模式，选择设备并写入」；后续更新会复用已授权设备。</li>
         </ol>
-        <p>这一步是在 Windows 上绑定 WinUSB；页面无法代替系统安装或替换驱动。</p>
+        <p>这一步是在 Windows 上绑定 WinUSB；驱动绑定需要在 Windows 侧完成，网页会提示步骤。</p>
+        <p><strong>如果设备管理器显示 <code>USB Module</code>（WinChipHead）且状态为代码 10：</strong>这是 Windows 没有正常启动 WinUSB 引导设备。先关闭占用程序，卸载设备及其驱动，换直连 USB 口或 USB 2.0 集线器，重新进入引导模式后再试。部分 Windows 11 版本上，Windows 启动 WCH bootloader 的 WinUSB 设备会返回 <code>0xC0000001</code>；此时网页 WebUSB 会停在这一步，请换一台能正常启动该设备的电脑完成网页烧录，或在当前电脑改用 CH375 驱动配合 WCHISPStudio 烧录。</p>
       </details>
     </div>
   </a-modal>
@@ -251,7 +252,7 @@ function errorMessage(error) {
 function usbAccessHint(error) {
   const message = errorMessage(error)
   if (!/USBDevice/i.test(message) || !/Access denied|SecurityError/i.test(message)) return ''
-  return 'Windows 拒绝把引导设备交给浏览器：请关闭 WCHISPTool、Zadig 和其他占用设备的程序，用 Zadig 只给 4348:55E0 / 1A86:55E0 安装 WinUSB，重新插拔后再试'
+  return 'Windows 拒绝把引导设备交给浏览器：请关闭 WCHISPTool、Zadig 和其他占用设备的程序，用 Zadig 只给 4348:55E0 / 1A86:55E0 安装 WinUSB，重新插拔后再试；若设备管理器里的该设备显示代码 10，请看下方的驱动帮助'
 }
 
 function stopOperation() {

@@ -97,7 +97,7 @@ pwsh ./tools/export-binaries.ps1
 
 网页不使用任何服务端烧录接口；固件、manifest 和镜像都由静态站点提供。
 
-### Windows 安装 WinUSB（`USBDevice Access denied`）
+### Windows 安装 WinUSB（`USBDevice Access denied` / 代码 10）
 
 浏览器报 `Failed to execute 'open' on 'USBDevice': Access denied.` 时，先按驱动绑定问题处理；这不是固件镜像错误。常见原因是引导设备还没有绑定 WinUSB，或被 WCHISPTool、Zadig、其他浏览器标签占用。
 
@@ -108,6 +108,10 @@ pwsh ./tools/export-binaries.ps1
 5. 重新插拔设备，回到网页点击「我已进入引导模式，选择设备并写入」。更新成功后设备恢复为 HID 键盘；后续更新可复用已授权设备。
 
 如果仍然提示 Access denied，关闭所有可能占用 USB 的程序后重试，并优先使用直连 USB 端口。驱动绑定需要在 Windows 侧完成，网页只能检测和提示。
+
+如果设备管理器显示 `USB Module`（WinChipHead，`VID_4348&PID_55E0`）并提示**代码 10 / 0xC0000001**，说明 Windows 没有正常启动 WCH bootloader 的 WinUSB 设备。这是 WCH bootloader 与 Windows WinUSB 的已知启动兼容问题（部分 Windows 11 版本可以复现）。先关闭其他工具，在设备管理器中卸载设备及其驱动，改用直连 USB 口或 USB 2.0 集线器，重新按住 BOOT 上电后重试。网页 WebUSB 依赖 WinUSB，如果换口后仍为代码 10，换一台能正常启动该设备的电脑完成网页烧录，或在当前电脑改用 WCH 的 CH375 驱动配合 WCHISPStudio 烧录。
+
+参考：[WinUSB 启动 WCH bootloader 失败的已知问题](https://github.com/mdmower/qmk-8051/issues/2)、[CH375 与 WinUSB 的驱动选择](https://techbenchlab.com/wch-isp-bootloader-driver-windows-11-4348-55e0/)。
 
 ## 烧录注意事项
 

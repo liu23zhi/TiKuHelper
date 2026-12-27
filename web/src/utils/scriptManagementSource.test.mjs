@@ -51,6 +51,8 @@ test('My Scripts exposes the auxiliary-device firmware update entry and passes l
   assert.match(modal, /Windows 7（HTA）/)
   assert.match(modal, /zadig\.akeo\.ie/)
   assert.match(modal, /USBDevice Access denied/)
+  assert.match(modal, /代码 10/)
+  assert.match(modal, /0xC0000001/)
   assert.doesNotMatch(modal, /macOS|Linux/)
 })
 
