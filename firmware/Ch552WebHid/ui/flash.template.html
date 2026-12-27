@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CH552 烧录台 · WebHID</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4547'/%3E%3Cpath d='M5 18h6l3-9 5 15 3-9h5' stroke='%2394efcf' stroke-width='2.5' fill='none' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f5f0;
+      --ink: #142f32;
+      --muted: #5e6d6d;
+      --edge: #dce1dc;
+      --teal: #006c62;
+      --mint: #98eed0;
+      --mono: "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+      --gap: 18px;
+      --pad: 26px;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+      font-size: 15px;
+      line-height: 1.55;
+      color: var(--ink);
+      background: var(--paper);
+      -webkit-font-smoothing: antialiased;
+    }
+    * { box-sizing: border-box; }
+    body, h1, h2, p, dl, dd, ol { margin: 0; }
+    h1, h2 { line-height: 1.3; font-weight: 650; }
+    h2 { font-size: 19px; }
+    button, input { margin: 0; color: inherit; font: inherit; }
+    button, summary, label, input { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button { padding: 0; background: none; border: 0; }
+    button:disabled, input:disabled, label:has(input:disabled) { cursor: not-allowed; }
+    :focus-visible { outline: 3px solid #168cce; outline-offset: 4px; }
+    [hidden] { display: none !important; }
+    svg { display: block; flex: none; }
+    .icon {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .shell { width: min(1112px, 100% - 64px); margin-inline: auto; }
+    header { position: relative; padding-block: 25px 22px; }
+    .brand, .local, summary, .head, .badge, .reading, .label-row, .status-line, .clear, footer {
+      display: flex;
+      align-items: center;
+    }
+    .brand { gap: 13px; }
+    .mark { width: 40px; height: 40px; }
+    h1 { font-size: 24px; letter-spacing: -.025em; }
+    .protocol {
+      font: 600 14px/1.15 var(--mono);
+      border-left: 1px solid #c8d0cb;
+      padding-left: 14px;
+      color: var(--muted);
+    }
+    .local {
+      gap: 6px;
+      color: var(--muted);
+      font-size: 13px;
+      margin-left: auto;
+      margin-right: 160px;
+    }
+    .local .icon { color: var(--teal); width: 17px; }
+    summary {
+      position: absolute;
+      top: 26px;
+      right: 0;
+      min-height: 38px;
+      gap: 9px;
+      padding: 0 12px;
+      border: 1px solid #cdd5d0;
+      border-radius: 10px;
+      list-style: none;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary .chevron { width: 15px; }
+    summary:hover, details[open] summary { background: white; border-color: #95b2a7; }
+    details[open] .chevron { transform: rotate(180deg); }
+    .guide {
+      background: #fff;
+      border: 1px solid var(--edge);
+      border-radius: 14px;
+      padding: 19px var(--pad);
+      margin-top: 22px;
+      font-size: 14px;
+      line-height: 1.8;
+      overflow-wrap: anywhere;
+    }
+    .guide ol { margin-top: 6px; padding-left: 1.5em; }
+    .guide li::marker { color: var(--teal); font-weight: 650; }
+    .guide p { color: #854e14; font-weight: 600; }
+    code { font: 600 .98em var(--mono); color: var(--teal); }
+    main { display: grid; grid-template-columns: 39fr 61fr; gap: var(--gap); }
+    .panel {
+      min-width: 0;
+      border: 1px solid var(--edge);
+      border-radius: 18px;
+      background: white;
+      box-shadow: 0 2px 3px rgb(34 56 50 / 3%);
+    }
+    .device, .writer {
+      display: flex;
+      flex-direction: column;
+      padding: 24px var(--pad) var(--pad);
+    }
+    .head, .status-line { justify-content: space-between; gap: 12px; }
+    .device {
+      color: white;
+      background: linear-gradient(133deg, #103f43, #0b3035 75%);
+      border-color: #10393d;
+      isolation: isolate;
+      overflow: hidden;
+    }
+    .device :focus-visible { outline-color: #ffdc99; }
+    .badge {
+      font-size: 13px;
+      line-height: 1.45;
+      gap: 7px;
+      color: #cfdfdf;
+      background: rgb(255 255 255 / 8%);
+      padding: 5px 11px;
+      border-radius: 20px;
+    }
+    .badge::before, #pulse {
+      content: "";
+      flex: none;
+      width: 7px;
+      height: 7px;
+      background: #9cb6b7;
+      border-radius: 50%;
+    }
+    [data-state="online"] .badge { color: var(--mint); background: #164f4c; }
+    [data-state="online"] .badge::before { background: currentColor; }
+    [data-state="connecting"] .badge, [data-state="busy"] .badge { color: #ffe3a5; }
+    [data-state="error"] .badge { color: #ffc4b8; background: #593e3b; }
+    [data-state="connecting"] .badge::before, [data-state="busy"] .badge::before,
+    [data-state="error"] .badge::before { background: currentColor; }
+    .board {
+      flex: 1;
+      position: relative;
+      min-height: 138px;
+      margin-inline: calc(-1 * var(--pad));
+      background: radial-gradient(ellipse at center, #27635f 0, transparent 68%);
+    }
+    .board svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .traces { color: #66b5a9; }
+    [data-state="online"] .traces, [data-state="busy"] .traces { color: #9ff8cf; }
+    dl {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      row-gap: 17px;
+      margin: 4px 0 24px;
+    }
+    dl > div { min-width: 0; }
+    dl > div:nth-child(odd) { padding-right: 12px; }
+    dl > div:nth-child(even) { padding-left: 24px; border-left: 1px solid #34595d; }
+    dt { color: #b4cecd; font-size: 13px; }
+    .reading { gap: 9px; }
+    #pulse { display: inline-block; background-color: #577875; transition: background .09s, box-shadow .09s; }
+    #pulse.tick { background: var(--mint); box-shadow: 0 0 0 4px #74f7d031, 0 0 10px #74f7d03b; }
+    dd {
+      margin-top: 4px;
+      font: 600 21px/1.25 var(--mono);
+      color: #f5fcfa;
+      overflow-wrap: anywhere;
+    }
+    .action {
+      width: 100%;
+      min-height: 46px;
+      padding: 10px 16px;
+      background: var(--teal);
+      border-radius: 10px;
+      color: white;
+      font-weight: 650;
+    }
+    .action:enabled:hover { background: #00544e; }
+    .action:enabled:active { transform: translateY(1px); }
+    #connect { color: #0c3939; background: var(--mint); }
+    #connect:enabled:hover { background: #b2f7e0; }
+    [data-state="online"] #connect, [data-state="busy"] #connect {
+      color: #d9f9ed;
+      background: transparent;
+      box-shadow: inset 0 0 0 1px #608787;
+    }
+    [data-state="online"] #connect:enabled:hover { background: #215154; }
+    #connect:disabled { opacity: .65; }
+    #flash:disabled { color: #5a6e6b; background: #e4ebe8; }
+    .description { margin-top: 6px; color: var(--muted); font-size: 14px; }
+    .targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+    .option { position: relative; }
+    .option input, #supply {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--teal);
+      flex: none;
+    }
+    .option input { position: absolute; right: 16px; top: 17px; }
+    .option-body {
+      display: block;
+      background-color: #fff;
+      border: 1px solid #ced7d2;
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .option:hover input:enabled + .option-body { border-color: #4b9d8c; }
+    .option input:checked + .option-body {
+      border-color: #008577;
+      box-shadow: inset 0 0 0 1px #008577;
+      background: #effaf6;
+    }
+    .option input:focus-visible { outline: none; }
+    .option input:focus-visible + .option-body { outline: 3px solid #168cce; outline-offset: 3px; }
+    .option input:disabled + .option-body { opacity: .73; }
+    .label-row { gap: 10px; padding-right: 24px; font-size: 14px; font-weight: 600; }
+    .release {
+      padding: 3px 6px;
+      font: 700 14px/1.1 var(--mono);
+      color: #485d5b;
+      background: #edf0ed;
+      border-radius: 5px;
+    }
+    :checked + .option-body .release { color: var(--teal); background: #d0f0e3; }
+    .signal { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 16px; }
+    .interval { white-space: nowrap; font: 600 25px/1.1 var(--mono); }
+    .interval small { margin-left: 5px; color: var(--muted); font-size: 15px; font-weight: 500; }
+    .signal svg { width: min(48%, 116px); height: 27px; stroke: #879d98; fill: none; stroke-width: 2; }
+    .signal path { vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+    :checked + .option-body .signal svg { stroke: #008577; }
+    .supply {
+      display: flex;
+      gap: 11px;
+      align-items: flex-start;
+      padding: 13px 15px;
+      background: #fbf7ec;
+      color: #563f25;
+      border-radius: 10px;
+    }
+    #supply { margin-top: 2px; }
+    .supply strong { display: block; font-size: 14px; font-weight: 650; }
+    .supply small { display: block; margin-top: 2px; color: #775a36; font-size: 13px; }
+    .supply small, .supply strong, .description, footer { text-wrap: balance; }
+    .supply small span { display: inline-block; }
+    .progress-area { margin-top: auto; padding: 19px 0 20px; }
+    .status-line { font-size: 14px; }
+    #status { overflow-wrap: anywhere; }
+    [data-state="error"] #status { color: #a1281d; }
+    #percent { flex: none; font: 600 14px var(--mono); color: var(--teal); font-variant-numeric: tabular-nums; }
+    progress {
+      appearance: none;
+      display: block;
+      width: 100%;
+      height: 7px;
+      background: #e8edea;
+      overflow: hidden;
+      border: 0;
+      border-radius: 7px;
+      margin-top: 10px;
+      color: var(--teal);
+    }
+    progress::-webkit-progress-bar { background-color: #e8edea; }
+    progress::-webkit-progress-value { background: #008577; border-radius: 7px; }
+    progress::-moz-progress-bar { background: #008577; border-radius: 7px; }
+    .history { grid-column: 1 / -1; padding: 0 var(--pad); }
+    .history .head { padding-block: 10px; border-bottom: 1px solid #e6ebe7; }
+    .history h2 { font-size: 16px; }
+    .clear { gap: 6px; min-height: 32px; font-size: 13px; color: var(--muted); }
+    .clear:not(:disabled):hover { color: var(--teal); }
+    .clear .icon { width: 16px; }
+    #log {
+      margin: 12px 0;
+      padding: 0;
+      list-style: none;
+      font: 13px/25px var(--mono), "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+      height: 100px;
+      overflow: auto;
+      overflow-wrap: anywhere;
+      scroll-padding-block: 12px;
+      scrollbar-color: #b8c9c2 transparent;
+    }
+    #log:empty { display: grid; place-content: center; }
+    #log:empty::before { content: "连接设备后，这里会显示操作记录"; color: var(--muted); }
+    #log li::before { content: "›"; margin-right: 10px; font-weight: 700; color: var(--teal); }
+    footer { justify-content: center; margin: 18px auto 24px; font-size: 13px; line-height: 1.7; color: var(--muted); }
+    @media (min-width: 951px) and (min-height: 830px) {
+      :root { --gap: 22px; --pad: 30px; }
+      header { padding-block: 40px 28px; }
+      summary { top: 41px; }
+      .device, .writer { padding-top: 28px; }
+      .targets { margin: 22px 0; }
+      .option-body { padding-block: 18px; }
+      .option input { top: 21px; }
+      .supply { padding-block: 16px; }
+      .progress-area { padding-block: 25px; }
+      #log { height: 125px; }
+    }
+    @media (max-width: 950px) {
+      :root { --gap: 14px; --pad: 20px; }
+      .shell { width: calc(100% - 40px); }
+      .targets { gap: 10px; }
+      .option-body { padding-inline: 12px; }
+      .option input { right: 12px; }
+      .signal { gap: 6px; }
+      .signal svg { width: 42%; }
+      .label-row { gap: 6px; }
+      dl > div:nth-child(even) { padding-left: 16px; }
+    }
+    @media (max-width: 760px) {
+      .shell { width: min(560px, 100% - 28px); }
+      header { padding-block: 19px 16px; }
+      summary { top: 18px; min-height: 36px; gap: 5px; font-size: 13px; padding-inline: 10px; }
+      .local { display: none; }
+      .brand { gap: 10px; }
+      .mark { width: 34px; height: 34px; }
+      h1 { font-size: 21px; }
+      h2 { font-size: 17px; }
+      main { grid-template-columns: minmax(0, 1fr); }
+      .panel { border-radius: 15px; }
+      .device, .writer { padding-top: 18px; }
+      .board { min-height: 94px; }
+      dl { margin: 0 0 16px; row-gap: 11px; }
+      dd { margin-top: 1px; font-size: 18px; }
+      .supply { padding: 11px 12px; }
+      .progress-area { padding-block: 15px 17px; }
+      .targets { margin: 15px 0; }
+      .action { min-height: 45px; }
+      .guide { margin-top: 16px; font-size: 13px; }
+      footer { margin: 14px 6px 22px; }
+    }
+    @media (max-width: 480px) {
+      :root { --pad: 16px; }
+      .protocol { display: none; }
+      .description, .status-line { font-size: 13px; }
+      .label-row { font-size: 13px; padding-right: 18px; }
+      .option-body { padding: 12px 10px; }
+      .option input { top: 15px; right: 10px; width: 16px; height: 16px; }
+      .interval { font-size: 21px; }
+      .interval small { font-size: 13px; margin-left: 2px; }
+      .signal svg { width: 39%; height: 21px; }
+      .release { font-size: 13px; }
+    }
+    @media (max-width: 380px) {
+      .label-row { flex-direction: column; align-items: flex-start; }
+      .signal svg, summary > svg:first-child { display: none; }
+      .signal { margin-top: 6px; }
+      .mark { width: 28px; }
+      h1 { font-size: 18px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #pulse { transition: none; }
+    }
+    @media (forced-colors: active) {
+      .action, .badge { border: 1px solid ButtonText; }
+      .option input:checked + .option-body { outline: 2px solid Highlight; }
+      #pulse.tick { background: Highlight; }
+    }
+  </style>
+</head>
+<body data-state="offline">
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#0e4547"/>
+          <path d="M7 22h7l4-12 5 19 4-11h6" stroke="#98eed0" fill="none" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+        </svg>
+        <h1>CH552 烧录台</h1>
+        <span class="protocol">WebHID</span>
+        <span class="local">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3 4 6v6c0 4 4 7.5 8 9 4-1.5 8-5 8-9V6Z"/><path d="m8.5 12 2.5 2.5 5-5"/>
+          </svg>
+          烧录全程在本机完成
+        </span>
+      </div>
+      <details>
+        <summary>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 6C8.6 4 5.3 4 2 5v14c3.3-1 6.6-1 10 1 3.4-2 6.7-2 10-1V5c-3.3-1-6.6-1-10 1Zm0 0v14"/>
+          </svg>
+          首刷指南
+          <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="guide">
+          <p>仅适用于支持 5 V 且按 5 V 供电的 CH552 板卡。固定 3.3 V 的板卡请勿试写，切勿将 5 V 接入 3.3 V 电源轨。</p>
+          <ol>
+            <li>按板卡说明进入原厂 ISP。若引导设备 <code>4348:55E0</code> 或 <code>1A86:55E0</code> 使用 WinUSB 后出现代码 10，请为该引导设备恢复 WCH 原厂驱动，再用 WCHISPStudio 识别芯片。</li>
+            <li>确认所选芯片为 CH552，保留原厂 ISP。首刷会覆盖原应用，请先确认可恢复，再写入同目录的 <code>Ch552WebHid.hex</code> 并校验。</li>
+            <li>退出原厂工具，重新插拔并正常启动。应用设备 <code>1209:C55D</code> 使用 Windows 系统 HID 驱动，勿替换为 WinUSB。点击「连接设备」，选择 CH552 WebHID。</li>
+            <li>首次连接会显示「维护模式」。先烧录 v1，确认每秒增加一次心跳，再烧录 v2，确认每秒增加四次。重新插拔并连接，可检查版本是否保留。</li>
+            <li>芯片手册给出的程序区编程次数约为 200 次。即使复用已有代码，切换版本也需要更新提交记录，请避免频繁切换。</li>
+          </ol>
+        </div>
+      </details>
+    </header>
+    <main>
+      <section class="panel device" aria-labelledby="device-title">
+        <div class="head">
+          <h2 id="device-title">当前设备</h2>
+          <span class="badge" id="connection">未连接</span>
+        </div>
+        <div class="board" aria-hidden="true">
+          <svg viewBox="0 0 430 156" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="ceramic" x1="0" y1="0" x2=".85" y2="1">
+                <stop stop-color="#325356"/><stop offset=".5" stop-color="#203e42"/><stop offset="1" stop-color="#102f35"/>
+              </linearGradient>
+              <linearGradient id="pin-metal" x1="0" x2="0" y1="0" y2="1">
+                <stop stop-color="#618e8d"/><stop offset=".25" stop-color="#ecffed"/><stop offset=".5" stop-color="#85aaa8"/><stop offset=".75" stop-color="#4e7277"/><stop offset="1" stop-color="#b0ddcd"/>
+              </linearGradient>
+              <linearGradient id="mask-gradient">
+                <stop stop-color="black"/><stop offset=".23" stop-color="white"/><stop offset=".77" stop-color="white"/><stop offset="1" stop-color="black"/>
+              </linearGradient>
+              <mask id="mask-traces"><rect width="430" height="156" fill="url(#mask-gradient)"/></mask>
+              <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse">
+                <circle cx="5" cy="3" r=".8" fill="#8ae1cc" opacity=".36"/>
+              </pattern>
+              <g id="branch" stroke="currentColor" fill="none" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round">
+                <path opacity=".6" d="M155 33v-7h-28l-20 20H-2M172 33v-8l-11-11h-47L89 39H42M189 33v-7L175 12h-7M206 33V9"/>
+                <path opacity=".45" d="M135 52h-19l-21 21H12M133 62h-12l-25 25H72m-7 0H48L22 113H-2M134 78h-10l-24 24H52m81-12-22 22H80l-33 33H15"/>
+                <path stroke-width="2" d="M155 123v7h-27l-10-10H92l-14 14H61M172 123v8l-13 13h-24M189 123v10l-11 11M206 123v20" opacity=".7"/>
+                <circle cx="206" cy="7" r="2.4"/><circle cx="42" cy="39" r="2.5"/><circle cx="68.5" cy="87" r="3" stroke-width="1.8"/>
+                <circle cx="58" cy="134" r="3"/><circle cx="178" cy="144" r="2.5"/><circle cx="206" cy="146" r="2.5"/>
+                <path d="M138 104h-8l-9 9H85l-12 12H42" stroke-width="2" opacity=".9"/>
+                <circle cx="42" cy="125" r="2.5" fill="currentColor"/>
+              </g>
+              <g id="pins" fill="url(#pin-metal)" stroke="#bdd9cc" stroke-width=".5">
+                <rect width="9" height="18" x="151" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="168" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="185" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="202" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="219" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="236" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="253" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="270" y="31" rx="1.5"/>
+              </g>
+            </defs>
+            <g mask="url(#mask-traces)">
+              <rect x="0" y="12" width="430" height="130" fill="url(#dots)"/>
+              <g class="traces">
+                <use href="#branch"/>
+                <use href="#branch" transform="rotate(180 215 78)"/>
+              </g>
+            </g>
+            <rect x="137" y="47" width="156" height="73" rx="9" fill="#041d22" opacity=".5"/>
+            <use href="#pins"/><use href="#pins" transform="rotate(180 215 78)"/>
+            <rect x="138" y="43" width="154" height="71" rx="7" fill="#071f24" stroke="#60887f" stroke-width="1"/>
+            <rect x="140" y="42" width="150" height="67" rx="6" fill="url(#ceramic)" stroke="#75a699"/>
+            <path d="M145 45h140" stroke="#b2e3cf" stroke-linecap="round" opacity=".32"/>
+            <circle cx="151" cy="53" r="3" fill="#0c292d" stroke="#769d94" stroke-width=".7"/>
+            <g fill="none" stroke="#83cdb7" stroke-width="1" opacity=".75">
+              <path d="M131 48v-8a5 5 0 0 1 5-5h7m144 0h7a5 5 0 0 1 5 5v8M131 108v8a5 5 0 0 0 5 5h7m144 0h7a5 5 0 0 0 5-5v-8"/>
+            </g>
+            <text x="215" y="84" fill="#d7eee6" font-family="Consolas, 'Liberation Mono', monospace" font-weight="bold" font-size="25" text-anchor="middle" letter-spacing="2">CH552</text>
+          </svg>
+        </div>
+        <dl>
+          <div><dt>应用版本</dt><dd id="version">—</dd></div>
+          <div><dt>当前分区</dt><dd id="slot">—</dd></div>
+          <div><dt class="reading">心跳计数<span id="pulse" aria-hidden="true"></span></dt><dd id="beat">—</dd></div>
+          <div><dt>心跳周期</dt><dd id="period">—</dd></div>
+        </dl>
+        <button class="action" type="button" id="connect">连接设备</button>
+      </section>
+      <section class="panel writer" aria-labelledby="writer-title">
+        <h2 id="writer-title">选择心跳应用</h2>
+        <p class="description">先烧录 v1，再切换到 v2。设备会返回版本和心跳。</p>
+        <div class="targets" role="radiogroup" aria-labelledby="writer-title">
+          <label class="option">
+            <input id="v1" type="radio" name="target" value="1" checked>
+            <span class="option-body">
+              <span class="label-row"><span class="release">v1</span>标准心跳</span>
+              <span class="signal">
+                <span class="interval">1<small> s</small></span>
+                <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M2 22h27V6h31v16h58"/>
+                </svg>
+              </span>
+            </span>
+          </label>
+          <label class="option">
+            <input id="v2" type="radio" name="target" value="2">
+            <span class="option-body">
+              <span class="label-row"><span class="release">v2</span>快速心跳</span>
+              <span class="signal">
+                <span class="interval">250<small> ms</small></span>
+                <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M2 22h10V6h9v16h20V6h9v16h20V6h9v16h20V6h9v16h10"/>
+                </svg>
+              </span>
+            </span>
+          </label>
+        </div>
+        <label class="supply">
+          <input type="checkbox" id="supply" aria-describedby="power-note">
+          <span>
+            <strong>我已确认 CH552 的 VCC 正在使用 5&nbsp;V 供电</strong>
+            <small id="power-note"><span>固定 3.3&nbsp;V 的板卡请勿写入。</span><span>切勿将 5&nbsp;V 接入 3.3&nbsp;V 电源轨。</span></small>
+          </span>
+        </label>
+        <div class="progress-area">
+          <div class="status-line">
+            <p id="status" role="status" aria-live="polite" aria-atomic="true">请先连接设备。新板请看首刷指南。</p>
+            <span id="percent" aria-hidden="true">0%</span>
+          </div>
+          <progress id="progress" aria-label="烧录进度" max="100" value="0"></progress>
+        </div>
+        <button class="action" type="button" id="flash" disabled>开始烧录</button>
+      </section>
+      <section class="panel history" aria-labelledby="log-title">
+        <div class="head">
+          <h2 id="log-title">操作日志</h2>
+          <button id="clear" type="button" class="clear" aria-label="清空操作日志">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 6h18M9 6V3h6v3M5.5 6l1 15h11l1-15M10 10v7m4-7v7"/>
+            </svg>
+            清空
+          </button>
+        </div>
+        <ol id="log" role="log" aria-labelledby="log-title" tabindex="0"></ol>
+      </section>
+    </main>
+    <footer>请使用桌面版 Chrome 或 Edge。若直接打开文件无法连接，请通过 HTTPS 或 localhost 打开本页。</footer>
+  </div>
+  <script>/*__APP__*/</script>
+</body>
+</html>
