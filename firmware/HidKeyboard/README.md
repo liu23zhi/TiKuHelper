@@ -97,6 +97,8 @@ pwsh ./tools/export-binaries.ps1
 
 网页不使用任何服务端烧录接口；固件、manifest 和镜像都由静态站点提供。
 
+弹窗提供「下载镜像」按钮：它把当前选择的模式（默认网站，或指定脚本的 PS1/HTA 长命令）写入配置区，然后下载为**原始 `.bin` 二进制文件**（文件名 `HidKeyboard.bin`，固定 14,336 字节 / 0x3800）。下载不依赖 WebHID/WebUSB，可在驱动有问题的电脑上先保存镜像，再用 CH375 驱动配合 WCHISPStudio 手动烧录；WCHISPStudio 询问起始地址时填 `0x0000`。
+
 ### Windows 安装 WinUSB（`USBDevice Access denied` / 代码 10）
 
 浏览器报 `Failed to execute 'open' on 'USBDevice': Access denied.` 时，先按驱动绑定问题处理；这不是固件镜像错误。常见原因是引导设备还没有绑定 WinUSB，或被 WCHISPTool、Zadig、其他浏览器标签占用。
@@ -124,7 +126,7 @@ pwsh ./tools/export-binaries.ps1
 7. **手动进入引导模式**：如果 WebHID 无法触发或当前固件较旧，按板卡说明在重新上电时进入 bootloader（本构建使用 P3.6 作为 bootloader 引脚；具体电平/按键以板卡原理图为准），然后使用弹窗里的手动选择设备入口。也可先运行 [Enter-Bootloader.ps1](./tools/Enter-Bootloader.ps1) 检查并触发 HID 引导签名；该脚本只发送报告，不负责后续烧录。
 8. **每次更新是整片应用镜像重写**：不是只保存单条命令的配置写入。不要依赖频繁重复烧录；同一个 CH552 可以换成另一个脚本，但需要重新走完整的擦除、写入和校验流程。
 9. **烧录后的首次动作**：设备复位约两秒后会立即执行写入的动作。默认网站模式会打开 `https://tiku.zelly.cn`；长命令模式会打开 `Win+R` 或对应的 `cmd` / PowerShell 窗口。更新时请先保存当前窗口工作，避免按键输入落到其他程序。
-10. **网页之外的工具**：`export-binaries.ps1` 只生成 `.hex` / `.bin`，不执行烧录。若要用 WCHISPTool 等外部工具，需要按工具要求进入 bootloader 并自行确认地址和镜像大小；网页烧录会校验站点镜像的 SHA-256。
+10. **网页之外的工具**：`export-binaries.ps1` 只生成 `.hex` / `.bin`，不执行烧录。弹窗的「下载镜像」提供当前配置的 14 KiB `.bin`，供 WCHISPStudio 等工具手动烧录（在 WCHISPStudio 中从 `0x0000` 写入）。若要用 WCHISPTool 等外部工具，需要按工具要求进入 bootloader 并自行确认地址和镜像大小；网页在线烧录会校验站点镜像的 SHA-256。
 
 ## 编码约定
 

@@ -140,12 +140,20 @@
           :disabled="bundleLoading"
           @click="chooseBootloaderAndFlash"
         >我已进入引导模式，选择设备并写入</a-button>
+        <a-button
+          v-if="!busy"
+          data-firmware-download
+          :disabled="!canDownload"
+          title="下载包含当前选择的 14 KiB BIN 固件镜像，供 WCHISPStudio 等工具手动烧录"
+          @click="downloadImage"
+        >下载镜像（.bin）</a-button>
         <a-button v-if="!busy" data-firmware-close @click="handleCancel">关闭</a-button>
       </div>
 
       <p class="firmware-hint firmware-requirements">
         需要桌面版 Chrome 或 Edge，并在 HTTPS 或 localhost 下打开。Windows 首次连接引导设备需要为其准备 WinUSB 驱动；浏览器会先请求访问辅助设备，再请求选择引导设备。
         设备更新后会自动复位，约两秒后执行所选动作。可手动按住 BOOT 键重新插入设备进入引导模式。
+        「下载镜像（.bin）」会生成包含当前配置的 14 KiB 原始 BIN 文件（<code>HidKeyboard.bin</code>），供 WCHISPStudio 等工具在地址 <code>0x0000</code> 手动烧录。
       </p>
       <details class="firmware-driver-help" data-firmware-driver-help>
         <summary>Windows 提示 USBDevice Access denied 或设备代码 10 时</summary>
@@ -156,7 +164,7 @@
           <li>重新插拔设备，回到本页点击「我已进入引导模式，选择设备并写入」；后续更新会复用已授权设备。</li>
         </ol>
         <p>这一步是在 Windows 上绑定 WinUSB；驱动绑定需要在 Windows 侧完成，网页会提示步骤。</p>
-        <p><strong>如果设备管理器显示 <code>USB Module</code>（WinChipHead）且状态为代码 10：</strong>这是 Windows 没有正常启动 WinUSB 引导设备。先关闭占用程序，卸载设备及其驱动，换直连 USB 口或 USB 2.0 集线器，重新进入引导模式后再试。部分 Windows 11 版本上，Windows 启动 WCH bootloader 的 WinUSB 设备会返回 <code>0xC0000001</code>；此时网页 WebUSB 会停在这一步，请换一台能正常启动该设备的电脑完成网页烧录，或在当前电脑改用 CH375 驱动配合 WCHISPStudio 烧录。</p>
+        <p><strong>如果设备管理器显示 <code>USB Module</code>（WinChipHead）且状态为代码 10：</strong>这是 Windows 没有正常启动 WinUSB 引导设备。先关闭占用程序，卸载设备及其驱动，换直连 USB 口或 USB 2.0 集线器，重新进入引导模式后再试。部分 Windows 11 版本上，Windows 启动 WCH bootloader 的 WinUSB 设备会返回 <code>0xC0000001</code>；此时网页 WebUSB 会停在这一步，请换一台能正常启动该设备的电脑完成网页烧录，或在当前电脑改用 CH375 驱动配合 WCHISPStudio 烧录。也可以点击「下载镜像」保存当前配置，再用 WCHISPStudio 手动烧录。</p>
       </details>
     </div>
   </a-modal>
@@ -167,6 +175,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { HID_FIRMWARE_LAYOUT, patchFirmwareImage } from '@/utils/hidFirmwareImage.mjs'
 import { loadFirmwareBundle } from '@/utils/hidFirmwareBundle.mjs'
 import { enterCh552Bootloader, requestCh552HidDevice } from '@/utils/hidKeyFirmware.mjs'
+import { downloadFirmwareImage } from '@/utils/firmwareDownload.mjs'
 import { isPlaintextHTACommand } from '@/utils/scriptManagementHelpers.mjs'
 import {
   WebUsbIspTransport,
@@ -235,6 +244,7 @@ const browserMessage = computed(() => {
 })
 const canUseManual = computed(() => !browserMessage.value && Boolean(bundle.value) && !commandError.value)
 const canStart = computed(() => !busy.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value)
+const canDownload = computed(() => !busy.value && !bundleLoading.value && Boolean(bundle.value) && !commandError.value)
 const primaryLabel = computed(() => {
   if (completed.value) return '已完成'
   if (phase.value === 'waiting-bootloader') return '选择引导设备并开始写入'
@@ -332,6 +342,17 @@ function selection() {
 function prepareImage() {
   if (!bundle.value) throw new Error('固件信息尚未读取完成')
   return patchFirmwareImage(bundle.value.image, bundle.value.manifest, selection())
+}
+
+function downloadImage() {
+  if (!canDownload.value) return
+  try {
+    downloadFirmwareImage(prepareImage(), 'HidKeyboard.bin')
+    actionError.value = ''
+    notification.value = '已下载当前镜像。可在 WCHISPStudio 中从地址 0x0000 烧录。'
+  } catch (error) {
+    actionError.value = errorMessage(error)
+  }
 }
 
 function handleProgress(event) {

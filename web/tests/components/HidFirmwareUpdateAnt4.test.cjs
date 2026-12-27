@@ -7,6 +7,7 @@ const { mount, flushPromises } = require('@vue/test-utils')
 const Antd = require('ant-design-vue')
 
 const Modal = require('../../src/pages/ScriptManagement/FirmwareUpdateModal.vue')
+const { patchFirmwareImage } = require('../../src/utils/hidFirmwareImage.mjs')
 const manifestText = fs.readFileSync(path.resolve(__dirname, '../../public/firmware/hid-keyboard/manifest.json'), 'utf8')
 const image = fs.readFileSync(path.resolve(__dirname, '../../public/firmware/hid-keyboard/HidKeyboard.bin'))
 
@@ -106,6 +107,7 @@ test('oversized or unavailable long commands explain the limit and disable the p
   ])
   assert.match(document.querySelector('[role="alert"]').textContent, /超过设备可写入上限/)
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, true)
+  assert.equal(document.querySelector('[data-firmware-download]').disabled, true)
 })
 
 test('default website mode clears the script requirement and uses the bundled URL', async () => {
@@ -115,6 +117,7 @@ test('default website mode clears the script requirement and uses the bundled UR
   assert.equal(document.querySelector('[data-firmware-mode="url"]').getAttribute('aria-checked'), 'true')
   assert.match(document.querySelector('.firmware-command').textContent, /https:\/\/tiku\.zelly\.cn/)
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, false)
+  assert.equal(document.querySelector('[data-firmware-download]').disabled, false)
 })
 
 test('unsupported browsers show a WebHID/WebUSB explanation instead of enabling the action', async () => {
@@ -122,4 +125,46 @@ test('unsupported browsers show a WebHID/WebUSB explanation instead of enabling 
   await openModal(scripts)
   assert.match(document.body.textContent, /当前浏览器没有 WebHID\/WebUSB|当前浏览器或页面环境/)
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, true)
+})
+
+test('the image download works without WebUSB and contains the selected long command', async () => {
+  installFirmwareFetch()
+  await openModal(scripts)
+  document.querySelector('[data-firmware-format="hta"]').click()
+  await settle()
+
+  const button = document.querySelector('[data-firmware-download]')
+  assert.ok(button)
+  assert.equal(button.disabled, false)
+
+  const originalClick = window.HTMLAnchorElement.prototype.click
+  const originalCreate = URL.createObjectURL
+  const originalRevoke = URL.revokeObjectURL
+  let createdBlob
+  let clicked
+  try {
+    window.HTMLAnchorElement.prototype.click = function clickDownload() {
+      clicked = { download: this.download, href: this.href }
+    }
+    URL.createObjectURL = blob => {
+      createdBlob = blob
+      return 'blob:firmware-download'
+    }
+    URL.revokeObjectURL = () => {}
+    button.click()
+    await settle()
+  } finally {
+    window.HTMLAnchorElement.prototype.click = originalClick
+    URL.createObjectURL = originalCreate
+    URL.revokeObjectURL = originalRevoke
+  }
+
+  assert.deepEqual(clicked, { download: 'HidKeyboard.bin', href: 'blob:firmware-download' })
+  const expected = patchFirmwareImage(
+    image,
+    JSON.parse(manifestText),
+    { action: 'script', format: 'hta', command: scripts[0].hta },
+  )
+  assert.equal(createdBlob.size, expected.length)
+  assert.deepEqual(Buffer.from(await createdBlob.arrayBuffer()), Buffer.from(expected))
 })
