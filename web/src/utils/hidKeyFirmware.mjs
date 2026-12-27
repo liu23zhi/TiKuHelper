@@ -20,9 +20,13 @@ async function ensureOpen(device) {
 
 export async function requestCh552HidDevice(hid = globalThis.navigator?.hid) {
   if (!hid) throw new Error('当前浏览器没有 WebHID，请使用桌面版 Chrome 或 Edge')
-  const device = await hid.requestDevice({
+  const selected = await hid.requestDevice({
     filters: [{ vendorId: HID.vendorId, productId: HID.productId }],
   })
+  // WebHID returns HIDDevice[]; WebUSB returns a single USBDevice. Accept a
+  // single object too so older test doubles and wrappers keep working.
+  const device = Array.isArray(selected) ? selected[0] : selected
+  if (!device) throw new Error('没有选择辅助设备')
   await ensureOpen(device)
   return device
 }

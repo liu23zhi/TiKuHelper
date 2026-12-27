@@ -19,11 +19,18 @@ test('HID request uses the CH552 keyboard VID/PID and opens the selected device'
         vendorId: HID_FIRMWARE_LAYOUT.usb.hid.vendorId,
         productId: HID_FIRMWARE_LAYOUT.usb.hid.productId,
       }])
-      return device
+      return [device]
     },
   }
   assert.equal(await requestCh552HidDevice(hid), device)
   assert.equal(device.opened, true)
+})
+
+test('WebHID requestDevice returns an array and the first selected device is used', async () => {
+  const first = { opened: true }
+  const second = { opened: true }
+  const hid = { async requestDevice() { return [first, second] } }
+  assert.equal(await requestCh552HidDevice(hid), first)
 })
 
 test('the CH552ISP feature report is verified before triggering the bootloader', async () => {
