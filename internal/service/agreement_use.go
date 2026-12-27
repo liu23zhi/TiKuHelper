@@ -227,8 +227,18 @@ func scriptAgreementCurrent(db *gorm.DB, script entity.UserScript) bool {
 	return err == nil && (id == 0 || *script.AgreementReleaseID == id)
 }
 
-// When an expired command is listed, retain its history but suppress the
-// obsolete launch instructions. The activation endpoint enforces this too.
+// Apply after attaching both grants. Their addresses can start a launcher,
+// while LongAddress only reads status and remains useful with the history.
+func (item *ScriptListItem) hideObsoleteLaunchers() {
+	item.AgreementSigned = false
+	item.Command, item.CompatibilityCommand, item.HTACommand, item.DownloadURL, item.Instruction = "", "", "", "", ""
+	for _, grant := range []*ScriptShortAuthorizationView{item.ShortAuthorization, item.LauncherAuthorization} {
+		if grant != nil {
+			grant.Address, grant.Command, grant.HTACommand = "", "", ""
+		}
+	}
+}
+
 func checkScriptListAgreements(db *gorm.DB, items []ScriptListItem) error {
 	if len(items) == 0 {
 		return nil
@@ -240,13 +250,7 @@ func checkScriptListAgreements(db *gorm.DB, items []ScriptListItem) error {
 	for i := range items {
 		item := &items[i]
 		if item.AgreementReleaseID == nil || *item.AgreementReleaseID != id {
-			item.AgreementSigned = false
-			item.Command, item.CompatibilityCommand, item.HTACommand, item.DownloadURL, item.Instruction = "", "", "", "", ""
-			for _, grant := range []*ScriptShortAuthorizationView{item.ShortAuthorization, item.LauncherAuthorization} {
-				if grant != nil {
-					grant.Command, grant.HTACommand = "", ""
-				}
-			}
+			item.hideObsoleteLaunchers()
 		}
 	}
 	return nil

@@ -270,85 +270,74 @@
         :description="notice.hint"
       />
       <ConsoleTableShell ref="scriptTableShell" label="脚本指令列表">
-        <a-table bordered table-layout="fixed" :data-source="rows" :columns="columns" :loading="loading" :pagination="false" row-key="id" :scroll="{ x: tableScrollX }">
+        <a-table bordered table-layout="fixed" :data-source="rows" :columns="columns" :loading="loading" :pagination="false"
+          row-key="id" :show-header="isAdmin" :class="{ 'personal-scripts': !isAdmin }" :scroll="isAdmin ? { x: tableScrollX } : undefined">
           <template #bodyCell="{ column, record }">
-            <template v-if="column.key === 'name'">
+            <template v-if="column.key === 'name' || !isAdmin">
               <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag></div>
               <p v-if="isEscrowClosing(record)" data-escrow-settlement class="table-hint">{{ settlementHint(record) }}</p>
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
+              <div v-if="!isAdmin" class="script-meta">
+                <span>预置参数 {{ Object.keys(record.presetParams || {}).length }} 个</span>
+                <span>答题计费 {{ scriptBillingText(record) }}</span>
+                <span v-if="record.billingMode === 'escrow' && scriptEscrowBalanceText(record)">当前冻结余额 ¥{{ scriptEscrowBalanceText(record) }}</span>
+                <span>更新于 {{ formatDateTime(record.updatedAt) }}</span>
+              </div>
             </template>
             <span v-else-if="column.key === 'owner'">{{ formatAdminUserIdentity(record.ownerName, record.ownerId) }}</span>
-            <template v-else-if="column.key === 'command'">
-              <div class="long-address" data-script-long-address>
-                <div class="long-address-title">
-                  <strong>长地址</strong>
-                  <a-button v-if="record.linkRevision && savedServerAddress" size="small" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, record, 'long')">重新生成长地址</a-button>
-                  <a-button v-if="longAddress(record)" size="small" data-script-copy-address :onClick="pageEntry.bind(copyLongAddress, record)">复制长地址</a-button>
-                </div>
-                <code v-if="longAddress(record)">{{ longAddress(record) }}</code>
-                <span class="table-hint">{{ longAddressHint(record) }}</span>
-              </div>
+            <template v-if="column.key === 'command'">
               <div class="command-cell">
                 <span v-if="record.agreementSigned === false" class="table-hint">考试模式协议未签收或已过期，无法启动。请新建脚本指令，重新签收当前协议。</span>
                 <template v-else-if="isOwnScript(record)">
                   <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。</span>
                   <div class="command-group" data-script-command-group="long">
                     <div class="command-group-header">
-                      <span v-if="!isScriptRunConsumed(record)" class="table-hint command-group-title">长命令</span>
-                      <a-space wrap class="command-actions">
-                        <a-button v-if="record.launcherAuthorization?.status === 'replacement_required'" size="small" :loading="replacingLink" :disabled="isScriptRunConsumed(record) || isEscrowClosing(record)" :onClick="pageEntry.bind(replaceLink, record, 'launcher')">重新生成长命令</a-button>
-                        <a-button v-if="record.launcherAuthorization?.status !== 'replacement_required'" size="small" :onClick="pageEntry.bind(openShortAuthorization, record, 'full')" :disabled="isScriptRunConsumed(record) || isEscrowClosing(record) || (record.scheme !== 'https' && !isLocalHTTPLauncherRecord(record))">长命令授权设置</a-button>
-                      </a-space>
+                      <strong class="command-group-title">{{ isAdmin ? '长命令' : '长地址' }}</strong>
+                      <div class="command-actions">
+                        <a-button v-if="record.launcherAuthorization?.status === 'replacement_required' || (!isAdmin && record.linkRevision)"
+                          size="small" data-script-replace-launcher :loading="replacingLink" :disabled="!canReplaceEntry(record, 'launcher')"
+                          :onClick="pageEntry.bind(replaceLink, record, 'launcher')">{{ isAdmin ? '重新生成长命令' : '重新生成长地址' }}</a-button>
+                        <a-button v-if="record.launcherAuthorization?.status !== 'replacement_required'" size="small"
+                          :onClick="pageEntry.bind(openShortAuthorization, record, 'full')"
+                          :disabled="replacingLink || !canUseScriptEntry(record) || (record.scheme !== 'https' && !isLocalHTTPLauncherRecord(record))">长命令授权设置</a-button>
+                      </div>
                     </div>
                     <a-alert v-if="record.launcherAuthorization?.status === 'replacement_required'" type="warning" message="旧长命令已暂停，需重新生成" />
-                    <template v-else>
-                      <div class="command-variant" data-script-command-variant="long-ps1">
-                        <div class="command-variant-header">
-                          <span class="command-variant-label">Win10 及以上（PS1）</span>
-                          <a-button size="small" data-script-copy-long-ps1 :aria-label="'复制 ' + record.name + ' 的 Win10 及以上 PS1 长命令'" :onClick="pageEntry.bind(copyCommand, record)" :disabled="!mayCopyCommand(record)">复制长命令（PS1）</a-button>
-                        </div>
-                        <code v-if="!isScriptRunConsumed(record)">{{ mayCopyCommand(record) ? buildScriptCommand(record) : buildScriptDownloadURL(record) || '暂无地址' }}</code>
-                      </div>
-                      <div v-if="!isScriptRunConsumed(record) && longHTACommand(record)" class="command-variant" data-script-command-variant="long-hta">
-                        <div class="command-variant-header">
-                          <span class="command-variant-label">Win7 等旧版系统（HTA）<span v-if="isPlaintextHTACommand(longHTACommand(record))" class="hta-http-badge" data-script-hta-http-badge>明文 HTTP</span></span>
-                          <a-button size="small" data-script-copy-long-hta :aria-label="'复制 ' + record.name + ' 的 Win7 等旧版系统 HTA 长命令'" :onClick="pageEntry.bind(copyLongHTACommand, record)" :disabled="!mayCopyHTACommand(record)">复制长命令（HTA）</a-button>
-                        </div>
-                        <code>{{ longHTACommand(record) }}</code>
-                        <p v-if="isPlaintextHTACommand(longHTACommand(record))" class="hta-http-hint" role="status">明文 HTTP 存在网络劫持风险，仅限不支持 TLS 1.2 的旧版 Windows 使用。</p>
-                      </div>
-                    </template>
+                    <ScriptCommandVariants v-else-if="!isScriptRunConsumed(record)" kind="long" :script-name="record.name" :admin="isAdmin"
+                      :ps1="commandFor(record, 'long', 'ps1')" :hta="commandFor(record, 'long', 'hta')"
+                      :busy="replacingLink" :can-regenerate="canReplaceEntry(record, 'launcher') && !record.htaCommand && !record.launcherAuthorization?.htaCommand"
+                      :onCopyCommand="pageEntry.bind(copyCommand, record, 'long')" />
                     <span v-if="record.scheme === 'http' && !isLocalHTTPLauncherRecord(record)" class="table-hint">授权指令仅支持 HTTPS</span>
+                    <span v-if="record.launcherAuthorization" class="table-hint">长命令 · {{ shortAuthorizationStatus(record.launcherAuthorization.status) }} · {{ authorizationUsesText(record.launcherAuthorization) }}<template v-if="record.launcherAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.launcherAuthorization.expiresAt) }}</template></span>
                   </div>
                   <div class="command-group" data-script-command-group="short">
                     <div class="command-group-header">
-                      <span v-if="record.shortAuthorization?.address" class="table-hint command-group-title">短命令</span>
-                      <a-space wrap class="command-actions">
-                        <a-button size="small" :onClick="pageEntry.bind(openShortAuthorization, record, 'short')" :disabled="isScriptRunConsumed(record) || isEscrowClosing(record) || record.scheme !== 'https'">{{ record.shortAuthorization?.status === 'replacement_required' ? '更换短地址' : record.shortAuthorization?.address ? '短命令授权设置' : '生成短命令' }}</a-button>
-                      </a-space>
+                      <strong class="command-group-title">{{ isAdmin ? '短命令' : '短地址' }}</strong>
+                      <div class="command-actions">
+                        <a-button v-if="!isAdmin && record.linkRevision && record.shortAuthorization?.address"
+                          size="small" data-script-replace-short :disabled="!canReplaceEntry(record, 'short') || replacingLink"
+                          :onClick="pageEntry.bind(openShortAuthorization, record, 'short', true)">重新生成短地址</a-button>
+                        <a-button size="small" :onClick="pageEntry.bind(openShortAuthorization, record, 'short')"
+                          :disabled="replacingLink || !canUseScriptEntry(record) || record.scheme !== 'https'">{{ shortActionLabel(record) }}</a-button>
+                      </div>
                     </div>
-                    <template v-if="record.shortAuthorization?.address">
-                      <div class="command-variant" data-script-command-variant="short-ps1">
-                        <div class="command-variant-header">
-                          <span class="command-variant-label">Win10 及以上（PS1）</span>
-                          <a-button size="small" data-script-copy-short-ps1 :aria-label="'复制 ' + record.name + ' 的 Win10 及以上 PS1 短命令'" :disabled="isEscrowClosing(record) || !buildScriptShortCommand(record)" :onClick="pageEntry.bind(copyShortRecordCommand, record)">复制短命令（PS1）</a-button>
-                        </div>
-                        <code v-if="buildScriptShortCommand(record)">{{ buildScriptShortCommand(record) }}</code>
-                      </div>
-                      <div v-if="shortHTACommand(record)" class="command-variant" data-script-command-variant="short-hta">
-                        <div class="command-variant-header">
-                          <span class="command-variant-label">Win7 等旧版系统（HTA）<span v-if="isPlaintextHTACommand(shortHTACommand(record))" class="hta-http-badge" data-script-hta-http-badge>明文 HTTP</span></span>
-                          <a-button size="small" data-script-copy-short-hta :aria-label="'复制 ' + record.name + ' 的 Win7 等旧版系统 HTA 短命令'" :disabled="isEscrowClosing(record) || !shortHTACommand(record)" :onClick="pageEntry.bind(copyShortHTARecordCommand, record)">复制短命令（HTA）</a-button>
-                        </div>
-                        <code>{{ shortHTACommand(record) }}</code>
-                        <p v-if="isPlaintextHTACommand(shortHTACommand(record))" class="hta-http-hint" role="status">明文 HTTP 存在网络劫持风险，仅限不支持 TLS 1.2 的旧版 Windows 使用。</p>
-                      </div>
-                    </template>
+                    <ScriptCommandVariants v-if="record.shortAuthorization?.address && !isScriptRunConsumed(record)" kind="short" :script-name="record.name" :admin="isAdmin"
+                      :ps1="commandFor(record, 'short', 'ps1')" :hta="commandFor(record, 'short', 'hta')"
+                      :busy="replacingLink"
+                      :onCopyCommand="pageEntry.bind(copyCommand, record, 'short')" />
+                    <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
                   </div>
-                  <span v-if="record.launcherAuthorization" class="table-hint">长命令 · {{ shortAuthorizationStatus(record.launcherAuthorization.status) }} · {{ authorizationUsesText(record.launcherAuthorization) }}<template v-if="record.launcherAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.launcherAuthorization.expiresAt) }}</template></span>
-                  <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
                 </template>
                 <span v-else class="table-hint">命令与授权仅脚本所有者可查看</span>
+              </div>
+              <div class="long-address" data-script-long-address>
+                <div class="long-address-title">
+                  <strong>{{ isAdmin ? '长地址' : '状态查询地址' }}</strong>
+                  <a-button v-if="record.linkRevision && savedServerAddress" size="small" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, record, 'long')">{{ isAdmin ? '重新生成长地址' : '重新生成查询地址' }}</a-button>
+                  <a-button v-if="longAddress(record)" size="small" data-script-copy-address :onClick="pageEntry.bind(copyLongAddress, record)">{{ isAdmin ? '复制长地址' : '复制查询地址' }}</a-button>
+                </div>
+                <code v-if="longAddress(record)">{{ longAddress(record) }}</code>
+                <span class="table-hint">{{ longAddressHint(record) }}</span>
               </div>
             </template>
             <div v-else-if="column.key === 'billing'">
@@ -357,7 +346,7 @@
             </div>
             <span v-else-if="column.key === 'preset'">{{ Object.keys(record.presetParams || {}).length }} 个</span>
             <span v-else-if="column.key === 'updatedAt'">{{ formatDateTime(record.updatedAt) }}</span>
-            <a-space v-else-if="column.key === 'operation'" wrap>
+            <a-space v-if="column.key === 'operation' || !isAdmin" class="script-operations" wrap>
               <a-button type="link" style="padding: 0" :disabled="isEscrowClosing(record)" :onClick="pageEntry.bind(openEdit, record)">编辑</a-button>
               <!-- 远程自毁（2026-12-06 用户需求）：「销毁使用该脚本url激活的客户端」。
                    用户原话的语义是销毁该脚本 URL 的全部在线客户端 —— 服务端按脚本
@@ -369,7 +358,6 @@
                 <a-button type="link" danger style="padding: 0" :disabled="deleting || saving || !!activeCloseConfirmation || isEscrowClosing(record)">删除</a-button>
               </a-popconfirm>
             </a-space>
-            <template v-else>{{ record[column.dataIndex] ?? '-' }}</template>
           </template>
           <template #emptyText><a-empty v-if="listReady && !loading && !readError" description="暂无脚本指令" /></template>
         </a-table>
@@ -522,20 +510,20 @@
             <a-button :onClick="editorEntry.bind(loadScriptAgreement)">重试读取</a-button>
           </div>
         </ConsolePanel>
-        <ConsolePanel title="长地址" :description="longAddressHint(editingRecord)" class="preview-panel">
+        <ConsolePanel :title="isAdmin ? '长地址' : '状态查询地址'" :description="longAddressHint(editingRecord)" class="preview-panel">
           <div v-if="longAddress(editingRecord)" class="command-preview"><code>{{ longAddress(editingRecord) }}</code></div>
-          <p v-else-if="!editing && savedServerAddress" class="hint">服务器 {{ savedServerAddress }} · 保存后可在列表复制长地址。</p>
+          <p v-else-if="!editing && savedServerAddress" class="hint">服务器 {{ savedServerAddress }} · 保存后可在列表复制{{ isAdmin ? '长地址' : '查询地址' }}。</p>
         </ConsolePanel>
       </a-form>
       <a-alert v-if="saveError" type="error" show-icon :message="saveError" />
       </div>
     </a-modal>
-    <a-modal v-if="shortAuthorizationRecord" :open="true" :title="shortAuthorizationMode === 'full' ? '长命令授权设置' : '短命令授权设置'" width="660px" :footer="null" :closable="!shortAuthorizationBusy" :mask-closable="!shortAuthorizationBusy" :keyboard="!shortAuthorizationBusy" :onCancel="pageEntry.bind(closeShortAuthorization)" :wrap-props="{ 'aria-modal': true }">
+    <a-modal v-if="shortAuthorizationRecord" :open="true" :title="replacingShort ? '重新生成短地址' : shortAuthorizationMode === 'full' ? '长命令授权设置' : '短命令授权设置'" width="660px" :footer="null" :closable="!authorizationBusy" :mask-closable="!authorizationBusy" :keyboard="!authorizationBusy" :onCancel="pageEntry.bind(closeShortAuthorization)" :wrap-props="{ 'aria-modal': true }">
       <div ref="shortAuthorizationSurface" :onInputCapture="pageEntry.guardNative" :onChangeCapture="pageEntry.guardNative" :onClickCapture="pageEntry.guardNative" :onKeydownCapture="pageEntry.guardNative">
         <a-alert type="info" show-icon message="同一脚本同时只允许一个客户端在线" description="长短命令共用在线名额。已有客户端在线时拒绝新接入，请先退出原客户端。命令地址即授权，请妥善保管。" />
         <a-alert v-if="isScriptRunConsumed(shortAuthorizationRecord)" type="warning" show-icon class="consumed-authorization-alert" message="一次性资格已使用（长、短命令共用）" description="不能复制命令、生成短命令或重新授权。此状态不代表客户端已启动。" />
         <p v-if="shortAuthorizationMode === 'full'" class="hint">更新授权会重新生成长命令，旧命令随即失效。更新后请重新复制。</p>
-        <a-form layout="vertical" class="short-authorization-form" :disabled="shortAuthorizationBusy || isScriptRunConsumed(shortAuthorizationRecord)">
+        <a-form layout="vertical" class="short-authorization-form" :disabled="authorizationBusy || isScriptRunConsumed(shortAuthorizationRecord)">
           <template v-if="shortAuthorizationMode === 'short'">
             <a-form-item label="短地址格式" :html-for="fieldId('shortFormat')" required>
               <a-select :id="fieldId('shortFormat')" :value="shortAuthorizationForm.domainFormat" :onUpdate:value="pageEntry.bind(setShortAuthorizationField, 'domainFormat')" :options="authorizationFormatChoices" option-filter-prop="label" :show-search="authorizationFormatChoices.length > 5" data-script-short-format />
@@ -557,7 +545,7 @@
             <p class="short-address-preview" data-script-short-preview>完整地址：<code>{{ authorizationAddress || '填写后显示完整地址' }}</code></p>
             <p v-if="authorizationReservedError" class="form-error" role="alert">{{ authorizationReservedError }}</p>
           </template>
-          <a-alert v-if="replacingShort" type="warning" message="旧地址已暂停。更换后保留原有效期和剩余次数，请重新复制。" />
+          <a-alert v-if="replacingShort" type="warning" show-icon message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
           <template v-else>
           <a-form-item label="有效期" :html-for="fieldId('authorizationDurationMode')">
             <a-radio-group :id="fieldId('authorizationDurationMode')" class="authorization-mode-options" :value="shortAuthorizationForm.durationMode" :onUpdate:value="pageEntry.bind(setShortAuthorizationField, 'durationMode')" button-style="solid">
@@ -612,35 +600,17 @@
         <div v-if="selectedAuthorization" class="short-authorization-result">
           <a-tag :color="selectedAuthorization.status === 'active' ? 'green' : 'default'">{{ shortAuthorizationStatus(selectedAuthorization.status) }}</a-tag>
           <p class="hint">{{ authorizationUsesText(selectedAuthorization) }}<template v-if="selectedAuthorization.windows?.length"> · 已设置 {{ selectedAuthorization.windows.length }} 个时段，共用次数</template><template v-else-if="selectedAuthorization.startsAt"> · 生效于 {{ formatDateTime(selectedAuthorization.startsAt) }}</template><template v-if="selectedAuthorization.expiresAt"> · 有效至 {{ formatDateTime(selectedAuthorization.expiresAt) }}</template><template v-else> · 永久有效</template></p>
-          <div v-if="selectedPS1Command" class="command-variant auth-command-variant" data-script-auth-variant="ps1">
-            <div class="command-variant-header">
-              <span class="command-variant-label">Win10 及以上（PS1）</span>
-              <a-button size="small" data-script-auth-copy-ps1 :disabled="isScriptRunConsumed(shortAuthorizationRecord)" :onClick="pageEntry.bind(copyShortCommand)">{{ shortAuthorizationMode === 'short' ? '复制短命令（PS1）' : '复制长命令（PS1）' }}</a-button>
-            </div>
-            <code class="short-command">{{ selectedPS1Command }}</code>
-          </div>
-          <div v-if="selectedHTACommand" class="command-variant auth-command-variant" data-script-auth-variant="hta">
-            <div class="command-variant-header">
-              <span class="command-variant-label">Win7 等旧版系统（HTA）<span v-if="isPlaintextHTACommand(selectedHTACommand)" class="hta-http-badge" data-script-hta-http-badge>明文 HTTP</span></span>
-              <a-button size="small" data-script-auth-copy-hta :disabled="isScriptRunConsumed(shortAuthorizationRecord)" :onClick="pageEntry.bind(copyShortHTACommand)">{{ shortAuthorizationMode === 'short' ? '复制短命令（HTA）' : '复制长命令（HTA）' }}</a-button>
-            </div>
-            <code class="short-command">{{ selectedHTACommand }}</code>
-            <a-alert
-              v-if="isPlaintextHTACommand(selectedHTACommand)"
-              type="warning"
-              show-icon
-              role="alert"
-              class="hta-http-modal-alert"
-              message="当前 HTA 命令使用明文 HTTP，存在网络劫持风险，仅限不支持 TLS 1.2 的旧版 Windows 使用。"
-            />
-          </div>
+          <ScriptCommandVariants v-if="!replacingShort && (selectedPS1Command || selectedHTACommand)"
+            modal :admin="isAdmin" :kind="selectedCommandKind" :script-name="shortAuthorizationRecord.name"
+            :ps1="selectedPS1Command" :hta="selectedHTACommand" :busy="authorizationBusy"
+            :onCopyCommand="pageEntry.bind(copyCommand, shortAuthorizationRecord, selectedCommandKind)" />
         </div>
         <a-space wrap class="short-authorization-actions">
-          <a-button :disabled="shortAuthorizationBusy" :onClick="pageEntry.bind(closeShortAuthorization)">关闭</a-button>
-          <a-button v-if="['active', 'scheduled', 'paused'].includes(selectedAuthorization?.status)" danger :disabled="isScriptRunConsumed(shortAuthorizationRecord)" :loading="shortAuthorizationBusy" :onClick="pageEntry.bind(saveShortAuthorization, false)">撤销授权</a-button>
+          <a-button :disabled="authorizationBusy" :onClick="pageEntry.bind(closeShortAuthorization)">关闭</a-button>
+          <a-button v-if="!replacingShort && ['active', 'scheduled', 'paused'].includes(selectedAuthorization?.status)" danger :disabled="isScriptRunConsumed(shortAuthorizationRecord)" :loading="shortAuthorizationBusy" :onClick="pageEntry.bind(saveShortAuthorization, false)">撤销授权</a-button>
           <template v-if="replacingShort">
             <a-button :disabled="!selectedAuthorizationFormat || isScriptRunConsumed(shortAuthorizationRecord)" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, shortAuthorizationRecord, 'short')">随机重新生成</a-button>
-            <a-button type="primary" :disabled="!authorizationAddress || !!authorizationReservedError || isScriptRunConsumed(shortAuthorizationRecord)" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, shortAuthorizationRecord, 'short', true)">更换为填写的地址</a-button>
+            <a-button type="primary" :disabled="!authorizationAddress || authorizationAddress === selectedAuthorization?.address || !!authorizationReservedError || isScriptRunConsumed(shortAuthorizationRecord)" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, shortAuthorizationRecord, 'short', true)">更换为填写的地址</a-button>
           </template>
           <a-button v-else type="primary" :disabled="isScriptRunConsumed(shortAuthorizationRecord)" :loading="shortAuthorizationBusy" :onClick="pageEntry.bind(saveShortAuthorization, true)">{{ ['active', 'scheduled', 'paused'].includes(selectedAuthorization?.status) ? '更新授权' : shortAuthorizationMode === 'short' ? '生成短命令' : '启用授权' }}</a-button>
         </a-space>
@@ -664,7 +634,7 @@ import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import { isWebAgreementRelease } from '@/api/WebAgreementApi'
 import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
-import { isRedeemableScriptCode, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptDownloadURL, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
+import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
 import { normalizeScriptServerAddress, readScriptLongAddress, parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
@@ -672,6 +642,7 @@ import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationW
 import { describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import ScriptActivationPurchases from './ScriptActivationPurchases.vue'
+import ScriptCommandVariants from './ScriptCommandVariants.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
 import { buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
@@ -720,8 +691,11 @@ const destroying = ref(false)
 const activeCloseConfirmation = shallowRef(null)
 const shortAuthorizationRecord = ref(null), shortAuthorizationBusy = ref(false), shortAuthorizationSurface = ref(null)
 const replacingLink = ref(false)
+const authorizationBusy = computed(() => replacingLink.value || shortAuthorizationBusy.value)
 const shortAuthorizationMode = ref('short')
-const replacingShort = computed(() => shortAuthorizationMode.value === 'short' && shortAuthorizationRecord.value?.shortAuthorization?.status === 'replacement_required')
+const replaceActiveShort = ref(false)
+const replacingShort = computed(() => shortAuthorizationMode.value === 'short'
+  && (replaceActiveShort.value || shortAuthorizationRecord.value?.shortAuthorization?.status === 'replacement_required'))
 const selectedAuthorization = computed(() => shortAuthorizationRecord.value?.[shortAuthorizationMode.value === 'full' ? 'launcherAuthorization' : 'shortAuthorization'])
 let authorizationWindowKey = 0
 const emptyAuthorizationWindow = () => ({ key: ++authorizationWindowKey, startsAt: '', expiresAt: '' })
@@ -738,16 +712,9 @@ const allowFullNeverExpire = ref(true), allowShortNeverExpire = ref(false), allo
 const savedExpiryPolicy = ref('true:false:false')
 const savedAllowHtaHttp = ref(false)
 const authorizationAllowsForever = computed(() => shortAuthorizationMode.value === 'full' ? allowFullNeverExpire.value : allowShortNeverExpire.value)
-const selectedPS1Command = computed(() => {
-  const record = shortAuthorizationRecord.value
-  if (!record || !isOwnScript(record)) return ''
-  return shortAuthorizationMode.value === 'full' ? buildScriptCommand(record) : buildScriptShortCommand(record)
-})
-const selectedHTACommand = computed(() => {
-  const record = shortAuthorizationRecord.value
-  if (!record || !isOwnScript(record)) return ''
-  return shortAuthorizationMode.value === 'full' ? longHTACommand(record) : shortHTACommand(record)
-})
+const selectedCommandKind = computed(() => shortAuthorizationMode.value === 'full' ? 'long' : 'short')
+const selectedPS1Command = computed(() => commandFor(shortAuthorizationRecord.value, selectedCommandKind.value, 'ps1'))
+const selectedHTACommand = computed(() => commandFor(shortAuthorizationRecord.value, selectedCommandKind.value, 'hta'))
 let alive = true, mounted = false, epoch = 0, readTicket = 0, domainRevision = 0, retry = null
 let closingPollTimer, formatReadTicket = 0
 const principal = () => {
@@ -961,9 +928,11 @@ watch(scriptTableShell, (shell, _, onCleanup) => {
   observer.observe(shell.$el)
   onCleanup(() => observer.disconnect())
 }, { flush: 'post' })
-const columns = computed(() => [
+// Personal scripts use the whole row for the two platforms. The administrator
+// keeps separate columns for comparing records across different owners.
+const columns = computed(() => isAdmin.value ? [
   { title: '脚本', key: 'name', dataIndex: 'name', width: 220 },
-  ...(isAdmin.value ? [{ title: '用户', key: 'owner', dataIndex: 'ownerName', width: 150 }] : []),
+  { title: '用户', key: 'owner', dataIndex: 'ownerName', width: 150 },
   { title: '地址、命令与授权', key: 'command', dataIndex: 'command', width: commandColumnWidth.value },
   { title: '预置参数', key: 'preset', dataIndex: 'preset', width: 100 },
   { title: '答题计费', key: 'billing', dataIndex: 'billing', width: 180 },
@@ -971,7 +940,7 @@ const columns = computed(() => [
   // 宽度 200 是给三个按钮（编辑 / 销毁客户端 / 删除）留位：130 会让最长的
   // 「销毁客户端」折行，操作列在窄屏下更易错点。
   { title: '操作', key: 'operation', dataIndex: 'operation', width: 200 },
-])
+] : [{ title: '脚本指令', key: 'command' }])
 const tableScrollX = computed(() => sumTableColumnWidths(columns.value))
 
 function resetForm(record) {
@@ -1216,7 +1185,7 @@ async function loadFrozenAmount(ownerId, current) {
   }
 }
 
-const scriptListBusy = () => loading.value || deleting.value || destroying.value || saving.value
+const scriptListBusy = () => loading.value || replacingLink.value || deleting.value || destroying.value || saving.value
   || modalOpen.value || Boolean(activeCloseConfirmation.value) || Boolean(shortAuthorizationRecord.value)
 
 function stopClosingPoll() {
@@ -1673,18 +1642,39 @@ function longAddress(record) {
   return readScriptLongAddress(record, savedServerAddress.value)
 }
 function longAddressHint(record) {
-  if (record?.longAddressPaused && savedServerAddress.value) return '旧长地址已暂停，请重新生成。'
+  if (record?.longAddressPaused && savedServerAddress.value) return '旧查询地址已暂停，请重新生成。'
   const address = record ? longAddress(record) : savedServerAddress.value
   if (address) return '登录后只读查询脚本状态，不含启动凭据。' + (address.startsWith('http://') ? 'HTTP 未加密，仅限可信网络。' : '')
-  if (record?.longAddress || savedServerAddress.value) return '未能确认当前长地址，请刷新列表。'
-  return isAdmin.value ? '请先在「脚本地址设置」填写长地址服务器地址。' : '请联系管理员设置长地址服务器地址。'
+  if (record?.longAddress || savedServerAddress.value) return '未能确认当前查询地址，请刷新列表。'
+  return isAdmin.value ? '请先在「脚本地址设置」填写长地址服务器地址。' : '请联系管理员设置状态查询地址。'
 }
+function canUseScriptEntry(record) {
+  return isOwnScript(record) && record.agreementSigned !== false && record.enabled !== false
+    && !isScriptRunConsumed(record) && !isEscrowClosing(record)
+}
+function shortActionLabel(record) {
+  if (record.shortAuthorization?.status === 'replacement_required') return isAdmin.value ? '更换短地址' : '重新生成短地址'
+  if (record.shortAuthorization?.address) return '短命令授权设置'
+  return isAdmin.value ? '生成短命令' : '生成短地址'
+}
+function canReplaceEntry(record, kind) {
+  if (!record?.linkRevision || !canUseScriptEntry(record)) return false
+  if (kind === 'short') return record.scheme === 'https'
+    && Boolean(record.shortAuthorization?.address || record.shortAuthorization?.status === 'replacement_required')
+  return kind === 'launcher' && (record.scheme === 'https' || isLocalHTTPLauncherRecord(record))
+}
+// The API's "long" kind rotates the read-only status URL. The two Windows
+// commands share one "launcher" (or "short") entry and its existing grant.
 async function replaceLink(record, kind, manual = false) {
-  if (!canAct() || replacingLink.value || !rows.value.includes(record) || !record.linkRevision) return
-  if (kind !== 'long' && (!isOwnScript(record) || isScriptRunConsumed(record) || isEscrowClosing(record))) return
-  if (kind === 'short' && (!selectedAuthorizationFormat.value || (manual === true && !authorizationAddress.value))) return
+  if (!canAct() || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record) || !record.linkRevision) return
+  if (kind !== 'long' && !canReplaceEntry(record, kind)) return
+  if (kind === 'short' && (shortAuthorizationRecord.value !== record || !replacingShort.value || !selectedAuthorizationFormat.value
+    || (manual === true && (!authorizationAddress.value || authorizationReservedError.value || authorizationAddress.value === record.shortAuthorization?.address)))) return
   const owns = captureOwner()
-  if (kind === 'long' && record.longAddress && !window.confirm('更换后原长地址立即失效，确认重新生成？')) return
+  if (kind === 'long' && record.longAddress && !window.confirm('原状态查询地址将失效，启动指令不变。确认重新生成？')) return
+  if (kind === 'launcher' && record.launcherAuthorization?.status !== 'replacement_required'
+    && !window.confirm('原长地址的 PS1 和 HTA 指令将同时失效。短地址、有效期和剩余次数不变。确认重新生成长地址？')) return
+  if (!owns()) return
   replacingLink.value = true
   try {
     const data = { kind, revision: record.linkRevision }
@@ -1696,15 +1686,25 @@ async function replaceLink(record, kind, manual = false) {
     if (!owns()) return
     if (res.status !== 200) { message.error(res.message || '更换失败，请刷新后重试'); return }
     if (kind === 'short') closeShortAuthorization(true)
+    // Do not keep a revoked command copyable if the follow-up list read fails.
+    if (kind === 'long') record.longAddress = ''
+    else if (kind === 'short') record.shortAuthorization = null
+    else {
+      record.command = record.htaCommand = record.instruction = record.downloadUrl = ''
+      record.launcherAuthorization = null
+    }
+    record.linkRevision = ''
     await loadScripts()
-    if (owns()) message.success('已更换，请重新复制。原有效期和使用次数未改变。')
+    if (!owns()) return
+    if (readError.value) message.warning('地址已更换，请刷新列表后再复制。')
+    else message.success('已更换，请重新复制。原有效期和使用次数未改变。')
   } catch { if (owns()) message.error('无法确认更换结果，请刷新核对') }
   finally { if (owns()) replacingLink.value = false }
 }
 
 function copyLongAddress(record) {
   if (!canAct() || !rows.value.includes(record)) return
-  return copyText(longAddress(record), '长地址')
+  return copyText(longAddress(record), isAdmin.value ? '长地址' : '状态查询地址')
 }
 async function copyText(value, kind = '指令', plaintextHttpWarning = false) {
   if (!value || !canAct()) return
@@ -1733,39 +1733,26 @@ async function copyText(value, kind = '指令', plaintextHttpWarning = false) {
   }
 }
 
-function mayCopyCommand(record) {
-  return isOwnScript(record) && !isEscrowClosing(record) && Boolean(buildScriptCommand(record))
-    && (!record.launcherAuthorization || ['active', 'scheduled', 'paused'].includes(record.launcherAuthorization.status))
-}
-function mayCopyHTACommand(record) {
-  return isOwnScript(record) && !isEscrowClosing(record) && Boolean(buildScriptHTACommand(record, { allowHttp: allowHtaHttp.value }))
-    && (!record.launcherAuthorization || ['active', 'scheduled', 'paused'].includes(record.launcherAuthorization.status))
-}
-function longHTACommand(record) {
-  return mayCopyHTACommand(record) ? buildScriptHTACommand(record, { allowHttp: allowHtaHttp.value }) : ''
-}
-function shortHTACommand(record) {
-  if (!isOwnScript(record) || isEscrowClosing(record)) return ''
-  return buildScriptShortHTACommand(record, { allowHttp: allowHtaHttp.value })
-}
 function isOwnScript(record) { return Boolean(currentUser.value?.id) && String(record?.ownerId ?? '') === String(currentUser.value.id) }
-function copyCommand(record) {
-  if (rows.value.includes(record) && mayCopyCommand(record)) return copyText(buildScriptCommand(record))
+function mayCopyCommand(record, command = buildScriptCommand(record)) {
+  return canUseScriptEntry(record) && Boolean(command)
+    && (!record.launcherAuthorization || isScriptGrantUsable(record.launcherAuthorization))
 }
-function copyLongHTACommand(record) {
-  if (!canAct() || !rows.value.includes(record)) return
-  const command = longHTACommand(record)
-  if (command) return copyText(command, 'HTA 命令', isPlaintextHTACommand(command))
+function commandFor(record, kind, format) {
+  if (!record) return ''
+  const options = { allowHttp: savedAllowHtaHttp.value }
+  if (kind === 'short') {
+    if (!canUseScriptEntry(record)) return ''
+    return format === 'hta' ? buildScriptShortHTACommand(record, options) : buildScriptShortCommand(record)
+  }
+  const command = format === 'hta' ? buildScriptHTACommand(record, options) : buildScriptCommand(record)
+  return mayCopyCommand(record, command) ? command : ''
 }
-function copyShortRecordCommand(record) {
-  if (!canAct() || !rows.value.includes(record) || !isOwnScript(record) || isEscrowClosing(record)) return
-  const command = buildScriptShortCommand(record)
-  if (command) return copyText(command)
-}
-function copyShortHTARecordCommand(record) {
-  if (!canAct() || !rows.value.includes(record)) return
-  const command = shortHTACommand(record)
-  if (command) return copyText(command, 'HTA 命令', isPlaintextHTACommand(command))
+function copyCommand(record, kind = 'long', format = 'ps1') {
+  if (!canAct() || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record)) return
+  const command = commandFor(record, kind, format)
+  if (!command) return message.warning('当前指令不可用，请刷新或重新授权。')
+  return copyText(command, format === 'hta' ? 'HTA 命令' : 'PS1 命令', isPlaintextHTACommand(command))
 }
 function shortAuthorizationStatus(status) { return ({ replacement_required: '已暂停，需更换或重新生成', active: '已启用', scheduled: '待生效', paused: '等待下一时段', consumed: '不可再次启动', used: '已使用', exhausted: '次数已用完', expired: '已过期', disabled: '已撤销' })[status] || '未启用' }
 function authorizationUsesText(grant) { return Number(grant?.maxUses) > 0 ? `入口已计 ${Number(grant.usedCount) || 0} / ${grant.maxUses} 次` : `入口已计 ${Number(grant?.usedCount) || 0} 次 · 不限次数` }
@@ -1798,22 +1785,25 @@ function restoreShortAddress(address = '') {
   shortAuthorizationForm.domainFormat = authorizationDomainFormats.value[0]?.raw || ''
   shortAuthorizationForm.slot = ''
 }
-function openShortAuthorization(record, mode = 'short') {
+function openShortAuthorization(record, mode = 'short', replace = false) {
   const schemeAllowed = record.scheme === 'https' || (mode === 'full' && isLocalHTTPLauncherRecord(record))
-  if (!canAct() || shortAuthorizationBusy.value || !rows.value.includes(record) || !isOwnScript(record) || isScriptRunConsumed(record) || isEscrowClosing(record) || !schemeAllowed) return
+  if (!canAct() || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record) || !canUseScriptEntry(record) || !schemeAllowed) return
+  if (replace === true && !canReplaceEntry(record, 'short')) return
+  replaceActiveShort.value = replace === true
   shortAuthorizationMode.value = mode === 'full' ? 'full' : 'short'
   const grant = record[shortAuthorizationMode.value === 'full' ? 'launcherAuthorization' : 'shortAuthorization']
   const permanent = !grant?.expiresAt && authorizationAllowsForever.value && (Boolean(grant) || shortAuthorizationMode.value === 'full')
   const durationMinutes = grant?.expiresAt ? Math.min(shortAuthorizationMode.value === 'full' ? 525600 : 1440, Math.max(1, Math.ceil((Date.parse(grant.expiresAt) - Math.max(Date.now(), Date.parse(grant.startsAt) || 0)) / 60000))) : (permanent ? 0 : 5)
   Object.assign(shortAuthorizationForm, { durationMode: grant?.windows?.length ? 'windows' : permanent ? 'permanent' : 'limited', durationMinutes, startMode: grant?.startsAt ? 'scheduled' : 'immediate', startsAt: localDateTimeInput(grant?.startsAt), maxUses: grant?.maxUses ?? (shortAuthorizationMode.value === 'full' ? 0 : 1), windows: grant?.windows?.length ? grant.windows.map(window => ({ ...emptyAuthorizationWindow(), startsAt: localDateTimeInput(window.startsAt), expiresAt: localDateTimeInput(window.expiresAt), startsAtSource: window.startsAt, expiresAtSource: window.expiresAt })) : [emptyAuthorizationWindow()] })
   restoreShortAddress(record.shortAuthorization?.address || '')
+  if (replaceActiveShort.value) shortAuthorizationForm.slot = ''
   authorizationError.value = ''
   shortAuthorizationRecord.value = record
 }
 function closeShortAuthorization(force = false) {
-  if (shortAuthorizationBusy.value && force !== true) return
+  if (authorizationBusy.value && force !== true) return
   hidePrivate(shortAuthorizationSurface.value)
-  shortAuthorizationRecord.value = null; shortAuthorizationBusy.value = false
+  shortAuthorizationRecord.value = null; shortAuthorizationBusy.value = false; replaceActiveShort.value = false
   Object.assign(shortAuthorizationForm, emptyAuthorizationForm())
   authorizationError.value = ''
 }
@@ -1848,7 +1838,7 @@ function setAuthorizationWindowField(index, field, value) {
 }
 async function saveShortAuthorization(enabled) {
   const record = shortAuthorizationRecord.value
-  if (!canAct() || shortAuthorizationBusy.value || !rows.value.includes(record) || !isOwnScript(record) || isScriptRunConsumed(record)) return
+  if (!canAct() || replacingShort.value || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record) || !canUseScriptEntry(record)) return
   const permanent = shortAuthorizationForm.durationMode === 'permanent'
   const multiple = shortAuthorizationForm.durationMode === 'windows'
   const durationMinutes = permanent ? 0 : Number(shortAuthorizationForm.durationMinutes)
@@ -1878,20 +1868,6 @@ async function saveShortAuthorization(enabled) {
   } catch (error) {
     if (current()) { authorizationError.value = error?.response?.data?.message || '命令授权结果未确认，请刷新核对。'; message.error(authorizationError.value) }
   } finally { if (current()) shortAuthorizationBusy.value = false }
-}
-function copyShortCommand() {
-  const record = shortAuthorizationRecord.value
-  if (!canAct() || !isOwnScript(record)) return
-  const command = shortAuthorizationMode.value === 'full' ? buildScriptCommand(record) : buildScriptShortCommand(record)
-  if (!command) return message.warning('当前命令已失效，请刷新或重新授权。')
-  return copyText(command)
-}
-function copyShortHTACommand() {
-  const record = shortAuthorizationRecord.value
-  if (!canAct() || !isOwnScript(record)) return
-  const command = shortAuthorizationMode.value === 'full' ? longHTACommand(record) : shortHTACommand(record)
-  if (!command) return message.warning('当前 HTA 命令已失效，请刷新或重新授权。')
-  return copyText(command, 'HTA 命令', isPlaintextHTACommand(command))
 }
 function formatDateTime(value) {
   if (!value) return '-'
@@ -2200,7 +2176,7 @@ onBeforeUnmount(() => {
 .domain-field + .domain-field { margin-top: 20px; }
 .domain-field > label { display: block; margin-bottom: 8px; font-weight: 500; }
 .long-address, .command-cell { text-align: start; }
-.long-address { padding-bottom: 10px; margin-bottom: 6px; border-bottom: 1px solid var(--console-border); }
+.long-address { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--console-border); }
 .long-address-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
 .long-address code { display: block; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; user-select: all; }
 .short-authorization-form, .short-authorization-actions { margin-top: 20px; }
@@ -2219,22 +2195,23 @@ onBeforeUnmount(() => {
 .authorization-window-fields :deep(.ant-form-item) { margin-bottom: 0; min-width: 0; }
 .authorization-window-fields :deep(.ant-input) { min-width: 0; width: 100%; }
 .form-error { color: var(--console-danger, #cf1322); margin: 8px 0 16px; }
-.short-command { display: block; margin: 12px 0; overflow-wrap: anywhere; white-space: normal; }
 .script-name-cell, .command-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .script-name-cell { flex-wrap: wrap; }
+.personal-scripts :deep(.ant-table-tbody > tr > td) { text-align: start; overflow-wrap: anywhere; }
+.personal-scripts .script-name-cell { font-size: 17px; }
+.script-meta { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 6px 0 16px; font-size: 13px; color: var(--console-muted); }
+.personal-scripts .command-group { gap: 10px; }
+.personal-scripts .command-group + .command-group { margin-top: 6px; padding-top: 14px; }
+.personal-scripts .command-group .table-hint { margin: 0; }
+.personal-scripts .long-address-title strong { margin-inline-end: auto; }
+.personal-scripts .script-operations { display: flex; justify-content: flex-end; margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
 .command-cell { align-items: flex-start; flex-direction: column; }
 .command-group { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; }
 .command-group + .command-group { padding-top: 8px; border-top: 1px solid var(--border); }
 .command-group-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
-.command-group-title { margin: 0; font-weight: 600; color: var(--text); }
-.command-variant { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-subtle); }
-.auth-command-variant { margin-top: 10px; }
-.command-variant-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
-.command-variant-label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
-.hta-http-badge { display: inline-flex; align-items: center; padding: 1px 6px; border: 1px solid var(--warning-border); border-radius: var(--radius-chip); background: var(--warning-bg); color: var(--warning-fg); font-size: 11px; font-weight: 600; line-height: 1.5; }
-.hta-http-hint { margin: 0; padding: 6px 8px; border: 1px solid var(--warning-border); border-radius: var(--radius-chip); background: var(--warning-bg); color: var(--warning-fg); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.hta-http-modal-alert { margin-top: 4px; }
-.command-cell code, .command-preview code { display: block; width: 100%; font-family: var(--console-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; color: var(--text); }
+.command-group-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.command-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.command-preview code { display: block; width: 100%; font-family: var(--console-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; color: var(--text); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .switch-description { margin-left: 10px; color: var(--console-muted); }
 .billing-panel, .preview-panel { margin-top: 16px; }

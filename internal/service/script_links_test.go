@@ -9,6 +9,111 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 )
 
+func TestScriptReissueActiveLegacyLauncherKeepsAuthorization(t *testing.T) {
+	db, owner, _, seed := shortAuthorizationFixture(t)
+	before, err := ConfigureScriptLauncherAuthorizationWithDB(db, owner, seed.ID, ConfigureScriptShortAuthorizationInput{
+		Enabled: true, DurationMinutes: 30, MaxUses: 4,
+	})
+	if err != nil || before.Status != "active" || !strings.HasPrefix(before.Command, "powershell -EncodedCommand ") || before.HTACommand != "" {
+		t.Fatal("expected an active legacy launcher with header authentication", err)
+	}
+	if err := db.Model(&entity.UserScript{}).Where("id = ?", seed.ID).UpdateColumn("launcher_used_count", 2).Error; err != nil {
+		t.Fatal(err)
+	}
+	after, err := ReplaceScriptLinkWithDB(db, owner, seed.ID, ReplaceScriptLinkInput{Kind: "launcher", Revision: before.LinkRevision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := after.LauncherAuthorization
+	if grant == nil || grant.Status != "active" || grant.UsedCount != 2 || grant.MaxUses != 4 ||
+		grant.ExpiresAt == nil || before.ExpiresAt == nil || !grant.ExpiresAt.Equal(*before.ExpiresAt) {
+		t.Fatal("launcher replacement changed the original usage budget or expiry")
+	}
+	if after.LongAddressID != seed.LongAddressID || grant.Address == before.Address || grant.Address != after.DownloadURL ||
+		!strings.HasPrefix(after.Command, "powershell -c ") || !strings.Contains(after.Command, grant.Address) ||
+		after.HTACommand != "mshta "+grant.Address+ScriptHTAPayloadSuffix ||
+		grant.Command != after.Command || grant.HTACommand != after.HTACommand {
+		t.Fatal("replacement must deliver both variants for the new launcher and preserve the read-only status link")
+	}
+}
+
+func TestScriptUpdateAfterAgreementChangeKeepsHistoryOnly(t *testing.T) {
+	db, owner, _, version := newManagedScriptFixture(t, 500)
+	const host = "console.example.test"
+	origin := "https://" + host
+	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{ServerAddress: &origin, Domains: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	seed, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
+		Name: "signed", VersionID: version.ID, BillingMode: entity.ScriptBillingModeEscrow,
+		LauncherOrigin: &ScriptLauncherOrigin{Host: host, HTTPS: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Add(-time.Minute).Truncate(time.Second)
+	input := ConfigureScriptShortAuthorizationInput{Enabled: true, StartsAt: &start, DurationMinutes: 30, MaxUses: 4}
+	if _, err := ConfigureScriptLauncherAuthorizationWithDB(db, owner, seed.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	input.Address, input.RequestHost, input.RequestHTTPS = host+"/fast", host, true
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, seed.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&entity.UserScript{}).Where("id = ?", seed.ID).Updates(map[string]any{
+		"launcher_used_count": 1, "short_entry_used_count": 2,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	before, err := UpdateUserScriptWithDB(db, owner, seed.ID, UpdateUserScriptInput{Name: "current"})
+	if err != nil || !before.AgreementSigned || before.LongAddress == "" || before.Command == "" || before.HTACommand == "" {
+		t.Fatal("expected both commands and the status link before publication", err)
+	}
+	original := []*ScriptShortAuthorizationView{before.LauncherAuthorization, before.ShortAuthorization}
+	for _, grant := range original {
+		if grant == nil || grant.Command == "" || grant.HTACommand == "" || grant.Address == "" || grant.ExpiresAt == nil {
+			t.Fatal("valid authorization lost an executable variant")
+		}
+	}
+	next := entity.AgreementRelease{Scope: ClientKindExamClient, DraftID: 2, Version: "v-next", Body: "new fixture terms"}
+	if err := db.Create(&next).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.AgreementHead{ID: AgreementHeadID(next.Scope), Scope: next.Scope, ReleaseID: next.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	updated, err := UpdateUserScriptWithDB(db, owner, seed.ID, UpdateUserScriptInput{Name: "history"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ListUserScriptsWithDB(db, owner, false)
+	if err != nil || len(rows) != 1 {
+		t.Fatal("expected the historical script in the owner list", err)
+	}
+	for source, item := range map[string]ScriptListItem{"update": updated, "list": rows[0]} {
+		if item.Name != "history" || item.LongAddress != before.LongAddress || item.LinkRevision != before.LinkRevision {
+			t.Fatalf("%s lost script metadata or changed the status link", source)
+		}
+		if item.AgreementSigned || item.Command != "" || item.HTACommand != "" || item.CompatibilityCommand != "" ||
+			item.Instruction != "" || item.DownloadURL != "" {
+			t.Fatalf("%s returned an obsolete launcher", source)
+		}
+		for i, grant := range []*ScriptShortAuthorizationView{item.LauncherAuthorization, item.ShortAuthorization} {
+			if grant == nil || grant.Status != "active" || grant.UsedCount != int64(i+1) || grant.MaxUses != 4 ||
+				grant.StartsAt == nil || !grant.StartsAt.Equal(start) || grant.ExpiresAt == nil || !grant.ExpiresAt.Equal(*original[i].ExpiresAt) {
+				t.Fatalf("%s lost authorization history for grant %d", source, i)
+			}
+			if grant.Command != "" || grant.HTACommand != "" || grant.Address != "" {
+				t.Fatalf("%s exposed an obsolete nested launcher for grant %d", source, i)
+			}
+		}
+	}
+	status, err := ReadScriptLongAddressWithDB(db, owner, seed.ID, seed.LongAddressID)
+	if err != nil || !status.Enabled || status.AuthorizationStatus != "active" || status.ExpiresAt == nil {
+		t.Fatal("owner could not read the saved schedule through the original status link", err)
+	}
+}
+
 func TestScriptLinkUpgradeAndSitePrecedence(t *testing.T) {
 	db, owner, admin, seed := shortAuthorizationFixture(t)
 	t.Cleanup(func() { _ = ConfigureSiteHosts(nil) })

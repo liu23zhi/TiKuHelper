@@ -893,10 +893,6 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		}
 		displaySettings := scriptDisplaySettings(tx)
 		item = decorateScriptItem(item, displaySettings)
-		if !scriptAgreementCurrent(tx, item.UserScript) {
-			item.AgreementSigned = false
-			item.Command, item.CompatibilityCommand, item.HTACommand, item.DownloadURL, item.Instruction = "", "", "", "", ""
-		}
 		if err := attachScriptEscrowBalanceWithDB(tx, &item); err != nil {
 			return err
 		}
@@ -906,6 +902,9 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		} else {
 			item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript, displaySettings)
 			item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript, displaySettings)
+		}
+		if !scriptAgreementCurrent(tx, item.UserScript) {
+			item.hideObsoleteLaunchers()
 		}
 		items := []ScriptListItem{item}
 		if err := attachScriptRunConsumption(tx, items); err != nil {

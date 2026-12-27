@@ -180,12 +180,16 @@ export function buildScriptCommand(record = {}) {
   return match && (match[1] === 'https' || isPrivateScriptHost(match[2])) ? command : ''
 }
 
+export function isScriptGrantUsable(grant, now = Date.now()) {
+  if (!['active', 'scheduled', 'paused'].includes(grant?.status)) return false
+  if (grant.expiresAt != null && !(Date.parse(grant.expiresAt) > now)) return false
+  return !(Number(grant.maxUses) > 0 && Number(grant.usedCount) >= Number(grant.maxUses))
+}
+
 export function buildScriptShortCommand(record = {}, now = Date.now()) {
   if (isScriptRunConsumed(record)) return ''
   const grant = record.shortAuthorization
-  if (!['active', 'scheduled', 'paused'].includes(grant?.status)) return ''
-  if (grant.expiresAt != null && (!Number.isFinite(Date.parse(grant.expiresAt)) || Date.parse(grant.expiresAt) <= now)) return ''
-  if (Number(grant.maxUses) > 0 && Number(grant.usedCount) >= Number(grant.maxUses)) return ''
+  if (!isScriptGrantUsable(grant, now)) return ''
   const address = String(grant.address || '')
   if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:\/[A-Za-z0-9_~.-]+)*$/.test(address)) return ''
   const command = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
@@ -214,9 +218,7 @@ export function buildScriptShortHTACommand(record = {}, options = {}) {
   const now = typeof options === 'number' ? options : (typeof options?.now === 'number' ? options.now : Date.now())
   const allowHttp = typeof options === 'object' && options !== null && options.allowHttp === true
   const grant = record.shortAuthorization
-  if (!['active', 'scheduled', 'paused'].includes(grant?.status)) return ''
-  if (grant.expiresAt != null && (!Number.isFinite(Date.parse(grant.expiresAt)) || Date.parse(grant.expiresAt) <= now)) return ''
-  if (Number(grant.maxUses) > 0 && Number(grant.usedCount) >= Number(grant.maxUses)) return ''
+  if (!isScriptGrantUsable(grant, now)) return ''
   const address = String(grant.address || '')
   const match = /^https:\/\/((?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?)((?:\/[A-Za-z0-9_~.-]+)*)$/.exec(address)
   if (!match) return ''

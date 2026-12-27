@@ -972,9 +972,9 @@ test('private HTTP automatic launchers expose the long command and long authoriz
   assert.match(page.find('.command-cell').text(), /powershell -c "iex\(irm http:\/\/127\.0\.0\.1:8060\//)
   assert.doesNotMatch(page.find('.command-cell').text(), /授权指令仅支持 HTTPS/)
   const button = label => page.find('.command-cell').findAll('button').find(entry => entry.text().includes(label))
-  assert.equal(button('复制长命令').element.disabled, false)
+  assert.equal(button('复制长地址').element.disabled, false)
   assert.equal(button('长命令授权设置').element.disabled, false)
-  assert.equal(button('生成短命令').element.disabled, true)
+  assert.equal(button('生成短地址').element.disabled, true)
   state.openShortAuthorization(state.rows[0], 'full'); await settle()
   assert.ok(document.querySelector('.ant-modal'), 'local HTTP automatic launchers can open long authorization settings')
   state.closeShortAuthorization(); await settle()
@@ -2016,7 +2016,123 @@ test('my scripts copy only the supplied matching long address and reject retired
   assert.deepEqual(copies, [longAddress])
 })
 
-test('long and short commands subdivide into Win10+ PS1 and Win7 HTA variants in table and authorization modal', async () => {
+test('My Scripts copies each issued Windows command and regenerates only its corresponding entry', async t => {
+  const status = 'http://127.0.0.1:8060/api/script-long-addresses/7/0123456789abcdef0123456789abcdef'
+  const issued = (name, host) => ({
+    status: 'active', address: 'https://' + host + '/' + name,
+    command: 'powershell -c "iex(irm https://' + host + '/' + name + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+    htaCommand: 'mshta https://' + host + '/' + name + '/payload.hta', maxUses: 3, usedCount: 1,
+  })
+  const long = issued('long', '127.0.0.1:8060')
+  const short = issued('short', 'a.example.test')
+  const record = (fullGrant, shortGrant, revision) => ({
+    ...row('我的脚本', normal.id), longAddress: status, agreementSigned: true, linkRevision: revision,
+    launcherAuthorization: fullGrant, shortAuthorization: shortGrant,
+    command: fullGrant.command, htaCommand: fullGrant.htaCommand,
+  })
+  listFixture = [record(long, short, 'first')]
+  const copies = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => copies.push(value) } })
+  const confirm = t.mock.method(window, 'confirm', () => false)
+  const { page, state } = await open(normal, 'self')
+  for (const [kind, label, grant] of [['long', '长地址', long], ['short', '短地址', short]]) {
+    const group = page.get('[data-script-command-group="' + kind + '"]')
+    assert.equal(group.get('.command-group-title').text(), label)
+    assert.ok(group.text().includes('重新生成' + label))
+    for (const [format, system, value] of [['ps1', 'Windows 8 及以上', grant.command], ['hta', 'Windows 7', grant.htaCommand]]) {
+      const variant = group.get('[data-script-command-variant="' + kind + '-' + format + '"]')
+      assert.ok(variant.get('.command-platform').text().includes(system))
+      assert.equal(variant.get('code').text(), value)
+      const button = variant.get('button')
+      assert.equal(button.text(), '复制' + label)
+      assert.ok(button.attributes('aria-label').includes(format.toUpperCase()))
+      await button.trigger('click'); await settle()
+      assert.equal(copies.at(-1), value)
+    }
+  }
+  assert.equal(copies.length, 4)
+  const query = page.get('[data-script-long-address]')
+  assert.equal(query.get('strong').text(), '状态查询地址')
+  await query.get('[data-script-copy-address]').trigger('click'); await settle()
+  assert.equal(copies.at(-1), status)
+  await page.get('[data-script-replace-launcher]').trigger('click')
+  assert.equal(shortWrites.length, 0, 'cancelling keeps both existing commands')
+  confirm.mock.mockImplementation(() => true)
+  await page.get('[data-script-replace-launcher]').trigger('click')
+  assert.deepEqual(shortWrites[0].payload, { kind: 'launcher', revision: 'first' })
+  const next = issued('renewed', '127.0.0.1:8060')
+  listFixture = [record(next, short, 'second')]
+  shortWrites[0].resolve(okay(listFixture[0])); await settle()
+  assert.equal(page.get('[data-script-command-variant="long-hta"] code').text(), next.htaCommand)
+  assert.equal(page.get('[data-script-command-variant="short-hta"] code').text(), short.htaCommand)
+  assert.equal(page.get('[data-script-long-address] code').text(), status)
+  await page.get('[data-script-replace-short]').trigger('click'); await settle()
+  const dialog = document.querySelector('.ant-modal')
+  assert.ok(dialog.textContent.includes('重新生成短地址'))
+  assert.doesNotMatch(dialog.textContent, /更新授权|撤销授权|mshta|powershell/)
+  await state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 1, 'replacement must not reset authorization')
+  const random = [...dialog.querySelectorAll('button')].find(b => b.textContent.trim() === '随机重新生成')
+  random.click()
+  assert.deepEqual(shortWrites[1].payload, { kind: 'short', revision: 'second', domainFormat: '*.example.test' })
+  listFixture = [record(next, issued('other', 'b.example.test'), 'third')]
+  shortWrites[1].resolve(okay(listFixture[0])); await settle()
+  assert.equal(state.shortAuthorizationRecord, null)
+  assert.equal(page.get('[data-script-command-variant="long-ps1"] code').text(), next.command)
+  assert.equal(page.get('[data-script-command-variant="short-hta"] code').text(), listFixture[0].shortAuthorization.htaCommand)
+})
+
+test('My Scripts explains a legacy entry and retires both variants if the post-replacement read fails', async t => {
+  listFixture = [{ ...row('旧脚本', normal.id), linkRevision: 'old', agreementSigned: true }]
+  t.mock.method(window, 'confirm', () => true)
+  const { page, state } = await open(normal, 'self')
+  assert.match(page.text(), /Windows 7（HTA）暂不可用.*重新生成长地址/)
+  assert.equal(page.find('[data-script-copy-long-hta]').exists(), false)
+  holdReads = true
+  await page.get('[data-script-replace-launcher]').trigger('click')
+  shortWrites[0].resolve(okay({})); await settle()
+  reads[0].resolve({ status: 503 }); await settle()
+  assert.equal(state.mayCopyCommand(state.rows[0]), false)
+  assert.ok(!page.text().includes(ownerCommand))
+  assert.match(page.text(), /加载脚本列表失败/)
+})
+
+test('My Scripts rejects stale copies and stops both formats after expiry or exhaustion', async t => {
+  // Do not wait for the three-second toast timer on each rejected click.
+  const warning = t.mock.method(Antd.message, 'warning', () => {})
+  const address = 'https://demo.example.test/item'
+  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+    htaCommand: 'mshta ' + address + '/payload.hta', usedCount: 0, maxUses: 1 }
+  listFixture = [{ ...row('两个入口', normal.id), command: grant.command, htaCommand: grant.htaCommand,
+    linkRevision: 'revision', agreementSigned: true, launcherAuthorization: { ...grant }, shortAuthorization: { ...grant } }]
+  const copies = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => copies.push(value) } })
+  const { page, state } = await open(normal, 'self')
+  const record = state.rows[0]
+  const retired = page.get('[data-script-copy-long-hta]')
+  assert.equal(page.findAll('[data-script-command-variant] code').length, 4)
+  record.launcherAuthorization.expiresAt = new Date(Date.now() - 1000).toISOString()
+  record.shortAuthorization.usedCount = 1
+  await settle()
+  assert.equal(page.findAll('[data-script-command-variant] code').length, 0)
+  await retired.trigger('click')
+  for (const kind of ['long', 'short']) for (const format of ['ps1', 'hta']) {
+    await state.copyCommand(record, kind, format)
+  }
+  record.launcherAuthorization.expiresAt = null
+  record.shortAuthorization.usedCount = 0
+  record.agreementSigned = false
+  await settle()
+  await state.copyCommand(record, 'long', 'hta')
+  await state.copyCommand(record, 'short', 'ps1')
+  state.openShortAuthorization(record, 'full')
+  assert.equal(state.shortAuthorizationRecord, null)
+  assert.equal(page.find('[data-script-replace-launcher]').exists(), false)
+  assert.deepEqual(copies, [])
+  assert.ok(warning.mock.callCount() >= 6)
+})
+
+test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in the table and authorization modal', async () => {
   const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
   const longHta = 'mshta https://uuid.example.test/payload.hta'
   const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
@@ -2041,8 +2157,8 @@ test('long and short commands subdivide into Win10+ PS1 and Win7 HTA variants in
   const { page, state } = await open(admin, 'admin')
 
   const own = page.find('tr[data-row-key="7"]').element
-  assert.match(own.textContent, /Win10 及以上（PS1）/)
-  assert.match(own.textContent, /Win7 等旧版系统（HTA）/)
+  assert.match(own.textContent, /Windows 8 及以上（PS1）/)
+  assert.match(own.textContent, /Windows 7（HTA）/)
   assert.doesNotMatch(own.textContent, /Windows XP|WinXP|\bXP\b/i)
   assert.ok(own.querySelector('[data-script-command-variant="long-ps1"]'))
   assert.ok(own.querySelector('[data-script-command-variant="long-hta"]'))
