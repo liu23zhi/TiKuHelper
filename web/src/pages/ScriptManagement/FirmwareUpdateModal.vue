@@ -147,6 +147,16 @@
         需要桌面版 Chrome 或 Edge，并在 HTTPS 或 localhost 下打开。Windows 首次连接引导设备需要为其准备 WinUSB 驱动；浏览器会先请求访问辅助设备，再请求选择引导设备。
         设备更新后会自动复位，约两秒后执行所选动作。可手动按住 BOOT 键重新插入设备进入引导模式。
       </p>
+      <details class="firmware-driver-help" data-firmware-driver-help>
+        <summary>Windows 提示 USBDevice Access denied 时</summary>
+        <ol>
+          <li>关闭 WCHISPTool、Zadig 以及其他占用设备的程序和浏览器标签页，只保留当前页面。</li>
+          <li>让 CH552 进入引导模式；以管理员身份运行 <a href="https://zadig.akeo.ie/" target="_blank" rel="noopener noreferrer">Zadig</a>，打开 <code>Options → List All Devices</code>，选择 <code>4348:55E0</code> 或 <code>1A86:55E0</code> 引导设备。</li>
+          <li>把目标驱动设为 WinUSB，点击 Replace Driver / Install Driver。只对引导设备操作，不要给应用模式的 <code>1209:C55D</code> 键盘替换驱动。</li>
+          <li>重新插拔设备，回到本页点击「我已进入引导模式，选择设备并写入」；后续更新会复用已授权设备。</li>
+        </ol>
+        <p>这一步是在 Windows 上绑定 WinUSB；页面无法代替系统安装或替换驱动。</p>
+      </details>
     </div>
   </a-modal>
 </template>
@@ -236,6 +246,12 @@ const primaryLabel = computed(() => {
 function errorMessage(error) {
   const message = error && typeof error === 'object' && 'message' in error ? error.message : String(error || '')
   return message || '操作未完成，请重试'
+}
+
+function usbAccessHint(error) {
+  const message = errorMessage(error)
+  if (!/USBDevice/i.test(message) || !/Access denied|SecurityError/i.test(message)) return ''
+  return 'Windows 拒绝把引导设备交给浏览器：请关闭 WCHISPTool、Zadig 和其他占用设备的程序，用 Zadig 只给 4348:55E0 / 1A86:55E0 安装 WinUSB，重新插拔后再试'
 }
 
 function stopOperation() {
@@ -401,7 +417,10 @@ async function connectAndFlash() {
   } catch (error) {
     if (token !== operationToken) return
     phase.value = 'idle'
-    actionError.value = `${errorMessage(error)}。若设备已手动进入引导模式，可点击“我已进入引导模式，选择设备并写入”。`
+    const usbHint = usbAccessHint(error)
+    actionError.value = usbHint
+      ? `${errorMessage(error)}。${usbHint}。`
+      : `${errorMessage(error)}。若设备已手动进入引导模式，可点击“我已进入引导模式，选择设备并写入”。`
   }
 }
 
@@ -428,7 +447,10 @@ async function chooseBootloaderAndFlash() {
   } catch (error) {
     if (token !== operationToken) return
     phase.value = 'idle'
-    actionError.value = `${errorMessage(error)}。请确认引导设备已连接，且 Windows 已为其准备 WinUSB 驱动。`
+    const usbHint = usbAccessHint(error)
+    actionError.value = usbHint
+      ? `${errorMessage(error)}。${usbHint}。`
+      : `${errorMessage(error)}。请确认引导设备已连接，且 Windows 已为其准备 WinUSB 驱动。`
   }
 }
 
@@ -492,6 +514,11 @@ watch(() => props.scripts, () => {
 .firmware-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .firmware-link { padding: 0; border: 0; background: transparent; color: var(--primary); cursor: pointer; text-decoration: underline; }
 .firmware-requirements { margin-top: 2px; font-size: 12px; }
+.firmware-driver-help { padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-muted); font-size: 12px; line-height: 1.7; }
+.firmware-driver-help summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.firmware-driver-help ol { margin: 8px 0 0; padding-left: 20px; }
+.firmware-driver-help p { margin: 6px 0 0; }
+.firmware-driver-help a { color: var(--primary); text-decoration: underline; }
 @media (max-width: 480px) {
   .firmware-actions > * { flex: 1 1 100%; }
 }

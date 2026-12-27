@@ -97,6 +97,18 @@ pwsh ./tools/export-binaries.ps1
 
 网页不使用任何服务端烧录接口；固件、manifest 和镜像都由静态站点提供。
 
+### Windows 安装 WinUSB（`USBDevice Access denied`）
+
+浏览器报 `Failed to execute 'open' on 'USBDevice': Access denied.` 时，先按驱动绑定问题处理；这不是固件镜像错误。常见原因是引导设备还没有绑定 WinUSB，或被 WCHISPTool、Zadig、其他浏览器标签占用。
+
+1. 关闭 WCHISPTool、Zadig 和其他浏览器标签，只保留当前页面。
+2. 让 CH552 进入引导模式，设备在 Windows 上应为 `4348:55E0` 或 `1A86:55E0`。
+3. 以管理员身份运行 [Zadig](https://zadig.akeo.ie/)，打开 `Options → List All Devices`，选择上面的引导设备。
+4. 目标驱动选择 **WinUSB**，点击 **Replace Driver** 或 **Install Driver**。只对引导设备操作，不要选择应用模式的 `1209:C55D` 键盘。
+5. 重新插拔设备，回到网页点击「我已进入引导模式，选择设备并写入」。更新成功后设备恢复为 HID 键盘；后续更新可复用已授权设备。
+
+如果仍然提示 Access denied，关闭所有可能占用 USB 的程序后重试，并优先使用直连 USB 端口。驱动绑定需要在 Windows 侧完成，网页只能检测和提示。
+
 ## 烧录注意事项
 
 1. **确认芯片和固件匹配**：只用于 CH552。不要把本站点镜像烧到 CH551、CH554 或其他芯片；网页会在识别到非 CH552 时停止。使用 Arduino CLI 时保持 `usb_settings=user148,bootloader_pin=p36` 与本板配置一致。

@@ -49,6 +49,8 @@ test('My Scripts exposes the auxiliary-device firmware update entry and passes l
   assert.match(page, /const firmwareScripts = computed\(\(\) => rows\.value\.map\(record => \(\{[\s\S]*?ps1: commandFor\(record, 'long', 'ps1'\)[\s\S]*?hta: commandFor\(record, 'long', 'hta'\)/)
   assert.match(modal, /Windows 8 及以上（PS1）/)
   assert.match(modal, /Windows 7（HTA）/)
+  assert.match(modal, /zadig\.akeo\.ie/)
+  assert.match(modal, /USBDevice Access denied/)
   assert.doesNotMatch(modal, /macOS|Linux/)
 })
 
