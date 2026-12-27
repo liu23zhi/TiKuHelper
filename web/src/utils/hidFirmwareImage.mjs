@@ -16,10 +16,6 @@ export const HID_FIRMWARE_LAYOUT = Object.freeze({
   }),
   actions: Object.freeze({ url: 0, script: 1 }),
   formats: Object.freeze({ url: 0, ps1: 1, hta: 2 }),
-  // Byte 7 of the record header was reserved before this field existed.
-  // Keeping altCode at 0 makes old records select the IME-independent default.
-  imeModes: Object.freeze({ altCode: 0, capsLock: 1 }),
-  defaultImeMode: 'altCode',
   defaultUrl: 'https://tiku.zelly.cn',
   usb: Object.freeze({
     hid: Object.freeze({
@@ -39,7 +35,6 @@ export const HID_FIRMWARE_LAYOUT = Object.freeze({
 const CONFIG = HID_FIRMWARE_LAYOUT.config
 const ACTION = HID_FIRMWARE_LAYOUT.actions
 const FORMAT = HID_FIRMWARE_LAYOUT.formats
-const IME_MODE = HID_FIRMWARE_LAYOUT.imeModes
 
 function firmwareError(message) {
   return new Error(message)
@@ -67,9 +62,6 @@ function assertManifest(manifest) {
     || manifest.formats?.url !== FORMAT.url
     || manifest.formats?.ps1 !== FORMAT.ps1
     || manifest.formats?.hta !== FORMAT.hta
-    || manifest.imeModes?.altCode !== IME_MODE.altCode
-    || manifest.imeModes?.capsLock !== IME_MODE.capsLock
-    || manifest.defaultImeMode !== HID_FIRMWARE_LAYOUT.defaultImeMode
     || manifest.usb?.hid?.vendorId !== HID_FIRMWARE_LAYOUT.usb.hid.vendorId
     || manifest.usb?.hid?.productId !== HID_FIRMWARE_LAYOUT.usb.hid.productId
     || manifest.usb?.hid?.usagePage !== HID_FIRMWARE_LAYOUT.usb.hid.usagePage
@@ -124,8 +116,6 @@ export function buildFirmwareManifest({ firmwareVersion = '1.0.0', imageSha256 }
     },
     actions: { ...ACTION },
     formats: { ...FORMAT },
-    imeModes: { ...IME_MODE },
-    defaultImeMode: HID_FIRMWARE_LAYOUT.defaultImeMode,
     defaultUrl: HID_FIRMWARE_LAYOUT.defaultUrl,
     usb: {
       hid: { ...HID_FIRMWARE_LAYOUT.usb.hid },
@@ -137,14 +127,10 @@ function checkedSelection(selection = {}) {
   const action = String(selection.action || '')
   const format = String(selection.format || '')
   const command = String(selection.command ?? '')
-  const imeMode = String(selection.imeMode ?? HID_FIRMWARE_LAYOUT.defaultImeMode)
-  if (!Object.prototype.hasOwnProperty.call(IME_MODE, imeMode)) {
-    throw firmwareError('未知的输入法处理模式')
-  }
   if (action === 'url') {
     if (format !== 'url') throw firmwareError('打开网站动作的命令格式必须为 url')
     if (command) throw firmwareError('打开网站动作只接受空命令')
-    return { action: ACTION.url, format: FORMAT.url, command, imeMode }
+    return { action: ACTION.url, format: FORMAT.url, command }
   }
   if (action !== 'script') throw firmwareError('未知的固件动作')
   if (format !== 'ps1' && format !== 'hta') throw firmwareError('长命令格式仅支持 PS1 或 HTA')
@@ -168,20 +154,19 @@ function checkedSelection(selection = {}) {
     action: ACTION.script,
     format: format === 'ps1' ? FORMAT.ps1 : FORMAT.hta,
     command,
-    imeMode,
   }
 }
 
 export function encodeFirmwareRecord(manifest, selection) {
   assertManifest(manifest)
-  const { action, format, command, imeMode } = checkedSelection(selection)
+  const { action, format, command } = checkedSelection(selection)
   const commandBytes = new TextEncoder().encode(command)
   const record = new Uint8Array(CONFIG.headerSize + commandBytes.length)
   record.set(CONFIG.magic, 0)
   record[4] = CONFIG.recordVersion
   record[5] = action
   record[6] = format
-  record[7] = IME_MODE[imeMode]
+  record[7] = 0
   record[8] = commandBytes.length & 0xff
   record[9] = (commandBytes.length >>> 8) & 0xff
   record[10] = 0

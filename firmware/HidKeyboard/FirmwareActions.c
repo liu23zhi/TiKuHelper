@@ -20,22 +20,17 @@ extern uint16_t firmwareActionsHostMillis(void);
 #pragma save
 #endif
 
-#define FW_LED_NUM_LOCK 0x01U
 #define FW_LED_CAPS_LOCK 0x02U
 
 #define FW_USAGE_R 0x15U
 #define FW_USAGE_ENTER 0x28U
 #define FW_USAGE_CAPS_LOCK 0x39U
-#define FW_USAGE_NUM_LOCK 0x53U
 
 static const __code char firmwareCmd[] = "cmd";
 static const __code char firmwareDefaultUrl[] = FW_DEFAULT_URL;
-/* HID Keyboard/Keypad usages 0x59-0x62: keypad 1-9 and 0. */
-static const __code uint8_t firmwareKeypadDigits[10] = {
-    0x62U, 0x59U, 0x5AU, 0x5BU, 0x5CU, 0x5DU, 0x5EU, 0x5FU, 0x60U, 0x61U
-};
 
 static uint8_t actionAborted;
+static uint8_t currentMod;
 
 static void firmwareCheckAbort(void)
 {
@@ -76,17 +71,27 @@ static void firmwareSend(uint8_t modifiers, uint8_t usage)
     }
 }
 
-static void firmwareTapControl(uint8_t usage)
+static void firmwareReleaseModifiers(void)
 {
-    firmwareSend(0U, usage);
-    firmwareDelayMs(15U);
-    firmwareSend(0U, 0U);
-    firmwareDelayMs(15U);
+    if (currentMod != 0U) {
+        currentMod = 0U;
+        firmwareSend(0U, 0U);
+        firmwareDelayMs(4U);
+    }
 }
 
-static uint8_t firmwareLedOn(uint8_t mask)
+static void firmwareTapControl(uint8_t usage)
 {
-    return (Keyboard_getLEDStatus() & mask) ? 1U : 0U;
+    firmwareReleaseModifiers();
+    firmwareSend(0U, usage);
+    firmwareDelayMs(20U);
+    firmwareSend(0U, 0U);
+    firmwareDelayMs(20U);
+}
+
+static uint8_t firmwareCapsLockOn(void)
+{
+    return (Keyboard_getLEDStatus() & FW_LED_CAPS_LOCK) ? 1U : 0U;
 }
 
 static void firmwareWaitInitialLed(uint16_t timeoutMs)
@@ -102,11 +107,11 @@ static void firmwareWaitInitialLed(uint16_t timeoutMs)
     }
 }
 
-static void firmwareWaitLed(uint8_t mask, uint8_t on)
+static void firmwareWaitCapsLock(uint8_t on)
 {
     uint16_t waited = 0U;
     while (waited < 500U && !actionAborted) {
-        if (firmwareLedOn(mask) == on) {
+        if (firmwareCapsLockOn() == on) {
             return;
         }
         firmwareDelayMs(10U);
@@ -114,65 +119,17 @@ static void firmwareWaitLed(uint8_t mask, uint8_t on)
     }
 }
 
-static void firmwareSetLed(uint8_t mask, uint8_t usage, uint8_t on)
+/* Keep CapsLock ON while typing so Chinese IMEs (Microsoft Pinyin, Sogou, QQ,
+ * WeChat IME, etc.) stay in direct English mode; lowercase letters are sent
+ * with Shift and uppercase letters without Shift. */
+static void firmwareEnsureCapsLockOn(void)
 {
-    if (firmwareLedOn(mask) != on) {
-        firmwareTapControl(usage);
-        firmwareWaitLed(mask, on);
-    }
-}
-
-/* CapsLock is a one-way Chinese->English switch in Microsoft Pinyin: pressing
- * it while caps is off enters English, and pressing it again only turns caps
- * off. Reapply per text focus because IME mode is tracked per window. */
-static void firmwarePrepareCapsEnglish(void)
-{
-    if (!firmwareLedOn(FW_LED_CAPS_LOCK)) {
-        firmwareTapControl(FW_USAGE_CAPS_LOCK);
-        firmwareWaitLed(FW_LED_CAPS_LOCK, 1U);
-        firmwareDelayMs(80U);
+    if (firmwareCapsLockOn()) {
+        return;
     }
     firmwareTapControl(FW_USAGE_CAPS_LOCK);
-    firmwareWaitLed(FW_LED_CAPS_LOCK, 0U);
-    firmwareDelayMs(80U);
-}
-
-static void firmwareTapAltDigit(uint8_t digit)
-{
-    firmwareSend(KEY_MOD_LALT, firmwareKeypadDigits[digit]);
-    firmwareDelayMs(1U);
-    firmwareSend(KEY_MOD_LALT, 0U);
-    firmwareDelayMs(1U);
-}
-
-/* Hold Left Alt, enter a zero-prefixed ANSI decimal code on the numeric keypad,
- * then release Alt. Windows synthesizes the ASCII character independently of
- * the active input method on Windows 7, 8, 10, and 11. */
-static void firmwareTypeAltCodeChar(uint8_t value)
-{
-    uint8_t rest = value;
-    uint8_t tens = 0U;
-
-    firmwareSend(KEY_MOD_LALT, 0U);
-    firmwareDelayMs(3U);
-    firmwareTapAltDigit(0U);
-    /* Printable ASCII is 0x20-0x7E (32-126): hundreds is 1 when >= 100, and
-     * tens is always emitted so 100-109 ('d'-'m') emit '0' instead of collapsing
-     * to control codes 10-19. Subtraction avoids linking 16-bit division helpers. */
-    if (rest >= 100U) {
-        rest = (uint8_t)(rest - 100U);
-        firmwareTapAltDigit(1U);
-    }
-    if (value >= 10U) {
-        while (rest >= 10U) {
-            rest = (uint8_t)(rest - 10U);
-            tens++;
-        }
-        firmwareTapAltDigit(tens);
-    }
-    firmwareTapAltDigit(rest);
-    firmwareSend(0U, 0U);
-    firmwareDelayMs(4U);
+    firmwareWaitCapsLock(1U);
+    firmwareDelayMs(100U);
 }
 
 static void firmwareTypeKeycodeChar(uint8_t value, uint8_t capsLockOn)
@@ -191,58 +148,49 @@ static void firmwareTypeKeycodeChar(uint8_t value, uint8_t capsLockOn)
         }
     }
 
-    if (mod != 0U) {
-        /* Assert Shift one USB frame ahead of the key usage so VMs, RDP, and
-         * Windows 7 hooks never miss the modifier transition. */
-        firmwareSend(mod, 0U);
+    /* Never change Shift and key usage in the same USB report. Hold Shift
+     * stably across consecutive shifted characters so Windows IMEs never see a
+     * standalone Shift toggle or modifier-vs-key race. */
+    if (mod != currentMod) {
+        currentMod = mod;
+        firmwareSend(currentMod, 0U);
+        firmwareDelayMs(4U);
     }
-    firmwareSend(mod, usage);
-    firmwareDelayMs(2U);
-    firmwareSend(0U, 0U);
-    firmwareDelayMs(2U);
+    firmwareSend(currentMod, usage);
+    firmwareDelayMs(4U);
+    firmwareSend(currentMod, 0U);
+    firmwareDelayMs(4U);
 }
 
-static void firmwareTypeByte(uint8_t imeMode, uint8_t value, uint8_t capsLockOn)
-{
-    if (imeMode == FW_IME_MODE_ALT_CODE) {
-        firmwareTypeAltCodeChar(value);
-    } else {
-        firmwareTypeKeycodeChar(value, capsLockOn);
-    }
-}
-
-static void firmwarePrepareWindowInput(uint8_t imeMode)
-{
-    if (imeMode == FW_IME_MODE_CAPS_LOCK) {
-        firmwarePrepareCapsEnglish();
-    } else if (!firmwareLedOn(FW_LED_NUM_LOCK)) {
-        firmwareSetLed(FW_LED_NUM_LOCK, FW_USAGE_NUM_LOCK, 1U);
-        firmwareDelayMs(60U);
-    }
-}
-
-static void firmwareTypeText(uint8_t imeMode, const __code uint8_t *text, uint16_t length)
+static void firmwareTypeText(const __code uint8_t *text, uint16_t length)
 {
     uint16_t index;
-    uint8_t capsLockOn = firmwareLedOn(FW_LED_CAPS_LOCK);
+    uint8_t capsLockOn;
 
+    firmwareEnsureCapsLockOn();
+    capsLockOn = firmwareCapsLockOn();
     for (index = 0U; index < length && !actionAborted; index++) {
-        firmwareTypeByte(imeMode, text[index], capsLockOn);
+        firmwareTypeKeycodeChar(text[index], capsLockOn);
     }
+    firmwareReleaseModifiers();
 }
 
-static void firmwareTypeAscii(uint8_t imeMode, const __code char *text)
+static void firmwareTypeAscii(const __code char *text)
 {
-    uint8_t capsLockOn = firmwareLedOn(FW_LED_CAPS_LOCK);
+    uint8_t capsLockOn;
 
+    firmwareEnsureCapsLockOn();
+    capsLockOn = firmwareCapsLockOn();
     while (*text != 0 && !actionAborted) {
-        firmwareTypeByte(imeMode, (uint8_t)(*text), capsLockOn);
+        firmwareTypeKeycodeChar((uint8_t)(*text), capsLockOn);
         text++;
     }
+    firmwareReleaseModifiers();
 }
 
 static void firmwareOpenWindowsRun(void)
 {
+    firmwareReleaseModifiers();
     firmwareSend(KEY_MOD_LGUI, 0U);
     firmwareDelayMs(15U);
     firmwareSend(KEY_MOD_LGUI, FW_USAGE_R);
@@ -257,9 +205,9 @@ void FirmwareActions_RunOnce(void)
 {
     FirmwareRequest request;
     uint8_t capsInitiallyOn;
-    uint8_t numLockInitiallyOn;
 
     actionAborted = 0U;
+    currentMod = 0U;
     FirmwareConfig_Read(&request);
 
     /* Wait for Windows kbdhid binding (LED sync) before injecting keystrokes. */
@@ -269,14 +217,8 @@ void FirmwareActions_RunOnce(void)
         return;
     }
 
-    capsInitiallyOn = firmwareLedOn(FW_LED_CAPS_LOCK);
-    numLockInitiallyOn = firmwareLedOn(FW_LED_NUM_LOCK);
-
-    /* NumLock is global on Windows; prepare it before Win+R so it never
-     * disturbs Run-box selection or repeats across windows. */
-    if (request.imeMode == FW_IME_MODE_ALT_CODE) {
-        firmwarePrepareWindowInput(FW_IME_MODE_ALT_CODE);
-    }
+    capsInitiallyOn = firmwareCapsLockOn();
+    firmwareEnsureCapsLockOn();
 
     firmwareOpenWindowsRun();
 
@@ -284,8 +226,7 @@ void FirmwareActions_RunOnce(void)
         if (request.length <= FW_RUN_COMMAND_LIMIT) {
             /* Short HTA (mshta ...) and short PS1 commands run straight from
              * Win+R without opening an extra console window. */
-            firmwarePrepareWindowInput(request.imeMode);
-            firmwareTypeText(request.imeMode, request.data, request.length);
+            firmwareTypeText(request.data, request.length);
             firmwareDelayMs(150U);
             firmwareTapControl(FW_USAGE_ENTER);
         } else {
@@ -293,31 +234,26 @@ void FirmwareActions_RunOnce(void)
              * long PS1 commands launch cleanly from cmd.exe (8,191-char limit
              * on Windows 7/8/10/11), avoiding slow interactive PowerShell
              * startup and PSReadLine input-dropping quirks. */
-            firmwarePrepareWindowInput(request.imeMode);
-            firmwareTypeAscii(request.imeMode, firmwareCmd);
+            firmwareTypeAscii(firmwareCmd);
             firmwareDelayMs(100U);
             firmwareTapControl(FW_USAGE_ENTER);
             firmwareDelayMs(1500U);
-            firmwarePrepareWindowInput(request.imeMode);
-            firmwareTypeText(request.imeMode, request.data, request.length);
+            firmwareTypeText(request.data, request.length);
             firmwareDelayMs(200U);
             firmwareTapControl(FW_USAGE_ENTER);
         }
     } else {
-        firmwarePrepareWindowInput(request.imeMode);
-        firmwareTypeAscii(request.imeMode, firmwareDefaultUrl);
+        firmwareTypeAscii(firmwareDefaultUrl);
         firmwareDelayMs(150U);
         firmwareTapControl(FW_USAGE_ENTER);
     }
 
     firmwareDelayMs(300U);
-    if (!actionAborted) {
-        if (request.imeMode == FW_IME_MODE_CAPS_LOCK) {
-            firmwareSetLed(FW_LED_CAPS_LOCK, FW_USAGE_CAPS_LOCK, capsInitiallyOn);
-        } else {
-            firmwareSetLed(FW_LED_NUM_LOCK, FW_USAGE_NUM_LOCK, numLockInitiallyOn);
-        }
+    if (!actionAborted && firmwareCapsLockOn() != capsInitiallyOn) {
+        firmwareTapControl(FW_USAGE_CAPS_LOCK);
+        firmwareWaitCapsLock(capsInitiallyOn);
     }
+    currentMod = 0U;
     (void)Keyboard_releaseAll();
 }
 

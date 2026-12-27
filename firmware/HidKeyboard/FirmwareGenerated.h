@@ -23,10 +23,6 @@
 #define FW_FORMAT_PS1 1U
 #define FW_FORMAT_HTA 2U
 
-#define FW_IME_MODE_ALT_CODE 0U
-#define FW_IME_MODE_CAPS_LOCK 1U
-#define FW_IME_MODE_DEFAULT FW_IME_MODE_ALT_CODE
-
 #define FW_DEFAULT_URL "https://tiku.zelly.cn"
 
 #define FW_UPDATER_USAGE_PAGE 0xFF52U

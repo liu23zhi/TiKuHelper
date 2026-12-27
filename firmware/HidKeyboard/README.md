@@ -25,7 +25,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
   - 超过 255 字符：HTA 与 PS1 统一走 `Win+R` → `cmd` → 回车，再输入完整命令并回车；Windows 7/8/10/11 的 `cmd.exe` 均支持 8,191 字符命令行，同时避免交互式 PowerShell 冷启动慢和 PSReadLine 吞字问题。
 - USB 中断端点轮询间隔为 `1 ms`，所有按键报告均经主机 IN ACK 确认后再推进下一帧，并完整处理 `HID_SET_IDLE` / `HID_GET_IDLE` / `HID_GET_PROTOCOL` / `HID_SET_PROTOCOL` 与 `0x21` HID 描述符请求；自动打字期间持续服务 WebHID 更新请求，一旦收到 `BEGIN` 会话立即释放全部按键并让步。
 - 网页在线更新通过 WebHID 写入配置区，不触发芯片引导模式，也不依赖 WebUSB；写入后重新插拔设备，下一次上电执行新动作。
-- 支持两种输入法处理：默认 Alt 码兼容模式（约 `21–25 ms/字`）完全绕过 IME；CapsLock 快速模式（约 `6–7 ms/字`）适合微软拼音等支持 CapsLock 切英文的输入法。动作结束时恢复初始 CapsLock/NumLock 状态并释放所有按键。
+- 统一采用标准 US/QWERTY 键码输入（已取消 Alt 码）：输入前先读取主机 CapsLock LED 状态，若未开启则自动开启 CapsLock（使中文输入法保持英文直出），全程用 `Shift` 输入小写字母、无 `Shift` 输入大写字母；连续同修饰态字符保持 `Shift` 稳定，且绝不在同一 USB 报告中同时改变 `Shift` 与按键码，单字约 `10–12 ms`（约 85–100 字/秒）。动作结束时恢复原有 CapsLock 状态并释放所有按键。
 
 ## 目录
 
@@ -34,7 +34,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | [HidKeyboard.ino](./HidKeyboard.ino) | 初始化 USB，等待主机后处理 WebHID 更新并执行一次动作 |
 | [FirmwareConfig.c](./FirmwareConfig.c) / [FirmwareConfig.h](./FirmwareConfig.h) | 读取配置记录并校验 CRC-16/CCITT |
 | [FirmwareUpdateHid.c](./FirmwareUpdateHid.c) / [FirmwareUpdateHid.h](./FirmwareUpdateHid.h) | 厂商 Feature Report 协议、会话状态、配置 Flash 写入和读回 |
-| [FirmwareActions.c](./FirmwareActions.c) / [FirmwareActions.h](./FirmwareActions.h) | Win+R、cmd、Alt 码与键码输入序列，协作轮询 WebHID |
+| [FirmwareActions.c](./FirmwareActions.c) / [FirmwareActions.h](./FirmwareActions.h) | Win+R、cmd、CapsLock+Shift 标准键码输入序列，协作轮询 WebHID |
 | [FirmwareGenerated.h](./FirmwareGenerated.h) | 由网页布局定义生成的常量，请勿手工修改 |
 | [USBconstant.c](./USBconstant.c) | HID 报告描述符（单个键盘集合，内含厂商更新 Feature Report，EP1 轮询 `1 ms`） |
 | [USBhandler.c](./USBhandler.c) | USB 控制请求、标准 HID 类请求、Feature Report 转发和 LED 状态 |
@@ -43,7 +43,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | [tools/generate-firmware-header.mjs](./tools/generate-firmware-header.mjs) | 从网页布局定义生成 `FirmwareGenerated.h` |
 | [tools/export-binaries.ps1](./tools/export-binaries.ps1) | 导出普通 `.hex` / `.bin` 文件 |
 | [tests/firmware_update_hid_test.c](./tests/firmware_update_hid_test.c) | WebHID 更新器主机状态机测试（`HOST_TEST`） |
-| [tests/firmware_actions_test.c](./tests/firmware_actions_test.c) | 全 95 个可打印 ASCII、HTA/PS1、速度与 WebHID 中止仿真测试（`HOST_TEST`） |
+| [tests/firmware_actions_test.c](./tests/firmware_actions_test.c) | 全 95 个可打印 ASCII、CapsLock+Shift 单态切换、HTA/PS1 与 WebHID 中止仿真测试（`HOST_TEST`） |
 
 ## 配置区
 
@@ -58,9 +58,9 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | 魔数 / 版本 | `TKHW` / 1 |
 | 校验 | CRC-16/CCITT |
 
-记录字段依次为：魔数、版本、动作（默认网站 / 长命令）、命令格式（URL / PS1 / HTA）、输入法模式、命令长度、保留字段和 CRC。配置记录无效时回退到 Windows 默认网站动作。命令必须是 `0x20–0x7E` 的可打印 ASCII。
+记录字段依次为：魔数、版本、动作（默认网站 / 长命令）、命令格式（URL / PS1 / HTA）、保留字节、命令长度、保留字段和 CRC。配置记录无效时回退到 Windows 默认网站动作。命令必须是 `0x20–0x7E` 的可打印 ASCII。
 
-第 7 字节为输入法模式：`0` 为 Alt 码兼容（默认），`1` 为 CapsLock 快速。旧记录该字节为 `0`，升级后使用默认 Alt 码模式。
+第 7 字节为保留字段（当前镜像恒写 `0`；固件兼容历史记录中的 `0`/`1`）。
 
 当前只有单个配置槽。写入过程中断电可能让配置记录失效，设备会回退默认网站，重新连接后可重试写入。CH552 的 iFlash 可重复编程次数有限，固件会比较目标字，相同字跳过重复编程。
 
@@ -102,8 +102,8 @@ CH55xDuino:mcs51:ch552:clock=24internal,usb_settings=user148,bootloader_pin=p36
 
 1. 由 `web/src/utils/hidFirmwareImage.mjs` 生成 `FirmwareGenerated.h`。
 2. 编译固件并检查代码结束地址低于 `0x2400`。
-3. 写入默认网站配置记录（输入法默认 Alt 码），生成 `web/public/firmware/hid-keyboard/HidKeyboard.bin`。
-4. 生成带 SHA-256、布局、USB HID 更新字段、命令上限和输入法模式的 `manifest.json`。
+3. 写入默认网站配置记录，生成 `web/public/firmware/hid-keyboard/HidKeyboard.bin`。
+4. 生成带 SHA-256、布局、USB HID 更新字段和命令上限的 `manifest.json`。
 
 只导出普通二进制：
 
@@ -122,7 +122,7 @@ cc -std=c11 -Wall -Wextra -Werror -DHOST_TEST -Ifirmware/HidKeyboard -Ifirmware/
 cc -std=c11 -Wall -Wextra -Werror -DHOST_TEST -Ifirmware/HidKeyboard -Ifirmware/HidKeyboard/tests/host firmware/HidKeyboard/USBHIDKeyboard.c firmware/HidKeyboard/FirmwareConfig.c firmware/HidKeyboard/FirmwareActions.c firmware/HidKeyboard/tests/firmware_actions_test.c -o /tmp/firmware_actions_test && /tmp/firmware_actions_test
 ```
 
-`firmware_update_hid_test.c` 用内存映射替代配置 Flash，覆盖写入使能位、BEGIN/BUSY、token/顺序、分帧写入、COMMIT、写失败/读回失败、超时、CANCEL、非 CH552 和未知操作；`firmware_actions_test.c` 仿真 Windows HID 键盘与 Alt+小键盘码解码，验证全部 95 个可打印 ASCII（含 `d–m` / `100–109`）、短/长 HTA 与 PS1 走 `Win+R` / `cmd`、NumLock/CapsLock 恢复、发键速度与 WebHID 会话抢占释放按键。两套测试均不依赖 CH552 工具链或实体硬件。
+`firmware_update_hid_test.c` 用内存映射替代配置 Flash，覆盖写入使能位、BEGIN/BUSY、token/顺序、分帧写入、COMMIT、写失败/读回失败、超时、CANCEL、非 CH552 和未知操作；`firmware_actions_test.c` 仿真 Windows HID 键盘，验证全部 95 个可打印 ASCII、CapsLock 初始开/关切换与恢复、小写走 `Shift` / 大写无 `Shift`、修饰键与键码绝不同帧变更、零 Alt/NumLock 报告、短/长 HTA 与 PS1 走 `Win+R` / `cmd`、发键速度及 WebHID 会话抢占释放按键。两套测试均不依赖 CH552 工具链或实体硬件。
 
 ## 网页使用
 
@@ -146,10 +146,7 @@ cc -std=c11 -Wall -Wextra -Werror -DHOST_TEST -Ifirmware/HidKeyboard -Ifirmware/
 
 如果 Windows 当前提示「该设备无法启动（代码 10）」并显示「HID 报告描述符验证失败」，原因是此前测试版把厂商 Feature Report 放在第二个顶层集合，多个未声明 Report ID 的顶层集合不被 Windows 接受。按上面的 WCHISPStudio 步骤重新烧录本版 BIN 后，设备应恢复为单个键盘顶层集合并正常枚举。
 
-弹窗的「输入法处理」随配置记录一起写入，默认选择 **Alt 码兼容**。两种模式的差异：
-
-- **Alt 码兼容（默认）**：每个字符通过 `Alt+0+十进制小键盘码` 输入，完全绕过输入法状态；经 1 ms USB ACK 同步优化后约 `21–25 ms/字`（约 40–47 字/秒），兼容 Windows 7/10/11 和常见第三方输入法。输入前在 `Win+R` 之前统一打开 NumLock，结束时恢复原状态。
-- **CapsLock 快速**：按标准 US/QWERTY 键码输入（约 `6–7 ms/字`，约 140–165 字/秒），Shift 提前一帧发送，每个文字焦点（运行框、`cmd`）执行一次 CapsLock 预处理；完成后恢复初始大写锁定状态。该模式依赖输入法把 CapsLock 当作进入英文的单向开关（如微软拼音）；Windows 7 或第三方输入法建议保持默认 Alt 码模式。输入法本身会停留在英文状态，由用户按自己的输入法习惯切回中文。
+固件统一采用标准 US/QWERTY 键码输入（已取消 Alt 码选项）：输入前读取主机 CapsLock LED，未开启则自动开启 CapsLock 以绕过中文输入法，小写字母使用 `Shift` 输入，大写字母直接输入，数字符号保持原键位；输入完成后自动恢复原有 CapsLock 状态并释放所有按键。
 
 ## 烧录注意事项
 
@@ -159,7 +156,7 @@ cc -std=c11 -Wall -Wextra -Werror -DHOST_TEST -Ifirmware/HidKeyboard -Ifirmware/
 4. **供电和写入**：CH552 配置 Flash 写入要求稳定的 5V 供电。页面自动发送写入使能位，不显示单独的确认勾选。写入期间不要拔线或断电；每帧写入都会读回，失败时网页会显示状态并结束会话。
 5. **浏览器和页面**：使用桌面版 Chrome/Edge，页面需为 HTTPS 或 localhost。网页只依赖 WebHID。
 6. **重新插拔**：WebHID 更新不会自动重启设备；写入成功后重新插拔，新动作会在下一次上电执行。保持桌面可用，避免按键输入落到其他程序。
-7. **长命令耗时**：默认网站模式会打开 `https://tiku.zelly.cn`，≤255 字符的 HTA/PS1 直接走 `Win+R`，>255 字符统一走 `Win+R` → `cmd` 执行；Alt 码兼容模式约 `21–25 ms/字`，CapsLock 快速模式约 `6–7 ms/字`。
+7. **长命令耗时**：默认网站模式会打开 `https://tiku.zelly.cn`，≤255 字符的 HTA/PS1 直接走 `Win+R`，>255 字符统一走 `Win+R` → `cmd` 执行；标准键码模式约 `10–12 ms/字`（约 85–100 字/秒），并保持 Shift 与键码分帧稳定发送。
 8. **完整代码升级**：在线路径只写配置，不写应用代码。应用代码变化后重新构建并下载 BIN，用 WCHISPStudio 从 `0x0000` 烧录。
 9. **网页之外的工具**：`export-binaries.ps1` 只生成 `.hex` / `.bin`，不执行烧录；BIN 需由 WCHISPStudio 烧录。页面会校验站点镜像的 SHA-256。
 

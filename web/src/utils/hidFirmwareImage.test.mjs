@@ -39,7 +39,7 @@ test('a PS1 long command is written as a Windows script record', () => {
   assert.equal(record[4], layout.config.recordVersion)
   assert.equal(record[5], layout.actions.script)
   assert.equal(record[6], layout.formats.ps1)
-  assert.equal(record[7], layout.imeModes.altCode)
+  assert.equal(record[7], 0)
   assert.equal(record[8] | (record[9] << 8), command.length)
   assert.equal(new TextDecoder().decode(record.subarray(16, 16 + command.length)), command)
   const expected = crc16Ccitt(record.subarray(0, 12))
@@ -68,7 +68,7 @@ test('default website mode clears the whole configuration slot and stores no com
   const record = recordAt(image)
   assert.equal(record[5], layout.actions.url)
   assert.equal(record[6], layout.formats.url)
-  assert.equal(record[7], layout.imeModes.altCode)
+  assert.equal(record[7], 0)
   assert.equal(record[8] | (record[9] << 8), 0)
   assert.ok(image.subarray(layout.config.address + layout.config.headerSize, layout.config.address + layout.config.slotSize).every(byte => byte === 0xff))
   assert.equal(source[layout.config.address], 0x12, 'source image is not mutated')
@@ -98,34 +98,6 @@ test('stale firmware images and manifests with changed layouts are rejected', ()
   const changedLimit = structuredClone(manifest)
   changedLimit.runCommandLimit = 300
   assert.throws(() => patchFirmwareImage(baseImage(), changedLimit, { action: 'url', format: 'url', command: '' }), /清单|布局/)
-})
-
-test('the record stores the selected input-method mode and rejects unknown modes', () => {
-  const capsImage = patchFirmwareImage(baseImage(), manifest, {
-    action: 'script',
-    format: 'ps1',
-    command: 'powershell -EncodedCommand ZgA=',
-    imeMode: 'capsLock',
-  })
-  assert.equal(recordAt(capsImage)[7], layout.imeModes.capsLock)
-  assert.throws(
-    () => patchFirmwareImage(baseImage(), manifest, {
-      action: 'url', format: 'url', command: '', imeMode: 'shift',
-    }),
-    /输入法处理模式/,
-  )
-  const changedModes = structuredClone(manifest)
-  changedModes.imeModes.altCode = 9
-  assert.throws(
-    () => patchFirmwareImage(baseImage(), changedModes, { action: 'url', format: 'url', command: '' }),
-    /清单|布局/,
-  )
-  const changedDefault = structuredClone(manifest)
-  changedDefault.defaultImeMode = 'capsLock'
-  assert.throws(
-    () => patchFirmwareImage(baseImage(), changedDefault, { action: 'url', format: 'url', command: '' }),
-    /清单|布局/,
-  )
 })
 
 test('SHA-256 helper matches a known vector', async () => {

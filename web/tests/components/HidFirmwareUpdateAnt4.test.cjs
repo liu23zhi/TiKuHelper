@@ -141,15 +141,9 @@ test('script mode offers both Windows formats and keeps the chosen long command'
   assert.equal(primary.disabled, false)
   assert.equal(document.querySelector('[data-firmware-supply]'), null)
   assert.doesNotMatch(document.body.textContent, /已确认板卡 CH552 的 VCC 实际为 5V/)
-  const imeSelect = document.querySelector('[data-firmware-ime]')
-  assert.equal(imeSelect.value, 'altCode')
-  assert.match(document.body.textContent, /Alt 码兼容（默认，完全绕过输入法）/)
-  assert.match(document.body.textContent, /CapsLock 快速（依赖输入法支持）/)
-  imeSelect.value = 'capsLock'
-  imeSelect.dispatchEvent(new Event('change', { bubbles: true }))
-  await settle()
-  assert.equal(document.querySelector('[data-firmware-ime]').value, 'capsLock')
-  assert.equal(primary.disabled, false)
+  assert.equal(document.querySelector('[data-firmware-ime]'), null)
+  assert.doesNotMatch(document.body.textContent, /Alt 码/)
+  assert.match(document.body.textContent, /CapsLock/)
 
   const select = document.querySelector('#firmware-script-select')
   select.value = '2'
@@ -181,7 +175,7 @@ test('default website mode clears the script requirement and uses the bundled UR
   assert.match(document.querySelector('.firmware-command').textContent, /https:\/\/tiku\.zelly\.cn/)
   assert.equal(document.querySelector('[data-firmware-primary]').disabled, false)
   assert.equal(document.querySelector('[data-firmware-download]').disabled, false)
-  assert.equal(document.querySelector('[data-firmware-ime]').value, 'altCode')
+  assert.equal(document.querySelector('[data-firmware-ime]'), null)
 })
 
 test('unsupported browsers show a WebHID explanation instead of enabling the action', async () => {
@@ -214,7 +208,6 @@ test('the primary action writes the selected record through WebHID and asks for 
     action: 'script',
     format: 'ps1',
     command: scripts[0].ps1,
-    imeMode: 'altCode',
   })
   assert.deepEqual(device.record.subarray(0, expectedRecord.length), expectedRecord)
   assert.equal(device.frames[0][0], 1, 'the updater starts with INFO')
@@ -229,10 +222,6 @@ test('the image download works without a HID connection and contains the selecte
   installFirmwareFetch()
   await openModal(scripts)
   document.querySelector('[data-firmware-format="hta"]').click()
-  await settle()
-  const imeSelect = document.querySelector('[data-firmware-ime]')
-  imeSelect.value = 'capsLock'
-  imeSelect.dispatchEvent(new Event('change', { bubbles: true }))
   await settle()
 
   const button = document.querySelector('[data-firmware-download]')
@@ -265,9 +254,9 @@ test('the image download works without a HID connection and contains the selecte
   const expected = patchFirmwareImage(
     image,
     manifest,
-    { action: 'script', format: 'hta', command: scripts[0].hta, imeMode: 'capsLock' },
+    { action: 'script', format: 'hta', command: scripts[0].hta },
   )
-  assert.equal(expected[manifest.config.address + 7], 1, 'the downloaded image carries the selected input-method mode')
+  assert.equal(expected[manifest.config.address + 7], 0, 'reserved byte 7 stays 0')
   assert.equal(createdBlob.size, expected.length)
   assert.deepEqual(Buffer.from(await createdBlob.arrayBuffer()), Buffer.from(expected))
 })

@@ -23,7 +23,7 @@ for (let index = 2; index < process.argv.length; index += 1) {
   if (arg.startsWith('--')) args.set(arg.slice(2), process.argv[index + 1] || 'true')
 }
 const fqbn = args.get('fqbn') || defaultFqbn
-const version = args.get('version') || '2026.12.28.5'
+const version = args.get('version') || '2026.12.28.6'
 
 function parseIntelHex(text) {
   const bytes = new Map()
@@ -94,7 +94,6 @@ async function main() {
       action: 'url',
       format: 'url',
       command: '',
-      imeMode: HID_FIRMWARE_LAYOUT.defaultImeMode,
     })
     image.set(defaultRecord, HID_FIRMWARE_LAYOUT.config.address)
 

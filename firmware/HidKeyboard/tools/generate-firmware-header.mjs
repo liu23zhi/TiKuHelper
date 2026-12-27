@@ -8,9 +8,6 @@ const sketchDir = path.resolve(toolsDir, '..')
 
 export function firmwareHeaderSource(layout = HID_FIRMWARE_LAYOUT) {
   const magic = layout.config.magic
-  const defaultImeMacro = layout.defaultImeMode === 'altCode'
-    ? 'FW_IME_MODE_ALT_CODE'
-    : 'FW_IME_MODE_CAPS_LOCK'
   return `/* Generated from web/src/utils/hidFirmwareImage.mjs by tools/generate-firmware-header.mjs. */
 #ifndef FIRMWARE_GENERATED_H
 #define FIRMWARE_GENERATED_H
@@ -35,10 +32,6 @@ export function firmwareHeaderSource(layout = HID_FIRMWARE_LAYOUT) {
 #define FW_FORMAT_URL ${layout.formats.url}U
 #define FW_FORMAT_PS1 ${layout.formats.ps1}U
 #define FW_FORMAT_HTA ${layout.formats.hta}U
-
-#define FW_IME_MODE_ALT_CODE ${layout.imeModes.altCode}U
-#define FW_IME_MODE_CAPS_LOCK ${layout.imeModes.capsLock}U
-#define FW_IME_MODE_DEFAULT ${defaultImeMacro}
 
 #define FW_DEFAULT_URL ${JSON.stringify(layout.defaultUrl)}
 

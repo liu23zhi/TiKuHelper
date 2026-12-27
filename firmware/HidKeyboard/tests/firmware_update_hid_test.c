@@ -67,7 +67,6 @@ uint8_t FirmwareConfig_ReadValid(FirmwareRequest *request)
     if (request) {
         request->action = FW_ACTION_URL;
         request->format = FW_FORMAT_URL;
-        request->imeMode = FW_IME_MODE_DEFAULT;
         request->length = 0;
         request->data = 0;
     }
