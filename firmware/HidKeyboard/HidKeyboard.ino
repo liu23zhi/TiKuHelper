@@ -1,11 +1,7 @@
 /*
-  HID Keyboard example
+  HID Keyboard firmware for CH552 auxiliary device
 
-
-  created 2020
-  by Deqing Sun for use with CH55xduino
-
-  This example code is in the public domain.
+  based on CH55xduino HID Keyboard example (Deqing Sun, 2020)
 
 */
 #ifndef USER_USB_RAM
@@ -22,7 +18,6 @@ static uint8_t actionDone = 0;
 void setup() {
   USBInit();
   FirmwareUpdateHid_Reset();
-  delay(500);
 }
 
 void loop() {

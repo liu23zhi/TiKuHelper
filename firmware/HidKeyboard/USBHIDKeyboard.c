@@ -1,19 +1,19 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include "USBHIDKeyboard.h"
+
+#ifndef HOST_TEST
 #include "include/ch5xx.h"
 #include "include/ch5xx_usb.h"
 #include "USBconstant.h"
 #include "USBhandler.h"
+#include "FirmwareUpdateHid.h"
+#else
+#include "include/ch5xx.h"
+#endif
 
-extern __xdata __at (EP0_ADDR) uint8_t  Ep0Buffer[];
-extern __xdata __at (EP1_ADDR) uint8_t  Ep1Buffer[];
-
-volatile __xdata uint8_t UpPoint1_Busy  = 0;   //Flag of whether upload pointer is busy
-
-__xdata uint8_t HIDKey[8] = {0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0};
-
-#define SHIFT 0x80
-__code uint8_t _asciimap[128] =
+#define SHIFT 0x80U
+static const __code uint8_t _asciimap[128] =
 {
 	0x00,             // NUL
 	0x00,             // SOH
@@ -21,16 +21,16 @@ __code uint8_t _asciimap[128] =
 	0x00,             // ETX
 	0x00,             // EOT
 	0x00,             // ENQ
-	0x00,             // ACK  
+	0x00,             // ACK
 	0x00,             // BEL
 	0x2a,			// BS	Backspace
 	0x2b,			// TAB	Tab
 	0x28,			// LF	Enter
-	0x00,             // VT 
-	0x00,             // FF 
-	0x00,             // CR 
-	0x00,             // SO 
-	0x00,             // SI 
+	0x00,             // VT
+	0x00,             // FF
+	0x00,             // CR
+	0x00,             // SO
+	0x00,             // SI
 	0x00,             // DEL
 	0x00,             // DC1
 	0x00,             // DC2
@@ -40,13 +40,13 @@ __code uint8_t _asciimap[128] =
 	0x00,             // SYN
 	0x00,             // ETB
 	0x00,             // CAN
-	0x00,             // EM 
+	0x00,             // EM
 	0x00,             // SUB
 	0x00,             // ESC
-	0x00,             // FS 
-	0x00,             // GS 
-	0x00,             // RS 
-	0x00,             // US 
+	0x00,             // FS
+	0x00,             // GS
+	0x00,             // RS
+	0x00,             // US
 
 	0x2c,		   //  ' '
 	0x1e|SHIFT,	   // !
@@ -146,175 +146,192 @@ __code uint8_t _asciimap[128] =
 	0				// DEL
 };
 
-typedef void( *pTaskFn)( void );
+uint8_t Keyboard_asciiToHid(uint8_t ascii, uint8_t *modifiers, uint8_t *usage)
+{
+    uint8_t entry;
+    if (ascii >= 128U) {
+        return 0U;
+    }
+    entry = _asciimap[ascii];
+    if (!entry) {
+        return 0U;
+    }
+    *modifiers = (entry & SHIFT) ? KEY_MOD_LSHIFT : 0U;
+    *usage = (uint8_t)(entry & 0x7FU);
+    return 1U;
+}
+
+#ifndef HOST_TEST
+
+extern __xdata __at (EP0_ADDR) uint8_t  Ep0Buffer[];
+extern __xdata __at (EP1_ADDR) uint8_t  Ep1Buffer[];
+
+static volatile __xdata uint8_t UpPoint1_Busy = 0;
+static volatile __xdata uint8_t KeyboardLedStatus = 0;
+static volatile __xdata uint8_t KeyboardLedReceived = 0;
+
+static __xdata uint8_t HIDKey[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 
 void delayMicroseconds(uint16_t us);
+unsigned long millis(void);
 
-void USBInit(){
-    USBDeviceCfg();                                                       //Device mode configuration
-    USBDeviceEndPointCfg();                                               //Endpoint configuration   
-    USBDeviceIntCfg();                                                    //Interrupt configuration    
-    UEP0_T_LEN = 0;
-    UEP1_T_LEN = 0;                                                       //Pre-use send length must be cleared	  
-    UEP2_T_LEN = 0;                                                          
+#if defined(__SDCC)
+#pragma save
+#pragma nooverlay
+#endif
+
+void Keyboard_setLEDStatus(uint8_t leds)
+{
+    KeyboardLedStatus = leds;
+    KeyboardLedReceived = 1U;
 }
 
+void Keyboard_copyLastReport(uint8_t *dst)
+{
+    uint8_t i;
+    for (i = 0; i < 8U; i++) {
+        dst[i] = HIDKey[i];
+    }
+}
 
-
-void USB_EP1_IN(){
+void Keyboard_resetPipe(void)
+{
+    UpPoint1_Busy = 0;
     UEP1_T_LEN = 0;
-    UEP1_CTRL = UEP1_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_NAK;           // Default NAK
-    UpPoint1_Busy = 0;                                                  //Clear busy flag
+    UEP1_CTRL = bUEP_AUTO_TOG | UEP_T_RES_NAK | UEP_R_RES_ACK;
 }
 
+void Keyboard_resetState(void)
+{
+    Keyboard_resetPipe();
+    KeyboardLedStatus = 0;
+    KeyboardLedReceived = 0;
+}
 
-void USB_EP1_OUT(){
-    if ( U_TOG_OK )                                                     // Discard unsynchronized packets
-    {
+void USB_EP1_IN(void)
+{
+    UEP1_T_LEN = 0;
+    UEP1_CTRL = (UEP1_CTRL & ~MASK_UEP_T_RES) | UEP_T_RES_NAK;
+    UpPoint1_Busy = 0;
+}
 
+void USB_EP1_OUT(void)
+{
+    if (U_TOG_OK && USB_RX_LEN >= 1U) {
+        Keyboard_setLEDStatus(Ep1Buffer[0]);
     }
 }
 
-uint8_t USB_EP1_send(){
-    uint16_t waitWriteCount = 0;
-    
-    waitWriteCount = 0;
-    while (UpPoint1_Busy){//wait for 250ms or give up
-        waitWriteCount++;
-        delayMicroseconds(5);   
-        if (waitWriteCount>=50000) return 0;
+#if defined(__SDCC)
+#pragma restore
+#endif
+
+void USBInit(void)
+{
+    uint8_t i;
+    for (i = 0; i < 128U; i++) {
+        Ep1Buffer[i] = 0;
     }
-    
-    for (uint8_t i=0;i<sizeof(HIDKey);i++){                                  //load data for upload
-        Ep1Buffer[64+i] = HIDKey[i];
-    }
-                   
-    UEP1_T_LEN = sizeof(HIDKey);                                             //data length
-    UpPoint1_Busy = 1;
-    UEP1_CTRL = UEP1_CTRL & ~ MASK_UEP_T_RES | UEP_T_RES_ACK;                //upload data and respond ACK
-    
-    return 1;
-}
-
-uint8_t Keyboard_press(uint8_t k) {
-	uint8_t i;
-	if (k >= 136) {			// it's a non-printing key (not a modifier)
-		k = k - 136;
-	} else if (k >= 128) {	// it's a modifier key
-		HIDKey[0] |= (1<<(k-128));
-		k = 0;
-	} else {				// it's a printing key
-		k = _asciimap[k];
-		if (!k) {
-			//setWriteError();
-			return 0;
-		}
-		if (k & 0x80) {						// it's a capital letter or other character reached with shift
-			HIDKey[0] |= 0x02;	// the left shift modifier
-			k &= 0x7F;
-		}
-	}
-	
-	// Add k to the key report only if it's not already present
-	// and if there is an empty slot.
-	if (HIDKey[2] != k && HIDKey[3] != k && 
-		HIDKey[4] != k && HIDKey[5] != k &&
-		HIDKey[6] != k && HIDKey[7] != k) {
-		
-		for (i=2; i<8; i++) {
-			if (HIDKey[i] == 0x00) {
-				HIDKey[i] = k;
-				break;
-			}
-		}
-		if (i == 8) {
-			//setWriteError();
-			return 0;
-		}	
-	}
-	USB_EP1_send();
-	return 1;
-}
-
-uint8_t Keyboard_release(uint8_t k) {
-	uint8_t i;
-	if (k >= 136) {			// it's a non-printing key (not a modifier)
-		k = k - 136;
-	} else if (k >= 128) {	// it's a modifier key
-		HIDKey[0] &= ~(1<<(k-128));
-		k = 0;
-	} else {				// it's a printing key
-		k = _asciimap[k];
-		if (!k) {
-			return 0;
-		}
-		if (k & 0x80) {							// it's a capital letter or other character reached with shift
-			HIDKey[0] &= ~(0x02);	// the left shift modifier
-			k &= 0x7F;
-		}
-	}
-	
-	// Test the key report to see if k is present.  Clear it if it exists.
-	// Check all positions in case the key is present more than once (which it shouldn't be)
-	for (i=2; i<8; i++) {
-		if (0 != k && HIDKey[i] == k) {
-			HIDKey[i] = 0x00;
-		}
-	}
-
-	USB_EP1_send();
-	return 1;
-}
-
-void Keyboard_releaseAll(void){
-    for (uint8_t i=0;i<sizeof(HIDKey);i++){                                  //load data for upload
+    for (i = 0; i < 8U; i++) {
         HIDKey[i] = 0;
     }
-	USB_EP1_send();
+    UpPoint1_Busy = 0;
+    KeyboardLedStatus = 0;
+    KeyboardLedReceived = 0;
+    USBDeviceCfg();
+    USBDeviceEndPointCfg();
+    USBDeviceIntCfg();
+    UEP0_T_LEN = 0;
+    UEP1_T_LEN = 0;
+    UEP2_T_LEN = 0;
 }
 
-uint8_t Keyboard_pressUsage(uint8_t usage) {
-	uint8_t i;
-	if (usage == 0) {
-		return 0;
-	}
-	if (HIDKey[2] != usage && HIDKey[3] != usage &&
-		HIDKey[4] != usage && HIDKey[5] != usage &&
-		HIDKey[6] != usage && HIDKey[7] != usage) {
-		for (i = 2; i < 8; i++) {
-			if (HIDKey[i] == 0x00) {
-				HIDKey[i] = usage;
-				break;
-			}
-		}
-		if (i == 8) {
-			return 0;
-		}
-	}
-	USB_EP1_send();
-	return 1;
+static uint8_t waitEp1Idle(uint16_t timeoutMs, uint8_t allowDuringUpdate)
+{
+    uint16_t waitedMs = 0;
+    while (UpPoint1_Busy) {
+        uint8_t slice;
+        if (!UsbConfig) {
+            return 0U;
+        }
+        if (!allowDuringUpdate && FirmwareUpdateHid_IsSessionActive()) {
+            return 0U;
+        }
+        FirmwareUpdateHid_Tick((uint16_t)millis());
+        for (slice = 0; slice < 20U; slice++) {
+            if (!UpPoint1_Busy) {
+                return 1U;
+            }
+            delayMicroseconds(50);
+        }
+        waitedMs++;
+        if (waitedMs >= timeoutMs) {
+            return 0U;
+        }
+    }
+    if (!UsbConfig) {
+        return 0U;
+    }
+    if (!allowDuringUpdate && FirmwareUpdateHid_IsSessionActive()) {
+        return 0U;
+    }
+    return 1U;
 }
 
-uint8_t Keyboard_releaseUsage(uint8_t usage) {
-	uint8_t i;
-	if (usage == 0) {
-		return 0;
-	}
-	for (i = 2; i < 8; i++) {
-		if (HIDKey[i] == usage) {
-			HIDKey[i] = 0x00;
-		}
-	}
-	USB_EP1_send();
-	return 1;
+static uint8_t sendHidKeyBuffer(uint8_t allowDuringUpdate)
+{
+    uint8_t armed = 0U;
+
+    if (!waitEp1Idle(200U, allowDuringUpdate)) {
+        return 0U;
+    }
+    __critical {
+        if (UsbConfig && !UpPoint1_Busy) {
+            uint8_t i;
+            for (i = 0; i < 8U; i++) {
+                Ep1Buffer[64U + i] = HIDKey[i];
+            }
+            UEP1_T_LEN = 8U;
+            UpPoint1_Busy = 1U;
+            UEP1_CTRL = (UEP1_CTRL & ~MASK_UEP_T_RES) | UEP_T_RES_ACK;
+            armed = 1U;
+        }
+    }
+    if (!armed) {
+        return 0U;
+    }
+    return waitEp1Idle(200U, allowDuringUpdate);
 }
 
-uint8_t Keyboard_write(uint8_t c){
-	uint8_t p = Keyboard_press(c);  // Keydown
-	Keyboard_release(c);            // Keyup
-	return p;              // just return the result of press() since release() almost always returns 1
+uint8_t Keyboard_sendReport(uint8_t modifiers, uint8_t usage)
+{
+    uint8_t i;
+    HIDKey[0] = modifiers;
+    HIDKey[1] = 0U;
+    HIDKey[2] = usage;
+    for (i = 3U; i < 8U; i++) {
+        HIDKey[i] = 0U;
+    }
+    return sendHidKeyBuffer(0U);
 }
 
-uint8_t Keyboard_getLEDStatus(){
-    return Ep1Buffer[0];    //The only info we gets
+uint8_t Keyboard_releaseAll(void)
+{
+    uint8_t i;
+    for (i = 0; i < 8U; i++) {
+        HIDKey[i] = 0U;
+    }
+    return sendHidKeyBuffer(1U);
 }
+
+uint8_t Keyboard_getLEDStatus(void)
+{
+    return KeyboardLedStatus;
+}
+
+uint8_t Keyboard_hasLEDStatus(void)
+{
+    return KeyboardLedReceived;
+}
+
+#endif

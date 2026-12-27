@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Fqbn = 'CH55xDuino:mcs51:ch552:usb_settings=user148,bootloader_pin=p36',
+    [string]$Fqbn = 'CH55xDuino:mcs51:ch552:clock=24internal,usb_settings=user148,bootloader_pin=p36',
     [string]$BuildPath = ''
 )
 

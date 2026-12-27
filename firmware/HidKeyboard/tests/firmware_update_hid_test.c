@@ -159,6 +159,7 @@ static void testInfoAndBegin(void)
 
     reply = begin(20U, 0x1234U, 1U);
     check(reply.status == ST_OK && reply.received == 0U, "BEGIN success");
+    check(FirmwareUpdateHid_IsSessionActive() == 1U, "session active after BEGIN");
     reply = begin(20U, 0x5678U, 1U);
     check(reply.status == ST_BUSY, "second BEGIN while active");
 
@@ -171,6 +172,7 @@ static void testInfoAndBegin(void)
 
     reply = exchange(OP_CANCEL, 5, 0x1234U, 0, 0, 0, 0);
     check(reply.status == ST_OK, "CANCEL active session");
+    check(FirmwareUpdateHid_IsSessionActive() == 0U, "session inactive after CANCEL");
     reply = data(0x1234U, 6, 1, 2, 3, 4);
     check(reply.status == ST_ORDER, "DATA after CANCEL");
 }

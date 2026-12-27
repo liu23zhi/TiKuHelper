@@ -90,6 +90,11 @@ static uint8_t programWord(uint16_t address, uint16_t word)
     return readWord(address) == word;
 }
 
+#if defined(__SDCC)
+#pragma save
+#pragma nooverlay
+#endif
+
 static void discardSession(void)
 {
     sessionActive = 0;
@@ -119,6 +124,15 @@ void FirmwareUpdateHid_GetReport(uint8_t *report)
     for (i = 0; i < UPDATER_REPORT_SIZE; i++) {
         report[i] = updaterResponse[i];
     }
+}
+
+#if defined(__SDCC)
+#pragma restore
+#endif
+
+uint8_t FirmwareUpdateHid_IsSessionActive(void)
+{
+    return sessionActive ? 1U : 0U;
 }
 
 static uint8_t handleRequest(const uint8_t *request, uint16_t now)

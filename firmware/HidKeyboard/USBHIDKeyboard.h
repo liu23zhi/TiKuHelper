@@ -2,9 +2,19 @@
 #define __USB_HID_KBD_H__
 
 #include <stdint.h>
+#ifndef HOST_TEST
 #include "include/ch5xx.h"
 #include "include/ch5xx_usb.h"
+#endif
 
+#define KEY_MOD_LCTRL   0x01U
+#define KEY_MOD_LSHIFT  0x02U
+#define KEY_MOD_LALT    0x04U
+#define KEY_MOD_LGUI    0x08U
+#define KEY_MOD_RCTRL   0x10U
+#define KEY_MOD_RSHIFT  0x20U
+#define KEY_MOD_RALT    0x40U
+#define KEY_MOD_RGUI    0x80U
 
 #define KEY_LEFT_CTRL   0x80
 #define KEY_LEFT_SHIFT    0x81
@@ -61,19 +71,19 @@ extern "C" {
 
 void USBInit(void);
 
-uint8_t Keyboard_press(uint8_t k);
-uint8_t Keyboard_release(uint8_t k);
-uint8_t Keyboard_pressUsage(uint8_t usage);
-uint8_t Keyboard_releaseUsage(uint8_t usage);
-void Keyboard_releaseAll(void);
+uint8_t Keyboard_asciiToHid(uint8_t ascii, uint8_t *modifiers, uint8_t *usage);
+uint8_t Keyboard_sendReport(uint8_t modifiers, uint8_t usage);
+uint8_t Keyboard_releaseAll(void);
+void Keyboard_copyLastReport(uint8_t *dst);
 
-uint8_t Keyboard_write(uint8_t c);
-
-uint8_t Keyboard_getLEDStatus();
+uint8_t Keyboard_getLEDStatus(void);
+uint8_t Keyboard_hasLEDStatus(void);
+void Keyboard_setLEDStatus(uint8_t leds);
+void Keyboard_resetPipe(void);
+void Keyboard_resetState(void);
 
 #ifdef __cplusplus
 } // extern "C"
 #endif
 
 #endif
-

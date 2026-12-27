@@ -3,6 +3,13 @@
 #include "FirmwareGenerated.h"
 #include "FirmwareConfig.h"
 
+#ifdef HOST_TEST
+extern const uint8_t *firmwareConfigHostPointer(void);
+#define FW_CONFIG_RECORD_PTR firmwareConfigHostPointer()
+#else
+#define FW_CONFIG_RECORD_PTR ((const __code uint8_t *)FW_CONFIG_ADDR)
+#endif
+
 static uint16_t crc16Update(uint16_t crc, uint8_t value)
 {
     uint8_t bit;
@@ -38,7 +45,7 @@ static uint8_t firmwareConfigRead(FirmwareRequest *request)
     uint8_t imeMode;
 
     firmwareConfigDefault(request);
-    record = (const __code uint8_t *)FW_CONFIG_ADDR;
+    record = FW_CONFIG_RECORD_PTR;
 
     if (record[0] != FW_RECORD_MAGIC_0 ||
         record[1] != FW_RECORD_MAGIC_1 ||

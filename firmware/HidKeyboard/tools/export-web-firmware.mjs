@@ -16,14 +16,14 @@ const toolsDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(toolsDir, '../../..')
 const sketchDir = path.resolve(toolsDir, '..')
 const outputDir = path.join(repoRoot, 'web', 'public', 'firmware', 'hid-keyboard')
-const defaultFqbn = 'CH55xDuino:mcs51:ch552:usb_settings=user148,bootloader_pin=p36'
+const defaultFqbn = 'CH55xDuino:mcs51:ch552:clock=24internal,usb_settings=user148,bootloader_pin=p36'
 const args = new Map()
 for (let index = 2; index < process.argv.length; index += 1) {
   const arg = process.argv[index]
   if (arg.startsWith('--')) args.set(arg.slice(2), process.argv[index + 1] || 'true')
 }
 const fqbn = args.get('fqbn') || defaultFqbn
-const version = args.get('version') || '2026.12.28.4'
+const version = args.get('version') || '2026.12.28.5'
 
 function parseIntelHex(text) {
   const bytes = new Map()

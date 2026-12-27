@@ -7,7 +7,7 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | 项目 | 要求 |
 | --- | --- |
 | MCU | CH552（Chip ID `0x52`，设备类型 `0x11`） |
-| 工具链 | CH55xDuino，FQBN `CH55xDuino:mcs51:ch552:usb_settings=user148,bootloader_pin=p36` |
+| 工具链 | CH55xDuino，FQBN `CH55xDuino:mcs51:ch552:clock=24internal,usb_settings=user148,bootloader_pin=p36` |
 | 应用 USB | VID `1209`、PID `C55D`，HID 键盘接口 |
 | 配置更新接口 | 键盘 HID 顶层集合内的厂商 Feature Report：Usage Page `0xFF52`、Usage `1`，8 字节，Report ID `0`；单个顶层集合 |
 | 引导模式 | 片内出厂 bootloader，VID `4348` 或 `1A86`、PID `55E0` |
@@ -21,11 +21,11 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 - 插入电脑并在主机完成 USB 枚举后执行一次动作。
 - 默认动作：`Win+R` → `https://tiku.zelly.cn` → 回车，使用默认浏览器打开。
 - 写入长命令后，`PS1` 和 `HTA` 都固定按 Windows 处理：
-  - 不超过 255 字符：`Win+R` → 完整命令 → 回车。
-  - 超过 255 字符：HTA 走 `Win+R` → `cmd` → 回车，PS1 走 `Win+R` → `powershell` → 回车，再输入完整命令。
-  - HTA 路径不依赖 PowerShell，适配 Windows 7。
+  - 不超过 255 字符：`Win+R` → 完整命令 → 回车（覆盖绝大多数 HTA 命令和短 PS1 命令，不额外弹出终端）。
+  - 超过 255 字符：HTA 与 PS1 统一走 `Win+R` → `cmd` → 回车，再输入完整命令并回车；Windows 7/8/10/11 的 `cmd.exe` 均支持 8,191 字符命令行，同时避免交互式 PowerShell 冷启动慢和 PSReadLine 吞字问题。
+- USB 中断端点轮询间隔为 `1 ms`，所有按键报告均经主机 IN ACK 确认后再推进下一帧，并完整处理 `HID_SET_IDLE` / `HID_GET_IDLE` / `HID_GET_PROTOCOL` / `HID_SET_PROTOCOL` 与 `0x21` HID 描述符请求；自动打字期间持续服务 WebHID 更新请求，一旦收到 `BEGIN` 会话立即释放全部按键并让步。
 - 网页在线更新通过 WebHID 写入配置区，不触发芯片引导模式，也不依赖 WebUSB；写入后重新插拔设备，下一次上电执行新动作。
-- 支持两种输入法处理：默认 Alt 码兼容模式完全绕过 IME；CapsLock 快速模式适合微软拼音等支持 CapsLock 切英文的输入法。动作结束时恢复初始 CapsLock/NumLock 状态并释放所有按键。
+- 支持两种输入法处理：默认 Alt 码兼容模式（约 `21–25 ms/字`）完全绕过 IME；CapsLock 快速模式（约 `6–7 ms/字`）适合微软拼音等支持 CapsLock 切英文的输入法。动作结束时恢复初始 CapsLock/NumLock 状态并释放所有按键。
 
 ## 目录
 
@@ -34,15 +34,16 @@ CH552（CH55xDuino）USB HID 键盘固件，供「我的脚本」页面作为辅
 | [HidKeyboard.ino](./HidKeyboard.ino) | 初始化 USB，等待主机后处理 WebHID 更新并执行一次动作 |
 | [FirmwareConfig.c](./FirmwareConfig.c) / [FirmwareConfig.h](./FirmwareConfig.h) | 读取配置记录并校验 CRC-16/CCITT |
 | [FirmwareUpdateHid.c](./FirmwareUpdateHid.c) / [FirmwareUpdateHid.h](./FirmwareUpdateHid.h) | 厂商 Feature Report 协议、会话状态、配置 Flash 写入和读回 |
-| [FirmwareActions.c](./FirmwareActions.c) / [FirmwareActions.h](./FirmwareActions.h) | Win+R、cmd、PowerShell 和键盘输入序列 |
+| [FirmwareActions.c](./FirmwareActions.c) / [FirmwareActions.h](./FirmwareActions.h) | Win+R、cmd、Alt 码与键码输入序列，协作轮询 WebHID |
 | [FirmwareGenerated.h](./FirmwareGenerated.h) | 由网页布局定义生成的常量，请勿手工修改 |
-| [USBconstant.c](./USBconstant.c) | HID 报告描述符（单个键盘集合，内含厂商更新 Feature Report） |
-| [USBhandler.c](./USBhandler.c) | USB 控制请求、HID Feature Report 转发和 LED 状态 |
-| [USBHIDKeyboard.c](./USBHIDKeyboard.c) | 8 字节 HID 键盘报告 |
+| [USBconstant.c](./USBconstant.c) | HID 报告描述符（单个键盘集合，内含厂商更新 Feature Report，EP1 轮询 `1 ms`） |
+| [USBhandler.c](./USBhandler.c) | USB 控制请求、标准 HID 类请求、Feature Report 转发和 LED 状态 |
+| [USBHIDKeyboard.c](./USBHIDKeyboard.c) | 8 字节 HID 键盘 ACK 同步发键与 LED 状态管理 |
 | [tools/export-web-firmware.mjs](./tools/export-web-firmware.mjs) | 编译固件、生成 14 KiB 网页镜像和 manifest |
 | [tools/generate-firmware-header.mjs](./tools/generate-firmware-header.mjs) | 从网页布局定义生成 `FirmwareGenerated.h` |
 | [tools/export-binaries.ps1](./tools/export-binaries.ps1) | 导出普通 `.hex` / `.bin` 文件 |
 | [tests/firmware_update_hid_test.c](./tests/firmware_update_hid_test.c) | WebHID 更新器主机状态机测试（`HOST_TEST`） |
+| [tests/firmware_actions_test.c](./tests/firmware_actions_test.c) | 全 95 个可打印 ASCII、HTA/PS1、速度与 WebHID 中止仿真测试（`HOST_TEST`） |
 
 ## 配置区
 
@@ -94,7 +95,7 @@ node firmware/HidKeyboard/tools/export-web-firmware.mjs
 依赖 `arduino-cli` 和已安装的 `CH55xDuino` CH552 核心；默认 FQBN 为：
 
 ```text
-CH55xDuino:mcs51:ch552:usb_settings=user148,bootloader_pin=p36
+CH55xDuino:mcs51:ch552:clock=24internal,usb_settings=user148,bootloader_pin=p36
 ```
 
 脚本会：
@@ -114,14 +115,14 @@ pwsh ./tools/export-binaries.ps1
 
 ### 主机测试
 
-在已配置 MSVC 的 Developer Command Prompt 中，从代码仓库根目录编译并运行：
+在 Linux / WSL（使用 `cc`）或 Windows MSVC Developer Command Prompt（使用 `cl`）中，从代码仓库根目录编译并运行两套 `HOST_TEST` 套件：
 
-```bat
-cl /nologo /W3 /TC /DHOST_TEST /Ifirmware/HidKeyboard /Ifirmware/HidKeyboard/tests/host /Fe:firmware_update_hid_test.exe firmware/HidKeyboard/FirmwareUpdateHid.c firmware/HidKeyboard/tests/firmware_update_hid_test.c
-firmware_update_hid_test.exe
+```bash
+cc -std=c11 -Wall -Wextra -Werror -DHOST_TEST -Ifirmware/HidKeyboard -Ifirmware/HidKeyboard/tests/host firmware/HidKeyboard/FirmwareUpdateHid.c firmware/HidKeyboard/tests/firmware_update_hid_test.c -o /tmp/firmware_update_hid_test && /tmp/firmware_update_hid_test
+cc -std=c11 -Wall -Wextra -Werror -DHOST_TEST -Ifirmware/HidKeyboard -Ifirmware/HidKeyboard/tests/host firmware/HidKeyboard/USBHIDKeyboard.c firmware/HidKeyboard/FirmwareConfig.c firmware/HidKeyboard/FirmwareActions.c firmware/HidKeyboard/tests/firmware_actions_test.c -o /tmp/firmware_actions_test && /tmp/firmware_actions_test
 ```
 
-测试用内存映射替代配置 Flash，并以测试桩提供配置记录校验；覆盖写入使能位缺失、BEGIN/BUSY、token 与顺序、分帧写入、COMMIT、写失败、读回失败、超时、CANCEL、非 CH552 芯片和未知操作。该测试不链接真实 CH552 的工具链或硬件。
+`firmware_update_hid_test.c` 用内存映射替代配置 Flash，覆盖写入使能位、BEGIN/BUSY、token/顺序、分帧写入、COMMIT、写失败/读回失败、超时、CANCEL、非 CH552 和未知操作；`firmware_actions_test.c` 仿真 Windows HID 键盘与 Alt+小键盘码解码，验证全部 95 个可打印 ASCII（含 `d–m` / `100–109`）、短/长 HTA 与 PS1 走 `Win+R` / `cmd`、NumLock/CapsLock 恢复、发键速度与 WebHID 会话抢占释放按键。两套测试均不依赖 CH552 工具链或实体硬件。
 
 ## 网页使用
 
@@ -147,18 +148,18 @@ firmware_update_hid_test.exe
 
 弹窗的「输入法处理」随配置记录一起写入，默认选择 **Alt 码兼容**。两种模式的差异：
 
-- **Alt 码兼容（默认）**：每个字符通过 `Alt+小键盘数字` 输入，完全绕过输入法状态；兼容 Windows 7/10/11 和常见第三方输入法。缺点是逐字发送较慢，长命令会明显延长输入时间；窗口需要支持 Alt 小键盘码（Windows 7/10 conhost 和现代 Windows Terminal 支持，旧终端需更新或改用快速模式）。输入前自动打开 NumLock，结束时恢复原状态。
-- **CapsLock 快速**：按标准 US/QWERTY 键码输入，每个文字焦点（运行框、cmd、PowerShell）都执行一次 CapsLock 预处理；完成后恢复初始大写锁定状态。该模式依赖输入法把 CapsLock 当作进入英文的单向开关（如微软拼音）；Windows 7 或自定义输入法建议保持默认 Alt 码模式。输入法本身会停留在英文状态，由用户按自己的输入法习惯切回中文。
+- **Alt 码兼容（默认）**：每个字符通过 `Alt+0+十进制小键盘码` 输入，完全绕过输入法状态；经 1 ms USB ACK 同步优化后约 `21–25 ms/字`（约 40–47 字/秒），兼容 Windows 7/10/11 和常见第三方输入法。输入前在 `Win+R` 之前统一打开 NumLock，结束时恢复原状态。
+- **CapsLock 快速**：按标准 US/QWERTY 键码输入（约 `6–7 ms/字`，约 140–165 字/秒），Shift 提前一帧发送，每个文字焦点（运行框、`cmd`）执行一次 CapsLock 预处理；完成后恢复初始大写锁定状态。该模式依赖输入法把 CapsLock 当作进入英文的单向开关（如微软拼音）；Windows 7 或第三方输入法建议保持默认 Alt 码模式。输入法本身会停留在英文状态，由用户按自己的输入法习惯切回中文。
 
 ## 烧录注意事项
 
-1. **确认芯片和固件匹配**：只用于 CH552。不要把本站点镜像烧到 CH551、CH554 或其他芯片。使用 Arduino CLI 时保持 `usb_settings=user148,bootloader_pin=p36` 与本板配置一致。
+1. **确认芯片和固件匹配**：只用于 CH552。不要把本站点镜像烧到 CH551、CH554 或其他芯片。使用 Arduino CLI 时保持 `clock=24internal,usb_settings=user148,bootloader_pin=p36` 与本板配置一致。
 2. **首次连接应用设备**：应用模式 `1209:C55D` 使用系统 HID 驱动。浏览器弹出的 WebHID 选择器按 VID/PID 列出 CH552；旧固件没有当前更新协议，需要先按上面的首次安装步骤烧录 BIN。
 3. **保留 bootloader**：镜像大小固定 `0x3800`，程序代码必须在 `0x2400` 前结束。构建脚本会检查代码边界，手动构建后也要确认编译输出的代码大小。
 4. **供电和写入**：CH552 配置 Flash 写入要求稳定的 5V 供电。页面自动发送写入使能位，不显示单独的确认勾选。写入期间不要拔线或断电；每帧写入都会读回，失败时网页会显示状态并结束会话。
 5. **浏览器和页面**：使用桌面版 Chrome/Edge，页面需为 HTTPS 或 localhost。网页只依赖 WebHID。
 6. **重新插拔**：WebHID 更新不会自动重启设备；写入成功后重新插拔，新动作会在下一次上电执行。保持桌面可用，避免按键输入落到其他程序。
-7. **长命令耗时**：Alt 码兼容模式逐字发送，长命令耗时较长；默认网站模式会打开 `https://tiku.zelly.cn`，长命令模式会打开 `Win+R`、`cmd` 或 PowerShell 窗口。
+7. **长命令耗时**：默认网站模式会打开 `https://tiku.zelly.cn`，≤255 字符的 HTA/PS1 直接走 `Win+R`，>255 字符统一走 `Win+R` → `cmd` 执行；Alt 码兼容模式约 `21–25 ms/字`，CapsLock 快速模式约 `6–7 ms/字`。
 8. **完整代码升级**：在线路径只写配置，不写应用代码。应用代码变化后重新构建并下载 BIN，用 WCHISPStudio 从 `0x0000` 烧录。
 9. **网页之外的工具**：`export-binaries.ps1` 只生成 `.hex` / `.bin`，不执行烧录；BIN 需由 WCHISPStudio 烧录。页面会校验站点镜像的 SHA-256。
 

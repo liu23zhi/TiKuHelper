@@ -4,233 +4,253 @@
 #include "FirmwareGenerated.h"
 #include "FirmwareConfig.h"
 #include "FirmwareActions.h"
+#include "FirmwareUpdateHid.h"
+
+#ifndef HOST_TEST
+#include "USBhandler.h"
+void delayMicroseconds(uint16_t us);
+unsigned long millis(void);
+#else
+extern volatile uint8_t UsbConfig;
+extern void firmwareActionsHostDelayMs(uint16_t ms);
+extern uint16_t firmwareActionsHostMillis(void);
+#endif
 
 #if defined(__SDCC)
 #pragma save
 #endif
 
-void delayMicroseconds(uint16_t us);
-
 #define FW_LED_NUM_LOCK 0x01U
 #define FW_LED_CAPS_LOCK 0x02U
+
+#define FW_USAGE_R 0x15U
+#define FW_USAGE_ENTER 0x28U
+#define FW_USAGE_CAPS_LOCK 0x39U
 #define FW_USAGE_NUM_LOCK 0x53U
 
 static const __code char firmwareCmd[] = "cmd";
-static const __code char firmwarePowerShell[] = "powershell";
 static const __code char firmwareDefaultUrl[] = FW_DEFAULT_URL;
 /* HID Keyboard/Keypad usages 0x59-0x62: keypad 1-9 and 0. */
 static const __code uint8_t firmwareKeypadDigits[10] = {
     0x62U, 0x59U, 0x5AU, 0x5BU, 0x5CU, 0x5DU, 0x5EU, 0x5FU, 0x60U, 0x61U
 };
 
+static uint8_t actionAborted;
+
+static void firmwareCheckAbort(void)
+{
+    if (!UsbConfig || FirmwareUpdateHid_IsSessionActive()) {
+        actionAborted = 1U;
+    }
+}
+
 static void firmwareDelayMs(uint16_t milliseconds)
 {
-    while (milliseconds > 0) {
-        delayMicroseconds(1000);
+    while (milliseconds > 0U && !actionAborted) {
+#ifdef HOST_TEST
+        FirmwareUpdateHid_Tick(firmwareActionsHostMillis());
+        firmwareCheckAbort();
+        if (actionAborted) {
+            return;
+        }
+        firmwareActionsHostDelayMs(1U);
+#else
+        FirmwareUpdateHid_Tick((uint16_t)millis());
+        firmwareCheckAbort();
+        if (actionAborted) {
+            return;
+        }
+        delayMicroseconds(1000U);
+#endif
         milliseconds--;
     }
 }
 
-static void firmwareTap(uint8_t key)
+static void firmwareSend(uint8_t modifiers, uint8_t usage)
 {
-    Keyboard_press(key);
-    firmwareDelayMs(12);
-    Keyboard_release(key);
-    firmwareDelayMs(8);
+    if (actionAborted) {
+        return;
+    }
+    if (!Keyboard_sendReport(modifiers, usage)) {
+        actionAborted = 1U;
+    }
 }
 
-static void firmwareTapUsage(uint8_t usage)
+static void firmwareTapControl(uint8_t usage)
 {
-    Keyboard_pressUsage(usage);
-    firmwareDelayMs(12);
-    Keyboard_releaseUsage(usage);
-    firmwareDelayMs(8);
+    firmwareSend(0U, usage);
+    firmwareDelayMs(15U);
+    firmwareSend(0U, 0U);
+    firmwareDelayMs(15U);
 }
 
-static uint8_t firmwareLedStatus(void)
+static uint8_t firmwareLedOn(uint8_t mask)
 {
-    return Keyboard_getLEDStatus();
+    return (Keyboard_getLEDStatus() & mask) ? 1U : 0U;
 }
 
-static uint8_t firmwareCapsLockOn(void)
+static void firmwareWaitInitialLed(uint16_t timeoutMs)
 {
-    return (firmwareLedStatus() & FW_LED_CAPS_LOCK) ? 1U : 0U;
-}
-
-static uint8_t firmwareNumLockOn(void)
-{
-    return (firmwareLedStatus() & FW_LED_NUM_LOCK) ? 1U : 0U;
-}
-
-static void firmwareWaitLed(uint8_t mask, uint8_t on, uint16_t timeoutMs)
-{
-    uint16_t waited = 0;
-
-    while (waited < timeoutMs) {
-        uint8_t value = firmwareLedStatus() & mask;
-        if (value == (on ? mask : 0U)) {
+    uint16_t waited = 0U;
+    while (waited < timeoutMs && !actionAborted) {
+        if (Keyboard_hasLEDStatus()) {
+            firmwareDelayMs(300U);
             return;
         }
-        firmwareDelayMs(10);
+        firmwareDelayMs(10U);
         waited = (uint16_t)(waited + 10U);
+    }
+}
+
+static void firmwareWaitLed(uint8_t mask, uint8_t on)
+{
+    uint16_t waited = 0U;
+    while (waited < 500U && !actionAborted) {
+        if (firmwareLedOn(mask) == on) {
+            return;
+        }
+        firmwareDelayMs(10U);
+        waited = (uint16_t)(waited + 10U);
+    }
+}
+
+static void firmwareSetLed(uint8_t mask, uint8_t usage, uint8_t on)
+{
+    if (firmwareLedOn(mask) != on) {
+        firmwareTapControl(usage);
+        firmwareWaitLed(mask, on);
     }
 }
 
 /* CapsLock is a one-way Chinese->English switch in Microsoft Pinyin: pressing
  * it while caps is off enters English, and pressing it again only turns caps
- * off. Some other IMEs flip on every CapsLock press, so the web UI also offers
- * the input-method-independent Alt-code mode below. Call this again for each
- * text focus because the IME mode is remembered per window. */
+ * off. Reapply per text focus because IME mode is tracked per window. */
 static void firmwarePrepareCapsEnglish(void)
 {
-    if (firmwareCapsLockOn()) {
-        firmwareTap(KEY_CAPS_LOCK);
-        firmwareWaitLed(FW_LED_CAPS_LOCK, 0, 500);
-        firmwareDelayMs(120);
-    } else {
-        firmwareTap(KEY_CAPS_LOCK);
-        firmwareWaitLed(FW_LED_CAPS_LOCK, 1, 500);
-        firmwareDelayMs(120);
-        firmwareTap(KEY_CAPS_LOCK);
-        firmwareWaitLed(FW_LED_CAPS_LOCK, 0, 500);
-        firmwareDelayMs(120);
+    if (!firmwareLedOn(FW_LED_CAPS_LOCK)) {
+        firmwareTapControl(FW_USAGE_CAPS_LOCK);
+        firmwareWaitLed(FW_LED_CAPS_LOCK, 1U);
+        firmwareDelayMs(80U);
     }
+    firmwareTapControl(FW_USAGE_CAPS_LOCK);
+    firmwareWaitLed(FW_LED_CAPS_LOCK, 0U);
+    firmwareDelayMs(80U);
 }
 
-static void firmwareTypeChar(uint8_t value, uint8_t capsLockOn)
+static void firmwareTapAltDigit(uint8_t digit)
 {
-    if (capsLockOn) {
-        if (value >= (uint8_t)'a' && value <= (uint8_t)'z') {
-            Keyboard_press(KEY_LEFT_SHIFT);
-            firmwareDelayMs(12);
-            firmwareTap(value);
-            Keyboard_release(KEY_LEFT_SHIFT);
-            firmwareDelayMs(8);
-            return;
-        }
-        if (value >= (uint8_t)'A' && value <= (uint8_t)'Z') {
-            value = (uint8_t)(value - (uint8_t)'A' + (uint8_t)'a');
-        }
-    }
-    firmwareTap(value);
+    firmwareSend(KEY_MOD_LALT, firmwareKeypadDigits[digit]);
+    firmwareDelayMs(1U);
+    firmwareSend(KEY_MOD_LALT, 0U);
+    firmwareDelayMs(1U);
 }
 
-static void firmwareTypeText(const __code uint8_t *text, uint16_t length, uint8_t capsLockOn)
-{
-    uint16_t index;
-    for (index = 0; index < length; index++) {
-        firmwareTypeChar(text[index], capsLockOn);
-    }
-}
-
-static void firmwareTypeAscii(const __code char *text, uint8_t capsLockOn)
-{
-    while (*text != 0) {
-        firmwareTypeChar((uint8_t)(*text), capsLockOn);
-        text++;
-    }
-}
-
-/* Hold Alt, enter a zero-prefixed ANSI decimal code on the numeric keypad,
- * then release Alt. Windows generates the character independently of the
- * active input method. NumLock is prepared by firmwarePrepareTextInput. */
+/* Hold Left Alt, enter a zero-prefixed ANSI decimal code on the numeric keypad,
+ * then release Alt. Windows synthesizes the ASCII character independently of
+ * the active input method on Windows 7, 8, 10, and 11. */
 static void firmwareTypeAltCodeChar(uint8_t value)
 {
-    uint8_t rest;
-    uint8_t digit;
+    uint8_t rest = value;
+    uint8_t tens = 0U;
 
-    Keyboard_press(KEY_LEFT_ALT);
-    firmwareDelayMs(20);
-    firmwareTapUsage(firmwareKeypadDigits[0]);
-    rest = value;
+    firmwareSend(KEY_MOD_LALT, 0U);
+    firmwareDelayMs(3U);
+    firmwareTapAltDigit(0U);
+    /* Printable ASCII is 0x20-0x7E (32-126): hundreds is 1 when >= 100, and
+     * tens is always emitted so 100-109 ('d'-'m') emit '0' instead of collapsing
+     * to control codes 10-19. Subtraction avoids linking 16-bit division helpers. */
     if (rest >= 100U) {
-        digit = (uint8_t)(rest / 100U);
-        rest = (uint8_t)(rest - (uint16_t)digit * 100U);
-        firmwareTapUsage(firmwareKeypadDigits[digit]);
+        rest = (uint8_t)(rest - 100U);
+        firmwareTapAltDigit(1U);
     }
-    if (rest >= 10U) {
-        digit = (uint8_t)(rest / 10U);
-        rest = (uint8_t)(rest - (uint16_t)digit * 10U);
-        firmwareTapUsage(firmwareKeypadDigits[digit]);
+    if (value >= 10U) {
+        while (rest >= 10U) {
+            rest = (uint8_t)(rest - 10U);
+            tens++;
+        }
+        firmwareTapAltDigit(tens);
     }
-    firmwareTapUsage(firmwareKeypadDigits[rest]);
-    firmwareDelayMs(20);
-    Keyboard_release(KEY_LEFT_ALT);
-    firmwareDelayMs(30);
+    firmwareTapAltDigit(rest);
+    firmwareSend(0U, 0U);
+    firmwareDelayMs(4U);
 }
 
-static void firmwareTypeTextAlt(const __code uint8_t *text, uint16_t length)
+static void firmwareTypeKeycodeChar(uint8_t value, uint8_t capsLockOn)
+{
+    uint8_t mod;
+    uint8_t usage;
+
+    if (!Keyboard_asciiToHid(value, &mod, &usage)) {
+        return;
+    }
+    if (capsLockOn) {
+        if (value >= (uint8_t)'a' && value <= (uint8_t)'z') {
+            mod |= KEY_MOD_LSHIFT;
+        } else if (value >= (uint8_t)'A' && value <= (uint8_t)'Z') {
+            mod &= (uint8_t)~KEY_MOD_LSHIFT;
+        }
+    }
+
+    if (mod != 0U) {
+        /* Assert Shift one USB frame ahead of the key usage so VMs, RDP, and
+         * Windows 7 hooks never miss the modifier transition. */
+        firmwareSend(mod, 0U);
+    }
+    firmwareSend(mod, usage);
+    firmwareDelayMs(2U);
+    firmwareSend(0U, 0U);
+    firmwareDelayMs(2U);
+}
+
+static void firmwareTypeByte(uint8_t imeMode, uint8_t value, uint8_t capsLockOn)
+{
+    if (imeMode == FW_IME_MODE_ALT_CODE) {
+        firmwareTypeAltCodeChar(value);
+    } else {
+        firmwareTypeKeycodeChar(value, capsLockOn);
+    }
+}
+
+static void firmwarePrepareWindowInput(uint8_t imeMode)
+{
+    if (imeMode == FW_IME_MODE_CAPS_LOCK) {
+        firmwarePrepareCapsEnglish();
+    } else if (!firmwareLedOn(FW_LED_NUM_LOCK)) {
+        firmwareSetLed(FW_LED_NUM_LOCK, FW_USAGE_NUM_LOCK, 1U);
+        firmwareDelayMs(60U);
+    }
+}
+
+static void firmwareTypeText(uint8_t imeMode, const __code uint8_t *text, uint16_t length)
 {
     uint16_t index;
-    for (index = 0; index < length; index++) {
-        firmwareTypeAltCodeChar(text[index]);
+    uint8_t capsLockOn = firmwareLedOn(FW_LED_CAPS_LOCK);
+
+    for (index = 0U; index < length && !actionAborted; index++) {
+        firmwareTypeByte(imeMode, text[index], capsLockOn);
     }
 }
 
-static void firmwareTypeAsciiAlt(const __code char *text)
+static void firmwareTypeAscii(uint8_t imeMode, const __code char *text)
 {
-    while (*text != 0) {
-        firmwareTypeAltCodeChar((uint8_t)(*text));
+    uint8_t capsLockOn = firmwareLedOn(FW_LED_CAPS_LOCK);
+
+    while (*text != 0 && !actionAborted) {
+        firmwareTypeByte(imeMode, (uint8_t)(*text), capsLockOn);
         text++;
-    }
-}
-
-static void firmwarePrepareTextInput(const FirmwareRequest *request)
-{
-    if (request->imeMode == FW_IME_MODE_ALT_CODE) {
-        if (!firmwareNumLockOn()) {
-            firmwareTapUsage(FW_USAGE_NUM_LOCK);
-            firmwareWaitLed(FW_LED_NUM_LOCK, 1, 500);
-        }
-    } else {
-        firmwarePrepareCapsEnglish();
-    }
-}
-
-static void firmwareTypeTextForMode(const FirmwareRequest *request, const __code uint8_t *text, uint16_t length)
-{
-    if (request->imeMode == FW_IME_MODE_ALT_CODE) {
-        firmwareTypeTextAlt(text, length);
-    } else {
-        firmwareTypeText(text, length, firmwareCapsLockOn());
-    }
-}
-
-static void firmwareTypeAsciiForMode(const FirmwareRequest *request, const __code char *text)
-{
-    if (request->imeMode == FW_IME_MODE_ALT_CODE) {
-        firmwareTypeAsciiAlt(text);
-    } else {
-        firmwareTypeAscii(text, firmwareCapsLockOn());
-    }
-}
-
-static void firmwareRestoreCaps(uint8_t initiallyOn)
-{
-    if (firmwareCapsLockOn() != initiallyOn) {
-        firmwareTap(KEY_CAPS_LOCK);
-        firmwareWaitLed(FW_LED_CAPS_LOCK, initiallyOn, 500);
-    }
-}
-
-static void firmwareRestoreNumLock(uint8_t initiallyOn)
-{
-    if (firmwareNumLockOn() != initiallyOn) {
-        firmwareTapUsage(FW_USAGE_NUM_LOCK);
-        firmwareWaitLed(FW_LED_NUM_LOCK, initiallyOn, 500);
     }
 }
 
 static void firmwareOpenWindowsRun(void)
 {
-    Keyboard_press(KEY_LEFT_GUI);
-    firmwareDelayMs(20);
-    Keyboard_press((uint8_t)'r');
-    firmwareDelayMs(20);
-    Keyboard_release((uint8_t)'r');
-    firmwareDelayMs(20);
-    Keyboard_release(KEY_LEFT_GUI);
-    firmwareDelayMs(60);
+    firmwareSend(KEY_MOD_LGUI, 0U);
+    firmwareDelayMs(15U);
+    firmwareSend(KEY_MOD_LGUI, FW_USAGE_R);
+    firmwareDelayMs(25U);
+    firmwareSend(KEY_MOD_LGUI, 0U);
+    firmwareDelayMs(15U);
+    firmwareSend(0U, 0U);
+    firmwareDelayMs(600U);
 }
 
 void FirmwareActions_RunOnce(void)
@@ -239,63 +259,66 @@ void FirmwareActions_RunOnce(void)
     uint8_t capsInitiallyOn;
     uint8_t numLockInitiallyOn;
 
+    actionAborted = 0U;
     FirmwareConfig_Read(&request);
 
-    /* Leave the host time to finish binding the keyboard after enumeration. */
-    firmwareDelayMs(1700);
-    Keyboard_releaseAll();
-    capsInitiallyOn = firmwareCapsLockOn();
-    numLockInitiallyOn = firmwareNumLockOn();
+    /* Wait for Windows kbdhid binding (LED sync) before injecting keystrokes. */
+    firmwareWaitInitialLed(2000U);
+    if (actionAborted || !Keyboard_releaseAll()) {
+        (void)Keyboard_releaseAll();
+        return;
+    }
+
+    capsInitiallyOn = firmwareLedOn(FW_LED_CAPS_LOCK);
+    numLockInitiallyOn = firmwareLedOn(FW_LED_NUM_LOCK);
+
+    /* NumLock is global on Windows; prepare it before Win+R so it never
+     * disturbs Run-box selection or repeats across windows. */
+    if (request.imeMode == FW_IME_MODE_ALT_CODE) {
+        firmwarePrepareWindowInput(FW_IME_MODE_ALT_CODE);
+    }
 
     firmwareOpenWindowsRun();
 
     if (request.action == FW_ACTION_SCRIPT) {
-        firmwareDelayMs(500);
         if (request.length <= FW_RUN_COMMAND_LIMIT) {
-            /* HTA must run on Windows 7 even without PowerShell. Both command
-             * forms fit in the Run box at this length. */
-            firmwarePrepareTextInput(&request);
-            firmwareTypeTextForMode(&request, request.data, request.length);
-            firmwareDelayMs(250);
-            firmwareTap(KEY_RETURN);
+            /* Short HTA (mshta ...) and short PS1 commands run straight from
+             * Win+R without opening an extra console window. */
+            firmwarePrepareWindowInput(request.imeMode);
+            firmwareTypeText(request.imeMode, request.data, request.length);
+            firmwareDelayMs(150U);
+            firmwareTapControl(FW_USAGE_ENTER);
         } else {
-            /* Win+R truncates longer input. HTA uses cmd so Windows 7 does not
-             * depend on PowerShell; PS1 uses the PowerShell host it already
-             * needs. Reapply the input-mode preparation after the new window
-             * opens because the IME may remember a different state per window. */
-            if (request.format == FW_FORMAT_HTA) {
-                firmwarePrepareTextInput(&request);
-                firmwareTypeAsciiForMode(&request, firmwareCmd);
-                firmwareDelayMs(150);
-                firmwareTap(KEY_RETURN);
-                firmwareDelayMs(1500);
-            } else {
-                firmwarePrepareTextInput(&request);
-                firmwareTypeAsciiForMode(&request, firmwarePowerShell);
-                firmwareDelayMs(150);
-                firmwareTap(KEY_RETURN);
-                firmwareDelayMs(3000);
-            }
-            firmwarePrepareTextInput(&request);
-            firmwareTypeTextForMode(&request, request.data, request.length);
-            firmwareDelayMs(300);
-            firmwareTap(KEY_RETURN);
+            /* Commands over 255 bytes exceed Win+R's limit. Both long HTA and
+             * long PS1 commands launch cleanly from cmd.exe (8,191-char limit
+             * on Windows 7/8/10/11), avoiding slow interactive PowerShell
+             * startup and PSReadLine input-dropping quirks. */
+            firmwarePrepareWindowInput(request.imeMode);
+            firmwareTypeAscii(request.imeMode, firmwareCmd);
+            firmwareDelayMs(100U);
+            firmwareTapControl(FW_USAGE_ENTER);
+            firmwareDelayMs(1500U);
+            firmwarePrepareWindowInput(request.imeMode);
+            firmwareTypeText(request.imeMode, request.data, request.length);
+            firmwareDelayMs(200U);
+            firmwareTapControl(FW_USAGE_ENTER);
         }
     } else {
-        firmwareDelayMs(500);
-        firmwarePrepareTextInput(&request);
-        firmwareTypeAsciiForMode(&request, firmwareDefaultUrl);
-        firmwareDelayMs(350);
-        firmwareTap(KEY_RETURN);
+        firmwarePrepareWindowInput(request.imeMode);
+        firmwareTypeAscii(request.imeMode, firmwareDefaultUrl);
+        firmwareDelayMs(150U);
+        firmwareTapControl(FW_USAGE_ENTER);
     }
 
-    firmwareDelayMs(500);
-    if (request.imeMode == FW_IME_MODE_CAPS_LOCK) {
-        firmwareRestoreCaps(capsInitiallyOn);
-    } else {
-        firmwareRestoreNumLock(numLockInitiallyOn);
+    firmwareDelayMs(300U);
+    if (!actionAborted) {
+        if (request.imeMode == FW_IME_MODE_CAPS_LOCK) {
+            firmwareSetLed(FW_LED_CAPS_LOCK, FW_USAGE_CAPS_LOCK, capsInitiallyOn);
+        } else {
+            firmwareSetLed(FW_LED_NUM_LOCK, FW_USAGE_NUM_LOCK, numLockInitiallyOn);
+        }
     }
-    Keyboard_releaseAll();
+    (void)Keyboard_releaseAll();
 }
 
 #if defined(__SDCC)

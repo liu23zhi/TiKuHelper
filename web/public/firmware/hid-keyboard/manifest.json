@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "firmwareVersion": "2026.12.28.4",
+  "firmwareVersion": "2026.12.28.5",
   "imageFile": "HidKeyboard.bin",
   "imageSize": 14336,
-  "imageSha256": "92305fcf737407c213443218d21f645432a2431de7100c62250468a3dd47479b",
+  "imageSha256": "f5546564ef9bff1f50d87499f0307cc13538153357e25a6b8cdbbebe3fb313e1",
   "codeLimit": 9216,
   "runCommandLimit": 255,
   "config": {
