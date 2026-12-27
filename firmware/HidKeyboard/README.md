@@ -75,7 +75,7 @@ Feature Report 固定 8 字节，Report ID `0`：
 | 应答 | `status, seq, tokenLo, tokenHi, receivedLo, receivedHi, opEcho, protocolVersion` |
 
 - `op`：`1` INFO、`2` BEGIN、`3` DATA、`4` COMMIT、`5` CANCEL。
-- BEGIN 的 `p0..p3` 为记录总长（小端）、flags、保留字节；flags bit0 表示已确认 CH552 的 VCC 实际为 5V。记录总长必须为 4 的倍数，网页会在记录末尾补 `0xFF`，因此 DATA 每帧固定携带 4 字节。
+- BEGIN 的 `p0..p3` 为记录总长（小端）、flags、保留字节；flags bit0 是固件写入使能位，网页自动置 1。记录总长必须为 4 的倍数，网页会在记录末尾补 `0xFF`，因此 DATA 每帧固定携带 4 字节。
 - DATA 写入 4 字节配置记录，设备按顺序写入配置区，`received` 表示已处理的记录字节数。
 - COMMIT 要求已接收长度等于 BEGIN 长度，并使用配置记录自身的 CRC-16/CCITT、动作/格式/长度校验和逐字读回做最终检查。
 - 设备维护 16 位 token 和递增 sequence；空闲会话 30 秒超时。状态码为 OK、FRAME、BUSY、ORDER、CONTENT、FLASH_ERROR、POWER、CHIP。
@@ -121,7 +121,7 @@ cl /nologo /W3 /TC /DHOST_TEST /Ifirmware/HidKeyboard /Ifirmware/HidKeyboard/tes
 firmware_update_hid_test.exe
 ```
 
-测试用内存映射替代配置 Flash，并以测试桩提供配置记录校验；覆盖 5V 确认、BEGIN/BUSY、token 与顺序、分帧写入、COMMIT、写失败、读回失败、超时、CANCEL、非 CH552 芯片和未知操作。该测试不链接真实 CH552 的工具链或硬件。
+测试用内存映射替代配置 Flash，并以测试桩提供配置记录校验；覆盖写入使能位缺失、BEGIN/BUSY、token 与顺序、分帧写入、COMMIT、写失败、读回失败、超时、CANCEL、非 CH552 芯片和未知操作。该测试不链接真实 CH552 的工具链或硬件。
 
 ## 网页使用
 
@@ -153,7 +153,7 @@ firmware_update_hid_test.exe
 1. **确认芯片和固件匹配**：只用于 CH552。不要把本站点镜像烧到 CH551、CH554 或其他芯片。使用 Arduino CLI 时保持 `usb_settings=user148,bootloader_pin=p36` 与本板配置一致。
 2. **首次连接应用设备**：应用模式 `1209:C55D` 使用系统 HID 驱动。浏览器弹出的 WebHID 选择器只会列出带 `0xFF52/1` 厂商集合的新版固件；旧固件需要先按上面的首次安装步骤烧录 BIN。
 3. **保留 bootloader**：镜像大小固定 `0x3800`，程序代码必须在 `0x2400` 前结束。构建脚本会检查代码边界，手动构建后也要确认编译输出的代码大小。
-4. **供电和写入**：只有确认 CH552 的 VCC 实际为 5V 时才写入配置 Flash。写入期间不要拔线或断电；每帧写入都会读回，失败时网页会显示状态并结束会话。
+4. **供电和写入**：CH552 配置 Flash 写入要求稳定的 5V 供电。页面自动发送写入使能位，不显示单独的确认勾选。写入期间不要拔线或断电；每帧写入都会读回，失败时网页会显示状态并结束会话。
 5. **浏览器和页面**：使用桌面版 Chrome/Edge，页面需为 HTTPS 或 localhost。网页只依赖 WebHID。
 6. **重新插拔**：WebHID 更新不会自动重启设备；写入成功后重新插拔，新动作会在下一次上电执行。保持桌面可用，避免按键输入落到其他程序。
 7. **长命令耗时**：Alt 码兼容模式逐字发送，长命令耗时较长；默认网站模式会打开 `https://tiku.zelly.cn`，长命令模式会打开 `Win+R`、`cmd` 或 PowerShell 窗口。

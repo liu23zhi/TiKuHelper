@@ -122,16 +122,6 @@
         Alt 码模式逐个字符发送，长命令较慢；需要目标窗口支持 Alt+小键盘码。CapsLock 模式更快，仅适合微软拼音等支持 CapsLock 切换英文的输入法。Windows 7 或第三方输入法建议保持 Alt 码模式。
       </p>
 
-      <label class="firmware-supply">
-        <input
-          v-model="supplyConfirmed"
-          type="checkbox"
-          :disabled="busy || completed"
-          data-firmware-supply
-        />
-        <span>已确认板卡 CH552 的 VCC 实际为 5V，允许写入配置 Flash</span>
-      </label>
-
       <div v-if="bundleError" class="firmware-error" role="alert">
         {{ bundleError }}
         <button type="button" class="firmware-link" :disabled="busy || bundleLoading" @click="loadBundle">重试读取固件</button>
@@ -183,7 +173,7 @@
           <li>重新插拔设备回到正常模式，再打开本页点击「更新固件到辅助设备」。网页会通过 WebHID 设备选择器请求访问带厂商集合的 CH552。</li>
           <li>在线路径写入的是当前动作和长命令配置；完整键盘应用代码升级使用同一 BIN 下载路径完成。</li>
         </ol>
-        <p>只有确认 CH552 的 VCC 实际为 5V 时才写入 Flash。配置写入成功后需要重新插拔设备，新动作在下一次上电时执行。</p>
+        <p>配置写入成功后需要重新插拔设备，新动作在下一次上电时执行。</p>
       </details>
     </div>
   </a-modal>
@@ -219,7 +209,6 @@ const bundleLoading = ref(false)
 const bundleError = ref('')
 const actionError = ref('')
 const notification = ref('')
-const supplyConfirmed = ref(false)
 const phase = ref('idle')
 const completed = ref(false)
 const progressPercent = ref(0)
@@ -255,7 +244,7 @@ const browserMessage = computed(() => {
   if (!navigator.hid) return '当前浏览器没有 WebHID，请使用桌面版 Chrome 或 Edge'
   return ''
 })
-const canStart = computed(() => !busy.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value && supplyConfirmed.value)
+const canStart = computed(() => !busy.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value)
 const canDownload = computed(() => !busy.value && !bundleLoading.value && Boolean(bundle.value) && !commandError.value)
 const primaryLabel = computed(() => {
   if (completed.value) return '已完成'
@@ -321,7 +310,6 @@ async function loadBundle() {
 function setMode(next) {
   if (busy.value || next === mode.value) return
   mode.value = next
-  supplyConfirmed.value = false
   resetOutcome()
 }
 
@@ -330,21 +318,18 @@ function changeScript(value) {
   selectedScriptId.value = value
   const script = currentScript.value
   if (script && !script[selectedFormat.value]) selectedFormat.value = script.ps1 ? 'ps1' : (script.hta ? 'hta' : 'ps1')
-  supplyConfirmed.value = false
   resetOutcome()
 }
 
 function setFormat(next) {
   if (busy.value || !currentScript.value?.[next]) return
   selectedFormat.value = next
-  supplyConfirmed.value = false
   resetOutcome()
 }
 
 function changeImeMode(next) {
   if (busy.value || !Object.prototype.hasOwnProperty.call(HID_FIRMWARE_LAYOUT.imeModes, next)) return
   imeMode.value = next
-  supplyConfirmed.value = false
   resetOutcome()
 }
 
@@ -400,7 +385,6 @@ async function connectAndUpdate() {
     phase.value = 'flashing'
     actionError.value = ''
     await writeKeyboardRecord(device, record, {
-      supplyConfirmed: supplyConfirmed.value,
       onProgress: event => {
         if (token === operationToken) handleProgress(event)
       },
@@ -444,7 +428,6 @@ async function resetForOpen() {
   bundle.value = null
   bundleError.value = ''
   bundleLoading.value = false
-  supplyConfirmed.value = false
   resetOutcome()
   imeMode.value = HID_FIRMWARE_LAYOUT.defaultImeMode
   chooseDefaultSelection()
@@ -463,7 +446,6 @@ watch(() => props.open, (open) => {
 watch(() => props.scripts, () => {
   if (!props.open || busy.value) return
   syncMenu()
-  supplyConfirmed.value = false
   resetOutcome()
 }, { deep: true })
 </script>
@@ -485,8 +467,6 @@ watch(() => props.scripts, () => {
 .firmware-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .firmware-link { padding: 0; border: 0; background: transparent; color: var(--primary); cursor: pointer; text-decoration: underline; }
 .firmware-requirements { margin-top: 2px; font-size: 12px; }
-.firmware-supply { display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; line-height: 1.5; }
-.firmware-supply input { margin-top: 3px; }
 .firmware-driver-help { padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius-control); color: var(--text-muted); font-size: 12px; line-height: 1.7; }
 .firmware-driver-help summary { cursor: pointer; color: var(--text); font-weight: 600; }
 .firmware-driver-help ol { margin: 8px 0 0; padding-left: 20px; }

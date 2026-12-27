@@ -135,7 +135,6 @@ test('writeKeyboardRecord sends padded 4-byte data frames and commits the sessio
   const record = Uint8Array.from({ length: 18 }, (_, index) => index)
   const progress = []
   const result = await writeKeyboardRecord(device, record, {
-    supplyConfirmed: true,
     token: 0x1234,
     sequence: 7,
     onProgress: event => progress.push(event.phase),
@@ -157,7 +156,6 @@ test('writeKeyboardRecord handles the maximum 5,120-byte padded configuration re
   const length = HID_FIRMWARE_LAYOUT.config.headerSize + HID_FIRMWARE_LAYOUT.config.maxCommandBytes
   const record = new Uint8Array(length).fill(0x41)
   const result = await writeKeyboardRecord(device, record, {
-    supplyConfirmed: true,
     token: 0x4242,
     sequence: 1,
   })
@@ -167,23 +165,17 @@ test('writeKeyboardRecord handles the maximum 5,120-byte padded configuration re
   assert.equal(device.frames.at(-1)[0], OPS.commit)
 })
 
-test('writeKeyboardRecord requires the 5V confirmation before opening a session', async () => {
-  const device = new FakeUpdater()
-  await assert.rejects(writeKeyboardRecord(device, new Uint8Array(16), { supplyConfirmed: false }), /5V/)
-  assert.deepEqual(device.frames, [])
-})
-
-test('writeKeyboardRecord maps device power and protocol errors', async () => {
+test('writeKeyboardRecord maps device write-refused and protocol errors', async () => {
   const device = new FakeUpdater()
   device.forceStatus = STATUS.power
   await assert.rejects(
-    writeKeyboardRecord(device, new Uint8Array(16), { supplyConfirmed: true, token: 9, sequence: 1 }),
-    /5V/,
+    writeKeyboardRecord(device, new Uint8Array(16), { token: 9, sequence: 1 }),
+    /设备未接受配置写入/,
   )
   const old = new FakeUpdater()
   old.protocol = 0
   await assert.rejects(
-    writeKeyboardRecord(old, new Uint8Array(16), { supplyConfirmed: true, token: 9, sequence: 1 }),
+    writeKeyboardRecord(old, new Uint8Array(16), { token: 9, sequence: 1 }),
     /协议/,
   )
 })

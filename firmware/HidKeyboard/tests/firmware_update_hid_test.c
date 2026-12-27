@@ -155,7 +155,7 @@ static void testInfoAndBegin(void)
     check(reply.protocol == FW_UPDATER_PROTOCOL_VERSION, "INFO protocol version");
 
     reply = begin(20U, 0x1234U, 0U);
-    check(reply.status == ST_POWER, "BEGIN without 5V confirmation");
+    check(reply.status == ST_POWER, "BEGIN without write-enable flag");
 
     reply = begin(20U, 0x1234U, 1U);
     check(reply.status == ST_OK && reply.received == 0U, "BEGIN success");

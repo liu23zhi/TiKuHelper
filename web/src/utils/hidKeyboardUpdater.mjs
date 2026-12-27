@@ -24,7 +24,7 @@ const STATUS_MESSAGES = Object.freeze({
   [STATUS.order]: '配置写入顺序错误或会话已超时',
   [STATUS.content]: '配置内容校验未通过',
   [STATUS.flash]: '配置写入或读回校验失败',
-  [STATUS.power]: '尚未确认芯片供电为 5V',
+  [STATUS.power]: '设备未接受配置写入',
   [STATUS.chip]: '芯片型号不是 CH552，已停止写入',
 })
 
@@ -173,11 +173,11 @@ export class KeyboardUpdaterSession {
     return this.exchange(OPS.info, new Uint8Array(4), { token: 0, timeoutMs: this.timeoutMs })
   }
 
-  async begin(paddedLength, supplyConfirmed) {
-    if (!supplyConfirmed) throw new Error('请先确认板卡 CH552 的 VCC 实际为 5V')
+  async begin(paddedLength) {
     const payload = new Uint8Array(4)
     payload[0] = paddedLength & 0xff
     payload[1] = (paddedLength >> 8) & 0xff
+    // The firmware still requires bit 0 of BEGIN; the page sets it automatically.
     payload[2] = 1
     return this.exchange(OPS.begin, payload, { expectedReceived: 0, timeoutMs: this.timeoutMs })
   }
@@ -203,9 +203,6 @@ export async function writeKeyboardRecord(device, record, options = {}) {
   if (record.length < CONFIG.headerSize || record.length > maxRecordLength) {
     throw new Error('配置记录长度超出设备容量')
   }
-  if (options.supplyConfirmed !== true) {
-    throw new Error('请先确认板卡 CH552 的 VCC 实际为 5V')
-  }
   const paddedLength = (record.length + 3) & ~3
   const padded = new Uint8Array(paddedLength).fill(0xff)
   padded.set(record)
@@ -217,7 +214,7 @@ export async function writeKeyboardRecord(device, record, options = {}) {
   }
   try {
     await session.info()
-    await session.begin(paddedLength, true)
+    await session.begin(paddedLength)
     begun = true
     notify({ phase: 'begin', done: 0, total: paddedLength })
     for (let offset = 0; offset < paddedLength; offset += 4) {
