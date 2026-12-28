@@ -3,7 +3,7 @@
         <header class="section-heading ai-section-heading">
           <div>
             <h2 :id="`${sectionId}-heading`">高级能力</h2>
-            <p class="section-description">设置模型轮次、联网搜索与网页读取预算。</p>
+            <p class="section-description">设置搜索预算、图片识别和上下文压缩。</p>
           </div>
           <a-button @click="$emit('view-capability')" :loading="searchEngineLoading">查看深度思考能力</a-button>
         </header>
@@ -93,10 +93,16 @@
         <div class="hint">默认 0 元。每次成功完成网页读取都会单独写入一条账单，单价为 0 时也保留 0 元明细；失败调用只进入诊断。</div>
       </a-form-item>
 
+      <a-divider orientation="left" class="full-width">图片识别</a-divider>
+      <a-form-item label="答题时辅助 OCR" :html-for="`${sectionId}-imageOCREnabled`">
+        <a-switch :id="`${sectionId}-imageOCREnabled`" :checked="formValue.imageOCREnabled" @update:checked="updateField('imageOCREnabled', $event)" />
+        <div class="hint">默认关闭，题图直接交给多模态模型。开启并配置有效的 UApiPro 密钥后，服务器还会将未命中缓存的题图发给 UApiPro 识别，供模型参考。此开关不影响手动测试和批量识别。</div>
+      </a-form-item>
+
       <a-form-item label="图片 OCR 单价（元/次）" :html-for="`${sectionId}-imageOCRPricePerCall`">
         <a-input-number :id="`${sectionId}-imageOCRPricePerCall`" :value="formValue.imageOCRPricePerCall" @update:value="updateField('imageOCRPricePerCall', $event)" :min="0" :precision="6" :step="0.01" style="width: 180px" />
         <span class="unit-label">元 / 次</span>
-        <div class="hint">默认 0 元。配置有效 UAPI 密钥后，服务器下载题图并上传 OCR，原图仍发送给视觉模型。成功 OCR 在单价为 0 时也保留 0 元明细，失败只进入诊断；测试须明确发起。</div>
+        <div class="hint">答题时每张成功识别的图片单独计费，命中缓存也计费。默认 0 元，仍保留账单明细。识别失败仅记录诊断信息。</div>
       </a-form-item>
 
       <a-divider orientation="left" class="full-width">上下文压缩</a-divider>

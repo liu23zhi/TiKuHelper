@@ -486,6 +486,12 @@ func (e *aiResponsesUpstreamError) Unwrap() error { return errors.ErrTargetServe
 var aiSearchURLPattern = regexp.MustCompile(`https?://[A-Za-z0-9][A-Za-z0-9._~:/?@!$&'()*+,;=%-]*`)
 
 const maxAISearchAttachmentBytes = 8 * 1024 * 1024
+
+// 允许题干和四个选项分别达到单图上限。小图和失败下载也占用预算，
+// 避免大量微小或无效链接触发无界请求。并发度与可发送图数无关。
+const aiSearchAttachmentBudget = 48 << 20
+const aiSearchMinAttachmentCost = 128 << 10
+
 const aiSearchAttachmentTimeout = 60 * time.Second
 const aiSearchFirstTokenTimeout = 5 * time.Minute
 
@@ -905,7 +911,7 @@ func buildAISearchPromptParts(req model.SearchRequest, httpClient *http.Client) 
 		Text: buildAISearchPrompt(req),
 	}}
 	attachmentURLs := extractAISearchURLs(req)
-	attachmentParts, loadedImageURLs := downloadAISearchAttachmentPartsWithImageURLs(httpClient, attachmentURLs)
+	attachmentParts, loadedImageURLs := downloadAISearchAttachmentPartsWithImageURLs(context.Background(), httpClient, attachmentURLs)
 	parts = append(parts, attachmentParts...)
 	if len(loadedImageURLs) > 0 {
 		var references strings.Builder
@@ -926,19 +932,17 @@ func (in *ChatGptClient) buildAISearchPromptPartsWithOCR(ctx context.Context, re
 func (in *ChatGptClient) buildAISearchPromptPartsWithOCRDetailed(ctx context.Context, req model.SearchRequest, httpClient *http.Client) ([]openAIContentPart, []AIOCRCallUsage, []AIAttachmentDiagnostic) {
 	parts := []openAIContentPart{{Type: "text", Text: buildAISearchPrompt(req)}}
 	urls := extractAISearchURLs(req)
-	attachments, diagnostics := downloadAISearchAttachmentResultsDetailed(httpClient, urls)
-	sentIndex := 1
-	for _, attachment := range attachments {
+	return in.appendAISearchAttachments(ctx, parts, httpClient, urls)
+}
+
+// 普通答题、原生工具与 MCP 共用相同的附件顺序、预算及可选 OCR。
+func (in *ChatGptClient) appendAISearchAttachments(ctx context.Context, parts []openAIContentPart, client *http.Client, urls []string) ([]openAIContentPart, []AIOCRCallUsage, []AIAttachmentDiagnostic) {
+	attachments, diagnostics := downloadAISearchAttachmentResultsDetailed(ctx, client, urls, aiSearchAttachmentBudget)
+	for i, attachment := range attachments {
 		parts = append(parts, attachment.part)
-		for index := range diagnostics {
-			if diagnostics[index].SourceIndex == attachment.sourceIndex {
-				diagnostics[index].SentIndex = sentIndex
-				break
-			}
-		}
-		sentIndex++
+		diagnostics[attachment.sourceIndex-1].SentIndex = i + 1
 	}
-	if references := buildAISearchAttachmentReferences(urls, attachments); references != "" {
+	if references := buildAISearchAttachmentReferences(urls, attachments, diagnostics); references != "" {
 		parts = append(parts, openAIContentPart{Type: "text", Text: references})
 	}
 	ocrText, calls := in.runAISearchImageOCR(ctx, attachments)
@@ -961,7 +965,7 @@ type downloadedAISearchAttachment struct {
 // one or more downloads fail. The model still receives the text question and
 // every successful image, so a partial download never turns into a hard
 // no-answer path or silently remaps option C to option B.
-func buildAISearchAttachmentReferences(urls []string, attachments []downloadedAISearchAttachment) string {
+func buildAISearchAttachmentReferences(urls []string, attachments []downloadedAISearchAttachment, diagnostics []AIAttachmentDiagnostic) string {
 	if len(urls) == 0 {
 		return ""
 	}
@@ -979,7 +983,7 @@ func buildAISearchAttachmentReferences(urls []string, attachments []downloadedAI
 	}
 	var references strings.Builder
 	if len(imageURLs) > 0 {
-		references.WriteString("图片对应关系（视觉图片按成功下载顺序提供，图号沿用原题顺序；缺失图片不应阻止作答）：")
+		references.WriteString("图片对应关系（视觉图片按成功下载顺序提供，图号沿用原题顺序；请直接看图核对题干和各选项，缺失图片不应阻止作答）：")
 	} else {
 		references.WriteString("附件状态说明（未提供视觉图片；缺失图片不应阻止作答）：")
 	}
@@ -994,10 +998,14 @@ func buildAISearchAttachmentReferences(urls []string, attachments []downloadedAI
 			continue
 		}
 		missing++
+		if index < len(diagnostics) && diagnostics[index].FailureCode == "attachment_budget" {
+			fmt.Fprintf(&references, "\n图%s超出附件预算，未发送：%s", formatAISearchImageIndex(index+1), address)
+			continue
+		}
 		fmt.Fprintf(&references, "\n图%s下载失败：%s（请结合题干和其他可见图片继续作答）", formatAISearchImageIndex(index+1), address)
 	}
 	if missing > 0 {
-		fmt.Fprintf(&references, "\n共有%d张图片未成功下载；不要仅因缺图返回不确定，除非现有文字和图片确实不足以判断。", missing)
+		fmt.Fprintf(&references, "\n共有%d张图片未提供；不要仅因缺图返回不确定，除非现有文字和图片确实不足以判断。", missing)
 	}
 	return references.String()
 }
@@ -1108,13 +1116,7 @@ func (in *ChatGptClient) TestImageOCR(ctx context.Context, address string) (stri
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	bounded := *in.getAttachmentHTTPClient().GetClient()
-	transport := bounded.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	bounded.Transport = aiToolContextTransport{ctx: ctx, base: transport}
-	attachment, diagnostic, ok := downloadAISearchAttachmentDetailed(&bounded, address, 1)
+	attachment, diagnostic, ok := downloadAISearchAttachmentWithContext(ctx, in.getAttachmentHTTPClient().GetClient(), address, 1)
 	debug.Usage.Attachments = append(debug.Usage.Attachments, diagnostic)
 	if !ok {
 		return "", debug, fmt.Errorf("图片下载失败")
@@ -1136,105 +1138,68 @@ func (in *ChatGptClient) TestImageOCR(ctx context.Context, address string) (stri
 // downloadAISearchAttachmentParts 并发下载题目配图，同时保持原有顺序，
 // 避免多张公式图串行下载把单次搜题的耗时叠加到几十秒。
 func downloadAISearchAttachmentParts(httpClient *http.Client, attachmentURLs []string) []openAIContentPart {
-	parts, _ := downloadAISearchAttachmentPartsWithImageURLs(httpClient, attachmentURLs)
+	parts, _ := downloadAISearchAttachmentPartsWithImageURLs(context.Background(), httpClient, attachmentURLs)
 	return parts
 }
 
 // Retain source URLs only for image parts actually delivered to the model.
-func downloadAISearchAttachmentPartsWithImageURLs(httpClient *http.Client, attachmentURLs []string) ([]openAIContentPart, []string) {
-	if httpClient == nil || len(attachmentURLs) == 0 {
-		return nil, nil
-	}
-
-	type attachmentResult struct {
-		index int
-		part  openAIContentPart
-		ok    bool
-	}
-
-	semaphore := make(chan struct{}, aiSearchMaxConcurrentAttachments)
-	results := make(chan attachmentResult, len(attachmentURLs))
-	var wg sync.WaitGroup
-
-	for index, attachmentURL := range attachmentURLs {
-		wg.Add(1)
-		go func(index int, attachmentURL string) {
-			defer wg.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-
-			part, ok := downloadAISearchAttachmentPart(httpClient, attachmentURL)
-			results <- attachmentResult{index: index, part: part, ok: ok}
-		}(index, attachmentURL)
-	}
-
-	wg.Wait()
-	close(results)
-
-	ordered := make([]attachmentResult, len(attachmentURLs))
-	for result := range results {
-		ordered[result.index] = result
-	}
-
-	parts := make([]openAIContentPart, 0, len(attachmentURLs))
-	loadedImageURLs := make([]string, 0, len(attachmentURLs))
-	for _, result := range ordered {
-		if !result.ok {
-			continue
-		}
-		parts = append(parts, result.part)
-		if result.part.Type == "image_url" && result.part.ImageURL != nil && strings.TrimSpace(result.part.ImageURL.URL) != "" {
-			loadedImageURLs = append(loadedImageURLs, attachmentURLs[result.index])
+func downloadAISearchAttachmentPartsWithImageURLs(ctx context.Context, httpClient *http.Client, attachmentURLs []string) ([]openAIContentPart, []string) {
+	attachments, _ := downloadAISearchAttachmentResultsDetailed(ctx, httpClient, attachmentURLs, aiSearchAttachmentBudget)
+	var parts []openAIContentPart
+	var loadedImageURLs []string
+	for _, item := range attachments {
+		parts = append(parts, item.part)
+		if item.part.Type == "image_url" && item.part.ImageURL != nil && strings.TrimSpace(item.part.ImageURL.URL) != "" {
+			loadedImageURLs = append(loadedImageURLs, item.sourceURL)
 		}
 	}
 	return parts, loadedImageURLs
 }
 
-// downloadAISearchAttachmentResults keeps the successful source URL together
-// with the downloaded bytes. This prevents a failed middle image from making
-// the remaining image references point at the wrong visual attachment.
-func downloadAISearchAttachmentResults(httpClient *http.Client, attachmentURLs []string) []downloadedAISearchAttachment {
-	attachments, _ := downloadAISearchAttachmentResultsDetailed(httpClient, attachmentURLs)
-	return attachments
-}
-
-func downloadAISearchAttachmentResultsDetailed(httpClient *http.Client, attachmentURLs []string) ([]downloadedAISearchAttachment, []AIAttachmentDiagnostic) {
-	if httpClient == nil || len(attachmentURLs) == 0 {
+func downloadAISearchAttachmentResultsDetailed(ctx context.Context, client *http.Client, urls []string, budget int) ([]downloadedAISearchAttachment, []AIAttachmentDiagnostic) {
+	if client == nil || len(urls) == 0 {
 		return nil, nil
 	}
-	type attachmentResult struct {
-		index      int
-		item       downloadedAISearchAttachment
-		diagnostic AIAttachmentDiagnostic
-		ok         bool
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	semaphore := make(chan struct{}, aiSearchMaxConcurrentAttachments)
-	results := make(chan attachmentResult, len(attachmentURLs))
-	var wg sync.WaitGroup
-	for index, address := range attachmentURLs {
-		wg.Add(1)
-		go func(index int, address string) {
-			defer wg.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-			item, diagnostic, ok := downloadAISearchAttachmentDetailed(httpClient, address, index+1)
-			results <- attachmentResult{index: index, item: item, diagnostic: diagnostic, ok: ok}
-		}(index, address)
-	}
-	wg.Wait()
-	close(results)
-	ordered := make([]attachmentResult, len(attachmentURLs))
-	for item := range results {
-		ordered[item.index] = item
-	}
-	attachments := make([]downloadedAISearchAttachment, 0, len(attachmentURLs))
-	diagnostics := make([]AIAttachmentDiagnostic, len(attachmentURLs))
-	for index, item := range ordered {
-		diagnostics[index] = item.diagnostic
-		if item.ok {
-			item.item.sourceIndex = index + 1
-			attachments = append(attachments, item.item)
+	var attachments []downloadedAISearchAttachment
+	diagnostics := make([]AIAttachmentDiagnostic, len(urls))
+	// 按原题顺序分批扣减预算，避免先完成的选项抢占题干额度，
+	// 同时只保留一批待判定的图片。每张按下载与预处理后较大者计算。
+	for start := 0; start < len(urls); {
+		n := min(aiSearchMaxConcurrentAttachments, len(urls)-start, budget/aiSearchMinAttachmentCost)
+		if n == 0 || ctx.Err() != nil {
+			code := "attachment_budget"
+			if ctx.Err() != nil {
+				code = "canceled"
+			}
+			for i := start; i < len(urls); i++ {
+				diagnostics[i] = AIAttachmentDiagnostic{SourceIndex: i + 1, DownloadStatus: "skipped", FailureCode: code}
+			}
+			break
 		}
+		batch := make([]downloadedAISearchAttachment, n)
+		var wg sync.WaitGroup
+		for j := range n {
+			wg.Go(func() {
+				i := start + j
+				batch[j], diagnostics[i], _ = downloadAISearchAttachmentWithContext(ctx, client, urls[i], i+1)
+			})
+		}
+		wg.Wait()
+		for j, item := range batch {
+			d := &diagnostics[start+j]
+			cost := max(aiSearchMinAttachmentCost, d.DownloadedBytes, d.PreparedBytes)
+			if cost > budget && d.DownloadStatus == "success" {
+				d.DownloadStatus, d.FailureCode = "skipped", "attachment_budget"
+			}
+			budget = max(0, budget-cost)
+			if d.DownloadStatus == "success" {
+				attachments = append(attachments, item)
+			}
+		}
+		start += n
 	}
 	return attachments, diagnostics
 }
@@ -1299,6 +1264,10 @@ func downloadAISearchAttachment(httpClient *http.Client, attachmentURL string) (
 }
 
 func downloadAISearchAttachmentDetailed(httpClient *http.Client, attachmentURL string, sourceIndex int) (downloadedAISearchAttachment, AIAttachmentDiagnostic, bool) {
+	return downloadAISearchAttachmentWithContext(context.Background(), httpClient, attachmentURL, sourceIndex)
+}
+
+func downloadAISearchAttachmentWithContext(ctx context.Context, httpClient *http.Client, attachmentURL string, sourceIndex int) (downloadedAISearchAttachment, AIAttachmentDiagnostic, bool) {
 	diagnostic := AIAttachmentDiagnostic{SourceIndex: sourceIndex, DownloadStatus: "error"}
 	if httpClient == nil {
 		diagnostic.FailureCode = "no_client"
@@ -1309,7 +1278,7 @@ func downloadAISearchAttachmentDetailed(httpClient *http.Client, attachmentURL s
 		diagnostic.FailureCode = "invalid_url"
 		return downloadedAISearchAttachment{}, diagnostic, false
 	}
-	httpReq, err := http.NewRequest(http.MethodGet, attachmentURL, nil)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, attachmentURL, nil)
 	if err != nil {
 		diagnostic.FailureCode = "request_error"
 		return downloadedAISearchAttachment{}, diagnostic, false
@@ -1334,6 +1303,7 @@ func downloadAISearchAttachmentDetailed(httpClient *http.Client, attachmentURL s
 		return downloadedAISearchAttachment{}, diagnostic, false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAISearchAttachmentBytes+1))
+	diagnostic.DownloadedBytes = len(body)
 	if err != nil || len(body) == 0 {
 		diagnostic.FailureCode = "read_error"
 		return downloadedAISearchAttachment{}, diagnostic, false
@@ -1345,7 +1315,6 @@ func downloadAISearchAttachmentDetailed(httpClient *http.Client, attachmentURL s
 
 	contentType := resolveAISearchAttachmentContentType(resp.Header.Values("Content-Type"), body)
 	diagnostic.OriginalContentType = contentType
-	diagnostic.DownloadedBytes = len(body)
 	switch {
 	case strings.HasPrefix(contentType, "image/"):
 		if dimensions, _, decodeErr := image.DecodeConfig(bytes.NewReader(body)); decodeErr == nil && (dimensions.Width <= 0 || dimensions.Height <= 0 || int64(dimensions.Width)*int64(dimensions.Height) > 40_000_000) {
