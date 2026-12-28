@@ -15,10 +15,19 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from migration import cli, legacy
-from migration.adapters import Blocked, Connection, Difference, connect
-from migration.adapters.catalog import Column, catalog, sqlite_destination
+from migration.adapters import Blocked, Connection, Database, Difference, connect
+from migration.adapters.catalog import (
+    OUTBOX_TABLE,
+    OUTBOX_TRIGGERS,
+    Column,
+    catalog,
+    mysql_grants,
+    mysql_has_privileges,
+    sqlite_destination,
+)
+from migration.outbox import check_target_permissions, create_queue, install_outbox, target_trigger_admin
 from migration.schema import MANIFEST, manifest, storage_type, validate
-from migration.transfer import check_table, convert, migrate, next_id, preflight, rows
+from migration.transfer import check_table, compare, convert, migrate, next_id, preflight, rows
 
 
 class TransferTests(unittest.TestCase):
@@ -297,6 +306,128 @@ api:
                 )
                 with self.assertRaisesRegex(Blocked, "触发器"):
                     validate(db)
+
+    def test_target_outbox_is_recreated_from_missing_partial_or_complete_source(self):
+        names = {t: t for t in manifest()}
+        for count in (None, 0, 1, 6):
+            with self.subTest(source_triggers=count):
+                source = self.database(f"source-{count}.db")
+                target = Connection("sqlite", str(self.dir / f"out-{count}.db"))
+                with connect(source, readonly=False) as db:
+                    if count is not None:
+                        create_queue(db, OUTBOX_TABLE)
+                        install_outbox(db, names, OUTBOX_TABLE)
+                        for name in list(OUTBOX_TRIGGERS)[count:]:
+                            db.run(f"DROP TRIGGER {name}")
+                        db.run("INSERT INTO tiku_index_changes(id,kind,row_id) VALUES(18000,'tiku',777)")
+                    db.run(
+                        "INSERT INTO system_settings(key,value) VALUES('tiku_index_namespace_v1','old'),"
+                        "('tiku_index_checkpoint_v1','old'),('tiku_index_rebuild_v1','old'),('jwt_secret','keep')"
+                    )
+                    db.run("INSERT INTO tiku(question,type,options,answer,hash) VALUES('existing',1,'[]','[]','q')")
+                    db.finish(commit=True)
+                before = Path(source.database).read_bytes()
+                with connect(source) as db, redirect_stderr(StringIO()):
+                    self.assertEqual(migrate(db, target, 500)["tiku"]["rows"], 1)
+                self.assertEqual(Path(source.database).read_bytes(), before)
+                with connect(target, readonly=False) as db:
+                    self.assertEqual(db.scalar("SELECT COUNT(*) FROM tiku_index_changes"), 0)
+                    self.assertEqual(db.run("SELECT key,value FROM system_settings"), [("jwt_secret", "keep")])
+                    db.run("UPDATE tiku SET question='write after migration' WHERE id=1")
+                    self.assertEqual(db.run("SELECT id,kind,row_id FROM tiku_index_changes"), [(1, "tiku", 1)])
+
+    def test_compare_checks_queue_structure_and_all_triggers(self):
+        target = Connection("sqlite", str(self.dir / "out.db"))
+        names = {t: t for t in manifest()}
+        with connect(self.source) as source, redirect_stderr(StringIO()):
+            migrate(source, target, 500)
+            with connect(target, readonly=False) as dest:
+                dest.run("INSERT INTO tiku_index_changes(kind,row_id) VALUES('tiku',123)")
+                # Ordinary verification is read-only and permits subsequent derived events.
+                compare(source, dest, names, 500)
+                with self.assertRaisesRegex(Difference, "发布前应为空"):
+                    compare(source, dest, names, 500, empty_queue=True)
+                dest.run("DROP TABLE tiku_index_changes")
+                with self.assertRaisesRegex(Difference, "缺少题库索引队列表"):
+                    compare(source, dest, names, 500)
+                dest.run("CREATE TABLE tiku_index_changes(id INTEGER PRIMARY KEY,kind text,row_id int)")
+                with self.assertRaisesRegex(Difference, "队列结构不一致"):
+                    compare(source, dest, names, 500)
+                dest.run("DROP TRIGGER tiku_es_evidence_delete")
+                with self.assertRaisesRegex(Difference, "tiku_es_evidence_delete"):
+                    compare(source, dest, names, 500)
+
+    def test_outbox_installation_failure_prevents_sqlite_publication(self):
+        target = Connection("sqlite", str(self.dir / "out.db"))
+        with (
+            connect(self.source) as source,
+            patch("migration.transfer.install_outbox", side_effect=Difference("权限不足")),
+            redirect_stderr(StringIO()),
+            self.assertRaisesRegex(Difference, "权限不足"),
+        ):
+            migrate(source, target, 500)
+        self.assertFalse(Path(target.database).exists())
+        self.assertEqual(list(self.dir.glob("__tiku_*")), [])
+
+    def test_trigger_admin_connection_must_match_target(self):
+        target = Connection.parse("mysql://app:app-secret@target/db?tls=true&loc=UTC")
+        admin = Connection.parse("mariadb://admin:admin-secret@target:3306/db?tls=true")
+        profile = target_trigger_admin(target, admin)
+        self.assertEqual(profile.options["user"], "admin")
+        self.assertEqual(profile.options["clock"], "+00:00")
+        self.assertNotIn("admin-secret", repr(profile))
+        for extra in (
+            "mariadb://admin:admin-secret@target/db",
+            "mariadb://admin:admin-secret@target/other?tls=true",
+            "mariadb://admin:admin-secret@target:13306/db?tls=true",
+            "mariadb://admin:admin-secret@other/db?tls=true",
+            "postgresql://admin:admin-secret@target/db",
+        ):
+            with self.subTest(driver=extra.split(":")[0]), self.assertRaisesRegex(Blocked, "连接位置"):
+                target_trigger_admin(target, Connection.parse(extra))
+
+    def test_mysql_trigger_visibility_respects_table_grants_and_schema_revocation(self):
+        spec = Connection.parse("mysql://reader@target/reader_db")
+        db = Database(spec, None)
+        db.version = "8.4.13"
+        with patch.object(
+            db, "run", side_effect=[
+                (
+                    ("GRANT ALL PRIVILEGES ON *.* TO `reader`@`%`",),
+                    ("REVOKE TRIGGER ON `reader_db`.* FROM `reader`@`%`",),
+                    ("GRANT TRIGGER ON `reader\\_db`.`visible` TO `reader`@`%`",),
+                    ("GRANT TRIGGER ON `reader``_db`.* TO `reader`@`%`",),
+                ),
+                (),
+            ],
+        ):
+            grants = mysql_grants(db)
+        self.assertTrue(mysql_has_privileges(db, grants, {"TRIGGER"}, "visible"))
+        self.assertFalse(mysql_has_privileges(db, grants, {"TRIGGER"}, "hidden"))
+
+    def test_mysql_binlog_preflight_accepts_set_user_id_on_8_0(self):
+        spec = Connection.parse("mysql://installer@target/fixture_db")
+        db = Database(spec, None)
+        db.version = "8.0.46"
+        grants = [("GRANT", ("fixture_db", None), {"ALL PRIVILEGES"}), ("GRANT", (None, None), {"SET_USER_ID"})]
+        with (
+            patch("migration.outbox.mysql_grants", return_value=grants),
+            patch.object(db, "run", return_value=((1, 0),)),
+        ):
+            check_target_permissions(db, None)
+            db.version = "8.4.13"
+            with self.assertRaisesRegex(Blocked, "trigger-admin-env"):
+                check_target_permissions(db, None)
+
+    def test_mariadb_target_needs_direct_trigger_execution_grants(self):
+        db = Database(Connection.parse("mariadb://app@target/fixture_db"), None)
+        db.kind = "mariadb"
+        grants = [("GRANT", ("fixture_db", None), {"ALL PRIVILEGES"})]
+        with (
+            patch("migration.outbox.mysql_grants", side_effect=lambda db, direct=False: [] if direct else grants),
+            self.assertRaisesRegex(Blocked, "TRIGGER、SELECT、INSERT"),
+        ):
+            check_target_permissions(db, None)
 
     def test_sqlite_publication_and_interrupt(self):
         target = Connection("sqlite", str(self.dir / "new.db"))

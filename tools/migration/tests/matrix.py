@@ -14,12 +14,15 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
-from migration import cli as entrypoint
-from migration.adapters import Blocked, Connection, connect
+from migration import cli as entrypoint, outbox
+from migration.adapters import Blocked, Connection, Difference, connect
+from migration.adapters.catalog import OUTBOX_TRIGGERS, list_objects
 from migration.schema import validate
+from migration.transfer import migrate
 
 KINDS = ("sqlite", "mysql", "mariadb", "postgres")
 
@@ -37,14 +40,14 @@ def invoke(binary, cwd, dsn, *, insert=False):
         raise AssertionError("服务初始化、重启或写入失败，已隐藏含敏感信息的服务日志。")
 
 
-def cli(cwd, command, source, target, *args, expect=0):
+def cli(cwd, command, source, target, *args, expect=0, trigger_admin=""):
     result = subprocess.run(
         [sys.executable, str(TOOLS / "数据库迁移工具.py"), command, *args, "--json"],
         cwd=cwd,
         text=True,
         capture_output=True,
         timeout=240,
-        env={**os.environ, "SOURCE": source, "TARGET": target},
+        env={**os.environ, "SOURCE": source, "TARGET": target, "TRIGGER_ADMIN": trigger_admin},
     )
     if "sensitive-fixture" in result.stdout + result.stderr:
         raise AssertionError(command + " 泄露了数据库内容")
@@ -232,7 +235,8 @@ def seed(dsn):
             raise AssertionError("增量队列应记录插入和删除")
         db.run(
             f"INSERT INTO system_settings({db.quote('key')},value) VALUES "
-            "('tiku_index_namespace_v1','local-only'),('migration_secret','sensitive-fixture')"
+            "('tiku_index_namespace_v1','local-only'),('tiku_index_checkpoint_v1','local-only'),"
+            "('migration_secret','sensitive-fixture')"
         )
         db.finish(commit=True)
 
@@ -283,6 +287,137 @@ def check_modified_triggers(sources):
             else:
                 raise AssertionError(f"{kind} 未拒绝同名自定义触发器或函数")
     print("四种数据库均拒绝同名且带额外写入的触发器或函数", flush=True)
+
+
+def check_published_outbox(dsn):
+    spec = Connection.parse(dsn)
+    with connect(spec, readonly=False) as db:
+        if db.scalar("SELECT COUNT(*) FROM tiku_index_changes"):
+            raise AssertionError(f"{db.kind} 复制了旧队列内容或在搬运时触发入队")
+        if db.scalar(
+            f"SELECT COUNT(*) FROM system_settings WHERE substr({db.quote('key')},1,11)='tiku_index_'"
+        ):
+            raise AssertionError(f"{db.kind} 复制了本地索引命名空间、检查点或重建标记")
+        # Explicit zero preserves business sequences. All writes are rolled back.
+        db.run("INSERT INTO tiku(id,question,type,options,answer,hash) VALUES(0,'probe',1,'[]','[]','probe')")
+        db.run("UPDATE tiku SET question='probe update' WHERE id=0")
+        db.run("DELETE FROM tiku WHERE id=0")
+        db.run(
+            "INSERT INTO tiku_answer_evidence(id,evidence_key,question,type,options,answer,source,evidence) "
+            "VALUES(0,'probe','probe',1,'[]','[]','probe','{}')"
+        )
+        db.run("UPDATE tiku_answer_evidence SET status='verified' WHERE id=0")
+        db.run("DELETE FROM tiku_answer_evidence WHERE id=0")
+        if list(db.run("SELECT kind,row_id FROM tiku_index_changes ORDER BY id")) != (
+            [("tiku", 0)] * 3 + [("evidence", 0)] * 3
+        ):
+            raise AssertionError(f"{db.kind} 发布后的六个触发器未完整记录变更")
+        db.finish()
+    with connect(spec) as db:
+        if db.scalar("SELECT COUNT(*) FROM tiku_index_changes"):
+            raise AssertionError(f"{db.kind} 触发器队列事件未随写入回滚")
+
+
+def check_incomplete_outbox(source, work):
+    for count in (1, 0):
+        with connect(Connection.parse(source), readonly=False) as db:
+            found = {name for (name,) in db.run("SELECT name FROM sqlite_master WHERE type='trigger'")}
+            for name in list(OUTBOX_TRIGGERS)[count:]:
+                if name in found:
+                    db.run("DROP TRIGGER " + name)
+            db.finish(commit=True)
+        target = fresh("postgres", work)
+        with connect(Connection.parse(target), readonly=False) as db:
+            db.run("CREATE SCHEMA migration_queue")
+            db.finish(commit=True)
+        target += ("&" if "?" in target else "?") + "search_path=migration_queue"
+        options = ("--source-env", "SOURCE", "--target-env", "TARGET")
+        cli(work, "migrate", source, target, *options, "--yes")
+        cli(work, "verify", source, target, *options)
+        check_published_outbox(target)
+        with connect(Connection.parse(source)) as db:
+            if db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'") != count:
+                raise AssertionError("迁移修改了源库触发器")
+    print("仅有部分内置触发器或全部缺失时仍完整重建目标触发器，源库保持不变", flush=True)
+
+
+def check_trigger_privilege_boundary(source, work, kind):
+    root = fresh(kind, work)
+    owner = Connection.parse(root)
+    username = "migr@app_" + secrets.token_hex(4)
+    reader = "migr_reader_" + secrets.token_hex(4)
+    password = "sensitive-fixture"
+    url = f"@127.0.0.1:{owner.options['port']}/{owner.database}"
+    target = f"mysql://{quote(username, safe='')}:{password}{url}"
+    with connect(owner, readonly=False) as db:
+        log_bin, trust = db.run("SELECT @@GLOBAL.log_bin, @@GLOBAL.log_bin_trust_function_creators")[0]
+        for login, grants in ((username, "ALL PRIVILEGES"), (reader, "SELECT")):
+            account = db.quote(login) + "@'%'"
+            db.run(f"CREATE USER {account} IDENTIFIED BY '{password}'")
+            db.run(f"GRANT {grants} ON {db.quote(owner.database)}.* TO {account}")
+    options = ("--source-env", "SOURCE", "--target-env", "TARGET")
+    admin_option = ("--trigger-admin-env", "TRIGGER_ADMIN")
+
+    def assert_unpublished():
+        with connect(owner) as db:
+            if list_objects(db) or db.scalar(
+                "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=database()"
+            ):
+                raise AssertionError(f"{kind} 安装触发器失败后遗留目标对象")
+
+    if log_bin and not trust:
+        result = cli(work, "preflight", source, target, *options, expect=2)
+        if "log_bin_trust_function_creators" not in result["error"]:
+            raise AssertionError(f"{kind} 未预报二进制日志的触发器限制")
+        # Supply a real login without the required administrative grant. The
+        # DDL must fail, and none of the staged objects may be published or left.
+        result = cli(
+            work, "migrate", source, target, *options, *admin_option, "--yes", expect=1, trigger_admin=target
+        )
+        if "触发器安装权限不足" not in result["error"]:
+            raise AssertionError(f"{kind} 未准确报告触发器 DDL 权限失败")
+        assert_unpublished()
+
+    # Simulate an incomplete install after one real trigger was created.
+    # The app account must also be able to clean up that staging table.
+    one = {next(iter(OUTBOX_TRIGGERS)): next(iter(OUTBOX_TRIGGERS.values()))}
+    with (
+        connect(Connection.parse(source)) as db,
+        patch.object(outbox, "OUTBOX_TRIGGERS", one),
+        open(os.devnull, "w") as quieter,
+        patch.object(sys, "stderr", quieter),
+    ):
+        try:
+            migrate(db, Connection.parse(target), 500, trigger_admin=owner)
+        except Difference as exc:
+            if "触发器缺失" not in str(exc):
+                raise
+        else:
+            raise AssertionError(f"{kind} 发布了未完成的触发器安装")
+    assert_unpublished()
+
+    cli(work, "migrate", source, target, *options, *admin_option, "--yes", trigger_admin=root)
+    cli(work, "verify", source, target, *options)
+    check_published_outbox(target)
+    check_published_outbox(root)
+    with connect(owner, readonly=False) as db:
+        if db.run("SELECT DISTINCT definer FROM information_schema.triggers WHERE trigger_schema=database()") != (
+            (username + "@%",),
+        ):
+            raise AssertionError(f"{kind} 触发器未使用已验证的业务账号作为 DEFINER")
+        db.run("DROP TRIGGER tiku_es_evidence_delete")
+    error = cli(work, "verify", source, target, *options, expect=1)["error"]
+    if "tiku_es_evidence_delete" not in error:
+        raise AssertionError(f"{kind} 独立校验未拒绝缺失的目标触发器")
+    with connect(Connection.parse(f"mysql://{reader}:{password}{url}")) as db:
+        try:
+            validate(db)
+        except Blocked as exc:
+            if "TRIGGER" not in str(exc):
+                raise
+        else:
+            raise AssertionError(f"{kind} 将不可见的源库触发器误判成缺失")
+    print(f"{kind} 安装账号、业务 DEFINER、独立校验及源触发器可见性通过", flush=True)
 
 
 def run(binary, work):
@@ -345,6 +480,7 @@ api:
             raise AssertionError("只读检查创建了目标文件")
         cli(work, "migrate", source, target, *options, "--yes")
         report = cli(work, "verify", source, target, *options)
+        check_published_outbox(target)
         duplicate = cli(work, "migrate", source, target, *options, "--yes", expect=2)
         if not any(w in duplicate["error"] for w in ["不是空库", "已存在"]):
             raise AssertionError("目标非空应被拒绝。")
@@ -435,6 +571,9 @@ api:
         outcomes = set(workers.map(exercise, itertools.permutations(KINDS, 2)))
         if len(outcomes) != 12:
             raise AssertionError("迁移方向覆盖不足。")
+    for kind in ("mysql", "mariadb"):
+        check_trigger_privilege_boundary(sources["sqlite"], work, kind)
+    check_incomplete_outbox(pristine, work)
     check_modified_triggers(sources)
     print("四库旧托管任务升级、12 个方向重试批次校验和双重启通过", flush=True)
 

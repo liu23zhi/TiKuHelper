@@ -55,9 +55,23 @@ func loadIndexPage(fs embed.FS) []byte {
 }
 
 var initAdminPassword = flag.Bool("init-admin-password", false, "complete local administrator setup, reading passwords from stdin; no server is started")
+var repairSearchTriggers = flag.Bool("repair-search-triggers", false, "provision missing MySQL/MariaDB search triggers using a DBA connection read from stdin; no server is started")
 
 func main() {
 	flag.Parse()
+	if *repairSearchTriggers {
+		if *initAdminPassword || flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "请单独运行 --repair-search-triggers。")
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := runSearchTriggerRepair(ctx, os.Getenv("SQL_DSN"), os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *initAdminPassword {
 		if err := runLocalAdminSetup(os.Stdin, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)

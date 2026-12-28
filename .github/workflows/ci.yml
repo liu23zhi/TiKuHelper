@@ -908,7 +908,13 @@ jobs:
           grep -q '^--- PASS: TestPostgresReports ' "$RUNNER_TEMP/pg-reports.log"
           go test -count=1 -v ./internal/controller -run '^TestPostgresSearchChannelBilling$' | tee "$RUNNER_TEMP/pg-channels.log"
           grep -q '^--- PASS: TestPostgresSearchChannelBilling ' "$RUNNER_TEMP/pg-channels.log"
-      - name: 通过中文入口验证旧托管任务升级、四库迁移、双重启和自增主键
+      - name: 真库验证索引触发器补全与安装权限
+        run: |
+          set -euo pipefail
+          export TIKU_TEST_INDEX_MYSQL_DSN="$MATRIX_MYSQL_DSN"
+          export TIKU_TEST_INDEX_POSTGRES_DSN="$MATRIX_POSTGRES_DSN"
+          go test -count=1 ./internal/tikuindex -run '^(TestMySQLFamilyProvisionWithBinaryLogs|TestPostgresKeepsExistingCaptureFunctionOwner)$'
+      - name: 通过中文入口验证旧托管任务升级、四库迁移与触发器、双重启和自增主键
         run: |
           set -euo pipefail
           python -m pip install --quiet -r tools/migration/requirements.txt

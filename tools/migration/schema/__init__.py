@@ -11,12 +11,12 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..adapters import Blocked, Connection, Database
-from ..adapters.catalog import Column, Table, catalog
+from ..adapters.catalog import OUTBOX_TABLE, Column, Table, catalog, require_source_trigger_visibility
 from .generate import MANIFEST
 
 OVERRIDES = Path(__file__).with_name("v1-types.json")
-# 该队列只关联该实例的 ES 索引，换库时由服务重建。
-DERIVED = {"tiku_index_changes"}
+# 队列只关联本实例的 ES 索引，迁移工具会为目标重新创建空表。
+DERIVED = {OUTBOX_TABLE}
 
 
 @lru_cache
@@ -171,6 +171,7 @@ def mismatches(driver: str, actual: dict[str, Table], expected: dict[str, Table]
 
 
 def validate(db: Database, expected=None) -> dict[str, Table]:
+    require_source_trigger_visibility(db)
     actual = catalog(db)
     errors = mismatches(db.kind, actual, expected or manifest())
     if errors:

@@ -19,11 +19,13 @@ from pathlib import Path
 
 from .adapters import Blocked, Connection, Difference, connect
 from .adapters.catalog import (
+    OUTBOX_TABLE,
     catalog,
     empty_destination,
     list_objects,
     sqlite_destination,
 )
+from .outbox import check_queue, check_target_permissions, create_queue, install_outbox, target_trigger_admin
 from .schema import (
     create_sqlite,
     ddl,
@@ -299,18 +301,19 @@ def check_table(source, dest, table, physical, size, actual):
     return {"rows": summary[0][0], "mode": "full", "reconciled": list(summary[0][1])}
 
 
-def compare(source, dest, names, size):
+def compare(source, dest, names, size, *, queue=OUTBOX_TABLE, empty_queue=False):
     # Source and connection validation are separate. Once comparison starts,
     # an unrepresentable value is a failed comparison, not a connection error.
     try:
-        return _compare(source, dest, names, size)
+        return _compare(source, dest, names, size, queue, empty_queue)
     except Blocked as exc:
         raise Difference(f"校验失败：{exc}") from None
 
 
-def _compare(source, dest, names, size):
-    actual = catalog(dest)
-    rename = {physical: table for table, physical in names.items()}
+def _compare(source, dest, names, size, queue, empty_queue):
+    actual = catalog(dest, trigger_tables=names, complete_outbox=True)
+    check_queue(dest, actual, queue, empty=empty_queue)
+    rename = {queue: OUTBOX_TABLE, **{physical: table for table, physical in names.items()}}
     differences = mismatches(dest.kind, {rename.get(k, k): v for k, v in actual.items()}, manifest())
     if differences:
         raise Difference("目标结构不一致，" + "、".join(differences))
@@ -322,7 +325,8 @@ def _compare(source, dest, names, size):
     return report
 
 
-def preflight(source, target, size, install=False):
+def preflight(source, target, size, install=False, trigger_admin=None):
+    admin = target_trigger_admin(target, trigger_admin)
     if source.spec.driver == target.driver:
         if target.driver == "sqlite":
             path = Path(target.database)
@@ -339,6 +343,7 @@ def preflight(source, target, size, install=False):
             if source.kind == check.kind:
                 raise Blocked("请指定不同数据库类型，同引擎备份请使用原生工具。")
             empty_destination(check)
+            check_target_permissions(check, admin, install)
     if source.kind == destination["driver"]:
         raise Blocked("请指定不同数据库类型，同引擎备份请使用原生工具。")
     validate(source)
@@ -356,7 +361,7 @@ def preflight(source, target, size, install=False):
         "schemaVersion": 1,
         "tables": counts,
         "rows": sum(counts.values()),
-        "rules": "保留主键、自增高水位、定点金额、凭据和归档数据。时间按连接时区转换，精度最多微秒。目标 MySQL/MariaDB 使用 utf8mb4_bin。索引队列和本地 ES 状态不复制。",
+        "rules": "保留主键、自增高水位、定点金额、凭据和归档数据。时间按连接时区转换，精度最多微秒。目标 MySQL/MariaDB 使用 utf8mb4_bin。重建空索引队列和六个内置触发器，旧队列内容和本地 ES 状态不复制。",
     }
 
 
@@ -377,7 +382,8 @@ def write_table(source, dest, table, physical, size, started):
     reset_sequence(dest, physical, spec, next_id(source, table, spec))
 
 
-def migrate(source, target, size, keep=False):
+def migrate(source, target, size, keep=False, trigger_admin=None):
+    admin = target_trigger_admin(target, trigger_admin)
     started = time.monotonic()
     prefix = "__tiku_" + secrets.token_hex(6) + "_"
     published = False
@@ -393,6 +399,7 @@ def migrate(source, target, size, keep=False):
     try:
         with connect(staging, readonly=False) as dest:
             names = {}
+            queue = ""
             try:
                 empty_destination(dest)
                 if dest.kind == "sqlite":
@@ -404,10 +411,7 @@ def migrate(source, target, size, keep=False):
                             dest.run(sql)
                     names[name] = physical
                     write_table(source, dest, name, physical, size, started)
-                compare(source, dest, names, size)
-                if tmp:
-                    dest.finish(commit=True)
-                elif dest.kind == "postgres":
+                if dest.kind == "postgres":
                     # Only the objects in this transaction are visible before commit.
                     owned = set(names.values())
                     for t, n in names.items():
@@ -428,19 +432,32 @@ def migrate(source, target, size, keep=False):
                                 dest.run(
                                     f"ALTER SEQUENCE {dest.quote(n + suffix)} RENAME TO {dest.quote(t + suffix)}"
                                 )
-                    publishing = True
+                    names = {t: t for t in names}
+                queue_name = prefix + "outbox" if dest.spec.driver == "mysql" else OUTBOX_TABLE
+                create_queue(dest, queue_name)
+                queue = queue_name
+                # Install after the copy, so the derived queue starts empty.
+                # MySQL-family triggers follow the staging tables through the
+                # in-schema rename. Their bodies reference the final queue name.
+                install_outbox(dest, names, queue, admin)
+                compare(source, dest, names, size, queue=queue, empty_queue=True)
+                if tmp or dest.kind == "postgres":
+                    publishing = dest.kind == "postgres"
                     dest.finish(commit=True)
-                    published = True
+                    published = publishing
                 else:
-                    empty_destination(dest, names.values())
-                    rename = ", ".join(f"{dest.quote(n)} TO {dest.quote(t)}" for t, n in names.items())
+                    staged = {**names, OUTBOX_TABLE: queue}
+                    empty_destination(dest, staged.values())
+                    rename = ", ".join(f"{dest.quote(n)} TO {dest.quote(t)}" for t, n in staged.items())
                     publishing = True
                     dest.run("RENAME TABLE " + rename)
                     published = True
             finally:
                 if not tmp and not publishing and not keep and dest.spec.driver == "mysql":
                     # MySQL DDL commits independently. Never drop existing or published tables.
-                    for name in names.values():
+                    for name in (*names.values(), queue):
+                        if not name:
+                            continue
                         try:
                             dest.run(f"DROP TABLE IF EXISTS {dest.quote(name)}")
                         except Exception:

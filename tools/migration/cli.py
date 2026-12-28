@@ -66,6 +66,10 @@ def parser():
             sub.add_argument("--yes", action="store_true", help="跳过本次开始确认，仍执行所有安全检查")
         if command in {"preflight", "migrate", "verify"}:
             sub.add_argument("--batch-size", type=int, default=500, help="每批 1～10000 行，默认 500")
+        if command in {"preflight", "migrate"}:
+            sub.add_argument(
+                "--trigger-admin-env", help="可选，同一 MySQL/MariaDB 目标库的触发器安装账号连接串环境变量名"
+            )
         if command == "migrate":
             sub.add_argument(
                 "--keep-staging-on-error", action="store_true", help="失败时保留临时文件或 MySQL 临时表"
@@ -214,6 +218,16 @@ def inspect_db(db, exact):
     return result
 
 
+def resolve_trigger_admin(args):
+    key = getattr(args, "trigger_admin_env", None)
+    if not key:
+        return None
+    value = os.environ.get(key, "")
+    if not value:
+        raise Blocked("--trigger-admin-env 指定的环境变量为空。")
+    return Connection.parse(value)
+
+
 def dispatch(args):
     action, install = args.command, args.auto_install_deps
     if hasattr(args, "batch_size") and not 1 <= args.batch_size <= 10000:
@@ -256,6 +270,7 @@ def dispatch(args):
             return preview
         return legacy.apply(target, entries, write=True)
     source_spec = resolve(args, "source")
+    trigger_admin = resolve_trigger_admin(args)
     with connect(source_spec, install=install) as source:
         if action == "compare-schema":
             with connect(target, install=install) as dest:
@@ -270,7 +285,7 @@ def dispatch(args):
                     raise Blocked("校验应使用跨类型迁移的源库与目标库。")
                 tables = compare(source, dest, {t: t for t in manifest()}, args.batch_size)
             return {"result": "全量校验通过", "tables": tables}
-        preview = preflight(source, target, args.batch_size, install)
+        preview = preflight(source, target, args.batch_size, install, trigger_admin)
         print(
             f"源库 {preview['source']}\n目标库 {preview['target']}\n"
             f"共 {len(preview['tables'])} 张业务表、{preview['rows']} 行。{preview['rules']}",
@@ -279,20 +294,20 @@ def dispatch(args):
         if action == "preflight":
             return {**preview, "result": "只读检查通过，未创建目标对象"}
         if args.yes:
-            return publish(source, target, args, preview)
+            return publish(source, target, args, preview, trigger_admin)
 
     # Close the preview transaction before waiting. The final writes made while
     # the operator stops the service must be included in BOTH copy and verify.
     if ask("请确认已停止源库写入。输入 yes 开始迁移，回车取消> ") != "yes":
         return {"result": "已取消，未创建目标对象"}
     with connect(source_spec, install=install) as source:
-        final = preflight(source, target, args.batch_size, install)
+        final = preflight(source, target, args.batch_size, install, trigger_admin)
         print(f"停写后已重新检查，共 {len(final['tables'])} 张业务表、{final['rows']} 行。", file=sys.stderr)
-        return publish(source, target, args, final)
+        return publish(source, target, args, final, trigger_admin)
 
 
-def publish(source, target, args, preview):
-    tables = migrate(source, target, args.batch_size, args.keep_staging_on_error)
+def publish(source, target, args, preview, trigger_admin=None):
+    tables = migrate(source, target, args.batch_size, args.keep_staging_on_error, trigger_admin)
     return {
         "result": "迁移及发布后全量核对通过。请另行更新 SQL_DSN 后重建容器，上传文件、证书和诊断卷另行备份。",
         "tables": tables,

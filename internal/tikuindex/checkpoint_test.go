@@ -50,7 +50,11 @@ func TestProjectionAcknowledgementIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := index{db: d}
-	if err := i.acknowledge(projectionState{indexID: "a", seq: 3}, nil); err != nil {
+	var marker entity.SystemSetting
+	if err := d.Where(map[string]any{"key": pendingRebuild}).Take(&marker).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := i.acknowledgeRebuild(projectionState{indexID: "a", seq: 3}, &marker.Value); err != nil {
 		t.Fatal(err)
 	}
 	event := change{Kind: "tiku", RowID: 12}
