@@ -839,6 +839,55 @@ func TestCreateRechargeOrderWithDBCreatesPendingOrderAndReturnsQRCodePayment(t *
 	}
 }
 
+func TestCreateRechargeOrderWithDBNormalizesLegacyPaymentURLs(t *testing.T) {
+	db := newRechargeOrderTestDB(t)
+	user := seedRechargeOrderUser(t, db, 2, "user")
+	method := seedRechargePaymentMethod(t, db, entity.PaymentMethod{Name: "微信支付", EPayType: "wxpay", Enabled: true, Sort: 20})
+	publicKey, privateKey, _ := generateRechargeRSAKeys(t)
+	seedRechargePaymentSettings(t, db, publicKey, privateKey)
+
+	// 旧版本保存的回调和同步跳转地址：发起支付前必须迁到当前路由，否则支付平台
+	// 会按旧地址回调（/adapter-service/payment/notify 已不在 /api 路由下）。
+	if err := saveSystemSettingValue(db, EPayNotifyURLSettingKey, "https://app.example.com/adapter-service/payment/notify", "旧回调地址"); err != nil {
+		t.Fatalf("seed legacy notify url: %v", err)
+	}
+	if err := saveSystemSettingValue(db, EPayReturnURLSettingKey, "https://app.example.com/adapter/recharge/result", "旧跳转地址"); err != nil {
+		t.Fatalf("seed legacy return url: %v", err)
+	}
+
+	var captured url.Values
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/pay/create" {
+			t.Fatalf("expected payment create path, got %s", r.URL.Path)
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Fatalf("parse payment form: %v", err)
+		}
+		captured = r.PostForm
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":     0,
+			"trade_no": "trade_20261228001",
+			"pay_type": "qrcode",
+			"pay_info": "weixin://wxpay/bizpayurl?pr=04IPMKM",
+		})
+	}))
+	defer gateway.Close()
+	if err := saveSystemSettingValue(db, EPayGatewayURLSettingKey, gateway.URL, "易支付网关地址"); err != nil {
+		t.Fatalf("seed gateway url: %v", err)
+	}
+
+	if _, err := CreateRechargeOrderWithDB(db, user, CreateRechargeOrderInput{Amount: 10, PaymentMethodID: method.ID}); err != nil {
+		t.Fatalf("create recharge order: %v", err)
+	}
+	if got := captured.Get("notify_url"); got != "https://app.example.com/api/payment/notify" {
+		t.Fatalf("expected canonical notify url in payment request, got %q", got)
+	}
+	if got := captured.Get("return_url"); got != "https://app.example.com/recharge/result" {
+		t.Fatalf("expected canonical return url in payment request, got %q", got)
+	}
+}
+
 func TestBuildRechargeOrderNoIncludesSafeUsernameTimeAndAmount(t *testing.T) {
 	now := time.Date(2026, 6, 21, 9, 8, 7, 0, time.UTC)
 	orderNo := buildRechargeOrderNo(entity.User{ID: 42, Username: " Alice_测试-007 "}, 12.345, now, "ABC12345")

@@ -357,8 +357,10 @@ func TestSetAPIRouterRegistersPaymentNotifyForPostAndGet(t *testing.T) {
 	SetAPIRouter(router)
 
 	expected := map[string]bool{
-		"POST /api/payment/notify": false,
-		"GET /api/payment/notify":  false,
+		"POST /api/payment/notify":             false,
+		"GET /api/payment/notify":              false,
+		"POST /adapter-service/payment/notify": false,
+		"GET /adapter-service/payment/notify":  false,
 	}
 	for _, route := range router.Routes() {
 		key := route.Method + " " + route.Path
@@ -479,26 +481,30 @@ func TestSetAPIRouterAllowsAnyCrossOriginPreflight(t *testing.T) {
 	}
 }
 
-// TestAPIPrefixMigrationKeepsOnlySearchCompat 钉住 2026-11-14 的路径改名结果。
+// TestAPIPrefixMigrationKeepsLimitedCompat 钉住 2026-11-14 的路径改名结果。
 //
 // # 背景
 //
 // API 前缀由 `/adapter-service` 改为 `/api`。已安装的浏览器扩展与原生宿主里
-// 写死了四个搜索路径，它们升级前改不了 URL，所以**只保留这四个**做兼容：
+// 写死了四个搜索路径，它们升级前改不了 URL；支付平台的异步通知地址也由商户侧
+// 保存并持续回调旧前缀（`/adapter-service/payment/notify`），在平台改址前必须
+// 继续进入同一验签与幂等结算入口。因此旧前缀只保留这些兼容路由：
 //
 //	POST /adapter-service/search
 //	POST /adapter-service/search/tasks
 //	GET  /adapter-service/search/health
 //	GET  /adapter-service/search/status
+//	GET  /adapter-service/payment/notify
+//	POST /adapter-service/payment/notify
 //
-// # 为什么要钉「只有这四个」
+// # 为什么要钉「只有这些」
 //
 // 最容易发生的退化是「顺手把整个旧前缀都挂回去」——那样旧路径会长期存活，
 // 两条路径行为一旦漂移就无人发现，而且黑名单/限流等中间件容易只挂一边。
 // 本用例同时钉住两个方向：
-//   - 四个搜索路径在旧前缀下**必须**存在（否则老扩展升级前直接失效）
+//   - 搜索路径与支付回调在旧前缀下**必须**存在（否则已安装扩展或已付款订单的回调直接失效）
 //   - 其它路径在旧前缀下**必须**不存在（否则兼容层悄悄扩大）
-func TestAPIPrefixMigrationKeepsOnlySearchCompat(t *testing.T) {
+func TestAPIPrefixMigrationKeepsLimitedCompat(t *testing.T) {
 	ginx := gin.New()
 	SetAPIRouter(ginx)
 
@@ -507,7 +513,7 @@ func TestAPIPrefixMigrationKeepsOnlySearchCompat(t *testing.T) {
 		registered[route.Method+" "+route.Path] = true
 	}
 
-	// 四个兼容路径必须同时存在于**新旧两个前缀**下。
+	// 兼容路径必须同时存在于**新旧两个前缀**下。
 	compat := []string{
 		"POST /search",
 		"POST /search/tasks",
@@ -525,8 +531,20 @@ func TestAPIPrefixMigrationKeepsOnlySearchCompat(t *testing.T) {
 		}
 	}
 
-	// 旧前缀下除这四个之外**不应**再有业务路由。
+	// 支付回调必须支持旧商户配置里的 GET/POST 两种通知方式。
 	allowed := map[string]bool{}
+	legacyPayment := []string{
+		"GET /adapter-service/payment/notify",
+		"POST /adapter-service/payment/notify",
+	}
+	for _, route := range legacyPayment {
+		if !registered[route] {
+			t.Errorf("支付回调旧路径兼容缺失：%s 应当保留（商户侧已保存的通知地址不会随扩展升级改变）", route)
+		}
+		allowed[route] = true
+	}
+
+	// 旧前缀下除上述兼容路由外**不应**再有业务路由。
 	for _, suffix := range compat {
 		allowed[replaceMethod(suffix, "/adapter-service")] = true
 	}

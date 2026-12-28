@@ -313,25 +313,29 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/search/health", controller.AuthAccessToken, middleware.DeviceAccessProbe(), controller.GetSearchTaskHealth)
 	apiRouter.GET("/search/status", controller.AuthAccessToken, controller.GetSearchTaskStatus)
 
-	// 旧版本扩展兼容（2026-11-14 路径改名 /adapter-service → /api）。
+	// 旧版本兼容（2026-11-14 路径改名 /adapter-service → /api）。
 	//
-	// # 只保留这 4 条搜索接口，**不是**整组别名
+	// 只保留少量旧路径，不做整组别名：
+	//   1. 已安装的浏览器扩展与原生宿主里写死了 `/adapter-service/search*` 四个路径
+	//      （`chaoxing_plus` 的 `tiku-adapter-config.ts:126/131/136/144`、
+	//      `adapter-account.c:297`），它们升级前无法改 URL；
+	//   2. 支付平台商户侧保存的异步通知地址可能仍是
+	//      `/adapter-service/payment/notify`，已付款订单的重试回调会继续打到旧路径，
+	//      不能要求平台先改址；两方法都进入同一个验签与幂等结算入口。
+	// 其余端点（`ai-fallback` / `tiku/evidence` / `captcha` / `user/login`）没有做
+	// 兼容，扩展侧同步升级到 `/api` 后即可，不做长期双挂。
 	//
-	// 已安装的浏览器扩展与原生宿主里写死了 `/adapter-service/search*` 四个路径
-	// （`chaoxing_plus` 的 `tiku-adapter-config.ts:126/131/136/144`、
-	// `adapter-account.c:297`），它们升级前无法改 URL。其余端点
-	// （`ai-fallback` / `tiku/evidence` / `captcha` / `user/login`）没有做兼容，
-	// 扩展侧同步升级到 `/api` 后即可，不做长期双挂。
-	//
-	legacySearchRouter := router.Group("/adapter-service")
-	legacySearchRouter.Use(
+	legacyCompatRouter := router.Group("/adapter-service")
+	legacyCompatRouter.Use(
 		middleware.BodyLimit((24<<20)+65536),
 		middleware.WhitelistIP(),
 	)
-	legacySearchRouter.POST("/search", middleware.DeviceLimit(), controller.SearchWithIdempotency)
-	legacySearchRouter.POST("/search/tasks", controller.AuthAccessToken, middleware.DeviceLimit(), controller.CreateSearchTask)
-	legacySearchRouter.GET("/search/health", controller.AuthAccessToken, middleware.DeviceAccessProbe(), controller.GetSearchTaskHealth)
-	legacySearchRouter.GET("/search/status", controller.AuthAccessToken, controller.GetSearchTaskStatus)
+	legacyCompatRouter.POST("/search", middleware.DeviceLimit(), controller.SearchWithIdempotency)
+	legacyCompatRouter.POST("/search/tasks", controller.AuthAccessToken, middleware.DeviceLimit(), controller.CreateSearchTask)
+	legacyCompatRouter.GET("/search/health", controller.AuthAccessToken, middleware.DeviceAccessProbe(), controller.GetSearchTaskHealth)
+	legacyCompatRouter.GET("/search/status", controller.AuthAccessToken, controller.GetSearchTaskStatus)
+	legacyCompatRouter.GET("/payment/notify", controller.RechargePaymentNotify)
+	legacyCompatRouter.POST("/payment/notify", controller.RechargePaymentNotify)
 	apiRouter.POST("/ai-fallback", controller.AuthOrAccessToken, middleware.DeviceLimit(), controller.AIFallback)
 	apiRouter.POST("/ai-fallback/tasks", controller.AuthOrAccessToken, middleware.DeviceLimit(), controller.CreateAIFallbackTask)
 	apiRouter.GET("/ai-fallback/status", controller.AuthOrAccessToken, controller.GetAIFallbackTaskStatus)
@@ -447,8 +451,8 @@ func SetAPIRouter(router *gin.Engine) {
 	// 即使已超额也需接受当前设备的真实会话数，以便关闭后及时恢复名额。
 	apiRouter.POST("/user/device-sessions", controller.AuthOrAccessToken, controller.ReportDeviceSessions)
 
-	apiRouter.GET("/user", controller.Auth, controller.UserList)       // 自己创建的用户列表
-	apiRouter.POST("/user", controller.Auth, controller.CreateUser)    // 创建用户
+	apiRouter.GET("/user", controller.Auth, controller.UserList)                                // 自己创建的用户列表
+	apiRouter.POST("/user", controller.Auth, controller.CreateUser)                             // 创建用户
 	apiRouter.PUT("/user/:id", controller.Auth, middleware.RequireAdmin, controller.UpdateUser) // 更新用户
 	apiRouter.POST("/user/:id/balance", controller.Auth, middleware.RequireAdmin, controller.UpdateUserBalance)
 	apiRouter.GET("/user/:id/script-escrows", controller.Auth, middleware.RequireAdmin, controller.AdminUserScriptEscrows)
