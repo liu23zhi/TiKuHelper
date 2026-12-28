@@ -472,6 +472,27 @@ def write_table(source, dest, table, physical, size, started, plan, padding):
     reset_sequence(dest, physical, spec, next_id(source, table, spec))
 
 
+def analyze_postgres_tables(target, table_names):
+    """迁移发布并通过核对后，逐表执行 PostgreSQL ANALYZE 刷新优化器统计信息。"""
+    if target.driver != "postgres":
+        return 0
+    ordered = sorted(set(table_names))
+    if not ordered:
+        return 0
+    started = time.monotonic()
+    with connect(target, readonly=False) as db:
+        # 结束 init() 开启的事务，回到 autocommit 模式逐表 ANALYZE，
+        # 避免单事务长时间占用快照，并确保每张表统计信息立即对新查询生效。
+        db.finish(commit=True)
+        for name in ordered:
+            db.run("ANALYZE " + db.quote(name))
+    print(
+        f"  已刷新 PostgreSQL 优化器统计信息（{len(ordered)} 张表，用时 {time.monotonic() - started:.1f} 秒）",
+        file=sys.stderr,
+    )
+    return len(ordered)
+
+
 def migrate(source, target, size, keep=False, trigger_admin=None, strip_padding=False, plan=None):
     plan = plan or source_plan(source)
     padding = padding_stats(target, strip_padding)
@@ -582,7 +603,7 @@ def migrate(source, target, size, keep=False, trigger_admin=None, strip_padding=
             Path(tmp).unlink(missing_ok=True)
     try:
         with connect(target) as final:
-            return compare(
+            report = compare(
                 source,
                 final,
                 {t: t for t in plan.tables},
@@ -594,3 +615,13 @@ def migrate(source, target, size, keep=False, trigger_admin=None, strip_padding=
         if published and isinstance(exc, Difference):
             raise
         raise Difference("无法确认发布结果。请先运行 verify 核对目标库，勿重试写入或清库。") from None
+    if target.driver == "postgres":
+        try:
+            analyze_postgres_tables(target, (*plan.tables, OUTBOX_TABLE))
+        except Exception as exc:
+            # 数据已原子发布并通过全量核对，统计信息刷新失败不得误报迁移失败或诱导重试写入。
+            print(
+                f"目标库数据已发布并通过核对，但刷新 PostgreSQL 统计信息失败（{type(exc).__name__}），请手动执行 ANALYZE。",
+                file=sys.stderr,
+            )
+    return report
