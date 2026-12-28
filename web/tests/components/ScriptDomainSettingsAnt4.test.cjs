@@ -13,7 +13,7 @@ const admin = { id: 111, role: 'admin', username: 'domain_admin' }
 const otherAdmin = { id: 333, role: 'admin', username: 'other_domain_admin' }
 const normal = { id: 222, role: 'user', username: 'domain_user' }
 const okay = data => ({ status: 200, data })
-const settings = () => ({ domains: ['*.a.com', 'a.com/*'], deniedDomains: ['api.a.com', '*.internal.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: false, allowHtaHttp: false })
+const settings = () => ({ serverAddress: '', domains: ['*.a.com', 'a.com/*'], deniedDomains: ['api.a.com', '*.internal.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: false, allowHtaHttp: false })
 let saved = settings(), holdReads = false, holdFormats = false, listReads = 0, holdList = false
 const formats = [], lists = []
 const reads = [], writes = [], mounts = []
@@ -62,6 +62,7 @@ async function open(account = admin, viewMode = account.role === 'admin' ? 'admi
   return { wrapper, router, page, state: page.vm.$.setupState }
 }
 const denyInput = page => page.find('textarea[aria-label="禁止设置的域名"]')
+const originInput = page => page.find('input[aria-label="长地址服务器地址"]')
 const allowInput = page => page.find('textarea[aria-label="短地址可用域名"]')
 const saveButton = page => page.findAll('button').find(button => button.text().replace(/\s/g, '') === '保存域名设置')
 async function save(page) { await saveButton(page).trigger('click'); await settle(); return writes.at(-1) }
@@ -96,7 +97,7 @@ test('domain settings save both overlapping lists atomically and explicitly clea
   await allowInput(page).setValue(' *.a.com \n a.com/* \n')
   state.setExpiryPolicy('short', true)
   const request = await save(page)
-  assert.deepEqual(request.payload, { domains: ['*.a.com', 'a.com/*', ''], deniedDomains: ['api.a.com', '', '*.internal.a.com', 'admin.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: true, allowHtaHttp: false })
+  assert.deepEqual(request.payload, { serverAddress: '', domains: ['*.a.com', 'a.com/*', ''], deniedDomains: ['api.a.com', '', '*.internal.a.com', 'admin.a.com'], allowFullNeverExpire: true, allowShortNeverExpire: true, allowHtaHttp: false })
   assert.equal(denyInput(page).element.disabled, true)
   assert.equal(allowInput(page).element.disabled, true)
   saved = request.payload; request.resolve(okay(saved)); await settle()
@@ -129,18 +130,73 @@ test('domain settings save and reload explicit-port path rules for the short com
   assert.equal(state.domainFormats.find(format => format.raw === rule)?.host, 'guangzhou.zelly.cn:10086')
 })
 
-test('domain settings accept old records without deniedDomains as an empty editable list', async () => {
+test('old records without a server address or deny list still allow short template edits', async () => {
+  delete saved.serverAddress
   delete saved.deniedDomains
   const { page } = await open()
   assert.equal(denyInput(page).element.value, '')
   await allowInput(page).setValue('')
   const request = await save(page)
-  assert.deepEqual(request.payload, { domains: [], deniedDomains: [], allowFullNeverExpire: true, allowShortNeverExpire: false, allowHtaHttp: false })
-  request.resolve(okay(request.payload)); await settle()
+  assert.deepEqual(request.payload, { ...settings(), domains: [], deniedDomains: [] })
+  request.resolve(okay({ ...request.payload, serverAddress: undefined })); await settle()
   assert.equal(saveButton(page).element.disabled, true)
-  assert.equal(page.find('input[aria-label="长地址服务器地址"]').exists(), false)
+  assert.equal(originInput(page).element.value, '')
   assert.equal(page.find('[data-script-long-address]').exists(), false)
   assert.match(page.text(), /留空时仅允许未被保留或禁止的当前站点/)
+})
+
+test('admin can load, edit and reload the long server address independently of commands and short templates', async () => {
+  saved.serverAddress = 'https://existing.example.test:9443'
+  const { page, state } = await open()
+  const input = originInput(page)
+  assert.equal(page.get('label[for="' + input.attributes('id') + '"]').text(), '长地址服务器地址')
+  assert.equal(input.element.value, saved.serverAddress)
+  const before = listReads
+  holdReads = true
+  const read = state.loadDomainSettings()
+  await input.setValue(' HTTP://[FD00::7]:8060/ ')
+  reads.at(-1).resolve(okay(saved)); await read; await settle()
+  holdReads = false
+  const request = await save(page)
+  assert.equal(input.element.disabled, true)
+  assert.deepEqual(request.payload, { ...settings(), serverAddress: 'http://[fd00::7]:8060' })
+  saved = request.payload
+  request.resolve(okay(saved)); await settle()
+  assert.equal(input.element.value, saved.serverAddress)
+  assert.equal(saveButton(page).element.disabled, true)
+  await input.setValue('http://[FD00::7]:8060/')
+  assert.equal(saveButton(page).element.disabled, true)
+  await state.loadDomainSettings(); await settle()
+  assert.equal(input.element.value, saved.serverAddress)
+  assert.equal(listReads, before)
+  assert.deepEqual(state.authorizationFormatChoices.map(item => item.value), saved.domains)
+  assert.equal(page.find('[data-script-long-address]').exists(), false)
+  assert.equal(page.find('[data-script-copy-address]').exists(), false)
+})
+
+test('invalid server addresses block both save actions and a missing acknowledgement preserves the draft', async () => {
+  saved.serverAddress = 'https://valid.example.test'
+  const { page, state } = await open()
+  const input = originInput(page)
+  const expirySave = page.findAll('button').find(button => button.text().replace(/\s/g, '') === '保存授权期限设置')
+  state.setExpiryPolicy('short', true)
+  for (const invalid of ['', 'http://example.test', 'http://127.0.0.1/path', '*.test', 'host:65536']) {
+    await input.setValue(invalid)
+    assert.equal(input.attributes('aria-invalid'), 'true')
+    assert.match(page.get('[role="alert"]').text(), /不能为空|HTTPS/)
+    assert.equal(saveButton(page).element.disabled, true)
+    assert.equal(expirySave.element.disabled, true)
+    await state.saveDomainSettings()
+    assert.equal(writes.length, 0)
+  }
+  await input.setValue('example.test:8443')
+  await expirySave.trigger('click'); await settle()
+  const request = writes.at(-1)
+  assert.equal(request.payload.serverAddress, 'https://example.test:8443')
+  request.resolve(okay({ ...request.payload, serverAddress: undefined })); await settle()
+  assert.match(page.get('[role="alert"]').text(), /未确认/)
+  assert.equal(input.element.value, 'example.test:8443')
+  assert.equal(saveButton(page).element.disabled, false)
 })
 
 test('domain settings display server validation errors and keep both drafts editable for retry', async () => {
@@ -214,6 +270,9 @@ test('ordinary script views cannot read, display or save administrator domain se
     const { page, state } = await open(account, 'self')
     assert.equal(denyInput(page).exists(), false)
     assert.equal(allowInput(page).exists(), false)
+    assert.equal(originInput(page).exists(), false)
+    state.setServerAddress('private.example.test')
+    assert.equal(state.serverAddress, '')
     assert.equal(page.find('[data-script-long-address]').exists(), false)
     state.setDeniedDomainText('private.a.com')
     await state.saveDomainSettings()
@@ -240,12 +299,16 @@ test('clearing custom prohibitions does not lift configured site roots or built-
 })
 
 test('losing the admin role hides and retires the domain policy before navigation completes', async () => {
+  saved.serverAddress = 'https://private.example.test'
   const { page, state } = await open()
   const adminReadCount = reads.length
   await denyInput(page).setValue('private.example.test')
   user.setStoredCurrentUser(normal)
   await settle()
   assert.equal(denyInput(page).exists(), false)
+  assert.equal(originInput(page).exists(), false)
+  assert.equal(state.serverAddress, '')
+  assert.equal(state.savedServerAddress, '')
   await state.saveDomainSettings()
   assert.equal(reads.length, adminReadCount)
   assert.equal(writes.length, 0)

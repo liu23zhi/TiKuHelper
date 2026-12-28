@@ -135,7 +135,18 @@
       </a-collapse>
     </ConsolePanel>
 
-    <ConsolePanel v-if="isAdmin" title="脚本地址设置" description="短地址沿用下方域名规则，修改设置不会更改已签发的启动命令。">
+    <ConsolePanel v-if="isAdmin" title="脚本地址设置" description="长地址服务器地址仅供管理员保存和查看。修改它不会更改启动命令或短地址规则。">
+      <div class="domain-field">
+        <label :for="fieldId('serverAddress')">长地址服务器地址</label>
+        <a-input :id="fieldId('serverAddress')" :value="serverAddress" :onUpdate:value="pageEntry.bind(setServerAddress)"
+          aria-label="长地址服务器地址" :aria-invalid="!!serverAddressError" :aria-describedby="fieldId('serverAddressHint')"
+          placeholder="https://example.test:8443" :disabled="domainSaving || !domainReady" autocomplete="off" />
+        <p v-if="serverAddressError" :id="fieldId('serverAddressHint')" class="form-error" role="alert">{{ serverAddressError }}</p>
+        <p v-else :id="fieldId('serverAddressHint')" class="hint">
+          填写域名、IPv4 或方括号内的 IPv6，可带端口，不含路径。省略协议时使用 HTTPS。
+          仅本机或可信局域网可使用 HTTP，例如 <code>http://127.0.0.1:8060</code>。
+        </p>
+      </div>
       <div class="domain-field">
         <label :for="fieldId('domains')">短地址可用域名</label>
         <a-textarea :id="fieldId('domains')" :value="domainText" :onUpdate:value="pageEntry.bind(setDomainText)" aria-label="短地址可用域名" :rows="4" placeholder="每行一条，例如：&#10;*.example.test&#10;example.test/*&#10;example.test:8443/*" :disabled="domainSaving || !domainReady" />
@@ -161,7 +172,7 @@
       </div>
       <a-alert v-if="domainError" type="error" show-icon :message="domainError" class="page-alert" role="alert" />
       <a-space wrap class="domain-settings-actions">
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
       </a-space>
     </ConsolePanel>
 
@@ -204,7 +215,7 @@
           message="已开启 HTA 明文 HTTP 兼容（存在明文传输风险）"
           description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用。此开关不影响 PS1 或其他接口。"
         />
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
       </a-form>
     </ConsolePanel>
 
@@ -763,7 +774,7 @@ import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScri
 import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
-import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
+import { normalizeScriptServerAddress, parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
 import { describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -948,6 +959,13 @@ const skipBindingCheck = ref(false)
 // 用错会表现为「按钮在别的视图里有、在自己要用的视图里消失」。
 const showSkipBindingButton = computed(() => shouldShowSkipBindingButton({ isAdmin: isAdminUser(currentUser.value) }))
 const summary = reactive({ total: 0, enabled: 0, reserved: 0, escrowBalance: null })
+const serverAddress = ref(''), savedServerAddress = ref('')
+const normalizedServerAddress = computed(() => normalizeScriptServerAddress(serverAddress.value))
+const serverAddressError = computed(() => {
+  if (normalizedServerAddress.value === null) return '请填写域名或 IP，可带端口，不含路径、凭据、通配符或查询参数。公网地址须使用 HTTPS。'
+  if (!normalizedServerAddress.value && savedServerAddress.value) return '已设置的长地址服务器地址不能为空。'
+  return ''
+})
 const domainText = ref('')
 const reservedSiteHosts = ref([])
 const fallbackAllowed = ref(false)
@@ -959,9 +977,11 @@ const domainError = ref('')
 // 保存按钮的 dirty 判据：只有内容真的变了才允许保存，避免「点了一下但什么都没改」的无效往返。
 const domainSavedText = ref('')
 const deniedDomainSavedText = ref('')
-const domainDirty = computed(() => domainText.value.trim() !== domainSavedText.value.trim()
+const domainDirty = computed(() => normalizedServerAddress.value !== savedServerAddress.value
+  || domainText.value.trim() !== domainSavedText.value.trim()
   || deniedDomainText.value.trim() !== deniedDomainSavedText.value.trim()
   || savedExpiryPolicy.value !== `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}:${allowHtaHttp.value}`)
+const canSaveDomainSettings = computed(() => domainReady.value && !domainSaving.value && domainDirty.value && !serverAddressError.value)
 // Only short addresses use the administrator's templates.
 const domainFormats = ref([])
 const scriptAdminAction = describeScriptAdminAction()
@@ -1038,7 +1058,6 @@ const parameters = computed(() => {
   return isAdministrator.value ? buildScriptDebugParameters(snapshot, form.debugMode) : snapshot
 })
 const draft = useUnsavedDraft(form, { focusTriggerAfterClose: false })
-const editingRecord = computed(() => editing.value ? rows.value.find(item => item.id === form.id) : null)
 const scopeDescription = computed(() => isAdmin.value ? '当前显示全部用户的脚本；删除和编辑仍由服务端校验权限。' : '当前只显示自己的脚本。')
 // Keep a complete address and its actions visible when this column is
 // scrolled into view, even with a narrow viewport or a docked sidebar.
@@ -1193,6 +1212,12 @@ function setUploadVersion(value) {
     uploadVersion.value = value
     uploadError.value = ''
   }
+}
+function setServerAddress(value) {
+  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value) return
+  domainRevision++
+  serverAddress.value = value
+  domainError.value = ''
 }
 function setDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
 function setDeniedDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; deniedDomainText.value = value } }
@@ -2009,7 +2034,8 @@ async function loadVersions({ quiet = false } = {}) {
   }
 }
 
-function applySavedDomainSettings(policy) {
+function applySavedDomainSettings(policy, origin) {
+  serverAddress.value = savedServerAddress.value = origin
   domainText.value = domainSavedText.value = policy.domains.join('\n')
   reservedSiteHosts.value = Array.isArray(policy.reservedSiteHosts) ? policy.reservedSiteHosts : []
   deniedDomainText.value = deniedDomainSavedText.value = (policy.deniedDomains ?? []).join('\n')
@@ -2027,12 +2053,13 @@ async function loadDomainSettings() {
     const response = await getScriptDomainSettings()
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
-    if (response?.status !== 200 || !Array.isArray(policy?.domains)
+    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
+    if (response?.status !== 200 || origin === null || !Array.isArray(policy?.domains)
       || !Array.isArray(policy.deniedDomains ?? [])) {
       message.warning('域名设置未读取成功，请刷新页面。')
       return
     }
-    applySavedDomainSettings(policy)
+    applySavedDomainSettings(policy, origin)
   } catch {
     if (owns() && ticket === domainRevision) message.warning('域名设置未读取成功，请刷新页面。')
   }
@@ -2070,24 +2097,29 @@ function splitDomainSettingsLines(text) {
 }
 
 async function saveDomainSettings() {
-  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value || !domainDirty.value) return
+  if (!canAct() || !isAdmin.value || !canSaveDomainSettings.value) return
   const owns = captureOwner(), ticket = ++domainRevision
   domainSaving.value = true
   domainError.value = ''
   try {
     const domains = splitDomainSettingsLines(domainText.value)
     const deniedDomains = splitDomainSettingsLines(deniedDomainText.value)
-    const response = await updateScriptDomainSettings({ domains, deniedDomains, allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: allowHtaHttp.value })
+    const requestedOrigin = normalizedServerAddress.value
+    const response = await updateScriptDomainSettings({
+      serverAddress: requestedOrigin, domains, deniedDomains,
+      allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: allowHtaHttp.value,
+    })
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
-    if (response?.status !== 200 || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
+    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
+    if (response?.status !== 200 || origin !== requestedOrigin || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
       const detail = response?.status === 200 ? '域名设置保存结果未确认：未收到完整策略，请刷新核对。' : response?.data?.message || '保存域名设置未完成，请刷新核对。'
       domainError.value = detail
       message.error(detail)
       return
     }
     const changedHtaHttp = (policy.allowHtaHttp === true) !== savedAllowHtaHttp.value
-    applySavedDomainSettings(policy)
+    applySavedDomainSettings(policy, origin)
     void loadDomainFormats()
     if (changedHtaHttp) void loadScripts()
     message.success('脚本域名设置已保存')
@@ -2208,6 +2240,7 @@ function retireScope() {
   Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
   domainSavedText.value = deniedDomainSavedText.value = ''
+  serverAddress.value = savedServerAddress.value = ''
   allowFullNeverExpire.value = true; allowShortNeverExpire.value = false; allowHtaHttp.value = savedAllowHtaHttp.value = false; savedExpiryPolicy.value = 'true:false:false'
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
   domainFormats.value = []; fallbackAllowed.value = false; reservedSiteHosts.value = []; replacingLink.value = false

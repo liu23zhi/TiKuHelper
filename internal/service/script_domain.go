@@ -18,14 +18,15 @@ import (
 
 const ScriptDomainSettingsKey = "script_domain_settings"
 
-// ScriptDomainSettings stores the short domain templates and authorization
-// policy. Omitted fields in a partial update keep their values.
+// ScriptDomainSettings stores the admin-configured server origin separately from
+// the domain templates. Omitted fields in a partial update keep their values.
 type ScriptDomainSettings struct {
 	// The legacy issuer policy is not an editable field on the address form.
 	// Nil indicates a pre-split deployment, not an explicitly empty policy.
 	issuerDomains []string
 
 	ReservedSiteHosts     []string `json:"reservedSiteHosts,omitempty"`
+	ServerAddress         *string  `json:"serverAddress"`
 	Domains               []string `json:"domains"`
 	DeniedDomains         []string `json:"deniedDomains"`
 	AllowFullNeverExpire  *bool    `json:"allowFullNeverExpire"`
@@ -322,6 +323,12 @@ func decodeScriptDomainSettings(value string) (ScriptDomainSettings, error) {
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 		return ScriptDomainSettings{}, err
 	}
+	if stored.ServerAddress != nil {
+		// Keep the administrator's settings editable if an old origin is invalid.
+		if normalized, err := normalizeScriptServerAddress(*stored.ServerAddress); err == nil {
+			settings.ServerAddress = &normalized
+		}
+	}
 	settings.Domains = normalizeScriptDomainList(stored.Domains)
 	if stored.ShortDomains != nil {
 		settings.issuerDomains = settings.Domains
@@ -341,8 +348,10 @@ func decodeScriptDomainSettings(value string) (ScriptDomainSettings, error) {
 }
 
 func defaultScriptDomainSettings() ScriptDomainSettings {
+	serverAddress := ""
 	allowFullNeverExpire, allowShortNeverExpire, allowHTAHTTP := true, false, false
 	return ScriptDomainSettings{
+		ServerAddress:         &serverAddress,
 		Domains:               []string{},
 		DeniedDomains:         []string{},
 		AllowFullNeverExpire:  &allowFullNeverExpire,
@@ -358,6 +367,13 @@ func defaultScriptDomainSettings() ScriptDomainSettings {
 func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (ScriptDomainSettings, error) {
 	if db == nil {
 		return ScriptDomainSettings{}, errors.New("数据库未初始化")
+	}
+	if input.ServerAddress != nil {
+		normalized, err := normalizeScriptServerAddress(*input.ServerAddress)
+		if err != nil {
+			return ScriptDomainSettings{}, err
+		}
+		input.ServerAddress = &normalized
 	}
 	for index, value := range input.Domains {
 		if strings.TrimSpace(value) == "" {
@@ -390,6 +406,17 @@ func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (
 			}
 			current = defaultScriptDomainSettings()
 		}
+		if input.ServerAddress != nil {
+			if *input.ServerAddress == "" && *current.ServerAddress != "" {
+				return ScriptDomainSettings{}, ErrScriptServerAddressRequired
+			}
+			// The address form edits short templates. Snapshot any legacy
+			// issuer domains before applying those edits, even for a blank origin.
+			if current.issuerDomains == nil {
+				current.issuerDomains = current.Domains
+			}
+			current.ServerAddress = input.ServerAddress
+		}
 		if input.Domains != nil {
 			current.Domains = normalizeScriptDomainList(input.Domains)
 		}
@@ -410,7 +437,7 @@ func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (
 			return ScriptDomainSettings{}, err
 		}
 		value := string(encoded)
-		const remark = "脚本短地址域名与有效期设置"
+		const remark = "脚本长地址服务器、短地址域名与有效期设置"
 		if missing {
 			newRow := entity.SystemSetting{Key: ScriptDomainSettingsKey, Value: value, Remark: remark}
 			if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&newRow).Error; err != nil {

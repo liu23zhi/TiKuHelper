@@ -33,7 +33,7 @@
 
         <a-form-item label="保留站点 Host" :html-for="fieldId('siteHosts')">
           <a-textarea :id="fieldId('siteHosts')" :rows="3" :value="formState.siteHosts" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'siteHosts') }" placeholder="每行一个主机名或 IP，例如 tiku.example.test" />
-          <div class="hint">留空时信任所有未被独立脚本占用的站点。填写后将同步到禁止域名顶部，所有端口和路径都不能分配短地址。长地址 API 仍可使用。</div>
+          <div class="hint">留空时信任所有未被独立脚本占用的站点。填写后将同步到禁止域名顶部，所有端口和路径都不能分配短地址。长地址服务器地址在「脚本管理 → 脚本地址设置」中单独配置。</div>
         </a-form-item>
         <a-form-item label="可信代理 IP" :html-for="fieldId('trustedProxies')">
           <a-textarea :id="fieldId('trustedProxies')" :rows="3" :value="formState.trustedProxies" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'trustedProxies') }" placeholder="每行一个 IP、CIDR 或地址段，例如 10.1.0.0/16" />
