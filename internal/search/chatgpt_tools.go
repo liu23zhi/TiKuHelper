@@ -49,7 +49,6 @@ const (
 	aiToolMaxStreamBytes     = 2 * 1024 * 1024
 	aiToolMaxArgumentBytes   = 4096
 	aiTikuMaxArgumentBytes   = 64 * 1024
-	aiToolMaxAttachmentURLs  = 4
 	aiToolMaxWebReadURLRunes = 2048
 )
 
@@ -796,30 +795,12 @@ func addAISearchUsage(total *AISearchUsage, usage AISearchUsage) {
 	total.Trace = append(total.Trace, usage.Trace...)
 }
 
-type aiToolContextTransport struct {
-	ctx  context.Context
-	base http.RoundTripper
-}
-
-func (transport aiToolContextTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return transport.base.RoundTrip(req.Clone(transport.ctx))
-}
-
 func buildAISearchToolPromptParts(ctx context.Context, req model.SearchRequest, client *http.Client) []openAIContentPart {
 	parts := []openAIContentPart{{Type: "text", Text: buildAISearchPrompt(req)}}
 	urls := extractAISearchURLs(req)
-	if len(urls) > aiToolMaxAttachmentURLs {
-		urls = urls[:aiToolMaxAttachmentURLs]
-	}
 	var loadedImageURLs []string
 	if client != nil {
-		bounded := *client
-		transport := bounded.Transport
-		if transport == nil {
-			transport = http.DefaultTransport
-		}
-		bounded.Transport = aiToolContextTransport{ctx: ctx, base: transport}
-		attachmentParts, loadedURLs := downloadAISearchAttachmentPartsWithImageURLs(&bounded, urls)
+		attachmentParts, loadedURLs := downloadAISearchAttachmentPartsWithImageURLs(ctx, client, urls)
 		parts = append(parts, attachmentParts...)
 		loadedImageURLs = loadedURLs
 	}
@@ -847,38 +828,10 @@ func (in *ChatGptClient) buildAISearchToolPromptPartsWithOCRDetailed(ctx context
 		// escaped query parameters and non-ASCII path characters.
 		urls = []string{testTarget[0]}
 	}
-	if len(urls) > aiToolMaxAttachmentURLs {
-		urls = urls[:aiToolMaxAttachmentURLs]
+	if client == nil {
+		return parts, nil, nil
 	}
-	if client != nil {
-		bounded := *client
-		transport := bounded.Transport
-		if transport == nil {
-			transport = http.DefaultTransport
-		}
-		bounded.Transport = aiToolContextTransport{ctx: ctx, base: transport}
-		attachments, diagnostics := downloadAISearchAttachmentResultsDetailed(&bounded, urls)
-		sentIndex := 1
-		for _, attachment := range attachments {
-			parts = append(parts, attachment.part)
-			for index := range diagnostics {
-				if diagnostics[index].SourceIndex == attachment.sourceIndex {
-					diagnostics[index].SentIndex = sentIndex
-					break
-				}
-			}
-			sentIndex++
-		}
-		if references := buildAISearchAttachmentReferences(urls, attachments); references != "" {
-			parts = append(parts, openAIContentPart{Type: "text", Text: references})
-		}
-		ocrText, calls := in.runAISearchImageOCR(ctx, attachments)
-		if strings.TrimSpace(ocrText) != "" {
-			parts = append(parts, openAIContentPart{Type: "text", Text: ocrText})
-		}
-		return parts, calls, diagnostics
-	}
-	return parts, nil, nil
+	return in.appendAISearchAttachments(ctx, parts, client, urls)
 }
 
 func (in *ChatGptClient) requestAIToolRound(ctx context.Context, endpoint string, payload []byte) (aiToolStreamResult, int, error) {

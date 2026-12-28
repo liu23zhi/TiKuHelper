@@ -86,8 +86,8 @@ func BuildAITikuChannels(db *gorm.DB, rows []SearchAccountConfigView) internalse
 	return internalsearch.NewAITikuChannels(channels)
 }
 
-// BuildUAPIImageOCRProviderWithDB creates the optional auxiliary OCR provider.
-// It is enabled when a valid UAPI key exists. The configured unit price only
+// BuildUAPIImageOCRProviderWithDB creates an OCR provider for explicit OCR
+// tools and opt-in AI answers. The configured unit price only
 // controls the billing amount; a zero price still produces a visible 0-yuan
 // OCR billing detail for auditability.
 func BuildUAPIImageOCRProviderWithDB(db *gorm.DB) internalsearch.AIImageOCRProvider {
@@ -122,6 +122,15 @@ func BuildCachedUAPIImageOCRProviderWithDB(db *gorm.DB) internalsearch.AIImageOC
 	return cacheAIImageOCRProviderWithDB(db, BuildUAPIImageOCRProviderWithDB(db))
 }
 
+// BuildAnswerOCRProvider keeps the answer setting independent of manual OCR
+// tools. A nil provider skips both cache reads and billable OCR requests.
+func (cfg AISearchRequestConfig) BuildAnswerOCRProvider(db *gorm.DB) internalsearch.AIImageOCRCacheProvider {
+	if !cfg.ImageOCREnabled {
+		return nil
+	}
+	return BuildCachedUAPIImageOCRProviderWithDB(db)
+}
+
 func imageNameForContentType(contentType string) string {
 	switch strings.ToLower(strings.TrimSpace(contentType)) {
 	case "image/jpeg":
@@ -154,6 +163,7 @@ type AISearchConfigView struct {
 	SearchPricePerCall               float64                        `json:"searchPricePerCall"`
 	MaxAIWebReads                    int                            `json:"maxAIWebReads"`
 	WebReadPricePerCall              float64                        `json:"webReadPricePerCall"`
+	ImageOCREnabled                  bool                           `json:"imageOCREnabled"`
 	ImageOCRPricePerCall             float64                        `json:"imageOCRPricePerCall"`
 	TikuSearchPricePerCall           float64                        `json:"tiku_search_price_per_call"`
 	AIBillingStrategy                string                         `json:"aiBillingStrategy"`
@@ -186,6 +196,7 @@ type UpdateAISearchConfigInput struct {
 	SearchPricePerCall               *float64                        `json:"searchPricePerCall,omitempty"`
 	MaxAIWebReads                    int                             `json:"maxAIWebReads"`
 	WebReadPricePerCall              *float64                        `json:"webReadPricePerCall,omitempty"`
+	ImageOCREnabled                  *bool                           `json:"imageOCREnabled,omitempty"`
 	ImageOCRPricePerCall             *float64                        `json:"imageOCRPricePerCall,omitempty"`
 	TikuSearchPricePerCall           *float64                        `json:"tiku_search_price_per_call,omitempty"`
 	AIBillingStrategy                *string                         `json:"aiBillingStrategy,omitempty"`
@@ -215,6 +226,7 @@ type AISearchRequestConfig struct {
 	SearchPricePerCall               float64
 	MaxAIWebReads                    int
 	WebReadPricePerCall              float64
+	ImageOCREnabled                  bool
 	ImageOCRPricePerCall             float64
 	TikuSearchPricePerCall           float64
 	ContextCompressionEnabled        bool
@@ -328,6 +340,7 @@ func GetAISearchConfigWithDB(db *gorm.DB) (AISearchConfigView, error) {
 			SearchPricePerCall:               GetAISearchPricePerCallWithDB(db),
 			MaxAIWebReads:                    getPositiveIntSystemSetting(db, MaxAIWebReadsSettingKey, DefaultMaxAIWebReads),
 			WebReadPricePerCall:              GetWebReadPricePerCallWithDB(db),
+			ImageOCREnabled:                  getBoolSystemSetting(db, ImageOCREnabledSettingKey),
 			ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
 			TikuSearchPricePerCall:           getAILocalLookupPrice(db),
 			AIBillingStrategy:                stagedBilling.EffectiveStrategy(),
@@ -467,6 +480,11 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 	if err := saveAIContextCompressionSettingsWithDB(db, input); err != nil {
 		return AISearchConfigView{}, err
 	}
+	if input.ImageOCREnabled != nil {
+		if err := saveSystemSettingValue(db, ImageOCREnabledSettingKey, strconv.FormatBool(*input.ImageOCREnabled), "AI 答题时使用图片 OCR 辅助识别"); err != nil {
+			return AISearchConfigView{}, err
+		}
+	}
 	return buildAISearchConfigView(db, config)
 }
 
@@ -515,6 +533,7 @@ func buildAISearchRequestConfig(db *gorm.DB, query url.Values, allowDefaultAccou
 			SearchPricePerCall:               GetAISearchPricePerCallWithDB(db),
 			MaxAIWebReads:                    getPositiveIntSystemSetting(db, MaxAIWebReadsSettingKey, DefaultMaxAIWebReads),
 			WebReadPricePerCall:              GetWebReadPricePerCallWithDB(db),
+			ImageOCREnabled:                  getBoolSystemSetting(db, ImageOCREnabledSettingKey),
 			ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
 			TikuSearchPricePerCall:           getAILocalLookupPrice(db),
 			ContextCompressionEnabled:        compression.Enabled,
@@ -640,6 +659,7 @@ func buildAISearchConfigView(db *gorm.DB, config entity.AISearchConfig) (AISearc
 		SearchPricePerCall:               GetAISearchPricePerCallWithDB(db),
 		MaxAIWebReads:                    getPositiveIntSystemSetting(db, MaxAIWebReadsSettingKey, DefaultMaxAIWebReads),
 		WebReadPricePerCall:              GetWebReadPricePerCallWithDB(db),
+		ImageOCREnabled:                  getBoolSystemSetting(db, ImageOCREnabledSettingKey),
 		ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
 		TikuSearchPricePerCall:           getAILocalLookupPrice(db),
 		AIBillingStrategy:                stagedBilling.EffectiveStrategy(),

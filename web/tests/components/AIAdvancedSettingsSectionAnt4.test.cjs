@@ -9,6 +9,7 @@ const ROWS = [{ id: 501, modelName: 'MODEL-A', displayName: 'A', inputPrice: 0, 
 const fields = ['maxAISearchModelCalls', 'maxAISearches', 'maxAISearchRetries', 'searchPricePerCall', 'maxAIWebReads', 'webReadPricePerCall', 'imageOCRPricePerCall']
 const priceFields = new Set(['searchPricePerCall', 'webReadPricePerCall', 'imageOCRPricePerCall'])
 const labels = ['模型最大调用次数', '联网搜索最大次数', '每轮重试次数', '联网搜索单价（元/次）', '网页读取次数', '网页读取单价（元/次）', '图片 OCR 单价（元/次）']
+const advancedLabels = [...labels.slice(0, -1), '答题时辅助 OCR', labels.at(-1)]
 const limits = Object.freeze({ minModelCalls: 1, maxBudget: 20, minSearches: 1, minRetries: 1, maxRetries: 10, minWebReads: 1, maxWebReads: 20 })
 const calls = [], pendingCapability = [], wrappers = []; let serverConfig = structuredClone(CONFIG)
 const clone = x => JSON.parse(JSON.stringify(x)), ok = data => ({ status: 200, data })
@@ -44,8 +45,8 @@ afterEach(async () => { for (const w of wrappers.splice(0)) w.unmount(); Antd.Mo
 
 test('positive native UI: eight advanced fields retain exact order, bounds, parser, hints, zero prices and readonly others', async () => {
  const w = await start(), region = advanced(w), canonical = w.vm.formState
- assert.deepEqual(w.findAll('.ai-config-form .ant-form-item-label').map(x => x.text()), ['是否启用', '服务地址', 'API Key', '默认模型', '备用模型', '模型列表', ...labels, '自动压缩上下文', '压缩执行顺序', '压缩触发比例', '压缩目标比例', '压缩最大尝试次数', 'Prompt 设置', '温度', 'Top P'])
- assert.deepEqual(region.findAll('.ant-form-item-label').map(x => x.text()), [...labels, '自动压缩上下文', '压缩执行顺序', '压缩触发比例', '压缩目标比例', '压缩最大尝试次数'])
+ assert.deepEqual(w.findAll('.ai-config-form .ant-form-item-label').map(x => x.text()), ['是否启用', '服务地址', 'API Key', '默认模型', '备用模型', '模型列表', ...advancedLabels, '自动压缩上下文', '压缩执行顺序', '压缩触发比例', '压缩目标比例', '压缩最大尝试次数', 'Prompt 设置', '温度', 'Top P'])
+ assert.deepEqual(region.findAll('.ant-form-item-label').map(x => x.text()), [...advancedLabels, '自动压缩上下文', '压缩执行顺序', '压缩触发比例', '压缩目标比例', '压缩最大尝试次数'])
  assert.equal(w.findAll('form.ai-config-form').length, 1); assert.equal(region.findAll('form').length, 0)
  assert.equal(region.attributes('tabindex'), '-1'); assert.equal(region.attributes('aria-labelledby'), region.find('h2').attributes('id'))
  const numbers = region.findAllComponents(Antd.InputNumber); assert.equal(numbers.length, fields.length + 3)
@@ -54,6 +55,25 @@ test('positive native UI: eight advanced fields retain exact order, bounds, pars
  for (const label of ['温度', 'Top P']) { const input = item(w, label).get('input').element; assert.equal(input.value, '0'); assert.equal(input.readOnly, true); assert.equal(input.disabled, true) }
  assert.equal(canonical.enabled, false); assert.equal(canonical.smoothAIStagedTokenMultiplier, false); assert.equal(w.vm.hasUnsavedChanges, false); assert.deepEqual(mutations(), [])
  console.log('ADVANCED_POSITIVE ' + JSON.stringify({ order: labels, values: fields.map(f => canonical[f]), noRequests: mutations(), parser: numbers[0].props('parser') === w.vm.parseIntegerInput }))
+})
+
+test('answer OCR is opt-in on legacy settings and persists both states without changing the price', async () => {
+ serverConfig.imageOCRPricePerCall = 0.01
+ const w = await start()
+ const toggle = () => item(w, '答题时辅助 OCR').get('button[role="switch"]')
+ assert.equal(toggle().attributes('aria-checked'), 'false')
+ for (const enabled of [true, false]) {
+  await toggle().trigger('click')
+  assert.equal(w.vm.hasUnsavedChanges, true)
+  assert.equal(w.vm.formState.imageOCREnabled, enabled)
+  button(w.element, '保存配置').click()
+  await settle()
+  assert.equal(serverConfig.imageOCREnabled, enabled)
+  assert.equal(serverConfig.imageOCRPricePerCall, 0.01)
+  assert.equal(toggle().attributes('aria-checked'), String(enabled))
+  assert.equal(w.vm.hasUnsavedChanges, false)
+ }
+ assert.deepEqual(mutations().map(([name]) => name), ['save-config', 'save-config'])
 })
 
 test('positive native UI: all eight edits preserve canonical identity, nonowned values, snapshots and dirty/revert', async () => {

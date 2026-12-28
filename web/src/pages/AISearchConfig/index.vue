@@ -567,6 +567,7 @@ export default defineComponent({
       searchPricePerCall: 0,
       maxAIWebReads: DEFAULT_MAX_AI_WEB_READS,
       webReadPricePerCall: 0,
+      imageOCREnabled: false,
       imageOCRPricePerCall: 0,
       aiBillingStrategy: AI_BILLING_STRATEGY_DISABLED,
       enableAIStagedTokenBilling: false,
@@ -875,6 +876,7 @@ export default defineComponent({
           nextForm.searchPricePerCall = Number(data.searchPricePerCall ?? 0)
           nextForm.maxAIWebReads = normalizeAIWebReads(data.maxAIWebReads, DEFAULT_MAX_AI_WEB_READS)
           nextForm.webReadPricePerCall = Number(data.webReadPricePerCall ?? 0)
+          nextForm.imageOCREnabled = data.imageOCREnabled === true
           nextForm.imageOCRPricePerCall = Number(data.imageOCRPricePerCall ?? 0)
           nextForm.aiBillingStrategy = resolveAIBillingStrategy(data)
           nextForm.enableAIStagedTokenBilling = !!data.enableAIStagedTokenBilling

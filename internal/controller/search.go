@@ -243,7 +243,7 @@ var searchAIAnswer = func(resolved resolvedSearchRequestContext, req model.Searc
 		MaxAIWebReads:         resolved.AIConfig.MaxAIWebReads,
 		SearchTool:            service.BuildUAPISearchToolWithDB(toolDB),
 		TikuSearchTool:        service.BuildAITikuChannels(toolDB, resolved.Channels),
-		OCRCacheProvider:      service.BuildCachedUAPIImageOCRProviderWithDB(toolDB),
+		OCRCacheProvider:      resolved.AIConfig.BuildAnswerOCRProvider(toolDB),
 		OCRAPI:                "https://uapis.cn/api/v1/image/ocr",
 		ContextCompression:    service.BuildAIContextCompressionConfigWithDB(toolDB, resolved.AIConfig),
 		RequestID:             resolved.RequestID,
@@ -1347,7 +1347,10 @@ func appendAIToolBillingCharges(charges []searchBillingCharge, db *gorm.DB, req 
 		})
 	}
 
-	ocrPrice := service.GetImageOCRPricePerCallWithDB(db)
+	var ocrPrice float64
+	if len(usage.OCRCalls) > 0 {
+		ocrPrice = service.GetImageOCRPricePerCallWithDB(db)
+	}
 	for index, call := range usage.OCRCalls {
 		if strings.TrimSpace(call.Status) != "success" {
 			continue
