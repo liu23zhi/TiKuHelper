@@ -63,7 +63,7 @@ type ChatGptClient struct {
 	// model round, including the initial request. Zero uses the default.
 	MaxAISearchRetries int
 	ContextCompression AIContextCompressionConfig
-	// OCRProvider receives server-downloaded image bytes as an auxiliary signal;
+	// OCRProvider receives prepared image bytes as an auxiliary signal;
 	// the original visual image remains in the model request.
 	OCRProvider      AIImageOCRProvider
 	OCRCacheProvider AIImageOCRCacheProvider
@@ -96,6 +96,7 @@ type AISearchUsage struct {
 // details. SourceIndex follows the original question order; SentIndex is the
 // one-based order among successful attachments sent to the model (zero means omitted).
 type AIAttachmentDiagnostic struct {
+	SourceKind          string `json:"sourceKind,omitempty"`
 	SourceIndex         int    `json:"sourceIndex"`
 	SentIndex           int    `json:"sentIndex"`
 	DownloadStatus      string `json:"downloadStatus"`
@@ -108,7 +109,7 @@ type AIAttachmentDiagnostic struct {
 	Preprocessing       string `json:"preprocessing,omitempty"`
 }
 
-// AIImageOCRProvider uploads bytes downloaded by the server. Implementations
+// AIImageOCRProvider uploads image bytes prepared by the server. Implementations
 // must not pass sourceURL to the OCR service as a remote URL.
 type AIImageOCRProvider func(ctx context.Context, sourceURL, imageName, contentType string, image []byte) (string, error)
 
@@ -252,12 +253,19 @@ type AISearchTrace struct {
 }
 
 func (in *ChatGptClient) prepareAISearchTrace(trace AISearchTrace) AISearchTrace {
+	trace.RequestBody = redactAIImageData(trace.RequestBody)
+	trace.RawResponse = redactAIImageData(trace.RawResponse)
+	trace.FullResponse = redactAIImageData(trace.FullResponse)
+	trace.Error = redactAIImageData(trace.Error)
+	trace.ContentPreview = redactAIImageData(trace.ContentPreview)
+	trace.SourceDetails = redactAIImageData(trace.SourceDetails)
+	trace.ResultSummary = redactAIImageData(trace.ResultSummary)
 	if strings.TrimSpace(trace.Model) == "" {
 		trace.Model = strings.TrimSpace(in.Model)
 	}
 	trace.Endpoint = logger.RedactSecrets(trace.Endpoint, in.APIKey)
 	trace.SearchAPI = logger.RedactSecrets(trace.SearchAPI, in.APIKey)
-	trace.Query = truncateAIToolText(logger.RedactSecrets(trace.Query, in.APIKey), 120)
+	trace.Query = truncateAIToolText(logger.RedactSecrets(redactAIImageData(trace.Query), in.APIKey), 120)
 	trace.SourceDetails = truncateAIToolText(logger.RedactSecrets(trace.SourceDetails, in.APIKey), 1200)
 	trace.ResultSummary = truncateAIToolText(logger.RedactSecrets(trace.ResultSummary, in.APIKey), 1200)
 	trace.ContentPreview = truncateAIToolText(logger.RedactSecrets(trace.ContentPreview, in.APIKey), 240)
@@ -333,23 +341,23 @@ func (in *ChatGptClient) logAISearchTrace(trace AISearchTrace) {
 	}
 	logger.AIThinkingWithSecrets(fmt.Sprintf("AI搜索轨迹 requestId=%s round=%d attempt=%d/%d stage=%s model=%s endpoint=%s searchAPI=%s query=%s status=%s durationMs=%d modelCalls=%d/%d%s remainingModelCalls=%d searches=%d/%d remainingSearches=%d remainingWebReads=%d results=%d cacheHit=%t sources=%s resultSummary=%s reasoningChars=%d contentPreview=%s error=%s", requestID, structuredTrace.Round, structuredTrace.Attempt, structuredTrace.AttemptBudget, structuredTrace.Stage, strings.TrimSpace(structuredTrace.Model), structuredTrace.Endpoint, structuredTrace.SearchAPI, structuredTrace.Query, structuredTrace.Status, structuredTrace.DurationMs, structuredTrace.ModelCallCount, structuredTrace.ModelCallBudget, tokenDetails, structuredTrace.RemainingModelCalls, structuredTrace.SearchCount, structuredTrace.SearchBudget, structuredTrace.RemainingSearches, structuredTrace.RemainingWebReads, structuredTrace.ResultCount, structuredTrace.CacheHit, structuredTrace.SourceDetails, structuredTrace.ResultSummary, structuredTrace.ReasoningChars, structuredTrace.ContentPreview, structuredTrace.Error), in.APIKey)
 	if trace.SourceDetails != "" {
-		logger.AIThinkingWithSecrets(fmt.Sprintf("AI搜索完整来源 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, trace.SourceDetails), in.APIKey)
+		logger.AIThinkingWithSecrets(fmt.Sprintf("AI搜索完整来源 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, redactAIImageData(trace.SourceDetails)), in.APIKey)
 	}
 	if trace.ResultSummary != "" {
-		logger.AIThinkingWithSecrets(fmt.Sprintf("AI搜索完整结果摘要 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, trace.ResultSummary), in.APIKey)
+		logger.AIThinkingWithSecrets(fmt.Sprintf("AI搜索完整结果摘要 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, redactAIImageData(trace.ResultSummary)), in.APIKey)
 	}
-	if trace.RequestBody != "" {
-		logger.AIThinkingWithSecrets(fmt.Sprintf("AI模型完整请求 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, trace.RequestBody), in.APIKey)
+	if structuredTrace.RequestBody != "" {
+		logger.AIThinkingWithSecrets(fmt.Sprintf("AI模型完整请求 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, structuredTrace.RequestBody), in.APIKey)
 	}
-	if trace.FullResponse != "" {
-		logger.AIThinkingWithSecrets(fmt.Sprintf("AI模型完整响应 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, trace.FullResponse), in.APIKey)
+	if structuredTrace.FullResponse != "" {
+		logger.AIThinkingWithSecrets(fmt.Sprintf("AI模型完整响应 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, structuredTrace.FullResponse), in.APIKey)
 	}
 	// RawResponse for model calls is the wire-level SSE body. It is useful to
 	// callers of SearchAnswerDebug, but logging it would emit every `data:`
 	// chunk and make the thinking log noisy. Search/web API responses are normal
 	// complete payloads, so retain those in the detailed trace.
-	if trace.RawResponse != "" && strings.TrimSpace(trace.SearchAPI) != "" {
-		logger.AIThinkingWithSecrets(fmt.Sprintf("AI搜索API完整响应 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, trace.RawResponse), in.APIKey)
+	if structuredTrace.RawResponse != "" && strings.TrimSpace(trace.SearchAPI) != "" {
+		logger.AIThinkingWithSecrets(fmt.Sprintf("AI搜索API完整响应 requestId=%s round=%d stage=%s\n%s", requestID, trace.Round, trace.Stage, structuredTrace.RawResponse), in.APIKey)
 	}
 }
 
@@ -485,7 +493,7 @@ func (e *aiResponsesUpstreamError) Unwrap() error { return errors.ErrTargetServe
 
 var aiSearchURLPattern = regexp.MustCompile(`https?://[A-Za-z0-9][A-Za-z0-9._~:/?@!$&'()*+,;=%-]*`)
 
-const maxAISearchAttachmentBytes = 8 * 1024 * 1024
+const maxAISearchAttachmentBytes = model.MaxQuestionImageBytes
 
 // 允许题干和四个选项分别达到单图上限。小图和失败下载也占用预算，
 // 避免大量微小或无效链接触发无界请求。并发度与可发送图数无关。
@@ -732,7 +740,7 @@ func (in *ChatGptClient) SearchAnswerDebug(req model.SearchRequest) (answer [][]
 	debug = AISearchDebugResult{
 		Endpoint:    endpoint,
 		RequestBody: requestBody,
-		RawResponse: rawResponse,
+		RawResponse: redactAIImageData(rawResponse),
 		Usage:       usage,
 		Trace:       append([]AISearchTrace(nil), usage.Trace...),
 	}
@@ -849,10 +857,10 @@ func buildAISearchPrompt(req model.SearchRequest) string {
 		builder.WriteString("\n客户端图片证据（按页面出现顺序；alt仅为辅助文字，需核验图片）：")
 		appendImages := func(label string, images []model.QuestionImageEvidence) {
 			for index, image := range images {
-				if index >= 100 {
+				if index >= model.MaxQuestionImageCount {
 					break
 				}
-				fmt.Fprintf(&builder, "\n%s图%d：alt=%s url=%s", label, image.Index+1, truncateAITikuText(image.Alt, 2048), truncateAITikuText(image.URL, 2048))
+				fmt.Fprintf(&builder, "\n%s图%d：alt=%s url=%s", label, image.Index+1, truncateAITikuText(image.Alt, 2048), truncateAITikuText(model.QuestionImageURL(image.URL), 2048))
 			}
 		}
 		appendImages("题干", evidence.StemImages)
@@ -860,7 +868,7 @@ func buildAISearchPrompt(req model.SearchRequest) string {
 	}
 	builder.WriteString("\n作答要求：如果题目包含多个小问，请按原编号完整回答每一问，不要只回答其中一问或随机选择一个小问。")
 	builder.WriteString("\n作答要求：" + aiSearchEvidenceContract)
-	return builder.String()
+	return redactAIImageData(builder.String())
 }
 
 // effectiveAISearchQuestionType 返回用于提示词的题型。
@@ -915,6 +923,10 @@ func resolveAISearchQuestionTypeLabel(questionType int) string {
 }
 
 func buildAISearchPromptParts(req model.SearchRequest, httpClient *http.Client) []openAIContentPart {
+	if req.QuestionEvidence.UsesInlineImages() {
+		parts, _, _ := (&ChatGptClient{}).buildAISearchPromptPartsWithOCRDetailed(context.Background(), req, httpClient)
+		return parts
+	}
 	parts := []openAIContentPart{{
 		Type: "text",
 		Text: buildAISearchPrompt(req),
@@ -940,13 +952,16 @@ func (in *ChatGptClient) buildAISearchPromptPartsWithOCR(ctx context.Context, re
 
 func (in *ChatGptClient) buildAISearchPromptPartsWithOCRDetailed(ctx context.Context, req model.SearchRequest, httpClient *http.Client) ([]openAIContentPart, []AIOCRCallUsage, []AIAttachmentDiagnostic) {
 	parts := []openAIContentPart{{Type: "text", Text: buildAISearchPrompt(req)}}
-	urls := extractAISearchURLs(req)
-	return in.appendAISearchAttachments(ctx, parts, httpClient, urls)
+	return in.appendAISearchAttachments(ctx, parts, httpClient, questionAttachmentSources(req))
 }
 
 // 普通答题、原生工具与 MCP 共用相同的附件顺序、预算及可选 OCR。
-func (in *ChatGptClient) appendAISearchAttachments(ctx context.Context, parts []openAIContentPart, client *http.Client, urls []string) ([]openAIContentPart, []AIOCRCallUsage, []AIAttachmentDiagnostic) {
-	attachments, diagnostics := downloadAISearchAttachmentResultsDetailed(ctx, client, urls, aiSearchAttachmentBudget)
+func (in *ChatGptClient) appendAISearchAttachments(ctx context.Context, parts []openAIContentPart, client *http.Client, sources []aiAttachmentSource) ([]openAIContentPart, []AIOCRCallUsage, []AIAttachmentDiagnostic) {
+	attachments, diagnostics := loadAISearchAttachmentSources(ctx, client, sources, aiSearchAttachmentBudget)
+	urls := make([]string, len(sources))
+	for i, source := range sources {
+		urls[i] = source.reference()
+	}
 	for i, attachment := range attachments {
 		parts = append(parts, attachment.part)
 		diagnostics[attachment.sourceIndex-1].SentIndex = i + 1
@@ -978,16 +993,13 @@ func buildAISearchAttachmentReferences(urls []string, attachments []downloadedAI
 	if len(urls) == 0 {
 		return ""
 	}
-	imageURLs := make(map[string]bool, len(attachments))
-	textURLs := make(map[string]bool, len(attachments))
+	imageURLs := make(map[int]bool, len(attachments))
+	textURLs := make(map[int]bool, len(attachments))
 	for _, attachment := range attachments {
-		if strings.TrimSpace(attachment.sourceURL) == "" {
-			continue
-		}
 		if attachment.part.Type == "image_url" && attachment.part.ImageURL != nil && strings.TrimSpace(attachment.part.ImageURL.URL) != "" {
-			imageURLs[attachment.sourceURL] = true
+			imageURLs[attachment.sourceIndex] = true
 		} else if attachment.part.Type == "text" && strings.TrimSpace(attachment.part.Text) != "" {
-			textURLs[attachment.sourceURL] = true
+			textURLs[attachment.sourceIndex] = true
 		}
 	}
 	var references strings.Builder
@@ -998,11 +1010,11 @@ func buildAISearchAttachmentReferences(urls []string, attachments []downloadedAI
 	}
 	missing := 0
 	for index, address := range urls {
-		if imageURLs[address] {
+		if imageURLs[index+1] {
 			fmt.Fprintf(&references, "\n图%s为：%s", formatAISearchImageIndex(index+1), address)
 			continue
 		}
-		if textURLs[address] {
+		if textURLs[index+1] {
 			fmt.Fprintf(&references, "\n附件%s已作为文本提供：%s（不是视觉图片）", formatAISearchImageIndex(index+1), address)
 			continue
 		}
@@ -1065,7 +1077,7 @@ func (in *ChatGptClient) runAISearchImageOCR(ctx context.Context, attachments []
 	for _, item := range ordered {
 		if item.call.Status == "success" && strings.TrimSpace(item.text) != "" {
 			if builder.Len() == 0 {
-				builder.WriteString("OCR辅助识别结果（由服务器下载图片后识别，仅作为视觉图片的辅助文本，原图仍已发送）：")
+				builder.WriteString("OCR辅助识别结果（由服务器读取图片后识别，仅作为视觉图片的辅助文本，原图仍已发送）：")
 			}
 			fmt.Fprintf(&builder, "\n图%s OCR：%s", formatAISearchImageIndex(item.originalIndex), item.text)
 		}
@@ -1097,12 +1109,12 @@ func (in *ChatGptClient) recognizeAISearchImage(ctx context.Context, attachment 
 	}
 	if err != nil {
 		call.Status = "error"
-		call.Error = truncateAIToolText(logger.RedactSecrets(err.Error(), in.APIKey), 500)
+		call.Error = truncateAIToolText(logger.RedactSecrets(redactAIImageData(err.Error()), in.APIKey), 500)
 		return "", call
 	}
 	text = strings.TrimSpace(text)
 	call.Status, call.Cached, call.TextChars = "success", cached, len([]rune(text))
-	return truncateAIToolText(text, 12000), call
+	return truncateAIToolText(redactAIImageData(text), 12000), call
 }
 
 // TestImageOCR downloads one image using the same bounded attachment path as
@@ -1166,24 +1178,31 @@ func downloadAISearchAttachmentPartsWithImageURLs(ctx context.Context, httpClien
 }
 
 func downloadAISearchAttachmentResultsDetailed(ctx context.Context, client *http.Client, urls []string, budget int) ([]downloadedAISearchAttachment, []AIAttachmentDiagnostic) {
-	if client == nil || len(urls) == 0 {
+	if client == nil {
+		return nil, nil
+	}
+	return loadAISearchAttachmentSources(ctx, client, urlAttachmentSources(urls), budget)
+}
+
+func loadAISearchAttachmentSources(ctx context.Context, client *http.Client, sources []aiAttachmentSource, budget int) ([]downloadedAISearchAttachment, []AIAttachmentDiagnostic) {
+	if len(sources) == 0 {
 		return nil, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var attachments []downloadedAISearchAttachment
-	diagnostics := make([]AIAttachmentDiagnostic, len(urls))
+	diagnostics := make([]AIAttachmentDiagnostic, len(sources))
 	// 按原题顺序分批扣减预算，避免先完成的选项抢占题干额度，
 	// 同时只保留一批待判定的图片。每张按下载与预处理后较大者计算。
-	for start := 0; start < len(urls); {
-		n := min(aiSearchMaxConcurrentAttachments, len(urls)-start, budget/aiSearchMinAttachmentCost)
+	for start := 0; start < len(sources); {
+		n := min(aiSearchMaxConcurrentAttachments, len(sources)-start, budget/aiSearchMinAttachmentCost)
 		if n == 0 || ctx.Err() != nil {
 			code := "attachment_budget"
 			if ctx.Err() != nil {
 				code = "canceled"
 			}
-			for i := start; i < len(urls); i++ {
+			for i := start; i < len(sources); i++ {
 				diagnostics[i] = AIAttachmentDiagnostic{SourceIndex: i + 1, DownloadStatus: "skipped", FailureCode: code}
 			}
 			break
@@ -1193,7 +1212,7 @@ func downloadAISearchAttachmentResultsDetailed(ctx context.Context, client *http
 		for j := range n {
 			wg.Go(func() {
 				i := start + j
-				batch[j], diagnostics[i], _ = downloadAISearchAttachmentWithContext(ctx, client, urls[i], i+1)
+				batch[j], diagnostics[i] = sources[i].load(ctx, client, i+1)
 			})
 		}
 		wg.Wait()
@@ -1221,40 +1240,11 @@ func formatAISearchImageIndex(index int) string {
 }
 
 func extractAISearchURLs(req model.SearchRequest) []string {
-	seen := make(map[string]struct{})
-	urls := make([]string, 0)
-	appendURL := func(value string) {
-		if _, exists := seen[value]; exists {
-			return
+	var urls []string
+	for _, source := range questionAttachmentSources(req) {
+		if source.address != "" {
+			urls = append(urls, source.address)
 		}
-		seen[value] = struct{}{}
-		urls = append(urls, value)
-	}
-	appendMatches := func(value string) {
-		for _, match := range aiSearchURLPattern.FindAllString(value, -1) {
-			trimmed := strings.TrimSpace(strings.TrimRight(match, ".,;:!?)]}，。；：！？》」』、"))
-			if trimmed == "" {
-				continue
-			}
-			appendURL(trimmed)
-		}
-	}
-	if evidence := req.QuestionEvidence; evidence != nil {
-		for _, images := range [][]model.QuestionImageEvidence{evidence.StemImages, evidence.OptionImages} {
-			for index, image := range images {
-				if index >= 100 {
-					break
-				}
-				parsed, err := url.Parse(strings.TrimSpace(image.URL))
-				if err == nil && parsed.Hostname() != "" && parsed.User == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") {
-					appendURL(parsed.String())
-				}
-			}
-		}
-	}
-	appendMatches(req.Question)
-	for _, option := range req.Options {
-		appendMatches(option)
 	}
 	return urls
 }
@@ -1330,28 +1320,7 @@ func downloadAISearchAttachmentWithContext(ctx context.Context, httpClient *http
 			diagnostic.FailureCode = "image_dimensions"
 			return downloadedAISearchAttachment{}, diagnostic, false
 		}
-		preparedBody, preparedContentType, preprocessing := prepareAISearchImageAttachmentDetailed(body, contentType)
-		diagnostic.PreparedContentType = preparedContentType
-		diagnostic.PreparedBytes = len(preparedBody)
-		diagnostic.Preprocessing = preprocessing
-		ocrBody, ocrContentType := body, contentType
-		if preparedContentType == "image/png" {
-			// The prepared PNG is the locally converted representation. Reusing it
-			// for OCR keeps WebP/BMP/TIFF and transparent formula images compatible
-			// with the multipart endpoint while preserving the original source URL.
-			ocrBody, ocrContentType = preparedBody, preparedContentType
-		}
-		imageName := filepath.Base(parsed.Path)
-		if imageName == "." || imageName == "" || filepath.Ext(imageName) == "" || (ocrContentType == "image/png" && strings.ToLower(filepath.Ext(imageName)) != ".png") {
-			imageName = "image.png"
-		}
-		diagnostic.DownloadStatus = "success"
-		return downloadedAISearchAttachment{sourceURL: attachmentURL, sourceIndex: sourceIndex, imageName: imageName, contentType: ocrContentType, body: ocrBody, part: openAIContentPart{
-			Type: "image_url",
-			ImageURL: &openAIImageURLPart{
-				URL: "data:" + preparedContentType + ";base64," + base64.StdEncoding.EncodeToString(preparedBody),
-			},
-		}}, diagnostic, true
+		return prepareAISearchImagePart(body, contentType, attachmentURL, filepath.Base(parsed.Path), diagnostic)
 	case contentType == "text/html":
 		diagnostic.DownloadStatus = "success"
 		return downloadedAISearchAttachment{sourceURL: attachmentURL, sourceIndex: sourceIndex, imageName: filepath.Base(parsed.Path), contentType: contentType, body: body, part: openAIContentPart{
@@ -1362,6 +1331,32 @@ func downloadAISearchAttachmentWithContext(ctx context.Context, httpClient *http
 		diagnostic.FailureCode = "unsupported_content_type"
 		return downloadedAISearchAttachment{}, diagnostic, false
 	}
+}
+
+// Uploaded and downloaded images share the same normalization and OCR bytes.
+func prepareAISearchImagePart(body []byte, contentType, attachmentURL, imageName string, diagnostic AIAttachmentDiagnostic) (downloadedAISearchAttachment, AIAttachmentDiagnostic, bool) {
+	preparedBody, preparedContentType, preprocessing := prepareAISearchImageAttachmentDetailed(body, contentType)
+	diagnostic.PreparedContentType = preparedContentType
+	diagnostic.PreparedBytes = len(preparedBody)
+	diagnostic.Preprocessing = preprocessing
+	ocrBody, ocrContentType := body, contentType
+	if preparedContentType == "image/png" {
+		// The prepared PNG is the locally converted representation. Reusing it
+		// for OCR keeps WebP/BMP/TIFF and transparent formula images compatible
+		// with the multipart endpoint while preserving the original source URL.
+		ocrBody, ocrContentType = preparedBody, preparedContentType
+	}
+
+	if imageName == "." || imageName == "" || filepath.Ext(imageName) == "" || (ocrContentType == "image/png" && strings.ToLower(filepath.Ext(imageName)) != ".png") {
+		imageName = "image.png"
+	}
+	diagnostic.DownloadStatus = "success"
+	return downloadedAISearchAttachment{sourceURL: attachmentURL, sourceIndex: diagnostic.SourceIndex, imageName: imageName, contentType: ocrContentType, body: ocrBody, part: openAIContentPart{
+		Type: "image_url",
+		ImageURL: &openAIImageURLPart{
+			URL: "data:" + preparedContentType + ";base64," + base64.StdEncoding.EncodeToString(preparedBody),
+		},
+	}}, diagnostic, true
 }
 
 // prepareAISearchImageAttachment 规范化题目配图后再提交给多模态模型。
@@ -1652,7 +1647,7 @@ func (in *ChatGptClient) requestStreamAnswerDetailedWithSuffix(parentCtx context
 			var attemptErr error
 			var attemptRetryable bool
 			for endpointIndex, endpoint := range endpoints {
-				requestBody = string(payload)
+				requestBody = redactAIImageData(string(payload))
 				remainingAfterCall := maxModelCalls - *modelCalls
 				recordTrace(AISearchTrace{Round: *modelCalls, Attempt: attempt + 1, AttemptBudget: in.aiSearchRetryAttempts(), Stage: "普通模型调用开始", Endpoint: endpoint, Model: modelName, ModelCallCount: *modelCalls, ModelCallBudget: maxModelCalls, RemainingModelCalls: remainingAfterCall})
 				attemptStartedAt := time.Now()

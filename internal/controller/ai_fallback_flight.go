@@ -58,7 +58,7 @@ func buildFallbackFlightKey(userID int32, req model.SearchRequest, actorScope ..
 		Type:             req.Type,
 		DeepThinking:     req.DeepThinking,
 		Options:          req.Options,
-		QuestionEvidence: req.QuestionEvidence,
+		QuestionEvidence: req.QuestionEvidence.WithoutImageData(),
 	})
 	if err != nil {
 		// 理论上 json.Marshal 对这几个类型不会失败；退化为仅按题目合并，

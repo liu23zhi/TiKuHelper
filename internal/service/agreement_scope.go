@@ -12,7 +12,7 @@ const (
 )
 
 // Slot 1 belongs only to the pre-split migration. It is not a client scope.
-// Do not infer layout from version strings: all four initial releases are v1.0.
+// Several audiences may publish the same version number with different bodies.
 func AgreementHeadID(scope string) int {
 	switch scope {
 	case "":

@@ -402,8 +402,8 @@ func (in *ChatGptClient) searchAnswerWithMCP(parent context.Context, req model.S
 					result, status, callErr = in.requestAIToolRound(ctx, endpoint, payload)
 					debug.Endpoint = endpoint
 					activeEndpoint = endpoint
-					debug.RequestBody = string(payload)
-					debug.RawResponse = result.Raw
+					debug.RequestBody = redactAIImageData(string(payload))
+					debug.RawResponse = redactAIImageData(result.Raw)
 					modelCallIndex := 0
 					if call, ok := buildAIModelCallUsage(result.Usage, modelName, round+1, retry+1); ok {
 						appendAIModelCallUsage(&debug.Usage, call)

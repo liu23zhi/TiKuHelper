@@ -24,7 +24,7 @@ func requireBuiltInAgreementRelease(t *testing.T, db *gorm.DB, client ...string)
 	want := service.AgreementTemplate(store.Scope)
 	release, err := store.Current()
 	if err != nil || release.ID == 0 || release.Scope != store.Scope || release.Revision != 1 ||
-		release.Version != "v1.0" || release.Version != want.Version || release.Summary != want.Summary || release.Body != want.Body ||
+		release.Version != want.Version || release.Summary != want.Summary || release.Body != want.Body ||
 		release.PublishedAt.IsZero() {
 		t.Fatalf("startup should publish the exact privacy notice: id=%d version=%q err=%v", release.ID, release.Version, err)
 	}

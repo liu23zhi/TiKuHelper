@@ -162,7 +162,7 @@ test('only four scopes can be read or edited, switching retires stale reads and 
   assert.deepEqual(mutateCalls(), [])
 })
 
-test('all four scopes independently read, save and publish v1.0 with only WebUI prompting a web recheck', async t => {
+test('all four scopes independently read, save and publish v1.0 built-ins with only WebUI prompting a web recheck', async t => {
   const { onWebAgreementRequired } = require('../../src/utils/webAgreementRecheck.mjs')
   let checks = 0
   t.after(onWebAgreementRequired(() => { ++checks; return false }))
@@ -179,6 +179,7 @@ test('all four scopes independently read, save and publish v1.0 with only WebUI 
   for (const scope of ['extension', 'native_browser', 'exam_client', 'webui']) {
     if (scope !== 'extension') await selectScope(w, scope)
     await click(w, 'diagnostics-template')
+    assert.equal(modal().get('#agreement-version').element.value, 'v1.0')
     assert.equal(modal().get('#agreement-body').element.value, '正文 ' + scope)
     await submit(modal(), '协议草稿编辑')
     await click(w, 'publish')

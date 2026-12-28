@@ -334,6 +334,15 @@ func executeSearch(c *gin.Context) {
 	// Keep admitted shared work within its task budget; one HTTP observer
 	// disappearing does not select a new cancellation policy.
 	resolved := resolveResult
+	if !admitQuestionImages(c, req.QuestionEvidence, resolved.UserID, resolved.ScriptID) {
+		return
+	}
+	if req.QuestionEvidence.UsesInlineImages() {
+		safe := req
+		safe.QuestionEvidence = req.QuestionEvidence.WithoutImageData()
+		data, _ := json.Marshal(safe)
+		rawBody = string(data)
+	}
 	req.RequestID = strings.TrimSpace(resolved.RequestID)
 	req.DeepThinking = resolved.ScriptBilling.resolveDeepThinking(req.DeepThinking)
 
@@ -519,7 +528,7 @@ func executeSearch(c *gin.Context) {
 		if channel, ok := resolved.channel(source); ok && channel.Template != nil {
 			source = channel.ProviderLabel
 		}
-		if collected := middleware.CollectAnswer(resp, req.CourseName, req.Extra, source); collected.ID > 0 {
+		if collected := middleware.CollectAnswer(imageCollectionResponse(resp, req), req.CourseName, req.Extra, source); collected.ID > 0 {
 			backfillSearchAuditLocalQuestionID(resolved, collected.ID)
 		}
 	}
@@ -874,7 +883,7 @@ func buildSearchUnauthorizedResponse(c *gin.Context, err error, rawBody string) 
 			UserAgent:     c.GetHeader("User-Agent"),
 			ClientIP:      c.ClientIP(),
 			Authorization: maskAuthorizationHeader(c.GetHeader("Authorization")),
-			Body:          sanitizeSearchUnauthorizedBody(rawBody),
+			Body:          sanitizeSearchUnauthorizedBody(imageSafeSearchBody(rawBody)),
 		},
 	}
 }
@@ -1903,7 +1912,7 @@ func resolveLocalSearchMatchRows(db *gorm.DB, req model.SearchRequest) []localSe
 
 	// hash 公式集中在 pkg/util.BuildTikuHashCandidates：返回「当前公式 + 旧 plat 公式 +
 	// 更早的未格式化题面变体」，保证公式切换与灰度共存期间已有题库不会失联。
-	hashCandidates := util.BuildTikuHashCandidates(req.Question, req.Options, req.Type)
+	hashCandidates := util.BuildTikuHashCandidates(req.ImageLookupQuestion(req.Question), req.Options, req.Type)
 
 	rows := make([]localSearchMatchRow, 0)
 	// ⚠️ 这是裸表查询（Table + 目标结构体不是 entity.Tiku），

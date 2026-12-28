@@ -228,6 +228,10 @@ func ClientAgreementCurrent(db *gorm.DB, scope string, userID int32, deviceID st
 	if err != nil || id == 0 {
 		return err == nil, err
 	}
+	return clientAgreementAcceptedAt(db, scope, userID, deviceID, id)
+}
+
+func clientAgreementAcceptedAt(db *gorm.DB, scope string, userID int32, deviceID string, id int64) (bool, error) {
 	if userID <= 0 || deviceID == "" || !validDeviceHostIdentifier(deviceID) || NormalizeDevicePoolDeviceID(deviceID) != deviceID {
 		return false, nil
 	}
@@ -235,7 +239,7 @@ func ClientAgreementCurrent(db *gorm.DB, scope string, userID int32, deviceID st
 	// Resolve the current decision again, including a withdrawal between
 	// the last client check and this call. Never trust a stale cached boolean.
 	device := agreementDeviceColumn(db, "u.device_id")
-	err = db.Session(&gorm.Session{NewDB: true}).Table("agreement_uses AS u").Joins("JOIN agreement_heads h ON h.release_id=u.release_id AND h.id=?", AgreementHeadID(scope)).
+	err := db.Session(&gorm.Session{NewDB: true}).Table("agreement_uses AS u").Joins("JOIN agreement_heads h ON h.release_id=u.release_id AND h.id=?", AgreementHeadID(scope)).
 		Joins("JOIN agreement_decisions a ON a.release_id=u.release_id AND a.device_id="+device+" AND a.epoch=u.epoch").
 		Where("u.binding = ? AND u.release_id = ? AND a.client_kind = ? AND a.action = ?", clientAgreementKey(scope, userID, deviceID), id, scope, agreementDecisionAccept).
 		Where("NOT EXISTS (SELECT 1 FROM agreement_decisions b WHERE b.release_id=u.release_id AND b.device_id=" + device + " AND b.epoch>u.epoch)").Count(&count).Error
