@@ -99,15 +99,18 @@ func TestScriptLauncherLocatorAloneDoesNotGrantOwnerSpending(t *testing.T) {
 	}
 }
 
-func TestScriptLauncherCapabilityIsOwnerOnlyEvenInAdminManagement(t *testing.T) {
+func TestScriptAdminCanViewButCannotIssueOrRenewForAnotherOwner(t *testing.T) {
 	db, owner, item := seedScriptReleaseGuard(t)
 	var admin entity.User
 	if err := db.Where("role = ?", "admin").First(&admin).Error; err != nil {
 		t.Fatal(err)
 	}
 	rows, err := ListUserScriptsWithDB(db, admin, true)
-	if err != nil || len(rows) != 1 || rows[0].ID != item.ID || rows[0].Command != "" || rows[0].Instruction != "" {
-		t.Fatalf("admin must manage the row without accessing the owner's launch capability, err=%v", err)
+	if err != nil || len(rows) != 1 || rows[0].ID != item.ID || rows[0].Command != item.Command || rows[0].Instruction != item.Instruction || rows[0].LauncherAuthorization == nil {
+		t.Fatalf("admin should see the issued command and authorization summary: %v", err)
+	}
+	if _, err := UpdateUserScriptWithDB(db, admin, item.ID, renewalEdit(item, 0, "foreign-renewal")); !errors.Is(err, ErrScriptNotFound) {
+		t.Fatalf("admin cannot change another account's funding: %v", err)
 	}
 	if _, err := IssueScriptExchangeTokenWithDB(db, admin, item.ID, 0); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatalf("admin must not mint a ticket spending another user's balance, got %v", err)

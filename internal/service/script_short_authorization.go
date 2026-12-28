@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -22,20 +23,28 @@ var (
 	ErrScriptShortAddressInUse          = errors.New("此短命令入口已被使用，请更换子域或路径")
 	ErrScriptShortAuthorizationInactive = fmt.Errorf("%w：短命令尚未生效、已过期、次数已用完或已撤销", ErrScriptNotFound)
 	ErrScriptAuthorizationLimitInvalid  = errors.New("使用次数须为 0 至 1000000 的整数，0 表示不限次数")
+	ErrScriptAuthorizationConflict      = errors.New("短命令授权或已用次数已变化，请刷新后重试")
+	ErrScriptRemainingUsesInvalid       = errors.New("剩余次数须为 0 至 1000000 的整数，尚未使用的短命令请至少设置 1 次或选择不限次数")
+	ErrScriptAuthorizationExpired       = errors.New("短命令已过期，请重新设置有效期")
 	ErrScriptAuthorizationWindowInvalid = errors.New("授权时间无效：结束时间须晚于生效时间；长命令最长 365 天，短命令最长 24 小时")
 )
 
 type ConfigureScriptShortAuthorizationInput struct {
-	Enabled         bool                        `json:"enabled"`
-	Address         string                      `json:"address"`
-	DomainFormat    string                      `json:"domainFormat"`
-	DurationMinutes int                         `json:"durationMinutes"`
-	StartsAt        *time.Time                  `json:"startsAt"`
-	ExpiresAt       *time.Time                  `json:"expiresAt"`
-	MaxUses         int64                       `json:"maxUses"`
-	Windows         []ScriptAuthorizationWindow `json:"windows,omitempty"`
-	RequestHost     string                      `json:"-"`
-	RequestHTTPS    bool                        `json:"-"`
+	Enabled           bool                        `json:"enabled"`
+	Address           string                      `json:"address"`
+	DomainFormat      string                      `json:"domainFormat"`
+	DurationMinutes   int                         `json:"durationMinutes"`
+	StartsAt          *time.Time                  `json:"startsAt"`
+	ExpiresAt         *time.Time                  `json:"expiresAt"`
+	MaxUses           int64                       `json:"maxUses"`
+	RemainingUses     *int64                      `json:"remainingUses,omitempty"`
+	Unlimited         *bool                       `json:"unlimited,omitempty"`
+	Revision          string                      `json:"revision,omitempty"`
+	ExpectedUsedCount *int64                      `json:"expectedUsedCount,omitempty"`
+	PreserveSchedule  bool                        `json:"preserveSchedule,omitempty"`
+	Windows           []ScriptAuthorizationWindow `json:"windows,omitempty"`
+	RequestHost       string                      `json:"-"`
+	RequestHTTPS      bool                        `json:"-"`
 }
 
 type ScriptShortAuthorizationView struct {
@@ -61,9 +70,6 @@ func scriptShortAuthorizationView(script entity.UserScript, settings ...ScriptDo
 	if script.ShortEntryNeedsReplacement {
 		view.Address = ""
 		return view
-	}
-	if script.ShortEntryMaxUses > 0 && script.ShortEntryUsedCount >= script.ShortEntryMaxUses {
-		view.Status = "exhausted"
 	}
 	if view.Status == "active" || view.Status == "scheduled" || view.Status == "paused" {
 		allowHTTP := len(settings) > 0 && settings[0].HTAHTTPAllowed()
@@ -147,23 +153,25 @@ func validateScriptShortAddressForUseWithDB(db *gorm.DB, address, fallbackHost s
 
 func shortEntryAddressKey(host, path string) string { return hashScriptSecret(host + "\x00" + path) }
 
-func allocateScriptShortAddress(tx *gorm.DB, scriptID int32, input ConfigureScriptShortAuthorizationInput) (string, string, error) {
-	reserve := func(address string) (string, string, error) {
-		if err := checkScriptAddressAvailable(tx, address, scriptAddressShort, scriptID); err != nil {
-			return "", "", err
-		}
-		if err := reserveScriptAddress(tx, address, scriptAddressShort, scriptID); err != nil {
-			return "", "", err
-		}
-		_, _, key := parseScriptReservedAddress(address)
-		return address, key, nil
+// New allocations cannot reuse even the same owner's retired address.
+func reserveNewScriptShortAddress(tx *gorm.DB, scriptID int32, address string) (string, string, error) {
+	if err := checkScriptAddressAvailable(tx, address, scriptAddressShort, 0); err != nil {
+		return "", "", err
 	}
+	if err := reserveScriptAddress(tx, address, scriptAddressShort, scriptID); err != nil {
+		return "", "", err
+	}
+	_, _, key := parseScriptReservedAddress(address)
+	return address, key, nil
+}
+
+func allocateScriptShortAddress(tx *gorm.DB, scriptID int32, input ConfigureScriptShortAuthorizationInput) (string, string, error) {
 	if strings.TrimSpace(input.Address) != "" {
 		address, _, err := validateScriptShortAddressWithDB(tx, input.Address, input.RequestHost)
 		if err != nil {
 			return "", "", err
 		}
-		return reserve(address)
+		return reserveNewScriptShortAddress(tx, scriptID, address)
 	}
 	const entropyBytes = 16
 	const prefix = "s-"
@@ -208,28 +216,102 @@ func allocateScriptShortAddress(tx *gorm.DB, scriptID int32, input ConfigureScri
 		if err := settings.validateAddressNotDenied(address); err != nil {
 			return "", "", err
 		}
-		// Automatic issuance always rotates the address, even for the same script.
-		if err := checkScriptAddressAvailable(tx, address, scriptAddressShort, 0); err != nil {
-			if errors.Is(err, ErrScriptShortAddressInUse) {
-				continue
-			}
-			return "", "", err
+		reserved, key, err := reserveNewScriptShortAddress(tx, scriptID, address)
+		if errors.Is(err, ErrScriptShortAddressInUse) {
+			continue
 		}
-		if err := reserveScriptAddress(tx, address, scriptAddressShort, scriptID); err != nil {
-			if errors.Is(err, ErrScriptShortAddressInUse) {
-				continue
-			}
-			return "", "", err
-		}
-		_, _, key := parseScriptReservedAddress(address)
-		return address, key, nil
+		return reserved, key, err
 	}
 	return "", "", ErrScriptShortAddressInUse
 }
 
-// Only the owner may make a script publicly launchable. Administrators may
-// still manage scripts through the normal endpoints, which never grant them
-// another owner's launcher capability.
+// Older clients send a total (zero means unlimited). The editor sends the
+// desired remaining budget, relative to the count under the script lock.
+func shortAuthorizationMaximum(input ConfigureScriptShortAuthorizationInput, used int64) (int64, error) {
+	if input.RemainingUses == nil && input.Unlimited == nil {
+		if input.MaxUses < 0 || input.MaxUses > 1000000 {
+			return 0, ErrScriptAuthorizationLimitInvalid
+		}
+		return input.MaxUses, nil
+	}
+	if input.MaxUses != 0 || used < 0 {
+		return 0, ErrScriptRemainingUsesInvalid
+	}
+	if input.Unlimited != nil && *input.Unlimited {
+		if input.RemainingUses != nil && *input.RemainingUses != 0 {
+			return 0, ErrScriptRemainingUsesInvalid
+		}
+		return 0, nil
+	}
+	if input.RemainingUses == nil {
+		return 0, ErrScriptRemainingUsesInvalid
+	}
+	remaining := *input.RemainingUses
+	if remaining < 0 || remaining > 1000000 || used > math.MaxInt64-remaining || used+remaining == 0 {
+		return 0, ErrScriptRemainingUsesInvalid
+	}
+	return used + remaining, nil
+}
+
+// A reservation for a different script, a retired URL, or an ambiguous
+// historical owner is never evidence that this entry can be renewed.
+func ownsCurrentShortEntry(tx *gorm.DB, script entity.UserScript, key string) (bool, error) {
+	if script.ShortEntryDisabled || script.ShortEntryNeedsReplacement || key == "" {
+		return false, nil
+	}
+	if script.ShortEntryAddressKey != nil {
+		if *script.ShortEntryAddressKey != key {
+			return false, nil
+		}
+	} else if script.ShortEntryMaxUses <= 0 || script.ShortEntryUsedCount < script.ShortEntryMaxUses {
+		return false, nil
+	}
+	var reservation entity.ScriptAddressReservation
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("address_key = ?", key).Take(&reservation).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	return err == nil && reservation.ScriptID == script.ID && reservation.Kind == scriptAddressShort, err
+}
+
+// Updating a grant may retain the script's current address, unlike replacing
+// the link. A spent legacy address must still have a verifiable reservation.
+func shortAuthorizationAddressInTx(tx *gorm.DB, script entity.UserScript, input ConfigureScriptShortAuthorizationInput) (string, string, error) {
+	var address, key string
+	if strings.TrimSpace(input.Address) != "" {
+		normalized, _, err := validateScriptShortAddressWithDB(tx, input.Address, input.RequestHost)
+		if err != nil {
+			return "", "", err
+		}
+		address = normalized
+		_, _, key = parseScriptReservedAddress(address)
+		if address == script.ShortEntryAddress {
+			owned, err := ownsCurrentShortEntry(tx, script, key)
+			if err != nil {
+				return "", "", err
+			}
+			if !owned {
+				return "", "", ErrScriptShortAddressInUse
+			}
+			return address, key, checkScriptAddressAvailable(tx, address, scriptAddressShort, script.ID)
+		}
+	}
+	if input.PreserveSchedule {
+		return "", "", ErrScriptAuthorizationConflict
+	}
+	if err := preservePreviousScriptAddress(tx, script.ShortEntryAddress, scriptAddressShort, script.ID); err != nil {
+		return "", "", err
+	}
+	if address == "" {
+		return allocateScriptShortAddress(tx, script.ID, input)
+	}
+	if err := releaseDeletedShortAddressInTx(tx, key); err != nil {
+		return "", "", err
+	}
+	return reserveNewScriptShortAddress(tx, script.ID, address)
+}
+
+// Only the owner may make a script publicly launchable.
 func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, scriptID int32, input ConfigureScriptShortAuthorizationInput) (ScriptShortAuthorizationView, error) {
 	linkPolicyMu.RLock()
 	defer linkPolicyMu.RUnlock()
@@ -242,60 +324,77 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 			}
 			return err
 		}
+		// A successful activation changes the used count without changing the
+		// link revision. Both snapshots are needed to set a remaining budget.
+		hasBudget := input.RemainingUses != nil || input.Unlimited != nil
+		if hasBudget || input.PreserveSchedule || input.Revision != "" || input.ExpectedUsedCount != nil {
+			if input.Revision != scriptLinkRevision(script) || input.ExpectedUsedCount == nil || *input.ExpectedUsedCount != script.ShortEntryUsedCount {
+				return ErrScriptAuthorizationConflict
+			}
+			if input.Enabled != hasBudget {
+				return ErrScriptRemainingUsesInvalid
+			}
+		}
 		if script.ShortEntryNeedsReplacement && input.Enabled {
 			return ErrLinkReplacementRequired
 		}
-		updates := map[string]any{"short_entry_address_key": nil, "short_entry_generation": gorm.Expr("short_entry_generation + 1")}
+		if input.PreserveSchedule && (!input.Enabled || input.StartsAt != nil || input.ExpiresAt != nil || input.DurationMinutes != 0 ||
+			input.Windows != nil || input.DomainFormat != "" || strings.TrimSpace(input.Address) == "") {
+			return ErrScriptAuthorizationWindowInvalid
+		}
+		updates := map[string]any{"short_entry_address_key": nil, "short_entry_disabled": !input.Enabled, "short_entry_generation": gorm.Expr("short_entry_generation + 1")}
 		if input.Enabled {
-			starts, expires, windows, err := configureScriptAuthorizationSchedule(tx, input, true)
-			if err != nil {
-				return err
-			}
 			if !script.Enabled || script.EscrowClosingAt != nil || normalizeScriptScheme(script.Scheme) != "https" {
 				return ErrScriptNotFound
 			}
-			if err := preservePreviousScriptAddress(tx, script.ShortEntryAddress, scriptAddressShort, script.ID); err != nil {
-				return err
-			}
-			if strings.TrimSpace(input.Address) != "" {
-				normalized, _, err := validateScriptShortAddressWithDB(tx, input.Address, input.RequestHost)
+			if !input.PreserveSchedule {
+				starts, expires, windows, err := configureScriptAuthorizationSchedule(tx, input, true)
 				if err != nil {
 					return err
 				}
-				_, _, key := parseScriptReservedAddress(normalized)
-				if err := releaseDeletedShortAddressInTx(tx, key); err != nil {
-					return err
-				}
-				var prior int64
-				if err := tx.Model(&entity.ScriptAddressReservation{}).Where("address_key = ?", key).Count(&prior).Error; err != nil {
-					return err
-				}
+				updates["short_entry_starts_at"], updates["short_entry_expires_at"], updates["short_entry_windows"] = starts, expires, windows
+			}
+			address, key, err := shortAuthorizationAddressInTx(tx, script, input)
+			if err != nil {
+				return err
+			}
+			if input.PreserveSchedule {
 				status, _ := storedScriptAuthorizationStatus(script, true, time.Now())
-				live := script.ShortEntryAddress == normalized && script.ShortEntryAddressKey != nil && *script.ShortEntryAddressKey == key && (status == "active" || status == "scheduled" || status == "paused")
-				if prior > 0 && !live {
-					return ErrScriptShortAddressInUse
+				if status == "expired" {
+					return ErrScriptAuthorizationExpired
+				}
+				if status == "disabled" {
+					return ErrScriptAuthorizationWindowInvalid
 				}
 			}
-			address, key, err := allocateScriptShortAddress(tx, script.ID, input)
+			var used int64
+			if address == script.ShortEntryAddress {
+				used = script.ShortEntryUsedCount
+			} else {
+				updates["short_entry_used_count"], updates["short_entry_used_at"] = 0, nil
+			}
+			maximum, err := shortAuthorizationMaximum(input, used)
 			if err != nil {
 				return err
 			}
 			if err := validateScriptLaunchActorWithDB(tx, script, address); err != nil {
 				return err
 			}
-			updates["short_entry_address"], updates["short_entry_address_key"], updates["short_entry_expires_at"] = address, key, expires
-			updates["short_entry_starts_at"], updates["short_entry_max_uses"], updates["short_entry_used_count"], updates["short_entry_used_at"] = starts, input.MaxUses, 0, nil
-			updates["short_entry_windows"] = windows
+			updates["short_entry_address"], updates["short_entry_address_key"], updates["short_entry_max_uses"] = address, key, maximum
 		}
-		if err := tx.Model(&script).Updates(updates).Error; err != nil {
-			if errors.Is(err, gorm.ErrDuplicatedKey) {
+		changed := tx.Model(&script).Where("short_entry_generation = ? AND short_entry_used_count = ?", script.ShortEntryGeneration, script.ShortEntryUsedCount).Updates(updates)
+		if changed.Error != nil {
+			if errors.Is(changed.Error, gorm.ErrDuplicatedKey) {
 				return ErrScriptShortAddressInUse
 			}
-			return err
+			return changed.Error
+		}
+		if changed.RowsAffected != 1 {
+			return ErrScriptAuthorizationConflict
 		}
 		if tx.Migrator().HasTable(&entity.ScriptExchangeToken{}) {
 			if err := tx.Model(&entity.ScriptExchangeToken{}).
-				Where("script_id = ? AND purpose = ? AND used_at IS NULL AND launch_address <> ''", script.ID, "exchange").
+				Where("script_id = ? AND used_at IS NULL AND launch_address <> ''", script.ID).
 				Update("expires_at", time.Now()).Error; err != nil {
 				return err
 			}

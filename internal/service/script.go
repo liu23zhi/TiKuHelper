@@ -121,6 +121,11 @@ type CreateUserScriptInput struct {
 }
 
 type UpdateUserScriptInput struct {
+	Renewal                 *ScriptRenewalInput `json:"renewal,omitempty"`
+	IdempotencyKey          string              `json:"-"`
+	RequestSkipBindingCheck bool                `json:"skipBindingCheck,omitempty"`
+	SkipOwnerBindingCheck   bool                `json:"-"`
+
 	Name                  string         `json:"name"`
 	Instruction           string         `json:"instruction"`
 	Command               string         `json:"command"`
@@ -143,8 +148,9 @@ type UpdateUserScriptInput struct {
 }
 
 type ScriptListItem struct {
-	LinkRevision      string `gorm:"-" json:"linkRevision"`
-	AgreementSigned   bool   `gorm:"-" json:"agreementSigned"`
+	ShortRemainingSupported bool   `gorm:"-" json:"shortRemainingSupported"`
+	LinkRevision            string `gorm:"-" json:"linkRevision"`
+	AgreementSigned         bool   `gorm:"-" json:"agreementSigned"`
 	entity.UserScript
 	Username              string                        `json:"username,omitempty"`
 	Version               string                        `json:"version"`
@@ -405,10 +411,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		// 这是一条**共享**的服务层校验，所以按调用来源（SkipOwnerBindingCheck）
 		// 分流，而不是一刀切删掉 —— 用户侧「我的脚本」的绑定门槛保留，
 		// 理由见 ValidateScriptOwnerBinding 的注释。
-		if input.SkipOwnerBindingCheck {
-			// 管理视图：跳过绑定门槛，其余校验（版本有效性、余额、幂等）一律照旧。
-		} else if user.Phone == nil || strings.TrimSpace(*user.Phone) == "" ||
-			user.WechatID == nil || strings.TrimSpace(*user.WechatID) == "" {
+		if !input.SkipOwnerBindingCheck && !scriptOwnerBound(user) {
 			// A binding can change after authentication. A matching completed
 			// receipt is a read, but an expired/missing receipt cannot create a
 			// claim or mutate the wallet while the account is unbound.
@@ -796,11 +799,15 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 	if db == nil {
 		return ScriptListItem{}, errors.New("数据库不可用")
 	}
+	if input.Renewal != nil {
+		linkPolicyMu.RLock()
+		defer linkPolicyMu.RUnlock()
+	}
 	var item ScriptListItem
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var script entity.UserScript
 		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_at IS NULL", scriptID)
-		if !isAdminUser(operator) {
+		if input.Renewal != nil || !isAdminUser(operator) {
 			query = query.Where("user_id = ?", operator.ID)
 		}
 		if err := query.First(&script).Error; err != nil {
@@ -808,6 +815,23 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 				return ErrScriptNotFound
 			}
 			return err
+		}
+		var renewalClaimID int64
+		if input.Renewal != nil {
+			fingerprint, err := json.Marshal(input)
+			if err != nil {
+				return err
+			}
+			scope := fmt.Sprintf("script-renew:user:%d:script:%d", operator.ID, script.ID)
+			claim, created, err := ClaimIdempotencyWithDB(tx, scope, "script-renew", input.IdempotencyKey, fingerprint)
+			if err != nil {
+				return err
+			}
+			if !created {
+				item, err = replayScriptCreationReceiptWithDB(tx, operator.ID, claim)
+				return err
+			}
+			renewalClaimID = claim.ID
 		}
 		if script.EscrowClosingAt != nil {
 			return ErrScriptEscrowClosePending
@@ -819,6 +843,9 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		updates := map[string]any{}
 		if input.Description != nil {
 			updates["description"] = strings.TrimSpace(*input.Description)
+		}
+		if input.Renewal != nil && (input.BaseDomain != "" || input.Scheme != "" || input.UseWildcardDomain != nil) {
+			return ErrScriptBillingModeInvalid
 		}
 		if script.LauncherLocator == nil {
 			if err := updateLegacyScriptAddress(tx, script, input, updates); err != nil {
@@ -883,33 +910,32 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 				updates["auto_top_up"] = *input.AutoTopUp
 			}
 		}
+		if input.Renewal != nil {
+			if err := renewConsumedScriptInTx(tx, script, input, updates); err != nil {
+				return err
+			}
+		}
 		if err := tx.Model(&script).Updates(updates).Error; err != nil {
 			return err
 		}
-		if err := tx.Table(entity.TableNameUserScript+" AS user_scripts").Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").Joins("LEFT JOIN users ON users.id = user_scripts.user_id").Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").Where("user_scripts.id = ?", script.ID).First(&item).Error; err != nil {
-			return err
+		if input.Renewal != nil {
+			if input.Renewal.BillingMode == entity.ScriptBillingModeActivation {
+				// Capture the new name only after writing metadata. The archived
+				// use record retains the name at the previous binding.
+				if err := BindScriptActivationEntitlementInTx(tx, script.UserID, input.Renewal.EntitlementID, script.ID); err != nil {
+					return err
+				}
+			}
+			if err := CompleteIdempotencyWithDB(tx, renewalClaimID, 200, []byte(fmt.Sprintf(`{"ID":%d}`, script.ID))); err != nil {
+				return err
+			}
 		}
-		displaySettings := scriptDisplaySettings(tx)
-		item = decorateScriptItem(item, displaySettings)
-		if err := attachScriptEscrowBalanceWithDB(tx, &item); err != nil {
-			return err
-		}
-		if item.UserID != operator.ID && !isAdminUser(operator) {
-			item.Command, item.Instruction, item.CompatibilityCommand, item.HTACommand = "", "", "", ""
-			item.DownloadURL = ""
-		} else {
-			item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript, displaySettings)
-			item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript, displaySettings)
-		}
-		if !scriptAgreementCurrent(tx, item.UserScript) {
+		var err error
+		item, err = loadScriptListItemWithDB(tx, script.ID, script.UserID)
+		if err == nil && !item.AgreementSigned {
 			item.hideObsoleteLaunchers()
 		}
-		items := []ScriptListItem{item}
-		if err := attachScriptRunConsumption(tx, items); err != nil {
-			return err
-		}
-		item = items[0]
-		return nil
+		return err
 	})
 	return item, err
 }
@@ -1288,7 +1314,7 @@ func validateScriptEntitlementUnusedWithDB(db *gorm.DB, script entity.UserScript
 	if !found {
 		return ErrScriptActivationEntitlementUnavailable
 	}
-	if grant.RunConsumedAt != nil {
+	if scriptActivationSpent(grant) {
 		return ErrScriptActivationRunConsumed
 	}
 	return nil
@@ -1540,6 +1566,7 @@ func scriptDisplaySettings(db *gorm.DB) ScriptDomainSettings {
 }
 
 func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) ScriptListItem {
+	item.ShortRemainingSupported = true
 	item.LinkRevision = scriptLinkRevision(item.UserScript)
 	// A reserved wildcard root cannot host a launcher. Present the existing
 	// reissue action without disabling unrelated short entries or the API.

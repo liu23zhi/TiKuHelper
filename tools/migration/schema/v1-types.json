@@ -78,6 +78,7 @@
     "risk_rules.created_by": "int",
     "risk_rules.updated_by": "int",
     "risk_warning_responses.actor_id": "int",
+    "script_activation_entitlements.archived_script_id": "int",
     "script_activation_entitlements.redeemer_id": "int",
     "script_activation_entitlements.script_id": "int",
     "script_activation_entitlements.user_id": "int",

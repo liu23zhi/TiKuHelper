@@ -47,8 +47,8 @@ test('状态展示：四种状态都有中文文案，未知状态不崩', () =>
 })
 
 test('frozen entitlements and real script binding have explicit Chinese labels', () => {
-  assert.equal(statusMeta('frozen').label, '已兑换，待创建')
-  assert.equal(buildUsageTimeline([{ kind: 'bind' }])[0].label, '创建脚本')
+  assert.equal(statusMeta('frozen').label, '已兑换，待绑定')
+  assert.equal(buildUsageTimeline([{ kind: 'bind' }])[0].label, '绑定脚本')
 })
 
 test('掩码识别：列表项只带 codeMask 时必须判定为掩码', () => {

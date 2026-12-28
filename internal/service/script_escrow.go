@@ -60,11 +60,21 @@ func validScriptEscrowPolicy(p ScriptEscrowPolicy) bool {
 // Invalid configured policy fails closed instead of silently authorizing
 // a lower deposit or resetting the administrator's multiplier.
 func GetScriptEscrowPolicyWithDB(db *gorm.DB) (ScriptEscrowPolicy, error) {
+	return readScriptEscrowPolicy(db, false)
+}
+
+func readScriptEscrowPolicy(db *gorm.DB, lock bool) (ScriptEscrowPolicy, error) {
 	if db == nil {
 		return ScriptEscrowPolicy{}, ErrScriptEscrowInvalid
 	}
 	var row entity.SystemSetting
-	err := db.Session(&gorm.Session{NewDB: true}).Where(map[string]any{"key": ScriptEscrowPolicySettingKey}).Take(&row).Error
+	query := db.Session(&gorm.Session{NewDB: true})
+	if lock {
+		// Compare the quote to the latest committed policy even under
+		// REPEATABLE READ, and keep it stable through the freeze.
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.Where(map[string]any{"key": ScriptEscrowPolicySettingKey}).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return defaultScriptEscrowPolicy(), nil
 	}
@@ -158,6 +168,10 @@ func movementFromEscrowEntry(row entity.ScriptEscrowEntry, replayed bool) Script
 // been inserted. The caller must abort the same transaction on any error.
 // It never interprets or transfers the old script's ReservedFee.
 func FreezeScriptEscrowOnCreateInTx(tx *gorm.DB, scriptID, ownerID int32) (ScriptEscrowMovement, error) {
+	return freezeScriptEscrowInTx(tx, scriptID, ownerID, nil)
+}
+
+func freezeScriptEscrowInTx(tx *gorm.DB, scriptID, ownerID int32, quote *ScriptEscrowPolicy) (ScriptEscrowMovement, error) {
 	if err := requireScriptEscrowTx(tx, scriptID, ownerID); err != nil {
 		return ScriptEscrowMovement{}, err
 	}
@@ -179,9 +193,12 @@ func FreezeScriptEscrowOnCreateInTx(tx *gorm.DB, scriptID, ownerID int32) (Scrip
 	if err != nil {
 		return ScriptEscrowMovement{}, err
 	}
-	policy, err := GetScriptEscrowPolicyWithDB(tx)
+	policy, err := readScriptEscrowPolicy(tx, quote != nil)
 	if err != nil {
 		return ScriptEscrowMovement{}, err
+	}
+	if quote != nil && policy != *quote {
+		return ScriptEscrowMovement{}, ErrScriptRenewalPolicyChanged
 	}
 	if !wallet.enabled || wallet.micros < policy.TargetMicros {
 		return ScriptEscrowMovement{}, ErrScriptEscrowInsufficient

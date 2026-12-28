@@ -128,3 +128,20 @@ test('activation purchase never sends the code or a wallet mutation without its 
   })
   assert.deepEqual(invoke(key, '12.345678').data, { quotedPrice: '12.345678' })
 })
+
+test('explicit renewal updates have a stable idempotency header and isolate the admin scope from ordinary edits', async () => {
+  const api = await read('api/TikuComponentApi.js')
+  const start = api.indexOf('export function updateScript(')
+  const end = api.indexOf('\n}', start)
+  const declaration = api.slice(start, end + 2).replace('export ', '')
+  const invoke = new Function('request', declaration + '; return updateScript')(config => config)
+  const data = { id: 7, name: '脚本' }
+  const plain = { method: 'put', url: '/api/scripts/7', errorFeedback: 'local', data }
+  assert.deepEqual(invoke(data, undefined, true), plain)
+  const renewal = { ...data, renewal: { revision: 'v1', billingMode: 'activation_code', entitlementId: 4, confirmReuse: true } }
+  assert.throws(() => invoke(renewal), TypeError)
+  const key = 'script-renew-' + 'a'.repeat(32)
+  const expected = { ...plain, data: renewal, retryPolicy: 'single', headers: { 'Idempotency-Key': key } }
+  assert.deepEqual(invoke(renewal, key), expected)
+  assert.deepEqual(invoke(renewal, key, true), { ...expected, params: { scope: 'all' } })
+})

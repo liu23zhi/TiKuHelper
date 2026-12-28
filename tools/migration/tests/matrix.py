@@ -154,6 +154,18 @@ def check_escrow_work(db):
         raise AssertionError(f"{db.kind} 重试时间改变")
 
 
+def check_script_renewal(db):
+    current = db.scalar("SELECT id FROM user_scripts WHERE short_entry_disabled AND name='续用脚本'")
+    rows = db.run(
+        "SELECT script_id,archived_script_id,archived_script_name,run_consumed_at "
+        "FROM script_activation_entitlements WHERE user_id=1 ORDER BY id"
+    )
+    if not current or len(rows) != 2 or rows[0][:3] != (None, current, "原脚本") or read_time(rows[0][3]) != WORK_TIME:
+        raise AssertionError(f"{db.kind} 已用激活码归档或短命令撤销标记丢失")
+    if rows[1] != (current, None, "", None):
+        raise AssertionError(f"{db.kind} 当前激活资格发生变化")
+
+
 def seed(dsn):
     with connect(Connection.parse(dsn), readonly=False) as db:
         validate(db)
@@ -183,6 +195,20 @@ def seed(dsn):
         )
         long_browser_id = "browser-" + ("a1b2c3d4" * 12)  # 104 chars (>64, <=128)
         run_stamp = fixture_time(db, WORK_TIME)
+        db.run(
+            "INSERT INTO user_scripts(user_id,version_id,name,instruction,parameters,enabled,billing_mode,"
+            "billing_enabled,use_tiku_price,short_code,access_token_id,access_key,short_entry_disabled) "
+            "VALUES (1,1,'续用脚本','','{}',true,'activation_code',false,false,'0000000000000001',1,'fixture',true)"
+        )
+        script_id = db.scalar("SELECT id FROM user_scripts WHERE name='续用脚本'")
+        db.run(
+            "INSERT INTO script_activation_entitlements(user_id,purchase_key_hash,purchase_nonce,code_hash,"
+            "purchase_price,script_id,archived_script_id,archived_script_name,run_consumed_at,activation_ticket_id,run_session_id) "
+            f"VALUES (1,'old','first','spent',1,NULL,{db.param},'原脚本',{db.param},1,1),"
+            f"(1,'new','second','current',1,{db.param},NULL,'',NULL,NULL,NULL)",
+            (script_id, run_stamp, script_id),
+        )
+        check_script_renewal(db)
         db.run(
             "INSERT INTO client_run_logs(user_id,mode,launch_id,device_key,browser_id,version,text,"
             "content_hash,byte_count,line_count,truncated,started_at,received_at,updated_at) "
@@ -357,6 +383,7 @@ api:
         def key_state(dsn):
             with connect(Connection.parse(dsn)) as db:
                 check_escrow_work(db)
+                check_script_renewal(db)
                 keys = db.run(
                     f"SELECT value FROM system_settings WHERE {db.quote('key')} IN "
                     "('jwt_secret','activation_signing_key','web_browser_key','registration_browser_key') "

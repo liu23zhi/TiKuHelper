@@ -391,3 +391,19 @@ test('buying waits for a pending page and returns to the latest receipts after p
   assert.equal(find('tr[data-row-key="21"] code').textContent, newCode)
   assert.equal(document.querySelector('tr[data-row-key="20"]'), null)
 })
+
+test('two activation codes bound to one script have independent use rows, including after a refresh', async () => {
+  const first = activity(11, 'use', '旧名称')
+  const second = { ...first, scriptName: '新名称', entitlementId: 402 }
+  readActivity = async ({ action }) => activityHistory(action === 'use' ? [second, first] : [])
+  await open()
+  const panel = await showTab('使用记录')
+  const shown = () => [...panel.querySelectorAll('.record-list li')].map(node => node.textContent)
+  assert.equal(shown().length, 2)
+  assert.match(shown()[0], /新名称.*402/)
+  assert.match(shown()[1], /旧名称.*401/)
+  readActivity = async ({ action }) => activityHistory(action === 'use' ? [first] : [])
+  button('刷新').click(); await flushPromises()
+  assert.equal(shown().length, 1)
+  assert.match(shown()[0], /旧名称.*401/)
+})

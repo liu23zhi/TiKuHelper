@@ -420,6 +420,10 @@ func UpdateScript(c *gin.Context) {
 		writeScriptSaveError(c, errScriptSaveInputInvalid)
 		return
 	}
+	if input.Renewal != nil {
+		input.IdempotencyKey = c.GetHeader("Idempotency-Key")
+		input.SkipOwnerBindingCheck = isAdminUser(&operator) && (input.RequestSkipBindingCheck || strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all"))
+	}
 	item, err := service.UpdateUserScriptWithDB(scriptDB(), operator, int32(id), input)
 	if err != nil {
 		writeScriptSaveError(c, err)
@@ -479,6 +483,10 @@ func configureScriptAuthorization(c *gin.Context, full bool) {
 	}
 	var result service.ScriptShortAuthorizationView
 	if full {
+		if input.RemainingUses != nil || input.Unlimited != nil || input.PreserveSchedule || input.ExpectedUsedCount != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "剩余次数仅用于短命令授权"})
+			return
+		}
 		result, err = service.ConfigureScriptLauncherAuthorizationWithDB(scriptDB(), operator, int32(id), input)
 	} else {
 		input.RequestHost = c.Request.Host
@@ -1136,6 +1144,11 @@ func writeScriptError(c *gin.Context, err error, fallback string) {
 		} else {
 			status, message = http.StatusNotFound, service.ErrScriptNotFound.Error()
 		}
+	case errors.Is(err, service.ErrScriptAuthorizationConflict):
+		c.JSON(http.StatusConflict, gin.H{"code": "SCRIPT_AUTHORIZATION_CONFLICT", "message": service.ErrScriptAuthorizationConflict.Error()})
+		return
+	case errors.Is(err, service.ErrScriptRemainingUsesInvalid), errors.Is(err, service.ErrScriptAuthorizationExpired):
+		status, message = http.StatusBadRequest, err.Error()
 	case errors.Is(err, service.ErrLinkReplacementRequired), errors.Is(err, service.ErrScriptShortAddressInUse):
 		status, message = http.StatusConflict, err.Error()
 	case errors.Is(err, service.ErrScriptShortDurationInvalid), errors.Is(err, service.ErrScriptFullNeverExpireDisabled), errors.Is(err, service.ErrScriptShortAddressInvalid), errors.Is(err, service.ErrScriptReservedPrefix), errors.Is(err, service.ErrScriptAuthorizationLimitInvalid), errors.Is(err, service.ErrScriptAuthorizationWindowInvalid):

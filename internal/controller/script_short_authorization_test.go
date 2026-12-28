@@ -81,4 +81,69 @@ func TestScriptShortAuthorizationHTTPUsesExplicitOwnerGrantOnly(t *testing.T) {
 	if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ?", script.ID).Count(&tickets).Error; err != nil || tickets != 0 {
 		t.Fatalf("opening the link created %d tickets: %v", tickets, err)
 	}
+	t.Run("owner can restore exhausted address with current count and revision", func(t *testing.T) {
+		_, issued, err := service.IssueScriptShortExchangeTokenWithDB(db, "a.muioi.com", "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket, err := service.ExchangeScriptTokenWithDB(db, issued.ShortCode, issued.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = service.ActivateScriptRunSessionWithDB(db, issued.ShortCode, ticket.ActivationToken, "short-http"); err != nil {
+			t.Fatal(err)
+		}
+		submit := func(fields map[string]any, want int) service.ScriptShortAuthorizationView {
+			t.Helper()
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := call(http.MethodPut, "console.test", path, string(body))
+			if resp.Code != want {
+				t.Fatalf("PUT short authorization got %d, want %d", resp.Code, want)
+			}
+			if want != http.StatusOK {
+				var failure struct{ Code, Message string }
+				if err := json.Unmarshal(resp.Body.Bytes(), &failure); err != nil || failure.Message == "" ||
+					(want == http.StatusConflict && failure.Code != "SCRIPT_AUTHORIZATION_CONFLICT") {
+					t.Fatalf("unexpected authorization error %d: %s", resp.Code, resp.Body.String())
+				}
+				return service.ScriptShortAuthorizationView{}
+			}
+			var result service.ScriptShortAuthorizationView
+			if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		input := map[string]any{"enabled": true, "address": grant.Address, "remainingUses": 3, "unlimited": false, "preserveSchedule": true}
+		submit(input, http.StatusConflict)
+		input["expectedUsedCount"] = 1
+		submit(input, http.StatusConflict)
+		delete(input, "expectedUsedCount")
+		input["revision"] = grant.LinkRevision
+		submit(input, http.StatusConflict)
+		input["expectedUsedCount"] = 0
+		submit(input, http.StatusConflict)
+		input["expectedUsedCount"] = 1
+		for field, value := range map[string]any{
+			"durationMinutes": 1, "startsAt": "2026-12-28T02:00:00Z", "expiresAt": "2026-12-28T03:00:00Z",
+			"windows": []any{}, "domainFormat": "*.muioi.com", "maxUses": 3,
+		} {
+			input[field] = value
+			submit(input, http.StatusBadRequest)
+			delete(input, field)
+		}
+		input["remainingUses"] = -1
+		submit(input, http.StatusBadRequest)
+		input["remainingUses"] = 3
+		updated := submit(input, http.StatusOK)
+		if updated.UsedCount != 1 || updated.MaxUses != 4 || updated.Status != "active" || updated.Address != grant.Address ||
+			updated.Command != grant.Command || updated.HTACommand != grant.HTACommand || updated.LinkRevision == grant.LinkRevision ||
+			updated.ExpiresAt == nil || grant.ExpiresAt == nil || !updated.ExpiresAt.Equal(*grant.ExpiresAt) {
+			t.Fatal("wrong address, times or counters after updating remaining uses")
+		}
+		submit(input, http.StatusConflict)
+	})
 }

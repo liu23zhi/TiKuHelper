@@ -43,7 +43,11 @@ func storedScriptAuthorizationStatus(script entity.UserScript, short bool, now t
 	enabled := !script.LauncherDisabled
 	if short {
 		starts, expires, raw = script.ShortEntryStartsAt, script.ShortEntryExpiresAt, script.ShortEntryWindows
-		maximum, used, enabled = script.ShortEntryMaxUses, script.ShortEntryUsedCount, script.ShortEntryAddressKey != nil
+		maximum, used = script.ShortEntryMaxUses, script.ShortEntryUsedCount
+		// Before explicit revocation was tracked, the last activation cleared
+		// the lookup key. These grants can be exhausted, never active.
+		enabled = !script.ShortEntryDisabled && (script.ShortEntryAddressKey != nil ||
+			(script.ShortEntryAddress != "" && maximum > 0 && used >= maximum))
 	}
 	enabled = enabled && script.Enabled && script.DeletedAt == nil && script.EscrowClosingAt == nil
 	if raw == "" {

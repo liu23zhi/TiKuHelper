@@ -885,9 +885,12 @@ export function createScript(data, idempotencyKey) {
   })
 }
 
-export function updateScript(data) {
+export function updateScript(data, idempotencyKey, adminScope = false) {
+  if (data.renewal && !idempotencyKey) throw new TypeError('缺少脚本续用请求编号')
   return request({
     errorFeedback: 'local',
+    ...(data.renewal ? { retryPolicy: 'single', headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+    ...(data.renewal && adminScope ? { params: { scope: 'all' } } : {}),
     url: `/api/scripts/${data.id}`,
     method: 'put',
     data,

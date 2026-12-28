@@ -7,7 +7,7 @@
       <a-tabs default-active-key="purchase" destroy-inactive-tab-pane>
         <a-tab-pane key="purchase" tab="购买记录">
           <div class="activation-purchases">
-            <p class="hint">购买后可自己使用或分享给他人。兑换后保留 30 分钟创建资格，超时未创建将恢复未使用；创建后将占用激活码。删除尚未兑换一次性运行令牌的脚本，可恢复仍在有效期内的激活码。</p>
+            <p class="hint">购买后可自己使用或分享给他人。兑换后请在 30 分钟内新建或续用脚本，逾期未绑定会恢复为未使用。删除脚本时，仅退回尚未运行且仍有效的当前激活码。</p>
             <div class="purchase-actions">
               <a-popconfirm title="确认从钱包购买一次性激活码？" :description="priceText" :disabled="!price.enabled || buying || loading" @confirm="buy">
                 <a-button type="primary" :loading="buying" :disabled="!price.enabled || buying || loading" data-standalone-activation-buy>钱包购买 {{ price.enabled ? '¥' + price.price : '暂未开放' }}</a-button>
@@ -29,7 +29,7 @@
                 </div>
                 <a-space v-else-if="column.key === 'actions'" wrap>
                   <a-button size="small" :disabled="!record.code" @click="copy(record.code)">复制</a-button>
-                  <a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">填入新建脚本</a-button>
+                  <a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">{{ renewing ? '填入当前脚本' : '填入新建脚本' }}</a-button>
                 </a-space>
               </template>
             </a-table>
@@ -42,7 +42,7 @@
                 <code v-if="record.code" class="activation-code">{{ record.code }}</code>
                 <p v-else class="hint">历史激活码无法恢复，请联系管理员</p>
                 <p class="hint">激活码编号：{{ record.entitlementId }}</p>
-                <a-space wrap><a-button size="small" :disabled="!record.code" @click="copy(record.code)">复制</a-button><a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">填入新建脚本</a-button></a-space>
+                <a-space wrap><a-button size="small" :disabled="!record.code" @click="copy(record.code)">复制</a-button><a-button size="small" :disabled="!record.code || record.status !== 'unused' || buying" @click="use(record)">{{ renewing ? '填入当前脚本' : '填入新建脚本' }}</a-button></a-space>
               </article>
               <div v-if="total > 10" class="purchase-actions"><a-button :disabled="page <= 1 || loading || buying" @click="changePage({ current: page - 1 })">上一页</a-button><span>{{ page }} / {{ Math.ceil(total / 10) }}</span><a-button :disabled="page * 10 >= total || loading || buying" @click="changePage({ current: page + 1 })">下一页</a-button></div>
             </div>
@@ -53,11 +53,11 @@
             <a-alert v-if="activity[action].error" type="error" show-icon :message="activity[action].error" />
             <a-spin :spinning="activity[action].loading">
               <ul v-if="activity[action].rows.length" class="record-list">
-                <li v-for="record in activity[action].rows" :key="record.id" class="purchase-card">
+                <li v-for="record in activity[action].rows" :key="record.scriptId + '-' + record.entitlementId" class="purchase-card">
                   <div class="purchase-card-heading">
                     <strong>{{ record.scriptName || '脚本 #' + record.scriptId }}</strong>
                     <a-tag v-if="action === 'delete'" :color="record.restored ? 'green' : undefined">{{ record.restored ? '已恢复为有效状态' : '未恢复' }}</a-tag>
-                    <a-tag v-else>已用于创建脚本</a-tag>
+                    <a-tag v-else>已绑定脚本</a-tag>
                   </div>
                   <time class="hint" :datetime="record.createdAt">{{ dateTime(record.createdAt) }}</time>
                   <span class="hint">激活码编号：{{ record.entitlementId }}</span>
@@ -82,7 +82,7 @@ import { getCurrentUserLogoutEpoch, getStoredCurrentUser, useCurrentUserDisplay 
 import { getScriptActivationCodePrice, getScriptActivationCodePurchases, getScriptActivationCodeRecords, purchaseScriptActivationCode } from '@/api/TikuComponentApi'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
-const props = defineProps({ canUse: { type: Function, required: true } })
+const props = defineProps({ canUse: { type: Function, required: true }, renewing: Boolean })
 const emit = defineEmits(['close', 'use'])
 const { currentUser } = useCurrentUserDisplay()
 const owner = String(currentUser.value?.id || ''), logout = getCurrentUserLogoutEpoch()
@@ -107,7 +107,7 @@ function retire() {
   activity.use = emptyActivity(); activity.delete = emptyActivity()
 }
 watch(() => [currentUser.value?.id, getCurrentUserLogoutEpoch()], () => { if (!isCurrent()) retire() }, { flush: 'sync' })
-function statusText(status) { return ({ unused: '未使用', frozen: '已兑换，待创建', used: '已创建脚本' })[status] || '待核对' }
+function statusText(status) { return ({ unused: '未使用', frozen: '已兑换，待绑定', used: '已绑定脚本' })[status] || '待核对' }
 function dateTime(value) { const date = new Date(value); return value && !Number.isNaN(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '—' }
 function close() { if (!buying.value) { retire(); emit('close') } }
 function use(record) { if (isCurrent() && !buying.value && rows.value.includes(record) && record.status === 'unused' && record.code) emit('use', record.code) }
