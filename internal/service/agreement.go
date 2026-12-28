@@ -142,10 +142,6 @@ func (s AgreementStore) Publish(id, rev int64) (r entity.AgreementRelease, err e
 			return ErrAgreementVersionPublished
 		}
 		if s.Scope != "" && d.Version == ApprovedDiagnosticAgreementVersion {
-			if d.AgreementContent != agreementV1Template(s.Scope) {
-				return ErrAgreementReservedContent
-			}
-		} else if d.Version == ImageAgreementVersion && (s.Scope == ClientKindExtension || s.Scope == AgreementNativeBrowser || s.Scope == ClientKindExamClient) {
 			if d.AgreementContent != AgreementTemplate(s.Scope) {
 				return ErrAgreementReservedContent
 			}

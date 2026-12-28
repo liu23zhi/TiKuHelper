@@ -38,7 +38,7 @@ func checkLegacyAgreementReceiptHistory(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	start := time.Date(2026, 12, 12, 1, 0, 0, 0, time.UTC)
 	middle := start.Add(2 * time.Minute)
-	release := entity.AgreementRelease{Version: service.ImageAgreementVersion, DraftID: 31, Revision: 1, Summary: "prior release", Body: "old", PublishedAt: start.Add(-24 * time.Hour)}
+	release := entity.AgreementRelease{Version: "v1.0", DraftID: 31, Revision: 1, Summary: "prior release", Body: "old", PublishedAt: start.Add(-24 * time.Hour)}
 	create := func(row any) {
 		t.Helper()
 		if err := db.Create(row).Error; err != nil {
@@ -113,7 +113,7 @@ func checkLegacyAgreementReceiptHistory(t *testing.T, db *gorm.DB) {
 	for _, scope := range clientAgreementScopes {
 		s := service.AgreementStore{DB: db, Scope: scope}
 		reviewed := true
-		if rows, err := s.Records(service.AgreementFilter{Version: service.AgreementTemplate(scope).Version, Accepted: &reviewed, Limit: 10}); err != nil || len(rows) != 0 {
+		if rows, err := s.Records(service.AgreementFilter{Version: release.Version, Accepted: &reviewed, Limit: 10}); err != nil || len(rows) != 0 {
 			t.Fatalf("common receipt leaked to %s: %+v %v", scope, rows, err)
 		}
 	}

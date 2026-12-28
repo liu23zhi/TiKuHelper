@@ -12,7 +12,7 @@ import (
 )
 
 // Model the previous release table, including its global version index.
-// An upgrade must support four independent releases without losing the old one.
+// An upgrade must support four v1.0 releases without losing the old one.
 type priorCommonRelease struct {
 	ID          int64     `gorm:"primaryKey"`
 	DraftID     int64     `gorm:"uniqueIndex;not null"`
@@ -76,7 +76,7 @@ func testScopeUpgrade(t *testing.T, db *gorm.DB) {
 	for _, scope := range clientAgreementScopes {
 		s := service.AgreementStore{DB: db, Scope: scope}
 		current, err := s.Current()
-		if err != nil || current.Scope != scope || current.Version != service.AgreementTemplate(scope).Version || current.DraftID <= r.DraftID || current.Body != service.AgreementTemplate(scope).Body {
+		if err != nil || current.Scope != scope || current.Version != "v1.0" || current.DraftID <= r.DraftID || current.Body != service.AgreementTemplate(scope).Body {
 			t.Fatalf("scope %s release %+v %v", scope, current.ID, err)
 		}
 		other := service.AgreementStore{DB: db, Scope: service.AgreementWebUI}

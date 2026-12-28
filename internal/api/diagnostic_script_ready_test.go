@@ -393,7 +393,7 @@ func TestScriptReadyNewNoticeDoesNotGrantDeviceExamUploads(t *testing.T) {
 	}
 	var epoch int64
 	if _, err = store.ApplyDecision(cred, service.AgreementDecisionInput{
-		Version: service.ImageAgreementVersion, ContentHash: readyHash, Epoch: &epoch, Action: "accept", RequestID: "64ef81d0-bda3-4208-bd95-295886c0f819",
+		Version: "v1.0", ContentHash: readyHash, Epoch: &epoch, Action: "accept", RequestID: "64ef81d0-bda3-4208-bd95-295886c0f819",
 	}); !errors.Is(err, service.ErrAgreementProof) {
 		t.Fatal("device cannot sign the current exam agreement", err)
 	}
