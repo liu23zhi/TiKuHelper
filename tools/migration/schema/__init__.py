@@ -13,6 +13,7 @@ from pathlib import Path
 from ..adapters import Blocked, Connection, Database
 from ..adapters.catalog import INDEX_ORDERS, OUTBOX_TABLE, Column, Table, catalog, require_source_trigger_visibility
 from .generate import MANIFEST
+from .historical import ARCHIVES, WIDE_ID_TABLES, layouts
 
 OVERRIDES = Path(__file__).with_name("v1-types.json")
 # 队列只关联本实例的 ES 索引，迁移工具会为目标重新创建空表。
@@ -21,8 +22,17 @@ DERIVED = {OUTBOX_TABLE}
 
 @lru_cache
 def manifest() -> dict[str, Table]:
+    return _read_schema(MANIFEST.read_text(encoding="utf8"))
+
+
+@lru_cache
+def archives():
+    return _read_schema(";".join(sql for statements in ARCHIVES.values() for sql in statements))
+
+
+def _read_schema(sql):
     with closing(sqlite3.connect(":memory:")) as raw:
-        raw.executescript(MANIFEST.read_text(encoding="utf8"))
+        raw.executescript(sql)
         return catalog(Database(Connection("sqlite", ":memory:"), raw))
 
 
@@ -31,6 +41,7 @@ def overrides():
     return json.loads(OVERRIDES.read_text(encoding="utf8"))
 
 
+@lru_cache
 def normalize(kind: str) -> str:
     kind = kind.lower().replace("character varying", "varchar").replace("character(", "char(")
     kind = kind.replace("timestamp with time zone", "timestamptz").replace("double precision", "double")
@@ -43,6 +54,9 @@ def normalize(kind: str) -> str:
 def storage_type(t: str, col: Column, driver: str, mapping=None) -> str:
     mapping = overrides() if mapping is None else mapping
     typ = normalize(col.sqltype)
+    # 旧服务的自增 BIGINT 用原宽度建表，SQLite AUTOINCREMENT 只能声明为 INTEGER。
+    if col.auto and typ == "bigint" and t in WIDE_ID_TABLES:
+        return "integer" if driver == "sqlite" else "bigint"
     if driver == "sqlite":
         return col.sqltype
     mysql = {
@@ -88,10 +102,13 @@ def default_value(col: Column):
         return raw
 
 
-def create_sqlite(db: Database):
+def create_sqlite(db: Database, tables=()):
     for line in MANIFEST.read_text(encoding="utf8").splitlines():
         if line and not line.startswith("--"):
             db.run(line)
+    for name in tables:
+        for statement in ARCHIVES.get(name, ()):
+            db.run(statement)
 
 
 def ddl(db: Database, table: str, staged: str, spec: Table) -> list[str]:
@@ -123,8 +140,6 @@ def ddl(db: Database, table: str, staged: str, spec: Table) -> list[str]:
         fields.append("PRIMARY KEY (" + ",".join(map(q, spec.key)) + ")")
     after = []
     for name, (unique, cols) in spec.indexes.items():
-        if name == "idx_billing_records_user_request_type_id":
-            continue  # SQLite-specific covering index.
         order = INDEX_ORDERS.get((table, name), {})
         keys = ",".join(q(col) + (" " + order[col] if col in order else "") for col in cols)
         prefix = "UNIQUE " if unique else ""
@@ -161,20 +176,30 @@ def mismatches(driver: str, actual: dict[str, Table], expected: dict[str, Table]
         for idx in a.indexes.keys() | e.indexes.keys():
             if a.indexes.get(idx) == e.indexes.get(idx):
                 continue
-            if (
-                idx == "idx_billing_records_user_request_type_id"
-                and driver != "sqlite"
-                and idx not in a.indexes
-            ):
-                continue
             errors.append(f"{t}.{idx} 索引或唯一约束不匹配")
     return errors
+
+
+def source_plan(db: Database):
+    require_source_trigger_visibility(db, optional_tables=ARCHIVES)
+    actual = catalog(db)
+    wide = {
+        t for t in WIDE_ID_TABLES & actual.keys()
+        if db.kind != "sqlite" and "id" in actual[t].columns and normalize(actual[t].columns["id"].sqltype) == "bigint"
+    }
+    plan, expected = layouts(actual, manifest(), archives(), wide)
+    _check_schema(db, actual, expected)
+    return plan
 
 
 def validate(db: Database, expected=None) -> dict[str, Table]:
     require_source_trigger_visibility(db)
     actual = catalog(db)
-    errors = mismatches(db.kind, actual, expected or manifest())
+    _check_schema(db, actual, expected or manifest())
+    return {name: spec for name, spec in actual.items() if name not in DERIVED}
+
+
+def _check_schema(db, actual, expected):
+    errors = mismatches(db.kind, actual, expected)
     if errors:
         raise Blocked("结构不匹配，请先在隔离副本上升级。 " + "、".join(errors))
-    return {name: spec for name, spec in actual.items() if name not in DERIVED}
