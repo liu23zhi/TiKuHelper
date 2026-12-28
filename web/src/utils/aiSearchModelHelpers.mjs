@@ -138,6 +138,7 @@ export function buildAISearchConfigSavePayload(formState, baseUrl) {
     searchPricePerCall: Number(formState?.searchPricePerCall || 0),
     maxAIWebReads: positiveCount(formState?.maxAIWebReads, 5, '网页读取次数'),
     webReadPricePerCall: Number(formState?.webReadPricePerCall || 0),
+    imageOCREnabled: formState?.imageOCREnabled === true,
     ...(Object.prototype.hasOwnProperty.call(formState || {}, 'imageOCRPricePerCall')
       ? { imageOCRPricePerCall: Number(formState?.imageOCRPricePerCall || 0) }
       : {}),

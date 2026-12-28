@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -748,6 +749,59 @@ func TestAISearchConfigReadsUnifiedLocalTikuSearchPrice(t *testing.T) {
 	resolved, err := BuildAISearchRequestConfigWithDB(db, url.Values{}, true)
 	if err != nil || resolved.Config.TikuSearchPricePerCall != 0.125 {
 		t.Fatalf("resolved=%+v err=%v", resolved.Config, err)
+	}
+}
+
+func TestAISearchImageOCROptIn(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	cfg := AISearchRequestConfig{ImageOCREnabled: true}
+	if cfg.BuildAnswerOCRProvider(db) != nil {
+		t.Fatal("OCR requires a configured UAPI key")
+	}
+	if err := saveSystemSettingValue(db, UAPIAPIKeySettingKey, "uapi-test-only", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetImageOCRPricePerCallWithDB(db, 0.01); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an existing installation with a valid UAPI key and a paid
+	// OCR tariff but no new setting. Old clients never submit the switch.
+	for _, step := range []struct {
+		payload string
+		want    bool
+	}{
+		{`{}`, false},
+		{`{"imageOCREnabled":true}`, true},
+		{`{"imageOCRPricePerCall":0}`, true},
+		{`{"imageOCREnabled":false}`, false},
+	} {
+		var input UpdateAISearchConfigInput
+		if err := json.Unmarshal([]byte(step.payload), &input); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := UpdateAISearchConfigWithDB(db, input)
+		if err != nil || saved.ImageOCREnabled != step.want {
+			t.Fatalf("save %s: enabled=%t err=%v", step.payload, saved.ImageOCREnabled, err)
+		}
+		view, err := GetAISearchConfigWithDB(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(view)
+		if err != nil || !strings.Contains(string(data), `"imageOCREnabled":`+strconv.FormatBool(step.want)) {
+			t.Fatalf("missing or incorrect OCR flag after %s", step.payload)
+		}
+
+		// A public search request cannot override the admin's decision.
+		query := url.Values{"imageOCREnabled": {strconv.FormatBool(!step.want)}}
+		resolved, err := BuildAISearchRequestConfigWithDB(db, query, true)
+		if err != nil || (resolved.Config.BuildAnswerOCRProvider(db) != nil) != step.want {
+			t.Fatalf("answer OCR after %s: enabled=%t err=%v", step.payload, resolved.Config.ImageOCREnabled, err)
+		}
+		if BuildCachedUAPIImageOCRProviderWithDB(db) == nil || BuildUAPISearchToolWithDB(db) == nil {
+			t.Fatal("manual OCR and web search must remain available")
+		}
 	}
 }
 

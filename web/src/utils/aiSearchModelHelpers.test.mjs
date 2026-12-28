@@ -181,6 +181,7 @@ test('buildAISearchConfigSavePayload persists the editable model list', () => {
       searchPricePerCall: 0.125,
       maxAIWebReads: 5,
       webReadPricePerCall: 0,
+      imageOCREnabled: false,
       enableAIStagedTokenBilling: false,
       smoothAIStagedTokenMultiplier: false,
     },
