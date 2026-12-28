@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
@@ -239,7 +240,23 @@ func ScriptList(c *gin.Context) {
 		return
 	}
 	all := strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all")
-	items, err := service.ListUserScriptsWithDB(scriptDB(), operator, all)
+	page, pageSize, paginated, err := parseConsoleListPage(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": service.ErrConsoleListPage.Error()})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	db := withDatabasePriority(scriptDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+	if paginated {
+		result, err := service.ListUserScriptPageWithDB(db, operator, all, page, pageSize)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本失败"})
+			return
+		}
+		c.JSON(http.StatusOK, result)
+		return
+	}
+	items, err := service.ListUserScriptsWithDB(db, operator, all)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本失败"})
 		return
@@ -248,6 +265,22 @@ func ScriptList(c *gin.Context) {
 		items = []service.ScriptListItem{}
 	}
 	c.JSON(http.StatusOK, items)
+}
+
+func ScriptSummary(c *gin.Context) {
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	all := strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all")
+	db := withDatabasePriority(scriptDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+	summary, err := service.GetUserScriptListSummaryWithDB(db, operator, all)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本统计失败"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, summary)
 }
 
 func CreateScript(c *gin.Context) {

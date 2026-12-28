@@ -149,6 +149,9 @@ type BillingRecordListResult struct {
 	Page     int                     `json:"page"`
 	PageSize int                     `json:"pageSize"`
 	Summary  BillingRecordSummary    `json:"summary"`
+	// This marker is set only for reads that defer the all-pages summary.
+	// Current-page totals remain available in Summary.
+	SummaryDeferred bool `json:"summaryDeferred,omitempty"`
 }
 
 // buildBillingSearchModeLabel 把账单里的搜索模式映射成界面标签。
@@ -1366,11 +1369,12 @@ func ListBillingRecordsWithDB(db *gorm.DB, operator entity.User, query BillingRe
 	}
 
 	return BillingRecordListResult{
-		Data:     records,
-		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
-		Summary:  summary,
+		Data:            records,
+		Total:           total,
+		Page:            page,
+		PageSize:        pageSize,
+		Summary:         summary,
+		SummaryDeferred: query.SkipSummary,
 	}, nil
 }
 

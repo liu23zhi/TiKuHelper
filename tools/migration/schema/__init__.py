@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ..adapters import Blocked, Connection, Database
-from ..adapters.catalog import OUTBOX_TABLE, Column, Table, catalog, require_source_trigger_visibility
+from ..adapters.catalog import INDEX_ORDERS, OUTBOX_TABLE, Column, Table, catalog, require_source_trigger_visibility
 from .generate import MANIFEST
 
 OVERRIDES = Path(__file__).with_name("v1-types.json")
@@ -125,7 +125,8 @@ def ddl(db: Database, table: str, staged: str, spec: Table) -> list[str]:
     for name, (unique, cols) in spec.indexes.items():
         if name == "idx_billing_records_user_request_type_id":
             continue  # SQLite-specific covering index.
-        keys = ",".join(map(q, cols))
+        order = INDEX_ORDERS.get((table, name), {})
+        keys = ",".join(q(col) + (" " + order[col] if col in order else "") for col in cols)
         prefix = "UNIQUE " if unique else ""
         if pg:
             after.append(f"CREATE {prefix}INDEX {q(name)} ON {q(staged)} ({keys})")

@@ -4,16 +4,20 @@
     <template v-else>
       <ConsolePageHeading title="敏感词检测记录" description="查看按文本哈希缓存的敏感词检测结论，并按命中/未命中/失败筛选。">
         <template #actions>
-          <a-button :loading="loading" :disabled="!canAct()" @click="load">刷新列表</a-button>
+          <a-button :loading="loading" :disabled="!canAct()" @click="refresh">刷新列表</a-button>
         </template>
       </ConsolePageHeading>
 
       <ConsoleSummaryGrid>
-        <a-statistic title="命中（全库）" :value="hasLoaded ? counts.hit : '--'" suffix="条" />
-        <a-statistic title="未命中（全库）" :value="hasLoaded ? counts.clean : '--'" suffix="条" />
-        <a-statistic title="失败（全库）" :value="hasLoaded ? counts.failed : '--'" suffix="条" />
+        <a-statistic title="命中（全库）" :value="hasStats ? counts.hit : '--'" suffix="条" />
+        <a-statistic title="未命中（全库）" :value="hasStats ? counts.clean : '--'" suffix="条" />
+        <a-statistic title="失败（全库）" :value="hasStats ? counts.failed : '--'" suffix="条" />
         <a-statistic title="筛选结果" :value="hasLoaded ? total : '--'" suffix="条" />
       </ConsoleSummaryGrid>
+      <RequestFailureAlert
+        v-if="statsFailure" :failure="statsFailure" :message="statsFailureMessage"
+        :busy="statsLoading" retryable @retry="loadStats"
+      />
 
       <!-- 说明：这张表只存结论，不存原文。这句必须显式写出来 ——
            否则管理员会以为页面把原文藏起来了。 -->
@@ -77,7 +81,10 @@
             </a-space>
           </a-form-item>
         </a-form>
-        <a-alert v-if="errorMessage" type="error" show-icon :message="errorMessage" class="status-alert" />
+        <RequestFailureAlert
+          v-if="listFailure" :failure="listFailure" :message="listFailureMessage"
+          :busy="loading" retryable @retry="load"
+        />
       </ConsolePanel>
 
       <ConsolePanel title="检测记录" :description="scopeDescription">
@@ -90,7 +97,7 @@
             :pagination="pagination"
             row-key="textHash"
             :scroll="{ x: tableScrollX }"
-            :locale="{ emptyText: errorMessage ? '列表加载失败，请重试' : hasLoaded ? '暂无符合条件的检测记录' : '检测记录尚未读取成功' }"
+            :locale="{ emptyText: listFailure ? '列表加载失败，请重试' : hasLoaded ? '暂无符合条件的检测记录' : '检测记录尚未读取成功' }"
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
@@ -118,7 +125,8 @@
 
 <script>
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
-import { computed, defineComponent, reactive, ref, useId } from 'vue'
+import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
+import { computed, defineComponent, onMounted, reactive, ref, shallowRef, useId } from 'vue'
 import {
   SENSITIVE_WORD_CACHE_STATES,
   SENSITIVE_WORD_CACHE_STATE_LABELS,
@@ -132,11 +140,13 @@ import {
   sensitiveWordCacheStateColor,
 } from '@/utils/sensitiveWordCacheHelpers.mjs'
 import { useCurrentUserDisplay, isAdminUser } from '@/utils/currentUser'
+import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
+import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
 export default defineComponent({
   name: 'SensitiveWordCachePage',
-  components: { AdminDataTransfer },
+  components: { AdminDataTransfer, RequestFailureAlert },
   // ConsoleTableShell / ConsolePanel / ConsoleSummaryGrid / ConsolePageHeading
   // 都已在 main.js 里 app.component 全局注册，这里不重复注册。
   setup() {
@@ -146,20 +156,27 @@ export default defineComponent({
     const rows = ref([])
     const loading = ref(false)
     const hasLoaded = ref(false)
-    const errorMessage = ref('')
+    const listFailure = shallowRef(null)
+    const statsFailure = shallowRef(null)
+    const statsLoading = ref(false)
+    const hasStats = ref(false)
     const total = ref(0)
     const counts = reactive({ hit: 0, clean: 0, failed: 0 })
     const pagination = reactive({ current: 1, pageSize: 20, total: 0, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] })
     const emptyFilters = () => ({ keyword: '', state: '', checkedFrom: '', checkedTo: '' })
     const filters = reactive(emptyFilters())
     const appliedFilters = ref({})
-    let loadSequence = 0
-    let alive = true
+    let listRequest = null
+    let statsRequest = null
 
     const canManage = computed(() => isAdminUser(currentUser.value))
-    const canAct = () => alive && canManage.value && !loading.value
-    // retire 由 beforeUnmount 调用：置存活标记为 false，让在途响应不再写状态。
-    const retire = () => { alive = false }
+    const canRead = () => canManage.value && canLoadForCurrentUser()
+    const canAct = () => canRead() && !loading.value
+    const failureCode = failure => failure?.data?.code || failure?.response?.data?.code
+    const listFailureMessage = computed(() => failureCode(listFailure.value) === 'sensitive_word_cache_schema_unavailable'
+      ? '敏感词检测记录的数据表未就绪。' : '获取敏感词检测记录失败，请重试。')
+    const statsFailureMessage = computed(() => failureCode(statsFailure.value) === 'sensitive_word_cache_schema_unavailable'
+      ? '统计所需的数据表未就绪。' : '全库统计暂不可用，检测记录仍可单独查询。')
 
     const stateOptions = SENSITIVE_WORD_CACHE_STATES
     const stateLabels = SENSITIVE_WORD_CACHE_STATE_LABELS
@@ -198,54 +215,69 @@ export default defineComponent({
       return load()
     }
 
-    const load = async () => {
-      if (!alive || !canManage.value) return
-      const sequence = ++loadSequence
-      const current = () => alive && sequence === loadSequence
+    async function load() {
+      if (!canRead()) return
+      listRequest?.abort()
+      const request = new AbortController()
+      listRequest = request
+      const owns = captureDataOwner()
+      const current = () => canRead() && owns() && listRequest === request
       loading.value = true
-      errorMessage.value = ''
+      listFailure.value = null
+      const submitted = { ...filters }
       try {
-        const params = buildSensitiveWordCacheListParams(filters, pagination.current, pagination.pageSize)
-        const res = await getSensitiveWordCacheEntries(params, { errorFeedback: 'local' })
+        const params = buildSensitiveWordCacheListParams(submitted, pagination.current, pagination.pageSize)
+        const res = await getSensitiveWordCacheEntries({ ...params, includeStates: false }, { errorFeedback: 'local', signal: request.signal })
         if (!current()) return
-        if (res?.status !== 200) {
-          errorMessage.value = res?.message || '获取敏感词检测记录失败，请重试。'
-          return
-        }
-        const data = res?.data || {}
-        rows.value = Array.isArray(data.data) ? data.data : []
-        total.value = Number(data.total || 0)
+        const data = res?.data
+        if (res?.status !== 200 || !Array.isArray(data?.data) || !Number.isSafeInteger(data.total) || data.total < 0) throw res
+        rows.value = data.data
+        total.value = data.total
         pagination.total = total.value
         if (Number.isInteger(data.page) && data.page > 0) pagination.current = data.page
         if (Number.isInteger(data.pageSize) && data.pageSize > 0) pagination.pageSize = data.pageSize
-        appliedFilters.value = { ...filters }
+        appliedFilters.value = submitted
         hasLoaded.value = true
-        // 三个统计卡片是**全库分布**，数据源是 status 接口而不是 entries。
-        //
-        // entries 响应里的 data.states 是**当前筛选条件下**的计数：一旦 state=hit，
-        // 它就变成 hit=筛选命中数 / clean=0 / failed=0，三个数字失去「分布」语义。
-        // 而「筛选结果」那张卡片已经用 total 表达了同一件事，所以这里刻意分开：
-        // counts 取全库（status），total 取筛选（entries）。
-        //
-        // status 是旁路统计，失败**不能**让整页报错 —— 列表已经拿到了，只是三个
-        // 数字暂时不准；保留上一次的值比清成 0 更诚实。
-        try {
-          const statusRes = await getSensitiveWordCacheStatus({ errorFeedback: 'local' })
-          if (current() && statusRes?.status === 200) {
-            const states = statusRes?.data?.states || {}
-            counts.hit = Number(states.hit || 0)
-            counts.clean = Number(states.clean || 0)
-            counts.failed = Number(states.failed || 0)
-          }
-        } catch {
-          // 静默：统计失败不影响列表可用性。
-        }
       } catch (error) {
-        if (!current()) return
-        errorMessage.value = error?.message || '获取敏感词检测记录失败，请重试。'
+        if (current()) listFailure.value = ensureRequestFailure(error)
       } finally {
-        if (current()) loading.value = false
+        if (current()) {
+          loading.value = false
+          listRequest = null
+        }
       }
+    }
+
+    async function loadStats() {
+      if (!canRead()) return
+      statsRequest?.abort()
+      const request = new AbortController()
+      statsRequest = request
+      const owns = captureDataOwner()
+      const current = () => canRead() && owns() && statsRequest === request
+      statsLoading.value = true
+      statsFailure.value = null
+      try {
+        const res = await getSensitiveWordCacheStatus({ errorFeedback: 'local', signal: request.signal })
+        if (!current()) return
+        const states = res?.data?.states
+        if (res?.status !== 200 || !states || !stateOptions.every(state => Number.isSafeInteger(states[state]) && states[state] >= 0)) throw res
+        for (const state of stateOptions) counts[state] = states[state]
+        hasStats.value = true
+      } catch (error) {
+        if (current()) statsFailure.value = ensureRequestFailure(error)
+      } finally {
+        if (current()) {
+          statsLoading.value = false
+          statsRequest = null
+        }
+      }
+    }
+
+    function refresh() {
+      const entries = load()
+      void loadStats()
+      return entries
     }
 
     const reload = () => { pagination.current = 1; return load() }
@@ -255,21 +287,28 @@ export default defineComponent({
       return load()
     }
 
-    // 首屏加载交给 mounted（见下方 Options API 部分），这里不重复发请求。
+    const { canLoadForCurrentUser, captureDataOwner } = useCurrentUserRequestScope(currentUser, {
+      clear() {
+        listRequest?.abort(); statsRequest?.abort()
+        listRequest = statsRequest = null
+        loading.value = hasLoaded.value = statsLoading.value = hasStats.value = false
+        listFailure.value = statsFailure.value = null
+        rows.value = []
+        total.value = pagination.total = 0
+        appliedFilters.value = {}
+        Object.assign(counts, { hit: 0, clean: 0, failed: 0 })
+      },
+      reset() { Object.assign(filters, emptyFilters()); pagination.current = 1 },
+      reload: refresh,
+    })
+    onMounted(refresh)
+
     return {
-      fieldId, rows, loading, hasLoaded, errorMessage, total, counts, pagination, filters,
+      fieldId, rows, loading, hasLoaded, listFailure, listFailureMessage, total, counts, pagination, filters,
+      hasStats, statsLoading, statsFailure, statsFailureMessage, loadStats,
       canManage, canAct, stateOptions, stateLabels, stateColor, formatWords, formatDate,
-      scopeDescription, columns, tableScrollX, setFilter, resetFilters, load, reload, onTableChange,
-      retire,
+      scopeDescription, columns, tableScrollX, setFilter, resetFilters, load, reload, refresh, onTableChange,
     }
-  },
-  mounted() {
-    // 管理员进入页面即读一次；非管理员由模板的告警提示，不发请求。
-    if (this.canManage) this.load()
-  },
-  beforeUnmount() {
-    // 卸载后不再写任何状态（避免把旧响应写进已销毁的实例）。
-    this.retire()
   },
 })
 </script>
@@ -298,10 +337,6 @@ export default defineComponent({
 
 .state-select {
   width: 160px;
-}
-
-.status-alert {
-  margin-top: 12px;
 }
 
 .hash-value {

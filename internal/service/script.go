@@ -683,18 +683,67 @@ func attachScriptEscrowBalanceWithDB(db *gorm.DB, item *ScriptListItem) error {
 	return nil
 }
 
-func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]ScriptListItem, error) {
+func scriptListScope(db *gorm.DB, operator entity.User, all bool) *gorm.DB {
 	query := db.Session(&gorm.Session{NewDB: true}).Table(entity.TableNameUserScript + " AS user_scripts").
-		Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").
-		Joins("LEFT JOIN users ON users.id = user_scripts.user_id").
-		Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").
-		Where("user_scripts.deleted_at IS NULL").Order("user_scripts.id desc")
+		Where("user_scripts.deleted_at IS NULL")
 	if !(all && isAdminUser(operator)) {
 		query = query.Where("user_scripts.user_id = ?", operator.ID)
 	}
-	var result []ScriptListItem
+	return query
+}
+
+func scriptListProjection(query *gorm.DB) *gorm.DB {
+	return query.Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").
+		Joins("LEFT JOIN users ON users.id = user_scripts.user_id").
+		Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").
+		Order("user_scripts.id DESC")
+}
+
+func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]ScriptListItem, error) {
+	query := scriptListProjection(scriptListScope(db, operator, all))
+	return loadUserScriptListItems(db, query, operator)
+}
+
+func ListUserScriptPageWithDB(db *gorm.DB, operator entity.User, all bool, page, pageSize int) (ConsoleListPage[ScriptListItem], error) {
+	result := ConsoleListPage[ScriptListItem]{Items: []ScriptListItem{}, Page: page, PageSize: pageSize}
+	offset, err := ConsoleListOffset(page, pageSize)
+	if err != nil {
+		return result, err
+	}
+	var ids []int32
+	if err := scriptListScope(db, operator, all).Order("user_scripts.id DESC").
+		Limit(pageSize+1).Offset(offset).Pluck("user_scripts.id", &ids).Error; err != nil {
+		return result, err
+	}
+	ids, result.HasNext = splitConsolePageIDs(ids, pageSize)
+	if len(ids) > 0 {
+		query := scriptListProjection(scriptListScope(db, operator, all)).Where("user_scripts.id IN ?", ids)
+		result.Items, err = loadUserScriptListItems(db, query, operator)
+	}
+	return result, err
+}
+
+type ScriptListSummary struct {
+	Total    int64   `json:"total"`
+	Enabled  int64   `json:"enabled"`
+	Reserved float64 `json:"reserved"`
+}
+
+func GetUserScriptListSummaryWithDB(db *gorm.DB, operator entity.User, all bool) (ScriptListSummary, error) {
+	var summary ScriptListSummary
+	err := scriptListScope(db, operator, all).Select(`COUNT(*) AS total,
+		COALESCE(SUM(CASE WHEN user_scripts.enabled THEN 1 ELSE 0 END),0) AS enabled,
+		COALESCE(SUM(user_scripts.reserved_fee),0) AS reserved`).Scan(&summary).Error
+	return summary, err
+}
+
+func loadUserScriptListItems(db, query *gorm.DB, operator entity.User) ([]ScriptListItem, error) {
+	result := make([]ScriptListItem, 0)
 	if err := query.Find(&result).Error; err != nil {
 		return nil, err
+	}
+	if len(result) == 0 {
+		return result, nil
 	}
 	escrowIDs := make([]int32, 0)
 	for _, item := range result {
@@ -750,7 +799,7 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 	return result, nil
 }
 
-// attachScriptRevokeNotices 给列表项挂上撤销通知（批量查询，避免 N+1）。
+// attachScriptRevokeNotices 在同一条查询内按脚本取最新会话。
 func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 	if db == nil || len(items) == 0 {
 		return nil
@@ -760,17 +809,16 @@ func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 		ids = append(ids, item.ID)
 	}
 	var sessions []entity.ScriptRunSession
-	if err := db.Session(&gorm.Session{NewDB: true}).
-		Select("id", "script_id", "revoked_at", "revoked_reason", "expires_at").
-		Where("script_id IN ?", ids).Order("id desc").Find(&sessions).Error; err != nil {
+	sessionTable := entity.TableNameScriptRunSession
+	if err := db.Session(&gorm.Session{NewDB: true}).Table(entity.TableNameUserScript+" AS notice_scripts").
+		Select("latest.id, latest.script_id, latest.revoked_at, latest.revoked_reason, latest.expires_at").
+		Joins("JOIN "+sessionTable+" AS latest ON latest.id = (SELECT history.id FROM "+sessionTable+
+			" AS history WHERE history.script_id = notice_scripts.id ORDER BY history.id DESC LIMIT 1)").
+		Where("notice_scripts.id IN ?", ids).Find(&sessions).Error; err != nil {
 		return err
 	}
-	// 每个 script_id 只保留 id 最大的那条（查询已按 id desc，首次命中即最新）。
 	latest := make(map[int32]entity.ScriptRunSession, len(ids))
 	for _, session := range sessions {
-		if _, seen := latest[session.ScriptID]; seen {
-			continue
-		}
 		latest[session.ScriptID] = session
 	}
 	now := time.Now()

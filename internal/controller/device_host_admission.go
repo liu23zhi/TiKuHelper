@@ -75,7 +75,7 @@ func DeviceHostAdmission(c *gin.Context) {
 	} else if !middleware.ClientAgreement(c, db, auth.User.ID, input.DeviceID) {
 		return
 	}
-	deviceID, decision, err := service.AdmitClientDeviceHost(db, auth, input.DeviceID, input.ClientInstance, c.ClientIP(), mode, agreementScope)
+	deviceID, decision, err := service.AdmitClientDeviceHost(db, auth, input.DeviceID, input.ClientInstance, c.ClientIP(), mode, agreementScope, agreementProof(c).Secret)
 	if err != nil {
 		writeDeviceHostError(c, err)
 		return

@@ -47,6 +47,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -526,11 +527,7 @@ func UserDeviceExpiryPut(c *gin.Context) {
 
 // sortDeviceUserItems 按 device_id 升序排（只用于孤儿行，保证顺序稳定）。
 func sortDeviceUserItems(items []deviceUserDeviceItem) {
-	for i := 1; i < len(items); i++ {
-		for j := i; j > 0 && items[j].DeviceID < items[j-1].DeviceID; j-- {
-			items[j], items[j-1] = items[j-1], items[j]
-		}
-	}
+	slices.SortFunc(items, func(a, b deviceUserDeviceItem) int { return strings.Compare(a.DeviceID, b.DeviceID) })
 }
 
 // UserDeviceRemove 移除一台设备：**软撤销**（写 revoked_at + revoked_reason）。

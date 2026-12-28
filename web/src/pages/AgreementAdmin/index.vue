@@ -118,8 +118,13 @@
 
       <ConsolePanel title="同意记录" :description="recordsDescription">
         <template #actions>
-          <a-button data-action="refresh-records" :disabled="records.status === 'loading'" :onClick="owned(loadPage, 'records', records.offset)">刷新记录</a-button>
+          <a-button data-action="refresh-records" :disabled="records.status === 'loading'" :onClick="owned(loadPage, 'records', examRecords ? 0 : records.offset)">刷新记录</a-button>
         </template>
+        <div v-if="examRecords" class="row-actions exam-record-state" role="group" aria-label="脚本可用性">
+          <a-button v-for="option in examRecordGroups" :key="option.value" :data-exam-script-state="option.value"
+            :type="examState === option.value ? 'primary' : 'default'" :aria-pressed="examState === option.value"
+            :onClick="owned(setExamState, option.value)">{{ option.label }}</a-button>
+        </div>
         <form aria-label="同意记录筛选" class="record-filter" @submit.prevent="ownedSubmitFilters">
           <label v-if="deviceFilters" for="agreement-filter-device">设备 ID
             <input id="agreement-filter-device" v-model.trim="filter.deviceId" maxlength="36" placeholder="完整设备 ID" />
@@ -130,7 +135,7 @@
           <label for="agreement-filter-version">协议版本
             <input id="agreement-filter-version" v-model.trim="filter.version" maxlength="48" placeholder="当前发布版本" />
           </label>
-          <label for="agreement-filter-client">客户端类型
+          <label v-if="!examRecords" for="agreement-filter-client">客户端类型
             <select id="agreement-filter-client" v-model="filter.clientKind">
               <option value="">全部</option>
               <option v-for="[value, label] in scopeKinds" :key="value" :value="value">{{ label }}</option>
@@ -138,7 +143,12 @@
           </label>
           <label v-if="deviceFilters" for="agreement-filter-accepted">同意情况
             <select id="agreement-filter-accepted" v-model="filter.accepted">
-              <option value="">全部</option><option value="true">已同意</option><option value="false">尚未同意</option>
+              <option value="">全部</option><option value="true">已同意</option><option value="false">尚未同意或已撤回</option>
+            </select>
+          </label>
+          <label v-if="examRecords && examState === 'unavailable'" for="agreement-filter-script-reason">不可用原因
+            <select id="agreement-filter-script-reason" v-model="filter.scriptReason">
+              <option value="">全部原因</option><option value="deleted">已删除</option>
             </select>
           </label>
           <label for="agreement-filter-accepted-from" class="time-filter">同意起始时间（北京时间，含）
@@ -162,27 +172,28 @@
         <p v-if="records.status === 'error'" role="alert">{{ records.message }}</p>
         <p v-else-if="records.status === 'loading'" role="status">正在读取同意记录…</p>
         <p v-else-if="records.message" role="status">{{ records.message }}</p>
-        <p v-else-if="records.status === 'ready' && !records.rows.length" role="status">没有符合条件的同意记录。</p>
+        <p v-else-if="records.status === 'ready' && !records.rows.length" role="status">{{ examRecords && records.hasNext ? '这一页没有匹配记录，可以继续查看下一页。' : '没有符合条件的同意记录。' }}</p>
         <div v-if="records.rows.length" class="table-scroll" tabindex="0" aria-label="协议同意记录列表">
           <table>
             <thead><tr>
-              <th v-if="agreementScope === 'exam_client'" scope="col">脚本 ID</th>
+              <th v-if="examRecords" scope="col">脚本 ID</th>
               <th v-else-if="deviceFilters" scope="col">设备 ID</th>
               <th scope="col">用户</th><th scope="col">客户端类型</th><th scope="col">协议版本</th>
               <th scope="col">同意情况</th><th scope="col">同意时间</th><th v-if="deviceFilters" scope="col">同意 IP</th>
+              <template v-if="examRecords"><th scope="col">当前状态</th><th scope="col">备注</th></template>
             </tr></thead>
             <tbody>
               <tr v-for="(row, index) in records.rows" :key="recordKey(row, index)">
-                <td v-if="agreementScope === 'exam_client'"><code>{{ validId(row.scriptId) ? row.scriptId : '—' }}</code></td>
+                <td v-if="examRecords"><code>{{ validId(row.scriptId) ? row.scriptId : '—' }}</code></td>
                 <td v-else-if="deviceFilters"><code>{{ row.deviceId || '—' }}</code></td>
                 <td v-if="deviceFilters" class="device-principal">
                   <strong>{{ currentUsers(row) }}</strong>
                   <small v-if="row.acceptedAt">{{ validId(row.userId) ? '首次签收用户 ' + formatAdminUserIdentity(row.username, row.userId) : '首次签收时未关联账号' }}</small>
                 </td>
                 <td v-else>{{ row.userId ? formatAdminUserIdentity(row.username, row.userId) : (row.clientKind === 'web_browser' ? '未登录' : '—') }}</td>
-                <td>{{ clientKinds.get(row.clientKind) || '未知' }}</td><td>{{ row.version }}</td>
+                <td>{{ examRecords ? scopeLabel : clientKinds.get(row.clientKind) || '未知' }}</td><td>{{ row.version }}</td>
                 <td>
-                  {{ row.decisionState === 'withdrawn' ? '已撤回' : row.accepted ? '已同意' : '尚未同意' }}
+                  {{ examRecords ? '已同意' : row.decisionState === 'withdrawn' ? '已撤回' : row.accepted ? '已同意' : '尚未同意' }}
                   <template v-if="row.decisionState === 'withdrawn' && row.withdrawnAt">
                     <br />
                     <time :datetime="row.withdrawnAt">{{ displayTime(row.withdrawnAt) }}</time>
@@ -190,6 +201,14 @@
                 </td>
                 <td><time v-if="row.acceptedAt" :datetime="row.acceptedAt">{{ displayTime(row.acceptedAt) }}</time><span v-else>—</span></td>
                 <td v-if="deviceFilters"><code>{{ row.ip || '—' }}</code></td>
+                <template v-if="examRecords">
+                  <td><a-tag :color="row.state === 'available' ? 'green' : 'default'">{{ row.state === 'available' ? '可用' : '不可用' }}</a-tag></td>
+                  <td class="exam-record-note">
+                    <div v-if="row.reason">{{ examRecordReasons[row.reason] || '无法确认原因' }}<template v-if="row.deletedAt"> · <time :datetime="row.deletedAt">{{ displayTime(row.deletedAt) }}</time></template></div>
+                    <div v-if="row.longEntry">长命令 · {{ examEntrySummary(row.longEntry) }}</div>
+                    <div v-if="row.shortEntry">短命令 · {{ examEntrySummary(row.shortEntry) }}</div>
+                  </td>
+                </template>
               </tr>
             </tbody>
           </table>
@@ -310,11 +329,29 @@ const VERSION = /^[a-z0-9][a-z0-9._-]{0,47}$/
 const agreementScope = ref('extension')
 const category = computed(() => agreementScopes.find(item => item.value === agreementScope.value))
 const scopeLabel = computed(() => category.value.label)
+const examRecords = computed(() => agreementScope.value === 'exam_client')
+const examRecordGroups = [{ value: 'available', label: '可用' }, { value: 'unavailable', label: '不可用' }]
+const examState = ref('available')
+const examCursors = shallowRef([''])
+const examRecordReasons = {
+  deleted: '已删除', closing: '关闭结算中', script_disabled: '脚本已停用', agreement_obsolete: '协议版本已更新',
+  activation_missing: '缺少有效的激活资格', activation_consumed: '一次运行资格已使用', entries_unavailable: '长短命令均不可启动',
+}
+const examEntryStates = {
+  active: '已启用', disabled: '已撤销或未启用', expired: '已过期', exhausted: '次数已用完', scheduled: '待生效',
+  paused: '等待下一时段', replacement_required: '需要重新生成命令', transport_unavailable: '命令运行协议不可用',
+}
+function examEntrySummary(entry) {
+  const label = examEntryStates[entry.state] || '无法确认'
+  if (entry.unlimited) return label + ' · 不限次数'
+  if (Number.isSafeInteger(entry.remainingUses) && entry.remainingUses >= 0) return label + ' · 剩余 ' + entry.remainingUses + ' 次'
+  return label
+}
 const deviceFilters = computed(() => !['webui', 'exam_client'].includes(agreementScope.value))
 const scopeKinds = computed(() => [...clientKinds].filter(([kind]) => category.value.kinds.includes(kind)))
 const recordsDescription = computed(() => {
-  if (agreementScope.value === 'webui') return 'WebUI 登录账号和匿名浏览器分别签收。浏览器签收不能代替账号签收。'
-  if (agreementScope.value === 'exam_client') return '考试模式按脚本记录签收。协议过期后，需新建脚本指令并重新签收当前协议。'
+  if (agreementScope.value === 'webui') return 'WebUI 进入控制台时按账号签收。历史匿名浏览器回执可单独查询。'
+  if (examRecords.value) return '考试模式按脚本记录签收。可用性按当前协议、命令时段和剩余启动次数判断。协议过期后，需新建脚本指令并重新签收当前协议。'
   return `默认显示${scopeLabel.value}当前发布版本。用户 ID 可查当前绑定或首次签收的账号。未绑定表示暂无可核实的有效关联，旧设备再次验证后会更新。`
 })
 function currentUsers(row) {
@@ -359,7 +396,7 @@ const blankContacts = () => ({
 const contacts = reactive(blankContacts())
 const contactsId = 'agreement-contacts-' + useId()
 const emptyFilter = () => ({
-  deviceId: '', userId: '', version: '', clientKind: '', accepted: '', accepted_from: '', accepted_to: '', ip: '', unbound: false,
+  deviceId: '', userId: '', version: '', clientKind: '', accepted: '', accepted_from: '', accepted_to: '', ip: '', unbound: false, scriptReason: '',
 })
 const filter = reactive(emptyFilter()), applied = shallowRef({})
 // The console uses Beijing time regardless of the current browser time zone.
@@ -401,6 +438,7 @@ function clearCategory() {
   notice.value = ''; dialog.value = null; selected.value = []; compareBase.value = null
   currentRelease.value = null; headLoaded.value = false
   Object.assign(filter, emptyFilter()); applied.value = {}
+  examState.value = 'available'; examCursors.value = ['']
 }
 function clear() {
   checkingAccess.value = false
@@ -557,9 +595,16 @@ async function saveContacts() {
 
 async function loadPage(type, offset) {
   if (!authorized.value || !scope.canLoadForCurrentUser() || offset < 0 || offset > 1000000) return
+  const pagedExam = type === 'records' && examRecords.value
+  const pageIndex = offset / PAGE_SIZE
+  const cursor = pagedExam ? examCursors.value[pageIndex] : undefined
+  if (pagedExam && offset && !cursor) return
   const list = lists[type], owner = capture(), requestId = ++list.requestId
   const live = () => owner() && list.requestId === requestId
-  const params = { limit: PAGE_SIZE + 1, offset, ...(type === 'records' ? applied.value : {}) }
+  const params = pagedExam
+    ? { limit: PAGE_SIZE, ...applied.value, scriptState: examState.value, ...(cursor ? { cursor } : {}) }
+    : { limit: PAGE_SIZE + 1, offset, ...(type === 'records' ? applied.value : {}) }
+  if (pagedExam && offset === 0) examCursors.value = ['']
   Object.assign(list, { status: 'loading', message: '', rows: [], offset, hasNext: false })
   if (type === 'drafts') selected.value = []
   if (type === 'releases' && offset === 0) { currentRelease.value = null; headLoaded.value = false }
@@ -569,6 +614,26 @@ async function loadPage(type, offset) {
     if (type === 'records' && result?.status === 404 && result.data?.code === 'not_found') {
       list.status = 'ready'
       list.message = params.version ? '未找到指定的发布版本。' : '当前没有发布版本，暂无同意记录。'
+      return
+    }
+    if (pagedExam) {
+      const data = result?.data
+      if (cursor && result?.status === 409) {
+        list.status = 'error'
+        list.message = '当前协议版本已变更，请刷新记录后继续。'
+        return
+      }
+      if (result?.status !== 200 || !Array.isArray(data?.items) || data.items.length > PAGE_SIZE ||
+          !data.items.every(row => validId(row?.scriptId) && row.state === params.scriptState) ||
+          (data.nextCursor !== undefined && (typeof data.nextCursor !== 'string' || !/^[1-9][0-9]{0,18}\.[1-9][0-9]{0,9}$/.test(data.nextCursor) || data.nextCursor === cursor))) {
+        list.status = 'error'
+        list.message = readFailure(type, result)
+        return
+      }
+      list.rows = data.items
+      list.hasNext = Boolean(data.nextCursor) && offset + PAGE_SIZE <= 1000000
+      examCursors.value = [...examCursors.value.slice(0, pageIndex + 1), ...(list.hasNext ? [data.nextCursor] : [])]
+      list.status = 'ready'
       return
     }
     if (result?.status !== 200 || !Array.isArray(result.data) || !result.data.every(matchesScope)) {
@@ -595,6 +660,15 @@ function turnPage(type, direction) {
   const list = lists[type]
   if (list.status === 'loading' || (direction === 1 && !list.hasNext)) return
   loadPage(type, list.offset + direction * PAGE_SIZE)
+}
+function setExamState(state) {
+  if (!examRecords.value || examState.value === state || !examRecordGroups.some(option => option.value === state)) return
+  examState.value = state
+  filter.scriptReason = ''
+  const next = { ...applied.value }
+  delete next.scriptReason
+  applied.value = next
+  loadPage('records', 0)
 }
 function submitFilters() {
   if (filterError.value || records.status === 'loading') return
@@ -818,6 +892,8 @@ async function commitDialog(target) {
   .agreement-scope .ant-btn { padding-inline: 6px; min-height: 40px; }
 }
 .record-filter, .row-actions, .paging { display: flex; flex-wrap: wrap; gap: 8px; }
+.exam-record-state { margin-bottom: 12px; }
+.exam-record-note { min-width: 170px; }
 .record-filter { align-items: start; gap: 12px; margin-bottom: 16px; }
 .record-filter label { width: min(100%, 180px); }
 .record-filter label.time-filter { width: min(100%, 240px); }

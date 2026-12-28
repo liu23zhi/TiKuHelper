@@ -11,6 +11,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/tikuindex"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -195,6 +196,10 @@ func GetQuestions(c *gin.Context) {
 		})
 		return
 	}
+	if searchValue.PageSize < 1 || searchValue.PageSize > 100 || searchValue.PageNo < 0 || searchValue.PageNo > math.MaxInt/searchValue.PageSize {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "分页参数无效"})
+		return
+	}
 	user, _ := c.Get("user")
 	if searchValue.PageSize > 10 {
 		currentUser := user.(*entity.User)
@@ -208,13 +213,6 @@ func GetQuestions(c *gin.Context) {
 			OldAnswer:  string(r),
 		}
 		dao.Log.Create(&l)
-	}
-
-	if searchValue.PageSize > 100 {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"message": "服务器错误",
-		})
-		return
 	}
 
 	tx := dao.Tiku.WithContext(dbqueue.WithPriority(databaseRequestContext(c), dbqueue.PriorityLow)).Order(dao.Tiku.ID.Desc())
@@ -266,9 +264,6 @@ func GetQuestions(c *gin.Context) {
 
 	// 延迟关联分页：tiku 含 LONGTEXT 题干/选项/答案，先仅查当前页主键 id，再按 id IN 回表。
 	offset := searchValue.PageNo * searchValue.PageSize
-	if offset < 0 {
-		offset = 0
-	}
 	idRows, err := tx.Select(dao.Tiku.ID).Offset(offset).Limit(searchValue.PageSize).Find()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{

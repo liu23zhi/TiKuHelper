@@ -275,6 +275,15 @@ api:
             with self.assertRaises(Difference):
                 check_table(src, dest, table, table, 1, manifest()[table])
 
+    def test_sensitive_cache_index_keeps_the_shipped_order(self):
+        with connect(self.source, readonly=False) as db:
+            indexes = validate(db)["sensitive_word_cache"].indexes
+            self.assertEqual(indexes["idx_sensitive_word_cache_checked_hash"], (False, ("checked_at", "text_hash")))
+            db.run("DROP INDEX idx_sensitive_word_cache_checked_hash")
+            db.run("CREATE INDEX idx_sensitive_word_cache_checked_hash ON sensitive_word_cache (checked_at, text_hash DESC)")
+            with self.assertRaisesRegex(Blocked, "idx_sensitive_word_cache_checked_hash"):
+                validate(db)
+
     def test_index_state_excluded_and_user_triggers_refused(self):
         with connect(self.source, readonly=False) as db:
             db.run("CREATE TABLE tiku_index_changes(kind text,row_id int)")

@@ -11,6 +11,13 @@ from pathlib import Path
 from . import Blocked, Connection, Database
 
 
+# Only shipped indexes may use a nondefault order. Unknown index expressions,
+# conditions and sort orders continue to block migration.
+INDEX_ORDERS = {
+    ("sensitive_word_cache", "idx_sensitive_word_cache_checked_hash"): {"checked_at": "DESC", "text_hash": "ASC"},
+}
+
+
 @dataclass
 class Column:
     name: str
@@ -255,7 +262,11 @@ def sqlite_catalog(db):
             if origin == "pk":
                 continue
             fields = [r for r in db.run(f"PRAGMA index_xinfo({db.quote(key)})") if r[5]]
-            if partial or any(r[1] < 0 or r[3] or r[4].upper() != "BINARY" for r in fields):
+            order = INDEX_ORDERS.get((name, key), {})
+            if partial or any(
+                r[1] < 0 or bool(r[3]) != (order.get(r[2]) == "DESC") or r[4].upper() != "BINARY"
+                for r in fields
+            ):
                 raise Blocked(f"表 {name} 的索引 {key} 含表达式、降序、排序规则或条件。")
             t.indexes[key] = (bool(unique), tuple(r[2] for r in fields))
     if db.scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='view'"):
@@ -290,7 +301,7 @@ def catalog(db: Database, *, trigger_tables=None, complete_outbox=False) -> dict
             WHERE t.relnamespace=to_regnamespace(quote_ident(current_schema())) AND t.relkind='r'
             AND a.attnum>0 AND NOT a.attisdropped ORDER BY t.relname,a.attnum""")
         keys = db.run("""SELECT t.relname, k.relname, i.indisprimary, i.indisunique, a.attname,
-                i.indpred IS NOT NULL OR i.indexprs IS NOT NULL OR NOT i.indisvalid OR i.indoption[n::int-1] <> 0
+                i.indpred IS NOT NULL OR i.indexprs IS NOT NULL OR NOT i.indisvalid, i.indoption[n::int-1]
             FROM pg_index i JOIN pg_class t ON i.indrelid=t.oid JOIN pg_class k ON i.indexrelid=k.oid
             CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS u(attnum,n)
             LEFT JOIN pg_attribute a ON t.oid=a.attrelid AND a.attnum=u.attnum
@@ -309,7 +320,7 @@ def catalog(db: Database, *, trigger_tables=None, complete_outbox=False) -> dict
               generation_expression IS NOT NULL AND generation_expression <> '',extra LIKE '%auto_increment%'
               FROM information_schema.columns WHERE table_schema=database() ORDER BY table_name,ordinal_position""")
         keys = db.run("""SELECT table_name,index_name,index_name='PRIMARY',NOT non_unique,column_name,
-              (non_unique=0 AND sub_part IS NOT NULL) OR collation='D' OR index_type <> 'BTREE'
+              (non_unique=0 AND sub_part IS NOT NULL) OR index_type <> 'BTREE',collation
               FROM information_schema.statistics WHERE table_schema=database() ORDER BY table_name,index_name,seq_in_index""")
     tables = defaultdict(Table)
     for table, name, dtype, required, default, generated, auto in columns:
@@ -318,9 +329,18 @@ def catalog(db: Database, *, trigger_tables=None, complete_outbox=False) -> dict
         tables[table].columns[name] = Column(
             name, dtype.lower(), bool(required), None if auto else default, bool(auto)
         )
-    for table, idx, primary, unique, name, unsafe in keys:
+    logical_names = {physical: logical for logical, physical in (trigger_tables or {}).items()}
+    maria_version = re.search(r"(\d+)\.(\d+)\.\d+-MariaDB", db.version, re.I) if db.kind == "mariadb" else None
+    legacy_maria_order = bool(maria_version and tuple(map(int, maria_version.groups())) < (10, 8))
+    for table, idx, primary, unique, name, unsafe, actual_order in keys:
         t = tables[table]
-        if unsafe or name is None:
+        order = INDEX_ORDERS.get((logical_names.get(table, table), idx), {})
+        descending = order.get(name) == "DESC"
+        if pg:
+            valid_order = (actual_order or 0) == (3 if descending else 0)
+        else:
+            valid_order = actual_order == "D" if descending and not legacy_maria_order else actual_order != "D"
+        if unsafe or name is None or not valid_order:
             raise Blocked(f"表 {table} 的索引 {idx} 无法无损迁移。")
         if primary:
             t.key += (name,)

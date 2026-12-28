@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,7 +20,7 @@ import (
 // 与 referral.go 的分工一致：这些是**预期业务结果**（开关关闭、超上限、重复提交），
 // 调用方按 4xx 处理即可，不要写 error 日志。
 var (
-	// ErrReviewRebateDisabled 总开关关闭（或活动行被禁用）：入口直接拒绝。
+	// ErrReviewRebateDisabled 当前商店没有开放活动。
 	ErrReviewRebateDisabled = errors.New("评价返现未启用")
 	// ErrReviewRebateProgramNotFound 活动不存在。
 	ErrReviewRebateProgramNotFound = errors.New("评价返现活动不存在")
@@ -165,30 +166,25 @@ func reviewRebateSession(db *gorm.DB) *gorm.DB {
 	return db.Session(&gorm.Session{NewDB: true})
 }
 
-// ReviewRebateSchemaAvailable 判断评价返现相关表/列是否已就绪。
-//
-// 存在的意义：请求链路不能因为迁移还没跑过（老库升级、单测里的最小 schema）
-// 就整体 500。结构没准备好时一律降级为「功能不可用」（入口返回业务错误），
-// 绝不 panic —— 这也是 tests 里「表未迁移时降级不 panic」的判据。
-func ReviewRebateSchemaAvailable(db *gorm.DB) bool {
+// Probe the actual objects in one query without scanning any rows. The GORM
+// Migrator.Has* methods discard driver errors, including cancellations.
+func reviewRebateSchemaError(db *gorm.DB) error {
 	if db == nil {
-		return false
+		return ErrReviewRebateSchemaUnavailable
 	}
-	for _, table := range []string{
-		entity.TableNameReviewRebateProgram,
-		entity.TableNameReviewRebateRule,
-		entity.TableNameReviewRebateClaim,
-		entity.TableNameReviewRebateAward,
-	} {
-		if !db.Migrator().HasTable(table) {
-			return false
-		}
+	var unused int
+	err := reviewRebateSession(db).Raw("SELECT 1 FROM " +
+		entity.TableNameReviewRebateProgram + " p, " + entity.TableNameReviewRebateRule + " r, " +
+		entity.TableNameReviewRebateClaim + " c, " + entity.TableNameReviewRebateAward + " a, " +
+		entity.TableNameUser + " u WHERE 1 = 0 AND p.source IS NOT NULL AND p.enabled IS NOT NULL AND u.gift_balance IS NOT NULL").Scan(&unused).Error
+	if table, column := missingManagementObject(err); table || column {
+		return ErrReviewRebateSchemaUnavailable
 	}
-	if !db.Migrator().HasTable(entity.TableNameUser) {
-		return false
-	}
-	return db.Migrator().HasColumn(entity.TableNameUser, "gift_balance")
+	return err
 }
+
+// ReviewRebateSchemaAvailable is the fail-closed guard used by business writes.
+func ReviewRebateSchemaAvailable(db *gorm.DB) bool { return reviewRebateSchemaError(db) == nil }
 
 // RequiresReviewRebateSchema 是给 controller 的便捷判据（语义更直白）。
 func RequiresReviewRebateSchema(db *gorm.DB) bool { return ReviewRebateSchemaAvailable(db) }
@@ -386,30 +382,109 @@ func reviewRebateStoreProgram(program entity.ReviewRebateProgram, storeIDs map[s
 	return program
 }
 
-func ListActiveReviewRebateStoreProgramsWithDB(db *gorm.DB) ([]entity.ReviewRebateProgram, error) {
-	if !ReviewRebateSchemaAvailable(db) {
-		return nil, ErrReviewRebateSchemaUnavailable
+const (
+	ReviewRebateAvailabilityOpen           = "open"
+	ReviewRebateAvailabilityNoProgram      = "no_program"
+	ReviewRebateAvailabilityDisabled       = "disabled"
+	ReviewRebateAvailabilityNoStoreID      = "store_unconfigured"
+	ReviewRebateAvailabilityInvalidSource  = "invalid_store_source"
+	ReviewRebateAvailabilitySchemaNotReady = "schema_unavailable"
+	ReviewRebateAvailabilityReadFailed     = "read_failed"
+)
+
+type ReviewRebateStoreAvailability struct {
+	Source    string `json:"source"`
+	Reason    string `json:"reason"`
+	ProgramID int32  `json:"programId,omitempty"`
+}
+
+// ReviewRebateAvailabilityDetails is restricted to the management API. It
+// reports effective state without sending configuration values or DB errors.
+type ReviewRebateAvailabilityDetails struct {
+	Enabled bool                            `json:"enabled"`
+	Reason  string                          `json:"reason"`
+	Stores  []ReviewRebateStoreAvailability `json:"stores"`
+}
+
+func reviewRebateOpenPrograms(db *gorm.DB, programs []entity.ReviewRebateProgram) ([]entity.ReviewRebateProgram, ReviewRebateAvailabilityDetails, error) {
+	stores := []ReviewRebateStoreAvailability{
+		{Source: entity.ReviewRebateSourceEdge, Reason: ReviewRebateAvailabilityNoProgram},
+		{Source: entity.ReviewRebateSourceChrome, Reason: ReviewRebateAvailabilityNoProgram},
 	}
-	var programs []entity.ReviewRebateProgram
-	if err := reviewRebateSession(db).Where("enabled = ?", true).Order("id desc").Find(&programs).Error; err != nil {
+	details := ReviewRebateAvailabilityDetails{Reason: ReviewRebateAvailabilityNoProgram, Stores: stores}
+	active := make([]entity.ReviewRebateProgram, 0, len(stores))
+	var storeIDs map[string]string
+	for _, program := range programs { // newest first, including disabled rows for management
+		var store *ReviewRebateStoreAvailability
+		for i := range stores {
+			if stores[i].Source == program.Source {
+				store = &stores[i]
+				break
+			}
+		}
+		if store == nil {
+			if program.Enabled && details.Reason != ReviewRebateAvailabilityNoStoreID && !details.Enabled {
+				details.Reason = ReviewRebateAvailabilityInvalidSource
+			}
+			continue
+		}
+		if store.Reason != ReviewRebateAvailabilityNoProgram && store.Reason != ReviewRebateAvailabilityDisabled {
+			continue
+		}
+		if !program.Enabled {
+			if store.Reason == ReviewRebateAvailabilityNoProgram {
+				store.Reason, store.ProgramID = ReviewRebateAvailabilityDisabled, program.ID
+			}
+			if details.Reason == ReviewRebateAvailabilityNoProgram {
+				details.Reason = ReviewRebateAvailabilityDisabled
+			}
+			continue
+		}
+		store.ProgramID = program.ID
+		if storeIDs == nil {
+			var err error
+			storeIDs, err = reviewRebateStoreIDs(db)
+			if err != nil {
+				details.Reason, details.Stores = ReviewRebateAvailabilityReadFailed, []ReviewRebateStoreAvailability{}
+				return nil, details, err
+			}
+		}
+		if storeIDs[program.Source] == "" {
+			store.Reason = ReviewRebateAvailabilityNoStoreID
+			if !details.Enabled {
+				details.Reason = ReviewRebateAvailabilityNoStoreID
+			}
+			continue
+		}
+		store.Reason = ReviewRebateAvailabilityOpen
+		active = append(active, reviewRebateStoreProgram(program, storeIDs))
+		details.Enabled, details.Reason = true, ReviewRebateAvailabilityOpen
+	}
+	return active, details, nil
+}
+
+func readReviewRebatePrograms(db *gorm.DB, enabledOnly bool) ([]entity.ReviewRebateProgram, error) {
+	if err := reviewRebateSchemaError(db); err != nil {
 		return nil, err
 	}
-	active := make([]entity.ReviewRebateProgram, 0, 2)
-	if len(programs) == 0 {
-		return active, nil
+	programs := make([]entity.ReviewRebateProgram, 0)
+	query := reviewRebateSession(db).Order("id DESC")
+	if enabledOnly {
+		query = query.Where("enabled = ?", true)
 	}
-	storeIDs, err := reviewRebateStoreIDs(db)
+	if err := query.Find(&programs).Error; err != nil {
+		return nil, err
+	}
+	return programs, nil
+}
+
+func ListActiveReviewRebateStoreProgramsWithDB(db *gorm.DB) ([]entity.ReviewRebateProgram, error) {
+	programs, err := readReviewRebatePrograms(db, true)
 	if err != nil {
 		return nil, err
 	}
-	for _, program := range programs {
-		if storeIDs[program.Source] == "" {
-			continue
-		}
-		active = append(active, reviewRebateStoreProgram(program, storeIDs))
-		delete(storeIDs, program.Source)
-	}
-	return active, nil
+	active, _, err := reviewRebateOpenPrograms(db, programs)
+	return active, err
 }
 
 func GetReviewRebateStoreProgramWithDB(db *gorm.DB, source string) (entity.ReviewRebateProgram, error) {
@@ -432,24 +507,32 @@ func GetReviewRebateStoreProgramWithDB(db *gorm.DB, source string) (entity.Revie
 // ReviewRebateAvailabilityWithDB shares the activity state used by user reads
 // and submissions, without loading private usage, claim history or rule details.
 func ReviewRebateAvailabilityWithDB(db *gorm.DB) (bool, error) {
-	if !ReviewRebateSchemaAvailable(db) {
+	programs, err := ListActiveReviewRebateStoreProgramsWithDB(db)
+	if errors.Is(err, ErrReviewRebateSchemaUnavailable) {
 		return false, nil
 	}
-	programs, err := ListActiveReviewRebateStoreProgramsWithDB(db)
 	return len(programs) > 0, err
+}
+
+func ListReviewRebateProgramsWithAvailabilityWithDB(db *gorm.DB) ([]entity.ReviewRebateProgram, ReviewRebateAvailabilityDetails, error) {
+	programs, err := readReviewRebatePrograms(db, false)
+	if err != nil {
+		reason := ReviewRebateAvailabilityReadFailed
+		if errors.Is(err, ErrReviewRebateSchemaUnavailable) {
+			reason = ReviewRebateAvailabilitySchemaNotReady
+		}
+		return nil, ReviewRebateAvailabilityDetails{Reason: reason, Stores: []ReviewRebateStoreAvailability{}}, err
+	}
+	_, details, err := reviewRebateOpenPrograms(db, programs)
+	slices.Reverse(programs)
+	return programs, details, err
 }
 
 // ListReviewRebateProgramsWithDB 返回全部活动（管理员），按 ID 升序。
 func ListReviewRebateProgramsWithDB(db *gorm.DB) ([]entity.ReviewRebateProgram, error) {
-	if !ReviewRebateSchemaAvailable(db) {
-		return nil, ErrReviewRebateSchemaUnavailable
-	}
-	programs := make([]entity.ReviewRebateProgram, 0)
-	if err := reviewRebateSession(db).Model(&entity.ReviewRebateProgram{}).
-		Order("id asc").Find(&programs).Error; err != nil {
-		return nil, err
-	}
-	return programs, nil
+	programs, err := readReviewRebatePrograms(db, false)
+	slices.Reverse(programs)
+	return programs, err
 }
 
 // ReviewRebateProgramUpdate 是活动配置的部分更新入参（指针语义：nil = 保持现值）。
@@ -588,9 +671,8 @@ func CreateReviewRebateProgramWithDB(db *gorm.DB, program entity.ReviewRebatePro
 	return program, nil
 }
 
-// Enabling an activity is the administrator's explicit request to open it.
-// Keep the legacy site switch in the same transaction so the UI and submission
-// guard cannot disagree. Editing unrelated fields preserves a global shutdown.
+// Write the compatibility flag only when an administrator explicitly enables
+// an activity. User reads and submissions use the effective store activity.
 func openReviewRebateSiteInTx(tx *gorm.DB) error {
 	return saveSystemSettingValue(tx.Session(&gorm.Session{NewDB: true}), ReviewRebateEnabledSettingKey, "true", "启用评价返现")
 }

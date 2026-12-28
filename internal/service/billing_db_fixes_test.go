@@ -737,10 +737,7 @@ func TestServiceSearchCallersUseStrposOnPostgres(t *testing.T) {
 	}
 
 	// 3. applySensitiveWordCacheFilters
-	swQ, err := applySensitiveWordCacheFilters(pg.Model(&entity.SensitiveWordCache{}), SensitiveWordCacheListQuery{Keyword: "alice"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	swQ := applySensitiveWordCacheFilters(pg.Model(&entity.SensitiveWordCache{}), SensitiveWordCacheListQuery{Keyword: "alice"}, nil, nil)
 	swSQL := swQ.Find(&[]entity.SensitiveWordCache{}).Statement.SQL.String()
 	if !strings.Contains(swSQL, "STRPOS(") || strings.Contains(swSQL, "INSTR(") {
 		t.Fatalf("applySensitiveWordCacheFilters must emit STRPOS on postgres, got %q", swSQL)

@@ -44,6 +44,7 @@ api.exports = {
     if (!holdReads) return Promise.resolve(okay(listFixture))
     return new Promise(resolve => reads.push({ params, resolve }))
   },
+  getScriptsSummary: async () => okay({ total: listFixture.length, enabled: listFixture.filter(item => item.enabled !== false).length, reserved: listFixture.reduce((sum, item) => sum + (item.reservedFee || 0), 0) }),
   getScriptCreationAgreement: async () => okay({ userId: user.getStoredCurrentUser().id, accepted: true,
     agreement: scriptAgreementFixture || { version: 'v-test', summary: '示例条款', content_hash: 'a'.repeat(64), body: '协议测试正文' } }),
   async getScriptVersions() {
@@ -513,7 +514,7 @@ test('a background read denied after clearing hides the prior version informatio
 test('admin script management always reads all scripts and has no scope switch', async () => {
   holdReads = holdAccountReads = true
   const { page } = await open()
-  assert.deepEqual(reads[0].params, { scope: 'all' })
+  assert.deepEqual(reads[0].params, { scope: 'all', page: 1, pageSize: 20 })
   assert.doesNotMatch(page.text(), /只看我的脚本|显示全部脚本/)
   reads[0].resolve(okay(listFixture))
   await settle()
@@ -524,10 +525,27 @@ test('admin script management always reads all scripts and has no scope switch',
 test('administrator using the ordinary script view still reads only own scripts', async () => {
   holdReads = true
   const { page } = await open(admin, 'self')
-  assert.deepEqual(reads[0].params, { scope: 'self' })
+  assert.deepEqual(reads[0].params, { scope: 'self', page: 1, pageSize: 20 })
   assert.doesNotMatch(page.text(), /管理员上传 EXE|脚本计费政策/)
   reads[0].resolve(okay(listFixture))
   await settle()
+})
+
+test('script page navigation keeps the page scoped and shares it with the firmware picker', async () => {
+  holdReads = true
+  const { page } = await open(normal, 'self')
+  reads.shift().resolve(okay({ page: 1, pageSize: 20, hasNext: true, items: [row('第一页脚本', normal.id)] }))
+  await settle()
+  const pager = page.get('[aria-label="脚本指令分页"]')
+  await pager.findAll('button').find(button => /下一页/.test(button.text())).trigger('click')
+  await settle()
+  const next = reads.shift()
+  assert.deepEqual(next.params, { scope: 'self', page: 2, pageSize: 20 })
+  next.resolve(okay({ page: 2, pageSize: 20, hasNext: false, items: [{ ...row('第二页脚本', normal.id), id: 12 }] }))
+  await settle()
+  assert.match(page.text(), /第二页脚本/)
+  assert.doesNotMatch(page.text(), /第一页脚本/)
+  assert.equal(page.findComponent({ name: 'FirmwareUpdateModal' }).props('page'), 2)
 })
 
 test('My Scripts shows the exact current frozen amount instead of legacy precharge', async t => {
@@ -1306,7 +1324,7 @@ test('a quiet settlement poll ignores malformed success and never crosses accoun
   holdReads = true
   t.mock.timers.tick(5000)
   await settle()
-  assert.deepEqual(reads[0].params, { scope: 'all' })
+  assert.deepEqual(reads[0].params, { scope: 'all', page: 1, pageSize: 20 })
   reads[0].resolve(okay({ message: 'unexpected fixture response' }))
   await settle()
   assert.equal(state.rows[0].name, '冻结金脚本', 'invalid response must not imply completion')
@@ -1315,7 +1333,7 @@ test('a quiet settlement poll ignores malformed success and never crosses accoun
   assert.equal(reads.length, 2)
   user.setStoredCurrentUser(normal)
   await settle()
-  assert.deepEqual(reads[2].params, { scope: 'self' })
+  assert.deepEqual(reads[2].params, { scope: 'self', page: 1, pageSize: 20 })
   reads[2].resolve(okay([row('自己的脚本', normal.id)]))
   await settle()
   reads[1].resolve(okay([]))
@@ -1335,11 +1353,11 @@ test('script identity change clears rows and prevents late all-scope result publ
   assert.equal(state.mayCopyCommand(row('其他账号', 222)), true, 'admin view allows viewing and copying other accounts commands')
   holdReads = true
   state.refreshScripts()
-  assert.deepEqual(reads[0].params, { scope: 'all' })
+  assert.deepEqual(reads[0].params, { scope: 'all', page: 1, pageSize: 20 })
   user.setStoredCurrentUser(normal)
   await settle()
   assert.equal(state.mayCopyCommand(row('其他账号', 111)), false, 'non-admin user cannot copy another accounts command')
-  assert.deepEqual(reads[1].params, { scope: 'self' })
+  assert.deepEqual(reads[1].params, { scope: 'self', page: 1, pageSize: 20 })
   reads[0].resolve(okay([row('迟到管理员数据', 111)]))
   await settle()
   assert.deepEqual(state.rows, [])

@@ -1,13 +1,13 @@
 <template>
   <div class="console-page billing-page">
     <ConsolePageHeading :title="pageTitle" :description="pageSubtitle">
-      <template #actions><a-space wrap><a-button @click="handleLoad" :loading="tableLoading">刷新</a-button></a-space></template>
+      <template #actions><a-space wrap><a-button @click="handleLoad(true)" :loading="tableLoading">刷新</a-button></a-space></template>
     </ConsolePageHeading>
     <ConsoleSummaryGrid>
       <div class="summary-card"><a-statistic title="账单总数（筛选结果）" :value="summary.total" /></div>
       <div class="summary-card"><a-statistic title="当前页条数" :value="summary.currentPageCount" /></div>
       <div class="summary-card">
-        <a-statistic :title="hasActiveFilters ? '累计消费金额（当前筛选，全部页）' : '累计消费金额（全部页）'" prefix="¥" :value="summary.totalAmount" :precision="6" />
+        <a-statistic :title="hasActiveFilters ? '累计消费金额（当前筛选，全部页）' : '累计消费金额（全部页）'" :prefix="summary.totalAmount === '—' ? undefined : '¥'" :value="summary.totalAmount" :precision="6" />
         <p class="summary-hint">不包含充值、赠送及管理员余额调整</p>
       </div>
       <div class="summary-card">
@@ -23,6 +23,7 @@
         <p class="summary-hint">仅统计 AI 模型输入 Token</p>
       </div>
     </ConsoleSummaryGrid>
+    <p v-if="summaryFailed" class="summary-hint" role="status">账单汇总暂时无法更新。<a-button type="link" size="small" @click="retryBillingSummary">重试汇总</a-button></p>
 
     <ConsolePanel class="page-card">
       <RequestFailureAlert v-if="listFailure" :failure="listFailure" message="获取账单列表失败"
@@ -215,7 +216,7 @@ import BillingDetailDialog from '@/components/BillingDetailDialog.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
 import { useTableExpansion } from '@/composables/useTableExpansion.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
-import { getBillingRecords, getIpLocations, getMyLocations, updateBillingStatementVisibility } from '@/api/TikuComponentApi'
+import { getBillingRecords, getBillingRecordsSummary, getIpLocations, getMyLocations, updateBillingStatementVisibility } from '@/api/TikuComponentApi'
 import { useRoute } from 'vue-router'
 import { getStoredCurrentUser, getCurrentUserLogoutEpoch, useCurrentUserDisplay, isAdminUser } from '@/utils/currentUser'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
@@ -397,10 +398,34 @@ export default defineComponent({
       Object.keys(visibilitySaving).forEach(key => { delete visibilitySaving[key] })
     }
     let listRequestVersion = 0
+    let listAbort
     const listFailure = shallowRef(null)
     const listFailureContext = ref(0)
     const publishedListQuery = ref(null)
     const listQueryUnconfirmed = ref(false)
+    const summaryReady = ref(false), summaryFailed = ref(false)
+    let summaryQuery = '', summaryReadVersion = 0, summaryLoading = false
+    let summaryAbort
+    const resetBillingSummary = () => {
+      summaryAbort?.abort()
+      summaryReadVersion += 1
+      summaryLoading = false
+      summaryReady.value = false
+      summaryFailed.value = false
+      billingSummary.totalAmount = 0
+      billingSummary.totalCacheHitRate = null
+    }
+    const prepareBillingSummary = query => {
+      const params = { ...query }
+      delete params.page
+      delete params.pageSize
+      const key = JSON.stringify(params)
+      if (key !== summaryQuery) {
+        summaryQuery = key
+        resetBillingSummary()
+      }
+      return params
+    }
     const prepareListQuery = (params) => {
       const query = JSON.stringify(params)
       if (publishedListQuery.value === null || publishedListQuery.value === query) return
@@ -408,10 +433,8 @@ export default defineComponent({
       // an open record detail keep their independent lifetime and ownership.
       dataSource.value = []
       pagination.total = 0
-      billingSummary.totalAmount = 0
       billingSummary.currentPageAmount = 0
       billingSummary.currentPageCacheHitRate = null
-      billingSummary.totalCacheHitRate = null
       listQueryUnconfirmed.value = true
     }
     const publishListQuery = (params) => {
@@ -423,6 +446,7 @@ export default defineComponent({
     const { captureDataOwner, canLoadForCurrentUser } = useCurrentUserRequestScope(currentUser, {
       clear() {
         listRequestVersion += 1
+        listAbort?.abort()
         listFailure.value = null
         listFailureContext.value += 1
         publishedListQuery.value = null
@@ -430,10 +454,10 @@ export default defineComponent({
         dataSource.value = []
         tableLoading.value = false
         pagination.total = 0
-        billingSummary.totalAmount = 0
+        summaryQuery = ''
+        resetBillingSummary()
         billingSummary.currentPageAmount = 0
         billingSummary.currentPageCacheHitRate = null
-        billingSummary.totalCacheHitRate = null
         Object.keys(ipLocations).forEach(key => { delete ipLocations[key] })
         subjectExpansion.clear()
         retireStatementPage()
@@ -444,6 +468,36 @@ export default defineComponent({
       reset() { filters.keyword = ''; keywordInput.value = ''; pagination.current = 1; filters.type = undefined },
       reload() { instance.proxy.handleLoad() },
     })
+    async function loadBillingSummary(params, force = false) {
+      if (!canLoadForCurrentUser()) return
+      const scope = prepareBillingSummary(params)
+      if (!force && (summaryReady.value || summaryLoading)) return
+      const owns = captureDataOwner(), ticket = ++summaryReadVersion
+      const current = () => owns() && ticket === summaryReadVersion
+      summaryAbort?.abort()
+      summaryAbort = new AbortController()
+      summaryLoading = true
+      summaryFailed.value = false
+      try {
+        const res = await getBillingRecordsSummary(scope, summaryAbort.signal)
+        if (!current()) return
+        if (res?.status !== 200 || !Number.isFinite(res.data?.totalAmount)) {
+          summaryFailed.value = true
+          return
+        }
+        publishBillingSummary(res.data)
+      } catch {
+        if (current()) summaryFailed.value = true
+      } finally {
+        if (current()) summaryLoading = false
+      }
+    }
+    function publishBillingSummary(data) {
+      if (!Number.isFinite(data?.totalAmount)) return
+      billingSummary.totalAmount = data.totalAmount
+      billingSummary.totalCacheHitRate = data.totalCacheHitRate ?? null
+      summaryReady.value = true
+    }
     function captureStatementEntry() {
       const entry = statementEntry, logout = getCurrentUserLogoutEpoch(), ownsData = captureDataOwner()
       return () => ownsData() && canLoadForCurrentUser() && isAdmin.value
@@ -505,7 +559,7 @@ export default defineComponent({
         try {
           // Explicit read only: no PUT, list latest-wins ticket, pagination or
           // amount replacement, and never a receipt for the uncertain write.
-          const res = await getBillingRecords(params)
+          const res = await getBillingRecords(params, { includeSummary: false })
           if (!isCurrent()) return
           if (queryChanged()) { statementReconciliation.value = changedQueryHint; return }
           if (res?.status !== 200 || !Array.isArray(res?.data?.data)) {
@@ -534,10 +588,12 @@ export default defineComponent({
       && Boolean(failure) && failure === listFailure.value && contextKey === listFailureContext.value
     const captureListRequest = () => {
       const requestVersion = ++listRequestVersion
+      listAbort?.abort()
+      listAbort = new AbortController()
       listFailure.value = null
       listFailureContext.value += 1
       const ownsData = captureDataOwner()
-      return () => ownsData() && requestVersion === listRequestVersion
+      return { owns: () => ownsData() && requestVersion === listRequestVersion, signal: listAbort.signal }
     }
     const activeFilterCount = computed(() => countBillingActiveFilters(filters))
 
@@ -556,7 +612,7 @@ export default defineComponent({
         total: listQueryUnconfirmed.value ? '--' : Number(pagination.total || 0),
         currentPageCount: 0,
         // 金额一律用服务端口径：它能覆盖所有页，且已按请求去重、剔除充值等收入项。
-        totalAmount: listQueryUnconfirmed.value ? '--' : Number(billingSummary.totalAmount || 0),
+        totalAmount: summaryReady.value ? billingSummary.totalAmount : (listQueryUnconfirmed.value ? '--' : '—'),
         currentPageAmount: listQueryUnconfirmed.value ? '--' : Number(billingSummary.currentPageAmount || 0),
         currentPageCacheHitRate: billingSummary.currentPageCacheHitRate,
         totalCacheHitRate: billingSummary.totalCacheHitRate,
@@ -693,6 +749,7 @@ export default defineComponent({
       captureDataOwner, captureListRequest, canLoadForCurrentUser,
       listFailure, listFailureContext, isCurrentListFailure,
       publishedListQuery, listQueryUnconfirmed, prepareListQuery, publishListQuery,
+      prepareBillingSummary, loadBillingSummary, publishBillingSummary, summaryFailed,
       dataSource,
       // 归属地展示：映射 + 取值/格式化函数（模板按行取值）。
       ipLocations,
@@ -797,25 +854,30 @@ export default defineComponent({
       pagination.current = 1
       this.handleLoad()
     },
-    handleLoad() {
+    retryBillingSummary() {
+      const { filters, pagination } = this.billingState
+      return this.loadBillingSummary(buildBillingFilterParams(filters, pagination.current, pagination.pageSize), true)
+    },
+    handleLoad(forceSummary = false) {
       const { dataSource, tableLoading, billingSummary, filters, pagination, enrichClientIps } = this.billingState
       if (!this.canLoadForCurrentUser()) return
       const params = buildBillingFilterParams(filters, pagination.current, pagination.pageSize)
       this.prepareListQuery(params)
-      const owns = this.captureListRequest()
+      this.prepareBillingSummary(params)
+      const { owns, signal } = this.captureListRequest()
       tableLoading.value = true
-      getBillingRecords(params).then((res) => {
+      let deferred = false
+      return getBillingRecords(params, { includeSummary: false, signal }).then((res) => {
         if (!owns()) return
         if (res?.status === 200) {
           dataSource.value = Array.isArray(res?.data?.data) ? res.data.data : []
           pagination.total = Number(res?.data?.total || 0)
           pagination.current = Number(res?.data?.page || 1)
           pagination.pageSize = Number(res?.data?.pageSize || 10)
-          // 金额统计由服务端给出：覆盖全部筛选结果，而非仅当前页。
-          billingSummary.totalAmount = Number(res?.data?.summary?.totalAmount || 0)
           billingSummary.currentPageAmount = Number(res?.data?.summary?.currentPageAmount || 0)
           billingSummary.currentPageCacheHitRate = res?.data?.summary?.currentPageCacheHitRate ?? null
-          billingSummary.totalCacheHitRate = res?.data?.summary?.totalCacheHitRate ?? null
+          deferred = res.data?.summaryDeferred === true
+          if (!deferred) this.publishBillingSummary(res.data?.summary)
           this.publishListQuery(params)
           // 来源 IP 归属地：按当前页批量查询并落库（失败静默）。
           enrichClientIps(dataSource.value, owns)
@@ -828,6 +890,7 @@ export default defineComponent({
       }).finally(() => {
         if (!owns()) return
         tableLoading.value = false
+        if (deferred) void this.loadBillingSummary(params, forceSummary === true)
       })
     },
     handleTableChange(paginationData) {

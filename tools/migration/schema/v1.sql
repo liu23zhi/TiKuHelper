@@ -3,8 +3,10 @@ CREATE TABLE `access_token_quota_epochs` (`id` integer PRIMARY KEY AUTOINCREMENT
 CREATE UNIQUE INDEX `uk_access_token_quota_epochs_token_epoch` ON `access_token_quota_epochs`(`token_id`,`epoch`);
 CREATE TABLE `access_tokens` (`id` integer PRIMARY KEY AUTOINCREMENT,`user_id` int(11) NOT NULL,`script_id` int(11) NOT NULL DEFAULT 0,`name` varchar(128) NOT NULL,`token_hash` char(64) NOT NULL,`token_prefix` varchar(32) NOT NULL,`token_value` varchar(255) NOT NULL DEFAULT "",`status` varchar(32) NOT NULL DEFAULT "enabled",`total_quota_limit` decimal(18,6),`total_amount_used` decimal(18,6) NOT NULL DEFAULT 0,`last_used_at` datetime,`last_used_ip` varchar(64),`remark` varchar(255),`created_at` datetime,`updated_at` datetime, client_kind varchar(32) NOT NULL DEFAULT 'unknown');
 CREATE INDEX `idx_access_tokens_script_id` ON `access_tokens`(`script_id`);
+CREATE INDEX `idx_access_tokens_script_id_id` ON `access_tokens` (`script_id`, `id`);
 CREATE UNIQUE INDEX `idx_access_tokens_token_hash` ON `access_tokens`(`token_hash`);
 CREATE INDEX `idx_access_tokens_user_id` ON `access_tokens`(`user_id`);
+CREATE INDEX `idx_access_tokens_user_script_id_id` ON `access_tokens` (`user_id`, `script_id`, `id`);
 CREATE TABLE `account_device_bindings` (`id` integer PRIMARY KEY AUTOINCREMENT,`user_id` int(11) NOT NULL,`device_id` varchar(191) NOT NULL,`first_seen_at` datetime,`last_seen_at` datetime,`owner_kind` varchar(16) NOT NULL DEFAULT "login",`token_id` integer NOT NULL DEFAULT 0,`device_label` varchar(64) NOT NULL DEFAULT "",`first_ip` varchar(45) NOT NULL DEFAULT "",`last_ip` varchar(45) NOT NULL DEFAULT "",`client_instance` varchar(64) NOT NULL DEFAULT "",`session_count` integer NOT NULL DEFAULT 0,`session_reported_at` datetime,`revoked_at` datetime,`revoked_reason` varchar(32) NOT NULL DEFAULT "",`d04_generation` bigint NOT NULL DEFAULT 0,`history_hidden_at` datetime,`created_at` datetime,`updated_at` datetime);
 CREATE UNIQUE INDEX `uk_account_device_binding_user_device` ON `account_device_bindings`(`user_id`,`device_id`);
 CREATE TABLE `admin_script_activation_codes` (`id` integer PRIMARY KEY AUTOINCREMENT,`code` varchar(64) NOT NULL,`status` varchar(16) NOT NULL DEFAULT "unused",`remark` varchar(255) NOT NULL DEFAULT "",`created_by` integer NOT NULL,`expires_at` datetime,`used_at` datetime,`used_by` integer,`used_script_id` integer,`used_entitlement_id` integer,`created_at` datetime,`updated_at` datetime);
@@ -233,6 +235,7 @@ CREATE INDEX `idx_script_run_sessions_expires_at` ON `script_run_sessions`(`expi
 CREATE UNIQUE INDEX `idx_script_run_sessions_lease_slot` ON `script_run_sessions`(`lease_slot`);
 CREATE INDEX `idx_script_run_sessions_revoked_at` ON `script_run_sessions`(`revoked_at`);
 CREATE INDEX `idx_script_run_sessions_script_id` ON `script_run_sessions`(`script_id`);
+CREATE INDEX `idx_script_run_sessions_script_id_id` ON `script_run_sessions` (`script_id`, `id`);
 CREATE UNIQUE INDEX `idx_script_run_sessions_token_hash` ON `script_run_sessions`(`token_hash`);
 CREATE INDEX `idx_script_run_sessions_user_id` ON `script_run_sessions`(`user_id`);
 CREATE TABLE `script_subsidized_usage` (`id` integer PRIMARY KEY AUTOINCREMENT,`script_id` integer NOT NULL,`request_id` varchar(64) NOT NULL,`user_id` integer NOT NULL,`access_token_id` integer NOT NULL,`cost_micros` integer NOT NULL,`cost_lines_json` text NOT NULL,`usage_json` text NOT NULL,`created_at` datetime);
@@ -251,6 +254,7 @@ CREATE INDEX `idx_sensitive_image_cache_entries_status` ON `sensitive_image_cach
 CREATE INDEX `idx_sensitive_image_cache_entries_updated_at` ON `sensitive_image_cache_entries`(`updated_at`);
 CREATE TABLE `sensitive_image_daily_quotas` (`user_id` int(11),`quota_date` char(10),`used_count` integer NOT NULL DEFAULT 0,`updated_at` datetime,PRIMARY KEY (`user_id`,`quota_date`));
 CREATE TABLE `sensitive_word_cache` (`text_hash` char(64),`sensitive` numeric NOT NULL DEFAULT false,`words` text,`masked_text` text,`api_status` varchar(32),`error` text,`attempt_count` integer NOT NULL DEFAULT 0,`checked_at` datetime,PRIMARY KEY (`text_hash`));
+CREATE INDEX idx_sensitive_word_cache_checked_hash ON sensitive_word_cache (checked_at DESC, text_hash ASC);
 CREATE TABLE `sms_verification_codes` (`id` integer PRIMARY KEY AUTOINCREMENT,`phone` varchar(32) NOT NULL,`scene` varchar(32) NOT NULL,`code_hash` char(64) NOT NULL,`status` varchar(32) NOT NULL,`fail_count` integer NOT NULL DEFAULT 0,`expires_at` datetime NOT NULL,`consumed_at` datetime,`request_ip` varchar(64),`captcha_challenge_id` varchar(192),`created_at` datetime,`updated_at` datetime);
 CREATE INDEX `idx_sms_verification_codes_captcha_challenge_id` ON `sms_verification_codes`(`captcha_challenge_id`);
 CREATE INDEX `idx_sms_verification_codes_expires_at` ON `sms_verification_codes`(`expires_at`);
@@ -333,11 +337,14 @@ CREATE TABLE `user_levels` (`id` integer PRIMARY KEY AUTOINCREMENT,`name` varcha
 CREATE UNIQUE INDEX `idx_user_level_rank` ON `user_levels`(`level_rank`);
 CREATE TABLE `user_scripts` (`agreement_release_id` integer,`id` integer PRIMARY KEY AUTOINCREMENT,`user_id` integer NOT NULL,`version_id` integer NOT NULL,`name` varchar(128) NOT NULL,`instruction` text NOT NULL,`parameters` text NOT NULL,`description` varchar(255) NOT NULL DEFAULT "",`base_domain` varchar(255) NOT NULL DEFAULT "",`scheme` varchar(16) NOT NULL DEFAULT "https",`use_wildcard_domain` numeric NOT NULL DEFAULT false,`enabled` numeric NOT NULL,`billing_mode` varchar(24) NOT NULL DEFAULT "",`auto_top_up` numeric NOT NULL DEFAULT false,`run_duration_minutes` integer NOT NULL DEFAULT 0,`notify_on_denied` numeric NOT NULL DEFAULT false,`billing_enabled` numeric NOT NULL,`use_tiku_price` numeric NOT NULL,`answer_price_multiplier` decimal(18,6) NOT NULL DEFAULT 0,`answer_price` decimal(18,6) NOT NULL DEFAULT 0,`short_code` char(16) NOT NULL,`launcher_locator` char(36),`launcher_bearer_enabled` numeric NOT NULL DEFAULT false,`access_token_id` integer NOT NULL,`access_key` varchar(128) NOT NULL,`reserved_fee` decimal(18,6) NOT NULL DEFAULT 10,`long_address_id` varchar(32) NOT NULL DEFAULT "",`short_entry_needs_replacement` numeric NOT NULL DEFAULT false,`launcher_needs_replacement` numeric NOT NULL DEFAULT false,`launcher_disabled` numeric NOT NULL DEFAULT false,`launcher_generation` integer NOT NULL DEFAULT 0,`launcher_starts_at` datetime,`launcher_expires_at` datetime,`launcher_windows` text,`launcher_max_uses` integer NOT NULL DEFAULT 0,`launcher_used_count` integer NOT NULL DEFAULT 0,`short_entry_address` varchar(512) NOT NULL DEFAULT "",`short_entry_address_key` char(64),`short_entry_disabled` numeric NOT NULL DEFAULT false,`short_entry_expires_at` datetime,`short_entry_used_at` datetime,`short_entry_starts_at` datetime,`short_entry_windows` text,`short_entry_max_uses` integer NOT NULL DEFAULT 0,`short_entry_used_count` integer NOT NULL DEFAULT 0,`short_entry_generation` integer NOT NULL DEFAULT 0,`escrow_closing_at` datetime,`escrow_work_tracked` numeric NOT NULL DEFAULT false,`deleted_at` datetime,`created_at` datetime,`updated_at` datetime);
 CREATE INDEX `idx_user_scripts_access_token_id` ON `user_scripts`(`access_token_id`);
+CREATE INDEX `idx_user_scripts_agreement_release_id` ON `user_scripts` (`agreement_release_id`, `id`);
 CREATE INDEX `idx_user_scripts_deleted_at` ON `user_scripts`(`deleted_at`);
+CREATE INDEX `idx_user_scripts_deleted_id` ON `user_scripts` (`deleted_at`, `id`);
 CREATE INDEX `idx_user_scripts_enabled` ON `user_scripts`(`enabled`);
 CREATE INDEX `idx_user_scripts_escrow_closing_at` ON `user_scripts`(`escrow_closing_at`);
 CREATE UNIQUE INDEX `idx_user_scripts_short_code` ON `user_scripts`(`short_code`);
 CREATE INDEX `idx_user_scripts_short_entry_expires_at` ON `user_scripts`(`short_entry_expires_at`);
+CREATE INDEX `idx_user_scripts_user_deleted_id` ON `user_scripts` (`user_id`, `deleted_at`, `id`);
 CREATE INDEX `idx_user_scripts_user_id` ON `user_scripts`(`user_id`);
 CREATE INDEX `idx_user_scripts_version_id` ON `user_scripts`(`version_id`);
 CREATE UNIQUE INDEX `ux_user_scripts_launcher_locator` ON `user_scripts`(`launcher_locator`);

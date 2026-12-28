@@ -34,6 +34,10 @@
           message="尚未创建评价返现活动"
           description="填写下方配置并保存即可创建。活动启用且对应商店的扩展 ID 生效后，用户才能提交申请。"
         />
+        <a-alert
+          v-if="programAvailabilityNotice" class="status-alert" show-icon
+          :type="programAvailabilityNotice.type" :message="programAvailabilityNotice.message"
+        />
         <!-- 「保存被拒」的原因如果是功能缺口（而不是网络/后端故障），
              必须单独说清，否则管理员会反复重试并以为是偶发故障。 -->
         <a-alert
@@ -446,7 +450,7 @@
 <script>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { Dropdown, message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
@@ -529,7 +533,7 @@ const emptyClaimFilters = () => ({ status: undefined, userId: '', createdFrom: '
 
 export default {
   name: 'ReviewRebateAdminPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
+  components: { ADropdown: Dropdown, ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
   setup() {
     const route = useRoute()
     const prefix = 'review-rebate-admin-' + useId()
@@ -558,6 +562,24 @@ export default {
     const loadedProgram = ref(null)
     const programs = ref([])
     const programSource = ref('edge')
+    const programAvailability = ref(null)
+    const programAvailabilityNotice = computed(() => {
+      const availability = programAvailability.value
+      if (!availability) return null
+      const store = programSource.value === 'chrome' ? 'Chrome' : 'Edge'
+      switch (availability.reason) {
+        case 'schema_unavailable': return { type: 'warning', message: '评价返现的数据表未就绪，暂时无法确认开放状态。' }
+        case 'read_failed': return { type: 'warning', message: '暂时无法确认评价返现是否开放，请刷新重试。' }
+        case 'invalid_store_source': return { type: 'warning', message: '发现已启用但商店来源无法识别的活动，请核对历史数据。' }
+      }
+      const selected = availability.stores?.find(item => item?.source === programSource.value)
+      switch (selected?.reason) {
+        case 'open': return { type: 'success', message: `${store} 活动已向用户开放。` }
+        case 'disabled': return { type: 'info', message: `${store} 活动已关闭。` }
+        case 'store_unconfigured': return { type: 'warning', message: `${store} 活动已启用，对应商店尚无生效的扩展 ID。请检查商店更新设置及环境变量覆盖。` }
+        default: return null
+      }
+    })
     const programForm = reactive(emptyProgramForm())
     const programLoaded = ref(false)
     // programMissing 与 programLoaded 是两个不同的概念，不能合并：
@@ -930,13 +952,17 @@ export default {
       try {
         const res = await getReviewRebatePrograms()
         if (!ownsFailure()) return false
+        programAvailability.value = res?.data?.availability || null
         if (res?.status !== 200 || !res.data) {
           programFailureOwner = ownsFailure; programFailure.value = ensureRequestFailure(res); return false
         }
         applyProgram(res.data)
         return true
       } catch (error) {
-        if (ownsFailure()) { programFailureOwner = ownsFailure; programFailure.value = ensureRequestFailure(error) }
+        if (ownsFailure()) {
+          programAvailability.value = { reason: 'read_failed' }
+          programFailureOwner = ownsFailure; programFailure.value = ensureRequestFailure(error)
+        }
         return false
       }
     }
@@ -1046,6 +1072,15 @@ export default {
         applyProgram(res.data)
         programSaved.value = true
         message.success('活动配置已保存')
+        if (programAvailability.value) {
+          programAvailability.value = null
+          try {
+            const latest = await getReviewRebatePrograms()
+            if (ownsFailure()) programAvailability.value = latest?.data?.availability || { reason: 'read_failed' }
+          } catch {
+            if (ownsFailure()) programAvailability.value = { reason: 'read_failed' }
+          }
+        }
       } catch (error) {
         if (ownsFailure()) {
           if (error?.response?.status === 400 && typeof error.response.data?.message === 'string') programWarning.value = error.response.data.message
@@ -1307,6 +1342,7 @@ export default {
     const retire = () => {
       closeScreenshot()
       programVersion += 1; rulesVersion += 1; claimsVersion += 1; writeVersion += 1
+      programAvailability.value = null
       rules.value = []; rulesLoaded.value = false
       claims.value = []; claimsLoaded.value = false; loadingClaims.value = false
       claimPage.value = 1; claimTotal.value = 0
@@ -1355,7 +1391,7 @@ export default {
       programForm, programLoaded, savingProgram, programSaved, programValidation,
       programSource, selectProgramSource, verificationRecord,
       screenshotPreview, openScreenshot, closeScreenshot, onScreenshotImageError,
-      programMissing, programWarning, programWarningContextKey,
+      programMissing, programWarning, programWarningContextKey, programAvailabilityNotice,
       rules, rulesLoaded, savingRule, ruleWarning, ruleColumns,
       claims, claimsLoaded, loadingClaims, deciding, decisionWarning, claimColumns,
       claimPage, claimPageSize, claimTotal, changeClaimPage,

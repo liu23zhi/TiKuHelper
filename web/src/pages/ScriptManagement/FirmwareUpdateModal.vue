@@ -55,12 +55,13 @@
           id="firmware-script-select"
           class="firmware-select"
           :value="selectedScriptId"
-          :disabled="busy || bundleLoading || !eligibleScripts.length"
+          :disabled="busy || listBusy || bundleLoading || !eligibleScripts.length"
           @change="changeScript($event.target.value)"
         >
           <option v-if="!eligibleScripts.length" value="">当前没有可写入的长命令</option>
           <option v-for="script in eligibleScripts" :key="script.id" :value="String(script.id)">{{ script.name }}</option>
         </select>
+        <ConsolePageControls label="固件脚本分页" :page="page" :has-next="hasNext" :busy="busy || listBusy" @change="$emit('changePage', $event)" />
 
         <div class="firmware-field-label">长命令格式</div>
         <div class="firmware-format" role="radiogroup" aria-label="长命令格式">
@@ -174,12 +175,16 @@ import { loadFirmwareBundle } from '@/utils/hidFirmwareBundle.mjs'
 import { requestKeyboardUpdater, writeKeyboardRecord } from '@/utils/hidKeyboardUpdater.mjs'
 import { downloadFirmwareImage } from '@/utils/firmwareDownload.mjs'
 import { isPlaintextHTACommand } from '@/utils/scriptManagementHelpers.mjs'
+import ConsolePageControls from '@/components/ConsolePageControls.vue'
 
 const props = defineProps({
   open: Boolean,
   scripts: { type: Array, default: () => [] },
+  page: { type: Number, default: 1 },
+  hasNext: Boolean,
+  listBusy: Boolean,
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'changePage'])
 
 const PHASE_LABEL = Object.freeze({
   begin: '正在写入配置',
@@ -231,8 +236,9 @@ const browserMessage = computed(() => {
   if (!navigator.hid) return '当前浏览器没有 WebHID，请使用桌面版 Chrome 或 Edge'
   return ''
 })
-const canStart = computed(() => !busy.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value)
-const canDownload = computed(() => !busy.value && !bundleLoading.value && Boolean(bundle.value) && !commandError.value)
+const scriptPageLoading = computed(() => mode.value === 'script' && props.listBusy)
+const canStart = computed(() => !busy.value && !scriptPageLoading.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value)
+const canDownload = computed(() => !busy.value && !scriptPageLoading.value && !bundleLoading.value && Boolean(bundle.value) && !commandError.value)
 const primaryLabel = computed(() => {
   if (completed.value) return '已完成'
   if (phase.value === 'connecting') return '正在连接辅助设备…'

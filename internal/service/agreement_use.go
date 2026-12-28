@@ -115,14 +115,20 @@ func rememberDecision(tx *gorm.DB, release entity.AgreementRelease, principal *i
 	if release.Scope != ClientKindExtension && release.Scope != AgreementNativeBrowser || !validDeviceHostIdentifier(device) || NormalizeDevicePoolDeviceID(device) != device {
 		return ErrAgreementInput
 	}
-	use := entity.AgreementUse{Binding: clientAgreementKey(release.Scope, *principal, device), ReleaseID: release.ID, DeviceID: current.state.DeviceID, Epoch: current.state.Epoch}
 	// Existing installations may only perform a status check on restart.
 	// A claimed X-Device-Id alone is never evidence of an active account.
 	active, err := agreementAccountBinding(tx, *principal, tokenID, device)
 	if err != nil {
 		return err
 	}
-	use.AccountBindingID, use.BindingGeneration = active.ID, active.D04Generation
+	return storeAgreementUse(tx, release, *principal, device, current.state, active)
+}
+
+func storeAgreementUse(tx *gorm.DB, release entity.AgreementRelease, uid int32, device string, state AgreementDecisionState, active entity.AccountDeviceBinding) error {
+	use := entity.AgreementUse{
+		Binding: clientAgreementKey(release.Scope, uid, device), ReleaseID: release.ID, DeviceID: state.DeviceID, Epoch: state.Epoch,
+		AccountBindingID: active.ID, BindingGeneration: active.D04Generation,
+	}
 	var prior entity.AgreementUse
 	if err := tx.Where("binding = ?", use.Binding).Limit(1).Find(&prior).Error; err != nil {
 		return err
@@ -130,7 +136,25 @@ func rememberDecision(tx *gorm.DB, release entity.AgreementRelease, principal *i
 	if prior == use {
 		return nil
 	}
-	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "binding"}}, DoUpdates: clause.AssignmentColumns([]string{"release_id", "device_id", "epoch", "account_binding_id", "binding_generation"})}).Create(&use).Error
+	sameDecision := prior.ReleaseID == use.ReleaseID && prior.DeviceID == use.DeviceID && prior.Epoch == use.Epoch
+	if active.ID == 0 && sameDecision {
+		// A valid bearer for the same account can observe the decision without
+		// owning this device's current binding. Keep the separate display proof.
+		return nil
+	}
+	updates := clause.AssignmentColumns([]string{"release_id", "device_id", "epoch", "account_binding_id", "binding_generation"})
+	if active.ID == 0 {
+		// Recheck on upsert in case genuine admission verified the same decision
+		// after the status request read it. A different decision still starts unbound.
+		updates = clause.Assignments(map[string]any{
+			"account_binding_id": gorm.Expr("CASE WHEN agreement_uses.release_id = ? AND agreement_uses.device_id = ? AND agreement_uses.epoch = ? THEN agreement_uses.account_binding_id ELSE 0 END", use.ReleaseID, use.DeviceID, use.Epoch),
+			"binding_generation": gorm.Expr("CASE WHEN agreement_uses.release_id = ? AND agreement_uses.device_id = ? AND agreement_uses.epoch = ? THEN agreement_uses.binding_generation ELSE 0 END", use.ReleaseID, use.DeviceID, use.Epoch),
+			"release_id":         use.ReleaseID,
+			"device_id":          use.DeviceID,
+			"epoch":              use.Epoch,
+		})
+	}
+	return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "binding"}}, DoUpdates: updates}).Create(&use).Error
 }
 
 func agreementAccountBinding(tx *gorm.DB, userID, tokenID int32, device string) (entity.AccountDeviceBinding, error) {
@@ -153,7 +177,7 @@ func agreementAccountBinding(tx *gorm.DB, userID, tokenID int32, device string) 
 // AdmitClientDeviceHost links an existing authenticated use only after the
 // ordinary quota, ownership and instance checks have all passed. It cannot
 // create an agreement, change a decision, or make an unverified use valid.
-func AdmitClientDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, device, instance, ip, mode, scope string) (string, DevicePoolDecision, error) {
+func AdmitClientDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, device, instance, ip, mode, scope, proof string) (string, DevicePoolDecision, error) {
 	if scope != ClientKindExtension && scope != AgreementNativeBrowser {
 		return AdmitDeviceHostWithMode(db, auth, device, instance, ip, mode)
 	}
@@ -167,11 +191,33 @@ func AdmitClientDeviceHost(db *gorm.DB, auth AccessTokenAuthContext, device, ins
 				if err != nil || b.ID == 0 {
 					return err
 				}
-				return devicePoolSession(tx).Model(&entity.AgreementUse{}).
-					Where("binding = ? AND account_binding_id = 0", clientAgreementKey(scope, actor.User.ID, normalized)).
-					Updates(map[string]any{"account_binding_id": b.ID, "binding_generation": b.D04Generation}).Error
+				return linkAdmittedAgreementBinding(tx, scope, actor.User.ID, normalized, proof, b)
 			}, nil
 		})
+}
+
+func linkAdmittedAgreementBinding(tx *gorm.DB, scope string, userID int32, device, proof string, binding entity.AccountDeviceBinding) error {
+	current, err := currentClientRelease(tx, scope)
+	if err != nil || current == 0 {
+		return err
+	}
+	installation := agreementDeviceColumn(tx, "agreement_uses.device_id")
+	link := devicePoolSession(tx).Model(&entity.AgreementUse{}).
+		Where("binding = ? AND release_id = ?", clientAgreementKey(scope, userID, device), current).
+		Where("EXISTS (SELECT 1 FROM agreement_decisions verified WHERE verified.device_id = "+installation+
+			" AND verified.release_id = agreement_uses.release_id AND verified.epoch = agreement_uses.epoch AND verified.action = ? AND verified.client_kind = ?) AND "+
+			"NOT EXISTS (SELECT 1 FROM agreement_decisions newer WHERE newer.device_id = "+installation+
+			" AND newer.release_id = agreement_uses.release_id AND newer.epoch > agreement_uses.epoch)", agreementDecisionAccept, scope)
+	if proof == "" {
+		// Some native clients prove the installation in their status call.
+		// They may finish an initial association but only fresh proof can
+		// replace a previous binding lifetime.
+		link = link.Where("account_binding_id = 0")
+	} else {
+		link = link.Where("EXISTS (SELECT 1 FROM agreement_devices ad WHERE ad.id = "+installation+" AND ad.secret_hash = ?)", agreementDigest(proof))
+	}
+	return link.Where("(account_binding_id <> ? OR binding_generation <> ?)", binding.ID, binding.D04Generation).
+		Updates(map[string]any{"account_binding_id": binding.ID, "binding_generation": binding.D04Generation}).Error
 }
 
 func ClientAgreementCurrent(db *gorm.DB, scope string, userID int32, deviceID string) (bool, error) {

@@ -559,21 +559,23 @@ export function getLogSensitiveOriginal(id, signal) {
   })
 }
 
-export function getBillingRecords(params) {
+export function getBillingRecords(params, options) {
   return request({
     errorFeedback: 'local',
     url: `/api/billing-records`,
     method: 'get',
-    params
+    signal: options?.signal,
+    params: options?.includeSummary === false ? { ...params, includeSummary: false } : params
   })
 }
 
-export function getBillingRecordsSummary(params) {
+export function getBillingRecordsSummary(params, signal) {
   return request({
     errorFeedback: 'local',
     url: `/api/billing-records/summary`,
     method: 'get',
-    params
+    params,
+    signal
   })
 }
 
@@ -824,13 +826,18 @@ export function resetAIModelPrices() {
   })
 }
 
-export function getAccessTokens(params = {}) {
+export function getAccessTokens(params = {}, signal) {
   return request({
     errorFeedback: 'local',
     url: `/api/access-tokens`,
     method: 'get',
-    params
+    params,
+    signal
   })
+}
+
+export function getAccessTokensSummary(params = {}, signal) {
+  return request({ errorFeedback: 'local', url: '/api/access-tokens/summary', method: 'get', params, signal })
 }
 
 export function createAccessToken(data) {
@@ -861,13 +868,18 @@ export function deleteAccessToken(data) {
 
 // Script management is available to every authenticated user. The backend
 // applies the owner/admin scope; the UI only uses `scope=all` for admins.
-export function getScripts(params = {}) {
+export function getScripts(params = {}, signal) {
   return request({
     errorFeedback: 'local',
     url: `/api/scripts`,
     method: 'get',
     params,
+    signal
   })
+}
+
+export function getScriptsSummary(params = {}, signal) {
+  return request({ errorFeedback: 'local', url: '/api/scripts/summary', method: 'get', params, signal })
 }
 
 export function getScriptCreationAgreement() {

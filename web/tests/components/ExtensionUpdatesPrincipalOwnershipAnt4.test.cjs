@@ -44,3 +44,26 @@ register('E04 real native save preserves env-controlled database value and curre
 register('E05 old save cannot apply A state or clear current B editable draft after actor switch',async()=>{const {w}=await open();type(chrome(w),'b'.repeat(32));await settle();holds.add('saveExtension');click(w.element,'保存配置');await settle();check(count('saveExtension')===1,'real A config PUT issued once');user.setStoredCurrentUser(B);await settle();const n=chrome(w);check(!n.disabled,'fresh B native config input becomes editable');if(!n.disabled){type(n,'d'.repeat(32));await settle()}const before=count();release(A.id,'saveExtension');await settle();check(chrome(w).value==='d'.repeat(32)&&state(w,'dirty'),'late A apply does not overwrite later B draft');check(count()===before,'late A save has no new read or write');check(![...document.querySelectorAll('.ant-message-success')].some(x=>x.textContent.includes('配置已保存')),'late A success cannot toast in B')})
 register('E06 old explicit refresh across actor change cannot issue follow-up read or current toast',async()=>{const {w}=await open();holds.add('refresh');const source=w.findAllComponents({name:'ExtensionSourceStatus'}).find(x=>x.props('source').source==='edge');assert.ok(source);const b=[...source.element.querySelectorAll('button')].find(x=>visible(x));assert.ok(b&&!b.disabled);b.click();await settle();check(count('refresh')===1,'only one explicit mock refresh issued');user.setStoredCurrentUser(B);await settle();const before=count();release(A.id,'refresh');await settle();check(count()===before,'retired refresh cannot start new actor config read');check(![...document.querySelectorAll('.ant-message-success')].some(x=>x.textContent.includes('扩展检查完成')),'retired refresh cannot toast in current actor')})
 register('E07 same-actor metadata keeps native draft without new reads and unmount retires deferred read',async()=>{let {w}=await open();type(chrome(w),'b'.repeat(32));await settle();const before=count();user.setStoredCurrentUser({...A,balance:9.123456,nickname:'Synthetic metadata'});await settle();check(chrome(w).value==='b'.repeat(32)&&state(w,'dirty'),'same-scope metadata preserves native draft');check(count()===before,'metadata does not initiate read');w.unmount();holds.add('extensionConfig');const p=await open(B);p.w.unmount();const countBefore=count();release(B.id,'extensionConfig');await settle();check(count()===countBefore,'unmounted response has no continuation IO')})
+
+register('E08 acknowledged effective extension ID changes refresh review rebate availability', async () => {
+  const { w } = await open()
+  let changes = 0
+  const observe = () => { changes += 1 }
+  window.addEventListener('review-rebate-availability-changed', observe)
+  try {
+    type(chrome(w), 'b'.repeat(32))
+    await settle()
+    check(changes === 0, 'editing the draft does not refresh availability')
+    click(w.element, '保存配置')
+    await settle()
+    check(changes === 1, 'confirmed effective ID change refreshes availability once')
+    type(chrome(w), 'd'.repeat(32))
+    await settle()
+    statuses.saveExtension = 400
+    click(w.element, '保存配置')
+    await settle()
+    check(changes === 1, 'failed save does not refresh availability')
+  } finally {
+    window.removeEventListener('review-rebate-availability-changed', observe)
+  }
+})

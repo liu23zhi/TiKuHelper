@@ -93,13 +93,11 @@ const routes = [
       {
         path: 'register',
         name: 'adapterregister',
-        meta: { webAgreement: 'browser' },
         component: AdapterRegisterPage
       },
       {
         path: 'wechat-bind',
         name: 'wechat-bind',
-        meta: { webAgreement: 'browser' },
         component: WechatBind
       }
     ]

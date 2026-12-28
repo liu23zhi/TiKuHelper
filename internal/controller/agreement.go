@@ -550,6 +550,19 @@ var AgreementAuditRecords = agreementAdmin("records", logActionSearch, func(c *g
 		}
 		f.IP = values[0]
 	}
+	state, filtered := query["scriptState"]
+	if filtered {
+		reason, hasReason := query["scriptReason"]
+		cursor, hasCursor := query["cursor"]
+		if len(state) != 1 || (hasReason && (len(reason) != 1 || reason[0] == "")) ||
+			(hasCursor && (len(cursor) != 1 || cursor[0] == "")) {
+			return nil, service.ErrAgreementInput
+		}
+		return s.ExamRecords(f, state[0], query.Get("scriptReason"), query.Get("cursor"))
+	}
+	if query.Has("scriptReason") || query.Has("cursor") {
+		return nil, service.ErrAgreementInput
+	}
 	return s.Records(f)
 })
 

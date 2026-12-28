@@ -16,7 +16,7 @@ const { createRouter, createMemoryHistory } = require('vue-router')
 const { mount, flushPromises } = require('@vue/test-utils'), { nextTick, defineComponent, ref, h } = require('vue'), Antd = require('ant-design-vue')
 const user = require(path.join(web, 'src/utils/currentUser.js'))
 const A = { id: 98001, username: 'SYNTHETIC_BILLING_ADMIN_A', role: 'admin' }, B = { id: 98002, username: 'SYNTHETIC_BILLING_ADMIN_B', role: 'admin' }, ordinary = { id: 98003, username: 'SYNTHETIC_BILLING_USER', role: 'user' }
-const IP = '198.51.100.7', roots = [], calls = [], ipCalls = [], writes = [], network = [], errors = []
+const IP = '198.51.100.7', roots = [], calls = [], summaryCalls = [], ipCalls = [], writes = [], network = [], errors = []
 let Page, autoBills = true, autoIps = true
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const compact = value => String(value || '').replace(/\s+/g, ' ').trim()
@@ -28,7 +28,8 @@ function response(marker, params = {}, total = 100, amount = 0.123456) { return 
 function deferredRecord(list, params) { const record = { params: clone(params), actor: clone(user.getStoredCurrentUser()), completed: false }; const promise = new Promise((resolve, reject) => { record.resolve = value => { record.completed = true; resolve(value) }; record.reject = value => { record.completed = true; reject(value) } }); list.push(record); return { record, promise } }
 const apiPath = path.join(web, 'src/api/TikuComponentApi.js'), api = new Module(apiPath); api.loaded = true
 api.exports = {
-  getBillingRecords(params) { const { record, promise } = deferredRecord(calls, params); if (autoBills) record.resolve(response('SYNTHETIC_DEFAULT_ROW_' + calls.length, params)); return promise },
+  getBillingRecords(params, options) { const { record, promise } = deferredRecord(calls, params); record.options = options; if (autoBills) record.resolve(response('SYNTHETIC_DEFAULT_ROW_' + calls.length, params)); return promise },
+  getBillingRecordsSummary(params) { return deferredRecord(summaryCalls, params).promise },
   getIpLocations(params) { const { record, promise } = deferredRecord(ipCalls, params); record.kind = 'admin'; if (autoIps) record.resolve({ status: 200, data: { [IP]: { address: 'SYNTHETIC_DEFAULT_LOCATION' } } }); return promise },
   getMyLocations(params) { const { record, promise } = deferredRecord(ipCalls, params); record.kind = 'self'; if (autoIps) record.resolve({ status: 200, data: { ip: { [IP]: { address: 'SYNTHETIC_SELF_LOCATION' } } } }); return promise },
   ...Object.fromEntries(['updateBillingStatementVisibility', 'createRechargeOrder', 'createQuestions', 'addUser', 'updateUser', 'delUser', 'adjustUserBalance', 'updateSystemSettings'].map(name => [name, () => { writes.push(name); throw new Error('FORBIDDEN_BILLING_WRITE_' + name) }])),
@@ -54,17 +55,18 @@ beforeEach(() => { autoBills = autoIps = true; delete require.cache[file]; Page 
 afterEach(async () => {
   for (const root of roots.splice(0)) { if (root.exists()) root.unmount(); root.fixtureRouter?.options.history.destroy() }
   for (const call of calls) if (!call.completed) call.resolve({ status: 503 })
+  for (const call of summaryCalls) if (!call.completed) call.resolve({ status: 503 })
   for (const call of ipCalls) if (!call.completed) call.resolve({ status: 200, data: {} })
   Antd.message.destroy(); Antd.Modal.destroyAll(); await settle(); user.clearStoredCurrentUser(); window.localStorage.clear(); window.sessionStorage.clear(); document.body.replaceChildren()
   console.log('BILLING_INSTANCE_NATIVE_SAFETY ' + JSON.stringify({ sourceSHA256: sha(), GETReads: calls.length, IPReads: ipCalls.length, writes, realIO: network, runtimeErrors: errors }))
   assert.equal(sha(), initialSHA); assert.deepEqual(writes, []); assert.deepEqual(network, []); assert.deepEqual(errors, [])
-  calls.length = ipCalls.length = writes.length = network.length = errors.length = 0
+  calls.length = summaryCalls.length = ipCalls.length = writes.length = network.length = errors.length = 0
 })
 test('one owned twin response only publishes its own rows and monetary summary while sibling stays busy', async () => {
   autoBills = false; const { pages: [first, second] } = await open(true); assert.equal(calls.length, 2)
   calls[0].resolve(response('SYNTHETIC_FIRST_BILLING_ROWS', calls[0].params, 100, 1.234567)); await settle(); observe('first response isolated', [first, second])
   assert.ok(first.text().includes('SYNTHETIC_FIRST_BILLING_ROWS')); assert.ok(!second.text().includes('SYNTHETIC_FIRST_BILLING_ROWS'), 'first rows cannot appear in sibling real DOM')
-  assert.equal(first.vm.summary.totalAmount, 1.234567); assert.equal(second.vm.summary.totalAmount, 0); assert.equal(second.vm.tableLoading, true)
+  assert.equal(first.vm.summary.totalAmount, 1.234567); assert.equal(second.vm.summary.totalAmount, '—'); assert.equal(second.vm.tableLoading, true)
   calls[1].resolve(response('SYNTHETIC_SECOND_BILLING_ROWS', calls[1].params, 200, 2.345678)); await settle(); assert.ok(!first.text().includes('SYNTHETIC_SECOND_BILLING_ROWS')); assert.equal(first.vm.summary.totalAmount, 1.234567); assert.equal(second.vm.summary.totalAmount, 2.345678)
 })
 test('finishing one twin read cannot release sibling actual loading spinner', async () => {
@@ -124,7 +126,7 @@ test('ordinary own-view GET uses self location endpoint and no admin columns or 
   assert.equal(page.vm.isAdmin, false); assert.ok(page.text().includes('我的账单')); assert.ok(page.text().includes('SYNTHETIC_ORDINARY_OWN_ROW')); assert.deepEqual(ipCalls.map(value => value.kind), ['self']); assert.equal(page.vm.ipLocations[IP], 'SYNTHETIC_SELF_LOCATION'); assert.ok(!page.vm.columns.some(value => ['effectiveMultiplier', 'clientIp'].includes(value.key))); assert.equal(await page.vm.handleStatementVisibilityChange({ id: 101, showInStatement: false }), false); assert.equal(writes.length, 0)
 })
 test('unconfirmed identity makes no billing or location GET and renders no private records', async () => {
-  user.clearStoredCurrentUser(); const { pages: [page] } = await open(); observe('unconfirmed no read', [page]); assert.equal(calls.length, 0); assert.equal(ipCalls.length, 0); assert.equal(page.vm.dataSource.length, 0); assert.equal(page.vm.summary.totalAmount, 0); assert.equal(page.vm.tableLoading, false)
+  user.clearStoredCurrentUser(); const { pages: [page] } = await open(); observe('unconfirmed no read', [page]); assert.equal(calls.length, 0); assert.equal(ipCalls.length, 0); assert.equal(page.vm.dataSource.length, 0); assert.equal(page.vm.summary.totalAmount, '—'); assert.equal(page.vm.tableLoading, false)
 })
 test('selected billing detail remains the opened record when a later read replaces list rows', async () => {
   const { pages: [page] } = await open(); const opened = clone(page.vm.dataSource[0]); const nativeRow = page.element.querySelector('.desktop-billing-table tr[data-row-key="101"]'); assert.ok(nativeRow); const detailButton = [...nativeRow.querySelectorAll('button')].find(value => compact(value.textContent) === '查看详情'); assert.ok(detailButton); detailButton.click(); await settle(); assert.equal(page.vm.billingDetailOpen, true)
@@ -148,5 +150,38 @@ test('live actor change clears A query and ignores old row and monetary completi
   const { pages: [page] } = await open(); await keyword(page).setValue('SYNTHETIC_LIVE_A_QUERY'); autoBills = false; page.get('button.ant-input-search-button').element.click(); await settle(); const old = calls.at(-1); user.setStoredCurrentUser(B); await settle(); const fresh = calls.at(-1); assert.equal(fresh.actor.id, B.id); assert.deepEqual(fresh.params, { page: 1, pageSize: 10 }); fresh.resolve(response('SYNTHETIC_LIVE_B_BILL', fresh.params, 3, 1.111111)); await settle(); old.resolve(response('SYNTHETIC_LIVE_A_LATE', old.params, 99, 9.999999)); await settle(); observe('live owner existing guard', [page]); assert.ok(page.text().includes('SYNTHETIC_LIVE_B_BILL')); assert.ok(!page.text().includes('SYNTHETIC_LIVE_A_LATE')); assert.equal(page.vm.summary.totalAmount, 1.111111); assert.equal(keyword(page).element.value, '')
 })
 test('late response after actual unmount remains retired and cannot publish rows or summary', async () => {
-  autoBills = false; const { root, pages: [page] } = await open(); const request = calls[0]; root.unmount(); request.resolve(response('SYNTHETIC_AFTER_UNMOUNT_BILL', {}, 999, 9.999999)); await settle(); assert.ok(!document.body.textContent.includes('SYNTHETIC_AFTER_UNMOUNT_BILL')); assert.equal(page.vm.dataSource.length, 0); assert.equal(page.vm.summary.totalAmount, 0); assert.equal(user.getStoredCurrentUser().id, A.id)
+  autoBills = false; const { root, pages: [page] } = await open(); const request = calls[0]; root.unmount(); request.resolve(response('SYNTHETIC_AFTER_UNMOUNT_BILL', {}, 999, 9.999999)); await settle(); assert.ok(!document.body.textContent.includes('SYNTHETIC_AFTER_UNMOUNT_BILL')); assert.equal(page.vm.dataSource.length, 0); assert.equal(page.vm.summary.totalAmount, '—'); assert.equal(user.getStoredCurrentUser().id, A.id)
+})
+test('bill rows and current-page totals publish before the scoped summary and paging does not repeat it', async () => {
+  autoBills = false
+  const { pages: [page] } = await open()
+  const finishPage = async (read, marker) => {
+    const value = response(marker, read.params, 100, 1.234567)
+    value.data.summaryDeferred = true
+    read.resolve(value)
+    await settle()
+  }
+  assert.equal(calls[0].options.includeSummary, false)
+  assert.equal(calls[0].options.signal.aborted, false)
+  await finishPage(calls[0], 'FIRST_MARKER')
+  assert.equal(page.vm.tableLoading, false)
+  assert.equal(page.vm.dataSource[0].questionText, 'FIRST_MARKER')
+  assert.equal(page.vm.summary.currentPageAmount, 1.234567)
+  assert.equal(page.vm.summary.totalAmount, '—')
+  assert.deepEqual(summaryCalls[0].params, {})
+  page.vm.handleMobilePageChange(2, 10)
+  assert.equal(calls[0].options.signal.aborted, true)
+  assert.equal(calls[1].options.signal.aborted, false)
+  await finishPage(calls[1], 'NEXT_MARKER')
+  assert.equal(summaryCalls.length, 1)
+  await keyword(page).setValue('filter-b')
+  page.get('button.ant-input-search-button').element.click()
+  await settle()
+  await finishPage(calls[2], 'FILTERED_MARKER')
+  assert.deepEqual(summaryCalls[1].params, { keyword: 'filter-b' })
+  summaryCalls[1].resolve({ status: 200, data: { totalAmount: 4.567891, totalCacheHitRate: 0.375 } })
+  summaryCalls[0].resolve({ status: 200, data: { totalAmount: 9, totalCacheHitRate: 0.125 } })
+  await settle()
+  assert.equal(page.vm.summary.totalAmount, 4.567891)
+  assert.equal(page.vm.summary.totalCacheHitRate, 0.375)
 })

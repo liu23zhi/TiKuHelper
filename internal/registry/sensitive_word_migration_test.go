@@ -205,3 +205,50 @@ func TestEnsureSensitiveWordCacheSchemaWritesNoMarkerOnFailure(t *testing.T) {
 		t.Fatalf("失败路径不得写标记")
 	}
 }
+
+func TestEnsureSensitiveWordCacheSchemaRepairsWithStaleMarker(t *testing.T) {
+	db := newSensitiveWordMigrationDB(t)
+	if err := setSystemSettingFlag(db, sensitiveWordCacheSchemaMigrationKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE sensitive_word_cache (
+		text_hash char(64) PRIMARY KEY, sensitive boolean NOT NULL DEFAULT FALSE,
+		words text, api_status varchar(32), error text, attempt_count integer NOT NULL DEFAULT 0
+	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("a", 64)
+	if err := db.Exec(`INSERT INTO sensitive_word_cache (text_hash, sensitive, words, api_status, error, attempt_count)
+		VALUES (?, TRUE, '[]', 'forbidden', 'kept', 2)`, hash).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := ensureSensitiveWordCacheSchema(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var row entity.SensitiveWordCache
+	if err := db.Take(&row, "text_hash = ?", hash).Error; err != nil || !row.Sensitive || row.AttemptCount != 2 || row.Error != "kept" {
+		t.Fatalf("old row changed: %+v, %v", row, err)
+	}
+	if !db.Migrator().HasIndex(&row, sensitiveWordCacheLookupIndex) || !db.Migrator().HasColumn(&row, "checked_at") || !db.Migrator().HasColumn(&row, "masked_text") {
+		t.Fatal("missing table additions despite stale migration marker")
+	}
+}
+
+func TestEnsureSensitiveWordCacheSchemaKeepsRowsWithUnknownOutcome(t *testing.T) {
+	db := newSensitiveWordMigrationDB(t)
+	if err := db.Exec(`CREATE TABLE sensitive_word_cache (text_hash char(64) PRIMARY KEY)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO sensitive_word_cache (text_hash) VALUES (?)`, strings.Repeat("b", 64)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureSensitiveWordCacheSchema(db); err == nil || db.Migrator().HasColumn(&entity.SensitiveWordCache{}, "sensitive") {
+		t.Fatalf("unknown historical conclusion must not become clean: %v", err)
+	}
+	var count int64
+	if err := db.Table(entity.TableNameSensitiveWordCache).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("existing cache row lost: count=%d err=%v", count, err)
+	}
+}

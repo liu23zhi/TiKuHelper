@@ -66,11 +66,15 @@ var errReviewRebateDBUnavailable = errors.New("数据库未初始化")
 
 // requireReviewRebateDB 取一个带优先级的会话，并把「没有数据库」统一成一个错误。
 func requireReviewRebateDB() (*gorm.DB, error) {
+	return requireReviewRebateDBWithContext(context.Background())
+}
+
+func requireReviewRebateDBWithContext(ctx context.Context) (*gorm.DB, error) {
 	db := reviewRebateDB()
 	if db == nil {
 		return nil, errReviewRebateDBUnavailable
 	}
-	return withDatabasePriority(db, context.Background(), dbqueue.PriorityLow), nil
+	return withDatabasePriority(db, ctx, dbqueue.PriorityLow), nil
 }
 
 // 便于测试替换（与 referral.go 的注入风格一致）。
@@ -164,25 +168,27 @@ var (
 	}
 )
 
-// ReviewRebateProgram 返回当前活动、规则表（脱敏）与本人额度（用户端）。
+// ReviewRebateAvailability reports the state used by the user menu.
 func ReviewRebateAvailability(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	if _, ok := currentOperator(c); !ok {
 		return
 	}
-	db, err := requireReviewRebateDB()
+	db, err := requireReviewRebateDBWithContext(databaseRequestContext(c))
 	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "无法确认评价返现状态"})
 		return
 	}
-	enabled, err := service.ReviewRebateAvailabilityWithDB(db.WithContext(c.Request.Context()))
+	enabled, err := service.ReviewRebateAvailabilityWithDB(db)
 	if err != nil {
+		logger.SysWarn("读取评价返现状态失败 requestId=" + c.GetString("transport_request_id"))
 		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "无法确认评价返现状态"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"enabled": enabled})
 }
 
+// ReviewRebateProgram 返回当前活动及本人的领取状态。
 func ReviewRebateProgram(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	operator, ok := currentOperator(c)
@@ -389,12 +395,39 @@ func AdminReviewRebatePrograms(c *gin.Context) {
 	if !requireAdmin(c) {
 		return
 	}
+	if c.Query("includeAvailability") == "true" {
+		db, err := requireReviewRebateDBWithContext(databaseRequestContext(c))
+		if err != nil {
+			writeAdminReviewRebateAvailabilityFailure(c, service.ReviewRebateAvailabilityDetails{
+				Reason: service.ReviewRebateAvailabilityReadFailed, Stores: []service.ReviewRebateStoreAvailability{},
+			})
+			return
+		}
+		programs, availability, err := service.ListReviewRebateProgramsWithAvailabilityWithDB(db)
+		if err != nil {
+			logger.SysWarn("读取管理端评价返现状态失败 reason=" + availability.Reason + " requestId=" + c.GetString("transport_request_id"))
+			if programs == nil {
+				writeAdminReviewRebateAvailabilityFailure(c, availability)
+				return
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"data": programs, "availability": availability})
+		return
+	}
 	programs, err := listReviewRebatePrograms()
 	if err != nil {
 		writeReviewRebateError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": programs})
+}
+
+func writeAdminReviewRebateAvailabilityFailure(c *gin.Context, availability service.ReviewRebateAvailabilityDetails) {
+	message := "无法确认评价返现状态"
+	if availability.Reason == service.ReviewRebateAvailabilitySchemaNotReady {
+		message = "评价返现数据表未就绪"
+	}
+	c.JSON(http.StatusServiceUnavailable, gin.H{"message": message, "availability": availability})
 }
 
 // AdminCreateReviewRebateProgram provides the first-use initialization path.

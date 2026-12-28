@@ -143,6 +143,16 @@ func TestSensitiveWordCacheListSupportsThreeStateFilter(t *testing.T) {
 		if payload.Data[0]["state"] != state {
 			t.Fatalf("state 字段应为 %s，实际 %v", state, payload.Data[0]["state"])
 		}
+		page := callSensitiveWordCache(t, SensitiveWordCacheList, "?state="+state+"&includeStates=false", "admin")
+		var standalone struct {
+			Total  int64
+			States json.RawMessage
+			Data   []map[string]any
+		}
+		if page.Code != http.StatusOK || json.Unmarshal(page.Body.Bytes(), &standalone) != nil || standalone.States != nil ||
+			standalone.Total != payload.Total || len(standalone.Data) != 1 || standalone.Data[0]["textHash"] != wantHash {
+			t.Fatalf("standalone page lost the selected state or returned unused counts: %s", page.Body)
+		}
 	}
 }
 
@@ -274,5 +284,30 @@ func TestSensitiveWordCacheListHandlesMissingTable(t *testing.T) {
 	}
 	if payload.Total != 0 || len(payload.Data) != 0 {
 		t.Fatalf("缺表时总数必须为 0：total=%d len=%d", payload.Total, len(payload.Data))
+	}
+}
+
+func TestSensitiveWordCacheReadFailureDoesNotPassAsEmpty(t *testing.T) {
+	db := newSensitiveWordCacheControllerTestDB(t)
+	withSensitiveWordCacheDB(t, db)
+	if err := db.Exec("ALTER TABLE sensitive_word_cache DROP COLUMN error").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, handler := range []gin.HandlerFunc{SensitiveWordCacheList, SensitiveWordCacheStatus} {
+		w := callSensitiveWordCache(t, handler, "", "admin")
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "sensitive_word_cache_schema_unavailable") || strings.Contains(w.Body.String(), "no such column") {
+			t.Fatalf("partial schema: %d %s", w.Code, w.Body)
+		}
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := callSensitiveWordCache(t, SensitiveWordCacheList, "", "admin")
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"sensitive_word_cache_unavailable"`) || strings.Contains(w.Body.String(), "database is closed") {
+		t.Fatalf("closed database: %d %s", w.Code, w.Body)
 	}
 }

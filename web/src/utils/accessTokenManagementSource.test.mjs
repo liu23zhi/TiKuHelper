@@ -49,7 +49,7 @@ test('AccessTokenManagement keeps fixed widths in both scopes and expands the re
   try {
     const setupSource = descriptor.script.content.slice(setup.start, setup.end);
     const state = scope.run(() => vm.runInNewContext(`({${setupSource}})`, {
-      computed, ref, shallowRef, useId, ensureRequestFailure, getCurrentUserLogoutEpoch, formatAdminUserIdentity, watch: () => {}, Swal: { getPopup: () => null }, useTableExpansion, sumTableColumnWidths, dataSource, showAllTokens,
+      computed, ref, shallowRef, useId, AbortController, ensureRequestFailure, getCurrentUserLogoutEpoch, formatAdminUserIdentity, watch: () => {}, Swal: { getPopup: () => null }, useTableExpansion, sumTableColumnWidths, dataSource, showAllTokens,
       getStoredCurrentUser: () => ({ role: 'admin' }),
       useCurrentUserDisplay: () => ({ currentUser: ref({ id: 1, role: 'admin' }) }),
       // 组件现在用 route.meta.viewMode 决定视图（my-tokens / token-admin 双入口）。

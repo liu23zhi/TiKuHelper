@@ -200,6 +200,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/script-activation-codes/redeem", controller.Auth, controller.RedeemScriptActivationCode)
 	apiRouter.GET("/script-versions/:id/download", controller.Auth, controller.DownloadScriptVersion)
 	apiRouter.GET("/scripts", controller.Auth, controller.ScriptList)
+	apiRouter.GET("/scripts/summary", controller.Auth, controller.ScriptSummary)
 	apiRouter.POST("/scripts/:id/replace-link", controller.Auth, controller.ReplaceScriptLink)
 	apiRouter.POST("/scripts", controller.Auth, controller.CreateScript)
 	apiRouter.PUT("/scripts/:id", controller.Auth, controller.UpdateScript)
@@ -605,6 +606,7 @@ func SetAPIRouter(router *gin.Engine) {
 	// 截图回显：截图落在私有目录、没有可直连 URL，管理员复核必须经这个鉴权入口取图。
 	apiRouter.GET("/admin/review-rebate/claims/:id/screenshot", controller.Auth, middleware.RequireAdmin, controller.AdminReviewRebateScreenshot)
 	apiRouter.GET("/access-tokens", controller.Auth, controller.AccessTokenList)
+	apiRouter.GET("/access-tokens/summary", controller.Auth, controller.AccessTokenSummary)
 	apiRouter.POST("/access-tokens", controller.Auth, controller.CreateAccessToken)
 	apiRouter.PUT("/access-tokens/:id", controller.Auth, controller.UpdateAccessToken)
 	apiRouter.DELETE("/access-tokens/:id", controller.Auth, controller.DeleteAccessToken)

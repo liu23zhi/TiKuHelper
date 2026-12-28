@@ -243,13 +243,14 @@
     </ConsolePanel>
 
     <ConsoleSummaryGrid v-if="listReady">
-      <a-card :bordered="false" class="summary-card"><a-statistic title="脚本数" :value="summary.total" /></a-card>
-      <a-card :bordered="false" class="summary-card"><a-statistic title="启用脚本" :value="summary.enabled" /></a-card>
+      <a-card :bordered="false" class="summary-card"><a-statistic title="脚本数" :value="summary.total ?? '—'" /></a-card>
+      <a-card :bordered="false" class="summary-card"><a-statistic title="启用脚本" :value="summary.enabled ?? '—'" /></a-card>
       <a-card :bordered="false" class="summary-card">
-        <a-statistic v-if="isAdmin" title="旧版预扣额" prefix="¥" :value="summary.reserved" :precision="6" />
+        <a-statistic v-if="isAdmin" title="旧版预扣额" :prefix="summary.reserved === null ? undefined : '¥'" :value="summary.reserved ?? '—'" :precision="6" />
         <a-statistic v-else title="当前冻结金额" :prefix="summary.escrowBalance === null ? undefined : '¥'" :value="summary.escrowBalance ?? '—'" :precision="6" />
       </a-card>
     </ConsoleSummaryGrid>
+    <p v-if="summaryError" class="hint" role="status">脚本统计暂时不可用。<a-button type="link" size="small" :onClick="pageEntry.bind(loadScriptSummary)">重试统计</a-button></p>
 
     <ConsolePanel title="脚本指令" :description="scopeDescription">
       <p v-if="loading" role="status">正在加载…</p>
@@ -353,6 +354,7 @@
           <template #emptyText><a-empty v-if="listReady && !loading && !readError" description="暂无脚本指令" /></template>
         </a-table>
       </ConsoleTableShell>
+      <ConsolePageControls label="脚本指令分页" :page="listPage" :has-next="listHasNext" :busy="scriptListBusy()" :onChange="pageEntry.bind(turnScriptPage)" />
     </ConsolePanel>
 
     <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="820px" wrap-class-name="script-editor-modal" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: (!editing && !scriptSigned) || (form.renewing && (!form.confirmReuse || (form.billingMode === 'escrow' ? !escrowPolicy : !form.entitlementId))) }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
@@ -787,6 +789,10 @@
     <FirmwareUpdateModal
       :open="firmwareModalOpen && canUse()"
       :scripts="firmwareScripts"
+      :page="listPage"
+      :has-next="listHasNext"
+      :list-busy="loading"
+      :onChangePage="pageEntry.bind(turnScriptPage)"
       @close="closeFirmwareUpdate"
     />
     <a-modal v-if="activeCloseConfirmation" :open="true" title="客户端正在运行，仍要关闭脚本？" ok-text="确认关闭" cancel-text="取消" :ok-button-props="{ danger: true }" :mask-closable="false" :onOk="pageEntry.bind(confirmActiveScriptClose)" :onCancel="pageEntry.bind(cancelActiveScriptClose)" :wrap-props="{ 'aria-modal': true }">
@@ -805,8 +811,9 @@ import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurren
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import { isWebAgreementRelease } from '@/api/WebAgreementApi'
-import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
-import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
+import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptsSummary, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
+import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord } from '@/utils/scriptManagementHelpers.mjs'
+import { CONSOLE_LIST_PAGE_SIZE, readConsoleListPage } from '@/utils/consoleListPage.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
 import { normalizeScriptServerAddress, parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
@@ -818,6 +825,7 @@ import ScriptCommandVariants from './ScriptCommandVariants.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
 import FirmwareUpdateModal from './FirmwareUpdateModal.vue'
+import ConsolePageControls from '@/components/ConsolePageControls.vue'
 import { buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
@@ -947,6 +955,9 @@ const routeViewMode = computed(() => {
 const isAdministrator = computed(() => isAdminUser(currentUser.value))
 const isAdmin = computed(() => routeViewMode.value !== 'self' && isAdministrator.value)
 const rows = ref([])
+const listPage = ref(1)
+const listHasNext = ref(false)
+let listAbort
 const firmwareScripts = computed(() => rows.value.map(record => ({
   id: record.id,
   name: record.name,
@@ -998,7 +1009,10 @@ const skipBindingCheck = ref(false)
 // （用户在「我的脚本」里创建自己的脚本时被绑定门槛拦住）。
 // 用错会表现为「按钮在别的视图里有、在自己要用的视图里消失」。
 const showSkipBindingButton = computed(() => shouldShowSkipBindingButton({ isAdmin: isAdminUser(currentUser.value) }))
-const summary = reactive({ total: 0, enabled: 0, reserved: 0, escrowBalance: null })
+const summary = reactive({ total: null, enabled: null, reserved: null, escrowBalance: null })
+const summaryError = ref(false)
+let summaryTicket = 0
+let summaryAbort
 const serverAddress = ref(''), savedServerAddress = ref('')
 const normalizedServerAddress = computed(() => normalizeScriptServerAddress(serverAddress.value))
 const serverAddressError = computed(() => {
@@ -1389,11 +1403,25 @@ async function closeModal() {
   if (await draft.requestRouteLeave({ path: route.path }) && owns()) retireEditor()
 }
 
-function extractSummary(response, dataRows) {
-  const source = response?.data?.summary || {}
-  summary.total = Number(source.total ?? dataRows.length) || 0
-  summary.enabled = Number(source.enabled ?? dataRows.filter((row) => row.enabled).length) || 0
-  summary.reserved = Number(source.reserved ?? source.reservedAmount ?? dataRows.reduce((sum, row) => sum + row.reservedFee, 0)) || 0
+async function loadScriptSummary() {
+  if (!canAct()) return
+  const owns = captureOwner(), ticket = ++summaryTicket
+  const current = () => owns() && ticket === summaryTicket
+  summaryAbort?.abort()
+  summaryAbort = new AbortController()
+  summaryError.value = false
+  try {
+    const response = await getScriptsSummary(buildScriptListParams(isAdmin.value), summaryAbort.signal)
+    if (!current()) return
+    const source = response?.status === 200 ? response.data : null
+    if (!source || !['total', 'enabled', 'reserved'].every(key => Number.isFinite(source[key]))) {
+      summaryError.value = true
+      return
+    }
+    Object.assign(summary, { total: source.total, enabled: source.enabled, reserved: source.reserved })
+  } catch {
+    if (current()) summaryError.value = true
+  }
 }
 
 async function loadFrozenAmount(ownerId, current) {
@@ -1428,43 +1456,76 @@ function scheduleClosingPoll() {
   }, 5000)
 }
 
-async function loadScripts({ quiet = false } = {}) {
+function setScriptPage(page) {
+  listAbort?.abort()
+  listPage.value = page
+  listHasNext.value = false
+  rows.value = []
+}
+
+function turnScriptPage(page) {
+  if (!canAct() || scriptListBusy() || page < 1 || (page > listPage.value && !listHasNext.value)) return
+  setScriptPage(page)
+  return loadScripts({ refreshSummary: false })
+}
+
+async function loadScripts({ quiet = false, refreshSummary = !quiet, retreatOnEmpty = quiet } = {}) {
   if (!canAct()) return
   const owns = captureOwner(), ticket = ++readTicket
   const scope = buildScriptListParams(isAdmin.value)
+  const page = listPage.value
+  listAbort?.abort()
+  listAbort = new AbortController()
+  const { signal } = listAbort
   const current = () => owns() && ticket === readTicket && (!quiet || !scriptListBusy())
   if (!quiet) {
     loading.value = true; readError.value = ''
-    summary.escrowBalance = null
-    if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
+    if (refreshSummary && !isAdmin.value) {
+      summary.escrowBalance = null
+      void loadFrozenAmount(String(currentUser.value.id), current)
+    }
   }
   try {
-    const response = await getScripts(scope)
+    const response = await getScripts({ ...scope, page, pageSize: CONSOLE_LIST_PAGE_SIZE }, signal)
     if (!current()) return
-    const data = response?.data
     // A malformed success response (for example from an upstream proxy)
     // must not be mistaken for an authoritative empty list.
-    if (response?.status !== 200 || !Array.isArray(Array.isArray(data) ? data : data?.items ?? data?.records ?? data?.rows)) {
+    const result = response?.status === 200 ? readConsoleListPage(response.data, page, CONSOLE_LIST_PAGE_SIZE) : null
+    if (!result) {
       if (!quiet) readError.value = response?.status === 403 ? '无权限查看脚本列表。请核对当前账号。' : '加载脚本列表失败，请重试。'
       return
     }
-    const normalized = normalizeScriptRows(response)
+    if (retreatOnEmpty && !result.items.length && page > 1) {
+      setScriptPage(page - 1)
+      return loadScripts({ refreshSummary: refreshSummary || quiet })
+    }
+    const normalized = result.items.map(normalizeScriptRecord)
     if (quiet) {
       if (!normalized.every(row => Number.isSafeInteger(Number(row.id)) && Number(row.id) > 0)) return
       const existing = new Map(rows.value.map(row => [row.id, row]))
+      const summaryMayHaveChanged = normalized.length !== existing.size || normalized.some(row => {
+        const before = existing.get(row.id)
+        return !before || before.enabled !== row.enabled || before.reservedFee !== row.reservedFee
+      })
       rows.value = normalized.map(row => {
         const before = existing.get(row.id)
         return before && JSON.stringify(before) === JSON.stringify(row) ? before : row
       })
+      if (summaryMayHaveChanged) void loadScriptSummary()
       if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
     } else rows.value = normalized
+    listHasNext.value = result.hasNext
     readError.value = ''
-    extractSummary(response, normalized)
     listReady.value = true
   } catch {
     if (!quiet && current()) readError.value = '加载脚本列表失败，请重试。'
   } finally {
-    if (!quiet && current()) loading.value = false
+    if (!quiet && current()) {
+      loading.value = false
+      if (refreshSummary) {
+        void loadScriptSummary()
+      }
+    }
   }
 }
 
@@ -1777,6 +1838,7 @@ async function handleSubmit() {
     const sameDraft = draft.currentConfigSnapshot.value === sentSnapshot
     if (sameDraft) retireEditor()
     message.success(payload.renewal ? '脚本已续用' : isEditing ? '脚本已更新' : '脚本已创建')
+    if (!isEditing && listPage.value > 1) setScriptPage(1)
     await loadScripts()
   } catch (error) {
     if (owns()) saveError.value = describeScriptSaveFailure(error, isEditing)
@@ -1885,7 +1947,7 @@ async function submitScriptClose(record, owns, confirmActiveSessionId) {
       showScriptCloseFailure(record, response, owns)
       return
     }
-    await loadScripts()
+    await loadScripts({ retreatOnEmpty: true })
   } catch (error) {
     if (owns()) showScriptCloseFailure(record, error, owns)
   } finally { if (owns()) deleting.value = false }
@@ -2403,10 +2465,11 @@ function startReads() {
 function retireScope() {
   const ticket = ++epoch
   stopClosingPoll()
-  readTicket += 1; domainRevision += 1; billingReadTicket += 1; policyRevision += 1; priceRevision += 1; retry = null; draining.value = true
+  readTicket += 1; summaryTicket += 1; summaryAbort?.abort(); domainRevision += 1; billingReadTicket += 1; policyRevision += 1; priceRevision += 1; retry = null; draining.value = true
   hidePrivate(pageSurface.value); retireEditor(); cancelActiveScriptClose(); purchasesOpen.value = false
-  closeShortAuthorization(true); rows.value = []; versions.value = []; removedUploadIds.clear()
-  Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
+  closeShortAuthorization(true); closeFirmwareUpdate(); setScriptPage(1); versions.value = []; removedUploadIds.clear()
+  Object.assign(summary, { total: null, enabled: null, reserved: null, escrowBalance: null })
+  summaryError.value = false
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
   domainSavedText.value = deniedDomainSavedText.value = ''
   serverAddress.value = savedServerAddress.value = ''
