@@ -18,8 +18,8 @@ from .maintenance import maintain
 from .mysql_compare_schema import diff_schema_dumps, parse_schema_dump
 from .mysql_inspect import dump_schema
 from .mysql_migration_common import add_mysql_arguments, require_target
-from .schema import manifest, validate
-from .transfer import compare, migrate, preflight
+from .schema import source_plan
+from .transfer import compare, migrate, padding_stats, preflight
 
 COMMANDS = {
     "preflight": "迁移前检查（只读）",
@@ -65,6 +65,11 @@ def parser():
         if command in {"migrate", "maintenance", "import-settings"}:
             sub.add_argument("--yes", action="store_true", help="跳过本次开始确认，仍执行所有安全检查")
         if command in {"preflight", "migrate", "verify"}:
+            sub.add_argument(
+                "--strip-billing-nul-padding",
+                action="store_true",
+                help="仅在迁往 PostgreSQL 时去除旧版账单题干的尾部 NUL 填充，保持源库只读。独立校验需带同一选项。",
+            )
             sub.add_argument("--batch-size", type=int, default=500, help="每批 1～10000 行，默认 500")
         if command in {"preflight", "migrate"}:
             sub.add_argument(
@@ -276,42 +281,89 @@ def dispatch(args):
             with connect(target, install=install) as dest:
                 a, b = catalog(source), catalog(dest)
                 return {
-                    "differences": [name for name in sorted(a.keys() | b.keys()) if a.get(name) != b.get(name)]
+                    "differences": [
+                        name for name in sorted(a.keys() | b.keys()) if a.get(name) != b.get(name)
+                    ]
                 }
+        plan = source_plan(source)
         if action == "verify":
-            validate(source)
+            padding = padding_stats(target, args.strip_billing_nul_padding)
             with connect(target, install=install) as dest:
                 if source.kind == dest.kind:
                     raise Blocked("校验应使用跨类型迁移的源库与目标库。")
-                tables = compare(source, dest, {t: t for t in manifest()}, args.batch_size)
-            return {"result": "全量校验通过", "tables": tables}
-        preview = preflight(source, target, args.batch_size, install, trigger_admin)
+                tables = compare(
+                    source, dest, {t: t for t in plan.tables}, args.batch_size, plan=plan, padding=padding
+                )
+            result = {
+                "result": "全量校验通过",
+                "tables": tables,
+                "compatibility": plan.report(),
+                "billingNulPadding": padding or {"rows": 0, "characters": 0},
+            }
+            print_compatibility(result)
+            return result
+        preview = preflight(
+            source, target, args.batch_size, install, trigger_admin, args.strip_billing_nul_padding, plan
+        )
         print(
             f"源库 {preview['source']}\n目标库 {preview['target']}\n"
             f"共 {len(preview['tables'])} 张业务表、{preview['rows']} 行。{preview['rules']}",
             file=sys.stderr,
         )
+        print_compatibility(preview)
         if action == "preflight":
             return {**preview, "result": "只读检查通过，未创建目标对象"}
         if args.yes:
-            return publish(source, target, args, preview, trigger_admin)
+            return publish(source, target, args, preview, plan, trigger_admin)
 
     # Close the preview transaction before waiting. The final writes made while
     # the operator stops the service must be included in BOTH copy and verify.
     if ask("请确认已停止源库写入。输入 yes 开始迁移，回车取消> ") != "yes":
         return {"result": "已取消，未创建目标对象"}
     with connect(source_spec, install=install) as source:
-        final = preflight(source, target, args.batch_size, install, trigger_admin)
+        plan = source_plan(source)
+        final = preflight(
+            source, target, args.batch_size, install, trigger_admin, args.strip_billing_nul_padding, plan
+        )
         print(f"停写后已重新检查，共 {len(final['tables'])} 张业务表、{final['rows']} 行。", file=sys.stderr)
-        return publish(source, target, args, final, trigger_admin)
+        print_compatibility(final)
+        return publish(source, target, args, final, plan, trigger_admin)
 
 
-def publish(source, target, args, preview, trigger_admin=None):
-    tables = migrate(source, target, args.batch_size, args.keep_staging_on_error, trigger_admin)
+def print_compatibility(report):
+    for key, caption in [
+        ("historicalTables", "保留历史表"),
+        ("wideIds", "保留 BIGINT 主键"),
+        ("defaultedColumns", "按新版默认值补列"),
+        ("addedIndexes", "目标补建索引"),
+    ]:
+        names = report.get("compatibility", {}).get(key)
+        if names:
+            print(caption, "、".join(names), file=sys.stderr)
+    padding = report.get("billingNulPadding")
+    if padding and padding["rows"]:
+        print(
+            f"已核对 {padding['rows']} 行账单题干末尾的 {padding['characters']} 个 NUL，仅目标副本去除填充。",
+            file=sys.stderr,
+        )
+
+
+def publish(source, target, args, preview, plan, trigger_admin=None):
+    tables = migrate(
+        source,
+        target,
+        args.batch_size,
+        args.keep_staging_on_error,
+        trigger_admin,
+        args.strip_billing_nul_padding,
+        plan,
+    )
     return {
         "result": "迁移及发布后全量核对通过。请另行更新 SQL_DSN 后重建容器，上传文件、证书和诊断卷另行备份。",
         "tables": tables,
         "target": preview["target"],
+        "compatibility": preview.get("compatibility", {}),
+        "billingNulPadding": preview.get("billingNulPadding", {"rows": 0, "characters": 0}),
     }
 
 

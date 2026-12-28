@@ -90,15 +90,21 @@ def mysql_has_privileges(db, grants, required, table=None):
     )
 
 
-def require_source_trigger_visibility(db):
+def require_source_trigger_visibility(db, *, optional_tables=()):
     if db.spec.driver != "mysql":
         return
     grants = mysql_grants(db)
     # MySQL hides trigger metadata for tables without TRIGGER privilege. In
     # that case an empty result cannot distinguish absent from hidden triggers.
-    for table in list_objects(db):
+    visible = list_objects(db)
+    for table in visible:
         if not mysql_has_privileges(db, grants, {"TRIGGER"}, table):
             raise Blocked("源库账号缺少 TRIGGER 权限，无法完整核对触发器。迁移仍使用只读事务。")
+    # 仅逐表授权时，未列出的历史表可能只是对当前账号不可见。
+    if set(optional_tables) - visible and not any(
+        mysql_has_privileges(db, grants, {privilege}) for privilege in ("SELECT", "TRIGGER")
+    ):
+        raise Blocked("无法确认历史表是否存在，请使用能查看整个源库的账号（库级 SELECT 或 TRIGGER）。")
 
 
 def empty_destination(db: Database, staging=()):

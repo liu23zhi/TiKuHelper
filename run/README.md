@@ -33,7 +33,7 @@ docker compose exec -T tikuhelper /app/container-gateway --healthcheck
 
 交互迁移会在预览后关闭源库快照。确认停写后，工具重新建立只读快照并复检，再复制和校验。使用 `--yes` 时，运行命令前就要完成停写。保持停写直至独立校验并切换完成。工具在复制业务数据之后、发布目标库之前，按目标数据库方言创建空的搜索索引变更队列和六个内置触发器。工具保留对自定义触发器和改动过的索引触发器的阻断。目标库首次启动重新生成索引标识和同步位置，旧队列、旧标识和旧同步位置均留在源库。
 
-如果源库是 MySQL 或 MariaDB，源连接账号需要能查看业务表的触发器。服务器会向缺少 `TRIGGER` 权限的账号隐藏相关定义，迁移工具无法用这些账号判断自定义触发器是否存在。源快照仍以只读事务读取。
+如果源库是 MySQL 或 MariaDB，源连接账号需要能查看业务表的触发器。服务器会向缺少 `TRIGGER` 权限的账号隐藏相关定义，迁移工具无法用这些账号判断自定义触发器是否存在。源快照仍以只读事务读取。若账号看不到两张历史表中的任一张，工具还会检查是否具有源库级的 `SELECT` 或 `TRIGGER` 权限，防止把无权查看的表误判为不存在。
 
 以下示例从仓库根目录执行。`SOURCE_DSN`、`TARGET_DSN` 代表事先设置的两个连接串变量。示例路径指向自行备份的旧文件。只需导入旧设置时直接执行最后一条命令，按实际情况省略其中一个文件选项。
 
@@ -43,6 +43,10 @@ python3 tools/数据库迁移工具.py migrate --source-env SOURCE_DSN --target-
 python3 tools/数据库迁移工具.py verify --source-env SOURCE_DSN --target-env TARGET_DSN
 python3 tools/数据库迁移工具.py import-settings --target-env TARGET_DSN --config backup/config.yaml --proxies backup/trusted_proxies.txt --dry-run
 ```
+
+**历史库预检**　请将 `preflight --json` 的 `tables` 和 `compatibility` 与备份清单核对。工具可迁移结构匹配的 `ai_model_architectures` 和 `location_cache`，保留旧版 15 种自增主键的 BIGINT 宽度，并检查现有值和下一编号是否在应用的 int32 范围内。旧版同时缺少三个脚本续用字段时，目标的 `short_entry_disabled`、`archived_script_id`、`archived_script_name` 分别按关闭、NULL 和空字符串补齐。缺少的已知查询索引在目标补建。其他结构差异仍需先在隔离副本核对。
+
+**迁往 PostgreSQL 时遇到账单题干 NUL**　默认停止。若预检提示旧版尾部填充，先备份，再给上述 `preflight`、`migrate` 和 `verify` 三条命令都追加 `--strip-billing-nul-padding`。仅当 `billing_records.question_text` 恰好 512 字符、去掉尾部 NUL 后超过 512 个 UTF-8 字节且与同一行计费快照解码出的题干一致时，才在目标副本去掉填充。`billingNulPadding` 报告涉及行数及字符数。源库、计费快照和二进制内容保持原样。其他文本 NUL 仍会阻止迁移。
 
 如果 MySQL 或 MariaDB 目标库启用了 binlog 且应用账号创建触发器报 `1419`，给 `preflight` 和 `migrate` 加 `--trigger-admin-env TARGET_TRIGGER_DDL_DSN`。该变量仅在运行迁移工具时提供，并指向与 `TARGET_DSN` 相同的库。工具用目标应用账号作为触发器的 `DEFINER`。独立 `verify` 仍使用 `TARGET_DSN`，同时核对队列结构及六个触发器。
 

@@ -20,7 +20,7 @@ TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
 from migration import cli as entrypoint, outbox
 from migration.adapters import Blocked, Connection, Difference, connect
-from migration.adapters.catalog import OUTBOX_TRIGGERS, list_objects
+from migration.adapters.catalog import OUTBOX_TRIGGERS, catalog, list_objects
 from migration.schema import validate
 from migration.transfer import migrate
 
@@ -318,6 +318,158 @@ def check_published_outbox(dsn):
             raise AssertionError(f"{db.kind} 触发器队列事件未随写入回滚")
 
 
+def check_legacy_mariadb(binary, work):
+    source = fresh("mariadb", work)
+    target = fresh("postgres", work)
+    # Same lengths as the old byte-count / rune-slice backfill, using synthetic text.
+    questions = ("题" * 47 + "a" * 419, "题" * 45 + "𠮷" + "b" * 416)
+    records = [(q.ljust(512, "\0"), "question=" + quote(q)) for q in questions]
+    wide_ids = (
+        "access_tokens", "ai_model_prices", "ai_search_configs", "billing_records", "captcha_challenges",
+        "captcha_tokens", "logs", "payment_methods", "price_rules", "recharge_orders", "search_account_configs",
+        "sms_verification_codes", "system_settings", "tiku", "users",
+    )
+    invoke(binary, work, source)
+    with connect(Connection.parse(source), readonly=False) as db:
+        # Retain the seven pagination indexes added by the old server at startup.
+        for table in wide_ids:
+            db.run(f"ALTER TABLE {table} MODIFY id BIGINT NOT NULL AUTO_INCREMENT")
+        db.run("ALTER TABLE billing_records AUTO_INCREMENT=9000")
+        db.run(
+            "ALTER TABLE access_tokens DROP INDEX idx_access_tokens_script_id_id, "
+            "DROP INDEX idx_access_tokens_user_script_id_id"
+        )
+        db.run("ALTER TABLE script_run_sessions DROP INDEX idx_script_run_sessions_script_id_id")
+        db.run("ALTER TABLE sensitive_word_cache DROP INDEX idx_sensitive_word_cache_checked_hash")
+        db.run(
+            "ALTER TABLE user_scripts DROP INDEX idx_user_scripts_agreement_release_id, "
+            "DROP INDEX idx_user_scripts_deleted_id, DROP INDEX idx_user_scripts_user_deleted_id, "
+            "DROP COLUMN short_entry_disabled"
+        )
+        db.run(
+            "ALTER TABLE script_activation_entitlements DROP INDEX idx_script_activation_entitlements_archived_script_id, "
+            "DROP COLUMN archived_script_id, DROP COLUMN archived_script_name"
+        )
+        db.run("""CREATE TABLE ai_model_architectures (
+            id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, name VARCHAR(128) NOT NULL, model_name VARCHAR(128),
+            input_token_price DECIMAL(18,8) NOT NULL DEFAULT 0, output_token_price DECIMAL(18,8) NOT NULL DEFAULT 0,
+            billing_multiplier DECIMAL(18,4) NOT NULL DEFAULT 1, enabled DOUBLE NOT NULL, sort BIGINT NOT NULL DEFAULT 0,
+            remark VARCHAR(255), created_at DATETIME(6), updated_at DATETIME(6),
+            INDEX idx_ai_model_architectures_model_name(model_name)) ENGINE=InnoDB""")
+        db.run("""CREATE TABLE location_cache (
+            kind VARCHAR(16) NOT NULL, lookup_key VARCHAR(255) NOT NULL, address VARCHAR(255), raw_json LONGTEXT,
+            fetched_at DATETIME(6) NOT NULL, updated_at DATETIME(6), PRIMARY KEY(kind, lookup_key),
+            INDEX idx_location_cache_fetched_at(fetched_at)) ENGINE=InnoDB""")
+        db.run("INSERT INTO ai_model_architectures(name,enabled,input_token_price) VALUES('旧架构',1,0.12345678)")
+        db.run(
+            "INSERT INTO location_cache(kind,lookup_key,address,fetched_at) "
+            "VALUES ('ip','example','旧地址','2026-03-16 00:00:00.123456')"
+        )
+        db.run(
+            "INSERT INTO user_scripts(user_id,version_id,name,instruction,parameters,enabled,billing_enabled,"
+            "use_tiku_price,short_code,access_token_id,access_key) VALUES(1,1,'旧脚本','','{}',1,0,0,'old',1,'fixture')"
+        )
+        db.run(
+            "INSERT INTO script_activation_entitlements(user_id,purchase_key_hash,purchase_nonce,code_hash,"
+            "purchase_price,script_id) VALUES(1,'hash','nonce','code',1,1)"
+        )
+        db.run("INSERT INTO extension_switch_history_keys(id,material) VALUES(77,%s)", (b"\0binary\0",))
+        for i, record in enumerate(records, 1):
+            db.run(
+                "INSERT INTO billing_records(id,user_id,type,question_text,unit_price_snapshot,amount) "
+                "VALUES(%s,1,'normal_search',%s,%s,0.12345678)", (i, *record)
+            )
+        db.run("UPDATE billing_records SET remark=%s WHERE id=1", ("\\N\t空白\r\n\\转义",))
+        original = catalog(db)
+        if len(original) != 99:
+            raise AssertionError("历史样本应包含 96 张业务表、两张旧表及派生队列")
+        db.finish(commit=True)
+
+    options = ("--source-env", "SOURCE", "--target-env", "TARGET", "--batch-size", "1")
+    blocked = cli(work, "migrate", source, target, *options, "--yes", expect=2)
+    if "billing_records.question_text" not in blocked["error"] or "NUL" not in blocked["error"]:
+        raise AssertionError("默认迁移未定位账单题干中的 NUL：" + blocked["error"])
+    options += ("--strip-billing-nul-padding",)
+    for command in ("preflight", "migrate", "verify"):
+        extra = ("--yes",) if command == "migrate" else ()
+        report = cli(work, command, source, target, *options, *extra)
+        compatibility = report["compatibility"]
+        if set(compatibility["wideIds"]) != set(wide_ids) or len(compatibility["defaultedColumns"]) != 3:
+            raise AssertionError("未报告旧主键和补齐的脚本列")
+        if report["billingNulPadding"] != {"rows": 2, "characters": 96}:
+            raise AssertionError(f"{command} 历史题干补零统计错误")
+        if len(report["tables"]) != 98 or "tiku_index_changes" in report["tables"]:
+            raise AssertionError(f"{command} 历史表与派生队列范围错误")
+
+    strict = cli(work, "verify", source, target, *options[:-1], expect=1)
+    if "NUL" not in strict["error"]:
+        raise AssertionError("未显式允许转换时独立校验不得忽略题干填充")
+    query = "SELECT question_text,unit_price_snapshot FROM billing_records ORDER BY id"
+    with connect(Connection.parse(source)) as db:
+        if catalog(db) != original or list(db.run(query)) != records:
+            raise AssertionError("迁移改写了源库结构、题干或计费快照")
+    check_published_outbox(target)
+    with connect(Connection.parse(target), readonly=False) as db:
+        tables = catalog(db)
+        if any(tables[t].columns["id"].sqltype != "bigint" for t in wide_ids):
+            raise AssertionError("历史自增主键被缩窄")
+        if tables["billing_records"].indexes.get("idx_billing_records_user_request_type_id") != (
+            False, ("user_id", "request_id", "type", "id")
+        ):
+            raise AssertionError("账单查询索引丢失或结构错误")
+        for table, index in (
+            ("access_tokens", "idx_access_tokens_script_id_id"),
+            ("script_activation_entitlements", "idx_script_activation_entitlements_archived_script_id"),
+            ("sensitive_word_cache", "idx_sensitive_word_cache_checked_hash"),
+        ):
+            if index not in tables[table].indexes:
+                raise AssertionError(f"未补齐新版本索引 {index}")
+        if list(db.run(query)) != [(q, row[1]) for q, row in zip(questions, records)]:
+            raise AssertionError("迁移改变了题干正文或快照")
+        if db.scalar("SELECT material FROM extension_switch_history_keys WHERE id=77") != b"\0binary\0":
+            raise AssertionError("二进制列中的 NUL 被误删")
+        if db.scalar("SELECT short_entry_disabled FROM user_scripts WHERE name='旧脚本'") is not False or db.run(
+            "SELECT archived_script_id, archived_script_name FROM script_activation_entitlements"
+        ) != [(None, "")]:
+            raise AssertionError("旧脚本新增字段默认值错误")
+        if db.scalar("SELECT name FROM ai_model_architectures") != "旧架构" or db.scalar(
+            "SELECT address FROM location_cache"
+        ) != "旧地址":
+            raise AssertionError("历史表数据丢失")
+        db.run("SELECT setval(pg_get_serial_sequence('ai_model_architectures','id'),1,false)")
+    changed = cli(work, "verify", source, target, *options, expect=1)
+    if "ai_model_architectures 自增高水位" not in changed["error"]:
+        raise AssertionError("独立校验未发现低于现有主键的 PostgreSQL 序列")
+    with connect(Connection.parse(target), readonly=False) as db:
+        db.run("SELECT setval(pg_get_serial_sequence('ai_model_architectures','id'),1,true)")
+        db.run("UPDATE user_scripts SET short_entry_disabled=TRUE")
+        db.finish(commit=True)
+    changed = cli(work, "verify", source, target, *options, expect=1)
+    if "user_scripts" not in changed["error"]:
+        raise AssertionError("独立校验未检查补齐列的实际值")
+    with connect(Connection.parse(target), readonly=False) as db:
+        db.run("UPDATE user_scripts SET short_entry_disabled=FALSE")
+        db.run("UPDATE location_cache SET address='篡改'")
+        db.finish(commit=True)
+    changed = cli(work, "verify", source, target, *options, expect=1)
+    if "location_cache" not in changed["error"]:
+        raise AssertionError("独立校验未发现历史表数据被修改")
+    with connect(Connection.parse(target), readonly=False) as db:
+        db.run("UPDATE location_cache SET address='旧地址'")
+        db.finish(commit=True)
+    invoke(binary, work, target)
+    invoke(binary, work, target, insert=True)
+    with connect(Connection.parse(target), readonly=False) as db:
+        if db.scalar("INSERT INTO billing_records(user_id,type) VALUES(1,'probe') RETURNING id") != 9000:
+            raise AssertionError("重启后历史账单自增高水位丢失")
+    with connect(Connection.parse(source), readonly=False) as db:
+        db.run("ALTER TABLE billing_records AUTO_INCREMENT=2147483648")
+    blocked = cli(work, "preflight", source, fresh("postgres", work), *options, expect=2)
+    if "billing_records.id" not in blocked["error"] or "int32" not in blocked["error"]:
+        raise AssertionError("未拒绝超出应用 int32 范围的下一账单 ID")
+    print("MariaDB 历史 99 表到 PostgreSQL 的题干补零、保留旧表、索引和独立校验通过", flush=True)
+
+
 def check_incomplete_outbox(source, work):
     for count in (1, 0):
         with connect(Connection.parse(source), readonly=False) as db:
@@ -469,6 +621,7 @@ api:
     )
 
     interactive_handoff(sources["sqlite"], fresh("postgres", work), work)
+    check_legacy_mariadb(binary, work)
 
     def exercise(pair):
         src, tgt = pair
