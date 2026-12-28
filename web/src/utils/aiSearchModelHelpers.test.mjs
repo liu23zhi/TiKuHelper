@@ -400,7 +400,7 @@ test('AISearchConfig page exposes configurable model and search budgets', async 
   if (advancedContent !== content) {
     assert.match(content, /import AIAdvancedSettingsSection from '\.\/AIAdvancedSettingsSection\.vue'/);
     assert.match(content, /components:\s*\{[^}]*\bAIAdvancedSettingsSection\b/);
-    assert.match(content, /<AIAdvancedSettingsSection\s+:section-id="sectionIds\.advanced"\s+:form-value="formState"\s+:limits="advancedLimits"\s+:integer-parser="parseIntegerInput"\s+:search-engine-loading="searchEngineLoading"\s+v-on="\{\s+'update:form-value':\s+aiEntry\.bind\(updateAdvancedForm\),\s+'view-capability':\s+aiEntry\.bind\(loadSearchEngineInfo\)\s+\}"\s+\/>/);
+    assert.match(content, /<AIAdvancedSettingsSection\s+mode="execution"\s+:section-id="sectionIds\.advanced"\s+:form-value="formState"\s+:limits="advancedLimits"\s+:integer-parser="parseIntegerInput"\s+:search-engine-loading="searchEngineLoading"\s+v-on="\{\s+'update:form-value':\s+aiEntry\.bind\(updateAdvancedForm\),\s+'view-capability':\s+aiEntry\.bind\(loadSearchEngineInfo\)\s+\}"\s+\/>/);
     assert.match(content, /updateAdvancedForm\(nextValue\)\s*\{\s*if \(!this\.canUseAIPage\(\)\) return\s*Object\.assign\(this\.formState, nextValue\)\s*\}/);
     assert.match(content, /const advancedLimits = Object\.freeze\(\{\s*minModelCalls: MIN_AI_SEARCH_MODEL_CALLS,\s*maxBudget: MAX_AI_SEARCH_BUDGET,\s*minSearches: MIN_AI_SEARCHES,\s*minRetries: MIN_AI_SEARCH_RETRIES,\s*maxRetries: MAX_AI_SEARCH_RETRIES,\s*minWebReads: MIN_AI_WEB_READS,\s*maxWebReads: MAX_AI_WEB_READS,\s*\}\)/);
     assert.match(advancedContent, /integerParser:\s*\{ type: Function, required: true \}/);
@@ -655,7 +655,7 @@ test('AI search config exposes the UAPI search engine capability endpoint', asyn
   } else {
     assert.match(pageContent, /import AIAdvancedSettingsSection from '\.\/AIAdvancedSettingsSection\.vue'/);
     assert.match(pageContent, /components:\s*\{[^}]*\bAIAdvancedSettingsSection\b/);
-    assert.match(pageContent, /<AIAdvancedSettingsSection\s+:section-id="sectionIds\.advanced"\s+:form-value="formState"\s+:limits="advancedLimits"\s+:integer-parser="parseIntegerInput"\s+:search-engine-loading="searchEngineLoading"\s+v-on="\{\s+'update:form-value':\s+aiEntry\.bind\(updateAdvancedForm\),\s+'view-capability':\s+aiEntry\.bind\(loadSearchEngineInfo\)\s+\}"\s+\/>/);
+    assert.match(pageContent, /<AIAdvancedSettingsSection\s+mode="execution"\s+:section-id="sectionIds\.advanced"\s+:form-value="formState"\s+:limits="advancedLimits"\s+:integer-parser="parseIntegerInput"\s+:search-engine-loading="searchEngineLoading"\s+v-on="\{\s+'update:form-value':\s+aiEntry\.bind\(updateAdvancedForm\),\s+'view-capability':\s+aiEntry\.bind\(loadSearchEngineInfo\)\s+\}"\s+\/>/);
     assert.match(pageContent, /updateAdvancedForm\(nextValue\)\s*\{\s*if \(!this\.canUseAIPage\(\)\) return\s*Object\.assign\(this\.formState, nextValue\)\s*\}/);
     assert.match(advancedContent, /@click="\$emit\('view-capability'\)"\s+:loading="searchEngineLoading"/);
     assert.doesNotMatch(advancedContent, /getUAPISearchEngines|getUAPIUsageStatus|onMounted/);

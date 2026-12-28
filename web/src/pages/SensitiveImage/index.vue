@@ -50,6 +50,14 @@
 
       <a-alert v-if="quotaError" type="error" show-icon :message="quotaError" class="status-alert" />
 
+      <ConsolePageTabs
+        :model-value="pageTab"
+        :tabs="pageTabs"
+        aria-label="敏感图片检测视图"
+        @update:model-value="setPageTab"
+      />
+
+      <div v-show="pageTab === 'settings'" role="tabpanel" class="sensitive-settings-tab">
       <ConsolePanel
         title="额度配置"
         description="三个键互相独立：只提交改动的那一项，未提交的键保持现值。上限填 0 会被后端拒绝。"
@@ -205,18 +213,15 @@
           </template>
         </a-alert>
       </ConsolePanel>
+      </div>
 
-      <a-tabs v-model:activeKey="activeTab" class="sensitive-image-tabs">
+      <div v-show="pageTab !== 'settings'" role="tabpanel">
         <!--
-          两个 Tab 各自独立分页：quotaPagination / recordPagination 是两套对象，
+          两个列表 Tab 各自独立分页：quotaPagination / recordPagination 是两套对象，
           「在 A Tab 翻到第 3 页再切到 B Tab」不会串页。
         -->
-        <a-tab-pane
-          v-for="tab in tabs"
-          :key="tab.key"
-          :tab="tab.label"
-        >
-          <ConsolePanel :title="tab.label" :description="tab.description">
+        <template v-for="tab in tabs" :key="tab.key">
+          <ConsolePanel v-show="activeTab === tab.key" :title="tab.label" :description="tab.description">
             <a-form v-if="tab.key === QUOTA_TAB" layout="inline" class="filter-form" :onFinish="reloadCurrentTab">
               <a-form-item label="记录状态" :html-for="fieldId('quota-status')">
                 <a-select
@@ -248,15 +253,34 @@
 
             <p v-if="currentError" class="filter-error" role="alert">{{ currentError }}</p>
 
+            <ConsoleTableToolbar
+              :density="tableDensity"
+              @update:density="setTableDensity"
+            >
+              <template #columns>
+                <TableColumnSettings
+                  :model-value="selectedColumnKeys"
+                  :options="columnOptions"
+                  :has-custom-order="hasCustomColumnOrder"
+                  :context-key="columnScopeKey"
+                  @update:model-value="setSelectedColumnKeys"
+                  @update:order="setOrderedColumnKeys"
+                  @reset-order="resetColumnOrder"
+                  @reset="resetColumns"
+                />
+              </template>
+            </ConsoleTableToolbar>
+
             <ConsoleTableShell :label="tab.label">
               <a-table
                 table-layout="fixed"
+                :size="tableDensity"
                 :data-source="currentRows"
-                :columns="columns"
+                :columns="visibleColumns"
                 :loading="currentLoading"
                 :pagination="currentPagination"
                 row-key="imageSha256"
-                :scroll="{ x: sumTableColumnWidths(columns) }"
+                :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
                 :locale="{ emptyText: currentEmptyText }"
                 @change="onCurrentTableChange"
               >
@@ -288,8 +312,8 @@
               </a-table>
             </ConsoleTableShell>
           </ConsolePanel>
-        </a-tab-pane>
-      </a-tabs>
+        </template>
+      </div>
 
       <!-- GIF 播放控制器：只在动图记录上出现（后端目前只收 png/jpeg，故当前恒不出现）。 -->
       <a-modal
@@ -326,14 +350,19 @@
 </template>
 
 <script>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, useId } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import {
   getSensitiveImageEntries,
   getSensitiveImageQuota,
@@ -360,6 +389,7 @@ import {
   summarizeQuota,
 } from './sensitiveImageHelpers.mjs'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
 const STATUS_LABELS = { pending: '检测中', clean: '正常', sensitive: '敏感', error: '检测失败' }
@@ -370,7 +400,7 @@ const emptyDetectForm = () => ({ imageSha256: '', ticketId: '' })
 
 export default {
   name: 'SensitiveImagePage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, AdminDataTransfer },
+  components: { ConsolePageHeading, ConsolePageTabs, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, AdminDataTransfer },
   setup() {
     const route = useRoute()
     const prefix = 'sensitive-image-' + useId()
@@ -381,8 +411,22 @@ export default {
     // 常量暴露给模板（避免模板里写字面量导致与 helper 定义漂移）。
     const QUOTA_TAB = SENSITIVE_IMAGE_TAB_QUOTA
     const tabs = SENSITIVE_IMAGE_TABS
+    const { activeTab: pageTab, setActiveTab: setPageTab } = useQuerySyncedTab({
+      validTabs: [SENSITIVE_IMAGE_TAB_RECORDS, SENSITIVE_IMAGE_TAB_QUOTA, 'settings'],
+      defaultTab: SENSITIVE_IMAGE_TAB_RECORDS,
+    })
+    const pageTabs = [
+      { key: SENSITIVE_IMAGE_TAB_RECORDS, label: '全部检测记录' },
+      { key: SENSITIVE_IMAGE_TAB_QUOTA, label: '未得出结论' },
+      { key: 'settings', label: '配置与手动重检' },
+    ]
 
-    const activeTab = ref(SENSITIVE_IMAGE_TAB_RECORDS)
+    const activeTab = ref(pageTab.value === SENSITIVE_IMAGE_TAB_QUOTA ? SENSITIVE_IMAGE_TAB_QUOTA : SENSITIVE_IMAGE_TAB_RECORDS)
+    watch(pageTab, (next) => {
+      if (next === SENSITIVE_IMAGE_TAB_RECORDS || next === SENSITIVE_IMAGE_TAB_QUOTA) {
+        activeTab.value = next
+      }
+    })
     const quotaStatusOptions = SENSITIVE_IMAGE_QUOTA_TAB_STATUS_OPTIONS
     const quotaStatus = ref(SENSITIVE_IMAGE_QUOTA_TAB_STATUS)
 
@@ -396,6 +440,18 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'SensitiveImage:quota',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: quotaPagination,
+      defaultPageSize: 20,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'SensitiveImage:records',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: recordPagination,
+      defaultPageSize: 20,
     })
 
     // 两套独立数据与加载态：切 Tab 不会互相覆盖。
@@ -798,6 +854,7 @@ export default {
       if (!sha) return
       detectForm.imageSha256 = sha
       detectForm.ticketId = ''
+      setPageTab('settings')
       return runDetect()
     }
 
@@ -883,8 +940,26 @@ export default {
       gifController = null
     })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'SensitiveImage', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'SensitiveImage', columns, scope: tablePrefScope,
+      requiredKeys: ['imageSha256', 'status', 'action'], pinnedEndKeys: ['action'],
+    })
+
     return {
       fieldId, canManage, busy, tabs, QUOTA_TAB,
+      pageTab, pageTabs, setPageTab,
+      tableDensity, setTableDensity,
+      visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       activeTab, quotaStatus, quotaStatusOptions, setQuotaStatus,
       quotaPagination, recordPagination,
       currentRows, currentLoading, currentError, currentPagination,

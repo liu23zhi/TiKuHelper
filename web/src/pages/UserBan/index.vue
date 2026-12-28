@@ -81,20 +81,38 @@
       </ConsolePanel>
 
       <ConsolePanel title="封禁记录" :description="tableDescription">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <ConsoleTableShell label="封禁记录">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleColumns"
             :loading="loading"
             :pagination="pagination"
             row-key="id"
-            :scroll="{ x: sumTableColumnWidths(columns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             :locale="{ emptyText: emptyText }"
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
-              <span v-if="column.key === 'username'" class="reason-cell">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
+              <UserEntityLink v-if="column.key === 'username'" :user-id="record.userId" :username="record.username" />
               <span v-else-if="column.key === 'reason'" class="reason-cell">{{ record.reason || '—' }}</span>
               <span v-else-if="column.key === 'source'">{{ sourceLabel(record.source) }}</span>
               <span v-else-if="column.key === 'bannedAt'" class="time-cell">{{ formatDateTime(record.bannedAt) }}</span>
@@ -210,10 +228,15 @@ import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
 import UserBanImport from '@/components/UserBanImport.vue'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { createUserBan, getUserBans, revokeUserBan } from '@/api/UserBanApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -235,7 +258,7 @@ function readNonnegativeInt(value) {
 
 export default {
   name: 'UserBanPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, AdminDataTransfer, UserBanImport },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, UserEntityLink, AdminDataTransfer, UserBanImport },
   setup() {
     const route = useRoute()
     const prefix = 'user-ban-' + useId()
@@ -266,6 +289,12 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'UserBan',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 20,
     })
 
     let alive = true
@@ -573,8 +602,35 @@ export default {
       revokeVisible.value = false
     }, { flush: 'sync' })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'UserBan', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'UserBan', columns, scope: tablePrefScope,
+      requiredKeys: ['username', 'status', 'action'], pinnedEndKeys: ['action'],
+    })
+
     onMounted(() => {
       mounted = true
+      const rawUid = Array.isArray(route.query?.userId) ? route.query.userId[0] : route.query?.userId
+      const parsedUid = readNonnegativeInt(rawUid)
+      const rawKw = Array.isArray(route.query?.keyword) ? route.query.keyword[0] : route.query?.keyword
+      const kw = String(rawKw || '').trim()
+      if (parsedUid && parsedUid > 0) {
+        filters.active = 'all'
+        filters.userId = String(parsedUid)
+        appliedFilters.value = { active: 'all', userId: parsedUid }
+      } else if (kw) {
+        filters.active = 'all'
+        filters.keyword = kw
+        appliedFilters.value = { active: 'all', keyword: kw }
+      }
       if (canManage()) void loadRows()
     })
     onBeforeUnmount(() => {
@@ -585,6 +641,9 @@ export default {
 
     return {
       fieldId, canManage,
+      tableDensity, setTableDensity,
+      visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       rows, loading, writing, hasLoaded, total, listError, filterError,
       filters, appliedFilters, activeOptions, columns, pagination,
       scopeLabel, tableDescription, emptyText,

@@ -21,7 +21,14 @@
     </div>
     <!-- Keep keyboard focus on the selected scope while retiring the previous scope's controls. -->
     <div v-if="authorized" :key="generation" class="agreement-panels">
+      <ConsolePageTabs
+        :model-value="activeTab"
+        :tabs="pageTabs"
+        aria-label="用户协议管理页签"
+        @update:model-value="onAgreementTabChange"
+      />
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
+      <div v-show="activeTab === 'contacts' || contacts.open" role="tabpanel">
       <ConsolePanel v-if="contacts.open" :id="contactsId" title="公开联系方式" description="所有协议共用。未登录的访客也能查看，请勿填写密钥、Webhook 或私密资料。">
         <p v-if="contacts.loading" role="status">正在读取公开联系方式…</p>
         <p v-if="contacts.error" role="alert">{{ contacts.error }}</p>
@@ -36,7 +43,9 @@
           <a-button type="primary" html-type="submit" data-action="save-contacts" :loading="contacts.saving" :disabled="contacts.saving">保存公开联系方式</a-button>
         </form>
       </ConsolePanel>
+      </div>
 
+      <div v-show="activeTab === 'versions'" role="tabpanel" class="agreement-tab-stack">
       <ConsolePanel title="协议草稿" :description="scopeLabel + ' 的草稿须经审阅和发布才会生效。'">
         <template #actions>
           <a-button type="primary" data-action="create" :onClick="owned(openDialog, 'create')">新建草稿</a-button>
@@ -115,7 +124,9 @@
           <a-button v-if="releases.hasNext" data-action="next-releases" :onClick="owned(turnPage, 'releases', 1)">下一页</a-button>
         </div>
       </ConsolePanel>
+      </div>
 
+      <div v-show="activeTab === 'records'" role="tabpanel">
       <ConsolePanel title="同意记录" :description="recordsDescription">
         <template #actions>
           <a-button data-action="refresh-records" :disabled="records.status === 'loading'" :onClick="owned(loadPage, 'records', examRecords ? 0 : records.offset)">刷新记录</a-button>
@@ -220,6 +231,7 @@
         </div>
         <ExamDiagnosticConsentPanel v-if="agreementScope === 'exam_client'" :admin-request="diagnosticAdminRequest" @withdrawn="loadPage('records', records.offset)" />
       </ConsolePanel>
+      </div>
 
       <a-modal v-if="dialog" :key="dialog.key" :open="true" :title="scopeLabel + ' · ' + titles[dialog.mode]"
         :width="dialog.mode === 'compare' ? 960 : 720" :keyboard="!dialog.busy" :closable="!dialog.busy" :mask-closable="false" @cancel="closeDialog">
@@ -306,8 +318,10 @@
 <script setup>
 import { computed, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ExamDiagnosticConsentPanel from '@/components/ExamDiagnosticConsentPanel.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
 import {
   listAgreementDrafts, getAgreementDraft, saveAgreementDraft, deleteAgreementDraft, deleteAgreementDrafts,
   publishAgreementDraft, listAgreementReleases, getAgreementRelease, copyAgreementReleaseToDraft, listAgreementRecords,
@@ -388,6 +402,22 @@ function readFailure(type, result) {
 const currentRelease = shallowRef(null), headLoaded = ref(false)
 const compareBase = shallowRef(null)
 const selected = ref([]), notice = ref(''), dialog = shallowRef(null), generation = ref(0)
+const { activeTab, setActiveTab } = useQuerySyncedTab({
+  validTabs: ['versions', 'records', 'contacts'],
+  defaultTab: 'versions',
+})
+const pageTabs = [
+  { key: 'versions', label: '版本与草稿' },
+  { key: 'records', label: '同意记录' },
+  { key: 'contacts', label: '公开联系方式', tag: '全协议共用' },
+]
+function onAgreementTabChange(nextTab) {
+  setActiveTab(nextTab)
+  if (nextTab === 'contacts' && !contacts.open) {
+    contacts.open = true
+    if (!contacts.loaded && !contacts.loading) void loadContacts()
+  }
+}
 let dialogKey = 0
 const blankContacts = () => ({
   open: false, loaded: false, loading: false, saving: false, saved: false, error: '',
@@ -548,7 +578,12 @@ function applyContacts(channels) {
 function toggleContacts() {
   if (contacts.saving || contacts.loading) return
   contacts.open = !contacts.open
-  if (contacts.open && !contacts.loaded) void loadContacts()
+  if (contacts.open) {
+    setActiveTab('contacts')
+    if (!contacts.loaded) void loadContacts()
+  } else if (activeTab.value === 'contacts') {
+    setActiveTab('versions')
+  }
 }
 async function loadContacts() {
   if (contacts.loading || contacts.loaded) return
@@ -885,6 +920,7 @@ async function commitDialog(target) {
 <style scoped>
 .agreement-access { padding: 20px 24px; }
 .agreement-panels { display: grid; gap: 20px; min-width: 0; }
+.agreement-tab-stack { display: grid; gap: 20px; min-width: 0; }
 .agreement-scope { display: flex; flex-wrap: wrap; gap: 8px; }
 .agreement-scope .ant-btn { min-height: 36px; height: auto; white-space: normal; }
 @media (max-width: 560px) {

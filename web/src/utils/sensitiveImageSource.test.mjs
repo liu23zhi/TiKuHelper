@@ -336,8 +336,9 @@ test('判据④：页面源码引用两个 tab key（不是写字面量导致与
   assert.match(pageSource, /SENSITIVE_IMAGE_TABS/, '页面未引用 Tab 定义数组');
   // v-for 渲染两个 Tab（写死两个 a-tab-pane 就无法从常量派生）。
   assert.match(pageSource, /v-for="tab in tabs"/, '页面必须按 tabs 数组渲染 Tab');
-  // a-tabs 绑定了受控的 activeKey（不受控的话切 Tab 状态不可读）。
-  assert.match(pageSource, /v-model:activeKey="activeTab"/, 'Tab 必须受控绑定 activeTab');
+  // ConsolePageTabs 与 activeTab 受控绑定（不受控的话切 Tab 状态不可读）。
+  assert.match(pageSource, /<ConsolePageTabs\b[\s\S]*?:model-value="pageTab"/, '页面必须受控绑定顶部标签页');
+  assert.match(pageSource, /activeTab\.value = next/, '列表 activeTab 必须与受控标签页同步');
 });
 
 test('判据④：GIF 播放控制器是真实状态机（播放/暂停/重播/逐帧/取模回绕）', () => {

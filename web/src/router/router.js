@@ -24,13 +24,12 @@ const SearchAccountConfig = () => import(/* webpackChunkName: "route-search-acco
 const AISearchConfig = () => import(/* webpackChunkName: "route-a-i-search-config" */ '../pages/AISearchConfig/index.vue')
 const AgreementAdmin = () => import(/* webpackChunkName: "route-agreement-admin" */ '../pages/AgreementAdmin/index.vue')
 const SystemSettings = () => import(/* webpackChunkName: "route-system-settings" */ '../pages/SystemSettings/index.vue')
-const ReferralInvites = () => import('../pages/ReferralInvites/index.vue')
 const AccessTokenManagement = () => import(/* webpackChunkName: "route-access-token-management" */ '../pages/AccessTokenManagement/index.vue')
 const ScriptManagement = () => import(/* webpackChunkName: "route-script-management" */ '../pages/ScriptManagement/index.vue')
 const BillingRecordList = () => import(/* webpackChunkName: "route-billing-record-list" */ '../pages/BillingRecordList/index.vue')
 const RechargeOrderList = () => import(/* webpackChunkName: "route-recharge-order-list" */ '../pages/RechargeOrderList/index.vue')
 const RechargeResult = () => import(/* webpackChunkName: "route-recharge-result" */ '../pages/RechargeResult/index.vue')
-const LocationCache = () => import(/* webpackChunkName: "route-location-cache" */ '../pages/LocationCache/index.vue')
+const LocationHub = () => import(/* webpackChunkName: "route-location-hub" */ '../pages/LocationHub/index.vue')
 // 微信 / 手机号绑定历史共用一个 chunk：两页是同一组件，拆成两个 chunk 只会重复打一份。
 const BindingHistory = () => import(/* webpackChunkName: "route-binding-history" */ '../pages/BindingHistory/index.vue')
 const ExtensionUpdates = () => import(/* webpackChunkName: "route-extension-updates" */ '../pages/ExtensionUpdates/index.vue')
@@ -42,7 +41,6 @@ const ReferralRebates = () => import(/* webpackChunkName: "route-referral-rebate
 const ReviewRebate = () => import(/* webpackChunkName: "route-review-rebate" */ '../pages/ReviewRebate/index.vue')
 const ReviewRebateAdmin = () => import(/* webpackChunkName: "route-review-rebate-admin" */ '../pages/ReviewRebateAdmin/index.vue')
 const Blacklist = () => import(/* webpackChunkName: "route-blacklist" */ '../pages/Blacklist/index.vue')
-const IPSegment = () => import(/* webpackChunkName: "route-ip-segment" */ '../pages/IpSegment/index.vue')
 const UserLevel = () => import(/* webpackChunkName: "route-user-level" */ '../pages/UserLevel/index.vue')
 // 第 8 轮新增页面。三个都是管理员专属，均已登记进 ADMIN_ONLY_ROUTE_NAMES。
 const UserPortrait = () => import(/* webpackChunkName: "route-user-portrait" */ '../pages/UserPortrait/index.vue')
@@ -284,7 +282,7 @@ const routes = [
         name: 'system-settings',
         component: SystemSettings,
       },
-      { path: 'referral-invites', name: 'referral-invites', component: ReferralInvites },
+      { path: 'referral-invites', name: 'referral-invites', redirect: '/referral-rebates?tab=invites' },
       {
         // 我的令牌（普通用户可见区）。viewMode: 'self' 让**管理员**从这个入口
         // 进来时看到的是自己的令牌，而不是「令牌管理」的全站视图。
@@ -333,43 +331,46 @@ const routes = [
         component: RechargeOrderList,
       },
       {
+        path: 'location-hub',
+        name: 'location-hub',
+        component: LocationHub,
+      },
+      {
         path: 'location-cache',
         name: 'location-cache',
-        redirect: '/ip-location-cache',
+        redirect: '/location-hub?tab=ip',
       },
       {
         path: 'ip-location-cache',
         name: 'ip-location-cache',
-        component: LocationCache,
-        meta: { locationKind: 'ip' },
+        redirect: '/location-hub?tab=ip',
       },
       {
-        // IP 段归属管理（task_doc/71 §3.5）。路径用复数 ip-segments，
-        // 与上面的单 IP 归属地缓存 ip-location-cache 区分。
+        // IP 段归属管理（task_doc/71 §3.5）。合流至归属地与 IP 段管理中心，旧路径保留重定向。
         path: 'ip-segments',
         name: 'ip-segments',
-        component: IPSegment,
+        redirect: '/location-hub?tab=segments',
       },
       {
         path: 'phone-location-cache',
         name: 'phone-location-cache',
-        component: LocationCache,
-        meta: { locationKind: 'phone' },
+        redirect: '/location-hub?tab=phone',
       },
-      // 绑定历史（task_doc/70 §3.6）：微信 / 手机号两页**共用同一个组件**，
-      // 只用 meta.bindingKind 区分。写成两个 component 会出现两套文案与两处
-      // 待修的重复逻辑 —— 这是 70 号文档点名要避免的。
+      // 绑定历史（task_doc/70 §3.6）：合流为统一双 Tab 页 /binding-history，旧路径保留重定向。
+      {
+        path: 'binding-history',
+        name: 'binding-history',
+        component: BindingHistory,
+      },
       {
         path: 'wechat-bindings',
         name: 'wechat-bindings',
-        component: BindingHistory,
-        meta: { bindingKind: 'wechat' },
+        redirect: '/binding-history?tab=wechat',
       },
       {
         path: 'phone-bindings',
         name: 'phone-bindings',
-        component: BindingHistory,
-        meta: { bindingKind: 'phone' },
+        redirect: '/binding-history?tab=phone',
       },
       {
         // 等级与充值阶梯（94-*.md §2 C1/C2）。管理员专属：等级门槛决定谁能拿到
@@ -471,11 +472,13 @@ const ADMIN_ONLY_ROUTE_NAMES = new Set([
   'agreement-admin',
   'system-settings',
   'extension-updates',
+  'location-hub',
   'location-cache',
   'ip-location-cache',
   'ip-segments',
   'phone-location-cache',
-  // 绑定历史两页（task_doc/70 §3.6）：同一组件的两个入口，两个 name 都要列。
+  // 绑定历史统一入口与旧入口：全部保持仅管理员可见。
+  'binding-history',
   'wechat-bindings',
   'phone-bindings',
   'referral-rebates',

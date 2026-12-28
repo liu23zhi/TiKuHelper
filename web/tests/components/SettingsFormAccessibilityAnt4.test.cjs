@@ -80,7 +80,6 @@ function fields(w) {
     return { item, label, text: compact(label?.textContent), controls }
   }).filter(entry => visible(entry.label))
 }
-function field(w, text) { const items = fields(w).filter(entry => entry.text === text); assert.equal(items.length, 1, 'one original visible label: ' + text); return items[0] }
 function ariaNodes(control) {
   return String(control.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id))
 }
@@ -100,7 +99,40 @@ function associated(entry, control) {
   assert.ok(name(control).includes(text), 'accessible name retains original Chinese field: ' + text)
   if (native) assert.equal(label.htmlFor, control.id, 'for targets native control, never Antd wrapper: ' + text)
 }
-function ids(w) { return fields(w).flatMap(entry => entry.controls.map(control => { associated(entry, control); return control.id })) }
+const TAB_KEYS = ['site', 'auth', 'payment', 'risk', 'storage']
+async function activateTab(w, tabKey) { w.vm.setActiveTab(tabKey); await settle() }
+async function allFieldsAcrossTabs(w) {
+  const collected = []
+  for (const tab of TAB_KEYS) {
+    await activateTab(w, tab)
+    for (const entry of fields(w)) collected.push({ ...entry, tab })
+  }
+  return collected
+}
+async function fieldInAnyTab(w, text) {
+  for (const tab of TAB_KEYS) {
+    await activateTab(w, tab)
+    const found = fields(w).filter(entry => entry.text === text)
+    if (found.length) {
+      assert.equal(found.length, 1, 'one original visible label: ' + text)
+      return found[0]
+    }
+  }
+  assert.fail('label not found across settings tabs: ' + text)
+}
+async function idsAcrossTabs(w) {
+  const result = []
+  for (const tab of TAB_KEYS) {
+    await activateTab(w, tab)
+    for (const entry of fields(w)) {
+      for (const control of entry.controls) {
+        associated(entry, control)
+        result.push(control.id)
+      }
+    }
+  }
+  return result
+}
 async function mountPages(count = 1) {
   user.setStoredCurrentUser(ADMIN)
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/system-settings', component: { render: () => null } }, { path: '/elsewhere', component: { render: () => null } }] })
@@ -123,26 +155,28 @@ afterEach(async () => {
 })
 test('Settings original positives preserve 2 GB, six-decimal bonus, fixed/derived states and six masked synthetic secrets', async () => {
   const [w] = await mountPages()
-  assert.equal(field(w, '网站名称').controls[0].value, detail.siteName)
+  assert.equal((await fieldInAnyTab(w, '网站名称')).controls[0].value, detail.siteName)
   assert.equal(w.vm.formState.maxLogSizeValue, 2); assert.equal(w.vm.formState.maxLogSizeUnit, 'GB')
-  assert.equal(field(w, '允许公开注册').controls[0].getAttribute('aria-checked'), 'true')
-  assert.equal(field(w, '新用户赠送金额').controls[0].value, '0.123456')
-  for (const text of ['接口版本', '短信提供方']) assert.equal(field(w, text).controls[0].disabled, true)
-  for (const text of ['异步通知地址', '同步跳转地址']) assert.equal(field(w, text).controls[0].readOnly, true)
+  assert.equal((await fieldInAnyTab(w, '允许公开注册')).controls[0].getAttribute('aria-checked'), 'true')
+  assert.equal((await fieldInAnyTab(w, '新用户赠送金额')).controls[0].value, '0.123456')
+  for (const text of ['接口版本', '短信提供方']) assert.equal((await fieldInAnyTab(w, text)).controls[0].disabled, true)
+  for (const text of ['异步通知地址', '同步跳转地址']) assert.equal((await fieldInAnyTab(w, text)).controls[0].readOnly, true)
   const secretFields = ['wechatApiBearerToken', 'captchaApiKey', 'uapiApiKey', 'epayPlatformPublicKey', 'epayMerchantPrivateKey', 'smsbaoSecret']
-  SECRET_LABELS.forEach((text, index) => { const control = field(w, text).controls[0]; assert.equal(control.type, 'password'); assert.equal(control.value, detail[secretFields[index]]) })
+  for (let index = 0; index < SECRET_LABELS.length; index++) {
+    const text = SECRET_LABELS[index], control = (await fieldInAnyTab(w, text)).controls[0]
+    assert.equal(control.type, 'password'); assert.equal(control.value, detail[secretFields[index]])
+  }
   assert.equal(w.vm.hasUnsavedChanges, false)
   assert.deepEqual(reads.map(entry => entry.name).sort(), ['getGatewayCertificatePasswordState', 'getPaymentMethods', 'getSystemSettings'].sort())
 })
-test('Settings visible Chinese form labels cover all 41 editable inputs and switches', async () => {
-  const [w] = await mountPages(), entries = fields(w)
-  assert.deepEqual(entries.map(entry => entry.text), LABELS)
+test('Settings visible Chinese form labels across tabs cover all 41 editable inputs and switches', async () => {
+  const [w] = await mountPages(), entries = await allFieldsAcrossTabs(w)
+  assert.deepEqual([...entries.map(entry => entry.text)].sort(), [...LABELS].sort())
   assert.equal(entries.length, LABELS.length); assert.equal(entries.reduce((sum, entry) => sum + entry.controls.length, 0), 41)
-  for (const entry of entries) for (const control of entry.controls) associated(entry, control)
-  assert.equal(new Set(ids(w)).size, 41, 'no duplicate actual control IDs')
+  assert.equal(new Set(await idsAcrossTabs(w)).size, 41, 'no duplicate actual control IDs')
 })
 test('Settings maximum log size has separately precise visible value/unit names and exact focus targets', async () => {
-  const [w] = await mountPages(), entry = field(w, '最大日志大小')
+  const [w] = await mountPages(), entry = await fieldInAnyTab(w, '最大日志大小')
   assert.equal(entry.controls.length, 2)
   const [value, unit] = entry.controls
   associated(entry, value); associated(entry, unit)
@@ -150,47 +184,50 @@ test('Settings maximum log size has separately precise visible value/unit names 
   for (const [control, text] of [[value, '数值'], [unit, '单位']]) {
     const label = [...entry.item.querySelectorAll('label')].find(node => compact(node.textContent) === (text === '单位' ? '最大日志大小 单位' : text))
     assert.ok(label, 'visible sublabel: ' + text); assert.equal(label.control, control)
-    // jsdom does not implement ordinary HTML label-click focus; check the real
-    // label.control relation above and native focus below, without a test-only handler.
     control.focus(); await nextTick(); assert.equal(document.activeElement, control, 'associated native control accepts exact focus: ' + text)
   }
   entry.label.click(); await nextTick(); assert.equal(document.activeElement, value, 'original Antd label click focuses the exact numeric control')
 })
 test('Settings original single-control labels focus native enabled controls without changing synthetic values', async () => {
   const [w] = await mountPages(), original = clone(w.vm.formState)
-  for (const entry of fields(w)) {
-    if (entry.controls.length !== 1 || entry.controls[0].disabled) continue
-    const control = entry.controls[0]; associated(entry, control)
-    if (control.getAttribute('role') === 'switch') control.focus(); else entry.label.click()
-    await nextTick()
-    assert.equal(document.activeElement, control, 'original label focuses exact actual control: ' + entry.text + ' focused=' + document.activeElement.outerHTML)
+  for (const tab of TAB_KEYS) {
+    await activateTab(w, tab)
+    for (const entry of fields(w)) {
+      if (entry.controls.length !== 1 || entry.controls[0].disabled) continue
+      const control = entry.controls[0]; associated(entry, control)
+      if (control.getAttribute('role') === 'switch') control.focus(); else entry.label.click()
+      await nextTick()
+      assert.equal(document.activeElement, control, 'original label focuses exact actual control: ' + entry.text + ' focused=' + document.activeElement.outerHTML)
+    }
   }
   assert.deepEqual(clone(w.vm.formState), original, 'label focus does not rewrite business/secret fields')
   assert.equal(w.vm.hasUnsavedChanges, false)
 })
 test('Settings two instances in one Vue app have distinct stable IDs, own focus and independent models', async () => {
-  const [a, b] = await mountPages(2), aIds = ids(a), bIds = ids(b)
+  const [a, b] = await mountPages(2), aIds = await idsAcrossTabs(a), bIds = await idsAcrossTabs(b)
   assert.equal(new Set([...aIds, ...bIds]).size, 82, 'same-app instance IDs never collide')
-  const aa = field(a, '网站名称'), bb = field(b, '网站名称'); associated(aa, aa.controls[0]); associated(bb, bb.controls[0])
+  const aa = await fieldInAnyTab(a, '网站名称'), bb = await fieldInAnyTab(b, '网站名称'); associated(aa, aa.controls[0]); associated(bb, bb.controls[0])
   bb.label.click(); await nextTick(); assert.equal(document.activeElement, bb.controls[0])
   type(aa.controls[0], '合成实例A独立草稿'); await settle()
   assert.equal(a.vm.formState.siteName, '合成实例A独立草稿'); assert.equal(b.vm.formState.siteName, detail.siteName)
   assert.equal(a.vm.hasUnsavedChanges, true); assert.equal(b.vm.hasUnsavedChanges, false)
   a.vm.$forceUpdate(); b.vm.$forceUpdate(); await settle()
-  assert.deepEqual(ids(a), aIds); assert.deepEqual(ids(b), bIds)
+  assert.deepEqual(await idsAcrossTabs(a), aIds); assert.deepEqual(await idsAcrossTabs(b), bIds)
 })
 test('Settings conditional remote-captcha controls reuse stable IDs after ordinary rerender and mode reentry', async () => {
-  const [w] = await mountPages(), before = ids(w), snapshot = clone(w.vm.formState)
-  w.vm.$forceUpdate(); await settle(); assert.deepEqual(ids(w), before)
+  const [w] = await mountPages(), before = await idsAcrossTabs(w), snapshot = clone(w.vm.formState)
+  w.vm.$forceUpdate(); await settle(); assert.deepEqual(await idsAcrossTabs(w), before)
+  await activateTab(w, 'auth')
   w.vm.updateSetting('captchaProvider', 'local'); await settle()
-  assert.equal(fields(w).length, LABELS.length - 3); assert.equal(field(w, '验证码提供方').controls[0].getAttribute('role'), 'combobox')
+  assert.equal((await allFieldsAcrossTabs(w)).length, LABELS.length - 3)
+  assert.equal((await fieldInAnyTab(w, '验证码提供方')).controls[0].getAttribute('role'), 'combobox')
   w.vm.updateSetting('captchaProvider', 'remote'); await settle()
-  assert.deepEqual(ids(w), before); assert.deepEqual(clone(w.vm.formState), snapshot)
+  assert.deepEqual(await idsAcrossTabs(w), before); assert.deepEqual(clone(w.vm.formState), snapshot)
 })
 
 test('Settings QR guidance names the built-in mapping, optional mount, missing state and custom override', async () => {
   const [w] = await mountPages()
-  const entry = field(w, '验证码二维码')
+  const entry = await fieldInAnyTab(w, '验证码二维码')
   const input = entry.controls[0]
   const hint = entry.item.querySelector('.hint')
   assert.ok(hint, 'QR field has visible guidance')
@@ -214,7 +251,8 @@ test('Settings QR guidance names the built-in mapping, optional mount, missing s
 
 test('Settings existing native action-button text remains a positive accessible name', async () => {
   const [w] = await mountPages()
-  for (const text of ['刷新', '保存', '从浏览器地址栏获取']) {
+  for (const [tab, text] of [['site', '刷新'], ['site', '保存'], ['payment', '从浏览器地址栏获取']]) {
+    await activateTab(w, tab)
     const buttons = [...w.element.querySelectorAll('button')].filter(node => visible(node) && compact(node.textContent).replace(/\s/g, '') === text)
     assert.ok(buttons.length > 0, 'original native text button remains: ' + text)
     assert.ok(buttons.every(node => compact(node.textContent)), 'own native button text names it')

@@ -172,7 +172,7 @@ test('partially refunded rebate details distinguish retained amount and the full
   assert.ok(full, 'fully reversed order row is rendered')
   assert.equal(full.get('[data-rebate-net]').text(), '¥ 0')
   assert.match(full.text(), /已冲回/)
-  assert.equal(full.find('button').exists(), false)
+  assert.equal(full.findAll('button:not(.user-entity-link):not(.copy-id-link):not(.copy-id-btn)').length, 0)
   const exact = rows.find(row => row.text().includes('REF-EXACT-FIXTURE'))
   assert.equal(exact.get('[data-rebate-net]').text(), '¥ 0.03')
 })

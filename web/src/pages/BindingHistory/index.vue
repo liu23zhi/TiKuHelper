@@ -7,6 +7,14 @@
       </template>
     </ConsolePageHeading>
 
+    <ConsolePageTabs
+      v-if="canManage()"
+      :model-value="kind"
+      :tabs="bindingTabs"
+      aria-label="绑定历史分类"
+      @update:model-value="switchBindingKind"
+    />
+
     <a-alert
       v-if="!canManage()"
       type="warning"
@@ -95,6 +103,23 @@
       </ConsolePanel>
 
       <ConsolePanel :title="listTitle" :description="listDescription">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <section v-if="loadFailure" class="status-alert">
           <RequestFailureAlert
             :key="failureContextKey"
@@ -113,17 +138,17 @@
           <a-table
             table-layout="fixed"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleColumns"
             :loading="loading"
             :pagination="pagination"
             row-key="id"
-            size="small"
-            :scroll="{ x: sumTableColumnWidths(columns) }"
+            :size="tableDensity"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'id'">{{ record.id ?? '-' }}</span>
-              <span v-else-if="column.key === 'user'">{{ buildUserName(record.usernameSnapshot, record.userId) }}</span>
+              <UserEntityLink v-else-if="column.key === 'user'" :user-id="record.userId" :username="record.usernameSnapshot" />
               <span v-else-if="column.key === 'valueMasked'" class="masked-cell">{{ record.valueMasked || '—' }}</span>
               <a-tag v-else-if="column.key === 'state'" :color="stateColor(record.state)">{{ stateLabel(record.state) }}</a-tag>
               <span v-else-if="column.key === 'releaseReason'">{{ releaseReasonLabel(record.releaseReason) }}</span>
@@ -228,17 +253,23 @@
 </template>
 
 <script>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { routerKey, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
 import { getBindingHistory, normalizeBindingKind, voidBindingRecord } from '@/api/UserBindingApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
@@ -276,9 +307,10 @@ const emptyFilters = () => ({ state: undefined, releaseReason: undefined, userId
 
 export default {
   name: 'BindingHistoryPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, RequestFailureAlert, AdminDataTransfer },
+  components: { ConsolePageHeading, ConsolePageTabs, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, RequestFailureAlert, AdminDataTransfer, UserEntityLink },
   setup() {
     const route = useRoute()
+    const router = inject(routerKey, null)
     const prefix = 'binding-history-' + useId()
     const fieldId = field => `${prefix}-${field}`
     const { currentUser } = useCurrentUserDisplay()
@@ -300,7 +332,7 @@ export default {
     // 不是"我还在不在本页" —— 反例是把两条路由的 meta 都写错时它照样"通过"。
     //
     // 新增第三条绑定类路由（如 qq-bindings）时必须把 name 加进这个集合。
-    const OWN_ROUTE_NAMES = Object.freeze(['wechat-bindings', 'phone-bindings'])
+    const OWN_ROUTE_NAMES = Object.freeze(['binding-history', 'wechat-bindings', 'phone-bindings'])
 
     const stillOwnRoute = () => {
       const name = String(route?.name || '')
@@ -309,12 +341,39 @@ export default {
       return matched.some(record => OWN_ROUTE_NAMES.includes(String(record?.name || '')))
     }
 
-    // kind 从路由 meta 取，且必须是白名单内的值 —— 取不到就当作 wechat 会让
-    // 「手机号页显示微信数据」这种最坏情况静默发生，所以退化成空串并在
-    // canManage() 里拦掉（页面显示告警而不是错误的列表）。
-    const kind = computed(() => normalizeBindingKind(route.meta?.bindingKind))
+    const bindingTabs = [
+      { key: 'wechat', label: '微信绑定历史' },
+      { key: 'phone', label: '手机号绑定历史' },
+    ]
+    const readQueryTab = () => {
+      const raw = Array.isArray(route?.query?.tab) ? route.query.tab[0] : route?.query?.tab
+      return normalizeBindingKind(raw)
+    }
+    // kind 优先从 URL ?tab= 或路由 meta 取，且必须是白名单内的值 —— 统一入口 binding-history
+    // 缺省默认 wechat；历史独立路由缺 meta 时仍退化成空串并在 canManage() 里拦掉。
+    const kind = computed(() => {
+      const fromQuery = readQueryTab()
+      if (fromQuery) return fromQuery
+      const fromMeta = normalizeBindingKind(route.meta?.bindingKind)
+      if (fromMeta) return fromMeta
+      return String(route?.name || '') === 'binding-history' ? 'wechat' : ''
+    })
+    const switchBindingKind = (nextKind) => {
+      const normalized = normalizeBindingKind(nextKind)
+      if (!normalized || normalized === kind.value || !router) return
+      if (String(route?.name || '') === 'binding-history') {
+        void router.replace({ query: { ...(route?.query || {}), tab: normalized } })
+        return
+      }
+      const targetName = normalized === 'phone' ? 'phone-bindings' : 'wechat-bindings'
+      if (router.hasRoute?.(targetName)) {
+        void router.replace({ name: targetName })
+      } else {
+        void router.replace({ query: { ...(route?.query || {}), tab: normalized } })
+      }
+    }
     const kindLabel = computed(() => KIND_LABELS[kind.value] || '绑定值')
-    const pageTitle = computed(() => (kind.value ? `${kindLabel.value}绑定历史` : '绑定历史'))
+    const pageTitle = computed(() => (String(route?.name || '') === 'binding-history' ? '账号绑定历史' : (kind.value ? `${kindLabel.value}绑定历史` : '绑定历史')))
     const pageDescription = computed(() => (kind.value
       ? `${kindLabel.value}的历史绑定与释放记录。作废的行保留可回看，但不再参与任何绑定判定。`
       : '路由缺少 bindingKind，无法确定要显示哪一类绑定历史。'))
@@ -354,6 +413,12 @@ export default {
       showSizeChanger: true,
       pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'BindingHistory',
+      scope: () => buildTablePreferenceScope(currentUser.value, kind.value),
+      pagination,
+      defaultPageSize: 20,
     })
 
     let alive = true
@@ -577,8 +642,26 @@ export default {
       if (canManage()) load()
     })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value, { view: kind.value || 'binding' })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'BindingHistory', scope: tablePrefScope, defaultDensity: 'small',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'BindingHistory', columns, scope: tablePrefScope,
+      requiredKeys: ['user', 'valueMasked', 'state', 'action'], pinnedEndKeys: ['action'],
+    })
+
     return {
       fieldId, canManage, loading, kind, kindLabel, pageTitle, pageDescription,
+      bindingTabs, switchBindingKind,
+      tableDensity, setTableDensity,
+      visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       listTitle, listDescription, filterDescription, valuePlaceholder, emptyDescription,
       rows, filters, hasLoaded, total, stateCount, actionWarning,
       loadFailure, failureContextKey, isCurrentFailure,

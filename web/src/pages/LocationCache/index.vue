@@ -1,6 +1,6 @@
 <template>
   <div class="console-page location-page"><div v-if="cacheMounted" :key="cacheKey" ref="cacheSurface" :onKeydownCapture="cacheEntry.guardNative" :onInputCapture="cacheEntry.guardNative" :onChangeCapture="cacheEntry.guardNative" :onClickCapture="cacheEntry.guardNative">
-    <ConsolePageHeading :title="pageTitle" description="查看、补全和维护已保存的归属地信息。">
+    <ConsolePageHeading v-if="!embedded" :title="pageTitle" description="查看、补全和维护已保存的归属地信息。">
       <template #actions><a-space wrap class="section-actions">
 
           <a-button :disabled="isRefreshDisabled() || manualSubmitting" :loading="manualSubmitting" :onClick="cacheEntry.bind(openManual)">手动添加</a-button>
@@ -10,6 +10,15 @@
           <a-button :loading="loading" :disabled="!canAct()" :onClick="cacheEntry.bind(load)"><template #icon><ReloadOutlined /></template>刷新列表</a-button>
       </a-space></template>
     </ConsolePageHeading>
+    <div v-else class="embedded-actions-bar">
+      <a-space wrap class="section-actions">
+        <a-button :disabled="isRefreshDisabled() || manualSubmitting" :loading="manualSubmitting" :onClick="cacheEntry.bind(openManual)">手动添加</a-button>
+        <a-popconfirm title="删除当前已读取筛选范围的全部归属地缓存？" ok-text="全部删除" cancel-text="取消" :open="allDeletePrompt.open" :onOpenChange="cacheEntry.bind(openAllDelete)" :onConfirm="allDeletePrompt.confirm">
+          <a-button danger :disabled="!canAct() || loading" :loading="allDeleting">全部删除</a-button>
+        </a-popconfirm>
+        <a-button :loading="loading" :disabled="!canAct()" :onClick="cacheEntry.bind(load)"><template #icon><ReloadOutlined /></template>刷新列表</a-button>
+      </a-space>
+    </div>
     <ConsoleSummaryGrid>
       <a-statistic title="筛选结果" :value="summary.total" suffix="条" />
       <a-statistic title="已有归属地" :value="summary.withAddress" suffix="条" />
@@ -109,6 +118,7 @@ import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, reacti
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import { Descriptions, message, Modal } from 'ant-design-vue'
 import { useCurrentUserDisplay, isAdminUser } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
@@ -117,11 +127,18 @@ import { deleteLocationCache, deleteLocationCacheBatch, getLocationCacheList, ma
 
 export default defineComponent({
   name: 'LocationCache',
+  props: {
+    kindOverride: { type: String, default: '' },
+    embedded: { type: Boolean, default: false },
+  },
   methods: { sumTableColumnWidths },
   components: { ReloadOutlined, AdminDataTransfer, ADescriptions: Descriptions, ADescriptionsItem: Descriptions.Item },
-  setup() {
+  setup(props = {}) {
     const route = useRoute()
-    const kind = computed(() => route.meta.locationKind === 'phone' ? 'phone' : 'ip')
+    const kind = computed(() => {
+      if (props.kindOverride === 'phone' || props.kindOverride === 'ip') return props.kindOverride
+      return route.meta.locationKind === 'phone' ? 'phone' : 'ip'
+    })
     const kindLabel = computed(() => kind.value === 'phone' ? '手机号' : 'IP')
     const pageTitle = computed(() => `${kindLabel.value} 归属地信息管理`)
     const rows = ref([])
@@ -188,6 +205,12 @@ export default defineComponent({
     const listQueryUnconfirmed = computed(() => lastSuccessfulListQuery.value !== null && !isListCurrent())
 
     const { currentUser } = useCurrentUserDisplay()
+    useTablePaginationPreferences({
+      pageKey: 'LocationCache',
+      scope: () => buildTablePreferenceScope(currentUser.value, kind.value),
+      pagination,
+      defaultPageSize: 20,
+    })
     const principal = () => {
       const id = currentUser.value?.id
       if (typeof id !== 'number' && (typeof id !== 'string' || !/^[0-9]+$/.test(id.trim()))) return ''
@@ -746,7 +769,13 @@ export default defineComponent({
       pagination.current = 1; return load()
     }
     const resetFilters = () => { keywordInput.value = ''; recordSourceInput.value = ''; addressStatusInput.value = ''; fetchedFromInput.value = ''; fetchedToInput.value = ''; return reload() }
-    const onTableChange = (page) => { if (!canAct()) return; pagination.current = page.current; pagination.pageSize = page.pageSize; load() }
+    const onTableChange = (page) => {
+      if (!canAct()) return
+      const nextSize = Number(page?.pageSize) || pagination.pageSize
+      pagination.current = nextSize !== pagination.pageSize ? 1 : (Number(page?.current) || 1)
+      pagination.pageSize = nextSize
+      load()
+    }
     const showDetails = record => {
       if (!recordCurrent(record)) return
       retireDetail()

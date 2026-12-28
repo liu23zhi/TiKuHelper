@@ -88,15 +88,33 @@
       </ConsolePanel>
 
       <ConsolePanel title="检测记录" :description="scopeDescription">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <ConsoleTableShell label="敏感词检测记录">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleColumns"
             :loading="loading"
             :pagination="pagination"
             row-key="textHash"
-            :scroll="{ x: tableScrollX }"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             :locale="{ emptyText: listFailure ? '列表加载失败，请重试' : hasLoaded ? '暂无符合条件的检测记录' : '检测记录尚未读取成功' }"
             @change="onTableChange"
           >
@@ -140,13 +158,17 @@ import {
   sensitiveWordCacheStateColor,
 } from '@/utils/sensitiveWordCacheHelpers.mjs'
 import { useCurrentUserDisplay, isAdminUser } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
 export default defineComponent({
   name: 'SensitiveWordCachePage',
-  components: { AdminDataTransfer, RequestFailureAlert },
+  components: { AdminDataTransfer, RequestFailureAlert, ConsoleTableToolbar, TableColumnSettings },
   // ConsoleTableShell / ConsolePanel / ConsoleSummaryGrid / ConsolePageHeading
   // 都已在 main.js 里 app.component 全局注册，这里不重复注册。
   setup() {
@@ -163,6 +185,12 @@ export default defineComponent({
     const total = ref(0)
     const counts = reactive({ hit: 0, clean: 0, failed: 0 })
     const pagination = reactive({ current: 1, pageSize: 20, total: 0, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] })
+    useTablePaginationPreferences({
+      pageKey: 'SensitiveWord',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 20,
+    })
     const emptyFilters = () => ({ keyword: '', state: '', checkedFrom: '', checkedTo: '' })
     const filters = reactive(emptyFilters())
     const appliedFilters = ref({})
@@ -303,11 +331,29 @@ export default defineComponent({
     })
     onMounted(refresh)
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'SensitiveWord', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'SensitiveWord', columns, scope: tablePrefScope,
+      requiredKeys: ['state', 'maskedText'],
+    })
+
     return {
       fieldId, rows, loading, hasLoaded, listFailure, listFailureMessage, total, counts, pagination, filters,
       hasStats, statsLoading, statsFailure, statsFailureMessage, loadStats,
       canManage, canAct, stateOptions, stateLabels, stateColor, formatWords, formatDate,
-      scopeDescription, columns, tableScrollX, setFilter, resetFilters, load, reload, refresh, onTableChange,
+      scopeDescription, columns, visibleColumns, tableScrollX, sumTableColumnWidths,
+      tableDensity, setTableDensity,
+      selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
+      setFilter, resetFilters, load, reload, refresh, onTableChange,
     }
   },
 })

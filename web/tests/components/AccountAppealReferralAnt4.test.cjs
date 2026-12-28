@@ -30,9 +30,9 @@ afterEach(async()=>{for(const {wrapper,router}of mounts.splice(0)){wrapper.unmou
 test('banned administrator sees only feedback and enabled administrator shares referral and review entries',async()=>{
  const wrapper=await page(Sider,{currentUser:{...admin,status:'banned'}})
  assert.match(wrapper.text(),/工单反馈/)
- assert.doesNotMatch(wrapper.text(),/系统管理|个人中心|我的邀请|评价返现|工单管理/)
+ assert.doesNotMatch(wrapper.text(),/系统设置|个人中心|我的邀请|评价返现|工单管理/)
  await wrapper.setProps({currentUser:admin});await settle()
- assert.match(wrapper.text(),/我的邀请/);assert.equal(wrapper.get('a[href="/review-rebate"]').text(),'评价返现');assert.match(wrapper.text(),/邀请码管理/)
+ assert.match(wrapper.text(),/我的邀请/);assert.equal(wrapper.get('a[href="/review-rebate"]').text(),'评价返现');assert.match(wrapper.text(),/邀请与赠送管理/)
 })
 test('referral invites show the ID and username separately and clear both when admin access ends', async () => {
  const wrapper = await page(require('../../src/pages/ReferralInvites/index.vue'))

@@ -78,23 +78,41 @@
       </ConsolePanel>
 
       <ConsolePanel title="设备绑定" :description="tableDescription">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <ConsoleTableShell label="设备绑定列表">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleColumns"
             :loading="loading"
             :pagination="pagination"
             row-key="id"
-            :scroll="{ x: sumTableColumnWidths(columns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             :locale="{ emptyText: emptyText }"
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
-              <code v-if="column.key === 'deviceId'" class="device-id">{{ record.deviceId || '—' }}</code>
+              <CopyableIdentifier v-if="column.key === 'deviceId'" :value="record.deviceId" label="设备 ID" clickable :max-length="0" @inspect="openDeviceInspector" />
               <span v-else-if="column.key === 'deviceLabel'">{{ record.deviceLabel || '—' }}</span>
-              <span v-else-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
-              <span v-else-if="column.key === 'firstIp' || column.key === 'lastIp'" class="ip-cell">{{ ipText(record[column.key]) }}</span>
+              <UserEntityLink v-else-if="column.key === 'username'" :user-id="record.userId" :username="record.username" />
+              <IpEntityCell v-else-if="column.key === 'firstIp' || column.key === 'lastIp'" :ip="record[column.key]" :location="ipLocations[normalizeLocationKey(record[column.key])]" is-admin empty-text="未记录" />
               <span v-else-if="column.key === 'firstSeenAt'" class="time-cell">{{ formatDeviceUsageTime(record.firstSeenAt) }}</span>
               <span v-else-if="column.key === 'lastSeenAt'" class="time-cell">{{ formatDeviceUsageTime(record.lastSeenAt) }}</span>
               <span v-else-if="column.key === 'revokedAt'" class="time-cell">
@@ -268,11 +286,19 @@ import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import IpEntityCell from '@/components/IpEntityCell.vue'
+import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import { openDeviceInspector } from '@/composables/useAdminEntityInspector.mjs'
 import { banAdminDevice, deleteAdminDevice, getAdminDevices, unbanAdminDevice, unbindAdminDevice } from '@/api/DeviceAdminApi'
 import { getIpLocations } from '@/api/TikuComponentApi'
 import { collectLocationKeys, formatValueWithLocation, lookupLocationAddresses, normalizeLocationKey } from '@/utils/locationHelpers.mjs'
 import { formatDeviceUsageTime } from '@/utils/myDevicesHelpers.mjs'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -335,7 +361,7 @@ function unbanOutcome(data, restore) {
 export default {
   props: { userId: { type: Number, default: 0 }, username: { type: String, default: '' }, embedded: Boolean },
   name: 'DeviceAdminPage',
-  components: { AdminDataTransfer, ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell },
+  components: { AdminDataTransfer, ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, UserEntityLink, IpEntityCell, CopyableIdentifier },
   setup(props = {}) {
     const route = useRoute()
     const prefix = 'device-admin-' + useId()
@@ -387,6 +413,12 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'DeviceAdmin',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 20,
     })
 
     let alive = true
@@ -757,8 +789,30 @@ export default {
       void loadRows()
     }, { flush: 'sync' })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'DeviceAdmin', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'DeviceAdmin', columns, scope: tablePrefScope,
+      requiredKeys: ['deviceId', 'username', 'status', 'action'], pinnedEndKeys: ['action'],
+    })
+
     onMounted(() => {
       mounted = true
+      if (!props.embedded) {
+        const rawKw = Array.isArray(route.query?.keyword) ? route.query.keyword[0] : route.query?.keyword
+        const kw = String(rawKw || '').trim()
+        if (kw) {
+          filters.keyword = kw
+          appliedFilters.value = { ...appliedFilters.value, keyword: kw }
+        }
+      }
       // 只发这一条列表请求：本页不在挂载期补查任何汇总。
       if (canManage()) void loadRows()
     })
@@ -770,7 +824,10 @@ export default {
     })
 
     return {
-      fieldId, canManage, busy, columns, orphanColumns, rows, orphanBans, filters,
+      fieldId, canManage, busy, columns, visibleColumns, orphanColumns, rows, orphanBans, filters,
+      tableDensity, setTableDensity, ipLocations, normalizeLocationKey, openDeviceInspector,
+      selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       loading, writing, hasLoaded, total, stats, listError, filterError, actionWarning, ipText, formatDeviceUsageTime,
       revocationSupported, pagination, scopeLabel, tableDescription, emptyText, scopedUserId,
       statusOptions, formatDateTime, setFilter, reload, resetFilters, onTableChange,

@@ -39,7 +39,7 @@
               <tr v-for="entry in runLogs" :key="entry.id" :data-run-log-id="entry.id" :class="{ 'run-log-selected': expandedRunLogId === entry.id }">
                 <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
                 <td><time :datetime="entry.started_at">{{ displayTime(entry.started_at) }}</time></td>
-                <td>{{ formatAdminUserIdentity(entry.username, entry.user_id) }}</td>
+                <td><UserEntityLink :user-id="entry.user_id" :username="entry.username" /></td>
                 <td><DiagnosticIdentifier label="设备 ID" :value="entry.device_id" /></td>
                 <td><code v-if="entry.browser_id" class="browser-uuid">{{ entry.browser_id }}</code><span v-else>—</span></td>
                 <td>{{ modeLabel(entry.mode) }}</td>
@@ -96,10 +96,12 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import DiagnosticIdentifier from './DiagnosticIdentifier.vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
 import { getClientRunLog, getExtensionLogPolicy, listClientRunLogs, saveExtensionLogPolicy } from '@/api/ExtensionLogApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
@@ -158,7 +160,24 @@ function owned(fn, ...preset) {
   const isCurrent = capture()
   return (...args) => { if (isCurrent()) return fn(...preset, ...args) }
 }
-function openRunLogPanel() { if (authorized.value) { loadRunLogs(false); loadPolicy() } }
+const route = inject(routeLocationKey, null)
+function applyRouteQueryFilters() {
+  const q = route?.query || {}
+  const rawDevice = Array.isArray(q.device) ? q.device[0] : q.device
+  const rawUser = Array.isArray(q.userId) ? q.userId[0] : q.userId
+  const dev = String(rawDevice || '').trim()
+  const uid = String(rawUser || '').trim()
+  let changed = false
+  if (dev) { draft.device = dev; changed = true }
+  if (uid && /^[1-9][0-9]*$/.test(uid)) { draft.user = uid; changed = true }
+  if (changed && !filterError.value) {
+    applied.value = {
+      ...(draft.user && { user_id: Number(draft.user) }),
+      ...(draft.device && { device_id: draft.device }),
+    }
+  }
+}
+function openRunLogPanel() { if (authorized.value) { applyRouteQueryFilters(); loadRunLogs(false); loadPolicy() } }
 onMounted(openRunLogPanel)
 // Identity and role transitions are already owned by the shared scope. Only
 // a status-only change (e.g. enabled → banned) needs its own invalidation.

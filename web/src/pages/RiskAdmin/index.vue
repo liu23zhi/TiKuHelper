@@ -26,11 +26,12 @@
     />
 
     <template v-if="canManage()">
-      <nav class="risk-nav" aria-label="风控管理视图">
-        <a-button v-for="tab in sections" :key="tab.key" :data-risk-nav="tab.key"
-          :aria-pressed="section === tab.key" :type="section === tab.key ? 'primary' : 'default'"
-          @click="section = tab.key">{{ tab.label }}</a-button>
-      </nav>
+      <ConsolePageTabs
+        :model-value="section"
+        :tabs="sectionTabs"
+        aria-label="风控管理视图"
+        @update:model-value="setSection"
+      />
       <ConsolePanel v-if="section === 'core'" title="注册与登录保护" description="每条规则单独设置处置，仅影响后续新告警；密码登录入口的实时限速仍独立生效。">
         <ul class="field-hint"><li v-for="item in coreDetectors" :key="item.type">{{ item.name }}：{{ item.summary }}</li></ul>
       </ConsolePanel>
@@ -420,15 +421,33 @@
       </ConsolePanel>
 
       <ConsolePanel v-if="section === 'alerts'" title="告警列表" :description="alertScopeDescription">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="alertSelectedColumnKeys"
+              :options="alertColumnOptions"
+              :has-custom-order="alertHasCustomOrder"
+              :context-key="alertColumnScopeKey"
+              @update:model-value="setAlertSelectedColumnKeys"
+              @update:order="setAlertOrderedColumnKeys"
+              @reset-order="resetAlertColumnOrder"
+              @reset="resetAlertColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <ConsoleTableShell label="风控告警列表">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="alerts"
-            :columns="alertColumns"
+            :columns="visibleAlertColumns"
             :loading="loadingAlerts"
             :pagination="alertPagination"
             row-key="id"
-            :scroll="{ x: sumTableColumnWidths(alertColumns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleAlertColumns) }"
             :locale="{ emptyText: alertEmptyText }"
             @change="onTableChange"
           >
@@ -440,7 +459,7 @@
                 :color="riskSeverityMeta(record.severity).color"
               >{{ riskSeverityMeta(record.severity).label }}</a-tag>
               <span v-else-if="column.key === 'subjectKey'" class="subject-cell">{{ record.subjectKey || '—' }}</span>
-              <span v-else-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
+              <UserEntityLink v-else-if="column.key === 'username'" :user-id="record.userId" :username="record.username" />
               <a-tag v-else-if="column.key === 'notified'" :color="record.notified ? 'green' : 'default'">
                 {{ record.notified ? '已推送' : '未推送' }}
               </a-tag>
@@ -458,14 +477,20 @@
       </ConsolePanel>
     </template>
 
-    <!-- 证据快照不变；管理员的决定单独进入处置记录。 -->
-    <a-modal
+    <!-- 证据快照不变；管理员的决定单独进入处置记录。右侧抽屉支持上一条/下一条切换。 -->
+    <a-drawer
       :open="detailVisible"
       title="风控告警详情"
-      :footer="null"
-      :width="720"
-      @cancel="closeDetail"
+      :width="'min(680px, 100vw)'"
+      placement="right"
+      @close="closeDetail"
     >
+      <template #extra>
+        <a-space size="small">
+          <a-button size="small" :disabled="loadingDetail || selectedAlertIndex <= 0" @click="stepAlertDetail(-1)">上一条</a-button>
+          <a-button size="small" :disabled="loadingDetail || selectedAlertIndex < 0 || selectedAlertIndex >= alerts.length - 1" @click="stepAlertDetail(1)">下一条</a-button>
+        </a-space>
+      </template>
       <a-spin :spinning="loadingDetail">
         <div v-if="detailError" class="filter-error" role="alert">{{ detailError }}</div>
         <template v-if="detail">
@@ -477,8 +502,8 @@
               <dd><a-tag :color="riskSeverityMeta(detail.severity).color">{{ riskSeverityMeta(detail.severity).label }}</a-tag></dd>
             </div>
             <div class="detail-row"><dt>主体</dt><dd>{{ detail.subjectKey || '—' }}</dd></div>
-            <div class="detail-row"><dt>用户</dt><dd>{{ formatAdminUserIdentity(detail.username, detail.userId) }}</dd></div>
-            <div class="detail-row"><dt>来源 IP</dt><dd>{{ detail.ip || '—' }}</dd></div>
+            <div class="detail-row"><dt>用户</dt><dd><UserEntityLink :user-id="detail.userId" :username="detail.username" /></dd></div>
+            <div class="detail-row"><dt>来源 IP</dt><dd><IpEntityCell :ip="detail.ip" is-admin /></dd></div>
             <div class="detail-row"><dt>推送状态</dt><dd>{{ detail.notified ? '已推送' : '未推送' }}</dd></div>
             <div class="detail-row"><dt>推送时间</dt><dd>{{ formatRiskDateTime(detail.notifiedAt) }}</dd></div>
             <div class="detail-row"><dt>触发时间</dt><dd>{{ formatRiskDateTime(detail.createdAt) }}</dd></div>
@@ -498,7 +523,7 @@
             :alert-id="Number(detail.id)" :capture-scope="captureRuleScope" />
         </template>
       </a-spin>
-    </a-modal>
+    </a-drawer>
 
     <a-modal
       :open="ruleEditorOpen"
@@ -601,9 +626,15 @@ import { message } from 'ant-design-vue'
 import RiskWindowSettings from './RiskWindowSettings.vue'
 import RiskAlertResponse from './RiskAlertResponse.vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import IpEntityCell from '@/components/IpEntityCell.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
 import {
   getRiskAlertDetail,
   getRiskAlerts,
@@ -645,6 +676,8 @@ import {
   validateRiskConfigDraft,
 } from './riskAdminHelpers.mjs'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -661,7 +694,7 @@ const emptySettings = () => ({ enabled: false, configured: false, webhookUrl: ''
 
 export default {
   name: 'RiskAdminPage',
-  components: { RiskWindowSettings, RiskAlertResponse, ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell },
+  components: { RiskWindowSettings, RiskAlertResponse, ConsolePageHeading, ConsolePageTabs, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, UserEntityLink, IpEntityCell },
   setup() {
     const route = useRoute()
     const prefix = 'risk-admin-' + useId()
@@ -671,7 +704,16 @@ export default {
 
     // 列表
     const ownerKey = computed(() => currentUserIdentity(currentUser.value))
-    const section = ref('core'), ruleSearch = ref(''), sharedType = ref('offhours_activity')
+    const { activeTab: section, setActiveTab: setSection } = useQuerySyncedTab({
+      validTabs: sections.map(item => item.key),
+      defaultTab: 'core',
+    })
+    const sectionTabs = computed(() => sections.map(item => ({
+      key: item.key,
+      label: item.label,
+      attrs: { 'data-risk-nav': item.key },
+    })))
+    const ruleSearch = ref(''), sharedType = ref('offhours_activity')
     const alerts = ref([])
     const alertsTotal = ref(0)
     const hasLoadedAlerts = ref(false)
@@ -791,6 +833,12 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    const { restore: restoreAlertPageSize } = useTablePaginationPreferences({
+      pageKey: 'RiskAdmin:alerts',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: alertPagination,
+      defaultPageSize: 20,
     })
 
     let alive = true
@@ -1582,7 +1630,8 @@ export default {
       filterError.value = ''
       Object.assign(alertFilters, emptyFilters())
       appliedFilters.value = {}
-      Object.assign(alertPagination, { current: 1, pageSize: 20, total: 0 })
+      Object.assign(alertPagination, { current: 1, total: 0 })
+      restoreAlertPageSize()
       settings.value = emptySettings()
       Object.assign(config, emptyConfig())
       configLoaded.value = false
@@ -1651,9 +1700,32 @@ export default {
       retire()
     })
 
-    return {
+      const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+      const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+        pageKey: 'RiskAdmin:alerts', scope: tablePrefScope, defaultDensity: 'middle',
+      })
+      const {
+        visibleColumns: visibleAlertColumns, selectedKeys: alertSelectedColumnKeys, columnOptions: alertColumnOptions,
+        hasCustomOrder: alertHasCustomOrder, scopeKey: alertColumnScopeKey,
+        setSelectedKeys: setAlertSelectedColumnKeys, setOrderedKeys: setAlertOrderedColumnKeys,
+        resetColumnOrder: resetAlertColumnOrder, resetColumns: resetAlertColumns,
+      } = useTableColumnPreferences({
+        pageKey: 'RiskAdmin:alerts', columns: alertColumns, scope: tablePrefScope,
+        requiredKeys: ['ruleId', 'severity', 'action'], pinnedEndKeys: ['action'],
+      })
+      const selectedAlertIndex = computed(() => detail.value ? alerts.value.findIndex(item => item.id === detail.value.id) : -1)
+      const stepAlertDetail = (delta) => {
+        const nextIndex = selectedAlertIndex.value + delta
+        if (nextIndex < 0 || nextIndex >= alerts.value.length) return
+        void openDetail(alerts.value[nextIndex])
+      }
+      return {
       formatAdminUserIdentity,
-      fieldId, canManage, captureRuleScope, ownerKey, section, sections, coreDetectors, ruleSearch, visibleRules,
+      tableDensity, setTableDensity,
+      visibleAlertColumns, alertSelectedColumnKeys, alertColumnOptions, alertHasCustomOrder, alertColumnScopeKey,
+      setAlertSelectedColumnKeys, setAlertOrderedColumnKeys, resetAlertColumnOrder, resetAlertColumns,
+      fieldId, canManage, captureRuleScope, ownerKey, section, setSection, sections, sectionTabs, coreDetectors, ruleSearch, visibleRules,
+      selectedAlertIndex, stepAlertDetail,
       sharedType, effectiveSharedType, sharedTypes, visibleThresholds, visibleConfigs, primaryOverride, openShared,
       RISK_ADVISORY_NOTE, RISK_INDEPENDENCE_NOTICE,
       alerts, alertsTotal, hasLoadedAlerts, loadingAlerts, alertError, filterError,

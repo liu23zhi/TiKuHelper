@@ -86,13 +86,21 @@
         </a-form-item>
       </a-form>
 
-      <TableColumnSettings :model-value="selectedColumnKeys" :options="columnOptions"
-        :context-key="columnScopeKey" :priority-keys="columnPriorityKeys"
-        @update:model-value="setSelectedColumnKeys" @reset="resetColumns" />
+      <ConsoleTableToolbar :density="tableDensity" @update:density="setTableDensity">
+        <template #left>
+          <span class="table-view-hint">点击用户名、请求 ID 或来源 IP 可直接查看关联详情与链路；可在列设置中自由勾选与拖拽调整列顺序。</span>
+        </template>
+        <TableColumnSettings :model-value="selectedColumnKeys" :options="columnOptions"
+          :context-key="columnScopeKey" :priority-keys="columnPriorityKeys"
+          :has-custom-order="hasCustomColumnOrder" :show-all-button="true" reset-label="恢复默认"
+          @update:model-value="setSelectedColumnKeys" @update:order="setOrderedColumnKeys"
+          @reset-order="resetColumnOrder" @show-all="showAllColumns" @reset="resetColumns" />
+      </ConsoleTableToolbar>
       <ConsoleTableShell label="账单记录">
         <a-table
           class="desktop-billing-table"
           bordered
+          :size="tableDensity"
           :data-source="dataSource"
           :columns="visibleColumns"
           :loading="tableLoading"
@@ -101,10 +109,15 @@
           row-key="id"
           table-layout="fixed"
           :scroll="{ x: tableScrollX }"
+          :row-class-name="record => selectedBillingRecord?.id === record.id && billingDetailOpen ? 'billing-row-active' : ''"
         >
           <template #bodyCell="{ column, record, text }">
             <template v-if="column.key === 'username'">
-              <span>{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
+              <UserEntityLink
+                :user-id="record.userId || record.adminUserId"
+                :username="record.username"
+                :clickable="isAdmin"
+              />
             </template>
             <template v-else-if="column.key === 'typeLabel'">
               <a-tag :color="record.direction === 'income' ? 'green' : 'blue'">{{ buildBillingRecordTypeText(record) }}</a-tag>
@@ -117,16 +130,27 @@
               />
             </template>
             <template v-else-if="column.key === 'source'">
-              <span class="multiline-cell">{{ buildBillingRecordSourceText(record) }}</span>
+              <div class="source-cell-stack">
+                <span class="multiline-cell">{{ buildBillingRecordSourceText(record) }}</span>
+                <span v-if="buildBillingRecordModeText(record) !== '-'" class="cell-sub-meta">{{ buildBillingRecordModeText(record) }}</span>
+              </div>
             </template>
             <template v-else-if="column.key === 'searchMode'">
               <span>{{ buildBillingRecordModeText(record) }}</span>
             </template>
             <template v-else-if="column.key === 'amount'">
-              <span :class="record.direction === 'income' ? 'amount-income' : 'amount-expense'">{{ buildBillingRecordAmountText(record) }}</span>
+              <div class="amount-cell-stack">
+                <span :class="record.direction === 'income' ? 'amount-income' : 'amount-expense'">{{ buildBillingRecordAmountText(record) }}</span>
+                <span v-if="isAdmin && billingAmountSubline(record)" class="cell-sub-meta">{{ billingAmountSubline(record) }}</span>
+              </div>
             </template>
             <template v-else-if="column.key === 'referenceNo'">
-              <span class="reference-cell">{{ buildBillingRecordReferenceText(record) }}</span>
+              <CopyableIdentifier
+                :value="buildBillingRecordReferenceText(record)"
+                label="请求 ID"
+                :clickable="isAdmin && Boolean(record.referenceNo)"
+                @inspect="openRequestTrace"
+              />
             </template>
             <template v-else-if="column.key === 'accessTokenName'">
               <span>{{ record.accessTokenName || '-' }}</span>
@@ -135,7 +159,12 @@
               <span class="billing-time-cell">{{ formatDateTime(record.createdAt) }}</span>
             </template>
             <template v-else-if="column.key === 'clientIp'">
-              <span class="location-value">{{ formatValueWithLocation(record.clientIp, ipLocations[normalizeLocationKey(record.clientIp)]) || '-' }}</span>
+              <IpEntityCell
+                :ip="record.clientIp"
+                :location="ipLocations[normalizeLocationKey(record.clientIp)]"
+                :is-admin="isAdmin"
+                @filter="filterByIp"
+              />
             </template>
             <template v-else-if="column.key === 'feeDetail'">
               <a-button type="link" style="padding: 0" @click="handleShowFeeDetail(record)">查看详情</a-button>
@@ -196,6 +225,10 @@
       :statement-reconcile-failure="statementReconcileFailure"
       :is-current-statement-reconcile-failure="isCurrentStatementReconcileFailure"
       :statement-reconcile-hint="statementReconciliation"
+      :has-prev="selectedBillingIndex > 0"
+      :has-next="selectedBillingIndex >= 0 && selectedBillingIndex < dataSource.length - 1"
+      @prev="stepBillingDetail(-1)"
+      @next="stepBillingDetail(1)"
       @statement-visibility-change="handleStatementVisibilityChange"
       @statement-visibility-reconcile="reconcileStatementVisibility"
     />
@@ -210,7 +243,13 @@ import { message } from 'ant-design-vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import IpEntityCell from '@/components/IpEntityCell.vue'
+import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
 import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import { useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { openRequestTraceInspector } from '@/composables/useAdminEntityInspector.mjs'
 import OverflowTableText from '@/components/OverflowTableText.vue'
 import BillingDetailDialog from '@/components/BillingDetailDialog.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
@@ -330,7 +369,7 @@ function createBillingListState() {
 
 export default defineComponent({
   name: 'BillingRecordList',
-  components: { RequestFailureAlert, TableColumnSettings, OverflowTableText, BillingDetailDialog, AdminDataTransfer },
+  components: { RequestFailureAlert, TableColumnSettings, ConsoleTableToolbar, UserEntityLink, IpEntityCell, CopyableIdentifier, OverflowTableText, BillingDetailDialog, AdminDataTransfer },
   setup() {
     const filterIdPrefix = 'billing-list-' + useId()
     const filterFieldId = field => filterIdPrefix + '-' + field
@@ -733,13 +772,63 @@ export default defineComponent({
         ...baseColumns.slice(1),
       ]
     })
-    const columnPriorityKeys = ['typeLabel', 'subject', 'amount', 'source', 'createdAt', 'feeDetail']
-    const { visibleColumns, selectedKeys: selectedColumnKeys, columnOptions, scopeKey: columnScopeKey,
-      setSelectedKeys: setSelectedColumnKeys, resetColumns } = useTableColumnPreferences({
+    const columnPriorityKeys = computed(() => (
+      isAdmin.value
+        ? ['createdAt', 'username', 'typeLabel', 'subject', 'amount', 'source', 'referenceNo', 'clientIp', 'feeDetail']
+        : ['createdAt', 'typeLabel', 'subject', 'amount', 'source', 'referenceNo', 'feeDetail']
+    ))
+    const billingPreferenceScope = () => currentUser.value?.id ? `id:${currentUser.value.id}:role:${currentUser.value.role}:view:billing` : ''
+    const { visibleColumns, selectedKeys: selectedColumnKeys, columnOptions, hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys, resetColumnOrder, showAllColumns, resetColumns } = useTableColumnPreferences({
       pageKey: 'BillingRecordList', columns,
-      scope: () => currentUser.value?.id ? `id:${currentUser.value.id}:role:${currentUser.value.role}:view:billing` : '',
-      requiredKeys: ['subject', 'amount', 'feeDetail'], priorityKeys: columnPriorityKeys,
+      scope: billingPreferenceScope,
+      requiredKeys: ['subject', 'amount', 'feeDetail'],
+      priorityKeys: columnPriorityKeys,
+      defaultVisibleKeys: columnPriorityKeys,
+      pinnedEndKeys: ['feeDetail'],
     })
+    useTablePaginationPreferences({
+      pageKey: 'BillingRecordList', scope: billingPreferenceScope, pagination, defaultPageSize: 10,
+    })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'BillingRecordList', scope: billingPreferenceScope, defaultDensity: 'middle',
+    })
+    const selectedBillingIndex = computed(() => selectedBillingRecord.value ? dataSource.value.findIndex(item => item.id === selectedBillingRecord.value.id) : -1)
+    const activeRoute = useRoute()
+    const applyRouteQueryFilters = () => {
+      const q = activeRoute?.query || {}
+      let changed = false
+      if (isAdmin.value && q.userId !== undefined) {
+        const parsed = Number(Array.isArray(q.userId) ? q.userId[0] : q.userId)
+        if (Number.isInteger(parsed) && parsed > 0 && filters.userId !== parsed) { filters.userId = parsed; changed = true }
+      }
+      if (q.requestId !== undefined) {
+        const val = String(Array.isArray(q.requestId) ? q.requestId[0] : q.requestId).trim()
+        if (val && filters.requestId !== val) { filters.requestId = val; changed = true }
+      }
+      if (q.clientIp !== undefined) {
+        const val = String(Array.isArray(q.clientIp) ? q.clientIp[0] : q.clientIp).trim()
+        if (val && filters.clientIp !== val) { filters.clientIp = val; changed = true }
+      }
+      if (q.provider !== undefined) {
+        const val = String(Array.isArray(q.provider) ? q.provider[0] : q.provider).trim()
+        if (val && filters.provider !== val) { filters.provider = val; changed = true }
+      }
+      if (q.type !== undefined) {
+        const val = String(Array.isArray(q.type) ? q.type[0] : q.type).trim()
+        if (val && filters.type !== val) { filters.type = val; changed = true }
+      }
+      return changed
+    }
+    applyRouteQueryFilters()
+    if (activeRoute) {
+      watch(() => [activeRoute.query?.userId, activeRoute.query?.requestId, activeRoute.query?.clientIp, activeRoute.query?.provider, activeRoute.query?.type], () => {
+        if (applyRouteQueryFilters()) {
+          pagination.current = 1
+          instance?.proxy?.handleLoad?.()
+        }
+      })
+    }
     const tableScrollX = computed(() => sumTableColumnWidths(visibleColumns.value))
 
     return {
@@ -776,11 +865,14 @@ export default defineComponent({
       pageTitle,
       pageSubtitle,
       alertMessage,
-      columns, visibleColumns, selectedColumnKeys, columnOptions, columnScopeKey,
-      columnPriorityKeys, setSelectedColumnKeys, resetColumns,
+      columns, visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      columnPriorityKeys, setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, showAllColumns, resetColumns,
+      tableDensity, setTableDensity,
       tableScrollX,
       selectedBillingRecord,
+      selectedBillingIndex,
       billingDetailOpen,
+      openRequestTrace: id => openRequestTraceInspector(id),
       isSubjectExpanded: (id) => subjectExpansion.isExpanded(id, 'subject'),
       toggleSubject: (id) => subjectExpansion.toggle(id, 'subject'),
       buildBillingRecordEffectiveMultiplierText,
@@ -873,7 +965,10 @@ export default defineComponent({
           dataSource.value = Array.isArray(res?.data?.data) ? res.data.data : []
           pagination.total = Number(res?.data?.total || 0)
           pagination.current = Number(res?.data?.page || 1)
-          pagination.pageSize = Number(res?.data?.pageSize || 10)
+          const responseSize = Number(res?.data?.pageSize)
+          if (Number.isInteger(responseSize) && responseSize > 0) {
+            pagination.pageSize = responseSize
+          }
           billingSummary.currentPageAmount = Number(res?.data?.summary?.currentPageAmount || 0)
           billingSummary.currentPageCacheHitRate = res?.data?.summary?.currentPageCacheHitRate ?? null
           deferred = res.data?.summaryDeferred === true
@@ -895,14 +990,15 @@ export default defineComponent({
     },
     handleTableChange(paginationData) {
       const { pagination } = this.billingState
-      pagination.current = paginationData.current
-      pagination.pageSize = paginationData.pageSize
+      const nextSize = Number(paginationData?.pageSize) || pagination.pageSize
+      pagination.current = nextSize !== pagination.pageSize ? 1 : (Number(paginationData?.current) || 1)
+      pagination.pageSize = nextSize
       this.handleLoad()
     },
     handleMobilePageChange(current, pageSize) {
       const { pagination } = this.billingState
-      pagination.current = current
-      pagination.pageSize = pageSize
+      pagination.current = Number(current) || 1
+      pagination.pageSize = Number(pageSize) || pagination.pageSize
       this.handleLoad()
     },
     handleShowFeeDetail(record) {
@@ -911,6 +1007,26 @@ export default defineComponent({
       this.retireStatementEntry()
       this.selectedBillingRecord = record
       this.billingDetailOpen = true
+    },
+    stepBillingDetail(delta) {
+      const idx = this.selectedBillingIndex
+      const next = this.billingState.dataSource.value[idx + delta]
+      if (!next) return
+      this.retireStatementEntry()
+      this.selectedBillingRecord = next
+    },
+    filterByIp(ip) {
+      this.billingState.filters.clientIp = String(ip || '').trim()
+      this.billingState.pagination.current = 1
+      this.handleLoad()
+    },
+    billingAmountSubline(record) {
+      const parts = []
+      const mult = buildBillingRecordEffectiveMultiplierText(record)
+      if (mult && mult !== '-') parts.push(`倍率 ${mult}`)
+      const hit = formatBillingCacheHitRate(record.cacheHitRate)
+      if (hit && hit !== '-') parts.push(`缓存 ${hit}`)
+      return parts.join(' · ')
     },
     formatAmount(value) {
       return formatMoneyValue(value || 0)
@@ -929,8 +1045,12 @@ export default defineComponent({
 .filter-form :deep(.ant-form-item) { margin-bottom: 0; }
 .multiline-cell, .reference-cell, .location-value, .billing-time-cell { white-space: pre-wrap; overflow-wrap: anywhere; }
 .billing-time-cell { font-variant-numeric: tabular-nums; }
-.amount-income { color: var(--console-success, #15803d); }
-.amount-expense { color: var(--console-danger, #c13e41); }
+.amount-income { color: var(--console-success, #15803d); font-variant-numeric: tabular-nums; font-weight: 600; }
+.amount-expense { color: var(--console-danger, #c13e41); font-variant-numeric: tabular-nums; font-weight: 600; }
+.amount-cell-stack, .source-cell-stack { display: flex; flex-direction: column; gap: 2px; }
+.cell-sub-meta { font-size: 11px; line-height: 1.35; color: var(--console-muted); font-variant-numeric: tabular-nums; }
+.table-view-hint { font-size: 12px; color: var(--console-muted); }
+.desktop-billing-table :deep(.billing-row-active > td) { background: var(--console-selected, rgba(22, 119, 255, 0.08)) !important; }
 .filter-range-separator { margin: 0 8px; color: var(--text-muted); }
 .mobile-billing-list, .mobile-billing-pagination { display: none; }
 @media (max-width: 640px) {
