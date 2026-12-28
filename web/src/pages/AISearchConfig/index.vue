@@ -155,10 +155,137 @@
           </a-space>
         </template>
 
+        <div class="billing-strategy-panel" role="region" aria-label="AI 单次模型调用计费策略">
+          <div class="billing-strategy-panel__header">
+            <div>
+              <div class="sub-card-title">单次模型调用计费策略</div>
+              <div class="sub-card-subtitle">支持按模型价格表原价、旧版阶段倍率或保底分段边际递减累进（方案 B）；历史已入库账单不受后续配置变更影响。</div>
+            </div>
+            <a-space wrap>
+              <a-radio-group
+                size="small"
+                button-style="solid"
+                :value="billingEditorMode"
+                aria-label="计费配置编辑模式"
+                v-on="{ 'update:value': aiEntry.bind(switchBillingEditorMode) }"
+              >
+                <a-radio-button value="form">可视化表单</a-radio-button>
+                <a-radio-button value="json">JSON 模式</a-radio-button>
+              </a-radio-group>
+              <a-button size="small" :onClick="aiEntry.bind(copyBillingConfigJson)">复制配置 JSON</a-button>
+            </a-space>
+          </div>
+
+          <div class="billing-strategy-panel__selector" role="radiogroup" aria-label="选择计费策略">
+            <a-radio-group
+              :value="formState.aiBillingStrategy"
+              v-on="{ 'update:value': aiEntry.bind(selectBillingStrategy) }"
+            >
+              <a-radio-button value="disabled">关闭（价格表原价）</a-radio-button>
+              <a-radio-button value="staged">阶段倍率计费（旧版）</a-radio-button>
+              <a-radio-button value="progressive">保底分段累进计费（方案 B）</a-radio-button>
+            </a-radio-group>
+          </div>
+
+          <div v-if="billingEditorMode === 'json'" class="billing-json-editor">
+            <div class="billing-json-editor__toolbar">
+              <label :for="`${sectionIds.pricing}-billingConfigJson`" class="billing-json-editor__label">计费策略 JSON（支持粘贴完整策略对象、纯方案 B 配置或阶段倍率节点数组）</label>
+              <a-space wrap>
+                <a-button size="small" :onClick="aiEntry.bind(syncBillingJsonFromForm)">从表单刷新</a-button>
+                <a-button size="small" type="primary" :onClick="aiEntry.bind(applyBillingConfigJson)">导入并应用 JSON</a-button>
+              </a-space>
+            </div>
+            <a-textarea
+              :id="`${sectionIds.pricing}-billingConfigJson`"
+              :value="billingConfigJsonText"
+              :rows="12"
+              spellcheck="false"
+              class="billing-json-editor__textarea"
+              placeholder="粘贴来自计费调参工作台的 JSON 配置后点击「导入并应用 JSON」"
+              v-on="{ 'update:value': aiEntry.bind(handleBillingJsonInput) }"
+            />
+            <div v-if="billingConfigJsonError" class="hint hint-warning" role="alert">{{ billingConfigJsonError }}</div>
+            <div v-else-if="billingConfigJsonDirty" class="hint">JSON 已修改，点击「导入并应用 JSON」、切回可视化表单或保存配置时将自动校验并同步到表单。</div>
+            <div v-else class="hint">当前 JSON 与可视化表单保持同步；可直接一键复制备份，或粘贴新配置后导入。</div>
+          </div>
+
+          <div v-else-if="formState.aiBillingStrategy === 'progressive'" class="progressive-billing-editor">
+            <div class="progressive-billing-editor__header">
+              <div>
+                <div class="sub-card-title">保底起步价与分段边际递减表（方案 B）</div>
+                <div class="sub-card-subtitle">以单次模型调用基础 Token 费（已含输入/输出/缓存权重及模型行倍率）分段累进：总费 = 保底起步价 + Σ(档位基础费增量 × 边际倍率)。</div>
+              </div>
+              <a-space wrap>
+                <a-button size="small" :onClick="aiEntry.bind(resetProgressiveBillingConfig)">恢复默认 7 档</a-button>
+                <a-button size="small" type="primary" :onClick="aiEntry.bind(addProgressiveBillingTier)">新增档位</a-button>
+              </a-space>
+            </div>
+            <div class="progressive-min-fee-row">
+              <label :for="`${sectionIds.pricing}-progressiveMinFee`" class="progressive-min-fee-row__label">单次保底起步价（元）</label>
+              <a-input-number
+                :id="`${sectionIds.pricing}-progressiveMinFee`"
+                :value="formState.progressiveBillingConfig.minFee"
+                :min="0"
+                :max="1000000"
+                :precision="6"
+                :step="0.001"
+                style="width: 180px"
+                v-on="{ 'update:value': aiEntry.bind(updateProgressiveMinFee) }"
+              />
+              <span class="progressive-min-fee-row__hint">仅对有实际 Token 用量且基础费 &gt; 0 的已定价模型响应生效；零用量、未定价模型及非模型工具不收取保底价。</span>
+            </div>
+            <ConsoleTableShell label="分段边际递减累进表"><a-table
+              bordered
+              size="small"
+              :row-key="progressiveTierRowKey"
+              :pagination="false"
+              :data-source="formState.progressiveBillingConfig.tiers"
+              :columns="progressiveTierColumns"
+              table-layout="fixed"
+              :scroll="{ x: sumTableColumnWidths(progressiveTierColumns) }"
+            >
+              <template #bodyCell="{ column, record, index }">
+                <a-input-number
+                  v-if="column.key === 'baseAmount'"
+                  :value="record.baseAmount"
+                  :disabled="index === 0"
+                  :min="0"
+                  :max="1000000"
+                  :precision="6"
+                  :step="0.003"
+                  style="width: 150px"
+                  v-on="{ 'update:value': aiEntry.bind(value => record.baseAmount = value) }"
+                />
+                <span v-else-if="column.key === 'equivTokens'" class="progressive-tier-preview">{{ formatEquivInputTokens(record.baseAmount) }}</span>
+                <a-input-number
+                  v-else-if="column.key === 'marginalMultiplier'"
+                  :value="record.marginalMultiplier"
+                  :min="0.000001"
+                  :max="1000000"
+                  :precision="6"
+                  :step="0.05"
+                  style="width: 140px"
+                  v-on="{ 'update:value': aiEntry.bind(value => record.marginalMultiplier = value) }"
+                />
+                <span v-else-if="column.key === 'startTotal'" class="progressive-tier-preview">¥ {{ formatProgressivePreviewAmount(progressiveTierStartAmounts[index]) }}</span>
+                <a-button
+                  v-else-if="column.key === 'action'"
+                  type="link"
+                  danger
+                  :disabled="index === 0 || formState.progressiveBillingConfig.tiers.length <= 1"
+                  :onClick="aiEntry.bind(removeProgressiveBillingTier, index)"
+                >删除</a-button>
+              </template>
+            </a-table></ConsoleTableShell>
+            <div v-if="progressiveBillingError" class="hint hint-warning" role="alert">{{ progressiveBillingError }}；修正后再保存。</div>
+            <div v-else class="hint">至少保留首个 0 元基础费档位；后续起始基础费必须严格递增，边际倍率必须大于 0 且单调不增，确保总费用严格递增且大 Token 增速逐步放缓。</div>
+          </div>
+        </div>
+
         <a-form class="staged-billing-settings" :label-col="labelCol" :wrapper-col="wrapperCol">
           <a-form-item label="启用阶段计费" :html-for="`${sectionIds.pricing}-enableAIStagedTokenBilling`">
             <a-switch :id="`${sectionIds.pricing}-enableAIStagedTokenBilling`" :checked="formState.enableAIStagedTokenBilling" v-on="{ 'update:checked': aiEntry.bind(value => formState.enableAIStagedTokenBilling = value) }" />
-            <div class="hint">按每次实际上游模型响应的总 token 数应用阶段倍率；具体阈值和倍率以你下方配置的阶段表为准。关闭时保持现有价格表计费。</div>
+            <div class="hint">按每次实际上游模型响应的总 token 数应用阶段倍率；具体阈值和倍率以你下方配置的阶段表为准。若已切换为「保底分段累进计费（方案 B）」，此开关自动关闭。</div>
           </a-form-item>
           <a-form-item label="平滑变化倍率" :html-for="`${sectionIds.pricing}-smoothAIStagedTokenMultiplier`">
             <a-switch :id="`${sectionIds.pricing}-smoothAIStagedTokenMultiplier`"
@@ -169,7 +296,7 @@
           </a-form-item>
         </a-form>
 
-        <div class="staged-points-editor">
+        <div v-if="billingEditorMode === 'form' && formState.aiBillingStrategy !== 'progressive'" class="staged-points-editor">
           <div class="staged-points-editor__header">
             <div>
               <div class="sub-card-title">阶段倍率价格表</div>
@@ -283,6 +410,21 @@ import {
   getStagedMultiplierPointsError,
   insertStagedMultiplierPoint,
 } from '@/utils/aiStagedMultiplierHelpers.mjs';
+import {
+  AI_BILLING_STRATEGY_DISABLED,
+  AI_BILLING_STRATEGY_STAGED,
+  AI_BILLING_STRATEGY_PROGRESSIVE,
+  DEFAULT_AI_PROGRESSIVE_BILLING_CONFIG,
+  resolveAIBillingStrategy,
+  cloneProgressiveBillingConfig,
+  getProgressiveBillingConfigError,
+  insertProgressiveBillingTier,
+  createProgressiveTierRowKey,
+  calculateProgressiveTierStartAmounts,
+  formatProgressivePreviewAmount,
+  serializeAIBillingConfigJson,
+  parseAIBillingConfigJson,
+} from '@/utils/aiProgressiveBillingHelpers.mjs';
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import AIModelPriceTable from './AIModelPriceTable.vue';
 import AIModelPriceEditorModal from './AIModelPriceEditorModal.vue';
@@ -427,10 +569,27 @@ export default defineComponent({
       webReadPricePerCall: 0,
       imageOCREnabled: false,
       imageOCRPricePerCall: 0,
+      aiBillingStrategy: AI_BILLING_STRATEGY_DISABLED,
       enableAIStagedTokenBilling: false,
       smoothAIStagedTokenMultiplier: false,
       stagedTokenMultiplierPoints: DEFAULT_AI_STAGED_TOKEN_MULTIPLIER_POINTS.map(point => ({ ...point, tokens: String(point.tokens) })),
+      progressiveBillingConfig: cloneProgressiveBillingConfig(DEFAULT_AI_PROGRESSIVE_BILLING_CONFIG),
     })
+
+    const billingEditorMode = ref('form')
+    const billingConfigJsonText = ref('')
+    const billingConfigJsonDirty = ref(false)
+    const billingConfigJsonError = ref('')
+
+    watch(() => formState.enableAIStagedTokenBilling, enabled => {
+      if (enabled) {
+        if (formState.aiBillingStrategy !== AI_BILLING_STRATEGY_STAGED) {
+          formState.aiBillingStrategy = AI_BILLING_STRATEGY_STAGED
+        }
+      } else if (formState.aiBillingStrategy === AI_BILLING_STRATEGY_STAGED) {
+        formState.aiBillingStrategy = AI_BILLING_STRATEGY_DISABLED
+      }
+    }, { flush: 'sync' })
 
     const initialConfigSnapshot = JSON.stringify(formState)
     const { currentConfigSnapshot, savedConfigSnapshot, hasUnsavedChanges, requestRouteLeave, cancelPendingLeave } = useUnsavedDraft(formState, { focusTriggerAfterClose: false })
@@ -611,6 +770,9 @@ export default defineComponent({
     })
     const stagedPointError = computed(() => getStagedMultiplierPointsError(formState.stagedTokenMultiplierPoints))
     const stagedPointRowKey = createStagedPointRowKey()
+    const progressiveBillingError = computed(() => getProgressiveBillingConfigError(formState.progressiveBillingConfig))
+    const progressiveTierRowKey = createProgressiveTierRowKey()
+    const progressiveTierStartAmounts = computed(() => calculateProgressiveTierStartAmounts(formState.progressiveBillingConfig))
 
     const usageRows = computed(() => normalizeUsageRows(usageInfo.value))
     const searchUsageRows = computed(() => usageRows.value.filter(item => /\/search\/(?:aggregate|engines)(?:\/|$)/i.test(item.path) && item.count > 0))
@@ -679,6 +841,13 @@ export default defineComponent({
       { title: '倍率', dataIndex: 'multiplier', key: 'multiplier', width: 190 },
       { title: '操作', dataIndex: 'action', key: 'action', width: 90 },
     ]
+    const progressiveTierColumns = [
+      { title: '起始基础费（元）', dataIndex: 'baseAmount', key: 'baseAmount', width: 180 },
+      { title: '参考等效输入 Token', dataIndex: 'equivTokens', key: 'equivTokens', width: 160 },
+      { title: '边际倍率', dataIndex: 'marginalMultiplier', key: 'marginalMultiplier', width: 170 },
+      { title: '档位起点总价', dataIndex: 'startTotal', key: 'startTotal', width: 130 },
+      { title: '操作', dataIndex: 'action', key: 'action', width: 80 },
+    ]
 
     const loadConfig = (expectedSnapshot = currentConfigSnapshot.value) => {
       if (!canReadPrices()) return
@@ -709,14 +878,25 @@ export default defineComponent({
           nextForm.webReadPricePerCall = Number(data.webReadPricePerCall ?? 0)
           nextForm.imageOCREnabled = data.imageOCREnabled === true
           nextForm.imageOCRPricePerCall = Number(data.imageOCRPricePerCall ?? 0)
+          nextForm.aiBillingStrategy = resolveAIBillingStrategy(data)
           nextForm.enableAIStagedTokenBilling = !!data.enableAIStagedTokenBilling
+          if (nextForm.aiBillingStrategy === AI_BILLING_STRATEGY_PROGRESSIVE) {
+            nextForm.enableAIStagedTokenBilling = false
+          }
           nextForm.smoothAIStagedTokenMultiplier = !!data.smoothAIStagedTokenMultiplier
           nextForm.stagedTokenMultiplierPoints = Array.isArray(data.stagedTokenMultiplierPoints) && data.stagedTokenMultiplierPoints.length
             ? data.stagedTokenMultiplierPoints.map(point => ({ tokens: String(point.tokens ?? 0), multiplier: Number(point.multiplier ?? 1) }))
             : DEFAULT_AI_STAGED_TOKEN_MULTIPLIER_POINTS.map(point => ({ ...point, tokens: String(point.tokens) }))
+          nextForm.progressiveBillingConfig = cloneProgressiveBillingConfig(data.progressiveBillingConfig)
           savedCompressionOrder.value = [...nextForm.contextCompressionOrder]
           savedConfigSnapshot.value = JSON.stringify(nextForm)
-          if (currentConfigSnapshot.value === expectedSnapshot) Object.assign(formState, nextForm)
+          if (currentConfigSnapshot.value === expectedSnapshot) {
+            Object.assign(formState, nextForm)
+            if (billingEditorMode.value === 'json' && !billingConfigJsonDirty.value) {
+              billingConfigJsonText.value = serializeAIBillingConfigJson(formState)
+              billingConfigJsonError.value = ''
+            }
+          }
           pageNeedsConfigRead.value = false
           configReadFailure.value = null
         } else {
@@ -865,6 +1045,10 @@ export default defineComponent({
       configReadContext.value += 1
       configReadFailure.value = null
       Object.assign(formState, JSON.parse(initialConfigSnapshot))
+      billingEditorMode.value = 'form'
+      billingConfigJsonText.value = ''
+      billingConfigJsonDirty.value = false
+      billingConfigJsonError.value = ''
       savedCompressionOrder.value = [...formState.contextCompressionOrder]
       savedConfigSnapshot.value = currentConfigSnapshot.value
       pageNeedsConfigRead.value = true
@@ -928,6 +1112,14 @@ export default defineComponent({
       stagedPointColumns,
       stagedPointError,
       stagedPointRowKey,
+      progressiveTierColumns,
+      progressiveBillingError,
+      progressiveTierRowKey,
+      progressiveTierStartAmounts,
+      billingEditorMode,
+      billingConfigJsonText,
+      billingConfigJsonDirty,
+      billingConfigJsonError,
       pricingGaps,
       pricingKnown,
       isModelPriced,
@@ -953,7 +1145,7 @@ export default defineComponent({
         this.loadAIModelPrices()
         this.loadAIOCRCacheStatus()
       }
-      if (!this.hasUnsavedChanges) { refresh(); return }
+      if (!this.hasUnsavedChanges && !this.billingConfigJsonDirty) { refresh(); return }
       this.openAIConfirmation({
         title: '有未保存的更改，确认刷新？', content: '刷新将放弃当前未保存的编辑，并重新加载配置和模型价格。',
         okText: '放弃并刷新', cancelText: '保留编辑', onOk: refresh,
@@ -1010,9 +1202,19 @@ export default defineComponent({
       if (!this.canUseConfigActions() || this.saving) return
       const owns = typeof expectedOwner === 'function' ? expectedOwner : this.captureAIPageOwner()
       if (!owns() || (expectedSnapshot !== undefined && this.currentConfigSnapshot !== expectedSnapshot)) return
+      if (this.billingEditorMode === 'json' && this.billingConfigJsonDirty) {
+        if (!this.applyBillingConfigJson({ silentSuccess: true })) {
+          return
+        }
+      }
       const stagedPointError = getStagedMultiplierPointsError(this.formState.stagedTokenMultiplierPoints)
       if (stagedPointError) {
         message.error(stagedPointError)
+        return
+      }
+      const progressiveError = getProgressiveBillingConfigError(this.formState.progressiveBillingConfig)
+      if (progressiveError) {
+        message.error(progressiveError)
         return
       }
       const maxAISearchModelCalls = Number(this.formState.maxAISearchModelCalls)
@@ -1124,6 +1326,125 @@ export default defineComponent({
       if (!this.canUseAIPage()) return
       this.formState.stagedTokenMultiplierPoints = DEFAULT_AI_STAGED_TOKEN_MULTIPLIER_POINTS.map(point => ({ ...point, tokens: String(point.tokens) }))
     },
+    selectBillingStrategy(strategy) {
+      if (!this.canUseAIPage()) return
+      const normalized = resolveAIBillingStrategy({ aiBillingStrategy: strategy })
+      this.formState.aiBillingStrategy = normalized
+      this.formState.enableAIStagedTokenBilling = normalized === AI_BILLING_STRATEGY_STAGED
+      if (this.billingEditorMode === 'json') {
+        this.billingConfigJsonText = serializeAIBillingConfigJson(this.formState)
+        this.billingConfigJsonDirty = false
+        this.billingConfigJsonError = ''
+      }
+    },
+    switchBillingEditorMode(mode) {
+      if (!this.canUseAIPage()) return
+      if (mode === 'json') {
+        this.billingConfigJsonText = serializeAIBillingConfigJson(this.formState)
+        this.billingConfigJsonDirty = false
+        this.billingConfigJsonError = ''
+        this.billingEditorMode = 'json'
+        return
+      }
+      if (this.billingEditorMode === 'json' && this.billingConfigJsonDirty) {
+        if (!this.applyBillingConfigJson({ silentSuccess: true })) {
+          return
+        }
+      }
+      this.billingConfigJsonError = ''
+      this.billingEditorMode = 'form'
+    },
+    handleBillingJsonInput(value) {
+      if (!this.canUseAIPage()) return
+      this.billingConfigJsonText = String(value ?? '')
+      this.billingConfigJsonDirty = true
+      const result = parseAIBillingConfigJson(this.billingConfigJsonText, this.formState)
+      this.billingConfigJsonError = result.ok ? '' : result.error
+    },
+    syncBillingJsonFromForm() {
+      if (!this.canUseAIPage()) return
+      this.billingConfigJsonText = serializeAIBillingConfigJson(this.formState)
+      this.billingConfigJsonDirty = false
+      this.billingConfigJsonError = ''
+    },
+    applyBillingConfigJson(options = {}) {
+      if (!this.canUseAIPage()) return false
+      const result = parseAIBillingConfigJson(this.billingConfigJsonText, this.formState)
+      if (!result.ok) {
+        this.billingConfigJsonError = result.error
+        message.error(result.error)
+        return false
+      }
+      const { patch } = result
+      this.formState.aiBillingStrategy = patch.aiBillingStrategy
+      this.formState.enableAIStagedTokenBilling = patch.enableAIStagedTokenBilling
+      if (patch.progressiveBillingConfig) {
+        this.formState.progressiveBillingConfig = cloneProgressiveBillingConfig(patch.progressiveBillingConfig)
+      }
+      if (typeof patch.smoothAIStagedTokenMultiplier === 'boolean') {
+        this.formState.smoothAIStagedTokenMultiplier = patch.smoothAIStagedTokenMultiplier
+      }
+      if (patch.stagedTokenMultiplierPoints) {
+        this.formState.stagedTokenMultiplierPoints = patch.stagedTokenMultiplierPoints
+      }
+      this.billingConfigJsonText = serializeAIBillingConfigJson(this.formState)
+      this.billingConfigJsonDirty = false
+      this.billingConfigJsonError = ''
+      if (!options?.silentSuccess) {
+        message.success('已导入 JSON 计费配置，点击「保存配置」生效')
+      }
+      return true
+    },
+    async copyBillingConfigJson() {
+      if (!this.canUseAIPage()) return
+      if (this.billingEditorMode === 'json' && this.billingConfigJsonDirty) {
+        if (!this.applyBillingConfigJson({ silentSuccess: true })) {
+          return
+        }
+      }
+      const payload = serializeAIBillingConfigJson(this.formState)
+      try {
+        if (navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(payload)
+          message.success('已复制当前计费配置 JSON')
+          return
+        }
+        message.warning('当前浏览器不支持自动复制，请切换至 JSON 模式手动复制')
+      } catch {
+        message.warning('复制失败，请切换至 JSON 模式手动复制')
+      }
+    },
+    updateProgressiveMinFee(value) {
+      if (!this.canUseAIPage()) return
+      this.formState.progressiveBillingConfig.minFee = value
+    },
+    addProgressiveBillingTier() {
+      if (!this.canUseAIPage()) return
+      this.formState.progressiveBillingConfig.tiers = insertProgressiveBillingTier(this.formState.progressiveBillingConfig.tiers)
+    },
+    removeProgressiveBillingTier(index) {
+      if (!this.canUseAIPage()) return
+      if (index === 0) {
+        message.warning('首个 0 元基础费档位不能删除')
+        return
+      }
+      if (this.formState.progressiveBillingConfig.tiers.length <= 1) {
+        message.warning('分段边际累进配置至少需要保留首个 0 元基础费档位')
+        return
+      }
+      this.formState.progressiveBillingConfig.tiers.splice(index, 1)
+    },
+    resetProgressiveBillingConfig() {
+      if (!this.canUseAIPage()) return
+      this.formState.progressiveBillingConfig = cloneProgressiveBillingConfig(DEFAULT_AI_PROGRESSIVE_BILLING_CONFIG)
+    },
+    formatEquivInputTokens(baseAmount) {
+      const value = Number(baseAmount)
+      if (!Number.isFinite(value) || value < 0) return '-'
+      const tokens = Math.round((value * 1_000_000) / 2)
+      return `${tokens.toLocaleString('zh-CN')} Token`
+    },
+    formatProgressivePreviewAmount,
     handleOpenTestDialog() {
       if (!this.canUseConfigActions()) return
       this.testModalVisible = true
@@ -1313,6 +1634,18 @@ export default defineComponent({
 .staged-points-editor__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .staged-points-editor__header > div { flex: 1 1 320px; min-width: 0; }
 .staged-points-editor__header :deep(.ant-space) { flex-wrap: wrap; }
+.billing-strategy-panel { margin: 12px 0 20px; padding: 16px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted, #f8faf9); display: grid; gap: 14px; }
+.billing-strategy-panel__header, .progressive-billing-editor__header, .billing-json-editor__toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.billing-strategy-panel__header > div, .progressive-billing-editor__header > div { flex: 1 1 320px; min-width: 0; }
+.billing-strategy-panel__selector :deep(.ant-radio-group) { display: flex; flex-wrap: wrap; gap: 8px 0; }
+.billing-json-editor { display: grid; gap: 8px; }
+.billing-json-editor__label { color: var(--console-text); font-size: 13px; font-weight: 500; }
+.billing-json-editor__textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
+.progressive-billing-editor { display: grid; gap: 12px; }
+.progressive-min-fee-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.progressive-min-fee-row__label { color: var(--console-text); font-size: 13px; font-weight: 500; white-space: nowrap; }
+.progressive-min-fee-row__hint { color: var(--console-muted); font-size: 12px; flex: 1 1 260px; }
+.progressive-tier-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: var(--console-muted); font-size: 12px; }
 .sub-card-title { color: var(--console-text); font-size: 15px; font-weight: 600; }
 .sub-card-subtitle { margin-top: 6px; color: var(--console-muted); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 @media (max-width: 768px) { .ocr-cache-grid { grid-template-columns: minmax(0, 1fr); } .staged-billing-settings :deep(.ant-form-item) { display: block; } .staged-billing-settings :deep(.ant-form-item-label) { width: 100% !important; text-align: left; } .staged-billing-settings :deep(.ant-form-item-control) { max-width: 100%; } }

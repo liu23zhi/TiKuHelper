@@ -92,6 +92,39 @@ test('administrator detail retains each original round and requires explicit sta
   assert.equal(sample.feeDetails[0].detail, 'model=gpt-6.1-sol;finalMultiplier=2.06;totalTokens=5949')
 })
 
+test('administrator detail explains progressive billing breakdown while personal scope still hides internals', () => {
+  const progressiveSample = {
+    id: 99,
+    type: 'normal_search',
+    direction: 'expense',
+    subject: '搜索答案，题目：累进测试',
+    searchMode: 'normal',
+    effectiveMultiplier: '9.2189x',
+    amount: 0.028505,
+    showInStatement: true,
+    feeDetails: [{
+      provider: 'ai',
+      category: 'AI模型调用',
+      callIndex: 1,
+      amount: 0.028505,
+      cacheHitRate: 0.5,
+      detail: 'model=gpt-6.1-sol；totalTokens=1470；finalMultiplier=9.2189；billingMode=progressive；baseAmount=0.003092；minFee=0.022000；progressiveAmount=0.006505',
+    }],
+  }
+  const adminView = billingHelpers.buildBillingDetailViewModel(progressiveSample, { viewerScope: 'admin' })
+  assert.deepEqual(adminView.items[0].metadata, [
+    { label: '模型', value: 'gpt-6.1-sol' },
+    { label: '计费方式', value: '保底分段累进' },
+    { label: '基础费', value: '¥ 0.003092' },
+    { label: '计费构成', value: '保底 ¥ 0.022 + 累进 ¥ 0.006505' },
+    { label: '等效倍率', value: '9.22x' },
+    { label: 'Token数量', value: '1,470' },
+    { label: '缓存命中率', value: '50%' },
+  ])
+  const personalView = billingHelpers.buildBillingDetailViewModel(progressiveSample, { viewerScope: 'self' })
+  assert.deepEqual(personalView.items[0].metadata, [])
+})
+
 test('administrator model calls distinguish zero cache usage from historical missing input splits', () => {
   const record = { ...sample, feeDetails: [
     { ...sample.feeDetails[0], cacheHitRate: 0 },

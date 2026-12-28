@@ -166,9 +166,11 @@ type AISearchConfigView struct {
 	ImageOCREnabled                  bool                           `json:"imageOCREnabled"`
 	ImageOCRPricePerCall             float64                        `json:"imageOCRPricePerCall"`
 	TikuSearchPricePerCall           float64                        `json:"tiku_search_price_per_call"`
+	AIBillingStrategy                string                         `json:"aiBillingStrategy"`
 	EnableAIStagedTokenBilling       bool                           `json:"enableAIStagedTokenBilling"`
 	SmoothAIStagedTokenMultiplier    bool                           `json:"smoothAIStagedTokenMultiplier"`
 	StagedTokenMultiplierPoints      []AIStagedTokenMultiplierPoint `json:"stagedTokenMultiplierPoints"`
+	ProgressiveBillingConfig         AIProgressiveBillingConfig     `json:"progressiveBillingConfig"`
 	ContextCompressionEnabled        bool                           `json:"contextCompressionEnabled"`
 	UseRemoteContextCompression      bool                           `json:"useRemoteContextCompression"`
 	ContextCompressionTriggerPercent int                            `json:"contextCompressionTriggerPercent"`
@@ -197,9 +199,11 @@ type UpdateAISearchConfigInput struct {
 	ImageOCREnabled                  *bool                           `json:"imageOCREnabled,omitempty"`
 	ImageOCRPricePerCall             *float64                        `json:"imageOCRPricePerCall,omitempty"`
 	TikuSearchPricePerCall           *float64                        `json:"tiku_search_price_per_call,omitempty"`
+	AIBillingStrategy                *string                         `json:"aiBillingStrategy,omitempty"`
 	EnableAIStagedTokenBilling       *bool                           `json:"enableAIStagedTokenBilling,omitempty"`
 	SmoothAIStagedTokenMultiplier    *bool                           `json:"smoothAIStagedTokenMultiplier,omitempty"`
 	StagedTokenMultiplierPoints      *[]AIStagedTokenMultiplierPoint `json:"stagedTokenMultiplierPoints,omitempty"`
+	ProgressiveBillingConfig         *AIProgressiveBillingConfig     `json:"progressiveBillingConfig,omitempty"`
 	ContextCompressionEnabled        *bool                           `json:"contextCompressionEnabled,omitempty"`
 	UseRemoteContextCompression      *bool                           `json:"useRemoteContextCompression,omitempty"`
 	ContextCompressionTriggerPercent *int                            `json:"contextCompressionTriggerPercent,omitempty"`
@@ -339,9 +343,11 @@ func GetAISearchConfigWithDB(db *gorm.DB) (AISearchConfigView, error) {
 			ImageOCREnabled:                  getBoolSystemSetting(db, ImageOCREnabledSettingKey),
 			ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
 			TikuSearchPricePerCall:           getAILocalLookupPrice(db),
+			AIBillingStrategy:                stagedBilling.EffectiveStrategy(),
 			EnableAIStagedTokenBilling:       stagedBilling.Enabled,
 			SmoothAIStagedTokenMultiplier:    stagedBilling.SmoothFactor,
 			StagedTokenMultiplierPoints:      cloneAIStagedTokenMultiplierPoints(stagedBilling.MultiplierPoints),
+			ProgressiveBillingConfig:         CloneAIProgressiveBillingConfig(stagedBilling.Progressive),
 			ContextCompressionEnabled:        compression.Enabled,
 			UseRemoteContextCompression:      compression.UseRemote,
 			ContextCompressionTriggerPercent: compression.TriggerPercent,
@@ -383,6 +389,21 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 	if preserveKey && endpoint != normalizeAISearchBaseURL(config.BaseURL) && !sameAISearchEndpoint(endpoint, config.BaseURL, true) {
 		return AISearchConfigView{}, ErrAISearchEndpointKey
 	}
+	if input.AIBillingStrategy != nil {
+		if _, err := NormalizeAIBillingStrategy(*input.AIBillingStrategy); err != nil {
+			return AISearchConfigView{}, err
+		}
+	}
+	if input.StagedTokenMultiplierPoints != nil {
+		if _, err := NormalizeAIStagedTokenMultiplierPoints(*input.StagedTokenMultiplierPoints); err != nil {
+			return AISearchConfigView{}, err
+		}
+	}
+	if input.ProgressiveBillingConfig != nil {
+		if _, err := NormalizeAIProgressiveBillingConfig(*input.ProgressiveBillingConfig); err != nil {
+			return AISearchConfigView{}, err
+		}
+	}
 	if input.WebReadPricePerCall != nil {
 		if err := SetWebReadPricePerCallWithDB(db, *input.WebReadPricePerCall); err != nil {
 			return AISearchConfigView{}, err
@@ -395,7 +416,14 @@ func UpdateAISearchConfigWithDB(db *gorm.DB, input UpdateAISearchConfigInput) (A
 	}
 	// Legacy AI payloads may still contain tiku_search_price_per_call. The
 	// authoritative local tariff is now maintained in default account config.
-	if err := SetAIStagedTokenBillingSettingsWithDB(db, input.EnableAIStagedTokenBilling, input.SmoothAIStagedTokenMultiplier, input.StagedTokenMultiplierPoints); err != nil {
+	if err := SetAIBillingSettingsWithDB(
+		db,
+		input.AIBillingStrategy,
+		input.EnableAIStagedTokenBilling,
+		input.SmoothAIStagedTokenMultiplier,
+		input.StagedTokenMultiplierPoints,
+		input.ProgressiveBillingConfig,
+	); err != nil {
 		return AISearchConfigView{}, err
 	}
 
@@ -634,9 +662,11 @@ func buildAISearchConfigView(db *gorm.DB, config entity.AISearchConfig) (AISearc
 		ImageOCREnabled:                  getBoolSystemSetting(db, ImageOCREnabledSettingKey),
 		ImageOCRPricePerCall:             GetImageOCRPricePerCallWithDB(db),
 		TikuSearchPricePerCall:           getAILocalLookupPrice(db),
+		AIBillingStrategy:                stagedBilling.EffectiveStrategy(),
 		EnableAIStagedTokenBilling:       stagedBilling.Enabled,
 		SmoothAIStagedTokenMultiplier:    stagedBilling.SmoothFactor,
 		StagedTokenMultiplierPoints:      cloneAIStagedTokenMultiplierPoints(stagedBilling.MultiplierPoints),
+		ProgressiveBillingConfig:         CloneAIProgressiveBillingConfig(stagedBilling.Progressive),
 		ContextCompressionEnabled:        compression.Enabled,
 		UseRemoteContextCompression:      compression.UseRemote,
 		ContextCompressionTriggerPercent: compression.TriggerPercent,

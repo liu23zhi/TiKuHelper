@@ -493,6 +493,10 @@ function buildBillingRecordFeeItemMeta(item, options = {}) {
   if ((item?.provider === 'ai' || item?.category === 'AI模型调用') && showAIModelMeta) {
     const meta = []
     const model = readBillingRecordFeeField(fields, ['model', '模型'])
+    const billingMode = readBillingRecordFeeField(fields, ['billingMode', '计费方式'])
+    const baseAmountRaw = readBillingRecordFeeField(fields, ['baseAmount', '基础费'])
+    const minFeeRaw = readBillingRecordFeeField(fields, ['minFee', '保底费'])
+    const progressiveRaw = readBillingRecordFeeField(fields, ['progressiveAmount', '累进费'])
     const multiplier = formatBillingRecordFeeMultiplier(
       readBillingRecordFeeField(fields, ['finalMultiplier', '最终倍率', 'multiplier']),
     )
@@ -500,7 +504,21 @@ function buildBillingRecordFeeItemMeta(item, options = {}) {
       readBillingRecordFeeField(fields, ['totalTokens', 'Token数量', 'Token 数量', 'tokens']),
     )
     if (model) meta.push({ label: '模型', value: model })
-    if (multiplier) meta.push({ label: '最终倍率', value: multiplier })
+    if (billingMode === 'progressive') {
+      meta.push({ label: '计费方式', value: '保底分段累进' })
+      const baseNum = Number(baseAmountRaw)
+      if (baseAmountRaw && Number.isFinite(baseNum)) {
+        meta.push({ label: '基础费', value: `¥ ${formatMoneyValue(baseNum)}` })
+      }
+      const minNum = Number(minFeeRaw)
+      const progNum = Number(progressiveRaw)
+      if (minFeeRaw && progressiveRaw && Number.isFinite(minNum) && Number.isFinite(progNum)) {
+        meta.push({ label: '计费构成', value: `保底 ¥ ${formatMoneyValue(minNum)} + 累进 ¥ ${formatMoneyValue(progNum)}` })
+      }
+      if (multiplier) meta.push({ label: '等效倍率', value: multiplier })
+    } else if (multiplier) {
+      meta.push({ label: '最终倍率', value: multiplier })
+    }
     if (tokens) meta.push({ label: 'Token数量', value: tokens })
     meta.push({ label: '缓存命中率', value: formatBillingCacheHitRate(item?.cacheHitRate) })
     return meta

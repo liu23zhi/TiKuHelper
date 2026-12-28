@@ -210,7 +210,7 @@ func UpdateAISearchConfig(c *gin.Context) {
 
 	config, err := updateAISearchConfig(input)
 	if err != nil {
-		if errors.Is(err, service.ErrAIContextCompressionSettingsInvalid) || errors.Is(err, service.ErrInvalidAISearchCount) || errors.Is(err, service.ErrAISearchEndpointKey) {
+		if errors.Is(err, service.ErrAIContextCompressionSettingsInvalid) || errors.Is(err, service.ErrInvalidAISearchCount) || errors.Is(err, service.ErrAISearchEndpointKey) || errors.Is(err, service.ErrAIBillingSettingsInvalid) {
 			c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 			return
 		}

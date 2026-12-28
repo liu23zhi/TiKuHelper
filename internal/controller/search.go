@@ -1597,7 +1597,7 @@ func resolveCompletedAIBillingCharge(db *gorm.DB, resolved resolvedSearchRequest
 	cacheWriteTokens := usage.CacheWriteTokens
 	outputTokens := usage.OutputTokens
 	totalTokens := usage.TotalTokens
-	if len(usage.ModelCalls) > 0 && (stageSettings.Enabled || (inputTokens == 0 && outputTokens == 0 && totalTokens == 0)) {
+	if len(usage.ModelCalls) > 0 && (stageSettings.EffectiveStrategy() != service.AIBillingStrategyDisabled || (inputTokens == 0 && outputTokens == 0 && totalTokens == 0)) {
 		inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, totalTokens = sumAIModelCallUsage(usage.ModelCalls)
 		snapshotUsage.InputTokens = inputTokens
 		snapshotUsage.CachedInputTokens = cachedInputTokens
@@ -1674,8 +1674,10 @@ func buildUnpricedAIModelBillingSnapshot(resolved resolvedSearchRequestContext, 
 }
 
 func appendAIStagedBillingSnapshot(snapshot string, settings service.AIStagedTokenBillingSettings, billing aiStagedTokenBillingResult, baseAmount float64, amount float64, matched bool) string {
+	strategy := settings.EffectiveStrategy()
 	parts := []string{
-		fmt.Sprintf("stageBillingEnabled=%t", settings.Enabled),
+		"aiBillingStrategy=" + strategy,
+		fmt.Sprintf("stageBillingEnabled=%t", strategy == service.AIBillingStrategyStaged),
 		fmt.Sprintf("stageBillingSmooth=%t", settings.SmoothFactor),
 		"stageBillingMode=" + aiStagedTokenBillingMode(settings),
 		fmt.Sprintf("stageBillingPriceMatched=%t", matched),
@@ -1683,6 +1685,16 @@ func appendAIStagedBillingSnapshot(snapshot string, settings service.AIStagedTok
 		fmt.Sprintf("stageBillingBaseAmount=%.6f", baseAmount),
 		fmt.Sprintf("stageBillingFinalAmount=%.6f", amount),
 		"stageBillingMultipliers=" + url.QueryEscape(formatAIStagedBillingMultiplierSummary(billing)),
+	}
+	if strategy == service.AIBillingStrategyProgressive {
+		normalized, err := service.NormalizeAIProgressiveBillingConfig(settings.Progressive)
+		if err != nil {
+			normalized = service.DefaultAIProgressiveBillingConfig()
+		}
+		parts = append(parts,
+			fmt.Sprintf("progressiveMinFee=%.6f", normalized.MinFee),
+			"progressiveTiers="+url.QueryEscape(formatAIProgressiveTiersSnapshot(normalized)),
+		)
 	}
 	for index, call := range billing.Calls {
 		if index >= 20 {
@@ -1704,6 +1716,13 @@ func appendAIStagedBillingSnapshot(snapshot string, settings service.AIStagedTok
 			fmt.Sprintf("totalTokens=%d", call.TotalTokens),
 			fmt.Sprintf("baseAmount=%.6f", call.BaseAmount),
 			fmt.Sprintf("amount=%.6f", call.Amount),
+		}
+		if call.Applicable && call.BillingMode == service.AIBillingStrategyProgressive {
+			callParts = append(callParts,
+				"billingMode="+service.AIBillingStrategyProgressive,
+				fmt.Sprintf("minFee=%.6f", call.MinFee),
+				fmt.Sprintf("progressiveAmount=%.6f", call.ProgressiveAmount),
+			)
 		}
 		if call.Applicable {
 			callParts = append(callParts,

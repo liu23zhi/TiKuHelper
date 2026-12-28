@@ -872,10 +872,17 @@ func buildAIModelFeeDetails(snapshot string, providerLabel string) []BillingReco
 		if parsed, parseErr := strconv.Atoi(fields["feeSequence"]); parseErr == nil && parsed > 0 {
 			sequence = parsed
 		}
-		parts := make([]string, 0, 6)
+		parts := make([]string, 0, 10)
 		for _, key := range []string{"model", "round", "attempt", "totalTokens", "stageMultiplier", "finalMultiplier"} {
 			if value := strings.TrimSpace(fields[key]); value != "" && value != "na" {
 				parts = append(parts, key+"="+value)
+			}
+		}
+		if strings.TrimSpace(fields["billingMode"]) == AIBillingStrategyProgressive {
+			for _, key := range []string{"billingMode", "baseAmount", "minFee", "progressiveAmount"} {
+				if value := strings.TrimSpace(fields[key]); value != "" && value != "na" {
+					parts = append(parts, key+"="+value)
+				}
 			}
 		}
 		var cacheHitRate *float64
@@ -1563,7 +1570,7 @@ func findBillingRecordPageWithDB(db *gorm.DB, operator entity.User, query Billin
 	if err := idQuery.
 		Select("billing_records.id").
 		Order("billing_records.id desc").
-		Limit(pageSize).Offset((page - 1) * pageSize).
+		Limit(pageSize).Offset((page-1)*pageSize).
 		Pluck("billing_records.id", &pageIDs).Error; err != nil {
 		return nil, err
 	}
