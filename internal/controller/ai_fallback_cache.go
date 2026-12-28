@@ -58,7 +58,7 @@ func buildFallbackResultCacheKey(userID int32, req model.SearchRequest, actorSco
 		DeepThinking:     req.DeepThinking,
 		Options:          req.Options,
 		UAPISearch:       uapiSearchToolEnabledForFallback(),
-		QuestionEvidence: req.QuestionEvidence,
+		QuestionEvidence: req.QuestionEvidence.WithoutImageData(),
 	})
 	if !ok {
 		return "", epoch, false

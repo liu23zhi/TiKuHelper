@@ -127,6 +127,7 @@ func runSearchProviders(resolved resolvedSearchRequestContext, req model.SearchR
 			if binding.Provider == searchModeAI {
 				answers, row.usage, err = searchAIAnswer(resolved, request)
 			} else {
+				request.QuestionEvidence = req.QuestionEvidence.WithoutImageData()
 				answers, err = binding.Search(request)
 			}
 			if err != nil {

@@ -141,7 +141,7 @@ func TestDefaultAgreementReleaseInitialization(t *testing.T) {
 				current, err := (service.AgreementStore{DB: db, Scope: scope}).Current()
 				want := service.AgreementTemplate(scope)
 				hash := service.AgreementContentHash(current.Body)
-				if err != nil || current.Scope != scope || current.Version != "v1.0" || current.Summary != want.Summary || current.Body != want.Body || current.PublishedAt.IsZero() || digests[hash] {
+				if err != nil || current.Scope != scope || current.Version != want.Version || current.Summary != want.Summary || current.Body != want.Body || current.PublishedAt.IsZero() || digests[hash] {
 					t.Fatalf("incorrect or shared default %s: %+v %v", scope, current.Version, err)
 				}
 				digests[hash] = true
@@ -238,7 +238,7 @@ func TestDefaultAgreementReleaseInitializationRollsBackOnMarkerFailure(t *testin
 	if err := EnsureDefaultAgreementRelease(db); err != nil {
 		t.Fatal(err)
 	}
-	if release, err := store.Current(); err != nil || release.Version != "v1.0" || release.Body != service.AgreementTemplate(service.ClientKindExtension).Body {
+	if release, err := store.Current(); err != nil || release.Version != service.ImageAgreementVersion || release.Body != service.AgreementTemplate(service.ClientKindExtension).Body {
 		t.Fatalf("bootstrap did not retry after rollback: version=%q err=%v", release.Version, err)
 	}
 }

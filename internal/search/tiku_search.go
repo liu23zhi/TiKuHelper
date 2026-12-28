@@ -95,7 +95,7 @@ func (tool *DBTikuSearchTool) SearchTiku(ctx context.Context, req model.SearchRe
 	// 这是真实的漏答（t74 实测：同一 fuzzy 候选，有污染行时 none、无污染行时 fuzzy）。
 	//
 	// 因此这里多一道「池里是否有可用行」的判定：不可用行不算命中，允许降级。
-	if !hasUsableTikuRow(rows, req) {
+	if !hasUsableTikuRow(rows, req) && req.ImageLookupQuestion(req.Question) == req.Question {
 		rows, err = tool.fuzzyRows(db, question)
 		if err != nil {
 			return result, err
@@ -107,6 +107,9 @@ func (tool *DBTikuSearchTool) SearchTiku(ctx context.Context, req model.SearchRe
 	}
 	ranked := make([]AITikuSearchCandidate, 0, len(rows))
 	for _, row := range rows {
+		if kind == "fuzzy" && strings.Contains(row.Question, " [图:") {
+			continue
+		}
 		if !compatibleTikuRow(req, question, row) {
 			continue
 		}
@@ -164,7 +167,7 @@ func (tool *DBTikuSearchTool) SearchTiku(ctx context.Context, req model.SearchRe
 }
 
 func (tool *DBTikuSearchTool) exactRows(db *gorm.DB, req model.SearchRequest) ([]tikuCandidateRow, error) {
-	hashes := util.BuildTikuHashCandidates(req.Question, req.Options, req.Type)
+	hashes := util.BuildTikuHashCandidates(req.ImageLookupQuestion(req.Question), req.Options, req.Type)
 	var legacy []entity.Tiku
 	if err := db.Where("hash IN ?", hashes).Find(&legacy).Error; err != nil {
 		return nil, err

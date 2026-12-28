@@ -23,7 +23,8 @@ const webUIAgreementText = `题库网站用户协议
 四、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const ExtensionAgreementHash = "0762f23028b441737c54785ed58f3a6cbcca27aa92a2d692a03928f3fb42c016"
+const ExtensionAgreementHash = "fdfba7feed0168ea2d51ceb2fe2414687902ee2c4760cd90667611a46c2e51c5"
+const extensionAgreementV1Hash = "0762f23028b441737c54785ed58f3a6cbcca27aa92a2d692a03928f3fb42c016"
 const extensionAgreementText = `浏览器扩展用户协议与必要运行日志告知
 
 版本 v1.0
@@ -59,7 +60,8 @@ const extensionAgreementText = `浏览器扩展用户协议与必要运行日志
 六、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const NativeBrowserAgreementHash = "b09a5964931fc6b8086e8c3f67d5af778bdea668130782f4b74501e642b0bac0"
+const NativeBrowserAgreementHash = "822b87f49fb5f2b169ca7e3478557d284783750ccd060429268e6186b281aec6"
+const nativeBrowserAgreementV1Hash = "b09a5964931fc6b8086e8c3f67d5af778bdea668130782f4b74501e642b0bac0"
 const nativeBrowserAgreementText = `Windows 多浏览器用户协议与必要运行日志告知
 
 版本 v1.0
@@ -87,7 +89,8 @@ const nativeBrowserAgreementText = `Windows 多浏览器用户协议与必要运
 六、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const ExamAgreementHash = "6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3"
+const ExamAgreementHash = "95a25914969037aa0bc6e74e538a84aa88034e05e4c731a13ff440d38c27b876"
+const examAgreementV1Hash = "6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3"
 const examAgreementText = `Windows 考试模式用户协议与必要运行日志告知
 
 版本 v1.0
@@ -115,8 +118,8 @@ const examAgreementText = `Windows 考试模式用户协议与必要运行日志
 六、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-// AgreementTemplate is the single source for startup and the draft editor.
-func AgreementTemplate(scope string) entity.AgreementContent {
+// Keep the four historical v1.0 bodies available for exact release validation.
+func agreementV1Template(scope string) entity.AgreementContent {
 	c := entity.AgreementContent{Version: "v1.0", Summary: approvedDiagnosticAgreementSummary}
 	switch scope {
 	case AgreementWebUI:
