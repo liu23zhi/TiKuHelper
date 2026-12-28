@@ -303,6 +303,38 @@ func TestMergeBillingSearchGroupSortsFeeDetailsByUsageSequence(t *testing.T) {
 	}
 }
 
+func TestBillingRecordDecoratesProgressiveDetailsAndRedactsPersonalScope(t *testing.T) {
+	snapshot := "provider=ai model=gpt-6.1-sol pricing=model_price_table multiplier=1.0000 " +
+		"inputPrice=2.0000 cachedPrice=2.0000 cacheWritePrice=2.5000 outputPrice=10.0000 " +
+		"inputTokens=1451 cachedInputTokens=0 cacheWriteTokens=0 outputTokens=19 totalTokens=1470 " +
+		"aiBillingStrategy=progressive stageBillingEnabled=false stageBillingMode=progressive progressiveMinFee=0.022000 " +
+		"stageBillingCall1=" + url.QueryEscape("index=1,feeSequence=2,model=gpt-6.1-sol,round=1,attempt=1,inputTokens=1451,cachedInputTokens=0,totalTokens=1470,baseAmount=0.003092,amount=0.028505,billingMode=progressive,minFee=0.022000,progressiveAmount=0.006505,stageMultiplier=9.2189,finalMultiplier=9.2189")
+
+	adminRecord := decorateBillingRecord(BillingRecordListItem{
+		Type:              normalSearchBillingRecordType,
+		Provider:          "ai",
+		Amount:            0.028505,
+		UnitPriceSnapshot: snapshot,
+	})
+	if adminRecord.EffectiveMultiplier != "9.219x" {
+		t.Fatalf("expected progressive effective multiplier 9.219x, got %q", adminRecord.EffectiveMultiplier)
+	}
+	if len(adminRecord.FeeDetails) != 1 {
+		t.Fatalf("expected 1 AI fee detail, got %+v", adminRecord.FeeDetails)
+	}
+	detail := adminRecord.FeeDetails[0].Detail
+	for _, needle := range []string{"billingMode=progressive", "baseAmount=0.003092", "minFee=0.022000", "progressiveAmount=0.006505", "finalMultiplier=9.2189"} {
+		if !strings.Contains(detail, needle) {
+			t.Fatalf("expected progressive detail field %q, got %q", needle, detail)
+		}
+	}
+
+	personalRecord := redactPersonalBillingRecord(adminRecord)
+	if personalRecord.FinalMultiplier != "" || personalRecord.EffectiveMultiplier != "" || personalRecord.FeeDetails[0].Detail != "" {
+		t.Fatalf("personal billing record must redact progressive calculation internals: %+v", personalRecord)
+	}
+}
+
 func TestMergeBillingSearchGroupInterleavesLegacyAIToolDetails(t *testing.T) {
 	representative := BillingRecordListItem{
 		Amount: 0.02,

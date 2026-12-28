@@ -115,11 +115,39 @@ function positiveCount(value, fallback, label) {
   return number;
 }
 
+function normalizeProgressiveBillingConfig(config) {
+  const tiers = Array.isArray(config?.tiers) && config.tiers.length
+    ? config.tiers
+    : [
+      { baseAmount: 0, marginalMultiplier: 2.15 },
+      { baseAmount: 0.003, marginalMultiplier: 0.6 },
+      { baseAmount: 0.012, marginalMultiplier: 0.55 },
+      { baseAmount: 0.03, marginalMultiplier: 0.5 },
+      { baseAmount: 0.06, marginalMultiplier: 0.4 },
+      { baseAmount: 0.12, marginalMultiplier: 0.35 },
+      { baseAmount: 0.2, marginalMultiplier: 0.3 },
+    ];
+  return {
+    minFee: Number(config?.minFee ?? 0.022),
+    tiers: tiers.map(tier => ({
+      baseAmount: Number(tier?.baseAmount ?? 0),
+      marginalMultiplier: Number(tier?.marginalMultiplier ?? 1),
+    })),
+  };
+}
+
 // 模型单价由模型价格表管理；这里保留按次计费的工具单价。
 export function buildAISearchConfigSavePayload(formState, baseUrl) {
   const hasEditableModelText = Object.prototype.hasOwnProperty.call(formState || {}, 'manualModelsText');
   const manualModelSource = hasEditableModelText ? formState?.manualModelsText : formState?.manualModels;
   const hasStagedPoints = Object.prototype.hasOwnProperty.call(formState || {}, 'stagedTokenMultiplierPoints');
+  const hasBillingStrategy = Object.prototype.hasOwnProperty.call(formState || {}, 'aiBillingStrategy')
+    && Boolean(trimText(formState?.aiBillingStrategy));
+  const hasProgressiveConfig = Object.prototype.hasOwnProperty.call(formState || {}, 'progressiveBillingConfig')
+    && formState?.progressiveBillingConfig && typeof formState.progressiveBillingConfig === 'object';
+  const resolvedStrategy = hasBillingStrategy
+    ? trimText(formState.aiBillingStrategy).toLowerCase()
+    : (formState?.enableAIStagedTokenBilling ? 'staged' : 'disabled');
 
   return {
     enabled: !!formState?.enabled,
@@ -141,9 +169,13 @@ export function buildAISearchConfigSavePayload(formState, baseUrl) {
     ...(Object.prototype.hasOwnProperty.call(formState || {}, 'imageOCRPricePerCall')
       ? { imageOCRPricePerCall: Number(formState?.imageOCRPricePerCall || 0) }
       : {}),
-    enableAIStagedTokenBilling: !!formState?.enableAIStagedTokenBilling,
+    ...(hasBillingStrategy ? { aiBillingStrategy: resolvedStrategy } : {}),
+    enableAIStagedTokenBilling: hasBillingStrategy
+      ? resolvedStrategy === 'staged'
+      : !!formState?.enableAIStagedTokenBilling,
     smoothAIStagedTokenMultiplier: !!formState?.smoothAIStagedTokenMultiplier,
     ...(hasStagedPoints ? { stagedTokenMultiplierPoints: normalizeStagedTokenMultiplierPoints(formState?.stagedTokenMultiplierPoints) } : {}),
+    ...(hasProgressiveConfig ? { progressiveBillingConfig: normalizeProgressiveBillingConfig(formState?.progressiveBillingConfig) } : {}),
   };
 }
 

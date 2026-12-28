@@ -468,6 +468,37 @@ test('AISearchConfig page loads and exposes staged billing toggles', async () =>
   assert.match(content, /stagedTokenMultiplierPoints/);
   assert.match(content, /新增阶段/);
   assert.match(content, /恢复默认阶段表/);
+  assert.match(content, /保底分段累进计费（方案 B）/);
+  assert.match(content, /JSON 模式/);
+  assert.match(content, /复制配置 JSON/);
+});
+
+test('buildAISearchConfigSavePayload includes progressive billing strategy and config when provided', () => {
+  const payload = buildAISearchConfigSavePayload({
+    enabled: true,
+    apiKey: 'sk-test',
+    model: 'gpt-6.1-sol',
+    manualModelsText: 'gpt-6.1-sol',
+    aiBillingStrategy: 'progressive',
+    enableAIStagedTokenBilling: true,
+    progressiveBillingConfig: {
+      minFee: 0.022,
+      tiers: [
+        { baseAmount: 0, marginalMultiplier: 2.15 },
+        { baseAmount: 0.003, marginalMultiplier: 0.6 },
+      ],
+    },
+  }, 'https://example.invalid/v1');
+
+  assert.equal(payload.aiBillingStrategy, 'progressive');
+  assert.equal(payload.enableAIStagedTokenBilling, false);
+  assert.deepEqual(payload.progressiveBillingConfig, {
+    minFee: 0.022,
+    tiers: [
+      { baseAmount: 0, marginalMultiplier: 2.15 },
+      { baseAmount: 0.003, marginalMultiplier: 0.6 },
+    ],
+  });
 });
 
 const pricedRows = [

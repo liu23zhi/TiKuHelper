@@ -58,7 +58,17 @@ const TikuSearchPricePerCallSettingKey = "tiku_search_price_per_call"
 const AIStagedTokenBillingEnabledSettingKey = "enable_ai_staged_token_billing"
 const SmoothAIStagedTokenMultiplierSettingKey = "smooth_ai_staged_token_multiplier"
 const AIStagedTokenMultiplierPointsSettingKey = "ai_staged_token_multiplier_points"
+const AIBillingStrategySettingKey = "ai_billing_strategy"
+const AIProgressiveBillingConfigSettingKey = "ai_progressive_billing_config"
 const MinRechargeAmountSettingKey = "min_recharge_amount"
+
+const (
+	AIBillingStrategyDisabled    = "disabled"
+	AIBillingStrategyStaged      = "staged"
+	AIBillingStrategyProgressive = "progressive"
+)
+
+var ErrAIBillingSettingsInvalid = errors.New("AI 计费配置无效")
 
 // 兼容旧客户端的历史字段。两个功能不再由系统设置开关控制：
 // 充值赠送是否实际发放由充值档位表决定（没有可用档位即不赠送），
@@ -1019,10 +1029,157 @@ func SetTikuSearchPricePerCallWithDB(db *gorm.DB, requested float64) error {
 	return db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "provider"}}, DoUpdates: clause.Assignments(map[string]any{"flat_price": requested})}).Create(&entity.SearchAccountConfig{Provider: "local", FlatPrice: requested}).Error
 }
 
+type AIProgressiveBillingTier struct {
+	BaseAmount         float64 `json:"baseAmount"`
+	MarginalMultiplier float64 `json:"marginalMultiplier"`
+}
+
+type AIProgressiveBillingConfig struct {
+	MinFee float64                    `json:"minFee"`
+	Tiers  []AIProgressiveBillingTier `json:"tiers"`
+}
+
 type AIStagedTokenBillingSettings struct {
+	Strategy         string
 	Enabled          bool
 	SmoothFactor     bool
 	MultiplierPoints []AIStagedTokenMultiplierPoint
+	Progressive      AIProgressiveBillingConfig
+}
+
+func (settings AIStagedTokenBillingSettings) EffectiveStrategy() string {
+	switch strings.ToLower(strings.TrimSpace(settings.Strategy)) {
+	case AIBillingStrategyProgressive:
+		return AIBillingStrategyProgressive
+	case AIBillingStrategyStaged:
+		return AIBillingStrategyStaged
+	case AIBillingStrategyDisabled:
+		return AIBillingStrategyDisabled
+	default:
+		if settings.Enabled {
+			return AIBillingStrategyStaged
+		}
+		return AIBillingStrategyDisabled
+	}
+}
+
+func DefaultAIProgressiveBillingConfig() AIProgressiveBillingConfig {
+	return AIProgressiveBillingConfig{
+		MinFee: 0.022,
+		Tiers: []AIProgressiveBillingTier{
+			{BaseAmount: 0, MarginalMultiplier: 2.15},
+			{BaseAmount: 0.003, MarginalMultiplier: 0.60},
+			{BaseAmount: 0.012, MarginalMultiplier: 0.55},
+			{BaseAmount: 0.03, MarginalMultiplier: 0.50},
+			{BaseAmount: 0.06, MarginalMultiplier: 0.40},
+			{BaseAmount: 0.12, MarginalMultiplier: 0.35},
+			{BaseAmount: 0.20, MarginalMultiplier: 0.30},
+		},
+	}
+}
+
+func CloneAIProgressiveBillingConfig(cfg AIProgressiveBillingConfig) AIProgressiveBillingConfig {
+	tiers := make([]AIProgressiveBillingTier, len(cfg.Tiers))
+	copy(tiers, cfg.Tiers)
+	return AIProgressiveBillingConfig{
+		MinFee: cfg.MinFee,
+		Tiers:  tiers,
+	}
+}
+
+func NormalizeAIBillingStrategy(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case AIBillingStrategyDisabled:
+		return AIBillingStrategyDisabled, nil
+	case AIBillingStrategyStaged:
+		return AIBillingStrategyStaged, nil
+	case AIBillingStrategyProgressive:
+		return AIBillingStrategyProgressive, nil
+	default:
+		return "", fmt.Errorf("%w: 计费策略必须为 disabled、staged 或 progressive", ErrAIBillingSettingsInvalid)
+	}
+}
+
+func NormalizeAIProgressiveBillingConfig(cfg AIProgressiveBillingConfig) (AIProgressiveBillingConfig, error) {
+	if math.IsNaN(cfg.MinFee) || math.IsInf(cfg.MinFee, 0) || cfg.MinFee < 0 {
+		return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 保底起步价必须是大于或等于 0 的有限数值", ErrAIBillingSettingsInvalid)
+	}
+	if cfg.MinFee > 1_000_000 {
+		return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 保底起步价不能超过 1000000 元", ErrAIBillingSettingsInvalid)
+	}
+	if len(cfg.Tiers) < 1 {
+		return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 分段边际累进配置至少需要保留首个 0 元基础费档位", ErrAIBillingSettingsInvalid)
+	}
+	normalized := AIProgressiveBillingConfig{
+		MinFee: util.RoundMoney(cfg.MinFee),
+		Tiers:  make([]AIProgressiveBillingTier, len(cfg.Tiers)),
+	}
+	for index, tier := range cfg.Tiers {
+		if math.IsNaN(tier.BaseAmount) || math.IsInf(tier.BaseAmount, 0) || tier.BaseAmount < 0 {
+			return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 第 %d 档起始基础费必须是大于或等于 0 的有限数值", ErrAIBillingSettingsInvalid, index+1)
+		}
+		if tier.BaseAmount > 1_000_000 {
+			return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 第 %d 档起始基础费不能超过 1000000 元", ErrAIBillingSettingsInvalid, index+1)
+		}
+		if math.IsNaN(tier.MarginalMultiplier) || math.IsInf(tier.MarginalMultiplier, 0) || tier.MarginalMultiplier <= 0 {
+			return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 第 %d 档边际倍率必须是大于 0 的有限数值", ErrAIBillingSettingsInvalid, index+1)
+		}
+		if tier.MarginalMultiplier > 1_000_000 {
+			return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 第 %d 档边际倍率不能超过 1000000", ErrAIBillingSettingsInvalid, index+1)
+		}
+		baseAmount := util.RoundMoney(tier.BaseAmount)
+		marginalMultiplier := util.RoundMoney(tier.MarginalMultiplier)
+		if marginalMultiplier <= 0 {
+			return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 第 %d 档边际倍率按 6 位精度舍入后必须大于 0", ErrAIBillingSettingsInvalid, index+1)
+		}
+		if index == 0 && baseAmount != 0 {
+			return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 首个档位的起始基础费必须为 0", ErrAIBillingSettingsInvalid)
+		}
+		if index > 0 {
+			previous := normalized.Tiers[index-1]
+			if baseAmount <= previous.BaseAmount {
+				return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 第 %d 档起始基础费必须严格递增（按 6 位小数计）", ErrAIBillingSettingsInvalid, index+1)
+			}
+			if marginalMultiplier > previous.MarginalMultiplier {
+				return AIProgressiveBillingConfig{}, fmt.Errorf("%w: 第 %d 档边际倍率不能高于上一档，以保证大 Token 增速递减", ErrAIBillingSettingsInvalid, index+1)
+			}
+		}
+		normalized.Tiers[index] = AIProgressiveBillingTier{
+			BaseAmount:         baseAmount,
+			MarginalMultiplier: marginalMultiplier,
+		}
+	}
+	return normalized, nil
+}
+
+// CalculateAIProgressiveBillingAmount computes single-call progressive tiered billing
+// from an unrounded baseAmount (which already incorporates model price row multiplier):
+// total = minFee + sum_i(slice_i * marginalMultiplier_i).
+// Zero/negative baseAmount returns zero without charging minFee.
+func CalculateAIProgressiveBillingAmount(baseAmount float64, cfg AIProgressiveBillingConfig) (minFee float64, progressiveAmount float64, totalAmount float64) {
+	if baseAmount <= 0 || math.IsNaN(baseAmount) || math.IsInf(baseAmount, 0) {
+		return 0, 0, 0
+	}
+	normalized, err := NormalizeAIProgressiveBillingConfig(cfg)
+	if err != nil {
+		normalized = DefaultAIProgressiveBillingConfig()
+	}
+	minFee = normalized.MinFee
+	for index, tier := range normalized.Tiers {
+		if baseAmount <= tier.BaseAmount {
+			break
+		}
+		upper := math.Inf(1)
+		if index+1 < len(normalized.Tiers) {
+			upper = normalized.Tiers[index+1].BaseAmount
+		}
+		slice := math.Min(baseAmount, upper) - tier.BaseAmount
+		if slice > 0 {
+			progressiveAmount += slice * tier.MarginalMultiplier
+		}
+	}
+	totalAmount = minFee + progressiveAmount
+	return minFee, progressiveAmount, totalAmount
 }
 
 type AIStagedTokenMultiplierPoint struct {
@@ -1077,31 +1234,31 @@ func DefaultAIStagedTokenMultiplierPoints() []AIStagedTokenMultiplierPoint {
 
 func NormalizeAIStagedTokenMultiplierPoints(points []AIStagedTokenMultiplierPoint) ([]AIStagedTokenMultiplierPoint, error) {
 	if len(points) < 1 {
-		return nil, errors.New("阶段倍率价格表至少需要保留首个 0 token 节点")
+		return nil, fmt.Errorf("%w: 阶段倍率价格表至少需要保留首个 0 token 节点", ErrAIBillingSettingsInvalid)
 	}
 	normalized := make([]AIStagedTokenMultiplierPoint, len(points))
 	copy(normalized, points)
 	for index := range normalized {
 		point := &normalized[index]
 		if point.Tokens < 0 {
-			return nil, errors.New("阶段倍率 token 阈值不能小于 0")
+			return nil, fmt.Errorf("%w: 阶段倍率 token 阈值不能小于 0", ErrAIBillingSettingsInvalid)
 		}
 		if math.IsNaN(point.Multiplier) || math.IsInf(point.Multiplier, 0) {
-			return nil, errors.New("阶段倍率必须是有限数值")
+			return nil, fmt.Errorf("%w: 阶段倍率必须是有限数值", ErrAIBillingSettingsInvalid)
 		}
 		point.Multiplier = RoundAIStagedTokenMultiplier(point.Multiplier)
 		if index > 0 {
 			previous := normalized[index-1]
 			if point.Tokens <= previous.Tokens {
-				return nil, errors.New("阶段倍率 token 阈值必须严格递增")
+				return nil, fmt.Errorf("%w: 阶段倍率 token 阈值必须严格递增", ErrAIBillingSettingsInvalid)
 			}
 			if point.Multiplier > previous.Multiplier {
-				return nil, errors.New("阶段倍率必须随 token 数量增加而不升高")
+				return nil, fmt.Errorf("%w: 阶段倍率必须随 token 数量增加而不升高", ErrAIBillingSettingsInvalid)
 			}
 		}
 	}
 	if normalized[0].Tokens != 0 {
-		return nil, errors.New("阶段倍率价格表首个节点的 token 阈值必须为 0")
+		return nil, fmt.Errorf("%w: 阶段倍率价格表首个节点的 token 阈值必须为 0", ErrAIBillingSettingsInvalid)
 	}
 	return normalized, nil
 }
@@ -1130,16 +1287,67 @@ func GetAIStagedTokenBillingSettingsWithDB(db *gorm.DB) AIStagedTokenBillingSett
 			}
 		}
 	}
+	progressive := DefaultAIProgressiveBillingConfig()
+	rawProgressive := strings.TrimSpace(getSystemSettingStringWithDefault(db, AIProgressiveBillingConfigSettingKey, ""))
+	if rawProgressive != "" {
+		var storedProgressive AIProgressiveBillingConfig
+		if json.Unmarshal([]byte(rawProgressive), &storedProgressive) == nil {
+			if normalized, err := NormalizeAIProgressiveBillingConfig(storedProgressive); err == nil {
+				progressive = normalized
+			}
+		}
+	}
+	stagedEnabled := getBoolSystemSetting(db, AIStagedTokenBillingEnabledSettingKey)
+	strategy := AIBillingStrategyDisabled
+	if rawStrategy := strings.TrimSpace(getSystemSettingStringWithDefault(db, AIBillingStrategySettingKey, "")); rawStrategy != "" {
+		if parsed, err := NormalizeAIBillingStrategy(rawStrategy); err == nil {
+			strategy = parsed
+		} else if stagedEnabled {
+			strategy = AIBillingStrategyStaged
+		}
+	} else if stagedEnabled {
+		strategy = AIBillingStrategyStaged
+	}
 	return AIStagedTokenBillingSettings{
-		Enabled:          getBoolSystemSetting(db, AIStagedTokenBillingEnabledSettingKey),
+		Strategy:         strategy,
+		Enabled:          strategy == AIBillingStrategyStaged,
 		SmoothFactor:     getBoolSystemSetting(db, SmoothAIStagedTokenMultiplierSettingKey),
 		MultiplierPoints: cloneAIStagedTokenMultiplierPoints(points),
+		Progressive:      CloneAIProgressiveBillingConfig(progressive),
 	}
 }
 
 func SetAIStagedTokenBillingSettingsWithDB(db *gorm.DB, enabled *bool, smoothFactor *bool, points ...*[]AIStagedTokenMultiplierPoint) error {
-	if len(points) > 0 && points[0] != nil {
-		normalized, err := NormalizeAIStagedTokenMultiplierPoints(*points[0])
+	var stagedPoints *[]AIStagedTokenMultiplierPoint
+	if len(points) > 0 {
+		stagedPoints = points[0]
+	}
+	return SetAIBillingSettingsWithDB(db, nil, enabled, smoothFactor, stagedPoints, nil)
+}
+
+func SetAIBillingSettingsWithDB(
+	db *gorm.DB,
+	strategy *string,
+	enabled *bool,
+	smoothFactor *bool,
+	points *[]AIStagedTokenMultiplierPoint,
+	progressive *AIProgressiveBillingConfig,
+) error {
+	var normalizedStrategy string
+	hasStrategy := false
+	if strategy != nil {
+		parsed, err := NormalizeAIBillingStrategy(*strategy)
+		if err != nil {
+			return err
+		}
+		normalizedStrategy = parsed
+		hasStrategy = true
+	}
+
+	var stagedPointsPayload string
+	hasPoints := false
+	if points != nil {
+		normalized, err := NormalizeAIStagedTokenMultiplierPoints(*points)
 		if err != nil {
 			return err
 		}
@@ -1147,13 +1355,61 @@ func SetAIStagedTokenBillingSettingsWithDB(db *gorm.DB, enabled *bool, smoothFac
 		if err != nil {
 			return err
 		}
-		if err := saveSystemSettingValue(db, AIStagedTokenMultiplierPointsSettingKey, string(payload), "AI 单次模型调用阶段倍率价格表"); err != nil {
+		stagedPointsPayload = string(payload)
+		hasPoints = true
+	}
+
+	var progressivePayload string
+	hasProgressive := false
+	if progressive != nil {
+		normalized, err := NormalizeAIProgressiveBillingConfig(*progressive)
+		if err != nil {
+			return err
+		}
+		payload, err := json.Marshal(normalized)
+		if err != nil {
+			return err
+		}
+		progressivePayload = string(payload)
+		hasProgressive = true
+	}
+
+	if hasPoints {
+		if err := saveSystemSettingValue(db, AIStagedTokenMultiplierPointsSettingKey, stagedPointsPayload, "AI 单次模型调用阶段倍率价格表"); err != nil {
 			return err
 		}
 	}
-	if enabled != nil {
-		if err := saveSystemSettingValue(db, AIStagedTokenBillingEnabledSettingKey, strconv.FormatBool(*enabled), "启用 AI 单次模型调用分阶段计费"); err != nil {
+	if hasProgressive {
+		if err := saveSystemSettingValue(db, AIProgressiveBillingConfigSettingKey, progressivePayload, "AI 单次模型调用保底分段累进计费配置"); err != nil {
 			return err
+		}
+	}
+	if hasStrategy {
+		if err := saveSystemSettingValue(db, AIBillingStrategySettingKey, normalizedStrategy, "AI 单次模型调用计费策略"); err != nil {
+			return err
+		}
+		stagedFlag := normalizedStrategy == AIBillingStrategyStaged
+		if err := saveSystemSettingValue(db, AIStagedTokenBillingEnabledSettingKey, strconv.FormatBool(stagedFlag), "启用 AI 单次模型调用分阶段计费"); err != nil {
+			return err
+		}
+	} else if enabled != nil {
+		// 兼容旧客户端：仅在显式开启阶段计费或当前非 progressive 策略时同步策略枚举，
+		// 避免旧客户端编辑其他配置并提交 enableAIStagedTokenBilling=false 时误覆盖 progressive。
+		current := GetAIStagedTokenBillingSettingsWithDB(db)
+		if *enabled {
+			if err := saveSystemSettingValue(db, AIBillingStrategySettingKey, AIBillingStrategyStaged, "AI 单次模型调用计费策略"); err != nil {
+				return err
+			}
+			if err := saveSystemSettingValue(db, AIStagedTokenBillingEnabledSettingKey, "true", "启用 AI 单次模型调用分阶段计费"); err != nil {
+				return err
+			}
+		} else if current.EffectiveStrategy() != AIBillingStrategyProgressive {
+			if err := saveSystemSettingValue(db, AIBillingStrategySettingKey, AIBillingStrategyDisabled, "AI 单次模型调用计费策略"); err != nil {
+				return err
+			}
+			if err := saveSystemSettingValue(db, AIStagedTokenBillingEnabledSettingKey, "false", "启用 AI 单次模型调用分阶段计费"); err != nil {
+				return err
+			}
 		}
 	}
 	if smoothFactor != nil {
