@@ -7,8 +7,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const ImageAgreementVersion = "v1.2"
-
+// 2026-12-28 修订：三种答题端补充题图和按需截图告知，内置版本仍固定为 v1.0。
 const imageAgreementSection = `六、题目图片采集与智能答题
 使用搜题时，客户端会读取当前题目的题干、选项、公式和图表，利用浏览器当前的访问条件读取相关图片。客户端会将可用的原始图片地址（可能含临时访问参数）、图片内容的 Base64 编码及题目文字一并发送到您配置的题库服务。Base64 是编码方式，不提供加密。题库服务可以在图片缺失或损坏时按地址补充下载。
 
@@ -21,7 +20,7 @@ const imageAgreementSection = `六、题目图片采集与智能答题
 // AgreementTemplate supplies new installations and the admin draft editor.
 // A site with a publication already in force keeps its immutable release.
 func AgreementTemplate(scope string) entity.AgreementContent {
-	c := agreementV1Template(scope)
+	c := baseAgreementTemplate(scope)
 	var details string
 	switch scope {
 	case ClientKindExtension:
@@ -33,8 +32,6 @@ func AgreementTemplate(scope string) entity.AgreementContent {
 	default:
 		return c
 	}
-	c.Version = ImageAgreementVersion
-	c.Body = strings.Replace(c.Body, "版本 v1.0\n", "版本 "+c.Version+"\n", 1)
 	c.Body = strings.Replace(c.Body, "六、联系和反馈", imageAgreementSection+"\n\n"+details+"\n\n七、联系和反馈", 1)
 	return c
 }
@@ -65,7 +62,7 @@ func ImageAgreementCurrent(db *gorm.DB, mode string, userID int32, device string
 	}
 	db = db.Session(&gorm.Session{NewDB: true})
 	release, err := (AgreementStore{DB: db, Scope: mode}).Current()
-	if err != nil || release.Scope != mode || release.ID <= 0 || release.Version != ImageAgreementVersion ||
+	if err != nil || release.Scope != mode || release.ID <= 0 || release.Version != ApprovedDiagnosticAgreementVersion ||
 		release.Summary != approvedDiagnosticAgreementSummary || release.Body != AgreementTemplate(mode).Body {
 		return false
 	}

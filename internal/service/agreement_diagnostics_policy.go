@@ -3,6 +3,7 @@ package service
 import "github.com/itihey/tikuAdapter/internal/entity"
 
 const (
+	// 硬规则：所有内置默认协议永久使用 v1.0。修订说明只写在源码注释中。
 	ApprovedDiagnosticAgreementVersion = "v1.0"
 	approvedDiagnosticAgreementSummary = "用户协议与必要运行日志告知"
 	approvedDiagnosticAgreementHash    = "3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0"
@@ -88,14 +89,11 @@ func IsApprovedDiagnosticAgreement(version, contentHash string) bool {
 }
 
 func isAutomaticWindowsAgreement(version, hash string) bool {
-	if version == ImageAgreementVersion {
-		return hash == NativeBrowserAgreementHash || hash == ExamAgreementHash
-	}
 	if version != ApprovedDiagnosticAgreementVersion {
 		return false
 	}
 	switch hash {
-	case nativeBrowserAgreementV1Hash, examAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
+	case NativeBrowserAgreementHash, ExamAgreementHash, nativeBrowserAgreementV1Hash, examAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
 		return true
 	}
 	return false
@@ -104,9 +102,6 @@ func isAutomaticWindowsAgreement(version, hash string) bool {
 // Only the extension and earlier common notices with an explicit switch
 // disclosure authorize the separate device-profile report.
 func isExtensionSwitchAgreement(version, hash string) bool {
-	if version == ImageAgreementVersion {
-		return hash == ExtensionAgreementHash
-	}
 	if version == legacyExtensionVersion {
 		return hash == legacyExtensionHash
 	}
@@ -114,7 +109,7 @@ func isExtensionSwitchAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case extensionAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
+	case ExtensionAgreementHash, extensionAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
 		return true
 	}
 	return false
@@ -132,8 +127,7 @@ func isDiagnosticStatusAgreement(version, contentHash string) bool {
 
 func isDiagnosticReceiptAgreement(version, hash string) bool {
 	return isAutomaticWindowsAgreement(version, hash) ||
-		(version == ApprovedDiagnosticAgreementVersion && hash == extensionAgreementV1Hash) ||
-		(version == ImageAgreementVersion && hash == ExtensionAgreementHash) ||
+		(version == ApprovedDiagnosticAgreementVersion && (hash == ExtensionAgreementHash || hash == extensionAgreementV1Hash)) ||
 		isDiagnosticStatusAgreement(version, hash) || isLegacyDiagnosticReceipt(version, hash)
 }
 

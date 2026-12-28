@@ -238,7 +238,7 @@ func TestDefaultAgreementReleaseInitializationRollsBackOnMarkerFailure(t *testin
 	if err := EnsureDefaultAgreementRelease(db); err != nil {
 		t.Fatal(err)
 	}
-	if release, err := store.Current(); err != nil || release.Version != service.ImageAgreementVersion || release.Body != service.AgreementTemplate(service.ClientKindExtension).Body {
+	if release, err := store.Current(); err != nil || release.Version != "v1.0" || release.Body != service.AgreementTemplate(service.ClientKindExtension).Body {
 		t.Fatalf("bootstrap did not retry after rollback: version=%q err=%v", release.Version, err)
 	}
 }
