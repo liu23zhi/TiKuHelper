@@ -174,7 +174,7 @@ func buildSearchResultCacheKey(resolved resolvedSearchRequestContext, req model.
 		Use:              normalizeSearchUseKey(useQuery),
 		SourceDigest:     buildSearchSourceDigest(resolved, useQuery),
 		UAPISearch:       uapiSearchToolEnabled(resolved.Context),
-		QuestionEvidence: req.QuestionEvidence,
+		QuestionEvidence: req.QuestionEvidence.WithoutImageData(),
 	})
 	if !ok {
 		return "", epoch, false

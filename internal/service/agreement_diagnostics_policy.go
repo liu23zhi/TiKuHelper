@@ -88,11 +88,14 @@ func IsApprovedDiagnosticAgreement(version, contentHash string) bool {
 }
 
 func isAutomaticWindowsAgreement(version, hash string) bool {
+	if version == ImageAgreementVersion {
+		return hash == NativeBrowserAgreementHash || hash == ExamAgreementHash
+	}
 	if version != ApprovedDiagnosticAgreementVersion {
 		return false
 	}
 	switch hash {
-	case NativeBrowserAgreementHash, ExamAgreementHash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
+	case nativeBrowserAgreementV1Hash, examAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
 		return true
 	}
 	return false
@@ -101,6 +104,9 @@ func isAutomaticWindowsAgreement(version, hash string) bool {
 // Only the extension and earlier common notices with an explicit switch
 // disclosure authorize the separate device-profile report.
 func isExtensionSwitchAgreement(version, hash string) bool {
+	if version == ImageAgreementVersion {
+		return hash == ExtensionAgreementHash
+	}
 	if version == legacyExtensionVersion {
 		return hash == legacyExtensionHash
 	}
@@ -108,7 +114,7 @@ func isExtensionSwitchAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case ExtensionAgreementHash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
+	case extensionAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
 		return true
 	}
 	return false
@@ -126,7 +132,8 @@ func isDiagnosticStatusAgreement(version, contentHash string) bool {
 
 func isDiagnosticReceiptAgreement(version, hash string) bool {
 	return isAutomaticWindowsAgreement(version, hash) ||
-		(version == ApprovedDiagnosticAgreementVersion && hash == ExtensionAgreementHash) ||
+		(version == ApprovedDiagnosticAgreementVersion && hash == extensionAgreementV1Hash) ||
+		(version == ImageAgreementVersion && hash == ExtensionAgreementHash) ||
 		isDiagnosticStatusAgreement(version, hash) || isLegacyDiagnosticReceipt(version, hash)
 }
 

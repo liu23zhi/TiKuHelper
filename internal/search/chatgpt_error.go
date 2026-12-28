@@ -166,7 +166,7 @@ func (in *ChatGptClient) upstreamError(stage string, statusCode int, body string
 	if strings.TrimSpace(body) != "" {
 		detail = append(detail, strings.TrimSpace(body))
 	}
-	text := strings.Join(detail, "; response: ")
+	text := redactAIImageData(strings.Join(detail, "; response: "))
 	text = aiSearchURLPattern.ReplaceAllStringFunc(text, func(address string) string {
 		parsed, err := url.Parse(address)
 		if err != nil {

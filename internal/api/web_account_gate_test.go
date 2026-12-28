@@ -212,9 +212,11 @@ func TestScriptCreationRequiresTheCurrentExamNoticeAfterPublication(t *testing.T
 		return result.ID
 	}
 	web, first := read(controller.WebAgreementAccountPath), read(exam)
-	if web.Version != first.Version || web.ContentHash == first.ContentHash {
-		t.Fatal("expected distinct WebUI and exam notices with the same initial version")
+	if web.Version != "v1.0" || first.Version != service.ImageAgreementVersion || web.ContentHash == first.ContentHash {
+		t.Fatal("expected independent WebUI and image-enabled exam notices")
 	}
+	create(web, http.StatusConflict)
+	web.Version = first.Version
 	create(web, http.StatusConflict)
 	oldID := create(first, http.StatusOK)
 	saved := webAccountRequest(t, router, token, http.MethodPost, drafts+"?scope=exam_client",
