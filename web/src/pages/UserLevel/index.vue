@@ -200,7 +200,7 @@
       <!-- ───────────── 快捷金额与赠送标签（与充值阶梯联动） ───────────── -->
       <ConsolePanel
         title="充值快捷金额与赠送标签"
-        description="统一配置「账户余额与充值」的快捷金额按钮，并与上方「充值阶梯赠送档位」实时联动；可按全局或单项控制是否在右上角显示爆炸样式 HOT 赠送标签（如「赠送 50%」或「赠送 10元」）。"
+        description="统一配置「账户余额与充值」的快捷金额按钮，并与上方「充值阶梯赠送档位」实时联动；管理员可按全局或单项设置不显示、自动按比例/金额显示（如「赠送 50%」「赠送 10元」），或填写自定义爆炸 HOT 标签文本。"
       >
         <template #actions>
           <a-button :disabled="!canEditQuickAmounts() || !hasEnabledDraftTiers" @click="fillQuickAmountsFromTiers">按赠送档位填充</a-button>
@@ -241,7 +241,7 @@
           type="info"
           show-icon
           class="tier-source-alert"
-          message="当前上方没有启用的充值赠送档位，前台快捷金额暂不会显示赠送标签；添加并保存赠送档位后将自动联动生效。"
+          message="当前上方没有启用的充值赠送档位，自动按比例/金额模式暂不会显示赠送标签；如需单独展示仍可选择「自定义文本」，或在上方添加并保存赠送档位后自动联动。"
         />
 
         <p v-if="quickError" class="filter-error quick-feedback" role="alert">{{ quickError }}</p>
@@ -253,7 +253,7 @@
             <span>快捷金额（元）</span>
             <span>联动赠送档位结果</span>
             <span>右上角标签</span>
-            <span>标签格式</span>
+            <span>标签内容</span>
             <span>操作</span>
           </div>
           <div v-for="(row, index) in quickRows" :key="row.uid" class="quick-editor-row">
@@ -280,18 +280,22 @@
                 </a-tag>
                 <span class="quick-linkage-gift">赠 ¥{{ formatCompactNumber(describeQuickLinkage(row).gift, 2) }}</span>
               </template>
-              <span v-else class="tier-preview">未命中赠送档位（不显示标签）</span>
+              <span v-else class="tier-preview">
+                {{ row.badgeDisplayMode === 'custom' && row.showBonusBadge && quickShowBonusBadge
+                  ? '未命中赠送档位（按自定义文本显示）'
+                  : '未命中赠送档位（自动模式不显示）' }}
+              </span>
             </div>
             <div>
               <a-switch
                 :checked="row.showBonusBadge"
                 :disabled="!canEditQuickAmounts() || !quickShowBonusBadge"
                 checked-children="显示"
-                un-checked-children="隐藏"
+                un-checked-children="不显示"
                 @update:checked="value => updateQuickAmountRow(row, 'showBonusBadge', value)"
               />
             </div>
-            <div>
+            <div class="quick-badge-mode-cell">
               <a-select
                 :value="row.badgeDisplayMode"
                 size="small"
@@ -299,6 +303,15 @@
                 :disabled="!canEditQuickAmounts() || !quickShowBonusBadge || !row.showBonusBadge"
                 :options="quickBadgeModeOptions"
                 @update:value="value => updateQuickAmountRow(row, 'badgeDisplayMode', value)"
+              />
+              <a-input
+                v-if="row.badgeDisplayMode === 'custom'"
+                :value="row.customBadgeText"
+                size="small"
+                :maxlength="maxQuickBadgeTextLength"
+                :disabled="!canEditQuickAmounts() || !quickShowBonusBadge || !row.showBonusBadge"
+                placeholder="自定义文本，如：超值推荐 / 赠送 10元"
+                @update:value="value => updateQuickAmountRow(row, 'customBadgeText', value)"
               />
             </div>
             <div>
@@ -383,10 +396,12 @@ import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import { buildDeviceLimitText } from '@/utils/userLevelHelpers.mjs'
 import {
   BADGE_DISPLAY_MODE_AMOUNT,
+  BADGE_DISPLAY_MODE_CUSTOM,
   BADGE_DISPLAY_MODE_INHERIT,
   BADGE_DISPLAY_MODE_PERCENT,
   MAX_RECHARGE_QUICK_AMOUNTS,
   MAX_RECHARGE_QUICK_AMOUNT_VALUE,
+  MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH,
   buildQuickAmountItemsFromTiers,
   buildQuickAmountTooltip,
   buildRechargeQuickAmountOptions,
@@ -491,6 +506,7 @@ export default {
       amount: item.amount,
       showBonusBadge: item.showBonusBadge,
       badgeDisplayMode: item.badgeDisplayMode,
+      customBadgeText: item.customBadgeText || '',
     })))
     const quickError = ref('')
     const quickNotice = ref('')
@@ -525,10 +541,12 @@ export default {
     const canEditQuickAmounts = () => canManage() && hasLoaded.value && !busy()
     const maxQuickAmounts = MAX_RECHARGE_QUICK_AMOUNTS
     const maxQuickAmountValue = MAX_RECHARGE_QUICK_AMOUNT_VALUE
+    const maxQuickBadgeTextLength = MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH
     const quickBadgeModeOptions = [
       { label: '跟随默认', value: BADGE_DISPLAY_MODE_INHERIT },
-      { label: '按比例（%）', value: BADGE_DISPLAY_MODE_PERCENT },
-      { label: '按金额（元）', value: BADGE_DISPLAY_MODE_AMOUNT },
+      { label: '按比例（如 赠送 50%）', value: BADGE_DISPLAY_MODE_PERCENT },
+      { label: '按金额（如 赠送 10元）', value: BADGE_DISPLAY_MODE_AMOUNT },
+      { label: '自定义文本', value: BADGE_DISPLAY_MODE_CUSTOM },
     ]
     const hasEnabledDraftTiers = computed(() => buildQuickAmountItemsFromTiers(tierRows.value).length > 0)
     const quickPreviewOptions = computed(() => buildRechargeQuickAmountOptions(
@@ -546,6 +564,7 @@ export default {
         amount: Number(item?.amount ?? 0),
         showBonusBadge: item?.showBonusBadge !== false,
         badgeDisplayMode: normalizeItemBadgeDisplayMode(item?.badgeDisplayMode),
+        customBadgeText: typeof item?.customBadgeText === 'string' ? item.customBadgeText.trim() : '',
       }
     }
 
@@ -963,7 +982,7 @@ export default {
       levels, tierRows, tierSource,
       quickShowBonusBadge, quickBadgeDisplayMode, quickRows, quickError, quickNotice,
       quickBadgeModeOptions, quickPreviewOptions, hasEnabledDraftTiers,
-      maxQuickAmounts, maxQuickAmountValue,
+      maxQuickAmounts, maxQuickAmountValue, maxQuickBadgeTextLength,
       previewAmount, previewLoading, previewError, previewResult,
       editor,
       levelColumns, tierColumns,
@@ -1002,9 +1021,10 @@ export default {
 .quick-notice { margin: 0 0 12px; color: var(--console-success); font-size: 13px; }
 .quick-editor-list { display: grid; gap: 8px; }
 .quick-editor-head,
-.quick-editor-row { display: grid; grid-template-columns: 112px 156px minmax(180px, 1fr) 92px 140px 72px; align-items: center; gap: 10px; }
+.quick-editor-row { display: grid; grid-template-columns: 112px 152px minmax(170px, 1fr) 92px minmax(190px, 230px) 72px; align-items: center; gap: 10px; }
 .quick-editor-head { padding: 8px 12px; border-radius: 8px; background: var(--table-header, var(--console-subtle)); color: var(--console-muted); font-size: 12px; font-weight: 600; }
 .quick-editor-row { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--console-border); background: var(--console-surface); }
+.quick-badge-mode-cell { display: grid; gap: 6px; min-width: 0; }
 .quick-order-actions { display: inline-flex; gap: 6px; }
 .quick-linkage-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .quick-linkage-gift { color: var(--console-success); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }

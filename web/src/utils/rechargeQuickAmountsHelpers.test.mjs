@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 
 import {
   BADGE_DISPLAY_MODE_AMOUNT,
+  BADGE_DISPLAY_MODE_CUSTOM,
   BADGE_DISPLAY_MODE_INHERIT,
   BADGE_DISPLAY_MODE_PERCENT,
   DEFAULT_RECHARGE_QUICK_AMOUNTS,
+  MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH,
   buildQuickAmountItemsFromTiers,
   buildQuickAmountTooltip,
   buildRechargeQuickAmountOptions,
@@ -30,7 +32,7 @@ test('formatCompactNumber and formatQuickBonusBadgeText produce clean percent an
   assert.equal(formatQuickBonusBadgeText(BADGE_DISPLAY_MODE_PERCENT, 0, 0), '')
 })
 
-test('buildRechargeQuickAmountOptions links with promotion tiers and honors global & item toggles', () => {
+test('buildRechargeQuickAmountOptions links with promotion tiers, supports custom badge text, and honors global & item toggles', () => {
   const tiers = [
     { threshold: 20, ratePercent: 50, enabled: true },
     { threshold: 100, ratePercent: 20, enabled: true },
@@ -40,18 +42,19 @@ test('buildRechargeQuickAmountOptions links with promotion tiers and honors glob
     showBonusBadge: true,
     badgeDisplayMode: BADGE_DISPLAY_MODE_PERCENT,
     items: [
-      { amount: 10, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT },
-      { amount: 20, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_AMOUNT },
-      { amount: 50, showBonusBadge: false, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT },
-      { amount: 500, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT },
+      { amount: 10, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_CUSTOM, customBadgeText: '新手专享' },
+      { amount: 20, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_AMOUNT, customBadgeText: '' },
+      { amount: 50, showBonusBadge: false, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT, customBadgeText: '' },
+      { amount: 500, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT, customBadgeText: '' },
     ],
   }
   const options = buildRechargeQuickAmountOptions(cfg, tiers)
   assert.equal(options.length, 4)
-  // 10 未命中档位
+  // 10 未命中档位但设置了自定义文本，应显示自定义标签
   assert.equal(options[0].matchedTier, false)
-  assert.equal(options[0].showBonusBadge, false)
-  assert.equal(options[0].badgeText, '')
+  assert.equal(options[0].showBonusBadge, true)
+  assert.equal(options[0].badgeDisplayMode, BADGE_DISPLAY_MODE_CUSTOM)
+  assert.equal(options[0].badgeText, '新手专享')
   // 20 命中 20 档（50%，送 10 元），覆盖为按金额显示
   assert.equal(options[1].matchedTier, true)
   assert.equal(options[1].showBonusBadge, true)
@@ -67,9 +70,16 @@ test('buildRechargeQuickAmountOptions links with promotion tiers and honors glob
   assert.equal(options[3].tierThreshold, 100)
   assert.equal(options[3].badgeText, '赠送 20%')
 
-  // 关闭全局开关隐藏所有角标
+  // 关闭全局开关隐藏所有角标（包含自定义文本项）
   const hidden = buildRechargeQuickAmountOptions({ ...cfg, showBonusBadge: false }, tiers)
   assert.equal(hidden.every(item => item.showBonusBadge === false && item.badgeText === ''), true)
+
+  // 服务端返回的自定义标签在未命中档位时也应完整保留
+  const parsed = normalizeServerRechargeQuickAmountOptions([
+    { amount: 10, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_CUSTOM, badgeText: '超值推荐', matchedTier: false },
+  ])
+  assert.equal(parsed[0].showBonusBadge, true)
+  assert.equal(parsed[0].badgeText, '超值推荐')
 })
 
 test('normalizeRechargeQuickAmountsConfig distinguishes missing config from explicit empty items', () => {
@@ -116,6 +126,30 @@ test('validateRechargeQuickAmountsConfig rejects invalid or duplicate items', ()
   })
   assert.equal(zero.valid, false)
   assert.match(zero.message, /大于 0/)
+
+  const blankCustom = validateRechargeQuickAmountsConfig({
+    showBonusBadge: true,
+    badgeDisplayMode: BADGE_DISPLAY_MODE_PERCENT,
+    items: [{ amount: 10, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_CUSTOM, customBadgeText: '   ' }],
+  })
+  assert.equal(blankCustom.valid, false)
+  assert.match(blankCustom.message, /自定义文本/)
+
+  const longCustom = validateRechargeQuickAmountsConfig({
+    showBonusBadge: true,
+    badgeDisplayMode: BADGE_DISPLAY_MODE_PERCENT,
+    items: [{ amount: 10, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_CUSTOM, customBadgeText: '热'.repeat(MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH + 1) }],
+  })
+  assert.equal(longCustom.valid, false)
+  assert.match(longCustom.message, /不能超过/)
+
+  const validCustom = validateRechargeQuickAmountsConfig({
+    showBonusBadge: true,
+    badgeDisplayMode: BADGE_DISPLAY_MODE_PERCENT,
+    items: [{ amount: 10, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_CUSTOM, customBadgeText: '  超值推荐  ' }],
+  })
+  assert.equal(validCustom.valid, true)
+  assert.equal(validCustom.payload.items[0].customBadgeText, '超值推荐')
 })
 
 test('buildQuickAmountItemsFromTiers extracts enabled thresholds sorted ascending and preserves preferences', () => {
@@ -126,12 +160,12 @@ test('buildQuickAmountItemsFromTiers extracts enabled thresholds sorted ascendin
     { threshold: 0, ratePercent: 10, enabled: true },
   ]
   const existing = [
-    { amount: 100, showBonusBadge: false, badgeDisplayMode: BADGE_DISPLAY_MODE_AMOUNT },
+    { amount: 100, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_CUSTOM, customBadgeText: '最划算' },
   ]
   const synced = buildQuickAmountItemsFromTiers(tiers, existing)
   assert.deepEqual(synced, [
-    { amount: 20, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT },
-    { amount: 100, showBonusBadge: false, badgeDisplayMode: BADGE_DISPLAY_MODE_AMOUNT },
+    { amount: 20, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT, customBadgeText: '' },
+    { amount: 100, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_CUSTOM, customBadgeText: '最划算' },
   ])
 })
 

@@ -13,9 +13,11 @@
 export const DEFAULT_RECHARGE_QUICK_AMOUNTS = Object.freeze([10, 20, 50, 100, 200, 500])
 export const MAX_RECHARGE_QUICK_AMOUNTS = 20
 export const MAX_RECHARGE_QUICK_AMOUNT_VALUE = 1000000
+export const MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH = 24
 
 export const BADGE_DISPLAY_MODE_PERCENT = 'percent'
 export const BADGE_DISPLAY_MODE_AMOUNT = 'amount'
+export const BADGE_DISPLAY_MODE_CUSTOM = 'custom'
 export const BADGE_DISPLAY_MODE_INHERIT = 'inherit'
 
 export function roundToDecimals(value, decimals = 2) {
@@ -47,6 +49,7 @@ export function defaultRechargeQuickAmountsConfig() {
       amount,
       showBonusBadge: true,
       badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT,
+      customBadgeText: '',
     })),
   }
 }
@@ -63,10 +66,27 @@ export function normalizeItemBadgeDisplayMode(mode) {
     value === BADGE_DISPLAY_MODE_INHERIT
     || value === BADGE_DISPLAY_MODE_PERCENT
     || value === BADGE_DISPLAY_MODE_AMOUNT
+    || value === BADGE_DISPLAY_MODE_CUSTOM
   ) {
     return value
   }
   return BADGE_DISPLAY_MODE_INHERIT
+}
+
+export function normalizeOptionBadgeDisplayMode(mode, fallback = BADGE_DISPLAY_MODE_PERCENT) {
+  const value = String(mode ?? '').trim().toLowerCase()
+  if (
+    value === BADGE_DISPLAY_MODE_PERCENT
+    || value === BADGE_DISPLAY_MODE_AMOUNT
+    || value === BADGE_DISPLAY_MODE_CUSTOM
+  ) {
+    return value
+  }
+  return fallback
+}
+
+function normalizeCustomBadgeText(value) {
+  return typeof value === 'string' ? value.trim() : ''
 }
 
 /**
@@ -92,12 +112,14 @@ export function normalizeRechargeQuickAmountsConfig(raw) {
         amount: roundToDecimals(Number(item), 2),
         showBonusBadge: true,
         badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT,
+        customBadgeText: '',
       }
     }
     return {
       amount: roundToDecimals(Number(item?.amount ?? 0), 2),
       showBonusBadge: item?.showBonusBadge !== false,
       badgeDisplayMode: normalizeItemBadgeDisplayMode(item?.badgeDisplayMode),
+      customBadgeText: normalizeCustomBadgeText(item?.customBadgeText),
     }
   })
   return { showBonusBadge, badgeDisplayMode, items }
@@ -142,13 +164,26 @@ export function validateRechargeQuickAmountsConfig(raw) {
       itemMode !== BADGE_DISPLAY_MODE_INHERIT
       && itemMode !== BADGE_DISPLAY_MODE_PERCENT
       && itemMode !== BADGE_DISPLAY_MODE_AMOUNT
+      && itemMode !== BADGE_DISPLAY_MODE_CUSTOM
     ) {
       return { valid: false, message: `第 ${index + 1} 项标签格式无效。`, payload: null }
     }
+    const customBadgeText = normalizeCustomBadgeText(item?.customBadgeText)
+    if (/[\r\n\0]/.test(customBadgeText)) {
+      return { valid: false, message: `第 ${index + 1} 项自定义标签不能包含换行或控制字符。`, payload: null }
+    }
+    if ([...customBadgeText].length > MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH) {
+      return { valid: false, message: `第 ${index + 1} 项自定义标签不能超过 ${MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH} 个字符。`, payload: null }
+    }
+    const itemShowBadge = item?.showBonusBadge !== false
+    if (itemMode === BADGE_DISPLAY_MODE_CUSTOM && itemShowBadge && !customBadgeText) {
+      return { valid: false, message: `第 ${index + 1} 项已开启自定义标签，请填写自定义文本。`, payload: null }
+    }
     items.push({
       amount: rounded,
-      showBonusBadge: item?.showBonusBadge !== false,
+      showBonusBadge: itemShowBadge,
       badgeDisplayMode: itemMode,
+      customBadgeText,
     })
   }
   return {
@@ -230,13 +265,23 @@ export function buildRechargeQuickAmountOptions(config, tiers = []) {
       ? normalized.badgeDisplayMode
       : item.badgeDisplayMode
     const match = selectMatchedPromotionTier(tiers, amount)
-    const showBonusBadge = Boolean(normalized.showBonusBadge && item.showBonusBadge && match.matched)
-    const badgeText = showBonusBadge
-      ? formatQuickBonusBadgeText(effectiveMode, match.rate, match.gift)
-      : ''
+    let showBonusBadge = false
+    let badgeText = ''
+    if (normalized.showBonusBadge && item.showBonusBadge) {
+      if (effectiveMode === BADGE_DISPLAY_MODE_CUSTOM) {
+        const customText = normalizeCustomBadgeText(item.customBadgeText)
+        if (customText) {
+          showBonusBadge = true
+          badgeText = customText
+        }
+      } else if (match.matched) {
+        badgeText = formatQuickBonusBadgeText(effectiveMode, match.rate, match.gift)
+        showBonusBadge = Boolean(badgeText)
+      }
+    }
     options.push({
       amount,
-      showBonusBadge: Boolean(showBonusBadge && badgeText),
+      showBonusBadge,
       badgeDisplayMode: effectiveMode,
       badgeText,
       matchedTier: match.matched,
@@ -261,7 +306,7 @@ export function normalizeServerRechargeQuickAmountOptions(rawOptions, promotionT
       const amount = roundToDecimals(Number(entry), 2)
       if (amount > 0) {
         const [computed] = buildRechargeQuickAmountOptions(
-          { showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_PERCENT, items: [{ amount, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT }] },
+          { showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_PERCENT, items: [{ amount, showBonusBadge: true, badgeDisplayMode: BADGE_DISPLAY_MODE_INHERIT, customBadgeText: '' }] },
           promotionTiers,
         )
         if (computed) options.push(computed)
@@ -274,15 +319,24 @@ export function normalizeServerRechargeQuickAmountOptions(rawOptions, promotionT
     const tierThreshold = Number.isFinite(Number(entry?.tierThreshold)) ? Number(entry.tierThreshold) : 0
     const tierRate = Number.isFinite(Number(entry?.tierRate)) ? Number(entry.tierRate) : 0
     const giftAmount = Number.isFinite(Number(entry?.giftAmount)) ? Number(entry.giftAmount) : 0
-    const badgeDisplayMode = normalizeBadgeDisplayMode(entry?.badgeDisplayMode, BADGE_DISPLAY_MODE_PERCENT)
-    const rawBadgeText = typeof entry?.badgeText === 'string' ? entry.badgeText.trim() : ''
-    const showBonusBadge = Boolean(entry?.showBonusBadge && matchedTier && (rawBadgeText || (tierRate > 0 && giftAmount > 0)))
-    const badgeText = showBonusBadge
-      ? (rawBadgeText || formatQuickBonusBadgeText(badgeDisplayMode, tierRate, giftAmount))
-      : ''
+    const badgeDisplayMode = normalizeOptionBadgeDisplayMode(entry?.badgeDisplayMode, BADGE_DISPLAY_MODE_PERCENT)
+    const rawBadgeText = normalizeCustomBadgeText(entry?.badgeText)
+    let showBonusBadge = false
+    let badgeText = ''
+    if (entry?.showBonusBadge) {
+      if (badgeDisplayMode === BADGE_DISPLAY_MODE_CUSTOM) {
+        if (rawBadgeText) {
+          showBonusBadge = true
+          badgeText = rawBadgeText
+        }
+      } else if (matchedTier && (rawBadgeText || (tierRate > 0 && giftAmount > 0))) {
+        badgeText = rawBadgeText || formatQuickBonusBadgeText(badgeDisplayMode, tierRate, giftAmount)
+        showBonusBadge = Boolean(badgeText)
+      }
+    }
     options.push({
       amount,
-      showBonusBadge: Boolean(showBonusBadge && badgeText),
+      showBonusBadge,
       badgeDisplayMode,
       badgeText,
       matchedTier,
@@ -326,6 +380,7 @@ export function buildQuickAmountItemsFromTiers(tierRows, existingItems = []) {
       amount,
       showBonusBadge: prev ? prev.showBonusBadge !== false : true,
       badgeDisplayMode: prev ? normalizeItemBadgeDisplayMode(prev.badgeDisplayMode) : BADGE_DISPLAY_MODE_INHERIT,
+      customBadgeText: prev ? normalizeCustomBadgeText(prev.customBadgeText) : '',
     }
   })
 }

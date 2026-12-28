@@ -62,9 +62,9 @@ test('UserLevel links quick amounts with draft promotion tiers, supports percent
     showBonusBadge: true,
     badgeDisplayMode: 'percent',
     items: [
-      { amount: 10, showBonusBadge: true, badgeDisplayMode: 'inherit' },
-      { amount: 20, showBonusBadge: true, badgeDisplayMode: 'amount' },
-      { amount: 100, showBonusBadge: true, badgeDisplayMode: 'inherit' },
+      { amount: 10, showBonusBadge: true, badgeDisplayMode: 'custom', customBadgeText: '首充推荐' },
+      { amount: 20, showBonusBadge: true, badgeDisplayMode: 'amount', customBadgeText: '' },
+      { amount: 100, showBonusBadge: true, badgeDisplayMode: 'inherit', customBadgeText: '' },
     ],
   }
   respond = req => {
@@ -97,8 +97,9 @@ test('UserLevel links quick amounts with draft promotion tiers, supports percent
     text: node.get('.recharge-hot-badge__text').text().trim(),
   }))
 
-  // 10 未命中档位无角标；20 覆盖按金额显示「赠送 10元」；100 跟随默认按比例显示「赠送 20%」。
+  // 10 未命中档位但配置了自定义文本「首充推荐」；20 按金额显示「赠送 10元」；100 跟随默认按比例显示「赠送 20%」。
   assert.deepEqual(badges(), [
+    { hot: 'HOT', text: '首充推荐' },
     { hot: 'HOT', text: '赠送 10元' },
     { hot: 'HOT', text: '赠送 20%' },
   ])
@@ -107,11 +108,12 @@ test('UserLevel links quick amounts with draft promotion tiers, supports percent
   wrapper.vm.updateTierRow(wrapper.vm.tierRows[1], 'ratePercent', 50)
   await nextTick()
   assert.deepEqual(badges(), [
+    { hot: 'HOT', text: '首充推荐' },
     { hot: 'HOT', text: '赠送 10元' },
     { hot: 'HOT', text: '赠送 50%' },
   ])
 
-  // 关闭全局爆炸标签开关：所有右上角标签立即隐藏。
+  // 关闭全局爆炸标签开关：所有右上角标签（含自定义文本）立即隐藏。
   wrapper.vm.updateQuickGlobal('showBonusBadge', false)
   await nextTick()
   assert.deepEqual(badges(), [])
@@ -129,15 +131,23 @@ test('UserLevel links quick amounts with draft promotion tiers, supports percent
     { hot: 'HOT', text: '赠送 50%' },
   ])
 
-  // 重复金额在客户端即拦截，不发 PUT 请求。
+  // 新增自定义文本项时若留空则在客户端即拦截，不发 PUT 请求。
   wrapper.vm.addQuickAmountRow()
-  wrapper.vm.updateQuickAmountRow(wrapper.vm.quickRows[2], 'amount', 100)
+  wrapper.vm.updateQuickAmountRow(wrapper.vm.quickRows[2], 'amount', 200)
+  wrapper.vm.updateQuickAmountRow(wrapper.vm.quickRows[2], 'badgeDisplayMode', 'custom')
+  wrapper.vm.updateQuickAmountRow(wrapper.vm.quickRows[2], 'customBadgeText', '   ')
   await wrapper.vm.saveQuickAmounts()
-  assert.match(wrapper.vm.quickError, /重复/)
+  assert.match(wrapper.vm.quickError, /自定义文本/)
   assert.equal(requests.some(req => req.method === 'put'), false)
 
-  // 修正重复金额后保存成功。
-  wrapper.vm.updateQuickAmountRow(wrapper.vm.quickRows[2], 'amount', 200)
+  // 填写自定义文本后实时预览显示并成功保存。
+  wrapper.vm.updateQuickAmountRow(wrapper.vm.quickRows[2], 'customBadgeText', '超值推荐')
+  await nextTick()
+  assert.deepEqual(badges(), [
+    { hot: 'HOT', text: '赠送 10元' },
+    { hot: 'HOT', text: '赠送 50%' },
+    { hot: 'HOT', text: '超值推荐' },
+  ])
   await wrapper.vm.saveQuickAmounts()
   const putReq = requests.find(req => req.method === 'put' && req.url === '/api/admin/recharge-quick-amounts')
   assert.ok(putReq)
@@ -145,9 +155,9 @@ test('UserLevel links quick amounts with draft promotion tiers, supports percent
     showBonusBadge: true,
     badgeDisplayMode: 'percent',
     items: [
-      { amount: 20, showBonusBadge: true, badgeDisplayMode: 'amount' },
-      { amount: 100, showBonusBadge: true, badgeDisplayMode: 'inherit' },
-      { amount: 200, showBonusBadge: true, badgeDisplayMode: 'inherit' },
+      { amount: 20, showBonusBadge: true, badgeDisplayMode: 'amount', customBadgeText: '' },
+      { amount: 100, showBonusBadge: true, badgeDisplayMode: 'inherit', customBadgeText: '' },
+      { amount: 200, showBonusBadge: true, badgeDisplayMode: 'custom', customBadgeText: '超值推荐' },
     ],
   })
   assert.match(wrapper.vm.actionNotice, /快捷金额与赠送标签已保存/)
@@ -166,8 +176,9 @@ test('UserUsage renders configured quick amounts with top-right HOT explosion ba
             { threshold: 100, rate: 0.5 },
           ],
           rechargeQuickAmounts: [
-            { amount: 10, showBonusBadge: false, badgeDisplayMode: 'percent', matchedTier: false },
+            { amount: 10, showBonusBadge: true, badgeDisplayMode: 'custom', badgeText: '首充推荐', matchedTier: false },
             { amount: 20, showBonusBadge: true, badgeDisplayMode: 'amount', badgeText: '赠送 10元', matchedTier: true, tierThreshold: 20, tierRate: 0.5, giftAmount: 10 },
+            { amount: 50, showBonusBadge: false, badgeDisplayMode: 'percent', matchedTier: true, tierThreshold: 20, tierRate: 0.5, giftAmount: 25 },
             { amount: 100, showBonusBadge: true, badgeDisplayMode: 'percent', badgeText: '赠送 50%', matchedTier: true, tierThreshold: 100, tierRate: 0.5, giftAmount: 50 },
           ],
         },
@@ -188,15 +199,17 @@ test('UserUsage renders configured quick amounts with top-right HOT explosion ba
   await settle()
 
   const buttons = wrapper.findAll('.recharge-quick-amount')
-  assert.equal(buttons.length, 3)
-  assert.equal(buttons[0].find('.recharge-hot-badge').exists(), false)
+  assert.equal(buttons.length, 4)
+  assert.equal(buttons[0].get('.recharge-hot-badge__hot').text().trim(), 'HOT')
+  assert.equal(buttons[0].get('.recharge-hot-badge__text').text().trim(), '首充推荐')
   assert.equal(buttons[1].get('.recharge-hot-badge__hot').text().trim(), 'HOT')
   assert.equal(buttons[1].get('.recharge-hot-badge__text').text().trim(), '赠送 10元')
-  assert.equal(buttons[2].get('.recharge-hot-badge__hot').text().trim(), 'HOT')
-  assert.equal(buttons[2].get('.recharge-hot-badge__text').text().trim(), '赠送 50%')
+  assert.equal(buttons[2].find('.recharge-hot-badge').exists(), false)
+  assert.equal(buttons[3].get('.recharge-hot-badge__hot').text().trim(), 'HOT')
+  assert.equal(buttons[3].get('.recharge-hot-badge__text').text().trim(), '赠送 50%')
 
   // 点击 100 元快捷按钮：填充充值金额并展示预计赠送提示。
-  await buttons[2].trigger('click')
+  await buttons[3].trigger('click')
   await nextTick()
   assert.equal(wrapper.vm.rechargeAmount, 100)
   assert.match(wrapper.get('.recharge-bonus-preview').text(), /预计赠送 ¥50.*满 ¥100.*50%/)

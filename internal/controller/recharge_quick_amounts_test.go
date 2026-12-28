@@ -40,8 +40,8 @@ func TestRechargeQuickAmountsControllerAndUserInfoLinkage(t *testing.T) {
 		t.Fatalf("replace tiers: %v", err)
 	}
 
-	// 3. 管理员通过 PUT 接口保存快捷金额配置（包含按比例与按金额两种展示格式）。
-	body := `{"showBonusBadge":true,"badgeDisplayMode":"percent","items":[{"amount":10,"showBonusBadge":true,"badgeDisplayMode":"inherit"},{"amount":20,"showBonusBadge":true,"badgeDisplayMode":"amount"},{"amount":100,"showBonusBadge":true,"badgeDisplayMode":"percent"}]}`
+	// 3. 管理员通过 PUT 接口保存快捷金额配置（包含按比例、按金额、自定义文本与不显示四种形态）。
+	body := `{"showBonusBadge":true,"badgeDisplayMode":"percent","items":[{"amount":10,"showBonusBadge":true,"badgeDisplayMode":"custom","customBadgeText":"首充推荐"},{"amount":20,"showBonusBadge":true,"badgeDisplayMode":"amount"},{"amount":50,"showBonusBadge":false,"badgeDisplayMode":"percent"},{"amount":100,"showBonusBadge":true,"badgeDisplayMode":"percent"}]}`
 	rec = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(rec)
 	ctx.Request = httptest.NewRequest(http.MethodPut, "/api/admin/recharge-quick-amounts", bytes.NewBufferString(body))
@@ -60,14 +60,14 @@ func TestRechargeQuickAmountsControllerAndUserInfoLinkage(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &saveResp); err != nil {
 		t.Fatalf("decode save resp: %v", err)
 	}
-	if len(saveResp.Options) != 3 || saveResp.Options[0].ShowBonusBadge {
-		t.Fatalf("unexpected saved options: %+v", saveResp.Options)
+	if len(saveResp.Options) != 4 || !saveResp.Options[0].ShowBonusBadge || saveResp.Options[0].BadgeText != "首充推荐" {
+		t.Fatalf("unexpected custom option: %+v", saveResp.Options)
 	}
-	if saveResp.Options[1].BadgeText != "赠送 10元" || saveResp.Options[2].BadgeText != "赠送 20%" {
+	if saveResp.Options[1].BadgeText != "赠送 10元" || saveResp.Options[2].ShowBonusBadge || saveResp.Options[3].BadgeText != "赠送 20%" {
 		t.Fatalf("unexpected linked badges: %+v", saveResp.Options)
 	}
 
-	// 4. 非法重复金额返回 400。
+	// 4. 非法重复金额或空自定义文案返回 400。
 	dupBody := `{"showBonusBadge":true,"badgeDisplayMode":"percent","items":[{"amount":20,"showBonusBadge":true,"badgeDisplayMode":"inherit"},{"amount":20,"showBonusBadge":false,"badgeDisplayMode":"inherit"}]}`
 	rec = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(rec)
@@ -79,7 +79,18 @@ func TestRechargeQuickAmountsControllerAndUserInfoLinkage(t *testing.T) {
 		t.Fatalf("expected 400 on duplicate quick amount, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. 普通用户拉取 /api/user/info 时可直接获得联动后的快捷金额、爆炸标签与有效档位。
+	emptyCustomBody := `{"showBonusBadge":true,"badgeDisplayMode":"percent","items":[{"amount":20,"showBonusBadge":true,"badgeDisplayMode":"custom","customBadgeText":"  "}]}`
+	rec = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(rec)
+	ctx.Request = httptest.NewRequest(http.MethodPut, "/api/admin/recharge-quick-amounts", bytes.NewBufferString(emptyCustomBody))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	ctx.Set("user", admin)
+	RechargeQuickAmountsSave(ctx)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on blank custom badge text, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. 普通用户拉取 /api/user/info 时可直接获得联动后的快捷金额、自定义/赠送爆炸标签与有效档位。
 	rec = httptest.NewRecorder()
 	ctx, _ = gin.CreateTestContext(rec)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/user/info", nil)
@@ -95,13 +106,19 @@ func TestRechargeQuickAmountsControllerAndUserInfoLinkage(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &userResp); err != nil {
 		t.Fatalf("decode UserInfo: %v", err)
 	}
-	if len(userResp.RechargeQuickAmounts) != 3 || len(userResp.RechargePromotionTiers) != 2 {
+	if len(userResp.RechargeQuickAmounts) != 4 || len(userResp.RechargePromotionTiers) != 2 {
 		t.Fatalf("unexpected UserInfo payload: %+v", userResp)
+	}
+	if !userResp.RechargeQuickAmounts[0].ShowBonusBadge || userResp.RechargeQuickAmounts[0].BadgeText != "首充推荐" {
+		t.Fatalf("expected 10 yuan option to carry custom badge '首充推荐', got %+v", userResp.RechargeQuickAmounts[0])
 	}
 	if !userResp.RechargeQuickAmounts[1].ShowBonusBadge || userResp.RechargeQuickAmounts[1].BadgeText != "赠送 10元" {
 		t.Fatalf("expected 20 yuan option to carry '赠送 10元', got %+v", userResp.RechargeQuickAmounts[1])
 	}
-	if !userResp.RechargeQuickAmounts[2].ShowBonusBadge || userResp.RechargeQuickAmounts[2].BadgeText != "赠送 20%" {
-		t.Fatalf("expected 100 yuan option to carry '赠送 20%%', got %+v", userResp.RechargeQuickAmounts[2])
+	if userResp.RechargeQuickAmounts[2].ShowBonusBadge {
+		t.Fatalf("expected 50 yuan option badge to stay hidden, got %+v", userResp.RechargeQuickAmounts[2])
+	}
+	if !userResp.RechargeQuickAmounts[3].ShowBonusBadge || userResp.RechargeQuickAmounts[3].BadgeText != "赠送 20%" {
+		t.Fatalf("expected 100 yuan option to carry '赠送 20%%', got %+v", userResp.RechargeQuickAmounts[3])
 	}
 }

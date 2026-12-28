@@ -71,11 +71,12 @@ func TestRechargeQuickAmountsDefaultsAndLinkageWithPromotionTiers(t *testing.T) 
 		t.Fatalf("unexpected option for 500: %+v", options[5])
 	}
 
-	// 3. 保存自定义快捷金额、全局/单项开关与按比例/按金额展示模式。
+	// 3. 保存自定义快捷金额、全局/单项开关与按比例/按金额/自定义文本展示模式。
 	saved, err := SaveRechargeQuickAmountsConfigWithDB(db, RechargeQuickAmountsConfig{
 		ShowBonusBadge:   true,
 		BadgeDisplayMode: RechargeQuickBadgeModeAmount,
 		Items: []RechargeQuickAmountItem{
+			{Amount: 10, ShowBonusBadge: true, BadgeDisplayMode: RechargeQuickBadgeModeCustom, CustomBadgeText: "新手专享"},
 			{Amount: 19.99, ShowBonusBadge: true, BadgeDisplayMode: RechargeQuickBadgeModeInherit},
 			{Amount: 20, ShowBonusBadge: true, BadgeDisplayMode: RechargeQuickBadgeModeInherit},
 			{Amount: 50, ShowBonusBadge: false, BadgeDisplayMode: RechargeQuickBadgeModePercent},
@@ -85,25 +86,28 @@ func TestRechargeQuickAmountsDefaultsAndLinkageWithPromotionTiers(t *testing.T) 
 	if err != nil {
 		t.Fatalf("save quick amounts: %v", err)
 	}
-	if saved.BadgeDisplayMode != RechargeQuickBadgeModeAmount || len(saved.Items) != 4 {
+	if saved.BadgeDisplayMode != RechargeQuickBadgeModeAmount || len(saved.Items) != 5 {
 		t.Fatalf("unexpected saved config: %+v", saved)
 	}
 
 	options, _ = GetRechargeQuickAmountOptionsWithDB(db)
-	if len(options) != 4 {
-		t.Fatalf("expected 4 options, got %d", len(options))
+	if len(options) != 5 {
+		t.Fatalf("expected 5 options, got %d", len(options))
 	}
-	if options[0].ShowBonusBadge || options[0].MatchedTier {
-		t.Fatalf("19.99 should not match tier 20: %+v", options[0])
+	if options[0].MatchedTier || !options[0].ShowBonusBadge || options[0].BadgeDisplayMode != RechargeQuickBadgeModeCustom || options[0].BadgeText != "新手专享" {
+		t.Fatalf("10 with custom badge should show '新手专享' even without matching tier: %+v", options[0])
 	}
-	if !options[1].ShowBonusBadge || options[1].BadgeText != "赠送 10元" {
-		t.Fatalf("20 should show amount badge '赠送 10元', got %+v", options[1])
+	if options[1].ShowBonusBadge || options[1].MatchedTier {
+		t.Fatalf("19.99 should not match tier 20: %+v", options[1])
 	}
-	if !options[2].MatchedTier || options[2].ShowBonusBadge || options[2].BadgeText != "" {
-		t.Fatalf("50 has item badge disabled, should still record matchedTier but hide badge: %+v", options[2])
+	if !options[2].ShowBonusBadge || options[2].BadgeText != "赠送 10元" {
+		t.Fatalf("20 should show amount badge '赠送 10元', got %+v", options[2])
 	}
-	if !options[3].ShowBonusBadge || options[3].BadgeText != "赠送 25%" {
-		t.Fatalf("100 overrides mode to percent, got %+v", options[3])
+	if !options[3].MatchedTier || options[3].ShowBonusBadge || options[3].BadgeText != "" {
+		t.Fatalf("50 has item badge disabled, should still record matchedTier but hide badge: %+v", options[3])
+	}
+	if !options[4].ShowBonusBadge || options[4].BadgeText != "赠送 25%" {
+		t.Fatalf("100 overrides mode to percent, got %+v", options[4])
 	}
 
 	// 4. ListRechargePromotionTierRulesWithDB 同时返回当前快捷金额配置。
@@ -111,11 +115,11 @@ func TestRechargeQuickAmountsDefaultsAndLinkageWithPromotionTiers(t *testing.T) 
 	if err != nil {
 		t.Fatalf("list tiers: %v", err)
 	}
-	if len(listed.QuickAmounts.Items) != 4 || listed.QuickAmounts.BadgeDisplayMode != RechargeQuickBadgeModeAmount {
-		t.Fatalf("expected tier list to embed saved quickAmounts, got %+v", listed.QuickAmounts)
+	if len(listed.QuickAmounts.Items) != 5 || listed.QuickAmounts.Items[0].CustomBadgeText != "新手专享" {
+		t.Fatalf("expected tier list to embed saved quickAmounts with custom text, got %+v", listed.QuickAmounts)
 	}
 
-	// 5. 关闭全局标签开关：全部快捷项均不显示右上角标签，但保留 matchedTier / giftAmount。
+	// 5. 关闭全局标签开关：全部快捷项（含自定义文本项）均不显示右上角标签，但保留 matchedTier / giftAmount。
 	if _, err := SaveRechargeQuickAmountsConfigWithDB(db, RechargeQuickAmountsConfig{
 		ShowBonusBadge:   false,
 		BadgeDisplayMode: RechargeQuickBadgeModePercent,
@@ -129,8 +133,8 @@ func TestRechargeQuickAmountsDefaultsAndLinkageWithPromotionTiers(t *testing.T) 
 			t.Fatalf("global badge disabled should hide all badges: %+v", opt)
 		}
 	}
-	if !options[1].MatchedTier || options[1].GiftAmount != 10 {
-		t.Fatalf("matchedTier and giftAmount should remain available: %+v", options[1])
+	if !options[2].MatchedTier || options[2].GiftAmount != 10 {
+		t.Fatalf("matchedTier and giftAmount should remain available: %+v", options[2])
 	}
 
 	// 6. 显式保存空数组应保留为空，而不是回退到默认六档。
@@ -185,6 +189,30 @@ func TestNormalizeRechargeQuickAmountsConfigRejectsInvalidInputs(t *testing.T) {
 				Items: []RechargeQuickAmountItem{{Amount: 10, BadgeDisplayMode: "invalid"}},
 			},
 			wantErr: "标签格式无效",
+		},
+		{
+			name: "empty custom text when custom badge enabled",
+			cfg: RechargeQuickAmountsConfig{
+				ShowBonusBadge: true,
+				Items:          []RechargeQuickAmountItem{{Amount: 10, ShowBonusBadge: true, BadgeDisplayMode: RechargeQuickBadgeModeCustom, CustomBadgeText: "   "}},
+			},
+			wantErr: "填写自定义文本",
+		},
+		{
+			name: "too long custom text",
+			cfg: RechargeQuickAmountsConfig{
+				ShowBonusBadge: true,
+				Items:          []RechargeQuickAmountItem{{Amount: 10, ShowBonusBadge: true, BadgeDisplayMode: RechargeQuickBadgeModeCustom, CustomBadgeText: strings.Repeat("赞", MaxRechargeQuickBadgeTextRunes+1)}},
+			},
+			wantErr: "不能超过",
+		},
+		{
+			name: "newline in custom text",
+			cfg: RechargeQuickAmountsConfig{
+				ShowBonusBadge: true,
+				Items:          []RechargeQuickAmountItem{{Amount: 10, ShowBonusBadge: true, BadgeDisplayMode: RechargeQuickBadgeModeCustom, CustomBadgeText: "限时\n立送"}},
+			},
+			wantErr: "换行",
 		},
 		{
 			name: "too many items",

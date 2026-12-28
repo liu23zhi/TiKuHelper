@@ -139,6 +139,7 @@ function normalizeQuickAmountsPayload(config) {
       amount: Number(item?.amount ?? 0),
       showBonusBadge: item?.showBonusBadge !== false,
       badgeDisplayMode: String(item?.badgeDisplayMode ?? 'inherit').trim().toLowerCase() || 'inherit',
+      customBadgeText: typeof item?.customBadgeText === 'string' ? item.customBadgeText.trim() : '',
     })),
   }
 }

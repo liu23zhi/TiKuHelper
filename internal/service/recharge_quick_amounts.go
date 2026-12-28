@@ -18,10 +18,12 @@ const (
 
 	RechargeQuickBadgeModePercent = "percent"
 	RechargeQuickBadgeModeAmount  = "amount"
+	RechargeQuickBadgeModeCustom  = "custom"
 	RechargeQuickBadgeModeInherit = "inherit"
 
-	MaxRechargeQuickAmounts     = 20
-	MaxRechargeQuickAmountValue = 1000000.0
+	MaxRechargeQuickAmounts        = 20
+	MaxRechargeQuickAmountValue    = 1000000.0
+	MaxRechargeQuickBadgeTextRunes = 24
 )
 
 var (
@@ -37,6 +39,7 @@ type RechargeQuickAmountItem struct {
 	Amount           float64 `json:"amount"`
 	ShowBonusBadge   bool    `json:"showBonusBadge"`
 	BadgeDisplayMode string  `json:"badgeDisplayMode"`
+	CustomBadgeText  string  `json:"customBadgeText,omitempty"`
 }
 
 // RechargeQuickAmountsConfig 是持久化在 system_settings 中的快捷金额整体配置。
@@ -127,14 +130,29 @@ func NormalizeRechargeQuickAmountsConfig(cfg RechargeQuickAmountsConfig) (Rechar
 		if itemMode == "" {
 			itemMode = RechargeQuickBadgeModeInherit
 		}
-		if itemMode != RechargeQuickBadgeModeInherit && itemMode != RechargeQuickBadgeModePercent && itemMode != RechargeQuickBadgeModeAmount {
+		if itemMode != RechargeQuickBadgeModeInherit &&
+			itemMode != RechargeQuickBadgeModePercent &&
+			itemMode != RechargeQuickBadgeModeAmount &&
+			itemMode != RechargeQuickBadgeModeCustom {
 			return RechargeQuickAmountsConfig{}, fmt.Errorf("%w：第 %d 项标签格式无效", ErrInvalidRechargeQuickAmountsConfig, index+1)
+		}
+
+		customText := strings.TrimSpace(item.CustomBadgeText)
+		if strings.ContainsAny(customText, "\r\n\x00") {
+			return RechargeQuickAmountsConfig{}, fmt.Errorf("%w：第 %d 项自定义标签不能包含换行或控制字符", ErrInvalidRechargeQuickAmountsConfig, index+1)
+		}
+		if len([]rune(customText)) > MaxRechargeQuickBadgeTextRunes {
+			return RechargeQuickAmountsConfig{}, fmt.Errorf("%w：第 %d 项自定义标签不能超过 %d 个字符", ErrInvalidRechargeQuickAmountsConfig, index+1, MaxRechargeQuickBadgeTextRunes)
+		}
+		if itemMode == RechargeQuickBadgeModeCustom && item.ShowBonusBadge && customText == "" {
+			return RechargeQuickAmountsConfig{}, fmt.Errorf("%w：第 %d 项已开启自定义标签，请填写自定义文本", ErrInvalidRechargeQuickAmountsConfig, index+1)
 		}
 
 		normalized.Items = append(normalized.Items, RechargeQuickAmountItem{
 			Amount:           rounded,
 			ShowBonusBadge:   item.ShowBonusBadge,
 			BadgeDisplayMode: itemMode,
+			CustomBadgeText:  customText,
 		})
 	}
 	return normalized, nil
@@ -180,7 +198,8 @@ func FormatRechargeQuickBonusBadgeText(mode string, rate float64, gift float64) 
 }
 
 // BuildRechargeQuickAmountOptions 将快捷金额配置与当前生效「充值阶梯赠送档位」联动解析为展示项。
-// 仅当命中有效档位且实际可获赠金 > 0，且全局与单项均开启标签时，才会输出爆炸 HOT 标签文案。
+//   - 自动比例/金额模式：仅当命中有效档位（赠金 > 0）且全局与单项均开启标签时，输出「赠送 50%」/「赠送 10元」。
+//   - 自定义文本模式：只要全局与单项均开启标签且自定义文本非空，即输出管理员配置的自定义文案（不强制依赖命中档位）。
 func BuildRechargeQuickAmountOptions(cfg RechargeQuickAmountsConfig, tiers []RechargePromotionTier) []RechargeQuickAmountOption {
 	normalized, err := NormalizeRechargeQuickAmountsConfig(cfg)
 	if err != nil {
@@ -204,10 +223,17 @@ func BuildRechargeQuickAmountOptions(cfg RechargeQuickAmountsConfig, tiers []Rec
 				option.TierThreshold = tier.Threshold
 				option.TierRate = tier.Rate
 				option.GiftAmount = gift
-				if normalized.ShowBonusBadge && item.ShowBonusBadge {
+			}
+		}
+		if normalized.ShowBonusBadge && item.ShowBonusBadge {
+			if effectiveMode == RechargeQuickBadgeModeCustom {
+				if item.CustomBadgeText != "" {
 					option.ShowBonusBadge = true
-					option.BadgeText = FormatRechargeQuickBonusBadgeText(effectiveMode, tier.Rate, gift)
+					option.BadgeText = item.CustomBadgeText
 				}
+			} else if option.MatchedTier {
+				option.ShowBonusBadge = true
+				option.BadgeText = FormatRechargeQuickBonusBadgeText(effectiveMode, option.TierRate, option.GiftAmount)
 			}
 		}
 		options = append(options, option)
