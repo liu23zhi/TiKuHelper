@@ -1,9 +1,11 @@
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const path=require('node:path')
+const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
+const {evaluateAudit,evaluateAudits}=require(path.join(root,'scripts/ci/check-audit.cjs'))
+const policy=require(path.join(root,'scripts/ci/audit-policy.json'))
 function evaluate(report,policy={schemaVersion:1,failAt:'high',exceptions:[]},exit=0){
- const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
- return require(path.join(root,'scripts/ci/check-audit.cjs')).evaluateAudit(report,policy,exit)
+ return evaluateAudit(report,policy,exit)
 }
 function report(severity){
  const counts={info:0,low:0,moderate:0,high:0,critical:0,total:0}
@@ -38,4 +40,38 @@ test('npm transport and report exit inconsistencies fail closed',()=>{
 })
 test('unapproved exceptions cannot waive findings',()=>{
  assert.throws(()=>evaluate(report('high'),{schemaVersion:1,failAt:'high',exceptions:['*']},1),/exception/)
+})
+
+function audit(severity){
+ return {report:report(severity),status:severity?1:0}
+}
+test('only production high and critical findings block under the repository policy',()=>{
+ for(const severity of ['info','low','moderate','high','critical']){
+  const result=evaluateAudits(audit(severity),audit(severity),policy)
+  assert.equal(result.decision,['high','critical'].includes(severity)?'block':'pass')
+  assert.deepEqual(result.warnings,[])
+ }
+})
+test('development findings warn even at critical severity without blocking',()=>{
+ for(const severity of ['low','moderate','high','critical']){
+  const result=evaluateAudits(audit(),audit(severity),policy)
+  assert.equal(result.decision,'pass')
+  assert.deepEqual(result.warnings,[{package:'fixture',severity}])
+ }
+})
+test('shared packages retain their production severity and warn on additional risk',()=>{
+ const result=evaluateAudits(audit('moderate'),audit('critical'),policy)
+ assert.equal(result.decision,'pass')
+ assert.equal(result.warnings[0].severity,'critical')
+ const full=audit('high')
+ full.report.vulnerabilities.fixture.nodes.push('node_modules/tool/node_modules/fixture')
+ const blocked=evaluateAudits(audit('high'),full,policy)
+ assert.equal(blocked.decision,'block')
+ assert.equal(blocked.warnings.length,1)
+})
+test('both reports require a valid response and matching npm exit status',()=>{
+ for(const invalid of [{report:{error:{}},status:1},{report:report(),status:1}]){
+  assert.throws(()=>evaluateAudits(invalid,audit(),policy),/audit report|npm exit/)
+  assert.throws(()=>evaluateAudits(audit(),invalid,policy),/audit report|npm exit/)
+ }
 })
