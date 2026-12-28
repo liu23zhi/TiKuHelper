@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -1138,6 +1139,9 @@ type BillingRecordListQuery struct {
 	// RequestContext allows an HTTP caller to cancel a queued low-priority read.
 	// It is transport metadata and is not part of the billing filter itself.
 	RequestContext context.Context `json:"-"`
+	// SkipSummary skips the all-pages amount/cache-hit aggregation when the
+	// caller only renders current-page rows (e.g. personal usage statement).
+	SkipSummary bool `json:"-"`
 	// Keyword 同时匹配题目、用户名、渠道、模型、请求 ID、令牌名与备注。
 	Keyword string
 	// Type 精确匹配账单类型（题目消费 / 充值入账 / 新用户赠送）。
@@ -1153,6 +1157,75 @@ type BillingRecordListQuery struct {
 	CreatedTo   *time.Time
 }
 
+func billingQueryCanUseFastAggregate(query BillingRecordListQuery) bool {
+	return strings.TrimSpace(query.Keyword) == "" &&
+		strings.TrimSpace(query.Provider) == "" &&
+		strings.TrimSpace(query.SearchMode) == "" &&
+		strings.TrimSpace(query.ClientIP) == "" &&
+		query.CreatedFrom == nil &&
+		query.CreatedTo == nil
+}
+
+func billingListAggregateCacheKey(db *gorm.DB, maxID int64, operator entity.User, query BillingRecordListQuery) string {
+	sqlDB, _ := db.DB()
+	scopedUserID := int32(0)
+	includeHidden := isAdminUser(operator)
+	if !includeHidden {
+		scopedUserID = operator.ID
+	}
+	fromStr, toStr := "", ""
+	if query.CreatedFrom != nil {
+		fromStr = strconv.FormatInt(query.CreatedFrom.UnixNano(), 10)
+	}
+	if query.CreatedTo != nil {
+		toStr = strconv.FormatInt(query.CreatedTo.UnixNano(), 10)
+	}
+	return fmt.Sprintf("%p|%d|%d|%t|%d|%s|%s|%s|%d|%s|%s|%s|%s|%s",
+		sqlDB, maxID, billingMutationEpoch.Load(), includeHidden, scopedUserID,
+		strings.TrimSpace(query.Keyword), strings.TrimSpace(query.Type), strings.TrimSpace(query.RequestID),
+		query.UserID, strings.TrimSpace(query.Provider), strings.TrimSpace(query.SearchMode),
+		strings.TrimSpace(query.ClientIP), fromStr, toStr)
+}
+
+func latestBillingRecordID(db *gorm.DB) int64 {
+	var maxID int64
+	if err := db.Session(&gorm.Session{NewDB: true}).
+		Table(entity.TableNameBillingRecord).
+		Select("COALESCE(MAX(id), 0)").
+		Scan(&maxID).Error; err != nil {
+		return 0
+	}
+	return maxID
+}
+
+// GetBillingRecordSummaryWithDB computes only the all-pages amount and AI
+// cache hit rate summary for the given filter and operator scope.
+func GetBillingRecordSummaryWithDB(db *gorm.DB, operator entity.User, query BillingRecordListQuery) (BillingRecordSummary, error) {
+	if query.RequestContext != nil {
+		db = db.WithContext(dbqueue.WithPriority(query.RequestContext, dbqueue.PriorityLow))
+	}
+	maxID := latestBillingRecordID(db)
+	cacheKey := ""
+	if maxID >= billingListCacheMinRows {
+		cacheKey = billingListAggregateCacheKey(db, maxID, operator, query)
+		if entry, ok := getBillingListAggregateCache(cacheKey, time.Now()); ok && entry.hasSummary {
+			return entry.summary, nil
+		}
+	}
+	summary, err := loadBillingRecordSummary(db, operator, query)
+	if err != nil {
+		return BillingRecordSummary{}, err
+	}
+	if cacheKey != "" {
+		putBillingListAggregateCache(cacheKey, billingListAggregateCacheEntry{
+			summary:    summary,
+			hasSummary: true,
+			expiresAt:  time.Now().Add(billingListCacheTTL),
+		})
+	}
+	return summary, nil
+}
+
 // ListBillingRecordsWithDB 返回账单列表。
 //
 // 范围与筛选共享同一套数据库条件；数据库先对代表行分页，
@@ -1166,25 +1239,87 @@ func ListBillingRecordsWithDB(db *gorm.DB, operator entity.User, query BillingRe
 		db = db.WithContext(dbqueue.WithPriority(query.RequestContext, dbqueue.PriorityLow))
 	}
 	includeHidden := isAdminUser(operator)
-	baseQuery := applyBillingRecordFilters(buildBillingRecordDisplayQuery(db, operator), query, includeHidden)
-
-	var total int64
-	if err := baseQuery.Count(&total).Error; err != nil {
-		return BillingRecordListResult{}, err
+	maxID := latestBillingRecordID(db)
+	cacheKey := ""
+	var cached billingListAggregateCacheEntry
+	if maxID >= billingListCacheMinRows {
+		cacheKey = billingListAggregateCacheKey(db, maxID, operator, query)
+		if entry, ok := getBillingListAggregateCache(cacheKey, time.Now()); ok {
+			cached = entry
+		}
 	}
 
-	// 性能契约：明细（尤其是大段价格快照）只读取当前页，不能为了摘要取全表再切页。
-	pageRows, err := findBillingRecordPage(baseQuery, page, pageSize)
-	if err != nil {
-		return BillingRecordListResult{}, err
+	needCount := !cached.hasTotal
+	needSummary := !query.SkipSummary && !cached.hasSummary
+	total := cached.total
+	summary := cached.summary
+	var pageRows []BillingRecordListItem
+	var countErr, pageErr, summaryErr error
+
+	runCount := func() {
+		total, countErr = countBillingRecordDisplay(db.Session(&gorm.Session{NewDB: true}), operator, query, includeHidden)
+	}
+	runPage := func() {
+		pageRows, pageErr = findBillingRecordPageWithDB(db.Session(&gorm.Session{NewDB: true}), operator, query, includeHidden, page, pageSize)
+	}
+	runSummary := func() {
+		summary, summaryErr = loadBillingRecordSummary(db.Session(&gorm.Session{NewDB: true}), operator, query)
+	}
+
+	// MySQL/MariaDB/PostgreSQL maintain multi-connection pools, so count, page
+	// lookup and all-page summary can overlap instead of running sequentially.
+	if db.Dialector.Name() != "sqlite" && (needCount || needSummary) {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runPage()
+		}()
+		if needCount {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				runCount()
+			}()
+		}
+		if needSummary {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				runSummary()
+			}()
+		}
+		wg.Wait()
+	} else {
+		if needCount {
+			runCount()
+		}
+		if countErr == nil {
+			runPage()
+		}
+		if countErr == nil && pageErr == nil && needSummary {
+			runSummary()
+		}
+	}
+	if countErr != nil {
+		return BillingRecordListResult{}, countErr
+	}
+	if pageErr != nil {
+		return BillingRecordListResult{}, pageErr
+	}
+	if summaryErr != nil {
+		return BillingRecordListResult{}, summaryErr
+	}
+	if cacheKey != "" && (needCount || needSummary) {
+		putBillingListAggregateCache(cacheKey, billingListAggregateCacheEntry{
+			total:      total,
+			hasTotal:   true,
+			summary:    summary,
+			hasSummary: !query.SkipSummary,
+			expiresAt:  time.Now().Add(billingListCacheTTL),
+		})
 	}
 	if err := attachBillingScriptTokenNames(db, pageRows); err != nil {
-		return BillingRecordListResult{}, err
-	}
-
-	// 只有关键词筛选需要用户名/令牌 JOIN；普通汇总仅访问账单覆盖索引。
-	summary, err := loadBillingRecordSummary(db, operator, query)
-	if err != nil {
 		return BillingRecordListResult{}, err
 	}
 
@@ -1239,6 +1374,53 @@ func ListBillingRecordsWithDB(db *gorm.DB, operator entity.User, query BillingRe
 	}, nil
 }
 
+func countBillingRecordDisplay(db *gorm.DB, operator entity.User, query BillingRecordListQuery, includeHidden bool) (int64, error) {
+	if billingQueryCanUseFastAggregate(query) {
+		scope := applyBillingRecordFilters(buildBillingRecordScopeQueryWithJoins(db, operator, false), query, includeHidden)
+		var rawCount int64
+		if err := scope.Count(&rawCount).Error; err != nil {
+			return 0, err
+		}
+		recordType := strings.TrimSpace(query.Type)
+		if rawCount == 0 || (recordType != "" && recordType != normalSearchBillingRecordType) {
+			return rawCount, nil
+		}
+		dupScope := buildBillingRecordScopeQueryWithJoins(db.Session(&gorm.Session{NewDB: true}), operator, false)
+		if query.UserID > 0 {
+			dupScope = dupScope.Where("billing_records.user_id = ?", query.UserID)
+		}
+		if reqID := strings.TrimSpace(query.RequestID); reqID != "" {
+			dupScope = dupScope.Where("billing_records.request_id = ?", reqID)
+		}
+		dupGroups := dupScope.Select("COUNT(*) AS cnt").
+			Where("billing_records.type = ? AND billing_records.request_id IS NOT NULL AND TRIM(billing_records.request_id) <> ''", normalSearchBillingRecordType).
+			Group("billing_records.type, billing_records.request_id, billing_records.user_id").
+			Having("COUNT(*) > 1")
+		var duplicates int64
+		if err := db.Session(&gorm.Session{NewDB: true}).
+			Table("(?) AS billing_duplicates", dupGroups).
+			Select("COALESCE(SUM(cnt - 1), 0)").
+			Scan(&duplicates).Error; err != nil {
+			return 0, err
+		}
+		if duplicates >= rawCount {
+			return 0, nil
+		}
+		return rawCount - duplicates, nil
+	}
+	hasKeyword := strings.TrimSpace(query.Keyword) != ""
+	baseQuery := applyBillingRecordFilters(
+		applyBillingRecordSearchDedup(buildBillingRecordScopeQueryWithJoins(db, operator, hasKeyword), includeHidden),
+		query,
+		includeHidden,
+	)
+	var total int64
+	if err := baseQuery.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 // billingRecordExpenseKey 返回用于「按请求聚合消费金额」的键；非搜题消费返回 grouped=false。
 func billingRecordExpenseKey(row BillingRecordListItem) (billingSearchGroupKey, bool) {
 	if normalizeBillingRecordType(row.Type) != normalSearchBillingRecordType {
@@ -1260,6 +1442,9 @@ const statementTypeSQL = "TRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(billing_r
 // loaded into Go. Exact totals still read the matching range in the database.
 // Group before rounding money, while normalizing cached tokens per source row.
 func loadBillingRecordSummary(db *gorm.DB, operator entity.User, filter BillingRecordListQuery) (BillingRecordSummary, error) {
+	if billingQueryCanUseFastAggregate(filter) {
+		return loadBillingRecordSummaryFast(db, operator, filter)
+	}
 	scope := applyBillingRecordFilters(buildBillingRecordScopeQueryWithJoins(db, operator, strings.TrimSpace(filter.Keyword) != ""), filter, isAdminUser(operator))
 	grouped := scope.Select(`
 		CASE WHEN billing_records.type = 'normal_search' AND TRIM(COALESCE(billing_records.request_id, '')) <> ''
@@ -1273,7 +1458,7 @@ func loadBillingRecordSummary(db *gorm.DB, operator entity.User, filter BillingR
 				THEN billing_records.input_tokens ELSE billing_records.cached_input_tokens END
 			ELSE 0 END) AS cached_input_tokens`, util.MoneyPrecision).
 		Where(statementTypeSQL+" NOT IN ?", nonConsumptionBillingRecordTypes).
-		Group(`billing_records.user_id, billing_records.type, billing_records.request_id,
+		Group(`billing_records.type, billing_records.user_id, billing_records.request_id,
 			CASE WHEN billing_records.type = 'normal_search' AND TRIM(COALESCE(billing_records.request_id, '')) <> ''
 				THEN 0 ELSE billing_records.id END`)
 	var totals struct {
@@ -1290,14 +1475,102 @@ func loadBillingRecordSummary(db *gorm.DB, operator entity.User, filter BillingR
 	return BillingRecordSummary{TotalAmount: util.RoundMoney(totals.Amount), TotalCacheHitRate: billingCacheHitRate(totals.InputTokens, totals.CachedInputTokens)}, nil
 }
 
-// findBillingRecordPage selects all display dependencies, but only for this
-// page; summary calculations must not remove LIMIT/OFFSET or select snapshots.
-func findBillingRecordPage(baseQuery *gorm.DB, page, pageSize int) ([]BillingRecordListItem, error) {
-	rows := make([]BillingRecordListItem, 0)
-	if err := baseQuery.
-		Select("billing_records.id, billing_records.user_id, COALESCE(billing_users.username, '') AS username, billing_records.type, billing_records.provider, billing_records.model_name, billing_records.amount, billing_records.balance_before, billing_records.balance_after, billing_records.operator_id, billing_records.operator_username, billing_records.adjustment_mode, billing_records.hidden_from_statement, billing_records.created_at, billing_records.client_ip, billing_records.unit_price_snapshot, billing_records.question_text, billing_records.request_id, billing_records.search_mode, billing_records.remark, billing_records.input_tokens, billing_records.cached_input_tokens, access_tokens.name AS access_token_name, billing_records.access_token_id, CASE WHEN access_tokens.user_id = billing_records.user_id THEN access_tokens.script_id ELSE 0 END AS access_token_script_id").
+// loadBillingRecordSummaryFast splits normal_search (grouped in exact
+// idx_billing_records_usage index order, avoiding temporary tables and
+// filesorts) from ungrouped consumption rows (no GROUP BY needed at all).
+func loadBillingRecordSummaryFast(db *gorm.DB, operator entity.User, filter BillingRecordListQuery) (BillingRecordSummary, error) {
+	type summaryTotals struct {
+		Amount            float64 `gorm:"column:amount"`
+		InputTokens       int64   `gorm:"column:input_tokens"`
+		CachedInputTokens int64   `gorm:"column:cached_input_tokens"`
+	}
+	var nsTotals, otherTotals summaryTotals
+	recordType := strings.TrimSpace(filter.Type)
+	if recordType == "" || recordType == normalSearchBillingRecordType {
+		nsScope := buildBillingRecordScopeQueryWithJoins(db.Session(&gorm.Session{NewDB: true}), operator, false)
+		if filter.UserID > 0 {
+			nsScope = nsScope.Where("billing_records.user_id = ?", filter.UserID)
+		}
+		if reqID := strings.TrimSpace(filter.RequestID); reqID != "" {
+			nsScope = nsScope.Where("billing_records.request_id = ?", reqID)
+		}
+		grouped := nsScope.Select(`
+			ROUND(SUM(billing_records.amount), ?) AS amount,
+			SUM(CASE WHEN TRIM(billing_records.provider) = 'ai' AND billing_records.input_tokens > 0
+				THEN billing_records.input_tokens ELSE 0 END) AS input_tokens,
+			SUM(CASE WHEN TRIM(billing_records.provider) = 'ai' AND billing_records.input_tokens > 0 AND billing_records.cached_input_tokens > 0
+				THEN CASE WHEN billing_records.cached_input_tokens > billing_records.input_tokens
+					THEN billing_records.input_tokens ELSE billing_records.cached_input_tokens END
+				ELSE 0 END) AS cached_input_tokens`, util.MoneyPrecision).
+			Where("billing_records.type = ? AND billing_records.request_id IS NOT NULL AND TRIM(billing_records.request_id) <> ''", normalSearchBillingRecordType).
+			Group("billing_records.type, billing_records.user_id, billing_records.request_id")
+		if err := db.Session(&gorm.Session{NewDB: true}).Table("(?) AS billing_totals", grouped).
+			Select(`COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) AS amount,
+				COALESCE(SUM(input_tokens), 0) AS input_tokens,
+				COALESCE(SUM(cached_input_tokens), 0) AS cached_input_tokens`).
+			Scan(&nsTotals).Error; err != nil {
+			return BillingRecordSummary{}, err
+		}
+	}
+
+	otherScope := buildBillingRecordScopeQueryWithJoins(db.Session(&gorm.Session{NewDB: true}), operator, false)
+	if filter.UserID > 0 {
+		otherScope = otherScope.Where("billing_records.user_id = ?", filter.UserID)
+	}
+	if reqID := strings.TrimSpace(filter.RequestID); reqID != "" {
+		otherScope = otherScope.Where("billing_records.request_id = ?", reqID)
+	}
+	if recordType != "" {
+		otherScope = otherScope.Where(statementTypeSQL+" = ?", recordType)
+	}
+	if err := otherScope.Select(`
+		COALESCE(SUM(CASE WHEN billing_records.amount > 0 THEN billing_records.amount ELSE 0 END), 0) AS amount,
+		COALESCE(SUM(CASE WHEN COALESCE(NULLIF(TRIM(billing_records.type), ''), 'normal_search') = 'normal_search'
+			AND TRIM(billing_records.provider) = 'ai' AND billing_records.input_tokens > 0
+			THEN billing_records.input_tokens ELSE 0 END), 0) AS input_tokens,
+		COALESCE(SUM(CASE WHEN COALESCE(NULLIF(TRIM(billing_records.type), ''), 'normal_search') = 'normal_search'
+			AND TRIM(billing_records.provider) = 'ai' AND billing_records.input_tokens > 0 AND billing_records.cached_input_tokens > 0
+			THEN CASE WHEN billing_records.cached_input_tokens > billing_records.input_tokens
+				THEN billing_records.input_tokens ELSE billing_records.cached_input_tokens END
+			ELSE 0 END), 0) AS cached_input_tokens`).
+		Where("(billing_records.type <> ? OR billing_records.request_id IS NULL OR TRIM(billing_records.request_id) = '')", normalSearchBillingRecordType).
+		Where(statementTypeSQL+" NOT IN ?", nonConsumptionBillingRecordTypes).
+		Scan(&otherTotals).Error; err != nil {
+		return BillingRecordSummary{}, err
+	}
+
+	return BillingRecordSummary{
+		TotalAmount:       util.RoundMoney(nsTotals.Amount + otherTotals.Amount),
+		TotalCacheHitRate: billingCacheHitRate(nsTotals.InputTokens+otherTotals.InputTokens, nsTotals.CachedInputTokens+otherTotals.CachedInputTokens),
+	}, nil
+}
+
+// findBillingRecordPageWithDB uses deferred-join pagination: first resolve only
+// the current page's IDs without joining user/token tables (unless keyword
+// filtering requires them), then fetch wide columns for those bounded IDs.
+func findBillingRecordPageWithDB(db *gorm.DB, operator entity.User, query BillingRecordListQuery, includeHidden bool, page, pageSize int) ([]BillingRecordListItem, error) {
+	hasKeyword := strings.TrimSpace(query.Keyword) != ""
+	idQuery := applyBillingRecordFilters(
+		applyBillingRecordSearchDedup(buildBillingRecordScopeQueryWithJoins(db, operator, hasKeyword), includeHidden),
+		query,
+		includeHidden,
+	)
+	var pageIDs []int32
+	if err := idQuery.
+		Select("billing_records.id").
 		Order("billing_records.id desc").
 		Limit(pageSize).Offset((page - 1) * pageSize).
+		Pluck("billing_records.id", &pageIDs).Error; err != nil {
+		return nil, err
+	}
+	if len(pageIDs) == 0 {
+		return make([]BillingRecordListItem, 0), nil
+	}
+	rows := make([]BillingRecordListItem, 0, len(pageIDs))
+	if err := buildBillingRecordScopeQueryWithJoins(db.Session(&gorm.Session{NewDB: true}), operator, true).
+		Select("billing_records.id, billing_records.user_id, COALESCE(billing_users.username, '') AS username, billing_records.type, billing_records.provider, billing_records.model_name, billing_records.amount, billing_records.balance_before, billing_records.balance_after, billing_records.operator_id, billing_records.operator_username, billing_records.adjustment_mode, billing_records.hidden_from_statement, billing_records.created_at, billing_records.client_ip, billing_records.unit_price_snapshot, billing_records.question_text, billing_records.request_id, billing_records.search_mode, billing_records.remark, billing_records.input_tokens, billing_records.cached_input_tokens, access_tokens.name AS access_token_name, billing_records.access_token_id, CASE WHEN access_tokens.user_id = billing_records.user_id THEN access_tokens.script_id ELSE 0 END AS access_token_script_id").
+		Where("billing_records.id IN ?", pageIDs).
+		Order("billing_records.id desc").
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}

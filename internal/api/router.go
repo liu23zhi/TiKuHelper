@@ -20,8 +20,7 @@ import (
 	"strings"
 )
 
-// Use identical body and IP policies for the matched API routes and
-// extension HTTP methods on the read-only long-address resource.
+// Shared body and IP guards for API routes.
 func apiRequestGuards() gin.HandlersChain {
 	return gin.HandlersChain{middleware.BodyLimit((24 << 20) + 65536), middleware.WhitelistIP()}
 }
@@ -201,10 +200,6 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/script-activation-codes/redeem", controller.Auth, controller.RedeemScriptActivationCode)
 	apiRouter.GET("/script-versions/:id/download", controller.Auth, controller.DownloadScriptVersion)
 	apiRouter.GET("/scripts", controller.Auth, controller.ScriptList)
-	// The method never selects an action here. Only display the signed-in owner's status.
-	for _, path := range []string{"/script-long-addresses/:id/:linkID", "/script-long-addresses/:id/:linkID/"} {
-		apiRouter.Any(path, controller.Auth, controller.ReadScriptLongAddress)
-	}
 	apiRouter.POST("/scripts/:id/replace-link", controller.Auth, controller.ReplaceScriptLink)
 	apiRouter.POST("/scripts", controller.Auth, controller.CreateScript)
 	apiRouter.PUT("/scripts/:id", controller.Auth, controller.UpdateScript)
@@ -223,6 +218,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/script-launch/inspect", controller.InspectScriptLaunch)
 	apiRouter.GET("/script-command/:shortCode/bootstrap", controller.ScriptBootstrap)
 	apiRouter.GET("/script-command/:shortCode/exchange-script", controller.ScriptExchangeScript)
+	apiRouter.POST("/script-command/:shortCode/exchange-script", controller.ScriptExchangeScript)
 	apiRouter.POST("/script-command/:shortCode/activate", controller.ActivateScriptRunSession)
 	apiRouter.POST("/script-command/:shortCode/heartbeat", controller.HeartbeatScriptRunSession)
 	apiRouter.POST("/script-command/:shortCode/end", controller.EndScriptRunSession)
@@ -542,6 +538,7 @@ func SetAPIRouter(router *gin.Engine) {
 	// 原文只能从这里取（需求：「管理员有按钮可以显示原文」）。
 	apiRouter.GET("/logs/:id/sensitive-original", controller.Auth, middleware.RequireAdmin, controller.LogSensitiveOriginal)
 	apiRouter.GET("/billing-records", controller.Auth, controller.BillingRecordList)
+	apiRouter.GET("/billing-records/summary", controller.Auth, controller.BillingRecordSummary)
 	apiRouter.PUT("/billing-records/:id/statement-visibility", controller.Auth, middleware.RequireAdmin, controller.UpdateBillingStatementVisibility)
 	apiRouter.GET("/recharge-orders", controller.Auth, controller.RechargeOrderList)
 	apiRouter.POST("/recharge-orders", controller.Auth, controller.CreateRechargeOrder)
@@ -1178,11 +1175,6 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 	router.GET("/favicon.ico", serveFavicon(files))
 	router.Use(serveImmutableWebAssets(files), static.Serve("/", files))
 	webFallback := func(c *gin.Context) {
-		// Gin.Any registers only a fixed list of HTTP verbs. Only the
-		// canonical display URL may continue into the guarded fallback.
-		if _, _, ok := service.ParseScriptLongAddressPath(c.Request.URL.Path); ok {
-			return
-		}
 		c.Abort()
 		if controller.ScriptPublicPath(c) {
 			return
@@ -1215,7 +1207,6 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 		c.Header("Cache-Control", "no-store")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", indexPage)
 	}
-	chain := append(gin.HandlersChain{webFallback}, apiRequestGuards()...)
-	router.NoRoute(append(chain, controller.Auth, controller.ReadScriptLongAddress)...)
+	router.NoRoute(webFallback)
 	refreshScriptReservedPrefixes(router)
 }

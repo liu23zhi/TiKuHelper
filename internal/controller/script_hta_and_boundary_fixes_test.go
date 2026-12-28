@@ -54,6 +54,7 @@ func newHTARouter(db *gorm.DB) *gin.Engine {
 	r := gin.New()
 	r.Use(ScriptHostBoundary(db), ScriptPublicHostMiddleware)
 	r.GET("/api/script-command/:shortCode/exchange-script", ScriptExchangeScript)
+	r.POST("/api/script-command/:shortCode/exchange-script", ScriptExchangeScript)
 	r.GET("/api/script-command/:shortCode/file", ScriptBinaryDownload)
 	r.POST("/api/script-command/:shortCode/activate", ActivateScriptRunSession)
 	r.POST("/api/script-command/:shortCode/heartbeat", HeartbeatScriptRunSession)
@@ -145,6 +146,7 @@ func TestScriptHTALongAndShortHTTPSFlowAndNoCountOnGET(t *testing.T) {
 					"bin.hex",
 					"CXPLUS_SCRIPT_BOOTSTRAP_B64",
 					"--staged-boot",
+					`httpSend("POST", boot.exchangeUrl`,
 				} {
 					if !strings.Contains(body, want) {
 						t.Fatalf("HTA missing %q", want)
@@ -179,15 +181,15 @@ func TestScriptHTALongAndShortHTTPSFlowAndNoCountOnGET(t *testing.T) {
 				t.Fatalf("unexpected HTA start response: %s (err=%v)", startRec.Body.String(), err)
 			}
 
-			// Step 3: GET /exchange-script with X-Script-Format: hta -> JSON manifest
-			exReq := httptest.NewRequest(http.MethodGet, boot.ExchangeURL, nil)
+			// Step 3: POST /exchange-script with X-Script-Format: hta -> JSON manifest
+			exReq := httptest.NewRequest(http.MethodPost, boot.ExchangeURL, nil)
 			exReq.RemoteAddr = "127.0.0.1:1234"
 			exReq.Header.Set("X-Script-Token", boot.Token)
 			exReq.Header.Set(service.ScriptFormatHeader, service.ScriptFormatHTA)
 			exRec := httptest.NewRecorder()
 			router.ServeHTTP(exRec, exReq)
 			if exRec.Code != http.StatusOK {
-				t.Fatalf("GET %s = %d: %s", boot.ExchangeURL, exRec.Code, exRec.Body.String())
+				t.Fatalf("POST %s = %d: %s", boot.ExchangeURL, exRec.Code, exRec.Body.String())
 			}
 			var manifest struct {
 				DownloadURL     string `json:"downloadUrl"`
@@ -427,10 +429,18 @@ func TestScriptHTACollisionsSPANonLeakAndSuppression(t *testing.T) {
 			t.Fatalf("%s %s = %d %q", tc.method, tc.url, rec.Code, rec.Body.String())
 		}
 	}
-	// Admin viewing another user's scripts must not see htaCommand
+	// Admin viewing another user's scripts is now allowed to inspect htaCommand.
 	adminRows, err := service.ListUserScriptsWithDB(db, admin, true)
-	if err != nil || len(adminRows) != 1 || adminRows[0].HTACommand != "" {
-		t.Fatalf("admin saw foreign htaCommand: %+v err=%v", adminRows, err)
+	if err != nil || len(adminRows) != 1 || adminRows[0].HTACommand != item.HTACommand {
+		t.Fatalf("admin failed to view foreign htaCommand: %+v err=%v", adminRows, err)
+	}
+	otherUser := entity.User{Username: "hta-other-user", Password: "x", Role: "user", Status: "enabled"}
+	if err := db.Create(&otherUser).Error; err != nil {
+		t.Fatal(err)
+	}
+	otherRows, err := service.ListUserScriptsWithDB(db, otherUser, true)
+	if err != nil || len(otherRows) != 0 {
+		t.Fatalf("non-admin saw foreign scripts: %+v err=%v", otherRows, err)
 	}
 }
 

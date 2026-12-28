@@ -983,6 +983,10 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 		logger.FatalLog(err)
 	}
 
+	if err := runStartupMigration("ensureLargeTableQueryIndexes", func() error { return ensureLargeTableQueryIndexes(db) }); err != nil {
+		logger.FatalLog(fmt.Errorf("prepare large table query indexes fail: %w", err))
+	}
+
 	if err := runStartupMigration("ensureAuditCorrelationSchema", func() error { return ensureAuditCorrelationSchema(db) }); err != nil {
 		logger.FatalLog(fmt.Errorf("prepare audit correlation schema fail: %w", err))
 	}

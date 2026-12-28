@@ -20,8 +20,12 @@ func buildPublicScriptStart(address, capability string) string {
 	}
 	// Use PowerShell 2-compatible primitives for previously published commands.
 	// Setting ContentLength is required for a bodyless HttpWebRequest POST.
-	return "& {$ErrorActionPreference='Stop';$q=[Net.HttpWebRequest]::Create('" + escapePowerShellSingleQuoted(address) +
+	return "& {$ErrorActionPreference='Stop';try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
+		"$q=[Net.HttpWebRequest]::Create('" + escapePowerShellSingleQuoted(address) +
 		"');$q.Method='POST';$q.ContentLength=0;$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
-		headers + "$r=$q.GetResponse();try{if([int]$r.StatusCode -ne 200){throw 'Script start rejected'};" +
-		"$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};iex $body}"
+		headers + "$r=$null;$body=$null;$errMsg=$null;" +
+		"try{$r=$q.GetResponse()}catch{$e=$_.Exception;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +
+		"if(!$r){if($errMsg){throw $errMsg};throw 'Script start rejected'};" +
+		"try{$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};" +
+		"if([int]$r.StatusCode -ne 200){if($body -match '\"message\":\"([^\"]+)\"'){throw $Matches[1]};throw 'Script start rejected'};iex $body}"
 }

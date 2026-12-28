@@ -232,9 +232,15 @@ func TestManagedScriptLauncherLimitsCredentialsAndVerifiesEXE(t *testing.T) {
 	if !strings.Contains(bootstrap, "AllowAutoRedirect=$false") {
 		t.Fatal("bootstrap must reject redirect before carrying the owner capability")
 	}
-	for _, want := range []string{"$_.Exception.Response", `if($body -match '"message":"([^"]+)"'){throw $Matches[1]}`, "throw 'Script response rejected'"} {
+	for _, want := range []string{"$_.Exception.Response", "$e.InnerException", `if($body -match '"message":"([^"]+)"'){throw $Matches[1]}`, "throw 'Script response rejected'"} {
 		if !strings.Contains(bootstrap, want) {
 			t.Fatalf("bootstrap must surface the server denial message without starting the downloaded executable: missing %q", want)
+		}
+	}
+	tokenLoader := service.BuildManagedScriptTextLoader(origin+"/api/script-command/fixture/exchange-script", "X-Script-Token", "synthetic-exchange-token")
+	for _, want := range []string{"$q.Method='POST'", "$q.ContentLength=0", "$e.InnerException", "SecurityProtocol -bor 3072"} {
+		if !strings.Contains(tokenLoader, want) {
+			t.Fatalf("exchange-script loader must use POST and unwrap InnerException: missing %q", want)
 		}
 	}
 	// These are synthetic scripts only. An external fixture can parse their

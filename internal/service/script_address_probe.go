@@ -98,28 +98,12 @@ func InspectOwnedScriptAddressWithDB(db *gorm.DB, userID int32, raw string) (Scr
 
 func inspectOwnedScriptAddress(fresh *gorm.DB, userID int32, host, path string) (ScriptAddressInspection, error) {
 	var result ScriptAddressInspection
-	var script entity.UserScript
-	var short bool
-	var address string
-	if id, linkID, ok := ParseScriptLongAddressPath(path); ok {
-		// This is a read-only resource. Never accept it in the anonymous
-		// locator resolver or treat the submitted host as a service origin.
-		err := fresh.Where("id = ? AND long_address_id = ? AND user_id = ? AND enabled = ? AND deleted_at IS NULL", id, linkID, userID, true).Take(&script).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return result, ErrScriptNotFound
-		}
-		if err != nil {
-			return result, err
-		}
-	} else {
-		var err error
-		script, short, address, err = findScriptAddressProbe(fresh, host, path)
-		if err != nil {
-			return result, err
-		}
-		if script.UserID != userID {
-			return result, ErrScriptNotFound
-		}
+	script, short, address, err := findScriptAddressProbe(fresh, host, path)
+	if err != nil {
+		return result, err
+	}
+	if script.UserID != userID {
+		return result, ErrScriptNotFound
 	}
 	now := time.Now()
 	status, windows := storedScriptAuthorizationStatus(script, short, now)

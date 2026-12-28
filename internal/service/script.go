@@ -143,8 +143,6 @@ type UpdateUserScriptInput struct {
 }
 
 type ScriptListItem struct {
-	LongAddress       string `gorm:"-" json:"longAddress"`
-	LongAddressPaused bool   `gorm:"-" json:"longAddressPaused"`
 	LinkRevision      string `gorm:"-" json:"linkRevision"`
 	AgreementSigned   bool   `gorm:"-" json:"agreementSigned"`
 	entity.UserScript
@@ -719,7 +717,7 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 			result[i].EscrowAvailableMicros = &balance.AvailableMicros
 			result[i].EscrowBalance = formatScriptEscrowMicros(balance.AvailableMicros)
 		}
-		if result[i].UserID != operator.ID {
+		if result[i].UserID != operator.ID && !isAdminUser(operator) {
 			result[i].Command, result[i].Instruction, result[i].CompatibilityCommand, result[i].HTACommand = "", "", "", ""
 			result[i].DownloadURL = ""
 		} else {
@@ -896,7 +894,7 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		if err := attachScriptEscrowBalanceWithDB(tx, &item); err != nil {
 			return err
 		}
-		if item.UserID != operator.ID {
+		if item.UserID != operator.ID && !isAdminUser(operator) {
 			item.Command, item.Instruction, item.CompatibilityCommand, item.HTACommand = "", "", "", ""
 			item.DownloadURL = ""
 		} else {
@@ -1067,16 +1065,24 @@ func ScriptHasActiveLeaseWithDB(db *gorm.DB, scriptID int32) (bool, error) {
 }
 
 func ExchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string) (ScriptExchangeResult, error) {
-	return exchangeScriptTokenWithDB(db, shortCode, token, false, false)
+	return exchangeScriptTokenWithDB(db, shortCode, token, false, false, false)
 }
 
 // ExchangeScriptTokenWithTransportDB enforces HTA plaintext-HTTP token binding
 // so PS1 or HTTPS-minted tokens cannot be downgraded to cleartext HTTP.
 func ExchangeScriptTokenWithTransportDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat bool) (ScriptExchangeResult, error) {
-	return exchangeScriptTokenWithDB(db, shortCode, token, plainPublicHTTP, htaFormat)
+	return exchangeScriptTokenWithDB(db, shortCode, token, plainPublicHTTP, htaFormat, false)
 }
 
-func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat bool) (ScriptExchangeResult, error) {
+// ExchangeScriptTokenWithLeaseCheckDB atomically verifies single-device lease
+// availability and redeems the one-time exchange token inside one transaction.
+// If another live device already holds the slot, the transaction rolls back
+// without consuming the exchange token or creating an activation ticket.
+func ExchangeScriptTokenWithLeaseCheckDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat bool) (ScriptExchangeResult, error) {
+	return exchangeScriptTokenWithDB(db, shortCode, token, plainPublicHTTP, htaFormat, true)
+}
+
+func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat, checkLease bool) (ScriptExchangeResult, error) {
 	shortCode, token = strings.TrimSpace(shortCode), strings.TrimSpace(token)
 	if shortCode == "" || token == "" {
 		return ScriptExchangeResult{}, ErrScriptTokenRequired
@@ -1085,9 +1091,15 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var grant entity.ScriptExchangeToken
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token_hash = ?", hashScriptSecret(token)).First(&grant).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				logger.SysWarn(fmt.Sprintf("脚本兑换令牌查询失败 shortCode=%s err=%v", shortCode, err))
+			}
 			return ErrScriptTokenInvalid
 		}
-		if grant.Purpose != "exchange" || grant.UsedAt != nil || !time.Now().Before(grant.ExpiresAt) {
+		now := time.Now()
+		if grant.Purpose != "exchange" || grant.UsedAt != nil || !now.Before(grant.ExpiresAt) {
+			logger.SysWarn(fmt.Sprintf("脚本兑换令牌不可用 shortCode=%s scriptId=%d purpose=%s used=%t expired=%t",
+				shortCode, grant.ScriptID, grant.Purpose, grant.UsedAt != nil, !now.Before(grant.ExpiresAt)))
 			return ErrScriptTokenInvalid
 		}
 		if plainPublicHTTP && (!htaFormat || !grant.HTAHTTP || !AllowHTAHTTPWithDB(tx)) {
@@ -1100,7 +1112,7 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 		if err := validateScriptLaunchActorWithDB(tx, script, grant.LaunchAddress); err != nil {
 			return err
 		}
-		if err := validateIssuedScriptAuthorization(script, grant, time.Now()); err != nil {
+		if err := validateIssuedScriptAuthorization(script, grant, now); err != nil {
 			return err
 		}
 		versionID := grant.VersionID
@@ -1116,7 +1128,18 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 		if script.BillingMode != "" && !version.NativeLeaseProtocol {
 			return ErrScriptNativeVersionRequired
 		}
-		now := time.Now()
+		if checkLease {
+			var liveSessions []entity.ScriptRunSession
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+				Where("lease_slot = ? AND revoked_at IS NULL AND expires_at > ? AND last_heartbeat_at IS NOT NULL AND last_heartbeat_at > ?",
+					script.ID, now, now.Add(-ScriptHeartbeatTimeout)).
+				Limit(1).Find(&liveSessions).Error; err != nil {
+				return err
+			}
+			if len(liveSessions) > 0 {
+				return ErrScriptDeviceBusy
+			}
+		}
 		if err := consumeScriptExchangeTokenWithDB(tx, grant.ID, now); err != nil {
 			return err
 		}
@@ -1183,7 +1206,7 @@ func PreflightScriptExchangeTokenWithTransportDB(db *gorm.DB, shortCode, token s
 	if tx.Error != nil {
 		return tx.Error
 	}
-	result, exchangeErr := exchangeScriptTokenWithDB(tx, shortCode, token, plainPublicHTTP, htaFormat)
+	result, exchangeErr := exchangeScriptTokenWithDB(tx, shortCode, token, plainPublicHTTP, htaFormat, false)
 	var busyErr error
 	if exchangeErr == nil {
 		busyErr = claimScriptLeaseSlot(tx, result.ScriptID, time.Now())
@@ -1484,15 +1507,24 @@ func BuildScriptCompatibilityCommand(script entity.UserScript) string {
 
 // BuildManagedScriptTextLoader never carries a script credential across an
 // HTTP redirect, even if the configured origin returns one unexpectedly.
+// State-mutating token redemption (X-Script-Token) uses POST so CDNs/proxies
+// never replay or hedge the request as an idempotent GET.
 func BuildManagedScriptTextLoader(address, header, credential string) string {
 	if !ScriptLauncherAddressAllowed(address) || credential == "" ||
 		(header != ScriptLauncherHeader && header != "X-Script-Token") {
 		return ""
 	}
 	quote := func(value string) string { return strings.ReplaceAll(value, "'", "''") }
-	return "$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
-		"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;" +
-		"try{$r=$q.GetResponse()}catch{$r=$_.Exception.Response};if(!$r){throw 'Script response rejected'};" +
+	method := ""
+	if header == "X-Script-Token" {
+		method = "$q.Method='POST';$q.ContentLength=0;"
+	}
+	return "try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
+		"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');" + method +
+		"$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
+		"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;$errMsg=$null;" +
+		"try{$r=$q.GetResponse()}catch{$e=$_.Exception;$r=$_.Exception.Response;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +
+		"if(!$r){if($errMsg){throw $errMsg};throw 'Script response rejected'};" +
 		"try{$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};" +
 		"if([int]$r.StatusCode -ne 200){if($body -match '\"message\":\"([^\"]+)\"'){throw $Matches[1]};throw 'Script response rejected'};iex $body"
 }
@@ -1508,8 +1540,6 @@ func scriptDisplaySettings(db *gorm.DB) ScriptDomainSettings {
 }
 
 func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) ScriptListItem {
-	item.LongAddress = settings.LongAddress(item.ID, item.LongAddressID)
-	item.LongAddressPaused = item.LongAddressID == ""
 	item.LinkRevision = scriptLinkRevision(item.UserScript)
 	// A reserved wildcard root cannot host a launcher. Present the existing
 	// reissue action without disabling unrelated short entries or the API.

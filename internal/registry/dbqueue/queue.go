@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -374,10 +375,29 @@ type transactionPool struct {
 	once       sync.Once
 }
 
+func isSavepointCommand(query string) bool {
+	trimmed := strings.TrimSpace(query)
+	if len(trimmed) < len("SAVEPOINT ") {
+		return false
+	}
+	upper := strings.ToUpper(trimmed)
+	return strings.HasPrefix(upper, "SAVEPOINT ") ||
+		strings.HasPrefix(upper, "ROLLBACK TO ") ||
+		strings.HasPrefix(upper, "RELEASE SAVEPOINT ")
+}
+
 func (p *transactionPool) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
 	return p.underlying.PrepareContext(ctx, query)
 }
 func (p *transactionPool) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+	// GORM's SavePoint/RollbackTo only unwraps a direct *gorm.PreparedStmtTX;
+	// when wrapped by transactionPool, bypass prepared statements here so
+	// MySQL does not reject SAVEPOINT in the prepared-statement protocol (1295).
+	if len(args) == 0 && isSavepointCommand(query) {
+		if preparedTx, ok := p.underlying.(*gorm.PreparedStmtTX); ok && preparedTx != nil && preparedTx.Tx != nil {
+			return preparedTx.Tx.ExecContext(ctx, query)
+		}
+	}
 	return p.underlying.ExecContext(ctx, query, args...)
 }
 func (p *transactionPool) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {

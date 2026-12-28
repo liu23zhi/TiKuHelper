@@ -568,6 +568,15 @@ export function getBillingRecords(params) {
   })
 }
 
+export function getBillingRecordsSummary(params) {
+  return request({
+    errorFeedback: 'local',
+    url: `/api/billing-records/summary`,
+    method: 'get',
+    params
+  })
+}
+
 export function createRechargeOrder(data) {
   return request({
     errorFeedback: 'local',

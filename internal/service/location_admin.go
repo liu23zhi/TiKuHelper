@@ -109,18 +109,17 @@ func ListLocationCacheWithDB(db *gorm.DB, query LocationCacheListQuery, page int
 	if err != nil {
 		return LocationCacheListResult{}, err
 	}
-	var total int64
-	if err := base.Count(&total).Error; err != nil {
+	var counts struct {
+		Total          int64 `gorm:"column:total"`
+		WithAddress    int64 `gorm:"column:with_address"`
+		WithoutAddress int64 `gorm:"column:without_address"`
+	}
+	if err := base.Session(&gorm.Session{}).
+		Select("COUNT(*) AS total, COALESCE(SUM(CASE WHEN COALESCE(address, '') <> '' THEN 1 ELSE 0 END), 0) AS with_address, COALESCE(SUM(CASE WHEN COALESCE(address, '') = '' THEN 1 ELSE 0 END), 0) AS without_address").
+		Scan(&counts).Error; err != nil {
 		return LocationCacheListResult{}, err
 	}
-	withAddress := int64(0)
-	withoutAddress := int64(0)
-	if err := base.Session(&gorm.Session{}).Where("COALESCE(address, '') <> ''").Count(&withAddress).Error; err != nil {
-		return LocationCacheListResult{}, err
-	}
-	if err := base.Session(&gorm.Session{}).Where("COALESCE(address, '') = ''").Count(&withoutAddress).Error; err != nil {
-		return LocationCacheListResult{}, err
-	}
+	total, withAddress, withoutAddress := counts.Total, counts.WithAddress, counts.WithoutAddress
 	rows := make([]entity.LocationCache, 0)
 	if err := base.Order("fetched_at DESC, lookup_key ASC").Limit(pageSize).Offset((page - 1) * pageSize).Find(&rows).Error; err != nil {
 		return LocationCacheListResult{}, err

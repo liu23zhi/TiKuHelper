@@ -173,13 +173,13 @@ type ReplaceScriptLinkInput struct {
 func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input ReplaceScriptLinkInput) (ScriptListItem, error) {
 	linkPolicyMu.RLock()
 	defer linkPolicyMu.RUnlock()
+	if input.Kind != "short" && input.Kind != "launcher" {
+		return ScriptListItem{}, ErrScriptShortAddressInvalid
+	}
 	var item ScriptListItem
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var script entity.UserScript
-		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_at IS NULL", id)
-		if input.Kind != "long" || !isAdminUser(operator) {
-			q = q.Where("user_id = ?", operator.ID)
-		}
+		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND user_id = ? AND deleted_at IS NULL", id, operator.ID)
 		if err := q.Take(&script).Error; err != nil {
 			return ErrScriptNotFound
 		}
@@ -187,80 +187,69 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 			return ErrLinkReplacementRequired
 		}
 		updates := map[string]any{}
-		if input.Kind == "long" {
-			key, e := randomScriptSecret(16)
+		if !script.Enabled || script.EscrowClosingAt != nil ||
+			(input.Kind == "short" && normalizeScriptScheme(script.Scheme) != "https") ||
+			!scriptLauncherSchemeAllowed(script) {
+			return ErrScriptNotFound
+		}
+		short := input.Kind == "short"
+		// Renewing a link never renews its grant. Even an expired or
+		// revoked grant must be able to leave replacement_required.
+		if short {
+			if script.ShortEntryAddress == "" {
+				return ErrScriptNotFound
+			}
+			if e := preservePreviousScriptAddress(tx, script.ShortEntryAddress, scriptAddressShort, id); e != nil {
+				return e
+			}
+			inputCfg := ConfigureScriptShortAuthorizationInput{Address: input.Address, DomainFormat: input.DomainFormat, RequestHost: input.RequestHost, RequestHTTPS: input.RequestHTTPS}
+			if input.Address != "" {
+				candidate, _, e := validateScriptShortAddressWithDB(tx, input.Address, input.RequestHost)
+				if e != nil {
+					return e
+				}
+				if e = checkScriptAddressAvailable(tx, candidate, scriptAddressShort, 0); e != nil {
+					return e
+				}
+			}
+			address, key, e := allocateScriptShortAddress(tx, id, inputCfg)
 			if e != nil {
 				return e
 			}
-			updates["long_address_id"] = key
+			if address == script.ShortEntryAddress {
+				return ErrScriptShortAddressInUse
+			}
+			if e := validateScriptLaunchActorWithDB(tx, script, address); e != nil {
+				return e
+			}
+			updates["short_entry_address"] = address
+			if script.ShortEntryAddressKey != nil {
+				updates["short_entry_address_key"] = key
+			}
+			updates["short_entry_generation"] = script.ShortEntryGeneration + 1
+			updates["short_entry_needs_replacement"] = false
 		} else {
-			if !script.Enabled || script.EscrowClosingAt != nil ||
-				(input.Kind == "short" && normalizeScriptScheme(script.Scheme) != "https") ||
-				!scriptLauncherSchemeAllowed(script) {
-				return ErrScriptNotFound
+			locator, e := rotateScriptLocatorInTx(tx, script)
+			if e != nil {
+				return e
 			}
-			short := input.Kind == "short"
-			if !short && input.Kind != "launcher" {
-				return ErrScriptShortAddressInvalid
+			script.LauncherLocator = &locator
+			if e := validateScriptLaunchActorWithDB(tx, script); e != nil {
+				return e
 			}
-			// Renewing a link never renews its grant. Even an expired or
-			// revoked grant must be able to leave replacement_required.
-			if short {
-				if script.ShortEntryAddress == "" {
-					return ErrScriptNotFound
-				}
-				if e := preservePreviousScriptAddress(tx, script.ShortEntryAddress, scriptAddressShort, id); e != nil {
-					return e
-				}
-				inputCfg := ConfigureScriptShortAuthorizationInput{Address: input.Address, DomainFormat: input.DomainFormat, RequestHost: input.RequestHost, RequestHTTPS: input.RequestHTTPS}
-				if input.Address != "" {
-					candidate, _, e := validateScriptShortAddressWithDB(tx, input.Address, input.RequestHost)
-					if e != nil {
-						return e
-					}
-					if e = checkScriptAddressAvailable(tx, candidate, scriptAddressShort, 0); e != nil {
-						return e
-					}
-				}
-				address, key, e := allocateScriptShortAddress(tx, id, inputCfg)
-				if e != nil {
-					return e
-				}
-				if address == script.ShortEntryAddress {
-					return ErrScriptShortAddressInUse
-				}
-				if e := validateScriptLaunchActorWithDB(tx, script, address); e != nil {
-					return e
-				}
-				updates["short_entry_address"] = address
-				if script.ShortEntryAddressKey != nil {
-					updates["short_entry_address_key"] = key
-				}
-				updates["short_entry_generation"] = script.ShortEntryGeneration + 1
-				updates["short_entry_needs_replacement"] = false
-			} else {
-				locator, e := rotateScriptLocatorInTx(tx, script)
-				if e != nil {
-					return e
-				}
-				script.LauncherLocator = &locator
-				if e := validateScriptLaunchActorWithDB(tx, script); e != nil {
-					return e
-				}
-				updates["launcher_locator"], updates["launcher_bearer_enabled"] = locator, true
-				updates["instruction"] = BuildScriptCommandURL(script)
-				updates["launcher_generation"] = script.LauncherGeneration + 1
-				updates["launcher_needs_replacement"] = false
-			}
-			ticket := tx.Model(&entity.ScriptExchangeToken{}).Where("script_id=? AND used_at IS NULL", id)
-			if short {
-				ticket = ticket.Where("launch_address <> ''")
-			} else {
-				ticket = ticket.Where("launch_address = ''")
-			}
-			if err := ticket.Update("expires_at", time.Now()).Error; err != nil {
-				return err
-			}
+			updates["launcher_locator"], updates["launcher_bearer_enabled"] = locator, true
+			updates["instruction"] = BuildScriptCommandURL(script)
+			updates["launcher_generation"] = script.LauncherGeneration + 1
+			updates["launcher_needs_replacement"] = false
+		}
+		ticket := tx.Model(&entity.ScriptExchangeToken{}).Where("script_id=? AND used_at IS NULL", id)
+		if short {
+			ticket = ticket.Where("launch_address <> ''")
+		} else {
+			ticket = ticket.Where("launch_address = ''")
+		}
+		if err := ticket.Update("expires_at", time.Now()).Error; err != nil {
+			return err
 		}
 		result := tx.Model(&entity.UserScript{}).Where("id=? AND long_address_id=? AND launcher_generation=? AND short_entry_generation=?", id, script.LongAddressID, script.LauncherGeneration, script.ShortEntryGeneration).Updates(updates)
 		if result.Error != nil {
@@ -271,9 +260,6 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 		}
 		var e error
 		item, e = loadScriptListItemWithDB(tx, id, script.UserID)
-		if script.UserID != operator.ID {
-			item = ScriptListItem{LongAddress: item.LongAddress, LinkRevision: item.LinkRevision}
-		}
 		return e
 	})
 	return item, err

@@ -313,9 +313,9 @@ func buildPublicScriptHTA(startAddress string, allowHTTP bool) string {
         throw new Error("\u542f\u52a8\u51ed\u636e\u683c\u5f0f\u65e0\u6548");
       }
 
-      var exHeaders = { "X-Script-Token": boot.token, "Accept": "application/json" };
+      var exHeaders = { "Content-Length": "0", "X-Script-Token": boot.token, "Accept": "application/json" };
       exHeaders[FORMAT_HEADER] = FORMAT_HTA;
-      var exReq = httpSend("GET", boot.exchangeUrl, exHeaders, 15000);
+      var exReq = httpSend("POST", boot.exchangeUrl, exHeaders, 15000);
       if (exReq.Status !== 200) {
         throw new Error(extractErrorMessage(exReq.ResponseText, "\u811a\u672c\u5151\u6362\u5931\u8d25 (" + exReq.Status + ")"));
       }

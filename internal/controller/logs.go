@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -107,20 +108,49 @@ func LogList(c *gin.Context) {
 	clientIP := strings.TrimSpace(c.Query("clientIp"))
 
 	readDB := withDatabasePriority(dao.Log.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow)
-	query := buildLogListQueryWithFilter(readDB.Model(&entity.Log{}), currentUser, logListFilter{
-		Module: module, Action: actionValue, Keyword: keyword, ClientIP: clientIP,
-		UserID: userID, QID: qid, CreatedFrom: createdFrom, CreatedTo: createdTo,
-	})
 
 	var (
-		total int64
-		find  []*entity.Log
-		err   error
+		total    int64
+		pageIDs  []int32
+		find     []*entity.Log
+		countErr error
+		pageErr  error
+		err      error
 	)
 
-	err = query.Count(&total).Error
-	if err == nil {
-		err = query.Order("id DESC").Limit(pageSize).Offset(offset).Find(&find).Error
+	// 延迟关联分页：logs 含大段 old_answer / new_answer LONGTEXT，深翻页时先仅扫描 id，
+	// 再按当前页 id IN (...) 回表拉取完整行，避免 OFFSET 阶段拖拽大行。
+	filterSpec := logListFilter{
+		Module: module, Action: actionValue, Keyword: keyword, ClientIP: clientIP,
+		UserID: userID, QID: qid, CreatedFrom: createdFrom, CreatedTo: createdTo,
+	}
+	runCount := func() {
+		countErr = buildLogListQueryWithFilter(readDB.Session(&gorm.Session{NewDB: true}).Model(&entity.Log{}), currentUser, filterSpec).Count(&total).Error
+	}
+	runPageIDs := func() {
+		pageErr = buildLogListQueryWithFilter(readDB.Session(&gorm.Session{NewDB: true}).Model(&entity.Log{}), currentUser, filterSpec).
+			Select("id").Order("id DESC").Limit(pageSize).Offset(offset).Pluck("id", &pageIDs).Error
+	}
+	if readDB.Dialector.Name() != "sqlite" {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); runCount() }()
+		go func() { defer wg.Done(); runPageIDs() }()
+		wg.Wait()
+	} else {
+		runCount()
+		if countErr == nil {
+			runPageIDs()
+		}
+	}
+	if countErr != nil {
+		err = countErr
+	} else if pageErr != nil {
+		err = pageErr
+	} else if len(pageIDs) > 0 {
+		err = readDB.Session(&gorm.Session{NewDB: true}).Model(&entity.Log{}).Where("id IN ?", pageIDs).Order("id DESC").Find(&find).Error
+	} else {
+		find = make([]*entity.Log, 0)
 	}
 
 	if err != nil {

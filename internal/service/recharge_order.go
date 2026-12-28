@@ -292,30 +292,41 @@ type RechargeOrderListQuery struct {
 
 func ListRechargeOrdersWithDB(db *gorm.DB, operator entity.User, query RechargeOrderListQuery, page int, pageSize int) (RechargeOrderListResult, error) {
 	effectiveStatus, columns := rechargeOrderReadProjection(db)
-	baseQuery := applyRechargeOrderFilters(buildRechargeOrderListQuery(db, operator), query, effectiveStatus)
+	hasKeyword := strings.TrimSpace(query.Keyword) != ""
+	aggBase := applyRechargeOrderFilters(buildRechargeOrderListQueryWithJoins(db, operator, hasKeyword), query, effectiveStatus)
 
-	var total int64
-	if err := baseQuery.Count(&total).Error; err != nil {
+	// 单次扫描同时计算总条数与总金额，避免对全表连续扫描两次。
+	var agg struct {
+		Total       int64   `gorm:"column:total"`
+		TotalAmount float64 `gorm:"column:total_amount"`
+	}
+	if err := aggBase.Session(&gorm.Session{}).
+		Select("COUNT(*) AS total, COALESCE(SUM(recharge_orders.amount), 0) AS total_amount").
+		Scan(&agg).Error; err != nil {
 		return RechargeOrderListResult{}, err
 	}
 
-	// 金额汇总必须复用同一套权限和筛选条件，但不能带分页。
-	var totalAmount float64
-	if err := baseQuery.Session(&gorm.Session{}).
-		Select("COALESCE(SUM(recharge_orders.amount), 0)").
-		Scan(&totalAmount).Error; err != nil {
-		return RechargeOrderListResult{}, err
-	}
-
-	var records []RechargeOrderListItem
+	// 延迟关联：先仅分页取当前页 id，再对这 10~100 条订单计算退款/入账 EXISTS 子查询与用户联表。
 	offset := (page - 1) * pageSize
-	if err := baseQuery.
-		Select(columns).
+	var pageIDs []int32
+	if err := aggBase.Session(&gorm.Session{}).
+		Select("recharge_orders.id").
 		Order("recharge_orders.id desc").
 		Limit(pageSize).
 		Offset(offset).
-		Find(&records).Error; err != nil {
+		Pluck("recharge_orders.id", &pageIDs).Error; err != nil {
 		return RechargeOrderListResult{}, err
+	}
+
+	records := make([]RechargeOrderListItem, 0, len(pageIDs))
+	if len(pageIDs) > 0 {
+		if err := buildRechargeOrderListQueryWithJoins(db.Session(&gorm.Session{NewDB: true}), operator, true).
+			Select(columns).
+			Where("recharge_orders.id IN ?", pageIDs).
+			Order("recharge_orders.id desc").
+			Find(&records).Error; err != nil {
+			return RechargeOrderListResult{}, err
+		}
 	}
 
 	currentPageAmount := 0.0
@@ -328,11 +339,11 @@ func ListRechargeOrdersWithDB(db *gorm.DB, operator entity.User, query RechargeO
 
 	return RechargeOrderListResult{
 		Data:     records,
-		Total:    total,
+		Total:    agg.Total,
 		Page:     page,
 		PageSize: pageSize,
 		Summary: RechargeOrderListSummary{
-			TotalAmount:       normalizeRechargeAmount(totalAmount),
+			TotalAmount:       normalizeRechargeAmount(agg.TotalAmount),
 			CurrentPageAmount: normalizeRechargeAmount(currentPageAmount),
 		},
 	}, nil
@@ -344,10 +355,10 @@ func rechargeOrderReadProjection(db *gorm.DB) (status, columns string) {
 	marked, reserved := rechargeOrderRefundExists(db, true), rechargeOrderRefundExists(db, false)
 	status = "CASE WHEN (" + marked + ") THEN 'refunded' ELSE recharge_orders.status END"
 	event, bill := "1=0", "(1=0)"
-	if db.Migrator().HasTable(&entity.PaymentEvent{}) {
+	if cachedHasTable(db, (&entity.PaymentEvent{}).TableName(), &entity.PaymentEvent{}) {
 		event = "EXISTS (SELECT 1 FROM payment_events pe WHERE pe.order_no = recharge_orders.order_no)"
 	}
-	if db.Migrator().HasTable(&entity.BillingRecord{}) {
+	if cachedHasTable(db, entity.TableNameBillingRecord, &entity.BillingRecord{}) {
 		bill = entity.RechargeCreditEvidenceSQL
 	}
 	columns = "recharge_orders.id, recharge_orders.user_id, users.username, recharge_orders.order_no, recharge_orders.payment_provider, recharge_orders.payment_method_name_snapshot, recharge_orders.amount, " +
@@ -365,7 +376,7 @@ func (record *RechargeOrderListItem) setRefundOrderCap(now time.Time) {
 func rechargeOrderRefundExists(db *gorm.DB, succeeded bool) string {
 	predicates := []string{"1 = 0"}
 	for _, table := range []string{(&entity.TicketRefund{}).TableName(), (&entity.TicketRefundOrderLine{}).TableName()} {
-		if !db.Migrator().HasTable(table) {
+		if !cachedHasTable(db, table, table) {
 			continue
 		}
 		where := "refund.order_id = recharge_orders.id"
@@ -382,7 +393,14 @@ func rechargeOrderRefundExists(db *gorm.DB, succeeded bool) string {
 // JOIN 必须在这里完成：关键词筛选会用到 users.username，
 // 若只在取数据时才 JOIN，Count 会因为缺列而报错（或算出与数据不一致的 total）。
 func buildRechargeOrderListQuery(db *gorm.DB, operator entity.User) *gorm.DB {
-	baseQuery := rechargeOrderRows(db)
+	return buildRechargeOrderListQueryWithJoins(db, operator, true)
+}
+
+func buildRechargeOrderListQueryWithJoins(db *gorm.DB, operator entity.User, includeUsersJoin bool) *gorm.DB {
+	baseQuery := db.Table(entity.TableNameRechargeOrder + " AS recharge_orders")
+	if includeUsersJoin {
+		baseQuery = baseQuery.Joins("LEFT JOIN " + entity.TableNameUser + " AS users ON users.id = recharge_orders.user_id")
+	}
 	if !isAdminUser(operator) {
 		baseQuery = baseQuery.Where("recharge_orders.user_id = ?", operator.ID)
 	}

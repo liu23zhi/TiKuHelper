@@ -227,8 +227,7 @@ func scriptAgreementCurrent(db *gorm.DB, script entity.UserScript) bool {
 	return err == nil && (id == 0 || *script.AgreementReleaseID == id)
 }
 
-// Apply after attaching both grants. Their addresses can start a launcher,
-// while LongAddress only reads status and remains useful with the history.
+// Apply after attaching both grants so obsolete launchers cannot be started.
 func (item *ScriptListItem) hideObsoleteLaunchers() {
 	item.AgreementSigned = false
 	item.Command, item.CompatibilityCommand, item.HTACommand, item.DownloadURL, item.Instruction = "", "", "", "", ""

@@ -401,15 +401,28 @@ func ListAIOCRCacheWithDB(db *gorm.DB, filters AIOCRCacheListQuery, page, pageSi
 		return result, err
 	}
 	result.Configured = IsAIOCRProviderConfiguredWithDB(db)
-	if !db.Migrator().HasTable(&entity.AIOCRCache{}) {
+	if !cachedHasTable(db, entity.TableNameAIOCRCache, &entity.AIOCRCache{}) {
 		return result, nil
 	}
 	if err := base.Count(&result.Total).Error; err != nil {
 		return result, err
 	}
 	result.Summary.Matched = result.Total
-	if err := base.Order("id DESC, updated_at DESC, url_hash ASC").Limit(pageSize).Offset((page - 1) * pageSize).Find(&result.Data).Error; err != nil {
+	var pageHashes []string
+	if err := base.Session(&gorm.Session{}).
+		Select("url_hash").
+		Order("id DESC, updated_at DESC, url_hash ASC").
+		Limit(pageSize).Offset((page - 1) * pageSize).
+		Pluck("url_hash", &pageHashes).Error; err != nil {
 		return result, err
+	}
+	if len(pageHashes) > 0 {
+		if err := db.Model(&entity.AIOCRCache{}).
+			Where("url_hash IN ?", pageHashes).
+			Order("id DESC, updated_at DESC, url_hash ASC").
+			Find(&result.Data).Error; err != nil {
+			return result, err
+		}
 	}
 	return result, nil
 }

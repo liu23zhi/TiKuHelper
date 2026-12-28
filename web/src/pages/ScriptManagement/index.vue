@@ -135,18 +135,7 @@
       </a-collapse>
     </ConsolePanel>
 
-    <ConsolePanel v-if="isAdmin" title="脚本地址设置" description="长地址用于登录后查询脚本状态，短地址沿用下方域名规则。修改服务器地址不会更改已签发的启动命令。">
-      <div class="domain-field">
-        <label :for="fieldId('serverAddress')">长地址服务器地址</label>
-        <a-input :id="fieldId('serverAddress')" :value="serverAddress" :onUpdate:value="pageEntry.bind(setServerAddress)"
-          aria-label="长地址服务器地址" :aria-invalid="!!serverAddressError" :aria-describedby="fieldId('serverAddressHint')"
-          placeholder="https://example.test:8443" :disabled="domainSaving || !domainReady" autocomplete="off" />
-        <p v-if="serverAddressError" :id="fieldId('serverAddressHint')" class="form-error" role="alert">{{ serverAddressError }}</p>
-        <p v-else :id="fieldId('serverAddressHint')" class="hint">
-          填写域名、IPv4 或方括号内的 IPv6，可带端口，不含路径。省略协议时使用 HTTPS。
-          本机或可信局域网可填写 HTTP 地址，如 <code>http://127.0.0.1:8060</code>。HTTP 传输不加密。
-        </p>
-      </div>
+    <ConsolePanel v-if="isAdmin" title="脚本地址设置" description="短地址沿用下方域名规则，修改设置不会更改已签发的启动命令。">
       <div class="domain-field">
         <label :for="fieldId('domains')">短地址可用域名</label>
         <a-textarea :id="fieldId('domains')" :value="domainText" :onUpdate:value="pageEntry.bind(setDomainText)" aria-label="短地址可用域名" :rows="4" placeholder="每行一条，例如：&#10;*.example.test&#10;example.test/*&#10;example.test:8443/*" :disabled="domainSaving || !domainReady" />
@@ -162,7 +151,7 @@
         <div v-if="reservedSiteHosts.length" class="locked-hosts" data-reserved-site-hosts>
           <strong>保留站点 Host · 系统设置同步 · 只读</strong>
           <div><a-tag v-for="host in reservedSiteHosts" :key="host">{{ host }}</a-tag></div>
-          <p class="hint">保留站点不能分配短地址，其他匹配泛域名的主机仍可用。长地址 API 不受影响。</p>
+          <p class="hint">保留站点不能分配短地址，其他匹配泛域名的主机仍可用。</p>
         </div>
         <a-textarea :id="fieldId('deniedDomains')" :value="deniedDomainText" :onUpdate:value="pageEntry.bind(setDeniedDomainText)" aria-label="禁止设置的域名" :rows="4" placeholder="每行一条，例如：&#10;api.example.test&#10;*.internal.example.test" :disabled="domainSaving || !domainReady" />
         <p class="hint">每行填写完整域名或最左通配域名，不含协议、端口或路径。<code>*.internal.example.test</code> 只匹配它的子域名。</p>
@@ -172,7 +161,7 @@
       </div>
       <a-alert v-if="domainError" type="error" show-icon :message="domainError" class="page-alert" role="alert" />
       <a-space wrap class="domain-settings-actions">
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty || !!serverAddressError" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
       </a-space>
     </ConsolePanel>
 
@@ -213,9 +202,9 @@
           data-script-hta-http-warning
           class="page-alert"
           message="已开启 HTA 明文 HTTP 兼容（存在明文传输风险）"
-          description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用。此开关不影响长地址、PS1 或其他接口。"
+          description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用。此开关不影响 PS1 或其他接口。"
         />
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty || !!serverAddressError" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
       </a-form>
     </ConsolePanel>
 
@@ -289,12 +278,12 @@
             <template v-if="column.key === 'command'">
               <div class="command-cell">
                 <span v-if="record.agreementSigned === false" class="table-hint">考试模式协议未签收或已过期，无法启动。请新建脚本指令，重新签收当前协议。</span>
-                <template v-else-if="isOwnScript(record)">
+                <template v-else-if="isOwnScript(record) || isAdmin">
                   <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。</span>
                   <div class="command-group" data-script-command-group="long">
                     <div class="command-group-header">
                       <strong class="command-group-title">{{ isAdmin ? '长命令' : '长地址' }}</strong>
-                      <div class="command-actions">
+                      <div v-if="isOwnScript(record)" class="command-actions">
                         <a-button v-if="record.launcherAuthorization?.status === 'replacement_required' || (!isAdmin && record.linkRevision)"
                           size="small" data-script-replace-launcher :loading="replacingLink" :disabled="!canReplaceEntry(record, 'launcher')"
                           :onClick="pageEntry.bind(replaceLink, record, 'launcher')">{{ isAdmin ? '重新生成长命令' : '重新生成长地址' }}</a-button>
@@ -314,7 +303,7 @@
                   <div class="command-group" data-script-command-group="short">
                     <div class="command-group-header">
                       <strong class="command-group-title">{{ isAdmin ? '短命令' : '短地址' }}</strong>
-                      <div class="command-actions">
+                      <div v-if="isOwnScript(record)" class="command-actions">
                         <a-button v-if="!isAdmin && record.linkRevision && record.shortAuthorization?.address"
                           size="small" data-script-replace-short :disabled="!canReplaceEntry(record, 'short') || replacingLink"
                           :onClick="pageEntry.bind(openShortAuthorization, record, 'short', true)">重新生成短地址</a-button>
@@ -329,16 +318,6 @@
                     <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
                   </div>
                 </template>
-                <span v-else class="table-hint">命令与授权仅脚本所有者可查看</span>
-              </div>
-              <div class="long-address" data-script-long-address>
-                <div class="long-address-title">
-                  <strong>{{ isAdmin ? '长地址' : '状态查询地址' }}</strong>
-                  <a-button v-if="record.linkRevision && savedServerAddress" size="small" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, record, 'long')">{{ isAdmin ? '重新生成长地址' : '重新生成查询地址' }}</a-button>
-                  <a-button v-if="longAddress(record)" size="small" data-script-copy-address :onClick="pageEntry.bind(copyLongAddress, record)">{{ isAdmin ? '复制长地址' : '复制查询地址' }}</a-button>
-                </div>
-                <code v-if="longAddress(record)">{{ longAddress(record) }}</code>
-                <span class="table-hint">{{ longAddressHint(record) }}</span>
               </div>
             </template>
             <div v-else-if="column.key === 'billing'">
@@ -365,117 +344,252 @@
       </ConsoleTableShell>
     </ConsolePanel>
 
-    <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="760px" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: !editing && !scriptSigned }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
-      <div ref="modalSurface" :onInputCapture="editorEntry.guardNative" :onChangeCapture="editorEntry.guardNative" :onClickCapture="editorEntry.guardNative" :onKeydownCapture="editorEntry.guardNative">
-      <a-form layout="vertical" :model="form" :disabled="saving">
-        <a-form-item label="脚本名称" :html-for="fieldId('name')" required>
-          <a-input :id="fieldId('name')" :value="form.name" :onUpdate:value="editorEntry.bind(setFormField, 'name')" :maxlength="80" placeholder="例如：超星答题助手" />
-        </a-form-item>
-        <ConsolePanel title="脚本交互设置" class="billing-panel">
-          <div v-if="initialInteractionState === 'loading'" role="status" class="hint">正在读取管理员预置的交互设置…</div>
-          <div v-else-if="initialInteractionState === 'error'" role="status" class="hint">
-            未能读取管理员预置，请手动填写交互设置。
-            <a-button v-if="!form.interactionChanged" type="link" :onClick="editorEntry.bind(loadInitialInteraction)">重试读取</a-button>
+    <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="820px" wrap-class-name="script-editor-modal" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: !editing && !scriptSigned }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
+      <div ref="modalSurface" class="script-editor-surface" :onInputCapture="editorEntry.guardNative" :onChangeCapture="editorEntry.guardNative" :onClickCapture="editorEntry.guardNative" :onKeydownCapture="editorEntry.guardNative">
+      <a-form layout="vertical" :model="form" :disabled="saving" class="script-editor-form">
+        <section class="editor-section editor-section--identity">
+          <div class="editor-hero-row">
+            <a-form-item label="脚本名称" :html-for="fieldId('name')" required class="editor-hero-name">
+              <a-input :id="fieldId('name')" :value="form.name" :onUpdate:value="editorEntry.bind(setFormField, 'name')" :maxlength="80" placeholder="例如：超星答题助手" size="large" />
+            </a-form-item>
+            <div class="editor-status-tile">
+              <div class="editor-status-tile__text">
+                <label :for="fieldId('enabled')" class="editor-status-tile__label">启用状态</label>
+                <span class="editor-status-tile__desc">{{ form.enabled ? '允许客户端接入' : '已暂停接入' }}</span>
+              </div>
+              <a-switch :id="fieldId('enabled')" :checked="form.enabled" :onUpdate:checked="editorEntry.bind(setFormField, 'enabled')" />
+            </div>
+          </div>
+        </section>
+
+        <section class="editor-section">
+          <header class="editor-section__head">
+            <div>
+              <h3 class="editor-section__title">交互与运行体验</h3>
+              <p class="editor-section__desc">配置答题触发方式、悬浮面板行为及快捷键。</p>
+            </div>
+            <span class="editor-section__badge">交互设置</span>
+          </header>
+          <div v-if="initialInteractionState === 'loading'" role="status" class="editor-inline-banner">正在读取管理员预置的交互设置…</div>
+          <div v-else-if="initialInteractionState === 'error'" role="status" class="editor-inline-banner editor-inline-banner--warn">
+            <span>未能读取管理员预置，请手动填写交互设置。</span>
+            <a-button v-if="!form.interactionChanged" type="link" size="small" :onClick="editorEntry.bind(loadInitialInteraction)">重试读取</a-button>
           </div>
           <a-form-item label="答题模式" :html-for="fieldId('answerMode')" required>
             <a-radio-group :id="fieldId('answerMode')" data-script-answer-mode :value="form.answerMode"
+              class="editor-choice-grid editor-choice-grid--2"
               :disabled="initialInteractionState === 'loading'" :onUpdate:value="editorEntry.bind(setInteractionField, 'answerMode')">
-              <a-radio value="auto">自动答题</a-radio>
-              <a-radio value="manual">手动答题</a-radio>
+              <a-radio value="auto" class="editor-choice-card" :class="{ 'is-selected': form.answerMode === 'auto' }">
+                <span class="editor-choice-card__title">自动答题</span>
+                <span class="editor-choice-card__desc">页面就绪后自动搜题并填写答案</span>
+              </a-radio>
+              <a-radio value="manual" class="editor-choice-card" :class="{ 'is-selected': form.answerMode === 'manual' }">
+                <span class="editor-choice-card__title">手动答题</span>
+                <span class="editor-choice-card__desc">按下快捷键触发，自由控制每次作答题数</span>
+              </a-radio>
             </a-radio-group>
           </a-form-item>
-          <a-form-item v-if="form.answerMode === 'manual'" label="答题按键" :html-for="fieldId('answerKey')" required>
-            <ScriptShortcutInput :id="fieldId('answerKey')" field="answerKey" :model-value="form.answerKey" :disabled="saving || initialInteractionState === 'loading'"
-              required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'answerKey')" />
-          </a-form-item>
-          <a-form-item v-if="form.answerMode === 'manual'" data-script-manual-answer-count label="一次答几题" :html-for="fieldId('manualAnswerCount')" required>
-            <a-input-number :id="fieldId('manualAnswerCount')" :value="form.manualAnswerCount" :min="1"
-              :disabled="saving || initialInteractionState === 'loading'" :onUpdate:value="editorEntry.bind(setInteractionField, 'manualAnswerCount')" />
-            <p class="hint">按一次答题键处理指定题数；1–4 题同时搜题，超过 4 题时每批最多并发 4 题。</p>
-          </a-form-item>
-          <a-form-item label="自毁按键" :html-for="fieldId('exitKey')">
-            <ScriptShortcutInput :id="fieldId('exitKey')" field="exitKey" :model-value="form.exitKey" :disabled="saving || initialInteractionState === 'loading'"
-              clearable :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'exitKey')" />
-            <p class="hint">可留空。此处只记录按键设置，不启用客户端自毁操作。</p>
-          </a-form-item>
+          <div v-if="form.answerMode === 'manual'" class="editor-subpanel">
+            <div class="editor-field-grid">
+              <a-form-item label="答题按键" :html-for="fieldId('answerKey')" required>
+                <ScriptShortcutInput :id="fieldId('answerKey')" field="answerKey" :model-value="form.answerKey" :disabled="saving || initialInteractionState === 'loading'"
+                  required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'answerKey')" />
+              </a-form-item>
+              <a-form-item data-script-manual-answer-count label="一次答几题" :html-for="fieldId('manualAnswerCount')" required>
+                <a-input-number :id="fieldId('manualAnswerCount')" :value="form.manualAnswerCount" :min="1" style="width: 100%"
+                  :disabled="saving || initialInteractionState === 'loading'" :onUpdate:value="editorEntry.bind(setInteractionField, 'manualAnswerCount')" />
+                <p class="hint">按一次答题键处理指定题数；1–4 题同时搜题，超过 4 题时每批最多并发 4 题。</p>
+              </a-form-item>
+            </div>
+          </div>
           <a-form-item label="面板显示模式" :html-for="fieldId('panelMode')" required>
             <a-radio-group :id="fieldId('panelMode')" data-script-panel-mode :value="form.panelMode"
+              class="editor-choice-grid editor-choice-grid--3"
               :disabled="initialInteractionState === 'loading'"
               :onUpdate:value="editorEntry.bind(setInteractionField, 'panelMode')">
-              <a-radio value="always">一直显示</a-radio>
-              <a-radio value="hold">按下按键才显示</a-radio>
-              <a-radio value="never">一直不显示</a-radio>
+              <a-radio value="always" class="editor-choice-card" :class="{ 'is-selected': form.panelMode === 'always' }">
+                <span class="editor-choice-card__title">一直显示</span>
+                <span class="editor-choice-card__desc">常驻显示悬浮状态面板</span>
+              </a-radio>
+              <a-radio value="hold" class="editor-choice-card" :class="{ 'is-selected': form.panelMode === 'hold' }">
+                <span class="editor-choice-card__title">按下按键才显示</span>
+                <span class="editor-choice-card__desc">默认隐藏，按住快捷键时呼出</span>
+              </a-radio>
+              <a-radio value="never" class="editor-choice-card" :class="{ 'is-selected': form.panelMode === 'never' }">
+                <span class="editor-choice-card__title">一直不显示</span>
+                <span class="editor-choice-card__desc">完全静默运行，不显示界面</span>
+              </a-radio>
             </a-radio-group>
           </a-form-item>
-          <a-form-item v-if="form.panelMode === 'hold'" label="显示面板按键" :html-for="fieldId('panelKey')" required>
-            <ScriptShortcutInput :id="fieldId('panelKey')" field="panelKey" :model-value="form.panelKey" :disabled="saving || initialInteractionState === 'loading'"
-              :hint="panelShortcutHint" required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
-          </a-form-item>
-          <a-form-item label="深度思考" :html-for="fieldId('deepThinking')">
-            <a-switch :id="fieldId('deepThinking')" data-script-deep-thinking :checked="form.deepThinking === true"
-              :disabled="saving || initialInteractionState === 'loading'"
-              :onUpdate:checked="editorEntry.bind(setInteractionField, 'deepThinking')" />
-            <p class="hint">开启时：脚本搜题请求会带 deepThinking，模型进行多轮推理与联网搜索，等待更久、费用更高。关闭后走普通搜题。</p>
-          </a-form-item>
-          <a-form-item v-if="isAdministrator" label="调试模式" :html-for="fieldId('debugMode')">
-            <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
-              :onUpdate:checked="editorEntry.bind(setDebugMode)" />
-            <p class="hint">开启后，原 PowerShell 窗口或 HTA 调试控制台会显示调试输出；HTA 前置异常也会弹窗提示。启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
-          </a-form-item>
-        </ConsolePanel>
-        <a-form-item label="启用状态" :html-for="fieldId('enabled')"><a-switch :id="fieldId('enabled')" :checked="form.enabled" :onUpdate:checked="editorEntry.bind(setFormField, 'enabled')" /></a-form-item>
-        <ConsolePanel title="脚本计费与运行" description="创建后不能切换计费模式。公网启动地址须使用 HTTPS。" class="billing-panel">
+          <div class="editor-field-grid">
+            <a-form-item v-if="form.panelMode === 'hold'" label="显示面板按键" :html-for="fieldId('panelKey')" required>
+              <ScriptShortcutInput :id="fieldId('panelKey')" field="panelKey" :model-value="form.panelKey" :disabled="saving || initialInteractionState === 'loading'"
+                :hint="panelShortcutHint" required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
+            </a-form-item>
+            <a-form-item label="自毁按键" :html-for="fieldId('exitKey')">
+              <ScriptShortcutInput :id="fieldId('exitKey')" field="exitKey" :model-value="form.exitKey" :disabled="saving || initialInteractionState === 'loading'"
+                clearable :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'exitKey')" />
+              <p class="hint">可留空。此处只记录按键设置，不启用客户端自毁操作。</p>
+            </a-form-item>
+          </div>
+          <div class="editor-toggle-stack">
+            <div class="editor-toggle-card">
+              <div class="editor-toggle-card__body">
+                <label :for="fieldId('deepThinking')" class="editor-toggle-card__title">深度思考</label>
+                <p class="hint">开启时：脚本搜题请求会带 deepThinking，模型进行多轮推理与联网搜索，等待更久、费用更高。关闭后走普通搜题。</p>
+              </div>
+              <a-switch :id="fieldId('deepThinking')" data-script-deep-thinking :checked="form.deepThinking === true"
+                :disabled="saving || initialInteractionState === 'loading'"
+                :onUpdate:checked="editorEntry.bind(setInteractionField, 'deepThinking')" />
+            </div>
+            <div v-if="isAdministrator" class="editor-toggle-card">
+              <div class="editor-toggle-card__body">
+                <label :for="fieldId('debugMode')" class="editor-toggle-card__title">调试模式</label>
+                <p class="hint">开启后，原 PowerShell 窗口或 HTA 调试控制台会显示调试输出；HTA 前置异常也会弹窗提示。启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
+              </div>
+              <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
+                :onUpdate:checked="editorEntry.bind(setDebugMode)" />
+            </div>
+          </div>
+        </section>
+
+        <section class="editor-section">
+          <header class="editor-section__head">
+            <div>
+              <h3 class="editor-section__title">脚本计费与运行</h3>
+              <p class="editor-section__desc">创建后不能切换计费模式。公网启动地址须使用 HTTPS。</p>
+            </div>
+            <span class="editor-section__badge">计费与租约</span>
+          </header>
           <a-form-item label="计费模式" :html-for="fieldId('billingMode')">
-            <a-select :id="fieldId('billingMode')" :value="form.billingMode" :disabled="editing || activationBusy" :onUpdate:value="editorEntry.bind(setFormField, 'billingMode')">
-              <a-select-option value="escrow">冻结金模式</a-select-option>
-              <a-select-option value="activation_code">一次性激活码</a-select-option>
-              <a-select-option v-if="form.billingMode === 'legacy'" value="legacy">旧版脚本</a-select-option>
-            </a-select>
+            <div :id="fieldId('billingMode')" class="editor-mode-cards" data-script-billing-mode>
+              <button
+                type="button"
+                class="editor-mode-card"
+                :class="{ 'is-selected': form.billingMode === 'escrow' }"
+                :aria-pressed="form.billingMode === 'escrow'"
+                :disabled="editing || activationBusy || saving"
+                @click="editorEntry.bind(setFormField, 'billingMode')('escrow')"
+              >
+                <span class="editor-mode-card__head">
+                  <strong>冻结金模式</strong>
+                  <span class="editor-mode-card__pill">可重复启动</span>
+                </span>
+                <span class="editor-mode-card__desc">按实际搜题消耗结算，关闭脚本后自动返还剩余冻结金。</span>
+              </button>
+              <button
+                type="button"
+                class="editor-mode-card"
+                :class="{ 'is-selected': form.billingMode === 'activation_code' }"
+                :aria-pressed="form.billingMode === 'activation_code'"
+                :disabled="editing || activationBusy || saving"
+                @click="editorEntry.bind(setFormField, 'billingMode')('activation_code')"
+              >
+                <span class="editor-mode-card__head">
+                  <strong>一次性激活码</strong>
+                  <span class="editor-mode-card__pill">0 倍率计费</span>
+                </span>
+                <span class="editor-mode-card__desc">一条脚本只允许成功运行一次，答题倍率为 0，不冻结钱包余额。</span>
+              </button>
+              <div v-if="form.billingMode === 'legacy'" class="editor-mode-card is-selected is-readonly">
+                <span class="editor-mode-card__head">
+                  <strong>旧版脚本</strong>
+                  <span class="editor-mode-card__pill">只读</span>
+                </span>
+                <span class="editor-mode-card__desc">沿用历史计费配置。</span>
+              </div>
+            </div>
           </a-form-item>
           <template v-if="form.billingMode === 'escrow'">
-            <p v-if="escrowPolicy" class="hint">创建冻结 ¥{{ displayMicros(escrowPolicy.targetMicros) }}；再次启动最低 ¥{{ displayMicros(escrowPolicy.minimumMicros) }}；管理员倍率 {{ displayMicros(escrowPolicy.multiplierMicros) }}X。</p>
-            <p v-else class="hint">冻结金政策未读取成功，请刷新后再创建。</p>
-            <a-form-item label="再次启动时自动补足冻结金" :html-for="fieldId('autoTopUp')">
+            <div v-if="escrowPolicy" class="editor-policy-strip">
+              <div class="editor-policy-metric">
+                <span>创建冻结</span>
+                <strong>¥{{ displayMicros(escrowPolicy.targetMicros) }}</strong>
+              </div>
+              <div class="editor-policy-metric">
+                <span>再次启动最低</span>
+                <strong>¥{{ displayMicros(escrowPolicy.minimumMicros) }}</strong>
+              </div>
+              <div class="editor-policy-metric">
+                <span>管理员倍率</span>
+                <strong>{{ displayMicros(escrowPolicy.multiplierMicros) }}X</strong>
+              </div>
+            </div>
+            <p v-else class="editor-inline-banner editor-inline-banner--warn">冻结金政策未读取成功，请刷新后再创建。</p>
+            <div class="editor-toggle-card editor-toggle-card--compact">
+              <div class="editor-toggle-card__body">
+                <label :for="fieldId('autoTopUp')" class="editor-toggle-card__title">再次启动时自动补足冻结金</label>
+                <p class="hint">余额低于最低启动额时自动从钱包补齐至创建冻结额。</p>
+              </div>
               <a-switch :id="fieldId('autoTopUp')" :checked="form.autoTopUp" :onUpdate:checked="editorEntry.bind(setFormField, 'autoTopUp')" />
-            </a-form-item>
+            </div>
           </template>
           <template v-if="form.billingMode === 'activation_code'">
-            <p class="hint">一条脚本只允许成功运行一次，答题倍率为 0；不冻结钱包余额。</p>
-            <template v-if="!editing">
-              <p v-if="form.entitlementId" role="status">已兑换，待创建。<template v-if="activationFrozenUntil">请在 {{ formatDateTime(activationFrozenUntil) }} 前创建；超时后激活码恢复未使用。</template><template v-else>未创建的资格将在兑换 30 分钟后释放。</template></p>
-              <template v-else>
-                <a-space wrap class="domain-settings-actions">
-                  <a-popconfirm title="确认从钱包购买一次性激活码？" description="按显示价格扣除钱包余额，购买后可在购买记录找回或分享给他人。" ok-text="确认" cancel-text="取消" :onConfirm="editorEntry.bind(buyActivationCode)">
-                    <a-button :loading="purchasingCode" :disabled="!canBuyActivationCode">{{ activationPrice?.enabled ? '钱包购买 ¥' + activationPrice.price : '购买暂未开放' }}</a-button>
-                  </a-popconfirm>
-                  <a-button :onClick="editorEntry.bind(openPurchases)">从购买记录选择</a-button>
-                </a-space>
-                <a-form-item label="激活码" :html-for="fieldId('activationCode')" class="billing-panel">
-                  <a-input :id="fieldId('activationCode')" :value="activationCode" autocomplete="off" :maxlength="68" :disabled="activationBusy || Boolean(purchasedCode)" :onUpdate:value="editorEntry.bind(setActivationCode)" placeholder="输入激活码" />
-                  <p v-if="purchasedCode" class="hint">本次购买的激活码已填入，可直接兑换；不会写入脚本参数。</p>
-                </a-form-item>
-                <a-button :loading="redeemingCode" :disabled="activationBusy || !activationCode" :onClick="editorEntry.bind(redeemActivationCode)">兑换创建资格</a-button>
+            <div class="editor-subpanel">
+              <p class="hint" style="margin-top: 0">一条脚本只允许成功运行一次，答题倍率为 0；不冻结钱包余额。</p>
+              <template v-if="!editing">
+                <p v-if="form.entitlementId" role="status" class="editor-inline-banner editor-inline-banner--ok">已兑换，待创建。<template v-if="activationFrozenUntil">请在 {{ formatDateTime(activationFrozenUntil) }} 前创建；超时后激活码恢复未使用。</template><template v-else>未创建的资格将在兑换 30 分钟后释放。</template></p>
+                <template v-else>
+                  <div class="editor-activation-actions">
+                    <a-popconfirm title="确认从钱包购买一次性激活码？" description="按显示价格扣除钱包余额，购买后可在购买记录找回或分享给他人。" ok-text="确认" cancel-text="取消" :onConfirm="editorEntry.bind(buyActivationCode)">
+                      <a-button :loading="purchasingCode" :disabled="!canBuyActivationCode">{{ activationPrice?.enabled ? '钱包购买 ¥' + activationPrice.price : '购买暂未开放' }}</a-button>
+                    </a-popconfirm>
+                    <a-button :onClick="editorEntry.bind(openPurchases)">从购买记录选择</a-button>
+                  </div>
+                  <a-form-item label="激活码" :html-for="fieldId('activationCode')" class="editor-activation-input">
+                    <div class="editor-activation-redeem-row">
+                      <a-input :id="fieldId('activationCode')" :value="activationCode" autocomplete="off" :maxlength="68" :disabled="activationBusy || Boolean(purchasedCode)" :onUpdate:value="editorEntry.bind(setActivationCode)" placeholder="输入激活码" />
+                      <a-button type="primary" :loading="redeemingCode" :disabled="activationBusy || !activationCode" :onClick="editorEntry.bind(redeemActivationCode)">兑换创建资格</a-button>
+                    </div>
+                    <p v-if="purchasedCode" class="hint">本次购买的激活码已填入，可直接兑换；不会写入脚本参数。</p>
+                  </a-form-item>
+                </template>
               </template>
-            </template>
+            </div>
           </template>
-          <template v-if="form.billingMode !== 'legacy'">
-            <a-form-item label="运行令牌有效期（分钟）" :html-for="fieldId('runDurationMinutes')" class="billing-panel">
-              <a-input-number :id="fieldId('runDurationMinutes')" :value="form.runDurationMinutes" :onUpdate:value="editorEntry.bind(setFormField, 'runDurationMinutes')" :min="1" :max="150" :precision="0" />
+          <div v-if="form.billingMode !== 'legacy'" class="editor-runtime-row">
+            <a-form-item label="运行令牌有效期（分钟）" :html-for="fieldId('runDurationMinutes')" class="editor-runtime-duration">
+              <div class="editor-duration-controls">
+                <a-input-number :id="fieldId('runDurationMinutes')" :value="form.runDurationMinutes" :onUpdate:value="editorEntry.bind(setFormField, 'runDurationMinutes')" :min="1" :max="150" :precision="0" />
+                <div class="editor-duration-presets" aria-label="快捷时长">
+                  <button
+                    v-for="mins in [60, 120, 150]"
+                    :key="mins"
+                    type="button"
+                    class="editor-duration-chip"
+                    :class="{ 'is-active': Number(form.runDurationMinutes) === mins }"
+                    :disabled="saving"
+                    @click="editorEntry.bind(setFormField, 'runDurationMinutes')(mins)"
+                  >{{ mins }} 分钟</button>
+                </div>
+              </div>
             </a-form-item>
-            <a-form-item label="启动被拒时在客户端提示" :html-for="fieldId('notifyOnDenied')">
+            <div class="editor-toggle-card editor-toggle-card--compact">
+              <div class="editor-toggle-card__body">
+                <label :for="fieldId('notifyOnDenied')" class="editor-toggle-card__title">启动被拒时在客户端提示</label>
+                <p class="hint">令牌失效或额度不足时向客户端展示原因。</p>
+              </div>
               <a-switch :id="fieldId('notifyOnDenied')" :checked="form.notifyOnDenied" :onUpdate:checked="editorEntry.bind(setFormField, 'notifyOnDenied')" />
-            </a-form-item>
-          </template>
-        </ConsolePanel>
+            </div>
+          </div>
+        </section>
+
         <!-- 跳过手机号/微信绑定校验（2026-11-17 用户需求）。
              「仅管理员可见」：showSkipBindingButton 按**角色**判断（不是视图模式）。
-             只在新建时出现 —— 编辑已有脚本不涉及绑定门槛。
-
-             为什么用 switch + popconfirm 而不是一个普通按钮：
-             绕过的是合规门槛，必须让用户看到后果说明再确认；
-             用 checkbox 语义（当前状态可见）比一次性按钮更不容易误触。 -->
-        <ConsolePanel v-if="showSkipBindingButton && !editing" title="管理员选项" description="仅管理员可见。用于在创建脚本时跳过手机号/微信绑定校验。">
-          <a-form-item label="跳过绑定校验" :html-for="fieldId('skipBinding')">
+             只在新建时出现 —— 编辑已有脚本不涉及绑定门槛。 -->
+        <section v-if="showSkipBindingButton && !editing" class="editor-section editor-section--admin">
+          <header class="editor-section__head">
+            <div>
+              <h3 class="editor-section__title">管理员选项</h3>
+              <p class="editor-section__desc">仅管理员可见。用于在创建脚本时跳过手机号/微信绑定校验。</p>
+            </div>
+            <span class="editor-section__badge editor-section__badge--warn">管理员专属</span>
+          </header>
+          <div class="editor-toggle-card editor-toggle-card--compact">
+            <div class="editor-toggle-card__body">
+              <label :for="fieldId('skipBinding')" class="editor-toggle-card__title">跳过绑定校验</label>
+              <p class="hint">开启后本次创建不校验该账号是否绑定手机号和微信。普通用户看不到此开关，服务端也会按角色拒绝非管理员传入的跳过请求。</p>
+            </div>
             <a-popconfirm
               :title="buildSkipBindingConfirmText({ isAdmin: true }).title"
               :description="buildSkipBindingConfirmText({ isAdmin: true }).content"
@@ -491,32 +605,38 @@
                 un-checked-children="校验中"
               />
             </a-popconfirm>
-            <p class="hint">开启后本次创建不校验该账号是否绑定手机号和微信。普通用户看不到此开关，服务端也会按角色拒绝非管理员传入的跳过请求。</p>
-          </a-form-item>
-        </ConsolePanel>
-        <ConsolePanel v-if="!editing" title="考试模式用户协议" class="preview-panel">
+          </div>
+        </section>
+
+        <section v-if="!editing" class="editor-section editor-section--agreement">
+          <header class="editor-section__head">
+            <div>
+              <h3 class="editor-section__title">考试模式用户协议</h3>
+              <p v-if="scriptAgreement" class="editor-section__desc">{{ scriptAgreement.summary }}</p>
+            </div>
+            <span v-if="scriptAgreement" class="editor-section__badge">{{ scriptAgreement.version }}</span>
+          </header>
           <template v-if="scriptAgreement">
-            <strong>{{ scriptAgreement.summary }}（{{ scriptAgreement.version }}）</strong>
             <pre class="script-agreement-body" tabindex="0" aria-label="用户协议正文">{{ scriptAgreement.body }}</pre>
             <p v-if="automaticExamDiagnostics" :id="fieldId('diagnostic-notice')" class="script-diagnostic-note">
               <strong>交付脚本前，请告知实际使用者。</strong>
               使用此脚本启动考试模式（含静默启动）时，若签收、运行凭据和租约均有效，客户端会按管理员策略自动向题库服务回传必要的诊断日志，不采集题目、答案或页面内容。使用者无须另行签收或手动发送，不能单独关闭回传。
             </p>
-            <label><input type="checkbox" data-script-sign :checked="scriptSigned" :disabled="saving"
-              :aria-describedby="automaticExamDiagnostics ? fieldId('diagnostic-notice') : undefined"
-              :onChange="editorEntry.bind(setScriptSignature)" /> 我已阅读并同意此版本用户协议，签收后创建本条脚本指令</label>
+            <label class="editor-agreement-consent" :class="{ 'is-checked': scriptSigned }">
+              <input type="checkbox" data-script-sign :checked="scriptSigned" :disabled="saving"
+                :aria-describedby="automaticExamDiagnostics ? fieldId('diagnostic-notice') : undefined"
+                :onChange="editorEntry.bind(setScriptSignature)" />
+              <span>我已阅读并同意此版本用户协议，签收后创建本条脚本指令</span>
+            </label>
           </template>
-          <p v-else-if="agreementLoading" role="status">正在读取当前用户协议…</p>
-          <div v-else role="alert">未能取得已发布的协议，暂时无法新建脚本。
-            <a-button :onClick="editorEntry.bind(loadScriptAgreement)">重试读取</a-button>
+          <p v-else-if="agreementLoading" role="status" class="editor-inline-banner">正在读取当前用户协议…</p>
+          <div v-else role="alert" class="editor-inline-banner editor-inline-banner--warn">
+            <span>未能取得已发布的协议，暂时无法新建脚本。</span>
+            <a-button size="small" :onClick="editorEntry.bind(loadScriptAgreement)">重试读取</a-button>
           </div>
-        </ConsolePanel>
-        <ConsolePanel :title="isAdmin ? '长地址' : '状态查询地址'" :description="longAddressHint(editingRecord)" class="preview-panel">
-          <div v-if="longAddress(editingRecord)" class="command-preview"><code>{{ longAddress(editingRecord) }}</code></div>
-          <p v-else-if="!editing && savedServerAddress" class="hint">服务器 {{ savedServerAddress }} · 保存后可在列表复制{{ isAdmin ? '长地址' : '查询地址' }}。</p>
-        </ConsolePanel>
+        </section>
       </a-form>
-      <a-alert v-if="saveError" type="error" show-icon :message="saveError" />
+      <a-alert v-if="saveError" type="error" show-icon :message="saveError" class="editor-save-error" />
       </div>
     </a-modal>
     <a-modal v-if="shortAuthorizationRecord" :open="true" :title="replacingShort ? '重新生成短地址' : shortAuthorizationMode === 'full' ? '长命令授权设置' : '短命令授权设置'" width="660px" :footer="null" :closable="!authorizationBusy" :mask-closable="!authorizationBusy" :keyboard="!authorizationBusy" :onCancel="pageEntry.bind(closeShortAuthorization)" :wrap-props="{ 'aria-modal': true }">
@@ -643,7 +763,7 @@ import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScri
 import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
 import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
-import { normalizeScriptServerAddress, readScriptLongAddress, parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
+import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
 import { describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -828,14 +948,6 @@ const skipBindingCheck = ref(false)
 // 用错会表现为「按钮在别的视图里有、在自己要用的视图里消失」。
 const showSkipBindingButton = computed(() => shouldShowSkipBindingButton({ isAdmin: isAdminUser(currentUser.value) }))
 const summary = reactive({ total: 0, enabled: 0, reserved: 0, escrowBalance: null })
-const serverAddress = ref(''), savedServerAddress = ref('')
-const normalizedServerAddress = computed(() => normalizeScriptServerAddress(serverAddress.value))
-const serverAddressError = computed(() => {
-  if (!isAdmin.value) return ''
-  if (normalizedServerAddress.value === null) return '请填写域名或 IP，可带端口，不能包含路径、凭据、通配符或查询参数。默认使用 HTTPS，HTTP 仅限本机或局域网 IP。'
-  if (!normalizedServerAddress.value && savedServerAddress.value) return '已设置的长地址服务器地址不能为空。'
-  return ''
-})
 const domainText = ref('')
 const reservedSiteHosts = ref([])
 const fallbackAllowed = ref(false)
@@ -847,8 +959,7 @@ const domainError = ref('')
 // 保存按钮的 dirty 判据：只有内容真的变了才允许保存，避免「点了一下但什么都没改」的无效往返。
 const domainSavedText = ref('')
 const deniedDomainSavedText = ref('')
-const domainDirty = computed(() => normalizedServerAddress.value !== savedServerAddress.value
-  || domainText.value.trim() !== domainSavedText.value.trim()
+const domainDirty = computed(() => domainText.value.trim() !== domainSavedText.value.trim()
   || deniedDomainText.value.trim() !== deniedDomainSavedText.value.trim()
   || savedExpiryPolicy.value !== `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}:${allowHtaHttp.value}`)
 // Only short addresses use the administrator's templates.
@@ -1082,12 +1193,6 @@ function setUploadVersion(value) {
     uploadVersion.value = value
     uploadError.value = ''
   }
-}
-function setServerAddress(value) {
-  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value) return
-  domainRevision++
-  serverAddress.value = value
-  domainError.value = ''
 }
 function setDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
 function setDeniedDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; deniedDomainText.value = value } }
@@ -1651,16 +1756,9 @@ async function submitScriptClose(record, owns, confirmActiveSessionId) {
   } finally { if (owns()) deleting.value = false }
 }
 
-function longAddress(record) {
-  if (!record || (!isAdmin.value && !isOwnScript(record))) return ''
-  return readScriptLongAddress(record, savedServerAddress.value)
-}
-function longAddressHint(record) {
-  if (record?.longAddressPaused && savedServerAddress.value) return '旧查询地址已暂停，请重新生成。'
-  const address = record ? longAddress(record) : savedServerAddress.value
-  if (address) return '登录后只读查询脚本状态，不含启动凭据。' + (address.startsWith('http://') ? 'HTTP 未加密，仅限可信网络。' : '')
-  if (record?.longAddress || savedServerAddress.value) return '未能确认当前查询地址，请刷新列表。'
-  return isAdmin.value ? '请先在「脚本地址设置」填写长地址服务器地址。' : '请联系管理员设置状态查询地址。'
+function canViewScriptEntry(record) {
+  return (isOwnScript(record) || isAdmin.value) && record.agreementSigned !== false && record.enabled !== false
+    && !isScriptRunConsumed(record) && !isEscrowClosing(record)
 }
 function canUseScriptEntry(record) {
   return isOwnScript(record) && record.agreementSigned !== false && record.enabled !== false
@@ -1677,15 +1775,13 @@ function canReplaceEntry(record, kind) {
     && Boolean(record.shortAuthorization?.address || record.shortAuthorization?.status === 'replacement_required')
   return kind === 'launcher' && (record.scheme === 'https' || isLocalHTTPLauncherRecord(record))
 }
-// The API's "long" kind rotates the read-only status URL. The two Windows
-// commands share one "launcher" (or "short") entry and its existing grant.
+// The two Windows commands share one "launcher" (or "short") entry and its existing grant.
 async function replaceLink(record, kind, manual = false) {
   if (!canAct() || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record) || !record.linkRevision) return
-  if (kind !== 'long' && !canReplaceEntry(record, kind)) return
+  if (!canReplaceEntry(record, kind)) return
   if (kind === 'short' && (shortAuthorizationRecord.value !== record || !replacingShort.value || !selectedAuthorizationFormat.value
     || (manual === true && (!authorizationAddress.value || authorizationReservedError.value || authorizationAddress.value === record.shortAuthorization?.address)))) return
   const owns = captureOwner()
-  if (kind === 'long' && record.longAddress && !window.confirm('原状态查询地址将失效，启动指令不变。确认重新生成？')) return
   if (kind === 'launcher' && record.launcherAuthorization?.status !== 'replacement_required'
     && !window.confirm('原长地址的 PS1 和 HTA 指令将同时失效。短地址、有效期和剩余次数不变。确认重新生成长地址？')) return
   if (!owns()) return
@@ -1701,8 +1797,7 @@ async function replaceLink(record, kind, manual = false) {
     if (res.status !== 200) { message.error(res.message || '更换失败，请刷新后重试'); return }
     if (kind === 'short') closeShortAuthorization(true)
     // Do not keep a revoked command copyable if the follow-up list read fails.
-    if (kind === 'long') record.longAddress = ''
-    else if (kind === 'short') record.shortAuthorization = null
+    if (kind === 'short') record.shortAuthorization = null
     else {
       record.command = record.htaCommand = record.instruction = record.downloadUrl = ''
       record.launcherAuthorization = null
@@ -1716,10 +1811,6 @@ async function replaceLink(record, kind, manual = false) {
   finally { if (owns()) replacingLink.value = false }
 }
 
-function copyLongAddress(record) {
-  if (!canAct() || !rows.value.includes(record)) return
-  return copyText(longAddress(record), isAdmin.value ? '长地址' : '状态查询地址')
-}
 async function copyText(value, kind = '指令', plaintextHttpWarning = false) {
   if (!value || !canAct()) return
   const owns = captureOwner()
@@ -1749,14 +1840,14 @@ async function copyText(value, kind = '指令', plaintextHttpWarning = false) {
 
 function isOwnScript(record) { return Boolean(currentUser.value?.id) && String(record?.ownerId ?? '') === String(currentUser.value.id) }
 function mayCopyCommand(record, command = buildScriptCommand(record)) {
-  return canUseScriptEntry(record) && Boolean(command)
+  return canViewScriptEntry(record) && Boolean(command)
     && (!record.launcherAuthorization || isScriptGrantUsable(record.launcherAuthorization))
 }
 function commandFor(record, kind, format) {
   if (!record) return ''
   const options = { allowHttp: savedAllowHtaHttp.value }
   if (kind === 'short') {
-    if (!canUseScriptEntry(record)) return ''
+    if (!canViewScriptEntry(record)) return ''
     return format === 'hta' ? buildScriptShortHTACommand(record, options) : buildScriptShortCommand(record)
   }
   const command = format === 'hta' ? buildScriptHTACommand(record, options) : buildScriptCommand(record)
@@ -1918,8 +2009,7 @@ async function loadVersions({ quiet = false } = {}) {
   }
 }
 
-function applySavedDomainSettings(policy, origin) {
-  serverAddress.value = savedServerAddress.value = origin
+function applySavedDomainSettings(policy) {
   domainText.value = domainSavedText.value = policy.domains.join('\n')
   reservedSiteHosts.value = Array.isArray(policy.reservedSiteHosts) ? policy.reservedSiteHosts : []
   deniedDomainText.value = deniedDomainSavedText.value = (policy.deniedDomains ?? []).join('\n')
@@ -1937,19 +2027,18 @@ async function loadDomainSettings() {
     const response = await getScriptDomainSettings()
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
-    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
-    if (response?.status !== 200 || origin === null || !Array.isArray(policy?.domains)
+    if (response?.status !== 200 || !Array.isArray(policy?.domains)
       || !Array.isArray(policy.deniedDomains ?? [])) {
       message.warning('域名设置未读取成功，请刷新页面。')
       return
     }
-    applySavedDomainSettings(policy, origin)
+    applySavedDomainSettings(policy)
   } catch {
     if (owns() && ticket === domainRevision) message.warning('域名设置未读取成功，请刷新页面。')
   }
 }
 
-// The admin editor owns its draft and saved origin. The read-only formats
+// The admin editor owns its draft and saved policy. The read-only formats
 // response may arrive later and must never overwrite those values.
 async function loadDomainFormats() {
   if (!canAct()) return
@@ -1960,7 +2049,6 @@ async function loadDomainFormats() {
     if (!current()) return
     if (response?.status !== 200) { domainFormats.value = []; fallbackAllowed.value = false; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]; return }
     if (!isAdmin.value) {
-      savedServerAddress.value = normalizeScriptServerAddress(response.data?.serverAddress ?? '') || ''
       allowFullNeverExpire.value = response.data?.allowFullNeverExpire !== false
       allowShortNeverExpire.value = response.data?.allowShortNeverExpire === true
       allowHtaHttp.value = savedAllowHtaHttp.value = response.data?.allowHtaHttp === true
@@ -1982,31 +2070,26 @@ function splitDomainSettingsLines(text) {
 }
 
 async function saveDomainSettings() {
-  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value || !domainDirty.value || serverAddressError.value) return
+  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value || !domainDirty.value) return
   const owns = captureOwner(), ticket = ++domainRevision
   domainSaving.value = true
   domainError.value = ''
   try {
     const domains = splitDomainSettingsLines(domainText.value)
     const deniedDomains = splitDomainSettingsLines(deniedDomainText.value)
-    const requestedOrigin = normalizedServerAddress.value
-    const response = await updateScriptDomainSettings({ serverAddress: requestedOrigin, domains, deniedDomains, allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: allowHtaHttp.value })
+    const response = await updateScriptDomainSettings({ domains, deniedDomains, allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: allowHtaHttp.value })
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
-    // An old server may omit an unset address, but cannot acknowledge a new one.
-    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
-    if (response?.status !== 200 || origin !== requestedOrigin
-      || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
+    if (response?.status !== 200 || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
       const detail = response?.status === 200 ? '域名设置保存结果未确认：未收到完整策略，请刷新核对。' : response?.data?.message || '保存域名设置未完成，请刷新核对。'
       domainError.value = detail
       message.error(detail)
       return
     }
-    const changedOrigin = origin !== savedServerAddress.value
     const changedHtaHttp = (policy.allowHtaHttp === true) !== savedAllowHtaHttp.value
-    applySavedDomainSettings(policy, origin)
+    applySavedDomainSettings(policy)
     void loadDomainFormats()
-    if (changedOrigin || changedHtaHttp) void loadScripts()
+    if (changedHtaHttp) void loadScripts()
     message.success('脚本域名设置已保存')
   } catch (error) {
     if (owns() && ticket === domainRevision) {
@@ -2124,7 +2207,6 @@ function retireScope() {
   closeShortAuthorization(true); rows.value = []; versions.value = []; removedUploadIds.clear()
   Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
-  serverAddress.value = savedServerAddress.value = ''
   domainSavedText.value = deniedDomainSavedText.value = ''
   allowFullNeverExpire.value = true; allowShortNeverExpire.value = false; allowHtaHttp.value = savedAllowHtaHttp.value = false; savedExpiryPolicy.value = 'true:false:false'
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
@@ -2184,8 +2266,77 @@ onBeforeUnmount(() => {
 .locked-hosts strong { display: block; margin-bottom: 6px; }
 .locked-hosts :deep(.ant-tag) { margin-bottom: 4px; white-space: normal; }
 
-.script-agreement-body { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; padding: 12px; border: 1px solid var(--console-border); }
-.script-diagnostic-note { margin: 12px 0; line-height: 1.7; overflow-wrap: anywhere; }
+.script-agreement-body { max-height: 11.5rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/1.7 var(--console-font); padding: 14px 16px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted); color: var(--console-text); margin: 0; }
+.script-diagnostic-note { margin: 12px 0 0; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--warning-border); background: var(--warning-bg); color: var(--warning-fg); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.script-editor-surface { display: flex; flex-direction: column; gap: 14px; }
+.script-editor-form { display: flex; flex-direction: column; gap: 16px; }
+.script-editor-form :deep(.ant-form-item) { margin-bottom: 14px; }
+.script-editor-form :deep(.ant-form-item:last-child) { margin-bottom: 0; }
+.script-editor-form :deep(.ant-form-item-label > label) { font-weight: 600; color: var(--console-text); }
+.editor-section { padding: 18px 20px; border: 1px solid var(--console-border); border-radius: 14px; background: var(--console-surface); box-shadow: var(--shadow-1); }
+.editor-section--identity { padding: 16px 20px; background: var(--console-surface-muted); }
+.editor-section--admin { border-color: var(--warning-border); background: var(--warning-bg); }
+.editor-section__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--console-border); }
+.editor-section__title { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.4; color: var(--console-text); }
+.editor-section__desc { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--console-muted); }
+.editor-section__badge { flex-shrink: 0; display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--console-muted); background: var(--console-surface-muted); border: 1px solid var(--console-border); }
+.editor-section__badge--warn { color: var(--warning-fg); background: var(--console-surface); border-color: var(--warning-border); }
+.editor-hero-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; align-items: end; }
+.editor-hero-name { margin-bottom: 0 !important; }
+.editor-status-tile { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-width: 176px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--console-border); background: var(--console-surface); }
+.editor-status-tile__text { display: flex; flex-direction: column; gap: 2px; }
+.editor-status-tile__label { font-size: 13px; font-weight: 600; color: var(--console-text); cursor: pointer; }
+.editor-status-tile__desc { font-size: 11px; color: var(--console-muted); }
+.editor-inline-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--console-border); background: var(--console-surface-muted); color: var(--console-muted); font-size: 12px; line-height: 1.6; }
+.editor-inline-banner--warn { border-color: var(--warning-border); background: var(--warning-bg); color: var(--warning-fg); }
+.editor-inline-banner--ok { border-color: var(--success-border); background: var(--success-bg); color: var(--success-fg); }
+.editor-choice-grid { display: grid !important; gap: 10px; width: 100%; }
+.editor-choice-grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.editor-choice-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.editor-choice-card { display: flex !important; align-items: flex-start; margin: 0 !important; padding: 12px 14px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface); transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease; }
+.editor-choice-card:hover { border-color: var(--console-primary); background: var(--hover); }
+.editor-choice-card.is-selected { border-color: var(--console-primary); background: var(--console-selected); box-shadow: inset 0 0 0 1px var(--console-primary); }
+.editor-choice-card :deep(.ant-radio) { margin-top: 2px; }
+.editor-choice-card :deep(span:last-child) { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding-inline-end: 0; }
+.editor-choice-card__title { font-size: 13px; font-weight: 600; color: var(--console-text); line-height: 1.4; }
+.editor-choice-card__desc { font-size: 12px; color: var(--console-muted); line-height: 1.5; white-space: normal; }
+.editor-subpanel { padding: 14px 16px; margin-bottom: 14px; border-radius: 10px; border: 1px dashed var(--console-border); background: var(--console-surface-muted); }
+.editor-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
+.editor-toggle-stack { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.editor-toggle-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--console-border); background: var(--console-surface-muted); }
+.editor-toggle-card--compact { align-items: center; }
+.editor-toggle-card__body { min-width: 0; flex: 1; }
+.editor-toggle-card__body .hint { margin-top: 4px; }
+.editor-toggle-card__title { display: block; font-size: 13px; font-weight: 600; color: var(--console-text); cursor: pointer; }
+.editor-mode-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.editor-mode-card { display: flex; flex-direction: column; gap: 6px; text-align: start; padding: 13px 15px; border-radius: 10px; border: 1px solid var(--console-border); background: var(--console-surface); color: var(--console-text); cursor: pointer; font: inherit; transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease; }
+.editor-mode-card:hover:not(:disabled) { border-color: var(--console-primary); background: var(--hover); }
+.editor-mode-card.is-selected { border-color: var(--console-primary); background: var(--console-selected); box-shadow: inset 0 0 0 1px var(--console-primary); }
+.editor-mode-card:disabled { cursor: not-allowed; opacity: 0.72; }
+.editor-mode-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.editor-mode-card__head strong { font-size: 14px; font-weight: 650; }
+.editor-mode-card__pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--console-border); color: var(--console-muted); background: var(--console-surface); }
+.editor-mode-card__desc { font-size: 12px; line-height: 1.55; color: var(--console-muted); }
+.editor-policy-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.editor-policy-metric { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--console-border); background: var(--console-surface-muted); }
+.editor-policy-metric span { font-size: 11px; color: var(--console-muted); }
+.editor-policy-metric strong { font-size: 15px; font-weight: 650; color: var(--console-text); font-variant-numeric: tabular-nums; }
+.editor-activation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.editor-activation-input { margin-top: 12px; }
+.editor-activation-redeem-row { display: flex; gap: 8px; align-items: center; }
+.editor-activation-redeem-row :deep(.ant-input) { flex: 1 1 auto; min-width: 0; }
+.editor-runtime-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 16px; align-items: start; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--console-border); }
+.editor-runtime-duration { margin-bottom: 0 !important; }
+.editor-duration-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.editor-duration-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.editor-duration-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--console-border); background: var(--console-surface-muted); color: var(--console-text); font: 500 12px/1.4 var(--console-font); cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease; }
+.editor-duration-chip:hover:not(:disabled) { border-color: var(--console-primary); background: var(--hover); }
+.editor-duration-chip.is-active { border-color: var(--console-primary); background: var(--console-primary); color: var(--on-primary); }
+.editor-duration-chip:disabled { cursor: not-allowed; opacity: 0.6; }
+.editor-agreement-consent { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--console-border); background: var(--console-surface-muted); font-size: 13px; font-weight: 500; color: var(--console-text); cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease; }
+.editor-agreement-consent.is-checked { border-color: var(--success-border); background: var(--success-bg); color: var(--success-fg); }
+.editor-agreement-consent input[type='checkbox'] { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: var(--console-primary); cursor: pointer; }
+.editor-save-error { margin-top: 4px; }
 .script-page-heading { margin-block-end: 8px; }
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
@@ -2196,10 +2347,7 @@ onBeforeUnmount(() => {
 .domain-settings-actions { margin-top: 12px; }
 .domain-field + .domain-field { margin-top: 20px; }
 .domain-field > label { display: block; margin-bottom: 8px; font-weight: 500; }
-.long-address, .command-cell { text-align: start; }
-.long-address { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--console-border); }
-.long-address-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
-.long-address code { display: block; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; user-select: all; }
+.command-cell { text-align: start; }
 .short-authorization-form, .short-authorization-actions { margin-top: 20px; }
 .short-authorization-result { padding: 16px; border: 1px solid var(--console-border); border-radius: 12px; }
 .consumed-authorization-alert { margin-top: 12px; }
@@ -2224,7 +2372,6 @@ onBeforeUnmount(() => {
 .personal-scripts .command-group { gap: 10px; }
 .personal-scripts .command-group + .command-group { margin-top: 6px; padding-top: 14px; }
 .personal-scripts .command-group .table-hint { margin: 0; }
-.personal-scripts .long-address-title strong { margin-inline-end: auto; }
 .personal-scripts .script-operations { display: flex; justify-content: flex-end; margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
 .command-cell { align-items: flex-start; flex-direction: column; }
 .command-group { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; }
@@ -2237,5 +2384,5 @@ onBeforeUnmount(() => {
 .switch-description { margin-left: 10px; color: var(--console-muted); }
 .billing-panel, .preview-panel { margin-top: 16px; }
 .command-preview { display: flex; align-items: flex-start; gap: 12px; padding: 12px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-surface-muted, #f8faf9); }
-@media (max-width: 700px) { .form-grid, .authorization-window-fields { grid-template-columns: 1fr; } .command-preview { flex-direction: column; } }
+@media (max-width: 700px) { .form-grid, .authorization-window-fields, .editor-hero-row, .editor-choice-grid--2, .editor-choice-grid--3, .editor-field-grid, .editor-mode-cards, .editor-policy-strip, .editor-runtime-row { grid-template-columns: 1fr; } .editor-activation-redeem-row { flex-direction: column; align-items: stretch; } .command-preview { flex-direction: column; } }
 </style>

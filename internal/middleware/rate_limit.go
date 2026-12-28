@@ -43,11 +43,7 @@ func CORS(c *gin.Context) {
 	}
 	c.Header("Access-Control-Allow-Headers", allowedHeaders)
 	c.Header("Access-Control-Expose-Headers", "X-Request-ID, Retry-After")
-	methods := "GET, POST, PUT, DELETE, OPTIONS"
-	if strings.HasPrefix(c.Request.URL.Path, "/api/script-long-addresses/") {
-		methods = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, *"
-	}
-	c.Header("Access-Control-Allow-Methods", methods)
+	c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 
 	if c.Request.Method == http.MethodOptions {
 		c.AbortWithStatus(http.StatusNoContent)

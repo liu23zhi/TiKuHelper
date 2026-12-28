@@ -75,13 +75,12 @@ func TestRuntimeSettingsAndRotation(t *testing.T) {
 	if err := d.Model(&entity.SystemSetting{}).Where(map[string]any{"key": proxysource.SettingKey}).Update("value", "[]").Error; err != nil {
 		t.Fatal(err)
 	}
-	server := "https://tiku.example.test"
-	resp := call("PUT", "/api/script-domain-settings", map[string]any{"serverAddress": server, "deniedDomains": []string{"denied.example.test"}, "reservedSiteHosts": []string{"forged.test"}, "domains": []string{"*.example.test", "tiku.example.test/*"}}, 200)
-	if strings.Contains(resp, "forged.test") || !strings.Contains(resp, "reservedSiteHosts") || !strings.Contains(resp, "tiku.example.test") {
+	resp := call("PUT", "/api/script-domain-settings", map[string]any{"deniedDomains": []string{"denied.example.test"}, "reservedSiteHosts": []string{"forged.test"}, "domains": []string{"*.example.test", "tiku.example.test/*"}}, 200)
+	if strings.Contains(resp, "forged.test") || !strings.Contains(resp, "reservedSiteHosts") || !strings.Contains(resp, "tiku.example.test") || strings.Contains(resp, "serverAddress") {
 		t.Fatal("bad read-only overlay")
 	}
 	options := call("GET", "/api/script-domain-formats", nil, 200)
-	if strings.Contains(options, "tiku.example.test/*") || !strings.Contains(options, "*.example.test") || !strings.Contains(options, server) {
+	if strings.Contains(options, "tiku.example.test/*") || !strings.Contains(options, "*.example.test") || strings.Contains(options, "serverAddress") {
 		t.Fatal("wildcard or server incorrectly filtered")
 	}
 	var previous entity.SystemSetting

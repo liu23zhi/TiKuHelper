@@ -263,3 +263,59 @@ func TestPoolPinnedConnectionKeepsLeaseUntilCleanupReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type rejectSavepointPrepareTx struct {
+	*sql.Tx
+	prepared []string
+	execed   []string
+}
+
+func (r *rejectSavepointPrepareTx) PrepareContext(ctx context.Context, query string) (*sql.Stmt, error) {
+	r.prepared = append(r.prepared, query)
+	if isSavepointCommand(query) {
+		return nil, errors.New("Error 1295 (HY000): This command is not supported in the prepared statement protocol yet")
+	}
+	return r.Tx.PrepareContext(ctx, query)
+}
+
+func (r *rejectSavepointPrepareTx) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+	r.execed = append(r.execed, query)
+	return r.Tx.ExecContext(ctx, query, args...)
+}
+
+func TestTransactionPoolBypassesPreparedStmtForSavepoint(t *testing.T) {
+	dsn := "file:dbqueue-savepoint-bypass-" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	rawTx, err := sqlDB.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spy := &rejectSavepointPrepareTx{Tx: rawTx}
+	preparedDB := gorm.NewPreparedStmtDB(sqlDB, 32, time.Minute)
+	pool := &transactionPool{
+		underlying: &gorm.PreparedStmtTX{Tx: spy, PreparedStmtDB: preparedDB},
+		release:    func() {},
+		dbConn:     sqlDB,
+	}
+	defer func() { _ = pool.Rollback() }()
+	if _, err := pool.ExecContext(context.Background(), "SAVEPOINT sp_bypass"); err != nil {
+		t.Fatalf("SAVEPOINT via transactionPool failed: %v", err)
+	}
+	if _, err := pool.ExecContext(context.Background(), "ROLLBACK TO SAVEPOINT sp_bypass"); err != nil {
+		t.Fatalf("ROLLBACK TO SAVEPOINT via transactionPool failed: %v", err)
+	}
+	if len(spy.prepared) != 0 {
+		t.Fatalf("SAVEPOINT commands must not be prepared, prepared=%v", spy.prepared)
+	}
+	if len(spy.execed) != 2 {
+		t.Fatalf("expected 2 direct ExecContext calls, got %v", spy.execed)
+	}
+}

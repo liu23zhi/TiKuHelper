@@ -16,6 +16,42 @@ var listBillingRecords = func(user entity.User, query service.BillingRecordListQ
 	return service.ListBillingRecordsWithDB(manager.GetManager().GetDB(), user, query, page, pageSize)
 }
 
+var getBillingRecordSummary = func(user entity.User, query service.BillingRecordListQuery) (service.BillingRecordSummary, error) {
+	return service.GetBillingRecordSummaryWithDB(manager.GetManager().GetDB(), user, query)
+}
+
+func parseBillingRecordFilter(c *gin.Context, operator *entity.User) (service.BillingRecordListQuery, bool) {
+	if strings.EqualFold(strings.TrimSpace(c.Query("scope")), "self") {
+		operator.Role = "user"
+	}
+	includeSummary := strings.TrimSpace(c.Query("includeSummary"))
+	skipSummary := strings.EqualFold(includeSummary, "false") || includeSummary == "0"
+
+	filter := service.BillingRecordListQuery{
+		RequestContext: c.Request.Context(),
+		SkipSummary:    skipSummary,
+		Keyword:        util.NormalizeSearchKeyword(c.Query("keyword")),
+		Type:           strings.TrimSpace(c.Query("type")),
+		RequestID:      strings.TrimSpace(c.Query("requestId")),
+		Provider:       strings.TrimSpace(c.Query("provider")),
+		SearchMode:     strings.TrimSpace(c.Query("searchMode")),
+		ClientIP:       strings.TrimSpace(c.Query("clientIp")),
+	}
+	createdFrom, createdFromErr := parseListFilterTime(c.Query("createdFrom"), false)
+	createdTo, createdToErr := parseListFilterTime(c.Query("createdTo"), true)
+	userID, userIDErr := parseOptionalPositiveInt32(c.Query("userId"))
+	if createdFromErr != nil || createdToErr != nil || userIDErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "筛选参数格式无效"})
+		return service.BillingRecordListQuery{}, false
+	}
+	if err := validateListFilterTimeRange(createdFrom, createdTo, "创建时间"); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return service.BillingRecordListQuery{}, false
+	}
+	filter.UserID, filter.CreatedFrom, filter.CreatedTo = userID, createdFrom, createdTo
+	return filter, true
+}
+
 func BillingRecordList(c *gin.Context) {
 	operator, ok := currentOperator(c)
 	if !ok {
@@ -31,31 +67,10 @@ func BillingRecordList(c *gin.Context) {
 		pageSize = 10
 	}
 
-	if strings.EqualFold(strings.TrimSpace(c.Query("scope")), "self") {
-		operator.Role = "user"
-	}
-
-	filter := service.BillingRecordListQuery{
-		RequestContext: c.Request.Context(),
-		Keyword:        util.NormalizeSearchKeyword(c.Query("keyword")),
-		Type:           strings.TrimSpace(c.Query("type")),
-		RequestID:      strings.TrimSpace(c.Query("requestId")),
-		Provider:       strings.TrimSpace(c.Query("provider")),
-		SearchMode:     strings.TrimSpace(c.Query("searchMode")),
-		ClientIP:       strings.TrimSpace(c.Query("clientIp")),
-	}
-	createdFrom, createdFromErr := parseListFilterTime(c.Query("createdFrom"), false)
-	createdTo, createdToErr := parseListFilterTime(c.Query("createdTo"), true)
-	userID, userIDErr := parseOptionalPositiveInt32(c.Query("userId"))
-	if createdFromErr != nil || createdToErr != nil || userIDErr != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "筛选参数格式无效"})
+	filter, valid := parseBillingRecordFilter(c, &operator)
+	if !valid {
 		return
 	}
-	if err := validateListFilterTimeRange(createdFrom, createdTo, "创建时间"); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
-		return
-	}
-	filter.UserID, filter.CreatedFrom, filter.CreatedTo = userID, createdFrom, createdTo
 
 	result, err := listBillingRecords(operator, filter, page, pageSize)
 	if err != nil {
@@ -66,4 +81,23 @@ func BillingRecordList(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, result)
+}
+
+func BillingRecordSummary(c *gin.Context) {
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	filter, valid := parseBillingRecordFilter(c, &operator)
+	if !valid {
+		return
+	}
+	summary, err := getBillingRecordSummary(operator, filter)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"message": "获取账单汇总失败",
+		})
+		return
+	}
+	c.JSON(http.StatusOK, summary)
 }

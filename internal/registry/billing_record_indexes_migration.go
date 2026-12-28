@@ -105,3 +105,59 @@ func billingRecordIndexColumns(db *gorm.DB, name string) ([]string, error) {
 func quoteBillingIdentifier(value string) string {
 	return "`" + strings.ReplaceAll(value, "`", "``") + "`"
 }
+
+const largeTableQueryIndexesMigrationKey = "large_table_query_indexes_v1"
+
+type tableCompositeIndexSpec struct {
+	model        any
+	table        string
+	name         string
+	columns      []string
+	skipDialects []string
+}
+
+// ensureLargeTableQueryIndexes adds composite indexes used by deferred-join
+// pagination and filtered list queries on large tables (billing_records, logs,
+// tiku, location_cache) across SQLite, MySQL/MariaDB and PostgreSQL.
+func ensureLargeTableQueryIndexes(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
+	if systemSettingFlagIsSet(db, largeTableQueryIndexesMigrationKey) {
+		return nil
+	}
+	specs := []tableCompositeIndexSpec{
+		// SQLite already maintains idx_billing_records_user_request_type_id via
+		// ensureSQLiteBillingLookupIndex; create it on MySQL/MariaDB/PostgreSQL too.
+		{model: &entity.BillingRecord{}, table: entity.TableNameBillingRecord, name: billingLookupIndexName, columns: []string{"user_id", "request_id", "type", "id"}, skipDialects: []string{"sqlite"}},
+		{model: &entity.BillingRecord{}, table: entity.TableNameBillingRecord, name: "idx_billing_records_user_hidden_id", columns: []string{"user_id", "hidden_from_statement", "id"}},
+		{model: &entity.BillingRecord{}, table: entity.TableNameBillingRecord, name: "idx_billing_records_created_id", columns: []string{"created_at", "id"}},
+		{model: &entity.Log{}, table: entity.TableNameLog, name: "idx_logs_user_id_id", columns: []string{"user_id", "id"}},
+		{model: &entity.Log{}, table: entity.TableNameLog, name: "idx_logs_module_id", columns: []string{"module", "id"}},
+		{model: &entity.Log{}, table: entity.TableNameLog, name: "idx_logs_action_id", columns: []string{"action", "id"}},
+		{model: &entity.Tiku{}, table: entity.TableNameTiku, name: "idx_tiku_deleted_id", columns: []string{"deleted_at", "id"}},
+		{model: &entity.LocationCache{}, table: entity.TableNameLocationCache, name: "idx_location_cache_kind_fetched", columns: []string{"kind", "fetched_at"}},
+	}
+	dialect := strings.ToLower(strings.TrimSpace(db.Dialector.Name()))
+	for _, spec := range specs {
+		skip := false
+		for _, skipped := range spec.skipDialects {
+			if dialect == skipped {
+				skip = true
+				break
+			}
+		}
+		if skip || !db.Migrator().HasTable(spec.model) || db.Migrator().HasIndex(spec.model, spec.name) {
+			continue
+		}
+		quotedColumns := make([]string, len(spec.columns))
+		for i, col := range spec.columns {
+			quotedColumns[i] = quoteBillingIdentifier(col)
+		}
+		statement := fmt.Sprintf("CREATE INDEX %s ON %s (%s)", quoteBillingIdentifier(spec.name), quoteBillingIdentifier(spec.table), strings.Join(quotedColumns, ", "))
+		if err := db.Exec(schemaDDL(db, statement)).Error; err != nil {
+			return fmt.Errorf("创建大表复合索引 %s 失败: %w", spec.name, err)
+		}
+	}
+	return setSystemSettingFlag(db, largeTableQueryIndexesMigrationKey)
+}

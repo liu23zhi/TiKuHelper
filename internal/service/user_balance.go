@@ -297,6 +297,10 @@ func SetBillingStatementVisibilityWithDB(db *gorm.DB, operator entity.User, reco
 		before, _ := json.Marshal(map[string]any{"billingRecordId": record.ID, "userId": record.UserID, "showInStatement": !record.HiddenFromStatement})
 		after, _ := json.Marshal(map[string]any{"billingRecordId": record.ID, "userId": record.UserID, "showInStatement": show})
 		description := fmt.Sprintf("管理员 %s(ID=%d) 修改用户 ID=%d 的账单 #%d 流水展示：%t → %t", auditBalanceName(operator.Username), operator.ID, record.UserID, record.ID, !record.HiddenFromStatement, show)
-		return createBalanceAuditLog(tx, operator, "billing", description, clientIP, string(before), string(after))
+		if err := createBalanceAuditLog(tx, operator, "billing", description, clientIP, string(before), string(after)); err != nil {
+			return err
+		}
+		InvalidateBillingRecordListCache()
+		return nil
 	})
 }

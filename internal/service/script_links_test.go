@@ -40,8 +40,7 @@ func TestScriptReissueActiveLegacyLauncherKeepsAuthorization(t *testing.T) {
 func TestScriptUpdateAfterAgreementChangeKeepsHistoryOnly(t *testing.T) {
 	db, owner, _, version := newManagedScriptFixture(t, 500)
 	const host = "console.example.test"
-	origin := "https://" + host
-	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{ServerAddress: &origin, Domains: []string{}}); err != nil {
+	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	seed, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{
@@ -66,8 +65,8 @@ func TestScriptUpdateAfterAgreementChangeKeepsHistoryOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, err := UpdateUserScriptWithDB(db, owner, seed.ID, UpdateUserScriptInput{Name: "current"})
-	if err != nil || !before.AgreementSigned || before.LongAddress == "" || before.Command == "" || before.HTACommand == "" {
-		t.Fatal("expected both commands and the status link before publication", err)
+	if err != nil || !before.AgreementSigned || before.Command == "" || before.HTACommand == "" {
+		t.Fatal("expected both commands before publication", err)
 	}
 	original := []*ScriptShortAuthorizationView{before.LauncherAuthorization, before.ShortAuthorization}
 	for _, grant := range original {
@@ -91,8 +90,8 @@ func TestScriptUpdateAfterAgreementChangeKeepsHistoryOnly(t *testing.T) {
 		t.Fatal("expected the historical script in the owner list", err)
 	}
 	for source, item := range map[string]ScriptListItem{"update": updated, "list": rows[0]} {
-		if item.Name != "history" || item.LongAddress != before.LongAddress || item.LinkRevision != before.LinkRevision {
-			t.Fatalf("%s lost script metadata or changed the status link", source)
+		if item.Name != "history" || item.LinkRevision != before.LinkRevision {
+			t.Fatalf("%s lost script metadata", source)
 		}
 		if item.AgreementSigned || item.Command != "" || item.HTACommand != "" || item.CompatibilityCommand != "" ||
 			item.Instruction != "" || item.DownloadURL != "" {
@@ -108,17 +107,12 @@ func TestScriptUpdateAfterAgreementChangeKeepsHistoryOnly(t *testing.T) {
 			}
 		}
 	}
-	status, err := ReadScriptLongAddressWithDB(db, owner, seed.ID, seed.LongAddressID)
-	if err != nil || !status.Enabled || status.AuthorizationStatus != "active" || status.ExpiresAt == nil {
-		t.Fatal("owner could not read the saved schedule through the original status link", err)
-	}
 }
 
 func TestScriptLinkUpgradeAndSitePrecedence(t *testing.T) {
 	db, owner, admin, seed := shortAuthorizationFixture(t)
 	t.Cleanup(func() { _ = ConfigureSiteHosts(nil) })
-	origin := "https://tiku.muioi.com"
-	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{ServerAddress: &origin, Domains: []string{"*.muioi.com", "tiku.muioi.com/*", "tiku.muioi.com:10086/*"}}); err != nil {
+	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"*.muioi.com", "tiku.muioi.com/*", "tiku.muioi.com:10086/*"}}); err != nil {
 		t.Fatal(err)
 	}
 	grant, e := ConfigureScriptShortAuthorizationWithDB(db, owner, seed.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "tiku.muioi.com", DurationMinutes: 15, MaxUses: 5})
@@ -139,20 +133,16 @@ func TestScriptLinkUpgradeAndSitePrecedence(t *testing.T) {
 		t.Fatal("old exchange still valid")
 	}
 	item, e := loadScriptListItemWithDB(db, seed.ID, owner.ID)
-	if e != nil || item.LongAddress != "" || item.Command != "" || item.ShortAuthorization.Command != "" || !item.LongAddressPaused {
+	if e != nil || item.Command != "" || item.ShortAuthorization.Command != "" {
 		t.Fatal("old links active", e)
 	}
-	changed, e := ReplaceScriptLinkWithDB(db, owner, seed.ID, ReplaceScriptLinkInput{Kind: "long", Revision: item.LinkRevision})
-	if e != nil || !strings.HasPrefix(changed.LongAddress, origin+LongAddressPrefix) || changed.LongAddressID == seed.LongAddressID || !changed.LauncherNeedsReplacement {
-		t.Fatal("long URL replacement", e)
-	}
 	if _, e = ReplaceScriptLinkWithDB(db, owner, seed.ID, ReplaceScriptLinkInput{Kind: "long", Revision: item.LinkRevision}); e == nil {
-		t.Error("same revision changed twice")
+		t.Fatal("removed long status link kind must be rejected")
 	}
-	if _, e = ReplaceScriptLinkWithDB(db, admin, seed.ID, ReplaceScriptLinkInput{Kind: "short", Revision: changed.LinkRevision}); e == nil {
-		t.Error("administrator received another owner's launcher")
+	if _, e = ReplaceScriptLinkWithDB(db, admin, seed.ID, ReplaceScriptLinkInput{Kind: "short", Revision: item.LinkRevision}); e == nil {
+		t.Error("administrator must not replace another owner's launcher")
 	}
-	full, e := ReplaceScriptLinkWithDB(db, owner, seed.ID, ReplaceScriptLinkInput{Kind: "launcher", Revision: changed.LinkRevision})
+	full, e := ReplaceScriptLinkWithDB(db, owner, seed.ID, ReplaceScriptLinkInput{Kind: "launcher", Revision: item.LinkRevision})
 	if e != nil || full.Command == "" || full.LauncherUsedCount != 1 || !full.ShortEntryNeedsReplacement {
 		t.Fatal("launcher replacement", e)
 	}
@@ -171,7 +161,7 @@ func TestScriptLinkUpgradeAndSitePrecedence(t *testing.T) {
 		t.Fatal(e)
 	}
 	saved, e := loadScriptListItemWithDB(db, seed.ID, owner.ID)
-	if e != nil || saved.LongAddress != changed.LongAddress || saved.Command != full.Command || !saved.ShortEntryNeedsReplacement {
+	if e != nil || saved.Command != full.Command || !saved.ShortEntryNeedsReplacement {
 		t.Fatal("site priority", e)
 	}
 	for _, raw := range []string{"tiku.muioi.com", "TIKU.muioi.com.:443/path", "tiku.muioi.com:10086/path"} {
@@ -180,9 +170,6 @@ func TestScriptLinkUpgradeAndSitePrecedence(t *testing.T) {
 		}
 	}
 	if _, _, e := validateScriptShortAddressWithDB(db, "other.muioi.com", ""); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := ReadScriptLongAddressWithDB(db, owner, seed.ID, saved.LongAddressID); e != nil {
 		t.Fatal(e)
 	}
 	hosts = []string{}
@@ -277,8 +264,7 @@ func TestReissueDoesNotRenewExpiredOrRevokedGrants(t *testing.T) {
 func TestShortReissueOnFallbackConsole(t *testing.T) {
 	db, owner, _, version := newManagedScriptFixture(t, 500)
 	const host = "console.example:8443"
-	origin := "https://" + host
-	settings, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{ServerAddress: &origin, Domains: []string{}})
+	settings, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{}})
 	if err != nil || !settings.ShortFallbackAllowed(host) {
 		t.Fatal(err)
 	}
@@ -313,7 +299,7 @@ func TestShortReissueOnFallbackConsole(t *testing.T) {
 	for _, format := range []string{host + "/*", ""} {
 		input.DomainFormat = format
 		after, err := ReplaceScriptLinkWithDB(db, owner, script.ID, input)
-		if err != nil || !strings.HasPrefix(after.ShortEntryAddress, origin+"/s-") || !after.ShortEntryExpiresAt.Equal(*old.ExpiresAt) {
+		if err != nil || !strings.HasPrefix(after.ShortEntryAddress, "https://"+host+"/s-") || !after.ShortEntryExpiresAt.Equal(*old.ExpiresAt) {
 			t.Fatal("failed to replace on own host", err)
 		}
 		input.Revision = after.LinkRevision

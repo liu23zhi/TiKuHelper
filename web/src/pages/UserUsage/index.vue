@@ -962,7 +962,7 @@ export default defineComponent({
       const owns = () => owner() && sequence === this.billingLoadSequence
       this.billingLoadError = ''
       this.tableLoading = true
-      return getBillingRecords(buildPersonalBillingParams(this.billingFilters, this.pagination.current, this.pagination.pageSize)).then((res) => {
+      return getBillingRecords({ ...buildPersonalBillingParams(this.billingFilters, this.pagination.current, this.pagination.pageSize), includeSummary: false }).then((res) => {
         if (!owns()) return
         if (res?.status === 200) {
           this.dataSource = Array.isArray(res?.data?.data) ? res.data.data : []

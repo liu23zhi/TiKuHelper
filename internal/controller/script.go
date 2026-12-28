@@ -184,7 +184,6 @@ func ScriptDomainFormats(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"formats": views, "allowCurrentHostFallback": fallback,
-		"serverAddress":         settings.ServerAddress,
 		"reservedPrefixes":      service.ScriptReservedPrefixes(),
 		"allowFullNeverExpire":  settings.AllowFullNeverExpire,
 		"allowShortNeverExpire": settings.AllowShortNeverExpire,
@@ -620,11 +619,7 @@ func ScriptExchangeScript(c *gin.Context) {
 		return
 	}
 	shortCode := c.Param("shortCode")
-	if err := service.PreflightScriptExchangeTokenWithTransportDB(db, shortCode, token, plainPublicHTTP, isHTA); err != nil {
-		writeScriptError(c, err, "脚本兑换令牌无效")
-		return
-	}
-	result, err := service.ExchangeScriptTokenWithTransportDB(db, shortCode, token, plainPublicHTTP, isHTA)
+	result, err := service.ExchangeScriptTokenWithLeaseCheckDB(db, shortCode, token, plainPublicHTTP, isHTA)
 	if err != nil {
 		writeScriptError(c, err, "脚本兑换令牌无效")
 		return
@@ -1048,10 +1043,13 @@ func buildManagedScriptPayload(baseURL, downloadURL, sha256Hex, ticket, encodedC
 	// Generate and clean only this launcher's own random temporary file.
 	// Verify the published artifact before giving it the one-time bootstrap.
 	payload := "$ErrorActionPreference='Stop';$p=$null;$e=[IO.Path]::Combine([IO.Path]::GetTempPath(),('tikuhelper-'+[Guid]::NewGuid().ToString('N')+'.exe'));" +
-		"try{$q=[Net.HttpWebRequest]::Create('" + escapePowerShellSingleQuoted(address) +
+		"try{try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
+		"$q=[Net.HttpWebRequest]::Create('" + escapePowerShellSingleQuoted(address) +
 		"');$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;$q.Headers.Add('X-Script-Activation','" +
-		escapePowerShellSingleQuoted(ticket) + "');$r=$q.GetResponse();" +
-		"try{if([int]$r.StatusCode -ne 200){throw 'EXE response rejected'};$s=$r.GetResponseStream();$o=[IO.File]::Open($e,[IO.FileMode]::CreateNew);try{$b=New-Object byte[] 65536;$total=0;while(($n=$s.Read($b,0,$b.Length)) -gt 0){$total+=$n;if($total -gt 67108864){throw 'EXE exceeds size limit'};$o.Write($b,0,$n)}}finally{$o.Close();$s.Close()}}finally{$r.Close()};" +
+		escapePowerShellSingleQuoted(ticket) + "');$r=$null;$errMsg=$null;" +
+		"try{$r=$q.GetResponse()}catch{$ex=$_.Exception;while($ex -and !$r){if($ex.Message){$errMsg=$ex.Message};if($ex.Response){$r=$ex.Response};$ex=$ex.InnerException}};" +
+		"if(!$r){if($errMsg){throw $errMsg};throw 'EXE response rejected'};" +
+		"try{if([int]$r.StatusCode -ne 200){$rs=New-Object IO.StreamReader($r.GetResponseStream());try{$rb=$rs.ReadToEnd()}finally{$rs.Close()};if($rb -match '\"message\":\"([^\"]+)\"'){throw $Matches[1]};throw 'EXE response rejected'};$s=$r.GetResponseStream();$o=[IO.File]::Open($e,[IO.FileMode]::CreateNew);try{$b=New-Object byte[] 65536;$total=0;while(($n=$s.Read($b,0,$b.Length)) -gt 0){$total+=$n;if($total -gt 67108864){throw 'EXE exceeds size limit'};$o.Write($b,0,$n)}}finally{$o.Close();$s.Close()}}finally{$r.Close()};" +
 		"$f=[IO.File]::OpenRead($e);try{$h=[Security.Cryptography.SHA256]::Create();try{$actual=[BitConverter]::ToString($h.ComputeHash($f)).Replace('-','').ToLowerInvariant()}finally{$h.Dispose()}}finally{$f.Close()};" +
 		"if($actual -ne '" + strings.ToLower(sha256Hex) + "'){throw 'EXE SHA256 mismatch'};" +
 		"$env:CXPLUS_SCRIPT_BOOTSTRAP_B64='" + escapePowerShellSingleQuoted(encodedConfig) + "';"

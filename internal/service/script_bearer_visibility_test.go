@@ -11,15 +11,15 @@ import (
 
 func TestScriptBearerAddressIsAbsentFromOtherOwnerAndShortExchangeResponses(t *testing.T) {
 	db, owner, admin, version := newManagedScriptFixture(t, 200)
+	otherUser := entity.User{Username: "other_non_admin_viewer", Password: "x", Role: "user", Status: "enabled"}
+	if err := db.Create(&otherUser).Error; err != nil {
+		t.Fatal(err)
+	}
 	_, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"fixture.invalid/*"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	script, err := createSignedScriptFixture(t, db, owner, CreateUserScriptInput{Name: "private URL", VersionID: version.ID, LauncherOrigin: &ScriptLauncherOrigin{Host: "fixture.invalid", HTTPS: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := ListUserScriptsWithDB(db, admin, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,18 +30,37 @@ func TestScriptBearerAddressIsAbsentFromOtherOwnerAndShortExchangeResponses(t *t
 			t.Fatal(err)
 		}
 		if strings.Contains(string(wire), *script.LauncherLocator) {
-			t.Fatal("UUID bearer address leaked in non-owner response")
+			t.Fatal("UUID bearer address leaked in restricted response")
 		}
 	}
-	assertPrivate(rows)
+	// Administrators are allowed to view commands and authorization details.
+	adminRows, err := ListUserScriptsWithDB(db, admin, true)
+	if err != nil || len(adminRows) != 1 {
+		t.Fatalf("expected admin to list owner's script, got len=%d err=%v", len(adminRows), err)
+	}
+	if !strings.Contains(adminRows[0].Command, *script.LauncherLocator) || adminRows[0].LauncherAuthorization == nil {
+		t.Fatalf("expected admin to view command and authorization, got %+v", adminRows[0])
+	}
 	updated, err := UpdateUserScriptWithDB(db, admin, script.ID, UpdateUserScriptInput{Name: "admin edit"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertPrivate(updated)
+	if !strings.Contains(updated.Command, *script.LauncherLocator) || updated.LauncherAuthorization == nil {
+		t.Fatalf("expected admin update response to include command and authorization, got %+v", updated)
+	}
+	// Non-admin other users still must never see another owner's script or bearer.
+	otherRows, err := ListUserScriptsWithDB(db, otherUser, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertPrivate(otherRows)
 	_, err = ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "fixture.invalid/quick", DurationMinutes: 10})
 	if err != nil {
 		t.Fatal(err)
+	}
+	adminRows, err = ListUserScriptsWithDB(db, admin, true)
+	if err != nil || len(adminRows) != 1 || adminRows[0].ShortAuthorization == nil || adminRows[0].ShortAuthorization.Address != "https://fixture.invalid/quick" {
+		t.Fatalf("expected admin to view short authorization, got %+v err=%v", adminRows, err)
 	}
 	_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "fixture.invalid", "/quick")
 	if err != nil {

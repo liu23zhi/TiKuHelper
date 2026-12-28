@@ -256,12 +256,46 @@ func GetQuestions(c *gin.Context) {
 		tx = tx.Where(dao.Tiku.Answer.Eq("[]"))
 	}
 
-	items, total, err := tx.FindByPage(searchValue.PageNo*searchValue.PageSize, searchValue.PageSize)
+	total, err := tx.Count()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "服务器错误",
 		})
 		return
+	}
+
+	// 延迟关联分页：tiku 含 LONGTEXT 题干/选项/答案，先仅查当前页主键 id，再按 id IN 回表。
+	offset := searchValue.PageNo * searchValue.PageSize
+	if offset < 0 {
+		offset = 0
+	}
+	idRows, err := tx.Select(dao.Tiku.ID).Offset(offset).Limit(searchValue.PageSize).Find()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"message": "服务器错误",
+		})
+		return
+	}
+	items := make([]*entity.Tiku, 0, len(idRows))
+	if len(idRows) > 0 {
+		pageIDs := make([]int32, 0, len(idRows))
+		for _, row := range idRows {
+			if row != nil {
+				pageIDs = append(pageIDs, row.ID)
+			}
+		}
+		if len(pageIDs) > 0 {
+			items, err = dao.Tiku.WithContext(dbqueue.WithPriority(databaseRequestContext(c), dbqueue.PriorityLow)).
+				Where(dao.Tiku.ID.In(pageIDs...)).
+				Order(dao.Tiku.ID.Desc()).
+				Find()
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{
+					"message": "服务器错误",
+				})
+				return
+			}
+		}
 	}
 
 	c.JSON(http.StatusOK, Page{

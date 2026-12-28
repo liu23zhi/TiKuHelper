@@ -570,7 +570,7 @@ test('own command is visible in the script list and purchases have an independen
 
 function commandActions(scope) { return [...scope.querySelectorAll('.command-cell button')].map(button => button.textContent.replace(/\s/g, '')) }
 
-test('command actions switch from short generation to settings and copy without exposing other owners', async () => {
+test('command actions allow admins to copy other owners commands without exposing owner-only settings', async () => {
   const full = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
   const short = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
   listFixture = [{ ...row('自己的脚本', 111), command: full, compatibilityCommand: 'powershell -EncodedCommand YQA=' }, { ...row('其他脚本', 222), id: 8, downloadUrl: 'https://private.example.test', command: full }]
@@ -581,17 +581,20 @@ test('command actions switch from short generation to settings and copy without 
   assert.deepEqual(commandActions(own), ['长命令授权设置', '复制长命令（PS1）', '生成短命令'])
   assert.ok(own.textContent.includes(full))
   const other = page.find('tr[data-row-key="8"]').element
-  assert.deepEqual(commandActions(other), [])
-  assert.doesNotMatch(other.textContent, /private\.example|powershell/)
+  assert.deepEqual(commandActions(other), ['复制长命令（PS1）'])
+  assert.ok(other.textContent.includes(full))
   own.querySelector('[data-script-copy-long-ps1]').click()
   await settle()
   assert.deepEqual(copies, [full])
+  other.querySelector('[data-script-copy-long-ps1]').click()
+  await settle()
+  assert.deepEqual(copies, [full, full])
   state.rows[0].shortAuthorization = { status: 'active', address: 'https://a.example.test', command: short, expiresAt: null }
   await settle()
   assert.deepEqual(commandActions(own), ['长命令授权设置', '复制长命令（PS1）', '短命令授权设置', '复制短命令（PS1）'])
   own.querySelector('[data-script-copy-short-ps1]').click()
   await settle()
-  assert.deepEqual(copies, [full, short])
+  assert.deepEqual(copies, [full, full, short])
   state.rows[0].shortAuthorization.status = 'expired'
   await settle()
   assert.equal(own.querySelector('[data-script-copy-short-ps1]').disabled, true)
@@ -1320,12 +1323,13 @@ test('script identity change clears rows and prevents late all-scope result publ
   assert.equal(state.rows[0].name, '现有脚本')
   assert.ok(page.text().includes(ownerCommand), 'owner can directly select the command in the table')
   assert.equal(state.mayCopyCommand(state.rows[0]), true)
-  assert.equal(state.mayCopyCommand(row('其他账号', 222)), false)
+  assert.equal(state.mayCopyCommand(row('其他账号', 222)), true, 'admin view allows viewing and copying other accounts commands')
   holdReads = true
   state.refreshScripts()
   assert.deepEqual(reads[0].params, { scope: 'all' })
   user.setStoredCurrentUser(normal)
   await settle()
+  assert.equal(state.mayCopyCommand(row('其他账号', 111)), false, 'non-admin user cannot copy another accounts command')
   assert.deepEqual(reads[1].params, { scope: 'self' })
   reads[0].resolve(okay([row('迟到管理员数据', 111)]))
   await settle()
@@ -1970,54 +1974,44 @@ test('script interaction settings let a user explicitly choose if the read fails
   await settle()
 })
 
-test('a read-only long address is independent from commands, including on other owners and a consumed record', async () => {
-  const origin = 'https://192.0.2.12:8443'
-  const mine = origin + '/api/script-long-addresses/7/0123456789abcdef0123456789abcdef', other = origin + '/api/script-long-addresses/8/0123456789abcdef0123456789abcdef'
-  const consumed = origin + '/api/script-long-addresses/9/0123456789abcdef0123456789abcdef'
+test('administrators can view and copy other owners commands without status-query addresses or owner-only edit controls', async () => {
+  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid -MaximumRedirection 0 -TimeoutSec 15)"'
+  const otherHta = 'mshta https://other.example.test/uuid/payload.hta'
+  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
   listFixture = [
-    { ...row('本人', 111), longAddress: mine },
-    { ...row('他人', 222), id: 8, longAddress: other, downloadUrl: 'https://private.example.test' },
-    { ...row('已使用', 111), id: 9, longAddress: consumed, billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z' },
+    { ...row('本人', 111) },
+    {
+      ...row('他人', 222),
+      id: 8,
+      command: otherPs1,
+      htaCommand: otherHta,
+      launcherAuthorization: { status: 'active', command: otherPs1, htaCommand: otherHta, maxUses: 5, usedCount: 1, expiresAt: null },
+      shortAuthorization: { status: 'active', address: 'https://other-short.example.test', command: otherShortPs1, maxUses: 2, usedCount: 0, expiresAt: null },
+    },
+    { ...row('已使用', 111), id: 9, billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z' },
   ]
   const copies = []
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
   const { page, state } = await open(admin, 'admin')
-  for (const [id, url] of [[7, mine], [8, other], [9, consumed]]) {
-    const node = page.get('tr[data-row-key="' + id + '"] [data-script-long-address]')
-    assert.equal(node.get('code').text(), url)
-    assert.match(node.text(), /登录后只读查询脚本状态，不含启动凭据/)
-    await node.get('[data-script-copy-address]').trigger('click'); await settle()
-  }
-  const adminOther = page.get('tr[data-row-key="8"]').text()
-  assert.doesNotMatch(adminOther, /private\.example|powershell/)
-  assert.deepEqual(copies, [mine, other, consumed])
+  assert.equal(page.find('[data-script-long-address]').exists(), false)
+  assert.doesNotMatch(page.text(), /状态查询地址|命令与授权仅脚本所有者可查看/)
+  const otherRow = page.get('tr[data-row-key="8"]')
+  assert.equal(otherRow.get('[data-script-command-variant="long-ps1"] code').text(), otherPs1)
+  assert.equal(otherRow.get('[data-script-command-variant="long-hta"] code').text(), otherHta)
+  assert.equal(otherRow.get('[data-script-command-variant="short-ps1"] code').text(), otherShortPs1)
+  assert.equal(otherRow.find('.command-actions').exists(), false, 'owner-only authorization edit actions stay hidden for non-owner rows')
+  await otherRow.get('[data-script-copy-long-ps1]').trigger('click'); await settle()
+  await otherRow.get('[data-script-copy-long-hta]').trigger('click'); await settle()
+  await otherRow.get('[data-script-copy-short-ps1]').trigger('click'); await settle()
+  assert.deepEqual(copies, [otherPs1, otherHta, otherShortPs1])
+  state.openShortAuthorization(state.rows[1], 'full')
+  assert.equal(state.shortAuthorizationRecord, null, 'admin cannot open owner-only authorization editor for another user')
   await state.copyCommand(state.rows[0]); await settle()
   assert.equal(copies.at(-1), ownerCommand)
   assert.equal(state.mayCopyCommand(state.rows[2]), false)
 })
 
-test('my scripts copy only the supplied matching long address and reject retired handlers', async () => {
-  const longAddress = 'https://localhost:8443/api/script-long-addresses/7/0123456789abcdef0123456789abcdef'
-  listFixture = [{ ...row('本人', 111), longAddress }]
-  const copies = []
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
-  const { page, state } = await open(admin, 'self')
-  const button = page.get('[data-script-copy-address]')
-  await button.trigger('click'); await settle()
-  assert.deepEqual(copies, [longAddress])
-  const stale = state.rows[0]
-  state.rows[0].longAddress = longAddress.replace('/7/', '/8/'); await settle()
-  assert.equal(page.find('[data-script-copy-address]').exists(), false)
-  assert.doesNotMatch(page.text(), /\/8\/long-address/)
-  state.rows[0].longAddress = longAddress
-  user.setStoredCurrentUser({ ...admin, id: 222 }); await settle()
-  assert.equal(page.find('[data-script-copy-address]').exists(), false)
-  await button.trigger('click'); await state.copyLongAddress(stale); await settle()
-  assert.deepEqual(copies, [longAddress])
-})
-
-test('My Scripts copies each issued Windows command and regenerates only its corresponding entry', async t => {
-  const status = 'http://127.0.0.1:8060/api/script-long-addresses/7/0123456789abcdef0123456789abcdef'
+test('My Scripts copies each issued Windows command and regenerates only its corresponding entry without status-query address', async t => {
   const issued = (name, host) => ({
     status: 'active', address: 'https://' + host + '/' + name,
     command: 'powershell -c "iex(irm https://' + host + '/' + name + ' -MaximumRedirection 0 -TimeoutSec 15)"',
@@ -2026,7 +2020,7 @@ test('My Scripts copies each issued Windows command and regenerates only its cor
   const long = issued('long', '127.0.0.1:8060')
   const short = issued('short', 'a.example.test')
   const record = (fullGrant, shortGrant, revision) => ({
-    ...row('我的脚本', normal.id), longAddress: status, agreementSigned: true, linkRevision: revision,
+    ...row('我的脚本', normal.id), agreementSigned: true, linkRevision: revision,
     launcherAuthorization: fullGrant, shortAuthorization: shortGrant,
     command: fullGrant.command, htaCommand: fullGrant.htaCommand,
   })
@@ -2035,6 +2029,8 @@ test('My Scripts copies each issued Windows command and regenerates only its cor
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => copies.push(value) } })
   const confirm = t.mock.method(window, 'confirm', () => false)
   const { page, state } = await open(normal, 'self')
+  assert.equal(page.find('[data-script-long-address]').exists(), false)
+  assert.doesNotMatch(page.text(), /状态查询地址/)
   for (const [kind, label, grant] of [['long', '长地址', long], ['short', '短地址', short]]) {
     const group = page.get('[data-script-command-group="' + kind + '"]')
     assert.equal(group.get('.command-group-title').text(), label)
@@ -2051,10 +2047,6 @@ test('My Scripts copies each issued Windows command and regenerates only its cor
     }
   }
   assert.equal(copies.length, 4)
-  const query = page.get('[data-script-long-address]')
-  assert.equal(query.get('strong').text(), '状态查询地址')
-  await query.get('[data-script-copy-address]').trigger('click'); await settle()
-  assert.equal(copies.at(-1), status)
   await page.get('[data-script-replace-launcher]').trigger('click')
   assert.equal(shortWrites.length, 0, 'cancelling keeps both existing commands')
   confirm.mock.mockImplementation(() => true)
@@ -2065,7 +2057,6 @@ test('My Scripts copies each issued Windows command and regenerates only its cor
   shortWrites[0].resolve(okay(listFixture[0])); await settle()
   assert.equal(page.get('[data-script-command-variant="long-hta"] code').text(), next.htaCommand)
   assert.equal(page.get('[data-script-command-variant="short-hta"] code').text(), short.htaCommand)
-  assert.equal(page.get('[data-script-long-address] code').text(), status)
   await page.get('[data-script-replace-short]').trigger('click'); await settle()
   const dialog = document.querySelector('.ant-modal')
   assert.ok(dialog.textContent.includes('重新生成短地址'))
@@ -2167,8 +2158,9 @@ test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in
   assert.equal(own.querySelector('[data-script-hta-http-badge]'), null)
 
   const other = page.find('tr[data-row-key="8"]').element
-  assert.equal(other.querySelector('[data-script-command-variant="long-hta"]'), null)
-  assert.doesNotMatch(other.textContent, /mshta/)
+  assert.ok(other.querySelector('[data-script-command-variant="long-ps1"]'))
+  assert.ok(other.querySelector('[data-script-command-variant="long-hta"]'))
+  assert.match(other.textContent, /mshta/)
 
   own.querySelector('[data-script-copy-long-ps1]').click()
   await settle()
