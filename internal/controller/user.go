@@ -433,17 +433,26 @@ func UserInfo(c *gin.Context) {
 		return
 	}
 
-	// 普通用户也需要知道当前生效的充值下限，避免管理员调整后页面仍按旧默认值提交。
-	// 读取失败时使用服务层默认值，不影响用户信息接口本身。
+	// 普通用户也需要知道当前生效的充值下限、快捷金额与充值赠送档位，
+	// 避免管理员在「等级与充值阶梯」调整后充值页仍停留在旧配置。
+	// 读取失败时自动回退至服务层默认值，不影响用户信息接口本身。
 	db := withDatabasePriority(dao.User.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow)
 	minimum := service.GetMinRechargeAmountWithDB(db)
+	quickAmounts, promotionTiers := service.GetRechargeQuickAmountOptionsWithDB(db)
 	response := struct {
 		*entity.User
-		MinRechargeAmount   float64    `json:"minRechargeAmount"`
-		ScriptEscrowBalance string     `json:"scriptEscrowBalance,omitempty"`
-		BanReason           string     `json:"banReason,omitempty"`
-		BanExpiresAt        *time.Time `json:"banExpiresAt,omitempty"`
-	}{User: user, MinRechargeAmount: minimum}
+		MinRechargeAmount      float64                             `json:"minRechargeAmount"`
+		RechargeQuickAmounts   []service.RechargeQuickAmountOption `json:"rechargeQuickAmounts"`
+		RechargePromotionTiers []service.RechargePromotionTier     `json:"rechargePromotionTiers"`
+		ScriptEscrowBalance    string                              `json:"scriptEscrowBalance,omitempty"`
+		BanReason              string                              `json:"banReason,omitempty"`
+		BanExpiresAt           *time.Time                          `json:"banExpiresAt,omitempty"`
+	}{
+		User:                   user,
+		MinRechargeAmount:      minimum,
+		RechargeQuickAmounts:   quickAmounts,
+		RechargePromotionTiers: promotionTiers,
+	}
 	// An unavailable escrow read is not a confirmed zero and must not block
 	// the rest of the user's profile.
 	response.ScriptEscrowBalance, _ = service.GetUserScriptEscrowBalanceWithDB(db, user.ID)

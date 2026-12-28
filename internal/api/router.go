@@ -285,6 +285,8 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/admin/recharge-promotion-tiers", controller.Auth, middleware.RequireAdmin, controller.RechargePromotionTierList)
 	apiRouter.PUT("/admin/recharge-promotion-tiers", controller.Auth, middleware.RequireAdmin, controller.RechargePromotionTierReplace)
 	apiRouter.POST("/admin/recharge-promotion-tiers/preview", controller.Auth, middleware.RequireAdmin, controller.RechargePromotionTierPreview)
+	apiRouter.GET("/admin/recharge-quick-amounts", controller.Auth, middleware.RequireAdmin, controller.RechargeQuickAmountsGet)
+	apiRouter.PUT("/admin/recharge-quick-amounts", controller.Auth, middleware.RequireAdmin, controller.RechargeQuickAmountsSave)
 
 	apiRouter.GET("/uapi/search/engines", controller.Auth, middleware.RequireAdmin, controller.UAPISearchEngines)
 	apiRouter.GET("/uapi/status/usage", controller.Auth, middleware.RequireAdmin, controller.UAPIStatusUsage)
