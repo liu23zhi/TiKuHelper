@@ -939,7 +939,8 @@ export function deleteScript(data) {
 
 // 远程自毁（2026-12-06）：销毁「使用该脚本 URL 激活的客户端」。
 // 注意语义：服务端只下发指令，删除发生在客户端下一次心跳 —— 回执里的
-// destroyed 是「被下达指令的客户端数」，不是「已删除数」。
+// destroyed 是本次「被转入待处理状态的客户端数」，pending 是仍待客户端处理的
+// 请求数；二者都不是「已删除数」。客户端只接受激活时绑定源上的有效指令。
 export function destroyScriptClients(id) {
   return request({ errorFeedback: 'local', retryPolicy: 'single', url: `/api/scripts/${id}/destroy-clients`, method: 'post' })
 }

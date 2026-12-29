@@ -34,6 +34,9 @@ const ScriptRemoteDestructMessage = "服务器已下达远程销毁指令：请�
 type ScriptDestructResult struct {
 	Scope     string `json:"scope"`
 	Destroyed int64  `json:"destroyed"`
+	// Pending 是当前范围内已发出自毁指令、仍在等待客户端处理的会话数。
+	// 它不代表客户端已确认或已删净；仅用于避免重复点击被误报为“没有在线客户端”。
+	Pending int64 `json:"pending"`
 }
 
 // ScriptHeartbeatState 是心跳应答的完整状态。DestroyRequested 只在
@@ -65,9 +68,9 @@ type ScriptHeartbeatState struct {
 //
 // 「没有在线客户端」不是错误 —— 按钮的含义是「让用这个 URL 激活的客户端
 // 自毁」，没有客户端就没有要销毁的对象。前端按 Destroyed=0 提示即可。
-func requestScriptClientDestructionWithDB(db *gorm.DB, scriptIDs []int32, now time.Time) (int64, error) {
+func requestScriptClientDestructionWithDB(db *gorm.DB, scriptIDs []int32, now time.Time) (int64, int64, error) {
 	if db == nil || len(scriptIDs) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	result := db.Model(&entity.ScriptRunSession{}).
 		Where("script_id IN ? AND lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ?",
@@ -78,7 +81,17 @@ func requestScriptClientDestructionWithDB(db *gorm.DB, scriptIDs []int32, now ti
 			"lease_slot":           nil,
 			"destroy_requested_at": now,
 		})
-	return result.RowsAffected, result.Error
+	if result.Error != nil {
+		return 0, 0, result.Error
+	}
+	var pending int64
+	if err := db.Model(&entity.ScriptRunSession{}).
+		Where("script_id IN ? AND revoked_reason = ? AND destroy_requested_at IS NOT NULL AND expires_at > ?",
+			scriptIDs, entity.ScriptRevokeReasonRemoteDestruct, now).
+		Count(&pending).Error; err != nil {
+		return result.RowsAffected, 0, err
+	}
+	return result.RowsAffected, pending, nil
 }
 
 // RequestScriptClientDestructionWithDB 按范围销毁脚本客户端。
@@ -110,8 +123,9 @@ func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scr
 		if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.UserScript{}).Pluck("id", &ids).Error; err != nil {
 			return empty, err
 		}
-		destroyed, err := requestScriptClientDestructionWithDB(db, ids, now)
+		destroyed, pending, err := requestScriptClientDestructionWithDB(db, ids, now)
 		empty.Destroyed = destroyed
+		empty.Pending = pending
 		return empty, err
 	case entity.ScriptDestructScopeAccount:
 		var ids []int32
@@ -119,8 +133,9 @@ func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scr
 			Where("user_id = ? AND deleted_at IS NULL", operator.ID).Pluck("id", &ids).Error; err != nil {
 			return empty, err
 		}
-		destroyed, err := requestScriptClientDestructionWithDB(db, ids, now)
+		destroyed, pending, err := requestScriptClientDestructionWithDB(db, ids, now)
 		empty.Destroyed = destroyed
+		empty.Pending = pending
 		return empty, err
 	case entity.ScriptDestructScopeScript:
 		if scriptID <= 0 {
@@ -139,8 +154,9 @@ func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scr
 			// 不会走到这个分支，这里是单脚本按钮，打错 ID 就是错误。
 			return empty, ErrScriptNotFound
 		}
-		destroyed, err := requestScriptClientDestructionWithDB(db, []int32{id}, now)
+		destroyed, pending, err := requestScriptClientDestructionWithDB(db, []int32{id}, now)
 		empty.Destroyed = destroyed
+		empty.Pending = pending
 		return empty, err
 	default:
 		return empty, ErrScriptDestructScopeInvalid

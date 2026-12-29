@@ -115,12 +115,16 @@ func TestScriptRemoteDestructRoutes(t *testing.T) {
 		var result struct {
 			Scope     string `json:"scope"`
 			Destroyed int64  `json:"destroyed"`
+			Pending   int64  `json:"pending"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Scope != entity.ScriptDestructScopeScript || result.Destroyed != 1 {
+		if result.Scope != entity.ScriptDestructScopeScript || result.Destroyed != 1 || result.Pending != 1 {
 			t.Fatalf("unexpected destroy result: %+v", result)
+		}
+		if strings.Contains(w.Body.String(), "将在下一次心跳时删除") {
+			t.Fatalf("response must not promise deletion it cannot confirm: %s", w.Body.String())
 		}
 
 		// 客户端约定的应答形状：destroy=true + expiresAt 同心跳。

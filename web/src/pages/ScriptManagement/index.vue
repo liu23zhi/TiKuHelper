@@ -267,9 +267,11 @@
         :key="'revoke-' + notice.scriptId + '-' + notice.reason"
         :type="scriptNoticeAlertType(notice.level)"
         show-icon
+        :closable="notice.reason === 'remote_destruct'"
         class="page-alert"
         :message="'脚本「' + notice.scriptName + '」：' + notice.message"
         :description="notice.hint"
+        @close="dismissRevokeNotice(notice)"
       />
       <ConsoleTableShell ref="scriptTableShell" label="脚本指令列表">
         <a-table bordered table-layout="fixed" :data-source="rows" :columns="columns" :loading="loading" :pagination="false"
@@ -343,7 +345,7 @@
               <!-- 远程自毁（2026-12-06 用户需求）：「销毁使用该脚本url激活的客户端」。
                    用户原话的语义是销毁该脚本 URL 的全部在线客户端 —— 服务端按脚本
                    下发指令，客户端在下一次心跳收到后删除自身痕迹并退出。 -->
-              <a-popconfirm title="销毁使用该脚本激活的客户端？" description="在线客户端将在下一次心跳时删除自身痕迹并退出，无法撤销。" ok-text="销毁客户端" cancel-text="取消" :disabled="destroying || saving || deleting || isEscrowClosing(record)" :onConfirm="pageEntry.bind(handleDestroyClients, record)">
+              <a-popconfirm title="向使用该脚本激活的在线客户端发出自毁指令？" description="客户端只接受激活时绑定的源，收到后先隐藏面板再清理自身痕迹；执行结果以客户端实际状态为准，指令无法撤销。" ok-text="销毁客户端" cancel-text="取消" :disabled="destroying || saving || deleting || isEscrowClosing(record)" :onConfirm="pageEntry.bind(handleDestroyClients, record)">
                 <a-button type="link" danger style="padding: 0" data-script-destroy-row :disabled="destroying || saving || deleting || isEscrowClosing(record)">销毁客户端</a-button>
               </a-popconfirm>
               <a-popconfirm title="删除此脚本？" :description="record.billingMode === 'escrow' ? '删除后停止受理新请求，已受理请求结算完成后返还剩余冻结金。' : '删除成功后无法继续启动；一次性资格不会重新发放。'" ok-text="删除" cancel-text="取消" :onConfirm="pageEntry.bind(handleDelete, record)">
@@ -814,7 +816,7 @@ import { isWebAgreementRelease } from '@/api/WebAgreementApi'
 import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptsSummary, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
 import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord } from '@/utils/scriptManagementHelpers.mjs'
 import { CONSOLE_LIST_PAGE_SIZE, readConsoleListPage } from '@/utils/consoleListPage.mjs'
-import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
+import { collectScriptRevokeNotices, filterDismissedScriptNotices, scriptNoticeAlertType, scriptNoticeIdentity } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
 import { normalizeScriptServerAddress, parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
@@ -982,7 +984,33 @@ const hasClosingScripts = computed(() => rows.value.some(row => isEscrowClosing(
 //   1. 撤销状态本来就随列表一起返回（后端 revokeNotice 字段），再查一次会不一致；
 //   2. rows 刷新时通知自动跟着更新，不需要额外维护失效逻辑。
 // warning 排在 info 前的排序由 collectScriptRevokeNotices 负责（见其单测）。
-const revokeNotices = computed(() => collectScriptRevokeNotices(rows.value))
+const SCRIPT_NOTICE_DISMISSED_KEY = 'dsh.scriptManagement.dismissedRevokeNotices.v1'
+function readDismissedNoticeKeys() {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SCRIPT_NOTICE_DISMISSED_KEY) || '[]')
+    return Array.isArray(parsed) ? parsed.filter(key => typeof key === 'string').slice(-200) : []
+  } catch {
+    return []
+  }
+}
+const dismissedNoticeKeys = reactive(new Set(readDismissedNoticeKeys()))
+function persistDismissedNoticeKeys() {
+  try {
+    window.localStorage.setItem(SCRIPT_NOTICE_DISMISSED_KEY, JSON.stringify([...dismissedNoticeKeys].slice(-200)))
+  } catch {
+    // 存储不可用时仍保留本次页面内的关闭效果。
+  }
+}
+function dismissRevokeNotice(notice) {
+  const key = scriptNoticeIdentity(notice)
+  if (!key) return
+  dismissedNoticeKeys.add(key)
+  persistDismissedNoticeKeys()
+}
+const revokeNotices = computed(() => filterDismissedScriptNotices(
+  collectScriptRevokeNotices(rows.value),
+  dismissedNoticeKeys,
+))
 const loading = ref(false)
 const uploading = ref(false)
 const uploadVersion = ref('')
@@ -1876,12 +1904,14 @@ function handleDelete(record) {
 async function submitDestroy(request, owns) {
   destroying.value = true
   try {
-    const response = await request
-    if (!owns()) return
-    if (response?.status === 200) {
-      const count = Number(response?.data?.destroyed) || 0
-      if (count > 0) message.success(`已向 ${count} 个在线客户端下达自毁指令，客户端将在下一次心跳时删除自身痕迹并退出。`)
-      else message.info('当前没有需要销毁的在线客户端。')
+        const response = await request
+        if (!owns()) return
+        if (response?.status === 200) {
+          const count = Number(response?.data?.destroyed) || 0
+          const pending = Number(response?.data?.pending) || 0
+          if (count > 0) message.success(`已向 ${count} 个在线客户端发出自毁指令，等待客户端处理；结果以客户端实际状态为准。`)
+          else if (pending > 0) message.info(`已有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`)
+          else message.info('当前没有需要销毁的在线客户端。')
       await loadScripts()
       return
     }
