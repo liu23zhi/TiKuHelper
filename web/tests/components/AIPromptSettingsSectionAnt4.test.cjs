@@ -39,7 +39,7 @@ afterEach(async () => { for (const w of wrappers.splice(0)) w.unmount(); Antd.Mo
 test('positive native UI: Prompt keeps exact hints, IDs, order, textarea rows and readonly zero controls', async () => {
  const w = await start(), region = prompt(w), id = w.vm.sectionIds.prompt
  assert.equal(region.attributes('id'), id); assert.equal(region.attributes('tabindex'), '-1'); assert.equal(region.attributes('aria-labelledby'), id + '-heading'); assert.equal(region.find('h2').attributes('id'), id + '-heading')
- assert.deepEqual(w.findAll('nav.ai-section-nav a').map(x => x.text()), ['连接与模型', '高级能力', 'Prompt', '模型价格表']); assert.equal(w.get('nav.ai-section-nav a[href="#' + id + '"]').text(), 'Prompt')
+ assert.deepEqual(w.findAll('[data-console-tab]').map(x => x.find('span').text()), ['连接与模型', '执行预算与压缩', '计费策略与工具单价', 'Prompt 设置', '模型价格表']); assert.equal(w.get('[data-console-tab="prompt"] span').text(), 'Prompt 设置')
  assert.equal(w.findAll('form.ai-config-form').length, 1); assert.equal(region.findAll('form').length, 0)
  assert.deepEqual(region.findAll('.ant-form-item-label').map(x => x.text()), ['Prompt 设置', '温度', 'Top P']); assert.deepEqual(region.findAll('.hint').map(x => x.text()), HINTS)
  const textarea = region.findComponent(Antd.Textarea); assert.deepEqual(textarea.props('autoSize'), { minRows: 10, maxRows: 18 }); assert.equal(textarea.props('placeholder'), '留空时将自动使用系统内置 Prompt'); assert.equal(textarea.get('textarea').element.value, CONFIG.prompt)

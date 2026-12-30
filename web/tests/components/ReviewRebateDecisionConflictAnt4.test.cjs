@@ -102,7 +102,7 @@ test('a confirmed review conflict retires the stale confirmation before refreshi
   await settle()
   assert.match(wrapper.text(), /该提交状态已变更/)
   assert.match(wrapper.get('tr[data-row-key="42"]').text(), /已拒绝/)
-  assert.equal(wrapper.get('tr[data-row-key="42"]').findAll('button').length, 0)
+  assert.equal(wrapper.get('tr[data-row-key="42"]').findAll('button:not(.user-entity-link)').length, 0)
   assert.equal(decisions.length, 1, 'refresh only, never repeat the decision')
 })
 

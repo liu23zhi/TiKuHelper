@@ -10,10 +10,10 @@ for(const key of ['DOMParser','Document','HTMLInputElement','HTMLButtonElement',
 const {mount,flushPromises}=require('@vue/test-utils'),{nextTick,h}=require('vue'),{createRouter,createMemoryHistory,RouterView}=require('vue-router'),Antd=require('ant-design-vue'),axios=require('axios')
 const zhCN=require('ant-design-vue/lib/locale/zh_CN').default,user=require(path.join(web,'src/utils/currentUser.js'))
 const A={id:64001,username:'SYNTHETIC_SETTINGS_ADMIN_A',role:'admin',status:'enabled'},B={id:64002,username:'SYNTHETIC_SETTINGS_ADMIN_B',role:'admin',status:'enabled'},ordinary={id:64003,username:'SYNTHETIC_SETTINGS_USER',role:'user',status:'enabled'}
-const groups=['站点与日志','认证与充值','设备策略','登录方式','黑名单','敏感词检测','微信登录与验证码','归属地查询','支付回调','短信验证码配置','证书密码候选'],secretFields=['epayPlatformPublicKey','epayMerchantPrivateKey','smsbaoSecret','wechatApiBearerToken','captchaApiKey','uapiApiKey'],privateFields=new Set(secretFields)
+const groups=['站点与安全','日志容量上限','注册与赠金','设备策略','登录方式','黑名单','敏感词检测','微信登录与验证码','归属地查询与 UApiPro 密钥','充值与支付回调','短信验证码配置','证书密码候选'],secretFields=['epayPlatformPublicKey','epayMerchantPrivateKey','smsbaoSecret','wechatApiBearerToken','captchaApiKey','uapiApiKey'],privateFields=new Set(secretFields)
 const cases=[],calls=[],roots=[],realIO=[],runtime=[],consoleErrors=[],consoleWarnings=[],secrets=new Set();let cur=null,expectedPayload=null,savedNotices=0,restoreRemove=null
 const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),compact=v=>String(v??'').replace(/\s+/g,' ').trim()
-const inputNames=['src/pages/SystemSettings/index.vue','src/pages/SystemSettings/RefundAgreementPanel.vue','src/pages/SystemSettings/PaymentMethodPanel.vue','src/pages/SystemSettings/components/PaymentMethodIconPicker.vue','src/api/TikuComponentApi.js','src/utils/request.js','src/utils/requestHelpers.mjs','src/utils/requestRetry.mjs','src/utils/currentUser.js','src/utils/currentUserScope.js','src/utils/useUnsavedDraft.js','src/utils/paymentMethodHelpers.mjs','src/utils/safePaymentIcon.mjs','src/components/SafePaymentIcon.js','src/components/RequestFailureAlert.vue','tests/helpers/vue-dom.cjs']
+const inputNames=['src/pages/SystemSettings/index.vue','src/pages/SystemSettings/RefundAgreementPanel.vue','src/pages/SystemSettings/PaymentMethodPanel.vue','src/pages/SystemSettings/components/PaymentMethodIconPicker.vue','src/api/TikuComponentApi.js','src/utils/request.js','src/utils/requestHelpers.mjs','src/utils/requestRetry.mjs','src/utils/currentUser.js','src/utils/currentUserScope.js','src/utils/useUnsavedDraft.js','src/utils/paymentMethodHelpers.mjs','src/utils/safePaymentIcon.mjs','src/components/SafePaymentIcon.js','src/components/RequestFailureAlert.vue','tests/helpers/vue-dom.cjs','src/components/ConsolePageTabs.vue','src/composables/useQuerySyncedTab.mjs']
 const hashes=()=>Object.fromEntries(inputNames.map(p=>[p,sha(path.join(web,p))])),sourceBefore=hashes(),fixtureSHA256=sha(__filename)
 const check=(value,label)=>cur.checks.push({label,passed:!!value})
 function syntheticSecret(tag,field){const v='SYNTHETIC_ONLY_'+tag+'_'+field+'_NOT_A_CREDENTIAL';secrets.add(v);return v}
@@ -95,7 +95,7 @@ register('SC01 all current settings groups, native remote-local-remote hides onl
 })
 
 register('SC02 native password eye masks and reveals intentionally; actor/role/logout synchronously scrub private pixels and retire old bound input/save entries',async()=>{
- const w=await open();let n=field(w,'wechatApiBearerToken')
+ const w=await open();w.vm.setActiveTab('auth');await settle();let n=field(w,'wechatApiBearerToken')
  check(n.type==='password'&&n.value===detail('A').wechatApiBearerToken,'initial actual password input is masked but holds current administrator raw value in memory')
  const eye=()=>n.closest('.ant-input-password')?.querySelector('.ant-input-password-icon')
  await click(eye());check(n.type==='text'&&n.value.length>0,'actual native eye explicitly reveals current input')
@@ -148,7 +148,7 @@ register('SC04 settings edits save and refresh never mount or request diagnostic
 })
 
 register('SC05 explicit logout with cache removal denied still retires exposed secrets and old input/native-save/refresh entries despite unchanged cached admin identity',async()=>{
- const w=await open(),n=field(w,'wechatApiBearerToken'),eye=n.closest('.ant-input-password')?.querySelector('.ant-input-password-icon');await click(eye)
+ const w=await open();w.vm.setActiveTab('auth');await settle();const n=field(w,'wechatApiBearerToken'),eye=n.closest('.ant-input-password')?.querySelector('.ant-input-password-icon');await click(eye)
  const oldInput=inputCallback(w,'siteName'),oldSave=button(w,'保存'),refreshComponent=w.findAllComponents(Antd.Button).find(c=>compact(c.text()).replace(/\s/g,'')==='刷新');assert.ok(refreshComponent)
  const oldRefresh=refreshComponent.vm.$.vnode.props?.onClick;assert.equal(typeof oldRefresh,'function','real captured refresh entry')
  const storage=window.localStorage,proto=Object.getPrototypeOf(storage),remove=proto.removeItem

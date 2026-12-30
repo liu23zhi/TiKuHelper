@@ -166,16 +166,34 @@
             <a-button :disabled="busy() || selectedShas.length === 0" @click="clearSelection">取消选择</a-button>
           </a-space>
         </template>
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <ConsoleTableShell label="工单图片缓存记录">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleColumns"
             :loading="loading"
             :pagination="pagination"
             :row-selection="{ selectedRowKeys: selectedShas, onChange: onSelectionChange }"
             row-key="sha256"
-            :scroll="{ x: sumTableColumnWidths(columns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             :locale="{ emptyText: emptyText }"
             @change="onTableChange"
           >
@@ -232,6 +250,10 @@ import {
   getTicketImageCacheList,
 } from '@/api/TicketImageCacheApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -263,7 +285,7 @@ const SCAN_STATE_COLORS = Object.freeze({
 
 export default {
   name: 'TicketImageCachePage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, RequestFailureAlert, SensitiveImageDetectButton },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, RequestFailureAlert, SensitiveImageDetectButton },
   setup() {
     const route = useRoute()
     const prefix = 'ticket-image-cache-' + useId()
@@ -297,6 +319,12 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'TicketImageCache',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 20,
     })
 
     let alive = true
@@ -672,8 +700,25 @@ export default {
       clearLoadFailure()
     })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'TicketImageCache', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'TicketImageCache', columns, scope: tablePrefScope,
+      requiredKeys: ['sha256', 'scanState', 'action'], pinnedEndKeys: ['action'],
+    })
+
     return {
-      fieldId, canManage, busy, columns, rows, filters, appliedFilters, loading, mutating, cleaning,
+      fieldId, canManage, busy, columns, visibleColumns, rows, filters, appliedFilters, loading, mutating, cleaning,
+      tableDensity, setTableDensity,
+      selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       hasLoaded, filterError, actionWarning, loadFailure, failureContextKey, failureMessage,
       isCurrentFailure, pagination, scopeDescription, emptyText, summary, cleanResult,
       cleanResultText, mediaTypeOptions, refFilterOptions, scanStateOptions,

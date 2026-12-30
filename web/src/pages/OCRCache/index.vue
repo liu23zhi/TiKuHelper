@@ -133,6 +133,7 @@ import { buildAIToolTestPayload } from '@/utils/aiSearchConfigHelpers.mjs'
 import { getAIOCRCacheEntries, getAIOCRCacheImage, deleteAIOCRCacheBatch, testAIToolCall } from '@/api/TikuComponentApi'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch, getStoredCurrentUser } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { inheritTransportRequestId } from '@/utils/requestHelpers.mjs'
 import { inheritRequestFailureView } from '@/utils/requestFailureView.mjs'
 
@@ -170,6 +171,12 @@ export default defineComponent({
     const failure = shallowRef(null), failureContext = ref(0)
     const pagination = reactive({ current: 1, pageSize: 20, total: 0, showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'] })
     const { currentUser } = useCurrentUserDisplay()
+    useTablePaginationPreferences({
+      pageKey: 'OCRCache',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 20,
+    })
     let alive = true, mounted = false, epoch = 0, readVersion = 0, writeVersion = 0
     let detailOwner = null, pendingPrompt = null, failureOwner = () => false, loadedQuery = ''
     const principal = () => JSON.stringify([currentUser.value?.id ?? '', String(currentUser.value?.role || '').trim().toLowerCase(), String(currentUser.value?.status ?? '')])

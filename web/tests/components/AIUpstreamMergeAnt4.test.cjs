@@ -51,7 +51,7 @@ function assertCompressionWarning() {
 afterEach(async () => { wrapper?.unmount(); wrapper = undefined; Antd.Modal.destroyAll(); Antd.message.destroy(); await settle(); document.body.replaceChildren(); user.setStoredCurrentUser(null); calls.length = pending.length = 0 })
 
 test('merged native context window is editable/displayed; omitted legacy window preserves concurrent fill and explicit zero clears', async () => {
-  const w = await start(), table = w.element.querySelector('.price-table-wrap')
+  const w = await start(); w.vm.setActiveTab?.('pricing'); await settle(); const table = w.element.querySelector('.price-table-wrap')
   assert.ok(table.textContent.includes('上下文窗口（Token）')); assert.ok(table.textContent.includes('131,072'))
   button(table.querySelector('tr[data-row-key="7"]'), '编辑').click(); await settle()
   assert.equal(field(priceModal(), '上下文窗口').querySelector('input').value, '131072')
@@ -68,7 +68,7 @@ test('merged native context window is editable/displayed; omitted legacy window 
 })
 
 test('compression native controls use the existing controlled child/canonical draft and save all five fields with fixed sampling', async () => {
-  const w = await start(), canonical = w.vm.formState
+  const w = await start(); w.vm.setActiveTab?.('execution'); await settle(); const canonical = w.vm.formState
   assert.equal(w.findAllComponents(require(path.join(web, 'src/pages/AISearchConfig/AIAdvancedSettingsSection.vue'))).length, 1)
   const orderField = field(w.element, '压缩执行顺序'), remoteHandle = orderField.querySelector('[data-strategy="remote"] .compression-order-handle')
   assert.ok(remoteHandle && !remoteHandle.disabled, 'actual controlled Order native keyboard entry')

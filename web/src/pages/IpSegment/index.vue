@@ -1,6 +1,7 @@
 <template>
   <div class="console-page ip-segment-page">
     <ConsolePageHeading
+      v-if="!embedded"
       title="IP 段归属管理"
       description="上游一次查询会返回 beginip/endip，说明一次查询覆盖一整段。这里维护那些段：段内的后续 IP 直接命中段表，不再重复外呼上游。"
     >
@@ -23,6 +24,12 @@
         >立即同步</a-button>        <a-button :loading="loading" :disabled="!canManage() || busy()" @click="load">刷新列表</a-button>
       </template>
     </ConsolePageHeading>
+    <div v-else class="embedded-actions-bar">
+      <a-space wrap>
+        <a-button :loading="syncing" :disabled="!canManage() || busy()" @click="syncFromCache">立即同步</a-button>
+        <a-button :loading="loading" :disabled="!canManage() || busy()" @click="load">刷新列表</a-button>
+      </a-space>
+    </div>
 
     <a-alert
       v-if="!canManage()"
@@ -164,15 +171,33 @@
       </ConsolePanel>
 
       <ConsolePanel title="IP 段记录" :description="scopeDescription">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <ConsoleTableShell label="IP 段记录">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleColumns"
             :loading="loading"
             :pagination="pagination"
             row-key="id"
-            :scroll="{ x: sumTableColumnWidths(columns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             :locale="{ emptyText: emptyText }"
             @change="onTableChange"
           >
@@ -208,9 +233,13 @@ import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { batchDeleteIPSegments, deleteIPSegment, getIPSegments, lookupIPSegment, refreshIPSegment, syncIPSegmentsFromCache } from '@/api/IpSegmentApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -238,7 +267,10 @@ const emptyFilters = () => ({ keyword: '', asn: '', llc: '', source: undefined }
 
 export default {
   name: 'IpSegmentPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, RequestFailureAlert },
+  props: {
+    embedded: { type: Boolean, default: false },
+  },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, RequestFailureAlert },
   setup() {
     const route = useRoute()
     const prefix = 'ip-segment-' + useId()
@@ -268,6 +300,12 @@ const syncing = ref(false)
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
     })
+    useTablePaginationPreferences({
+      pageKey: 'IpSegment',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 20,
+    })
 
     let alive = true
     let mounted = false
@@ -283,7 +321,8 @@ const syncing = ref(false)
         && !['disabled', '0'].includes(String(user?.status ?? 'enabled'))
     }
     // 与其它管理页一致：身份、角色、登出任一变化都不再允许操作。
-    const canManage = () => alive && route.path === mountedPath
+    const stillOwnRoute = () => route.path === mountedPath || ['ip-segments', 'location-hub'].includes(String(route?.name || ''))
+    const canManage = () => alive && stillOwnRoute()
       && getCurrentUserLogoutEpoch() === mountedLogoutEpoch && validAdmin()
     const busy = () => loading.value || mutating.value || lookup.loading
 
@@ -665,8 +704,25 @@ const syncing = ref(false)
       syncing.value = false
     }
   }
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'IpSegment', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'IpSegment', columns, scope: tablePrefScope,
+      requiredKeys: ['range', 'region', 'action'], pinnedEndKeys: ['action'],
+    })
+
     return {
-      fieldId, canManage, busy, columns, rows, filters, appliedFilters, loading, mutating,
+      fieldId, canManage, busy, columns, visibleColumns, rows, filters, appliedFilters, loading, mutating,
+      tableDensity, setTableDensity,
+      selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       hasLoaded, filterError, actionWarning, loadFailure, failureContextKey, failureMessage,
       isCurrentFailure, pagination, sourceOptions, scopeDescription, emptyText,
       segmentCount, asnCount, coveredText, latestFetchedAt, hasAppliedFilter,

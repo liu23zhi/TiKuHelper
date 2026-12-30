@@ -24,8 +24,17 @@
       </template>
     </ConsolePageHeading>
 
-    <OrdinaryNativePreset v-if="isAdmin" :entry="pageEntry" admin />
-    <ConsolePanel v-if="isAdmin" title="新建脚本默认交互设置" description="只作为新建脚本的初始值；用户可以更改，不更新已保存的脚本。">
+    <ConsolePageTabs
+      v-if="isAdmin"
+      :model-value="adminTab"
+      :tabs="adminTabs"
+      aria-label="脚本管理页签"
+      @update:model-value="setAdminTab"
+    />
+
+    <div v-if="isAdmin" v-show="adminTab === 'client'" role="tabpanel" class="script-admin-tab-stack">
+    <OrdinaryNativePreset :entry="pageEntry" admin />
+    <ConsolePanel title="新建脚本默认交互设置" description="只作为新建脚本的初始值；用户可以更改，不更新已保存的脚本。">
       <a-form layout="vertical" :disabled="adminInteractionBusy || !adminInteractionSaved">
         <a-form-item label="默认答题模式" :html-for="fieldId('adminAnswerMode')" required>
           <a-radio-group :id="fieldId('adminAnswerMode')" data-script-admin-answer-mode :value="adminInteraction.answerMode"
@@ -73,21 +82,9 @@
         :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
     </ConsolePanel>
 
-    <!-- 诉求 ②：这行绑定提示只属于用户侧「我的脚本」。
-         管理员视图（script-admin）是运维入口，提示他去绑手机/微信没有意义 ——
-         服务端也按同一判据放行（CreateScript 的 SkipOwnerBindingCheck）。 -->
-    <a-alert
-      v-if="!isAdmin"
-      type="info"
-      show-icon
-      class="page-alert"
-      message="创建脚本前须绑定手机号和微信"
-      description="冻结金模式可重复启动，每次使用新的运行令牌。每个激活码可运行一次，用完后可编辑脚本换码或改用冻结金。购买和兑换激活码不要求双绑定。"
-    />
-
     <!-- 诉求 ③：管理员的动作是「上传新版本 EXE」，不是「新建脚本」。
          这个面板就是管理视图的主操作，标题与提示都按这个语义写死。 -->
-    <ConsolePanel v-if="isAdmin" title="管理员上传 EXE" description="上传后自动发布为最新版本；已有托管脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
+    <ConsolePanel title="管理员上传 EXE" description="上传后自动发布为最新版本；已有托管脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
       <a-space wrap>
         <a-input :id="fieldId('uploadVersion')" :value="uploadVersion" :onUpdate:value="pageEntry.bind(setUploadVersion)" aria-label="EXE 版本号" placeholder="版本标签（可选）" style="width: 180px" :disabled="uploading" />
         <a-upload :show-upload-list="false" accept=".exe,application/vnd.microsoft.portable-executable" :custom-request="pageEntry.bind(handleUpload)" :disabled="uploadGate.disabled || uploadHistoryBusy">
@@ -134,8 +131,10 @@
         </a-collapse-panel>
       </a-collapse>
     </ConsolePanel>
+    </div>
 
-    <ConsolePanel v-if="isAdmin" title="脚本地址设置" description="长地址服务器地址仅供管理员保存和查看。修改它不会更改启动命令或短地址规则。">
+    <div v-if="isAdmin" v-show="adminTab === 'domains'" role="tabpanel" class="script-admin-tab-stack">
+    <ConsolePanel title="脚本地址设置" description="长地址服务器地址仅供管理员保存和查看。修改它不会更改启动命令或短地址规则。">
       <div class="domain-field">
         <label :for="fieldId('serverAddress')">长地址服务器地址</label>
         <a-input :id="fieldId('serverAddress')" :value="serverAddress" :onUpdate:value="pageEntry.bind(setServerAddress)"
@@ -176,7 +175,7 @@
       </a-space>
     </ConsolePanel>
 
-    <ConsolePanel v-if="isAdmin" title="命令授权与兼容设置" description="分别控制长、短命令是否允许永不过期，以及旧版 Windows 的 HTA 明文 HTTP 兼容开关。修改后限制新建或更新授权，已有授权保留原有效期。">
+    <ConsolePanel title="命令授权与兼容设置" description="分别控制长、短命令是否允许永不过期，以及旧版 Windows 的 HTA 明文 HTTP 兼容开关。修改后限制新建或更新授权，已有授权保留原有效期。">
       <a-form layout="vertical">
         <div class="form-grid">
           <a-form-item label="允许长命令永不过期" :html-for="fieldId('fullForever')">
@@ -218,8 +217,10 @@
         <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
       </a-form>
     </ConsolePanel>
+    </div>
 
-    <ConsolePanel v-if="isAdmin" title="脚本计费政策" description="冻结金目标、重启最低额和倍率由管理员统一设置。">
+    <div v-if="isAdmin" v-show="adminTab === 'billing'" role="tabpanel" class="script-admin-tab-stack">
+    <ConsolePanel title="脚本计费政策" description="冻结金目标、重启最低额和倍率由管理员统一设置。">
       <a-alert v-if="policyError" type="error" show-icon :message="policyError" class="page-alert" />
       <a-form layout="vertical">
         <div class="form-grid">
@@ -241,6 +242,20 @@
         <a-button type="primary" :loading="savingPrice" :disabled="!activationPrice" :onClick="pageEntry.bind(saveActivationPrice)">保存激活码售价</a-button>
       </a-form>
     </ConsolePanel>
+    </div>
+
+    <div v-show="!isAdmin || adminTab === 'scripts'" role="tabpanel" class="script-admin-tab-stack">
+    <!-- 诉求 ②：这行绑定提示只属于用户侧「我的脚本」。
+         管理员视图（script-admin）是运维入口，提示他去绑手机/微信没有意义 ——
+         服务端也按同一判据放行（CreateScript 的 SkipOwnerBindingCheck）。 -->
+    <a-alert
+      v-if="!isAdmin"
+      type="info"
+      show-icon
+      class="page-alert"
+      message="创建脚本前须绑定手机号和微信"
+      description="冻结金模式可重复启动，每次使用新的运行令牌。每个激活码可运行一次，用完后可编辑脚本换码或改用冻结金。购买和兑换激活码不要求双绑定。"
+    />
 
     <ConsoleSummaryGrid v-if="listReady">
       <a-card :bordered="false" class="summary-card"><a-statistic title="脚本数" :value="summary.total ?? '—'" /></a-card>
@@ -288,7 +303,7 @@
                 <span>更新于 {{ formatDateTime(record.updatedAt) }}</span>
               </div>
             </template>
-            <span v-else-if="column.key === 'owner'">{{ formatAdminUserIdentity(record.ownerName, record.ownerId) }}</span>
+            <UserEntityLink v-else-if="column.key === 'owner'" :user-id="record.ownerId" :username="record.ownerName" :clickable="isAdmin" />
             <template v-if="column.key === 'command'">
               <div class="command-cell">
                 <span v-if="record.agreementSigned === false" class="table-hint">考试模式协议未签收或已过期，无法启动。请新建脚本指令，重新签收当前协议。</span>
@@ -358,6 +373,7 @@
       </ConsoleTableShell>
       <ConsolePageControls label="脚本指令分页" :page="listPage" :has-next="listHasNext" :busy="scriptListBusy()" :onChange="pageEntry.bind(turnScriptPage)" />
     </ConsolePanel>
+    </div>
 
     <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="820px" wrap-class-name="script-editor-modal" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: (!editing && !scriptSigned) || (form.renewing && (!form.confirmReuse || (form.billingMode === 'escrow' ? !escrowPolicy : !form.entitlementId))) }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
       <div ref="modalSurface" class="script-editor-surface" :onInputCapture="editorEntry.guardNative" :onChangeCapture="editorEntry.guardNative" :onClickCapture="editorEntry.guardNative" :onKeydownCapture="editorEntry.guardNative">
@@ -828,12 +844,25 @@ import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
 import FirmwareUpdateModal from './FirmwareUpdateModal.vue'
 import ConsolePageControls from '@/components/ConsolePageControls.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
 import { buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 defineOptions({ name: 'ScriptManagement' })
 
 const route = useRoute()
+const { activeTab: adminTab, setActiveTab: setAdminTab } = useQuerySyncedTab({
+  validTabs: ['scripts', 'client', 'domains', 'billing'],
+  defaultTab: 'scripts',
+})
+const adminTabs = [
+  { key: 'scripts', label: '脚本列表' },
+  { key: 'client', label: '客户端与默认交互' },
+  { key: 'domains', label: '域名与授权策略' },
+  { key: 'billing', label: '计费政策' },
+]
 
 // ── 为什么不能用 route.path === mountedPath 做授权判据（2026-11-14 实测缺陷）──────
 //

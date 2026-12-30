@@ -9,6 +9,14 @@
     <a-alert v-if="!canManage()" type="warning" show-icon class="page-alert" message="当前身份无评价返现管理权限，请使用管理员账号登录。" />
 
     <template v-if="canManage()">
+      <ConsolePageTabs
+        :model-value="activeTab"
+        :tabs="tabs"
+        aria-label="评价返现管理页签"
+        @update:model-value="setActiveTab"
+      />
+
+      <div v-show="activeTab === 'config'" role="tabpanel">
       <section v-if="programFailure" class="page-alert">
         <RequestFailureAlert
           :key="programFailureContextKey"
@@ -131,9 +139,14 @@
         <a-empty v-else-if="rulesLoaded && !loading" description="还没有配置任何规则；没有规则时所有提交都会判为未达门槛。" />
       </ConsolePanel>
 
-      <!-- ── 待人工通知（TODO.md §16.5）────────────────────────────── -->
-      <ReviewRebateNotificationSettingsPanel />
+      </div>
 
+      <div v-show="activeTab === 'notify'" role="tabpanel">
+        <!-- ── 待人工通知（TODO.md §16.5）────────────────────────────── -->
+        <ReviewRebateNotificationSettingsPanel />
+      </div>
+
+      <div v-show="activeTab === 'claims'" role="tabpanel">
       <!-- ── 待审列表 ────────────────────────────────────────────── -->
       <ConsolePanel title="提交列表" description="置信度低于门槛的行会有标记；批准会按命中规则发放赠金，拒绝必须填写理由。">
         <template #actions>
@@ -216,11 +229,30 @@
         <a-alert v-else-if="decisionWarning" type="warning" show-icon :message="decisionWarning" class="status-alert" />
         <a-alert v-if="scoreWarning" type="warning" show-icon :message="scoreWarning" class="status-alert" />
 
+        <ConsoleTableToolbar
+          v-if="claims.length"
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="claimSelectedColumnKeys"
+              :options="claimColumnOptions"
+              :has-custom-order="claimHasCustomOrder"
+              :context-key="claimColumnScopeKey"
+              @update:model-value="setClaimSelectedColumnKeys"
+              @update:order="setClaimOrderedColumnKeys"
+              @reset-order="resetClaimColumnOrder"
+              @reset="resetClaimColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
+
         <ConsoleTableShell v-if="claims.length" label="评价返现提交列表">
-          <a-table table-layout="fixed" :data-source="claims" :columns="claimColumns" :loading="loadingClaims" :pagination="false" row-key="id" size="small" :scroll="{ x: sumTableColumnWidths(claimColumns) }">
+          <a-table table-layout="fixed" :data-source="claims" :columns="visibleClaimColumns" :loading="loadingClaims" :pagination="false" row-key="id" :size="tableDensity" :scroll="{ x: sumTableColumnWidths(visibleClaimColumns) }">
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'id'">{{ record.id ?? '-' }}</span>
-              <span v-else-if="column.key === 'username'">{{ buildUserName(record.username, record.userId) }}</span>
+              <UserEntityLink v-else-if="column.key === 'username'" :user-id="record.userId" :username="record.username" />
               <a-tag v-else-if="column.key === 'status'" :color="claimStatusColor(record.status)">{{ claimStatusLabel(record.status) }}</a-tag>
               <span v-else-if="column.key === 'screenshot'">
                 <a-button v-if="record.screenshotUrl" type="link" size="small" @click="openScreenshot(record)">
@@ -278,17 +310,19 @@
         </ConsoleTableShell>
         <a-empty v-else-if="claimsLoaded && !loadingClaims" description="当前没有待处理的提交" />
         <a-pagination
-          v-if="claimTotal > claimPageSize"
+          v-if="claimTotal > Math.min(claimPageSize, 10)"
           aria-label="评价返现提交分页"
           size="small"
           :current="claimPage"
           :page-size="claimPageSize"
           :total="claimTotal"
-          :show-size-changer="false"
+          :show-size-changer="true"
+          :page-size-options="['10', '20', '50', '100']"
           :disabled="loading || busy"
           @change="changeClaimPage"
         />
       </ConsolePanel>
+      </div>
 
       <a-modal
         v-if="screenshotPreview.open"
@@ -452,9 +486,16 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId,
 import { useRoute } from 'vue-router'
 import { Dropdown, message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import {
   getReviewRebatePrograms,
   updateReviewRebateProgram,
@@ -533,9 +574,18 @@ const emptyClaimFilters = () => ({ status: undefined, userId: '', createdFrom: '
 
 export default {
   name: 'ReviewRebateAdminPage',
-  components: { ADropdown: Dropdown, ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
+  components: { ADropdown: Dropdown, ConsolePageHeading, ConsolePageTabs, ConsolePanel, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, RequestFailureAlert, UserEntityLink, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
   setup() {
     const route = useRoute()
+    const { activeTab, setActiveTab } = useQuerySyncedTab({
+      validTabs: ['claims', 'config', 'notify'],
+      defaultTab: 'claims',
+    })
+    const tabs = [
+      { key: 'claims', label: '提交审核' },
+      { key: 'config', label: '活动与规则' },
+      { key: 'notify', label: '待人工通知' },
+    ]
     const prefix = 'review-rebate-admin-' + useId()
     const fieldId = field => `${prefix}-${field}`
     const mountedPath = route.path
@@ -602,7 +652,7 @@ export default {
     const ruleWarning = ref('')
 
     const claims = ref([])
-    const claimPageSize = 20
+    const claimPageSize = ref(20)
     const claimPage = ref(1)
     const claimTotal = ref(0)
     let claimListQuery = { page: 1, filters: {} }
@@ -746,9 +796,14 @@ export default {
       loadClaims()
     }
 
-    const changeClaimPage = page => {
+    const changeClaimPage = (page, nextPageSize) => {
       if (loading.value || busy.value || !canManage() || !Number.isSafeInteger(page) || page < 1) return
-      claimListQuery = { ...claimListQuery, page }
+      const resolvedSize = Number.isSafeInteger(nextPageSize) && nextPageSize > 0 ? nextPageSize : claimPageSize.value
+      const nextPage = resolvedSize !== claimPageSize.value ? 1 : page
+      if (resolvedSize !== claimPageSize.value) {
+        claimPageSize.value = claimPagePref.setPageSize(resolvedSize)
+      }
+      claimListQuery = { ...claimListQuery, page: nextPage }
       loadClaims()
     }
 
@@ -1002,7 +1057,8 @@ export default {
       loadingClaims.value = true
       try {
         const { page, filters } = claimListQuery
-        const params = page === 1 ? filters : { ...filters, page, pageSize: claimPageSize }
+        const size = claimPageSize.value
+        const params = page === 1 && size === 20 ? filters : { ...filters, page, pageSize: size }
         const res = await getReviewRebateClaims(params)
         if (!ownsFailure()) return false
         const body = res?.data
@@ -1011,7 +1067,7 @@ export default {
           claimsFailureOwner = ownsFailure; claimsFailure.value = ensureRequestFailure(res); return false
         }
         const total = Number.isSafeInteger(body?.total) && body.total >= 0 ? body.total : list.length
-        const lastPage = Math.max(1, Math.ceil(total / claimPageSize))
+        const lastPage = Math.max(1, Math.ceil(total / size))
         if (page > lastPage) {
           claimListQuery = { page: lastPage, filters }
           return loadClaims()
@@ -1386,7 +1442,30 @@ export default {
       retire()
     })
 
+    const claimPrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const claimPagePref = useTablePaginationPreferences({
+      pageKey: 'ReviewRebateAdmin:claims', scope: claimPrefScope, defaultPageSize: 20,
+    })
+    claimPageSize.value = claimPagePref.pageSize.value
+    watch(() => claimPagePref.pageSize.value, size => { claimPageSize.value = size }, { flush: 'sync' })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'ReviewRebateAdmin:claims', scope: claimPrefScope, defaultDensity: 'small',
+    })
+    const {
+      visibleColumns: visibleClaimColumns, selectedKeys: claimSelectedColumnKeys, columnOptions: claimColumnOptions,
+      hasCustomOrder: claimHasCustomOrder, scopeKey: claimColumnScopeKey,
+      setSelectedKeys: setClaimSelectedColumnKeys, setOrderedKeys: setClaimOrderedColumnKeys,
+      resetColumnOrder: resetClaimColumnOrder, resetColumns: resetClaimColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'ReviewRebateAdmin:claims', columns: claimColumns, scope: claimPrefScope,
+      requiredKeys: ['username', 'status', 'action'], pinnedEndKeys: ['action'],
+    })
+
     return {
+      activeTab, setActiveTab, tabs,
+      tableDensity, setTableDensity,
+      visibleClaimColumns, claimSelectedColumnKeys, claimColumnOptions, claimHasCustomOrder, claimColumnScopeKey,
+      setClaimSelectedColumnKeys, setClaimOrderedColumnKeys, resetClaimColumnOrder, resetClaimColumns,
       fieldId, canManage, busy, loading,
       programForm, programLoaded, savingProgram, programSaved, programValidation,
       programSource, selectProgramSource, verificationRecord,

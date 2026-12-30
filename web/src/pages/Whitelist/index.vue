@@ -37,7 +37,7 @@
         </div>
       </ConsoleSummaryGrid>
 
-      <a-tabs v-model:activeKey="activeTab" class="whitelist-tabs">
+      <a-tabs :active-key="activeTab" class="whitelist-tabs" @change="setActiveTab">
         <a-tab-pane key="entries" tab="白名单规则">
           <ConsolePanel title="筛选" description="关键词只匹配脱敏值与放行原因，不匹配规则原文。">
             <a-form layout="inline" class="filter-form" :on-finish="reloadEntries">
@@ -80,15 +80,33 @@
           </ConsolePanel>
 
           <ConsolePanel title="规则列表" :description="entryScopeDescription">
+            <ConsoleTableToolbar
+              :density="tableDensity"
+              @update:density="setTableDensity"
+            >
+              <template #columns>
+                <TableColumnSettings
+                  :model-value="entrySelectedColumnKeys"
+                  :options="entryColumnOptions"
+                  :has-custom-order="entryHasCustomOrder"
+                  :context-key="entryColumnScopeKey"
+                  @update:model-value="setEntrySelectedColumnKeys"
+                  @update:order="setEntryOrderedColumnKeys"
+                  @reset-order="resetEntryColumnOrder"
+                  @reset="resetEntryColumns"
+                />
+              </template>
+            </ConsoleTableToolbar>
             <ConsoleTableShell label="白名单规则">
               <a-table
                 table-layout="fixed"
+                :size="tableDensity"
                 :data-source="entries"
-                :columns="entryColumns"
+                :columns="visibleEntryColumns"
                 :loading="loadingEntries"
                 :pagination="entryPagination"
                 row-key="id"
-                :scroll="{ x: sumTableColumnWidths(entryColumns) }"
+                :scroll="{ x: sumTableColumnWidths(visibleEntryColumns) }"
                 :locale="{ emptyText: entryEmptyText }"
                 @change="onEntryTableChange"
               >
@@ -259,7 +277,11 @@ import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import {
   createWhitelistEntry,
   deleteWhitelistEntry,
@@ -269,6 +291,7 @@ import {
   updateWhitelistExemptIPs,
 } from '@/api/WhitelistApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
@@ -286,7 +309,7 @@ function readNonnegativeInt(value) {
 
 export default {
   name: 'WhitelistPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, AdminDataTransfer },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, AdminDataTransfer },
   setup() {
     const route = useRoute()
     const prefix = 'whitelist-' + useId()
@@ -294,7 +317,10 @@ export default {
     const mountedPath = route.path
     const { currentUser } = useCurrentUserDisplay()
 
-    const activeTab = ref('entries')
+    const { activeTab, setActiveTab } = useQuerySyncedTab({
+      validTabs: ['entries', 'exempt'],
+      defaultTab: 'entries',
+    })
     const entries = ref([])
     const loadingEntries = ref(false)
     const writing = ref(false)
@@ -328,6 +354,12 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'Whitelist:entries',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: entryPagination,
+      defaultPageSize: 20,
     })
 
     let alive = true
@@ -727,9 +759,34 @@ export default {
       if (key === 'exempt' && canManage() && !hasLoadedExempt.value && !loadingExempt.value) void loadExemptIPs()
     })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'Whitelist', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns: visibleEntryColumns, selectedKeys: entrySelectedColumnKeys, columnOptions: entryColumnOptions,
+      hasCustomOrder: entryHasCustomOrder, scopeKey: entryColumnScopeKey,
+      setSelectedKeys: setEntrySelectedColumnKeys, setOrderedKeys: setEntryOrderedColumnKeys,
+      resetColumnOrder: resetEntryColumnOrder, resetColumns: resetEntryColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'Whitelist:entries', columns: entryColumns, scope: tablePrefScope,
+      requiredKeys: ['kind', 'valueMasked', 'action'], pinnedEndKeys: ['action'],
+    })
+
     onMounted(() => {
       mounted = true
-      if (canManage()) void loadEntries()
+      const rawPrefillIp = Array.isArray(route.query?.prefillIp) ? route.query.prefillIp[0] : route.query?.prefillIp
+      const prefillIp = String(rawPrefillIp || '').trim()
+      if (prefillIp && canManage()) {
+        setActiveTab('entries')
+        openCreate()
+        draft.kind = 'ip'
+        draft.pattern = prefillIp
+      }
+      if (canManage()) {
+        void loadEntries()
+        if (activeTab.value === 'exempt') void loadExemptIPs()
+      }
     })
     onBeforeUnmount(() => {
       alive = false
@@ -738,7 +795,10 @@ export default {
     })
 
     return {
-      fieldId, canManage, activeTab,
+      fieldId, canManage, activeTab, setActiveTab,
+      tableDensity, setTableDensity,
+      visibleEntryColumns, entrySelectedColumnKeys, entryColumnOptions, entryHasCustomOrder, entryColumnScopeKey,
+      setEntrySelectedColumnKeys, setEntryOrderedColumnKeys, resetEntryColumnOrder, resetEntryColumns,
       entries, loadingEntries, writing, hasLoadedEntries, entriesTotal,
       entryError, entryFilterError, createError,
       createVisible, entryFilters, draft, appliedEntryFilters, entryPagination,

@@ -1,8 +1,9 @@
 <template>
   <div class="console-page referral-rebates-page">
-    <ConsolePageHeading title="赠送记录" description="查看注册赠送、评价返现、邀请返佣、充值赠金和管理员赠金调整。管理自动返佣规则，也可手动补录返佣（创建即入账）。">
+    <ConsolePageHeading title="邀请与赠送管理" description="统一查看赠送记录、返佣明细、全站邀请码与自动返佣规则；支持按用户联动查询与手动补录返佣。">
       <template #actions>
-        <a-button :loading="loading" :disabled="!canManage() || loading || settling" @click="load">刷新</a-button>
+        <a-button v-if="activeTab === 'gifts'" :loading="giftLoading" :disabled="!canManage() || giftLoading" @click="loadGiftRecords">刷新赠送</a-button>
+        <a-button v-else-if="activeTab === 'rebates'" :loading="loading" :disabled="!canManage() || loading || settling" @click="load">刷新返佣</a-button>
       </template>
     </ConsolePageHeading>
 
@@ -15,141 +16,15 @@
     />
 
     <template v-if="canManage()">
+      <ConsolePageTabs
+        :model-value="activeTab"
+        :tabs="tabs"
+        aria-label="邀请与赠送管理页签"
+        @update:model-value="setActiveTab"
+      />
 
-      <ConsoleSummaryGrid class="rebate-summary">
-        <div>
-          <div class="summary-label">筛选结果</div>
-          <div class="summary-value">{{ hasLoaded ? total : '--' }} 条</div>
-        </div>
-        <div>
-          <div class="summary-label">待结算合计</div>
-          <div class="summary-value">{{ moneyText(pendingAmount) }}</div>
-        </div>
-        <div>
-          <div class="summary-label">已结算合计</div>
-          <div class="summary-value">{{ moneyText(settledAmount) }}</div>
-        </div>
-      </ConsoleSummaryGrid>
-
-      <ConsolePanel title="筛选" description="状态精确匹配；受益人 / 受邀人是账户 ID；订单号精确匹配，不做模糊搜索。">
-        <a-form layout="inline" class="filter-form" :model="filters" @finish="reload">
-          <a-form-item label="状态" :html-for="fieldId('status')">
-            <a-select
-              :id="fieldId('status')"
-              :value="filters.status"
-              :options="statusOptions"
-              allow-clear
-              placeholder="全部状态"
-              class="filter-status"
-              :disabled="loading || settling"
-              @update:value="value => setFilter('status', value)"
-              @change="reload"
-            />
-          </a-form-item>
-          <a-form-item label="受益人 ID" :html-for="fieldId('inviterUserId')">
-            <a-input
-              :id="fieldId('inviterUserId')"
-              :value="filters.inviterUserId"
-              inputmode="numeric"
-              allow-clear
-              placeholder="精确账户 ID"
-              class="filter-id"
-              :disabled="loading || settling"
-              @update:value="value => setFilter('inviterUserId', value)"
-              @press-enter="reload"
-            />
-          </a-form-item>
-          <a-form-item label="订单号" :html-for="fieldId('orderNo')">
-            <a-input
-              :id="fieldId('orderNo')"
-              :value="filters.orderNo"
-              allow-clear
-              placeholder="原充值订单号"
-              class="filter-order"
-              :disabled="loading || settling"
-              @update:value="value => setFilter('orderNo', value)"
-              @press-enter="reload"
-            />
-          </a-form-item>
-          <a-form-item>
-            <a-space wrap>
-              <a-button type="primary" html-type="submit" :loading="loading" :disabled="loading || settling">查询</a-button>
-              <a-button :disabled="loading || settling" @click="resetFilters">重置筛选</a-button>
-            </a-space>
-          </a-form-item>
-        </a-form>
-
-        <p v-if="filterError" class="filter-error" role="alert">{{ filterError }}</p>
-        <RequestFailureAlert
-          v-if="loadFailure"
-          :key="failureContextKey"
-          :failure="loadFailure"
-          :message="failureMessage"
-          :retryable="true"
-          :busy="loading || settling"
-          :context-key="failureContextKey"
-          :is-current="isCurrentFailure"
-          @retry="load"
-        />
-        <a-alert v-else-if="actionWarning" type="warning" show-icon :message="actionWarning" class="status-alert" />
-      </ConsolePanel>
-
-      <ReferralRebateRulesPanel />
-
-      <!-- B1：管理员手动补录一笔返佣（无需充值订单）。创建即入账，直接进赠送余额。 -->
-      <ConsolePanel title="手动补录返佣" description="给指定受益人补一笔返佣。创建即入账（进赠送余额、欠款先抵），同一受益人 + 同一金额 + 同一日期只会记一笔。">
-        <a-form layout="inline" class="manual-form" :model="manualForm" @finish="submitManual">
-          <a-form-item label="受益人 ID" :html-for="fieldId('manualUser')">
-            <a-input
-              :id="fieldId('manualUser')"
-              :value="manualForm.beneficiaryUserId"
-              inputmode="numeric"
-              placeholder="精确账户 ID"
-              class="filter-id"
-              :disabled="manualSubmitting"
-              @update:value="value => setManualField('beneficiaryUserId', value)"
-            />
-          </a-form-item>
-          <a-form-item label="金额" :html-for="fieldId('manualAmount')">
-            <a-input
-              :id="fieldId('manualAmount')"
-              :value="manualForm.amount"
-              inputmode="decimal"
-              placeholder="例如 12.5"
-              class="filter-amount"
-              :disabled="manualSubmitting"
-              @update:value="value => setManualField('amount', value)"
-            />
-          </a-form-item>
-          <a-form-item label="归属日期" :html-for="fieldId('manualDay')">
-            <a-input
-              :id="fieldId('manualDay')"
-              :value="manualForm.day"
-              placeholder="YYYY-MM-DD，留空=今天"
-              class="filter-order"
-              :disabled="manualSubmitting"
-              @update:value="value => setManualField('day', value)"
-            />
-          </a-form-item>
-          <a-form-item label="附言" :html-for="fieldId('manualRemark')">
-            <a-input
-              :id="fieldId('manualRemark')"
-              :value="manualForm.remark"
-              placeholder="选填，写进记录与账单"
-              class="filter-order"
-              :disabled="manualSubmitting"
-              @update:value="value => setManualField('remark', value)"
-            />
-          </a-form-item>
-          <a-form-item>
-            <a-button type="primary" html-type="submit" :loading="manualSubmitting" :disabled="manualSubmitting">补录</a-button>
-          </a-form-item>
-        </a-form>
-
-        <p v-if="manualError" class="filter-error" role="alert">{{ manualError }}</p>
-        <a-alert v-if="manualSuccess" type="success" show-icon :message="manualSuccess" class="status-alert" />
-      </ConsolePanel>
-
+      <!-- Tab 1：赠送记录 -->
+      <div v-show="activeTab === 'gifts'" role="tabpanel">
       <!-- B2：赠送来源与管理员赠金调整，共用实际流水。 -->
       <ConsolePanel title="赠送记录" :description="giftScopeDescription">
         <a-form layout="inline" class="filter-form" :model="giftFilters" @finish="reloadGiftRecords">
@@ -233,21 +108,40 @@
           @retry="loadGiftRecords"
         />
 
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="giftSelectedColumnKeys"
+              :options="giftColumnOptions"
+              :has-custom-order="giftHasCustomOrder"
+              :context-key="giftColumnScopeKey"
+              @update:model-value="setGiftSelectedColumnKeys"
+              @update:order="setGiftOrderedColumnKeys"
+              @reset-order="resetGiftColumnOrder"
+              @reset="resetGiftColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
+
         <ConsoleTableShell label="赠送记录">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="giftRows"
-            :columns="giftColumns"
+            :columns="visibleGiftColumns"
             :loading="giftLoading"
             :pagination="giftPagination"
             row-key="id"
-            :scroll="{ x: sumTableColumnWidths(giftColumns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleGiftColumns) }"
             :locale="{ emptyText: giftEmptyText }"
             @change="onGiftTableChange"
           >
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'id'">{{ record.id ?? '-' }}</span>
-              <span v-else-if="column.key === 'username'">{{ buildUserName(record.username, record.userId) }}</span>
+              <UserEntityLink v-else-if="column.key === 'username'" :user-id="record.userId" :username="record.username" />
               <a-tag v-else-if="column.key === 'source'" color="blue">{{ record.sourceLabel || record.source }}</a-tag>
               <span v-else-if="column.key === 'amount'" class="money-cell">{{ signedGiftMoneyText(record.amount) }}</span>
               <span v-else-if="column.key === 'debtOffset'">{{ record.debtOffset ? moneyText(record.debtOffset) : '—' }}</span>
@@ -258,25 +152,179 @@
           </a-table>
         </ConsoleTableShell>
       </ConsolePanel>
+      <AdminDataTransfer resource="gifts" title="赠送记录导出" />
+      </div>
+
+      <!-- Tab 2：返佣明细与手动补录 -->
+      <div v-show="activeTab === 'rebates'" role="tabpanel">
+      <ConsoleSummaryGrid class="rebate-summary">
+        <div>
+          <div class="summary-label">筛选结果</div>
+          <div class="summary-value">{{ hasLoaded ? total : '--' }} 条</div>
+        </div>
+        <div>
+          <div class="summary-label">待结算合计</div>
+          <div class="summary-value">{{ moneyText(pendingAmount) }}</div>
+        </div>
+        <div>
+          <div class="summary-label">已结算合计</div>
+          <div class="summary-value">{{ moneyText(settledAmount) }}</div>
+        </div>
+      </ConsoleSummaryGrid>
+
+      <ConsolePanel title="筛选" description="状态精确匹配；受益人 / 受邀人是账户 ID；订单号精确匹配，不做模糊搜索。">
+        <a-form layout="inline" class="filter-form" :model="filters" @finish="reload">
+          <a-form-item label="状态" :html-for="fieldId('status')">
+            <a-select
+              :id="fieldId('status')"
+              :value="filters.status"
+              :options="statusOptions"
+              allow-clear
+              placeholder="全部状态"
+              class="filter-status"
+              :disabled="loading || settling"
+              @update:value="value => setFilter('status', value)"
+              @change="reload"
+            />
+          </a-form-item>
+          <a-form-item label="受益人 ID" :html-for="fieldId('inviterUserId')">
+            <a-input
+              :id="fieldId('inviterUserId')"
+              :value="filters.inviterUserId"
+              inputmode="numeric"
+              allow-clear
+              placeholder="精确账户 ID"
+              class="filter-id"
+              :disabled="loading || settling"
+              @update:value="value => setFilter('inviterUserId', value)"
+              @press-enter="reload"
+            />
+          </a-form-item>
+          <a-form-item label="订单号" :html-for="fieldId('orderNo')">
+            <a-input
+              :id="fieldId('orderNo')"
+              :value="filters.orderNo"
+              allow-clear
+              placeholder="原充值订单号"
+              class="filter-order"
+              :disabled="loading || settling"
+              @update:value="value => setFilter('orderNo', value)"
+              @press-enter="reload"
+            />
+          </a-form-item>
+          <a-form-item>
+            <a-space wrap>
+              <a-button type="primary" html-type="submit" :loading="loading" :disabled="loading || settling">查询</a-button>
+              <a-button :disabled="loading || settling" @click="resetFilters">重置筛选</a-button>
+            </a-space>
+          </a-form-item>
+        </a-form>
+
+        <p v-if="filterError" class="filter-error" role="alert">{{ filterError }}</p>
+        <RequestFailureAlert
+          v-if="loadFailure"
+          :key="failureContextKey"
+          :failure="loadFailure"
+          :message="failureMessage"
+          :retryable="true"
+          :busy="loading || settling"
+          :context-key="failureContextKey"
+          :is-current="isCurrentFailure"
+          @retry="load"
+        />
+        <a-alert v-else-if="actionWarning" type="warning" show-icon :message="actionWarning" class="status-alert" />
+      </ConsolePanel>
+
+      <!-- B1：管理员手动补录一笔返佣（无需充值订单）。创建即入账，直接进赠送余额。 -->
+      <ConsolePanel title="手动补录返佣" description="给指定受益人补一笔返佣。创建即入账（进赠送余额、欠款先抵），同一受益人 + 同一金额 + 同一日期只会记一笔。">
+        <a-form layout="inline" class="manual-form" :model="manualForm" @finish="submitManual">
+          <a-form-item label="受益人 ID" :html-for="fieldId('manualUser')">
+            <a-input
+              :id="fieldId('manualUser')"
+              :value="manualForm.beneficiaryUserId"
+              inputmode="numeric"
+              placeholder="精确账户 ID"
+              class="filter-id"
+              :disabled="manualSubmitting"
+              @update:value="value => setManualField('beneficiaryUserId', value)"
+            />
+          </a-form-item>
+          <a-form-item label="金额" :html-for="fieldId('manualAmount')">
+            <a-input
+              :id="fieldId('manualAmount')"
+              :value="manualForm.amount"
+              inputmode="decimal"
+              placeholder="例如 12.5"
+              class="filter-amount"
+              :disabled="manualSubmitting"
+              @update:value="value => setManualField('amount', value)"
+            />
+          </a-form-item>
+          <a-form-item label="归属日期" :html-for="fieldId('manualDay')">
+            <a-input
+              :id="fieldId('manualDay')"
+              :value="manualForm.day"
+              placeholder="YYYY-MM-DD，留空=今天"
+              class="filter-order"
+              :disabled="manualSubmitting"
+              @update:value="value => setManualField('day', value)"
+            />
+          </a-form-item>
+          <a-form-item label="附言" :html-for="fieldId('manualRemark')">
+            <a-input
+              :id="fieldId('manualRemark')"
+              :value="manualForm.remark"
+              placeholder="选填，写进记录与账单"
+              class="filter-order"
+              :disabled="manualSubmitting"
+              @update:value="value => setManualField('remark', value)"
+            />
+          </a-form-item>
+          <a-form-item>
+            <a-button type="primary" html-type="submit" :loading="manualSubmitting" :disabled="manualSubmitting">补录</a-button>
+          </a-form-item>
+        </a-form>
+
+        <p v-if="manualError" class="filter-error" role="alert">{{ manualError }}</p>
+        <a-alert v-if="manualSuccess" type="success" show-icon :message="manualSuccess" class="status-alert" />
+      </ConsolePanel>
 
       <ConsolePanel title="返佣明细" :description="scopeDescription + ' 金额为扣除退款冲回后的净额。'">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="rebateSelectedColumnKeys"
+              :options="rebateColumnOptions"
+              :has-custom-order="rebateHasCustomOrder"
+              :context-key="rebateColumnScopeKey"
+              @update:model-value="setRebateSelectedColumnKeys"
+              @update:order="setRebateOrderedColumnKeys"
+              @reset-order="resetRebateColumnOrder"
+              @reset="resetRebateColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
           <ConsoleTableShell label="返佣明细">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleRebateColumns"
             :loading="loading"
             :pagination="pagination"
             row-key="id"
-            :scroll="{ x: sumTableColumnWidths(columns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleRebateColumns) }"
             :locale="{ emptyText: emptyText }"
             @change="onTableChange"
           >
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'id'">{{ record.id ?? '-' }}</span>
-              <span v-else-if="column.key === 'inviter'">{{ buildUserName(record.inviterUsername, record.inviterUserId) }}</span>
-              <span v-else-if="column.key === 'invited'">{{ buildUserName(record.invitedUsername, record.invitedUserId) }}</span>
-              <span v-else-if="column.key === 'orderNo'" class="order-cell">{{ record.orderNo || '—' }}</span>
+              <UserEntityLink v-else-if="column.key === 'inviter'" :user-id="record.inviterUserId" :username="record.inviterUsername" />
+              <UserEntityLink v-else-if="column.key === 'invited'" :user-id="record.invitedUserId" :username="record.invitedUsername" />
+              <CopyableIdentifier v-else-if="column.key === 'orderNo'" :value="record.orderNo" label="订单号" clickable @inspect="openOrderInspector" />
               <span v-else-if="column.key === 'baseAmount'" class="money-cell">{{ moneyText(record.baseAmount) }}</span>
               <span v-else-if="column.key === 'rate'">{{ formatRate(record.rate) }}</span>
               <div v-else-if="column.key === 'amount'" class="money-cell">
@@ -303,8 +351,18 @@
           </a-table>
         </ConsoleTableShell>
       </ConsolePanel>
+      </div>
+
+      <!-- Tab 3：邀请码管理 -->
+      <div v-if="visitedTabs.invites" v-show="activeTab === 'invites'" role="tabpanel" class="referral-embedded-panel">
+        <ReferralInvites embedded />
+      </div>
+
+      <!-- Tab 4：自动返佣规则 -->
+      <div v-show="activeTab === 'rules'" role="tabpanel">
+        <ReferralRebateRulesPanel />
+      </div>
     </template>
-    <AdminDataTransfer resource="gifts" title="赠送记录导出" />
 
   </div>
 </template>
@@ -315,14 +373,24 @@ import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import Swal from 'sweetalert2'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import ReferralRebateRulesPanel from '@/components/ReferralSettingsPanel.vue'
+import ReferralInvites from '@/pages/ReferralInvites/index.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
+import { openOrderInspector } from '@/composables/useAdminEntityInspector.mjs'
 import { createManualReferralRebate, getGiftRecordSources, getGiftRecords, getReferralRebates, settleReferralRebate } from '@/api/ReferralApi'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
@@ -349,9 +417,33 @@ const emptyFilters = () => ({ status: undefined, inviterUserId: '', orderNo: '' 
 
 export default {
   name: 'ReferralRebatesPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, RequestFailureAlert, AdminDataTransfer, ReferralRebateRulesPanel },
+  components: {
+    ConsolePageHeading, ConsolePageTabs, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell,
+    ConsoleTableToolbar, TableColumnSettings,
+    RequestFailureAlert, AdminDataTransfer, ReferralRebateRulesPanel, ReferralInvites,
+    UserEntityLink, CopyableIdentifier,
+  },
   setup() {
     const route = useRoute()
+    const { activeTab, setActiveTab } = useQuerySyncedTab({
+      validTabs: ['gifts', 'rebates', 'invites', 'rules'],
+      defaultTab: 'gifts',
+    })
+    const tabs = [
+      { key: 'gifts', label: '赠送记录' },
+      { key: 'rebates', label: '返佣明细' },
+      { key: 'invites', label: '邀请码管理' },
+      { key: 'rules', label: '自动返佣规则' },
+    ]
+    const visitedTabs = reactive({
+      gifts: activeTab.value === 'gifts',
+      rebates: activeTab.value === 'rebates',
+      invites: activeTab.value === 'invites',
+      rules: activeTab.value === 'rules',
+    })
+    watch(activeTab, (tab) => {
+      if (tab && Object.hasOwn(visitedTabs, tab)) visitedTabs[tab] = true
+    }, { immediate: true })
     const prefix = 'referral-rebates-' + useId()
     const fieldId = field => prefix + '-' + field
     const mountedPath = route.path
@@ -519,6 +611,18 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'ReferralRebates:rebates',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 20,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'ReferralRebates:gifts',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: giftPagination,
+      defaultPageSize: 20,
     })
 
     // 来源下拉：由后端 /sources 提供，前端不自己写死文案。
@@ -936,6 +1040,13 @@ export default {
     }, { flush: 'sync' })
     onMounted(() => {
       mounted = true
+      const rawUid = Array.isArray(route.query?.userId) ? route.query.userId[0] : route.query?.userId
+      const parsedUid = readPositiveInt(rawUid)
+      if (parsedUid) {
+        giftFilters.userId = String(parsedUid)
+        filters.inviterUserId = String(parsedUid)
+        appliedFilters.value = { inviterUserId: parsedUid }
+      }
       if (canManage()) {
         void load()
         // 赠送记录是独立数据集，与返佣明细分开读：
@@ -952,7 +1063,36 @@ export default {
       clearGiftLoadFailure()
     })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'ReferralRebates', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns: visibleRebateColumns, selectedKeys: rebateSelectedColumnKeys, columnOptions: rebateColumnOptions,
+      hasCustomOrder: rebateHasCustomOrder, scopeKey: rebateColumnScopeKey,
+      setSelectedKeys: setRebateSelectedColumnKeys, setOrderedKeys: setRebateOrderedColumnKeys,
+      resetColumnOrder: resetRebateColumnOrder, resetColumns: resetRebateColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'ReferralRebates:rebates', columns, scope: tablePrefScope,
+      requiredKeys: ['inviter', 'amount', 'status', 'action'], pinnedEndKeys: ['action'],
+    })
+    const {
+      visibleColumns: visibleGiftColumns, selectedKeys: giftSelectedColumnKeys, columnOptions: giftColumnOptions,
+      hasCustomOrder: giftHasCustomOrder, scopeKey: giftColumnScopeKey,
+      setSelectedKeys: setGiftSelectedColumnKeys, setOrderedKeys: setGiftOrderedColumnKeys,
+      resetColumnOrder: resetGiftColumnOrder, resetColumns: resetGiftColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'ReferralRebates:gifts', columns: giftColumns, scope: tablePrefScope,
+      requiredKeys: ['username', 'source', 'amount'],
+    })
+
     return {
+      activeTab, setActiveTab, tabs, visitedTabs, openOrderInspector,
+      tableDensity, setTableDensity,
+      visibleRebateColumns, rebateSelectedColumnKeys, rebateColumnOptions, rebateHasCustomOrder, rebateColumnScopeKey,
+      setRebateSelectedColumnKeys, setRebateOrderedColumnKeys, resetRebateColumnOrder, resetRebateColumns,
+      visibleGiftColumns, giftSelectedColumnKeys, giftColumnOptions, giftHasCustomOrder, giftColumnScopeKey,
+      setGiftSelectedColumnKeys, setGiftOrderedColumnKeys, resetGiftColumnOrder, resetGiftColumns,
       fieldId, canManage, columns, rows, filters, appliedFilters, loading, settling,
       hasLoaded, total, pendingAmount, settledAmount, filterError, actionWarning,
       loadFailure, failureContextKey, failureMessage, isCurrentFailure,
@@ -986,6 +1126,7 @@ export default {
 .rebate-refund { margin-top: 4px; font-size: 12px; color: var(--console-muted); overflow-wrap: anywhere; }
 .order-cell { overflow-wrap: anywhere; }
 .action-disabled { color: var(--console-muted); font-size: 13px; }
+.referral-embedded-panel :deep(.console-page) { padding: 0; }
 @media (max-width: 640px) {
   .filter-form :deep(.ant-form-item) { width: 100%; margin-inline-end: 0; }
   .filter-status, .filter-id, .filter-order { width: 100%; }

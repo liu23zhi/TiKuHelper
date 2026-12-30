@@ -24,8 +24,15 @@
       </section>
       <a-alert v-if="hasUnsavedChanges" type="warning" show-icon message="有未保存的更改，离开或刷新前请先保存。" />
 
+      <ConsolePageTabs
+        :model-value="activeTab"
+        :tabs="settingsTabs"
+        aria-label="系统设置分类标签页"
+        @update:model-value="setActiveTab"
+      />
+
       <a-form v-if="settingsFormMounted" :key="settingsFormKey" ref="settingsForm" :disabled="!canManageSettings() || settingsDraining || !settingsLoaded || saving" :label-col="labelCol" :wrapper-col="wrapperCol" class="settings-form">
-        <ConsolePanel title="站点与日志" description="配置站点名称、日志存储上限；图片缓存策略在下方独立保存。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'site'" title="站点与安全" description="配置站点名称、保留 Host、可信代理、无答案收录与 JWT 签名密钥。" class="settings-section">
         <a-form-item label="网站名称" :html-for="fieldId('siteName')">
           <a-input :id="fieldId('siteName')" :value="formState.siteName" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'siteName') }" placeholder="例如 题库" />
           <div class="hint">用于浏览器标题、页头品牌和登录页名称，留空时恢复为“题库”。</div>
@@ -53,6 +60,9 @@
           <a-button :id="fieldId('rotateJWT')" danger :loading="rotating" :disabled="hasUnsavedChanges || saving || !settingsLoaded" :onClick="settingsEntry.bind(rotateKey)">更换 JWT 密钥</a-button>
           <div class="hint">系统自动生成并保存。更换后所有网页登录立即失效，访问令牌、脚本与设备绑定不受影响。</div>
         </a-form-item>
+        </ConsolePanel>
+
+        <ConsolePanel v-show="activeTab === 'storage'" title="日志容量上限" description="配置日志目录总占用上限（随顶部「保存」按钮生效）；下方保留天数和图片缓存策略为独立保存。" class="settings-section">
         <a-form-item label="最大日志大小" :html-for="fieldId('maxLogSizeValue')">
           <div class="log-size-controls">
           <span class="log-size-control">
@@ -79,7 +89,7 @@
         </a-form-item>
         </ConsolePanel>
 
-        <ConsolePanel title="认证与充值" description="管理注册、登录和账户充值规则。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'auth'" title="注册与赠金" description="管理公开注册开关与新用户赠送金额。" class="settings-section">
         <a-form-item label="允许公开注册" :html-for="fieldId('registerEnabled')">
           <a-switch :id="fieldId('registerEnabled')" :checked="formState.registerEnabled" v-on="{ 'update:checked': settingsEntry.bind(updateSetting, 'registerEnabled') }" />
           <div class="hint">关闭后，注册页会直接阻止进入；管理员在后台创建用户不受影响。</div>
@@ -94,21 +104,9 @@
           />
           <div class="hint">新用户注册或后台创建成功后自动计入余额；后台创建时可单独调整或关闭。金额最多支持 6 位小数。</div>
         </a-form-item>
-
-        <a-form-item label="充值最低金额" :html-for="fieldId('minRechargeAmount')">
-          <a-input-number :id="fieldId('minRechargeAmount')"
-            :value="formState.minRechargeAmount" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'minRechargeAmount') }"
-            :min="0.01"
-            :precision="2"
-            :step="0.01"
-            style="width: 220px"
-          />
-          <div class="hint">限制用户每次充值的最低金额，默认 1 元，最多支持两位小数。</div>
-        </a-form-item>
-
         </ConsolePanel>
 
-        <ConsolePanel title="设备策略" description="设备准入始终启用；数量上限由用户等级和个人上限共同决定。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'risk'" title="设备策略" description="设备准入始终启用；数量上限由用户等级和个人上限共同决定。" class="settings-section">
         <a-form-item label="闲置设备自动移除" :html-for="fieldId('deviceIdleRevokeAfterDays')">
           <a-input-number :id="fieldId('deviceIdleRevokeAfterDays')" :value="formState.deviceIdleRevokeAfterDays" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'deviceIdleRevokeAfterDays') }" :min="0" :max="3650" :precision="0" style="width: 220px" />
           <div class="hint">设备连续未活跃达到此天数后自动移除绑定，0 表示关闭。用户自定义天数不能超过此值；管理员调低后自动按新上限生效。</div>
@@ -122,7 +120,7 @@
         </a-form-item>
         </ConsolePanel>
 
-        <ConsolePanel title="登录方式" description="控制可用的账号登录方式。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'auth'" title="登录方式" description="控制可用的账号登录方式。" class="settings-section">
 
         <a-form-item label="开启短信登录" :html-for="fieldId('smsLoginEnabled')">
           <a-switch :id="fieldId('smsLoginEnabled')" :checked="formState.smsLoginEnabled" v-on="{ 'update:checked': settingsEntry.bind(updateSetting, 'smsLoginEnabled') }" />
@@ -134,7 +132,7 @@
         </a-form-item>
         </ConsolePanel>
 
-        <ConsolePanel title="黑名单" description="请求进站即拦截，先于登录鉴权。默认关闭。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'risk'" title="黑名单" description="请求进站即拦截，先于登录鉴权。默认关闭。" class="settings-section">
         <a-form-item label="启用黑名单" :html-for="fieldId('blacklistEnabled')">
           <a-switch :id="fieldId('blacklistEnabled')" :checked="formState.blacklistEnabled" v-on="{ 'update:checked': settingsEntry.bind(updateSetting, 'blacklistEnabled') }" />
           <div class="hint">关闭（默认）：完全不做黑名单查询，不拦任何请求，也不写命中日志。开启后才按 IP / 手机号 / 微信 / 地区四类规则拦截。</div>
@@ -142,7 +140,7 @@
         <div class="hint">黑名单页也能切换同一个开关，两处读写的是同一个配置（system_settings.blacklist_enabled），改任意一处另一处刷新后即同步。</div>
         </ConsolePanel>
 
-        <ConsolePanel title="敏感词检测" description="只给日志打标记，不改变答题结果。默认关闭。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'risk'" title="敏感词检测" description="只给日志打标记，不改变答题结果。默认关闭。" class="settings-section">
         <a-form-item label="启用敏感词检测" :html-for="fieldId('sensitiveWordCheckEnabled')">
           <a-switch :id="fieldId('sensitiveWordCheckEnabled')" :checked="formState.sensitiveWordCheckEnabled" v-on="{ 'update:checked': settingsEntry.bind(updateSetting, 'sensitiveWordCheckEnabled') }" />
           <div class="hint">关闭（默认）：完全不调用检测接口，不写任何敏感词字段。开启后，答题照常返回，题目与答案在后台异步检测并打标记；检测失败、超时或上游报错都不会影响答题。</div>
@@ -152,11 +150,11 @@
           type="warning"
           show-icon
           message="已启用但未配置 UApiPro 密钥"
-          description="检测能力复用上面的「UApiPro API 密钥」。未配置有效密钥（需以 uapi- 开头）时不会外呼，日志也不会出现敏感词标记。"
+          description="检测能力复用本页签下方的「UApiPro API 密钥」。未配置有效密钥（需以 uapi- 开头）时不会外呼，日志也不会出现敏感词标记。"
         />
         </ConsolePanel>
 
-        <ConsolePanel title="微信登录与验证码" description="配置微信验证方式和验证码服务。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'auth'" title="微信登录与验证码" description="配置微信验证方式和验证码服务。" class="settings-section">
         <a-form-item label="微信扫描" :html-for="fieldId('wechatScanLoginEnabled')">
           <a-switch :id="fieldId('wechatScanLoginEnabled')" :checked="formState.wechatScanLoginEnabled" v-on="{ 'update:checked': settingsEntry.bind(updateSetting, 'wechatScanLoginEnabled') }" />
         </a-form-item>
@@ -212,19 +210,30 @@
         </a-form-item>
         </ConsolePanel>
 
-        <ConsolePanel title="归属地查询" description="管理普通和商业增强归属地服务的访问密钥。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'risk'" title="归属地查询与 UApiPro 密钥" description="同时服务于手机号/IP 商业增强归属地查询、敏感词检测与 OCR 能力。" class="settings-section">
         <a-form-item label="UApiPro API 密钥" :html-for="fieldId('uapiApiKey')">
           <a-input-password :id="fieldId('uapiApiKey')" :value="formState.uapiApiKey" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'uapiApiKey') }" placeholder="请输入 UApiPro API 密钥（以 uapi- 开头）" />
           <div class="hint">
-            用于「用户管理」「日志列表」展示手机号 / IP 归属地。留空时仍可使用普通 IP 和手机号查询，商业增强 IP 查询需要配置密钥。
+            用于「用户管理」「日志列表」展示手机号 / IP 归属地，以及敏感词检测与 OCR。留空时仍可使用普通 IP 和手机号查询，商业增强 IP 查询需要配置密钥。
           </div>
         </a-form-item>
         </ConsolePanel>
 
-        <ConsolePanel title="支付回调" description="配置支付渠道、商户密钥和结算回调地址。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'payment'" title="充值与支付回调" description="配置充值最低金额、支付渠道、商户密钥和结算回调地址。" class="settings-section">
+        <a-form-item label="充值最低金额" :html-for="fieldId('minRechargeAmount')">
+          <a-input-number :id="fieldId('minRechargeAmount')"
+            :value="formState.minRechargeAmount" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'minRechargeAmount') }"
+            :min="0.01"
+            :precision="2"
+            :step="0.01"
+            style="width: 220px"
+          />
+          <div class="hint">限制用户每次充值的最低金额，默认 1 元，最多支持两位小数。</div>
+        </a-form-item>
+
         <a-form-item label="接口版本" :html-for="fieldId('epayVersion')">
           <a-input :id="fieldId('epayVersion')" value="v2" disabled />
-          <div class="hint">当前仅兼容易支付 v2；支付方式请在本页下方维护。</div>
+          <div class="hint">当前仅兼容易支付 v2；支付方式请在本页签下方独立维护。</div>
         </a-form-item>
 
         <a-form-item label="网关地址" :html-for="fieldId('epayGatewayUrl')">
@@ -264,7 +273,7 @@
         </a-form-item>
         </ConsolePanel>
 
-        <ConsolePanel title="短信验证码配置" description="管理短信宝账号、发送模式和验证码模板。" class="settings-section">
+        <ConsolePanel v-show="activeTab === 'auth'" title="短信验证码配置" description="管理短信宝账号、发送模式和验证码模板。" class="settings-section">
         <a-form-item label="短信提供方" :html-for="fieldId('smsProvider')">
           <a-input :id="fieldId('smsProvider')" :value="formState.smsProvider" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'smsProvider') }" disabled />
           <!-- <div class="hint">首期固定使用短信宝，后续如有需要再扩展多供应商。</div> -->
@@ -305,36 +314,54 @@
 
       </a-form>
 
-    <section v-if="paymentListFailure" class="page-alert" data-payment-method-list-feedback>
-      <RequestFailureAlert :key="paymentListFailureContextKey" :failure="paymentListFailure" :message="paymentMethodsError" :busy="paymentMethodLoading" :context-key="paymentListFailureContextKey" :is-current="isCurrentPaymentListFailure" />
-    </section>
-    <a-alert v-else-if="paymentMethodsError" type="error" show-icon :message="paymentMethodsError" />
-    <section v-if="paymentDeleteFailure" class="page-alert" data-payment-method-delete-feedback>
-      <RequestFailureAlert :key="paymentDeleteFailureContextKey" :failure="paymentDeleteFailure" message="删除支付方式失败，请重试。" :busy="paymentMethodDeleting !== null" :context-key="paymentDeleteFailureContextKey" :is-current="isCurrentPaymentDeleteFailure" />
-    </section>
-    <!-- 退款承诺书（2026-11-19）：用户申请人工退款时必须签署的协议全文。
-         放在系统设置而不是写死在代码里 —— 条款措辞会随合规要求变化，
-         每次改代码发版不合理。 -->
-    <TicketNotificationSettingsPanel :key="settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
-    <CacheRetentionSettings :key="'cache-' + settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
-    <LogRetentionSettingsPanel :key="'logs-' + settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
-    <CertificatePasswordPanel :key="'certificate-passwords-' + settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
-    <RefundAgreementPanel :key="settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
+    <div v-show="activeTab === 'site'" class="independent-panel-stack">
+      <div class="independent-save-badge">以下区块为独立保存，修改后点击卡片内按钮即时生效</div>
+      <CertificatePasswordPanel :key="'certificate-passwords-' + settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
+    </div>
 
-    <PaymentMethodPanel
-      :key="settingsFormKey"
-      :entry="paymentPanelEntry"
-      :disabled="!canManageSettings() || settingsDraining || !paymentMethodsLoaded || paymentMethodLoading || paymentMethodDeleting !== null"
-      :rows="paymentMethods"
-      :columns="paymentMethodColumns"
-      :loading="paymentMethodLoading"
-      :loaded="paymentMethodsLoaded"
-      :error="paymentMethodsError"
-      :onRefresh="paymentPanelEntry.bind(handleLoadPaymentMethods)"
-      :onCreate="paymentPanelEntry.bind(openCreatePaymentMethodModal)"
-      :onEdit="paymentPanelEntry.bind(openEditPaymentMethodModal)"
-      :onDelete="paymentPanelEntry.bind(handleDeletePaymentMethod)"
-    />
+    <div v-show="activeTab === 'storage'" class="independent-panel-stack">
+      <div class="independent-save-badge">以下区块为独立保存，修改后点击卡片内按钮即时生效</div>
+      <LogRetentionSettingsPanel :key="'logs-' + settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
+      <CacheRetentionSettings :key="'cache-' + settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
+    </div>
+
+    <div v-show="activeTab === 'notify'" class="independent-panel-stack">
+      <div class="independent-save-badge">以下区块为独立保存，修改后点击卡片内按钮即时生效</div>
+      <TicketNotificationSettingsPanel :key="settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
+      <a-alert
+        type="info"
+        show-icon
+        message="三套企业微信通知相互独立"
+        description="工单提醒在此配置；风控告警通知请前往「风控管理 → 全站设置」，评价返现待人工通知请前往「评价返现管理 → 待人工通知」，修改任意一套不会影响另外两套。"
+      />
+    </div>
+
+    <div v-show="activeTab === 'payment'" class="independent-panel-stack">
+      <div class="independent-save-badge">以下区块为独立保存，修改后点击卡片内按钮或弹窗确定即时生效</div>
+      <section v-if="paymentListFailure" class="page-alert" data-payment-method-list-feedback>
+        <RequestFailureAlert :key="paymentListFailureContextKey" :failure="paymentListFailure" :message="paymentMethodsError" :busy="paymentMethodLoading" :context-key="paymentListFailureContextKey" :is-current="isCurrentPaymentListFailure" />
+      </section>
+      <a-alert v-else-if="paymentMethodsError" type="error" show-icon :message="paymentMethodsError" />
+      <section v-if="paymentDeleteFailure" class="page-alert" data-payment-method-delete-feedback>
+        <RequestFailureAlert :key="paymentDeleteFailureContextKey" :failure="paymentDeleteFailure" message="删除支付方式失败，请重试。" :busy="paymentMethodDeleting !== null" :context-key="paymentDeleteFailureContextKey" :is-current="isCurrentPaymentDeleteFailure" />
+      </section>
+      <PaymentMethodPanel
+        :key="settingsFormKey"
+        :entry="paymentPanelEntry"
+        :disabled="!canManageSettings() || settingsDraining || !paymentMethodsLoaded || paymentMethodLoading || paymentMethodDeleting !== null"
+        :rows="paymentMethods"
+        :columns="paymentMethodColumns"
+        :loading="paymentMethodLoading"
+        :loaded="paymentMethodsLoaded"
+        :error="paymentMethodsError"
+        :onRefresh="paymentPanelEntry.bind(handleLoadPaymentMethods)"
+        :onCreate="paymentPanelEntry.bind(openCreatePaymentMethodModal)"
+        :onEdit="paymentPanelEntry.bind(openEditPaymentMethodModal)"
+        :onDelete="paymentPanelEntry.bind(handleDeletePaymentMethod)"
+      />
+      <!-- 退款承诺书（2026-11-19）：用户申请人工退款时必须签署的协议全文。 -->
+      <RefundAgreementPanel :key="settingsFormKey" :disabled="!canManageSettings() || settingsDraining" />
+    </div>
 
     <a-modal
       v-if="paymentMethodMounted" :key="paymentMethodKey"
@@ -386,6 +413,8 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue';
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue';
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs';
 import { inheritTransportRequestId } from '@/utils/requestHelpers.mjs';
 import { inheritRequestFailureView } from '@/utils/requestFailureView.mjs';
 import { useCurrentUserDisplay, isAdminUser, clearStoredCurrentUser, getStoredCurrentUser, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '@/utils/currentUser'
@@ -528,7 +557,7 @@ const projectSettingsSaveFailure = source => {
 
 export default defineComponent({
   name: 'SystemSettings',
-  components: { PaymentMethodPanel, RefundAgreementPanel, TicketNotificationSettingsPanel, CacheRetentionSettings, LogRetentionSettingsPanel, CertificatePasswordPanel, SafePaymentIcon, PaymentMethodIconPicker, RequestFailureAlert },
+  components: { ConsolePageTabs, PaymentMethodPanel, RefundAgreementPanel, TicketNotificationSettingsPanel, CacheRetentionSettings, LogRetentionSettingsPanel, CertificatePasswordPanel, SafePaymentIcon, PaymentMethodIconPicker, RequestFailureAlert },
   setup() {
     const settingsFormId = `system-settings-${useId()}`
     const fieldId = field => `${settingsFormId}-${field}`
@@ -785,6 +814,24 @@ export default defineComponent({
     }
     const draftState = reactive({ settings: formState, payment: computed(() => paymentMethodVisible.value ? paymentMethodFormState.value : null) })
     const { currentConfigSnapshot, savedConfigSnapshot, hasUnsavedChanges, requestRouteLeave } = useUnsavedDraft(draftState, { focusTriggerAfterClose: false })
+    const SETTINGS_TAB_KEYS = ['site', 'auth', 'payment', 'risk', 'storage', 'notify']
+    const { activeTab, setActiveTab } = useQuerySyncedTab(SETTINGS_TAB_KEYS, 'site')
+    const savedSettingsObject = computed(() => {
+      try { return JSON.parse(savedConfigSnapshot.value || '{}')?.settings || null } catch { return null }
+    })
+    const settingsFieldsDirty = fields => {
+      const saved = savedSettingsObject.value
+      if (!saved) return false
+      return fields.some(field => JSON.stringify(formState[field]) !== JSON.stringify(saved[field]))
+    }
+    const settingsTabs = computed(() => [
+      { key: 'site', label: '站点与安全', dirty: settingsFieldsDirty(['siteName', 'siteHosts', 'trustedProxies', 'recordEmptyAnswer']) },
+      { key: 'auth', label: '注册与登录', dirty: settingsFieldsDirty(['registerEnabled', 'newUserBonusAmount', 'smsLoginEnabled', 'wechatLoginEnabled', 'wechatScanLoginEnabled', 'wechatCodeLoginEnabled', 'wechatDefaultLoginMode', 'wechatApiBaseUrl', 'wechatApiBearerToken', 'wechatCodeStaticQrcodeUrl', 'captchaProvider', 'captchaApiBaseUrl', 'captchaApiKey', 'captchaType', 'smsbaoUsername', 'smsbaoSecret', 'smsbaoCredentialType', 'smsbaoRegionMode', 'smsCodeSignName', 'smsCodeTemplate']) },
+      { key: 'payment', label: '支付与退款', dirty: settingsFieldsDirty(['minRechargeAmount', 'epayGatewayUrl', 'epayPartnerId', 'epayPlatformPublicKey', 'epayMerchantPrivateKey', 'siteBaseUrl']) },
+      { key: 'risk', label: '风控与归属地', dirty: settingsFieldsDirty(['deviceIdleRevokeAfterDays', 'deviceIdleRevokeAllowUserDisable', 'blacklistEnabled', 'sensitiveWordCheckEnabled', 'uapiApiKey']) },
+      { key: 'storage', label: '日志与缓存保留', dirty: settingsFieldsDirty(['maxLogSizeValue', 'maxLogSizeUnit']) },
+      { key: 'notify', label: '通知协作', tag: '独立保存' },
+    ])
     const markSettingsDraftSaved = (snapshot = JSON.stringify(formState)) => {
       const saved = JSON.parse(savedConfigSnapshot.value || '{}')
       saved.settings = JSON.parse(snapshot)
@@ -1387,6 +1434,7 @@ export default defineComponent({
     onMounted(() => { mounted = true; if (canManageSettings()) { loadSettings(); loadPaymentMethods() } })
     onBeforeUnmount(() => { alive = false; mounted = false; retireScope() })
     return {
+      activeTab, setActiveTab, settingsTabs,
       paymentMethodFieldErrors,
       paymentListFailure, paymentListFailureContextKey, isCurrentPaymentListFailure,
       paymentDeleteFailure, paymentDeleteFailureContextKey, isCurrentPaymentDeleteFailure,
@@ -1469,6 +1517,11 @@ export default defineComponent({
 .log-size-control :deep(.ant-select) { min-width: 0; max-width: 100%; flex-shrink: 1; }
 
 .settings-form { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.independent-panel-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.independent-save-badge {
+  align-self: flex-start; padding: 4px 10px; border-radius: 999px; font-size: 12px;
+  color: var(--console-primary, #1677ff); background: var(--console-selected, rgba(22, 119, 255, 0.1));
+}
 .settings-section :deep(.ant-form-item:last-child) { margin-bottom: 0; }
 .settings-section :deep(.ant-form-item-control) { max-width: 820px; }
 .page-alert { margin-bottom: 0; }
