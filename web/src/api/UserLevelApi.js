@@ -8,9 +8,11 @@ import request from '../utils/request'
 //   PUT    /api/admin/user-levels/:id            编辑等级
 //   DELETE /api/admin/user-levels/:id            删除等级（引用它的用户回落为无等级）
 //   POST   /api/admin/user-levels/reevaluate     手动重评一批用户
-//   GET    /api/admin/recharge-promotion-tiers   档位表 + 当前生效来源
+//   GET    /api/admin/recharge-promotion-tiers   档位表 + 当前生效来源 + 快捷金额配置
 //   PUT    /api/admin/recharge-promotion-tiers   整体替换档位表
 //   POST   /api/admin/recharge-promotion-tiers/preview  按未保存档位试算
+//   GET    /api/admin/recharge-quick-amounts     充值快捷金额与赠送标签配置
+//   PUT    /api/admin/recharge-quick-amounts     保存充值快捷金额与赠送标签配置
 //   GET    /api/user/level                       当前登录用户自己的等级
 //
 // 全部 errorFeedback: 'local'：页面自己有持久失败态与重试入口，
@@ -109,6 +111,37 @@ export function previewRechargePromotionTier(paidAmount, rows) {
     method: 'post',
     data: { paidAmount: Number(paidAmount ?? 0), rows: normalizeTierRows(rows) },
   })
+}
+
+export function getRechargeQuickAmounts() {
+  return request({
+    errorFeedback: 'local',
+    url: '/api/admin/recharge-quick-amounts',
+    method: 'get',
+  })
+}
+
+export function saveRechargeQuickAmounts(config) {
+  return request({
+    errorFeedback: 'local',
+    url: '/api/admin/recharge-quick-amounts',
+    method: 'put',
+    data: normalizeQuickAmountsPayload(config),
+  })
+}
+
+function normalizeQuickAmountsPayload(config) {
+  const rawItems = Array.isArray(config?.items) ? config.items : []
+  return {
+    showBonusBadge: config?.showBonusBadge !== false,
+    badgeDisplayMode: String(config?.badgeDisplayMode ?? 'percent').trim().toLowerCase() || 'percent',
+    items: rawItems.map(item => ({
+      amount: Number(item?.amount ?? 0),
+      showBonusBadge: item?.showBonusBadge !== false,
+      badgeDisplayMode: String(item?.badgeDisplayMode ?? 'inherit').trim().toLowerCase() || 'inherit',
+      customBadgeText: typeof item?.customBadgeText === 'string' ? item.customBadgeText.trim() : '',
+    })),
+  }
 }
 
 function normalizeTierRows(rows) {

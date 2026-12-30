@@ -1,9 +1,20 @@
 /web/dist/
 /tiku.db
+/tiku.db-shm
+/tiku.db-wal
+/tiku.db-journal
 # 跑 `go test ./internal/api` 会在该目录生成运行时库与日志（管理器按相对路径
 # 落盘），它们是测试产物不是源文件；根目录同名规则管不到这一层。
 /internal/api/tiku.db
+/internal/api/tiku.db-*
 /internal/api/logs/
+# SQLite WAL/SHM/journal 附属文件都是运行态，任何位置都不入库。
+*.db-shm
+*.db-wal
+*.db-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
 /.idea
 /web/node_modules
 /web/.idea

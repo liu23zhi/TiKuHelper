@@ -36,13 +36,17 @@ type ScriptRevokeNoticeInput struct {
 	// Now 显式传入而不是内部取 time.Now()：便于确定性断言，
 	// 也避免「测试写完后几小时自己变红」那类时钟腐烂。
 	Now time.Time
+	// RequestKey 标识一次具体的远程自毁请求；用户关闭该次通知后，
+	// 同一脚本后续的新请求使用不同的键，仍会重新显示。
+	RequestKey string
 }
 
 // ScriptRevokeNotice 是给前端的展示结论。
 type ScriptRevokeNotice struct {
-	Level   string `json:"level"`
-	Reason  string `json:"reason,omitempty"`
-	Message string `json:"message,omitempty"`
+	Level      string `json:"level"`
+	Reason     string `json:"reason,omitempty"`
+	Message    string `json:"message,omitempty"`
+	RequestKey string `json:"requestKey,omitempty"`
 }
 
 // BuildScriptRevokeNotice 把会话状态翻译成通知区的一条提示（或"无需提示"）。
@@ -94,9 +98,10 @@ func BuildScriptRevokeNotice(in ScriptRevokeNoticeInput) ScriptRevokeNotice {
 		// 刻意用 info 而不是 warning：warning 专属「需要你去排查客户端」
 		// 的异常形态，这里没有任何东西需要排查。
 		return ScriptRevokeNotice{
-			Level:   ScriptNoticeInfo,
-			Reason:  in.RevokedReason,
-			Message: "远程自毁指令已下达：客户端将在下一次心跳时删除自身痕迹并退出。",
+			Level:      ScriptNoticeInfo,
+			Reason:     in.RevokedReason,
+			Message:    "远程自毁指令已发出，客户端尚未确认；执行结果以客户端实际状态为准。",
+			RequestKey: in.RequestKey,
 		}
 	default:
 		// 历史遗留行或本端未识别的新值：如实说「已撤销」，不猜原因。

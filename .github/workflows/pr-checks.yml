@@ -168,21 +168,26 @@ jobs:
         with:
           node-version: '22.23.1'
           package-manager-cache: false
-      - name: 审计锁定依赖并按策略判定结果
+      - name: 审计生产依赖并报告开发依赖风险
         run: |
           mkdir -p ../ci-output
-          set +e
-          npm audit --json --registry https://registry.npmjs.org > ../ci-output/npm-audit.json
-          audit_status=$?
-          set -e
-          node ../scripts/ci/check-audit.cjs ../ci-output/npm-audit.json --npm-exit "$audit_status" --policy ../scripts/ci/audit-policy.json
+          prod_status=0
+          full_status=0
+          npm audit --json --omit=dev --registry https://registry.npmjs.org > ../ci-output/npm-audit-production.json || prod_status=$?
+          npm audit --json --include=dev --registry https://registry.npmjs.org > ../ci-output/npm-audit.json || full_status=$?
+          node ../scripts/ci/check-audit.cjs \
+            --production ../ci-output/npm-audit-production.json "$prod_status" \
+            --full ../ci-output/npm-audit.json "$full_status" \
+            --policy ../scripts/ci/audit-policy.json
       - name: 上传依赖审计报告
         id: upload_audit
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: dependency-audit
-          path: ci-output/npm-audit.json
+          path: |
+            ci-output/npm-audit.json
+            ci-output/npm-audit-production.json
           if-no-files-found: error
           retention-days: 7
 
@@ -247,7 +252,7 @@ jobs:
             echo '| --- | --- | --- |'
             printf '| 前端构建与回归检查 | %s | 代码规范、单元与组件测试、Vue 编译、生产构建、资源体积 |\n' "$(result_label "$FRONTEND_RESULT")"
             printf '| 后端构建与集成检查 | %s | Go 编译、静态检查、离线短测试、核心包竞态检测，及 SVG、解析代理、系统指标、HTTP 接口和服务启动集成 |\n' "$(result_label "$BACKEND_RESULT")"
-            printf '| 前端依赖安全审计 | %s | 按仓库审计策略检查 npm 锁定依赖 |\n' "$(result_label "$AUDIT_RESULT")"
+            printf '| 前端依赖安全审计 | %s | 生产依赖高危或严重漏洞阻止通过，开发依赖仅警告 |\n' "$(result_label "$AUDIT_RESULT")"
             if [[ "$BACKEND_RESULT" == skipped && "$FRONTEND_RESULT" != success ]]; then
               echo
               echo '后端需要本次前端构建产物。前端检查未通过，后端已跳过。'
@@ -258,7 +263,7 @@ jobs:
             artifact_link '前端构建产物' "$FRONTEND_ARTIFACT_URL"
             artifact_link 'HTTP 冒烟测试报告' "$SMOKE_ARTIFACT_URL"
             artifact_link 'S04 启动集成测试结果' "$S04_ARTIFACT_URL"
-            artifact_link 'npm 依赖审计报告' "$AUDIT_ARTIFACT_URL"
+            artifact_link 'npm 生产依赖与全量审计报告' "$AUDIT_ARTIFACT_URL"
             echo
             echo '已上传的产物保留 7 天。'
           } >> "$GITHUB_STEP_SUMMARY"

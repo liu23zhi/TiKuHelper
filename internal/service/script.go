@@ -832,6 +832,7 @@ func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 			RevokedReason: session.RevokedReason,
 			ExpiresAt:     session.ExpiresAt,
 			Now:           now,
+			RequestKey:    fmt.Sprintf("session-%d", session.ID),
 		})
 		if notice.Level == ScriptNoticeNone {
 			continue

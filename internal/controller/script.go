@@ -431,11 +431,17 @@ func DestroyAllScriptClients(c *gin.Context) {
 func scriptDestructResponse(result service.ScriptDestructResult) gin.H {
 	if result.Destroyed > 0 {
 		return gin.H{
-			"scope": result.Scope, "destroyed": result.Destroyed,
-			"message": fmt.Sprintf("已向 %d 个在线客户端下达自毁指令；客户端将在下一次心跳时删除自身痕迹并退出。", result.Destroyed),
+			"scope": result.Scope, "destroyed": result.Destroyed, "pending": result.Pending,
+			"message": fmt.Sprintf("已向 %d 个在线客户端发出自毁指令，等待客户端处理；执行结果以客户端实际状态为准。", result.Destroyed),
 		}
 	}
-	return gin.H{"scope": result.Scope, "destroyed": 0, "message": "当前没有需要销毁的在线客户端。"}
+	if result.Pending > 0 {
+		return gin.H{
+			"scope": result.Scope, "destroyed": 0, "pending": result.Pending,
+			"message": fmt.Sprintf("已有 %d 个客户端待处理本次自毁指令，不重复下达。", result.Pending),
+		}
+	}
+	return gin.H{"scope": result.Scope, "destroyed": 0, "pending": 0, "message": "当前没有需要销毁的在线客户端。"}
 }
 
 func UpdateScript(c *gin.Context) {

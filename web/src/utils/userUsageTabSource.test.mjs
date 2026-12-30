@@ -76,10 +76,11 @@ test('recharge flow is untouched by the tab refactor (regression gate)', async (
   // 逐条搬进来。它们全部落在**充值 pane 内部** —— 如果重构把充值内容
   // 挪到 pane 外或删掉，这里会红。
   assert.match(rechargeBody, /ConsolePanel title="账户余额与充值"/)
-  assert.match(rechargeBody, /v-for="amount in rechargeQuickAmounts"/)
+  assert.match(rechargeBody, /v-for="item in rechargeQuickAmounts"/)
   assert.match(rechargeBody, /class="recharge-quick-amounts"/)
   assert.match(rechargeBody, /class="payment-method-grid"/)
-  assert.match(rechargeBody, /@click="applyRechargeQuickAmount\(amount\)"/)
+  assert.match(rechargeBody, /@click="applyRechargeQuickAmount\(item\.amount\)"/)
+  assert.match(rechargeBody, /<RechargeQuickBonusBadge/)
   assert.match(rechargeBody, /@click="handleCreateRechargeOrder"/)
   assert.match(rechargeBody, /:loading="rechargeSubmitting"/)
   assert.match(rechargeBody, /@click="selectPaymentMethod\(method.id\)"/)
@@ -90,8 +91,9 @@ test('recharge flow is untouched by the tab refactor (regression gate)', async (
   assert.match(rechargeBody, /@change="handleTableChange"/)
   assert.match(rechargeBody, /handleShowFeeDetail\(record\)/)
 
-  // 快捷金额数组定义在 <script> 里，不在模板 —— 单独按全文断言。
-  assert.match(source, /const rechargeQuickAmounts = \[10, 20, 50, 100, 200, 500\]/)
+  // 快捷金额改由「等级与充值阶梯」下发并按默认六档回退，联动充值阶梯赠送标签。
+  assert.match(source, /const rechargeQuickAmounts = ref\(normalizeServerRechargeQuickAmountOptions\(undefined\)\)/)
+  assert.match(source, /hasOwnProperty\.call\(res\.data, 'rechargeQuickAmounts'\)/)
 
   // 这些充值方法必须**一个都没少**，且仍是可调用的方法定义。
   for (const method of ['handleRefreshAll', 'handleLoadBillingRecords', 'handleLoadPaymentMethods', 'handleCreateRechargeOrder', 'applyRechargeQuickAmount', 'selectPaymentMethod', 'handleTableChange']) {

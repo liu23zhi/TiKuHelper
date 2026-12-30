@@ -36,7 +36,7 @@ const KNOWN_REASON_HINTS = new Map([
  * @returns {{visible: boolean, level: string, reason: string, message: string, hint: string}}
  */
 export function normalizeScriptRevokeNotice(raw) {
-  const hidden = { visible: false, level: SCRIPT_NOTICE_NONE, reason: '', message: '', hint: '' };
+  const hidden = { visible: false, level: SCRIPT_NOTICE_NONE, reason: '', message: '', hint: '', requestKey: '' };
   if (!raw || typeof raw !== 'object') return hidden;
 
   const level = typeof raw.level === 'string' ? raw.level.trim() : '';
@@ -46,6 +46,7 @@ export function normalizeScriptRevokeNotice(raw) {
 
   const reason = typeof raw.reason === 'string' ? raw.reason.trim() : '';
   const message = typeof raw.message === 'string' ? raw.message.trim() : '';
+  const requestKey = typeof raw.requestKey === 'string' ? raw.requestKey.trim() : '';
 
   // 已知级别只放行 info / warning；其它值降级为 info（可见但不用警示色）。
   const safeLevel = level === SCRIPT_NOTICE_WARNING ? SCRIPT_NOTICE_WARNING : SCRIPT_NOTICE_INFO;
@@ -57,6 +58,7 @@ export function normalizeScriptRevokeNotice(raw) {
     // 后端没给文案时给一句兜底，避免出现「有个空提示条」。
     message: message || '本次答题令牌已撤销。',
     hint: KNOWN_REASON_HINTS.get(reason) || '',
+    requestKey,
   };
 }
 
@@ -84,6 +86,7 @@ export function collectScriptRevokeNotices(items) {
       reason: notice.reason,
       message: notice.message,
       hint: notice.hint,
+      requestKey: notice.requestKey,
     });
   }
   // warning 排前面：那是唯一需要用户行动的形态，不能埋在一堆 info 中间。
@@ -95,4 +98,18 @@ export function collectScriptRevokeNotices(items) {
 /** 聚合用的 ant-design-vue alert 类型。warning→warning，其余→info。 */
 export function scriptNoticeAlertType(level) {
   return level === SCRIPT_NOTICE_WARNING ? 'warning' : 'info';
+}
+
+/** 一次通知的稳定身份：同一脚本、同一次远程请求；后续请求必须有不同标识。 */
+export function scriptNoticeIdentity(notice) {
+  if (!notice || typeof notice !== 'object') return '';
+  const request = typeof notice.requestKey === 'string' ? notice.requestKey.trim() : '';
+  return `${Number(notice.scriptId) || 0}:${request || notice.reason || 'unknown'}`;
+}
+
+/** 纯过滤层：关闭只影响指定请求，不吞掉同一脚本后续新产生的请求。 */
+export function filterDismissedScriptNotices(notices, dismissedKeys) {
+  if (!Array.isArray(notices)) return [];
+  const dismissed = dismissedKeys instanceof Set ? dismissedKeys : new Set(Array.isArray(dismissedKeys) ? dismissedKeys : []);
+  return notices.filter((notice) => !dismissed.has(scriptNoticeIdentity(notice)));
 }

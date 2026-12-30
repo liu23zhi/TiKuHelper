@@ -22,7 +22,10 @@ test('both script pages expose per-row client destruction', async () => {
   // 操作列的行内销毁按钮 + 确认弹层（自毁是删除别人机器上痕迹的操作，必须确认）。
   assert.match(page, /data-script-destroy-row/)
   assert.match(page, /handleDestroyClients/)
-  assert.match(page, /销毁使用该脚本激活的客户端/)
+  assert.match(page, /向使用该脚本激活的在线客户端发出自毁指令/)
+  assert.match(page, /客户端只接受激活时绑定的源/)
+  assert.match(page, /dismissRevokeNotice/)
+  assert.match(page, /filterDismissedScriptNotices/)
   // 一键销毁按钮也在同一页：它按 isAdmin 视图切换范围与文案。
   assert.match(page, /data-script-destroy-all/)
   assert.match(page, /handleDestroyAllClients/)

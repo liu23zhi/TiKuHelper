@@ -11,6 +11,7 @@ test('PR checks run for pull requests and manual dispatch, never privileged targ
  assert.ok(Object.hasOwn(flow.on,'pull_request'))
  assert.ok(Object.hasOwn(flow.on,'workflow_dispatch'))
  assert.ok(!Object.hasOwn(flow.on,'pull_request_target'))
+ assert.ok(!Object.hasOwn(flow.on,'schedule'))
 })
 test('PR workflow grants read-only repository access',()=>{
  const flow=workflow()
@@ -79,11 +80,18 @@ test('PR summary receives every check result and links to uploaded artifacts',()
   assert.ok(Object.values(step.env).some(value=>value.includes(`needs.${jobId}.outputs.${output[0]}`)),artifact)
  }
 })
-test('dependency audit has an explicit checked policy rather than swallowed failures',()=>{
- const flow=workflow(),cmd=commands(flow.jobs.audit)
- assert.ok(cmd.includes('npm audit --json'))
- assert.ok(cmd.includes('check-audit'))
+test('dependency audit checks both npm statuses and keeps both reports',()=>{
+ const job=workflow().jobs.audit,cmd=commands(job)
+ assert.match(cmd,/npm audit --json --omit=dev .*npm-audit-production\.json \|\| prod_status=\$\?/)
+ assert.match(cmd,/npm audit --json --include=dev .*npm-audit\.json \|\| full_status=\$\?/)
+ assert.ok(cmd.includes('node ../scripts/ci/check-audit.cjs'))
+ assert.ok(cmd.includes('--production ../ci-output/npm-audit-production.json "$prod_status"'))
+ assert.ok(cmd.includes('--full ../ci-output/npm-audit.json "$full_status"'))
+ assert.ok(cmd.includes('--policy ../scripts/ci/audit-policy.json'))
  assert.ok(!cmd.includes('|| true'))
+ const upload=job.steps.find(s=>s.with?.name==='dependency-audit')
+ assert.equal(upload.if,'always()')
+ assert.deepEqual(upload.with.path.trim().split(/\r?\n/).sort(),['ci-output/npm-audit-production.json','ci-output/npm-audit.json'])
 })
 test('PR checks do not read deployment secrets or publish images',()=>{
  const flow=workflow(),source=JSON.stringify(flow)

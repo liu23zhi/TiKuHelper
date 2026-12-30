@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import closing, redirect_stderr
+from contextlib import closing, nullcontext, redirect_stderr
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -27,7 +27,7 @@ from migration.adapters.catalog import (
 )
 from migration.outbox import check_target_permissions, create_queue, install_outbox, target_trigger_admin
 from migration.schema import MANIFEST, manifest, storage_type, validate
-from migration.transfer import check_table, compare, convert, migrate, next_id, preflight, rows
+from migration.transfer import analyze_postgres_tables, check_table, compare, convert, migrate, next_id, preflight, rows
 
 
 class TransferTests(unittest.TestCase):
@@ -509,3 +509,128 @@ api:
         with connect(dest) as out:
             self.assertEqual(out.scalar("SELECT browser_id FROM client_run_logs WHERE launch_id='launch-1'"), long_browser_id)
             self.assertEqual(out.scalar("SELECT hta_http FROM script_exchange_tokens WHERE script_id=1"), 1)
+
+    def test_analyze_postgres_tables_runs_autocommit_per_table_and_skips_other_drivers(self):
+        executed = []
+
+        class FakePG:
+            def __init__(self):
+                self.committed = 0
+
+            def finish(self, commit=False):
+                if commit:
+                    self.committed += 1
+
+            def quote(self, name):
+                return f'"{name}"'
+
+            def run(self, sql):
+                executed.append(sql)
+                return []
+
+        fake_pg = FakePG()
+        pg_target = Connection.parse("postgresql://app:secret@127.0.0.1:5432/tiku")
+        with (
+            patch("migration.transfer.connect", return_value=nullcontext(fake_pg)) as mock_connect,
+            redirect_stderr(StringIO()) as err,
+        ):
+            count = analyze_postgres_tables(pg_target, ["users", "billing_records", "users", "tiku_index_changes"])
+
+        self.assertEqual(count, 3)
+        self.assertEqual(fake_pg.committed, 1)
+        mock_connect.assert_called_once_with(pg_target, readonly=False)
+        self.assertEqual(
+            executed,
+            ['ANALYZE "billing_records"', 'ANALYZE "tiku_index_changes"', 'ANALYZE "users"'],
+        )
+        self.assertIn("已刷新 PostgreSQL 优化器统计信息（3 张表", err.getvalue())
+
+        for other in (
+            Connection("sqlite", str(self.dir / "noop.db")),
+            Connection.parse("mysql://app:secret@127.0.0.1:3306/tiku"),
+        ):
+            with patch("migration.transfer.connect") as mock_connect:
+                self.assertEqual(analyze_postgres_tables(other, ["users"]), 0)
+                mock_connect.assert_not_called()
+
+    def test_migrate_triggers_postgres_analyze_after_verify_and_tolerates_analyze_error(self):
+        events = []
+        owned_seen = []
+
+        class FakePGDest:
+            kind = "postgres"
+            param = "%s"
+
+            def __init__(self, spec):
+                self.spec = spec
+                self.raw = self
+
+            def quote(self, name):
+                return f'"{name}"'
+
+            def run(self, sql, values=()):
+                events.append(("sql", sql))
+                return []
+
+            def finish(self, commit=False):
+                events.append(("finish", commit))
+
+        pg_target = Connection.parse("postgresql://app:secret@127.0.0.1:5432/tiku")
+        mini_table = manifest()["users"]
+
+        class MiniPlan:
+            tables = {"users": mini_table}
+            defaults = {}
+
+        def fake_connect(spec, readonly=True, install=False):
+            return nullcontext(FakePGDest(spec))
+
+        def fake_write(source, dest, table, physical, size, started, plan, padding):
+            owned_seen.append(physical)
+            owned_seen.append(physical + "_id_seq")
+
+        def fake_compare(source, dest, names, size, **kwargs):
+            events.append(("compare", sorted(names.keys())))
+            return {"users": {"rows": 1, "mode": "full", "reconciled": ["balance", "gift_balance"]}}
+
+        def fake_analyze(target, table_names):
+            events.append(("analyze", target.driver, sorted(table_names)))
+            return len(table_names)
+
+        with (
+            connect(self.source) as src,
+            patch("migration.transfer.connect", side_effect=fake_connect),
+            patch("migration.transfer.empty_destination"),
+            patch("migration.transfer.ddl", return_value=[]),
+            patch("migration.transfer.write_table", side_effect=fake_write),
+            patch("migration.transfer.list_objects", side_effect=lambda dest: set(owned_seen)),
+            patch("migration.transfer.create_queue"),
+            patch("migration.transfer.install_outbox"),
+            patch("migration.transfer.compare", side_effect=fake_compare),
+            patch("migration.transfer.analyze_postgres_tables", side_effect=fake_analyze),
+        ):
+            report = migrate(src, pg_target, 500, plan=MiniPlan())
+
+        self.assertEqual(report["users"]["rows"], 1)
+        milestones = [e[0] for e in events if e[0] in ("compare", "finish", "analyze")]
+        self.assertEqual(milestones, ["compare", "finish", "compare", "analyze"])
+        self.assertEqual(events[-1], ("analyze", "postgres", ["tiku_index_changes", "users"]))
+
+        owned_seen.clear()
+        with (
+            connect(self.source) as src,
+            patch("migration.transfer.connect", side_effect=fake_connect),
+            patch("migration.transfer.empty_destination"),
+            patch("migration.transfer.ddl", return_value=[]),
+            patch("migration.transfer.write_table", side_effect=fake_write),
+            patch("migration.transfer.list_objects", side_effect=lambda dest: set(owned_seen)),
+            patch("migration.transfer.create_queue"),
+            patch("migration.transfer.install_outbox"),
+            patch("migration.transfer.compare", side_effect=fake_compare),
+            patch("migration.transfer.analyze_postgres_tables", side_effect=RuntimeError("boom")),
+            redirect_stderr(StringIO()) as err,
+        ):
+            report_after_warn = migrate(src, pg_target, 500, plan=MiniPlan())
+
+        self.assertEqual(report_after_warn["users"]["rows"], 1)
+        self.assertIn("刷新 PostgreSQL 统计信息失败", err.getvalue())

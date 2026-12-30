@@ -632,6 +632,16 @@ api:
         if tgt == "sqlite" and Path(target.removeprefix("sqlite:")).exists():
             raise AssertionError("只读检查创建了目标文件")
         cli(work, "migrate", source, target, *options, "--yes")
+        if tgt == "postgres":
+            with connect(Connection.parse(target)) as db:
+                analyzed = db.scalar(
+                    "SELECT COUNT(*) FROM pg_stat_user_tables "
+                    "WHERE schemaname = current_schema() "
+                    "AND relname IN ('users', 'billing_records', 'tiku_index_changes') "
+                    "AND last_analyze IS NOT NULL"
+                )
+                if analyzed != 3:
+                    raise AssertionError(f"PostgreSQL 迁移完成后未刷新统计信息，仅 {analyzed}/3 张核心表有 last_analyze")
         report = cli(work, "verify", source, target, *options)
         check_published_outbox(target)
         duplicate = cli(work, "migrate", source, target, *options, "--yes", expect=2)

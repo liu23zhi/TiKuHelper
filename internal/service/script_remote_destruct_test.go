@@ -34,7 +34,7 @@ func TestScriptRemoteDestructRevokesAndDirectsClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Scope != entity.ScriptDestructScopeScript || result.Destroyed != 1 {
+	if result.Scope != entity.ScriptDestructScopeScript || result.Destroyed != 1 || result.Pending != 1 {
 		t.Fatalf("expected one directed client, got %+v", result)
 	}
 
@@ -66,10 +66,10 @@ func TestScriptRemoteDestructRevokesAndDirectsClient(t *testing.T) {
 		t.Fatalf("wrong identity must not receive the directive, got %v", err)
 	}
 
-	// 完成自毁后（客户端已删）再次销毁：0 也可以是成功 —— 没有在线客户端就没有对象。
+	// 重复下达不能假装又发给了一个客户端；应报告已有待处理请求。
 	again, err := RequestScriptClientDestructionWithDB(db, owner, item.ID, entity.ScriptDestructScopeScript)
-	if err != nil || again.Destroyed != 0 {
-		t.Fatalf("second destruction must report zero clients, got %+v err=%v", again, err)
+	if err != nil || again.Destroyed != 0 || again.Pending != 1 {
+		t.Fatalf("second destruction must report the existing pending request, got %+v err=%v", again, err)
 	}
 }
 
