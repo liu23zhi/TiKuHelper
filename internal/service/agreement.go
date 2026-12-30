@@ -194,11 +194,20 @@ func (s AgreementStore) Enroll() (entity.AgreementDevice, string, error) {
 		}
 		secret := "agd_" + base64.RawURLEncoding.EncodeToString(raw[:])
 		d := entity.AgreementDevice{ID: id.String(), SecretHash: agreementDigest(secret), ClientKind: scopeKind(s.Scope)}
-		err = insert.Create(&d).Error
-		if err == nil {
-			return d, secret, nil
+		write := insert
+		// Avoid aborting an enclosing PostgreSQL transaction on an ID collision.
+		// A conflict on the proof hash must still fail immediately.
+		if write.Dialector.Name() == "postgres" {
+			write = write.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true})
 		}
-		if !agreementEnrollmentIDCollision(err) {
+		result := write.Create(&d)
+		err = result.Error
+		if err == nil {
+			if write.Dialector.Name() != "postgres" || result.RowsAffected == 1 {
+				return d, secret, nil
+			}
+			err = gorm.ErrDuplicatedKey
+		} else if !agreementEnrollmentIDCollision(err) {
 			return entity.AgreementDevice{}, "", err
 		}
 		if attempt != 0 {

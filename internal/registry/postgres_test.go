@@ -90,3 +90,22 @@ func TestPostgresBootstrapAndLogin(t *testing.T) {
 		resetRegistryDBState(t)
 	}
 }
+
+// A minimal database for migration tests that must start before full bootstrap.
+func newPostgresMigrationTestDB(t *testing.T, models ...any) *gorm.DB {
+	t.Helper()
+	usePostgresTestSchema(t)
+	db, err := gorm.Open(newPostgresDialector(os.Getenv("SQL_DSN")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pool.Close() })
+	if err := db.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}

@@ -336,6 +336,50 @@ func TestGetQuestionsAuditLogStoresUsername(t *testing.T) {
 	}
 }
 
+func TestPostgresQuestionImportSequence(t *testing.T) {
+	withPostgresController(t, func(t *testing.T, db *gorm.DB, _ *url.URL) {
+		row := func(id int32, title string) *entity.Tiku {
+			return &entity.Tiku{ID: id, Question: title, Options: "[]", Answer: "[]", CourseName: "数学"}
+		}
+		checkImport := func(explicit, next int32) {
+			t.Helper()
+			manual := row(explicit, fmt.Sprintf("指定题号 %d", explicit))
+			auto := row(0, fmt.Sprintf("自动题号 %d", next))
+			result, err := importQuestionsWithOverwrite([]*entity.Tiku{manual, auto}, false, false)
+			if err != nil || result.Created != 2 || manual.ID != explicit || auto.ID != next {
+				t.Fatalf("import (%d,%d) returned (%d,%d), created=%d, err=%v", explicit, next, manual.ID, auto.ID, result.Created, err)
+			}
+		}
+		checkImport(1, 2)
+		checkImport(9, 10)
+		if err := db.Exec("SELECT setval(pg_get_serial_sequence('tiku','id'), 101, false)").Error; err != nil {
+			t.Fatal(err)
+		}
+		checkImport(8, 101)
+		// A rejected explicit insert must not poison an enclosing transaction.
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			dao.SetDefault(tx)
+			defer dao.SetDefault(db)
+			if err := createQuestionRow(row(9, "重复题号")); err == nil {
+				t.Fatal("duplicate question ID was accepted")
+			}
+			return tx.Exec("SELECT 1").Error
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("ALTER TABLE tiku ALTER COLUMN id DROP DEFAULT").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("ALTER SEQUENCE tiku_id_seq OWNED BY NONE").Error; err != nil {
+			t.Fatal(err)
+		}
+		legacy := row(301, "无自增序列的旧题库")
+		if err := createQuestionRow(legacy); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestImportQuestionsDryRunReturnsExistingIDs(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db := newTikuControllerTestDB(t)

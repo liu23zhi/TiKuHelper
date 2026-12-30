@@ -2,12 +2,14 @@ package registry
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -108,7 +110,7 @@ func backfillTikuHashWithoutPlat(db *gorm.DB) error {
 			if err := db.Table(entity.TableNameTiku).
 				Where("id = ?", row.ID).
 				Update("hash", expected).Error; err != nil {
-				if isUniqueConstraintViolation(err) {
+				if isTikuHashConflict(err) {
 					// 与同 course_name 的已有行撞唯一键：保留原 hash，跳过该行。
 					skipped++
 					continue
@@ -125,13 +127,14 @@ func backfillTikuHashWithoutPlat(db *gorm.DB) error {
 	return nil
 }
 
-// isUniqueConstraintViolation 判断数据库错误是否是唯一键冲突。
-//
-// 覆盖 SQLite（UNIQUE constraint failed / 2067）与 MySQL（Duplicate entry / 1062）。
-// GORM 只在开启 TranslateError 时才返回 ErrDuplicatedKey，本项目没开，因此按文本判断。
-func isUniqueConstraintViolation(err error) bool {
+// PostgreSQL 按原生错误码和索引识别题目冲突，不能把其他约束错误误记为回填完成。
+func isTikuHashConflict(err error) bool {
 	if err == nil {
 		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505" && pgErr.TableName == entity.TableNameTiku && pgErr.ConstraintName == "hash_course_idx"
 	}
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{"unique constraint failed", "duplicate entry", "sqlite_constraint_unique"} {

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -78,6 +79,58 @@ func TestUserListKeepsWalletBalancesWhenEscrowIsUnavailable(t *testing.T) {
 	if _, exists := payload.Data[0]["scriptEscrowBalance"]; exists {
 		t.Fatalf("unavailable escrow must not be represented as zero: %+v", payload.Data[0])
 	}
+}
+
+func TestPostgresUserListFallback(t *testing.T) {
+	withPostgresController(t, func(t *testing.T, db *gorm.DB, _ *url.URL) {
+		admin := entity.User{ID: 1, Role: "admin"}
+		user := seedControllerUser(t, db, 0, "pg-list-owner", "user")
+		if err := db.Model(&user).Updates(map[string]any{"balance": 23.5, "gift_balance": 2.5}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&entity.ScriptEscrow{ScriptID: 1, UserID: user.ID, AvailableMicros: 1234567, Revision: 1}).Error; err != nil {
+			t.Fatal(err)
+		}
+		read := func(status string) map[string]any {
+			t.Helper()
+			page := readUserListBalances(t, admin, "role=user&keyword=PG-list&status="+status)
+			if page.Total != 1 || len(page.Data) != 1 {
+				t.Fatalf("expected exactly one %s account, got %d", status, page.Total)
+			}
+			row := page.Data[0]
+			if row["status"] != status || row["balance"] != 23.5 || row["giftBalance"] != 2.5 {
+				t.Fatal("user status or wallet balances changed")
+			}
+			return row
+		}
+		if read("enabled")["scriptEscrowBalance"] != "1.234567" {
+			t.Fatal("expected the available escrow amount")
+		}
+		if err := db.Exec("ALTER TABLE script_escrows RENAME TO unavailable_escrows").Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := read("enabled")["scriptEscrowBalance"]; ok {
+			t.Fatal("unavailable escrow must be omitted")
+		}
+		if err := db.Model(&user).Update("status", "banned").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec("ALTER TABLE user_bans RENAME TO unavailable_bans").Error; err != nil {
+			t.Fatal(err)
+		}
+		if read("banned")["banned"] != true {
+			t.Fatal("legacy account ban was lost")
+		}
+		// A malformed ban table must fail the read, never look like an absent one.
+		if err := db.Exec("CREATE TABLE user_bans (user_id integer)").Error; err != nil {
+			t.Fatal(err)
+		}
+		ctx, response := newUserListTestContext(&admin, "role=user")
+		UserList(ctx)
+		if response.Code == http.StatusOK {
+			t.Fatal("unreadable ban state was accepted")
+		}
+	})
 }
 
 func TestUserListDoesNotPresentInvalidEscrowAsConfirmed(t *testing.T) {
