@@ -13,6 +13,8 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      args:
+        VUE_APP_SOURCE_REVISION: "${VUE_APP_SOURCE_REVISION:-}"
     container_name: tikuhelper
     restart: unless-stopped
     # 网关停止时先等待 Nginx 和 Go 排空请求，再结束容器。

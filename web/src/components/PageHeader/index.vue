@@ -3,7 +3,7 @@
     <div class="brand">
       <ReadOutlined aria-hidden="true" />
       <span class="brand-text">{{ siteName }}</span>
-      <span class="source-version" :title="sourceRevision" aria-label="源码版本">{{ sourceRevision.slice(0, 8) }}</span>
+      <span v-if="sourceRevision" class="source-version" :title="sourceRevision" aria-label="源码版本">{{ sourceRevision.slice(0, 8) }}</span>
     </div>
     <div class="actions">
       <ThemeControl />
@@ -41,6 +41,7 @@ export default defineComponent({
     }
   },
   setup() {
+    const sourceRevision = (process.env.VUE_APP_SOURCE_REVISION || '').trim()
     const router = useRouter()
     const logoutOut = async () => {
       const revision = getCurrentSessionRevision()
@@ -54,7 +55,7 @@ export default defineComponent({
     }
     return {
       siteName,
-      sourceRevision: process.env.VUE_APP_SOURCE_REVISION || 'development',
+      sourceRevision: /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(sourceRevision) ? sourceRevision : '',
       logoutOut
     }
   },

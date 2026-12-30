@@ -84,7 +84,13 @@ if ($SkipBuild) {
         Sort-Object LastWriteTimeUtc -Descending |
         Select-Object -First 1
     if ($newest -and $newest.LastWriteTimeUtc -le $builtAt) {
-        $needsBuild = $false
+        # 纯后端提交不会更新 web 源文件时间，但页头仍须标记当前提交。
+        $revisionScript = Join-Path $webDir 'scripts/source-revision.cjs'
+        $expectedRevision = [string](& node $revisionScript)
+        if ($LASTEXITCODE -ne 0) { Fail '读取前端源码提交号失败' }
+        $cachedHtml = Get-Content (Join-Path $webDist 'index.html') -Raw
+        $cachedRevision = [regex]::Match($cachedHtml, 'name="source-revision" content="([a-fA-F0-9]+)"').Groups[1].Value
+        $needsBuild = $expectedRevision -cne $cachedRevision
     }
 }
 

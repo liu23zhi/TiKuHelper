@@ -65,6 +65,8 @@ jobs:
           DOCKER_BUILD_SUMMARY: "false"
         with:
           context: .
+          build-args: |
+            VUE_APP_SOURCE_REVISION=${{ github.sha }}
           file: ${{ env.DOCKER_FILE_PATH }}
           push: true
 

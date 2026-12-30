@@ -45,7 +45,11 @@ jobs:
         name: 安装锁定版本的前端依赖
         run: npm ci
       - name: 构建生产环境前端
+        env:
+          VUE_APP_SOURCE_REVISION: ${{ github.sha }}
         run: npm run build
+      - name: 核对前端源码提交号
+        run: grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
       - name: 检查前端资源体积预算
         run: npm run check:bundle
       - name: 上传前端构建产物
