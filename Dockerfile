@@ -2,7 +2,9 @@ FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6
 
 WORKDIR /build
 COPY ./web .
-RUN npm ci && npm run build
+RUN npm ci
+ARG VUE_APP_SOURCE_REVISION
+RUN npm run build
 
 
 FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS builder2

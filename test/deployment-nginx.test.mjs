@@ -491,6 +491,11 @@ test('production gateway starts a private real backend, preserves admin initiali
       await eventually(() => assert.equal(ready(8061).status, 'ready'), 'private standalone backend readiness', 200);
       assert.equal(ready(8060).status, 'ready');
       assert.equal(ready(8680).status, 'ready');
+      const revision = process.env.TIKU_GATEWAY_TEST_REVISION;
+      if (revision) {
+        const html = exec(['wget', '-qO-', 'http://127.0.0.1:8680/']);
+        assert.ok(html.includes(`name="source-revision" content="${revision}"`), 'image must embed the checked-out commit');
+      }
       const publicRoute = '/api/public/register-status';
       exec(['wget', '-qO-', 'http://127.0.0.1:8060' + publicRoute]);
       assert.ok(!exec(['cat', '/var/log/nginx/access.log']).includes(publicRoute), 'direct request reached Nginx');

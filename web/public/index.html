@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <link rel="icon" href="<%= BASE_URL %>favicon.ico" />
     <script src="<%= BASE_URL %>theme-init.js"></script>
+    <% if (VUE_APP_SOURCE_REVISION) { %><meta name="source-revision" content="<%= VUE_APP_SOURCE_REVISION %>"><% } %>
     <title>题库</title>
   </head>
   <body>

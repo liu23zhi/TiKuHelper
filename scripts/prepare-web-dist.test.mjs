@@ -120,3 +120,30 @@ test('有产物时必须真的同步到 embed 目录，并报告 ok', () => {
     rmSync(fake, { recursive: true, force: true })
   }
 })
+
+test('仅提交号变化时也更新前端，提交号一致时复用已有产物', { skip: process.platform === 'win32' }, () => {
+  const fake = mkdtempSync(join(tmpdir(), 'prepweb-revision-'))
+  try {
+    for (const dir of ['scripts', 'web/scripts', 'web/dist', 'web/node_modules']) {
+      mkdirSync(join(fake, dir), { recursive: true })
+    }
+    const fakeScript = join(fake, 'scripts', 'prepare-web-dist.ps1')
+    writeFileSync(fakeScript, readFileSync(script))
+    writeFileSync(join(fake, 'web/scripts/source-revision.cjs'), readFileSync(join(repoRoot, 'web/scripts/source-revision.cjs')))
+    const html = '<title>题库</title><div id="app"></div><meta name="source-revision" content="REVISION">'
+    writeFileSync(join(fake, 'web/dist/index.html'), html.replace('REVISION', 'a'.repeat(40)))
+    writeFileSync(join(fake, 'npm'), '#!/bin/sh\nset -eu\ntest "$1 $2" = "run build"\nprintf "%s" \''
+      + html.replace('REVISION', 'b'.repeat(40)) + '\' >dist/index.html\n', { mode: 0o755 })
+    for (const expectedBuild of [true, false]) {
+      const r = spawnSync('pwsh', ['-NoProfile', '-File', fakeScript, '-Json'], {
+        cwd: fake, encoding: 'utf8',
+        env: { ...process.env, PATH: fake + ':' + process.env.PATH, VUE_APP_SOURCE_REVISION: 'b'.repeat(40) },
+      })
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      assert.equal(parseJson(r.stdout).built, expectedBuild)
+      assert.equal(readFileSync(join(fake, 'cmd/adapter-service/dist/index.html'), 'utf8'), html.replace('REVISION', 'b'.repeat(40)))
+    }
+  } finally {
+    rmSync(fake, { recursive: true, force: true })
+  }
+})

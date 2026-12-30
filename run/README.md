@@ -12,13 +12,15 @@
 
 ```bash
 docker compose config --quiet
-docker compose build tikuhelper
+VUE_APP_SOURCE_REVISION="$(git rev-parse HEAD)" docker compose build tikuhelper
 docker compose up -d --no-build
 docker compose ps
 docker compose exec -T tikuhelper /app/container-gateway --healthcheck
 ```
 
-构建也可与启动合并为 `docker compose up -d --build`。构建会下载与 amd64 或 arm64 匹配的 Elasticsearch 8.19.26 压缩包并核对 SHA-512。脱机工具由固定的 `linux/amd64` 构建阶段通过 Wine 编译，在 arm64 宿主上构建时需启用 x86-64 模拟（Docker Desktop 默认提供；独立 Buildx 环境需配置 binfmt）。
+页头显示构建提交号的前 8 位，悬停可查看完整值。GitHub Actions、本地 Web 构建和仓库根目录的 `build.sh` 自动读取提交号。直接使用 Compose 时，按上例在构建前传入提交号。无 Git 元数据或构建参数时，标签隐藏。运行中的容器改环境变量不会改变已嵌入的前端。
+
+构建也可与启动合并为 `VUE_APP_SOURCE_REVISION="$(git rev-parse HEAD)" docker compose up -d --build`。构建会下载与 amd64 或 arm64 匹配的 Elasticsearch 8.19.26 压缩包并核对 SHA-512。脱机工具由固定的 `linux/amd64` 构建阶段通过 Wine 编译，在 arm64 宿主上构建时需启用 x86-64 模拟（Docker Desktop 默认提供；独立 Buildx 环境需配置 binfmt）。
 
 4. 新库内置账号为 `admin`，初始密码为 `123456`。首次登录并完成必要的协议流程后，仍使用公开初始密码的管理员可选择「修改并重新登录」或「暂时跳过」。关闭弹窗也会记录已提示。建议在对外开放前完成改密。重启和升级保留已有密码。首次改密时首尾空格也属于密码，按完整输入校验 72 字节上限。
 5. 在「系统设置」确认站点和可信代理，在「默认账号配置」核对调用开关和价格。需要 HTTPS 时将匹配的证书与私钥放入 `nginx/ssl/`，并核对实际域名、证书链和有效期。
