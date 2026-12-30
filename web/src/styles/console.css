@@ -43,6 +43,29 @@ button, input, select, textarea { font-family: inherit; }
 .ant-empty .ant-empty-image { filter: grayscale(1); }
 .ant-tabs .ant-tabs-tab-active .ant-tabs-tab-btn { font-weight: 600; text-shadow: none; }
 .ant-modal .ant-modal-content, .ant-drawer .ant-drawer-content { color: var(--text); }
+.ant-drawer .ant-drawer-content { background: var(--surface); }
+.ant-drawer .ant-drawer-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 16px 20px;
+}
+.ant-drawer .ant-drawer-title { font-weight: 600; color: var(--text); }
+.ant-drawer .ant-drawer-body { background: var(--surface); }
+.ant-drawer .ant-drawer-mask { background: var(--overlay); }
+.ant-drawer-right .ant-drawer-content-wrapper {
+  border-radius: 16px 0 0 16px;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  box-shadow: var(--shadow-2);
+}
+.ant-drawer-right .ant-drawer-content { border-radius: 16px 0 0 16px; }
+.ant-drawer-left .ant-drawer-content-wrapper {
+  border-radius: 0 16px 16px 0;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  box-shadow: var(--shadow-2);
+}
+.ant-drawer-left .ant-drawer-content { border-radius: 0 16px 16px 0; }
 .ant-modal .ant-modal-content { border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-2); }
 .ant-modal .ant-modal-title { font-size: 18px; }
 .ant-modal .ant-modal-header { margin-bottom: 18px; }
@@ -135,6 +158,11 @@ button, input, select, textarea { font-family: inherit; }
   .console-table-shell .ant-table-cell-fix-left-last::after, .console-table-shell .ant-table-cell-fix-right-first::after { display: none; }
 }
 @media (max-width: 640px) {
+  .ant-drawer-right .ant-drawer-content-wrapper,
+  .ant-drawer-right .ant-drawer-content {
+    border-radius: 0;
+    border-left: 0;
+  }
   .console-page :is(.filter-form, .billing-filter-form) .ant-form-item { width: 100%; }
   .console-page :is(.filter-form, .billing-filter-form) .ant-form-item-row { flex-direction: column; align-items: stretch; }
   .console-page :is(.filter-form, .billing-filter-form) .ant-form-item-label { flex: 0 0 auto; max-width: 100%; padding: 0 0 6px; text-align: left; }
