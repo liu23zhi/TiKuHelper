@@ -714,7 +714,15 @@
             <p class="short-address-preview" data-script-short-preview>完整地址：<code>{{ authorizationAddress || '填写后显示完整地址' }}</code></p>
             <p v-if="authorizationReservedError" class="form-error" role="alert">{{ authorizationReservedError }}</p>
           </template>
-          <a-alert v-if="replacingShort" type="warning" show-icon message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
+          <a-alert v-if="replacingShort" type="warning" show-icon class="replace-short-alert" message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
+          <a-alert v-if="replacingShortNoRemainingUses" type="warning" show-icon class="replace-no-uses-alert" data-script-replace-no-uses-alert
+            message="当前短地址已没有剩余使用次数（剩余 0 次）"
+            description="重新生成短地址不会增加使用次数，更换后仍无法启动。如需继续使用，请先在「短命令授权设置」中增加剩余可用次数或开启不限次数。">
+            <template v-if="selectedAuthorization?.status !== 'replacement_required'" #action>
+              <a-button size="small" type="primary" ghost data-script-switch-short-authorization
+                :disabled="authorizationBusy" :onClick="pageEntry.bind(switchReplaceToShortAuthorization)">去增加次数</a-button>
+            </template>
+          </a-alert>
           <template v-else>
           <p v-if="sameShortAddress" class="hint">
             <template v-if="preserveShortSchedule">
@@ -910,6 +918,9 @@ const replaceActiveShort = ref(false)
 const replacingShort = computed(() => shortAuthorizationMode.value === 'short'
   && (replaceActiveShort.value || shortAuthorizationRecord.value?.shortAuthorization?.status === 'replacement_required'))
 const selectedAuthorization = computed(() => shortAuthorizationRecord.value?.[shortAuthorizationMode.value === 'full' ? 'launcherAuthorization' : 'shortAuthorization'])
+const replacingShortNoRemainingUses = computed(() => replacingShort.value
+  && !isScriptRunConsumed(shortAuthorizationRecord.value)
+  && shortAuthorizationNoRemainingUses(selectedAuthorization.value))
 let authorizationWindowKey = 0
 const emptyAuthorizationWindow = () => ({ key: ++authorizationWindowKey, startsAt: '', expiresAt: '' })
 const emptyAuthorizationForm = () => ({ address: '', domainFormat: '', slot: '', durationMode: 'limited', durationMinutes: 5, startMode: 'immediate', startsAt: '', maxUses: 0, remainingUses: 1, unlimited: false, windows: [emptyAuthorizationWindow()] })
@@ -2038,10 +2049,14 @@ async function replaceLink(record, kind, manual = false) {
   if (kind === 'short' && (shortAuthorizationRecord.value !== record || !replacingShort.value || !selectedAuthorizationFormat.value
     || (manual === true && (!authorizationAddress.value || authorizationReservedError.value || authorizationAddress.value === record.shortAuthorization?.address)))) return
   const owns = captureOwner()
+  const shortNoRemainingUses = kind === 'short' && shortAuthorizationNoRemainingUses(record.shortAuthorization)
   if (kind === 'launcher' && record.launcherAuthorization?.status !== 'replacement_required'
     && !window.confirm('原长地址的 PS1 和 HTA 指令将同时失效。短地址、有效期和剩余次数不变。确认重新生成长地址？')) return
+  if (shortNoRemainingUses
+    && !window.confirm('当前短地址已没有剩余使用次数，重新生成不会增加使用次数，更换后仍无法启动。是否仍要重新生成短地址？')) return
   if (!owns()) return
   replacingLink.value = true
+  if (kind === 'short') authorizationError.value = ''
   try {
     const data = { kind, revision: record.linkRevision }
     if (kind === 'short') {
@@ -2050,7 +2065,12 @@ async function replaceLink(record, kind, manual = false) {
     }
     const res = await replaceScriptLink(record.id, data)
     if (!owns()) return
-    if (res.status !== 200) { message.error(res.message || '更换失败，请刷新后重试'); return }
+    if (res?.status !== 200) {
+      const text = res?.data?.message || res?.message || '更换失败，请刷新后重试'
+      if (kind === 'short' && shortAuthorizationRecord.value === record) authorizationError.value = text
+      message.error(text)
+      return
+    }
     if (kind === 'short') closeShortAuthorization(true)
     // Do not keep a revoked command copyable if the follow-up list read fails.
     if (kind === 'short') record.shortAuthorization = null
@@ -2062,8 +2082,15 @@ async function replaceLink(record, kind, manual = false) {
     await loadScripts()
     if (!owns()) return
     if (readError.value) message.warning('地址已更换，请刷新列表后再复制。')
+    else if (shortNoRemainingUses) message.warning('短地址已更换，但当前剩余使用次数为 0，暂不可用；请在「短命令授权设置」中增加次数后再使用。')
     else message.success('已更换，请重新复制。原有效期和使用次数未改变。')
-  } catch { if (owns()) message.error('无法确认更换结果，请刷新核对') }
+  } catch (error) {
+    if (owns()) {
+      const text = error?.response?.data?.message || '无法确认更换结果，请刷新核对'
+      if (kind === 'short' && shortAuthorizationRecord.value === record) authorizationError.value = text
+      message.error(text)
+    }
+  }
   finally { if (owns()) replacingLink.value = false }
 }
 
@@ -2124,6 +2151,12 @@ function copyCommand(record, kind = 'long', format = 'ps1') {
 }
 function shortAuthorizationStatus(status) { return ({ replacement_required: '已暂停，需更换或重新生成', active: '已启用', scheduled: '待生效', paused: '等待下一时段', consumed: '不可再次启动', used: '已使用', exhausted: '次数已用完', expired: '已过期', disabled: '已撤销' })[status] || '未启用' }
 function remainingUses(grant) { return Math.max(0, Number(grant.maxUses) - (Number(grant.usedCount) || 0)) }
+function shortAuthorizationNoRemainingUses(grant) {
+  if (!grant) return false
+  if (grant.status === 'exhausted' || grant.status === 'used') return true
+  const maxUses = Number(grant.maxUses)
+  return Number.isFinite(maxUses) && maxUses > 0 && remainingUses(grant) <= 0
+}
 function authorizationUsesText(grant, short = false) {
   const used = Number(grant?.usedCount) || 0
   if (!(Number(grant?.maxUses) > 0)) return `入口已计 ${used} 次 · 不限次数`
@@ -2182,6 +2215,12 @@ function restoreAuthorizationForm(record) {
   restoreShortAddress(record.shortAuthorization?.address || '')
   if (replaceActiveShort.value) shortAuthorizationForm.slot = ''
   authorizationError.value = ''
+}
+function switchReplaceToShortAuthorization() {
+  const record = shortAuthorizationRecord.value
+  if (!canAct() || authorizationBusy.value || !record || !replacingShort.value || record.shortAuthorization?.status === 'replacement_required') return
+  replaceActiveShort.value = false
+  restoreAuthorizationForm(record)
 }
 function closeShortAuthorization(force = false) {
   if (authorizationBusy.value && force !== true) return
@@ -2674,7 +2713,9 @@ onBeforeUnmount(() => {
 .command-cell { text-align: start; }
 .short-authorization-form, .short-authorization-actions { margin-top: 20px; }
 .short-authorization-result { padding: 16px; border: 1px solid var(--console-border); border-radius: 12px; }
-.consumed-authorization-alert { margin-top: 12px; }
+.consumed-authorization-alert, .replace-no-uses-alert { margin-top: 12px; }
+.replace-short-alert + .replace-no-uses-alert { margin-top: 12px; }
+.short-authorization-form .replace-short-alert:last-child, .short-authorization-form .replace-no-uses-alert:last-child { margin-bottom: 16px; }
 .short-address-slot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .short-address-slot :deep(.ant-input) { flex: 1 1 120px; min-width: 0; }
 .short-address-affix { color: var(--console-muted); font-size: 13px; overflow-wrap: anywhere; }

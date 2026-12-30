@@ -299,13 +299,10 @@ func shortAuthorizationAddressInTx(tx *gorm.DB, script entity.UserScript, input 
 	if input.PreserveSchedule {
 		return "", "", ErrScriptAuthorizationConflict
 	}
-	if err := preservePreviousScriptAddress(tx, script.ShortEntryAddress, scriptAddressShort, script.ID); err != nil {
-		return "", "", err
-	}
 	if address == "" {
 		return allocateScriptShortAddress(tx, script.ID, input)
 	}
-	if err := releaseDeletedShortAddressInTx(tx, key); err != nil {
+	if err := releaseReclaimableShortAddressInTx(tx, script.ID, key); err != nil {
 		return "", "", err
 	}
 	return reserveNewScriptShortAddress(tx, script.ID, address)
@@ -343,6 +340,8 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 			return ErrScriptAuthorizationWindowInvalid
 		}
 		updates := map[string]any{"short_entry_address_key": nil, "short_entry_disabled": !input.Enabled, "short_entry_generation": gorm.Expr("short_entry_generation + 1")}
+		previousAddress := script.ShortEntryAddress
+		var nextAddress string
 		if input.Enabled {
 			if !script.Enabled || script.EscrowClosingAt != nil || normalizeScriptScheme(script.Scheme) != "https" {
 				return ErrScriptNotFound
@@ -358,6 +357,7 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 			if err != nil {
 				return err
 			}
+			nextAddress = address
 			if input.PreserveSchedule {
 				status, _ := storedScriptAuthorizationStatus(script, true, time.Now())
 				if status == "expired" {
@@ -391,6 +391,11 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 		}
 		if changed.RowsAffected != 1 {
 			return ErrScriptAuthorizationConflict
+		}
+		if input.Enabled && previousAddress != "" && nextAddress != "" && nextAddress != previousAddress {
+			if err := releaseOwnedShortAddressInTx(tx, script.ID, previousAddress); err != nil {
+				return err
+			}
 		}
 		if tx.Migrator().HasTable(&entity.ScriptExchangeToken{}) {
 			if err := tx.Model(&entity.ScriptExchangeToken{}).

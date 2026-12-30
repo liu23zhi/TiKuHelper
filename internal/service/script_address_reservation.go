@@ -43,51 +43,109 @@ func BackfillScriptAddressReservationsWithDB(db *gorm.DB) error {
 				return err
 			}
 		}
-		if done {
-			return nil
+		if !done {
+			preserve := func(address string, scriptID int32) error {
+				_, _, key := parseScriptReservedAddress(address)
+				if key == "" {
+					return nil
+				}
+				err := reserveScriptAddress(tx, address, scriptAddressShort, scriptID)
+				if errors.Is(err, ErrScriptShortAddressInUse) {
+					return tx.Model(&entity.ScriptAddressReservation{}).Where("address_key = ?", key).
+						Updates(map[string]any{"script_id": blockedScriptAddressOwnerID, "kind": scriptAddressShort}).Error
+				}
+				return err
+			}
+			var scripts []entity.UserScript
+			result := tx.Select("id", "short_entry_address").Where("deleted_at IS NULL AND short_entry_address <> ''").
+				FindInBatches(&scripts, 500, func(_ *gorm.DB, _ int) error {
+					for _, script := range scripts {
+						if err := preserve(script.ShortEntryAddress, script.ID); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			var tickets []entity.ScriptExchangeToken
+			liveScripts := tx.Model(&entity.UserScript{}).Select("id").Where("deleted_at IS NULL")
+			result = tx.Select("id", "script_id", "launch_address").
+				Where("launch_address <> '' AND script_id IN (?)", liveScripts).
+				FindInBatches(&tickets, 500, func(_ *gorm.DB, _ int) error {
+					for _, ticket := range tickets {
+						if err := preserve(ticket.LaunchAddress, ticket.ScriptID); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.SystemSetting{Key: scriptAddressBackfillKey, Value: "1"}).Error; err != nil {
+				return err
+			}
 		}
-		preserve := func(address string, scriptID int32) error {
-			_, _, key := parseScriptReservedAddress(address)
-			if key == "" {
-				return nil
-			}
-			err := reserveScriptAddress(tx, address, scriptAddressShort, scriptID)
-			if errors.Is(err, ErrScriptShortAddressInUse) {
-				return tx.Model(&entity.ScriptAddressReservation{}).Where("address_key = ?", key).
-					Updates(map[string]any{"script_id": blockedScriptAddressOwnerID, "kind": scriptAddressShort}).Error
-			}
+		return backfillRetiredShortAddressReleaseInTx(tx)
+	})
+}
+
+func backfillRetiredShortAddressReleaseInTx(tx *gorm.DB) error {
+	var lastKey string
+	for {
+		var batch []entity.ScriptAddressReservation
+		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Where("kind = ? AND script_id > 0 AND address_key > ?", scriptAddressShort, lastKey).
+			Order("address_key").Limit(500).Find(&batch).Error; err != nil {
 			return err
 		}
+		if len(batch) == 0 {
+			return nil
+		}
+		lastKey = batch[len(batch)-1].AddressKey
+		idSet := make(map[int32]struct{}, len(batch))
+		ids := make([]int32, 0, len(batch))
+		for _, reservation := range batch {
+			if _, ok := idSet[reservation.ScriptID]; !ok {
+				idSet[reservation.ScriptID] = struct{}{}
+				ids = append(ids, reservation.ScriptID)
+			}
+		}
 		var scripts []entity.UserScript
-		result := tx.Select("id", "short_entry_address").Where("deleted_at IS NULL AND short_entry_address <> ''").
-			FindInBatches(&scripts, 500, func(_ *gorm.DB, _ int) error {
-				for _, script := range scripts {
-					if err := preserve(script.ShortEntryAddress, script.ID); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
-		if result.Error != nil {
-			return result.Error
+		if err := tx.Session(&gorm.Session{NewDB: true}).
+			Select("id", "deleted_at", "short_entry_address").
+			Where("id IN ?", ids).Find(&scripts).Error; err != nil {
+			return err
 		}
-		var tickets []entity.ScriptExchangeToken
-		liveScripts := tx.Model(&entity.UserScript{}).Select("id").Where("deleted_at IS NULL")
-		result = tx.Select("id", "script_id", "launch_address").
-			Where("launch_address <> '' AND script_id IN (?)", liveScripts).
-			FindInBatches(&tickets, 500, func(_ *gorm.DB, _ int) error {
-				for _, ticket := range tickets {
-					if err := preserve(ticket.LaunchAddress, ticket.ScriptID); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
-		if result.Error != nil {
-			return result.Error
+		owners := make(map[int32]entity.UserScript, len(scripts))
+		for _, script := range scripts {
+			owners[script.ID] = script
 		}
-		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&entity.SystemSetting{Key: scriptAddressBackfillKey, Value: "1"}).Error
-	})
+		var staleKeys []string
+		for _, reservation := range batch {
+			owner, ok := owners[reservation.ScriptID]
+			if !ok || owner.DeletedAt != nil {
+				staleKeys = append(staleKeys, reservation.AddressKey)
+				continue
+			}
+			_, _, currentKey := parseScriptReservedAddress(owner.ShortEntryAddress)
+			if currentKey != reservation.AddressKey {
+				staleKeys = append(staleKeys, reservation.AddressKey)
+			}
+		}
+		if len(staleKeys) > 0 {
+			if err := tx.Session(&gorm.Session{NewDB: true}).
+				Where("kind = ? AND script_id > 0 AND address_key IN ?", scriptAddressShort, staleKeys).
+				Delete(&entity.ScriptAddressReservation{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(batch) < 500 {
+			return nil
+		}
+	}
 }
 
 func backfillDeletedScriptAddressReleaseInTx(tx *gorm.DB) error {
@@ -158,6 +216,87 @@ func deletedScriptAddressUpdates(scriptID int32) map[string]any {
 		"short_entry_address_key": nil,
 		"instruction":             "",
 	}
+}
+
+// Release a short-address reservation owned by scriptID when that script
+// switches away to another short address. Blocked rows (owner 0),
+// full-launcher reservations, and other scripts' rows are never touched.
+func releaseOwnedShortAddressInTx(tx *gorm.DB, scriptID int32, address string) error {
+	_, _, key := parseScriptReservedAddress(address)
+	if key == "" || scriptID <= 0 {
+		return nil
+	}
+	return tx.Session(&gorm.Session{NewDB: true}).
+		Where("address_key = ? AND script_id = ? AND kind = ?", key, scriptID, scriptAddressShort).
+		Delete(&entity.ScriptAddressReservation{}).Error
+}
+
+// Reclaim a short-address key if it is held only by a deleted script or a live
+// script whose current short_entry_address has already moved to another
+// address. Blocked reservations (owner 0), full-launcher reservations, and any
+// script's active/current short address stay reserved.
+func releaseReclaimableShortAddressInTx(tx *gorm.DB, requesterScriptID int32, key string) error {
+	if key == "" {
+		return nil
+	}
+	if err := releaseDeletedShortAddressInTx(tx, key); err != nil {
+		return err
+	}
+	fresh := tx.Session(&gorm.Session{NewDB: true})
+	var reservation entity.ScriptAddressReservation
+	err := fresh.Where("address_key = ? AND kind = ?", key, scriptAddressShort).Take(&reservation).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) || reservation.ScriptID <= 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if reservation.ScriptID == requesterScriptID {
+		var owner entity.UserScript
+		if err := fresh.Select("id", "short_entry_address").Where("id = ?", requesterScriptID).Take(&owner).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return fresh.Where("address_key = ? AND script_id = ? AND kind = ?", key, requesterScriptID, scriptAddressShort).
+					Delete(&entity.ScriptAddressReservation{}).Error
+			}
+			return err
+		}
+		_, _, currentKey := parseScriptReservedAddress(owner.ShortEntryAddress)
+		if currentKey != key {
+			return fresh.Where("address_key = ? AND script_id = ? AND kind = ?", key, requesterScriptID, scriptAddressShort).
+				Delete(&entity.ScriptAddressReservation{}).Error
+		}
+		return nil
+	}
+	// Check without locking first so conflicts on another script's current
+	// short address never acquire a cross-row lock.
+	var peek entity.UserScript
+	err = fresh.Select("id", "deleted_at", "short_entry_address").Where("id = ?", reservation.ScriptID).Take(&peek).Error
+	if err == nil && peek.DeletedAt == nil {
+		_, _, currentKey := parseScriptReservedAddress(peek.ShortEntryAddress)
+		if currentKey == key {
+			return nil
+		}
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	var owner entity.UserScript
+	err = fresh.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "deleted_at", "short_entry_address").Where("id = ?", reservation.ScriptID).Take(&owner).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fresh.Where("address_key = ? AND script_id = ? AND kind = ?", key, reservation.ScriptID, scriptAddressShort).
+			Delete(&entity.ScriptAddressReservation{}).Error
+	}
+	if err != nil {
+		return err
+	}
+	if owner.DeletedAt != nil {
+		return releaseDeletedScriptAddressesInTx(tx, owner.ID)
+	}
+	_, _, currentKey := parseScriptReservedAddress(owner.ShortEntryAddress)
+	if currentKey != key {
+		return fresh.Where("address_key = ? AND script_id = ? AND kind = ?", key, owner.ID, scriptAddressShort).
+			Delete(&entity.ScriptAddressReservation{}).Error
+	}
+	return nil
 }
 
 func releaseScriptAddressesInTx(tx *gorm.DB, scriptID int32) error {

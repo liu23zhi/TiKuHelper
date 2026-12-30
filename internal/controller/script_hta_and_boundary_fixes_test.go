@@ -91,8 +91,8 @@ func TestScriptHTALongAndShortHTTPSFlowAndNoCountOnGET(t *testing.T) {
 			}
 			var htaCommand, baseAddress string
 			if strings.HasPrefix(entry, "long-") {
-				if !strings.HasPrefix(item.HTACommand, "mshta https://") || !strings.HasSuffix(item.HTACommand, "/payload.hta") {
-					t.Fatalf("unexpected long htaCommand: %q", item.HTACommand)
+				if item.HTACommand != "mshta "+item.DownloadURL {
+					t.Fatalf("unexpected long htaCommand: %q (downloadURL=%q)", item.HTACommand, item.DownloadURL)
 				}
 				htaCommand = item.HTACommand
 				baseAddress = item.DownloadURL
@@ -107,7 +107,7 @@ func TestScriptHTALongAndShortHTTPSFlowAndNoCountOnGET(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if view.HTACommand != "mshta "+view.Address+"/payload.hta" {
+				if view.HTACommand != "mshta "+view.Address {
 					t.Fatalf("unexpected short htaCommand: %q (addr=%q)", view.HTACommand, view.Address)
 				}
 				htaCommand = view.HTACommand
@@ -116,20 +116,42 @@ func TestScriptHTALongAndShortHTTPSFlowAndNoCountOnGET(t *testing.T) {
 			htaURL := strings.TrimPrefix(htaCommand, "mshta ")
 			router := newHTARouter(db)
 
-			// Step 1: GET .../payload.hta twice -> 200 application/hta, 0 tokens, 0 uses
-			for range 2 {
-				req := httptest.NewRequest(http.MethodGet, htaURL, nil)
+			// Step 1a: GET bare URL with PowerShell UA -> 200 text/plain + Vary: User-Agent, 0 tokens
+			psReq := httptest.NewRequest(http.MethodGet, baseAddress, nil)
+			psReq.RemoteAddr = "127.0.0.1:1234"
+			psReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.19041.1")
+			psRec := httptest.NewRecorder()
+			router.ServeHTTP(psRec, psReq)
+			if psRec.Code != http.StatusOK || psRec.Header().Get("Content-Type") != "text/plain; charset=utf-8" || psRec.Header().Get("Vary") != "User-Agent" {
+				t.Fatalf("PowerShell GET %s = %d ct=%q vary=%q", baseAddress, psRec.Code, psRec.Header().Get("Content-Type"), psRec.Header().Get("Vary"))
+			}
+
+			// Step 1b: GET bare URL with mshta IE/Trident UA (twice) AND legacy /payload.hta fallback -> 200 application/hta, 0 tokens, 0 uses
+			for _, probe := range []struct {
+				url, ua string
+			}{
+				{htaURL, "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1; WOW64; Trident/7.0)"},
+				{htaURL, "Mozilla/5.0 (Windows NT 10.0; WOW64; Trident/7.0; rv:11.0) like Gecko"},
+				{baseAddress + "/payload.hta", ""},
+			} {
+				req := httptest.NewRequest(http.MethodGet, probe.url, nil)
 				req.RemoteAddr = "127.0.0.1:1234"
+				if probe.ua != "" {
+					req.Header.Set("User-Agent", probe.ua)
+				}
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, req)
 				if rec.Code != http.StatusOK {
-					t.Fatalf("GET %s = %d: %s", htaURL, rec.Code, rec.Body.String())
+					t.Fatalf("GET %s (ua=%q) = %d: %s", probe.url, probe.ua, rec.Code, rec.Body.String())
 				}
 				if ct := rec.Header().Get("Content-Type"); ct != "application/hta; charset=utf-8" {
 					t.Fatalf("Content-Type = %q", ct)
 				}
 				if cc := rec.Header().Get("Cache-Control"); cc != "private, no-cache" {
 					t.Fatalf("Cache-Control = %q", cc)
+				}
+				if vary := rec.Header().Get("Vary"); vary != "User-Agent" {
+					t.Fatalf("Vary = %q", vary)
 				}
 				if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 					t.Fatalf("missing nosniff header")
@@ -244,9 +266,15 @@ func TestScriptHTAAllowHTTPZeroDowngradeAndPortGuard(t *testing.T) {
 	httpBase := strings.Replace(item.DownloadURL, "https://", "http://", 1)
 	httpHTA := httpBase + "/payload.hta"
 
-	// With allowHtaHttp=false: plaintext HTTP HTA GET & POST rejected with 404 (not SPA)
+	// With allowHtaHttp=false: plaintext HTTP HTA GET (both /payload.hta and bare mshta UA) & POST rejected with 404 (not SPA)
+	const mshtaUA = "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1; Trident/7.0)"
 	for _, req := range []*http.Request{
 		httptest.NewRequest(http.MethodGet, httpHTA, nil),
+		func() *http.Request {
+			r := httptest.NewRequest(http.MethodGet, httpBase, nil)
+			r.Header.Set("User-Agent", mshtaUA)
+			return r
+		}(),
 		func() *http.Request {
 			r := httptest.NewRequest(http.MethodPost, httpBase, nil)
 			r.Header.Set(service.ScriptStartHeader, service.ScriptStartHeaderValue)
@@ -259,6 +287,14 @@ func TestScriptHTAAllowHTTPZeroDowngradeAndPortGuard(t *testing.T) {
 		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "SPA_FALLBACK") {
 			t.Fatalf("allowHtaHttp=false %s %s = %d %q", req.Method, req.URL.String(), rec.Code, rec.Body.String())
 		}
+	}
+	// Ordinary IE browser visiting an unrelated SPA route over HTTP still receives SPA fallback.
+	ieSpaReq := httptest.NewRequest(http.MethodGet, "http://site.hta.test/login", nil)
+	ieSpaReq.Header.Set("User-Agent", mshtaUA)
+	ieSpaRec := httptest.NewRecorder()
+	router.ServeHTTP(ieSpaRec, ieSpaReq)
+	if ieSpaRec.Code != http.StatusOK || !strings.Contains(ieSpaRec.Body.String(), "SPA_FALLBACK") {
+		t.Fatalf("ordinary IE SPA route got %d %q", ieSpaRec.Code, ieSpaRec.Body.String())
 	}
 
 	// Enable allowHtaHttp=true
@@ -290,15 +326,20 @@ func TestScriptHTAAllowHTTPZeroDowngradeAndPortGuard(t *testing.T) {
 		t.Fatalf("PS1 plaintext POST allowed under allowHtaHttp=true: %d", ps1Rec.Code)
 	}
 
-	// Explicit :80 Host header on plaintext HTTP HTA succeeds across all 4 steps
+	// Explicit :80 Host header on plaintext HTTP HTA succeeds for both bare URL (mshta UA) and legacy /payload.hta
 	parsedHTTP, _ := url.Parse(httpBase)
 	host80 := parsedHTTP.Host + ":80"
-	get80 := httptest.NewRequest(http.MethodGet, "http://"+host80+"/payload.hta", nil)
-	get80.Host = host80
-	rec80 := httptest.NewRecorder()
-	router.ServeHTTP(rec80, get80)
-	if rec80.Code != http.StatusOK || !strings.Contains(rec80.Body.String(), `var START_URL = "`+httpBase+`";`) {
-		t.Fatalf("HTTP :80 GET /payload.hta = %d: %s", rec80.Code, rec80.Body.String())
+	for _, probe := range []struct{ path, ua string }{{"/", mshtaUA}, {"/payload.hta", ""}} {
+		get80 := httptest.NewRequest(http.MethodGet, "http://"+host80+probe.path, nil)
+		get80.Host = host80
+		if probe.ua != "" {
+			get80.Header.Set("User-Agent", probe.ua)
+		}
+		rec80 := httptest.NewRecorder()
+		router.ServeHTTP(rec80, get80)
+		if rec80.Code != http.StatusOK || rec80.Header().Get("Content-Type") != "application/hta; charset=utf-8" || !strings.Contains(rec80.Body.String(), `var START_URL = "`+httpBase+`";`) {
+			t.Fatalf("HTTP :80 GET %s (ua=%q) = %d ct=%q: %s", probe.path, probe.ua, rec80.Code, rec80.Header().Get("Content-Type"), rec80.Body.String())
+		}
 	}
 
 	start80 := httptest.NewRequest(http.MethodPost, "http://"+host80+"/", nil)

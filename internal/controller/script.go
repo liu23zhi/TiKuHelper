@@ -929,12 +929,25 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 	}
 	capability := strings.TrimSpace(c.GetHeader(service.ScriptLauncherHeader))
 	if c.Request.Method == http.MethodGet {
-		if isHTAPath {
+		isHTAByUA := !isHTAPath && capability == "" && service.IsMSHTAUserAgent(c.GetHeader("User-Agent"))
+		if isHTAPath || isHTAByUA {
 			if capability != "" || c.Request.URL.RawPath != "" || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery || service.IsReservedScriptEntryPath(basePath) {
 				return false
 			}
 			allowHTAHTTP := service.AllowHTAHTTPWithDB(db)
 			if plainPublicHTTP && !allowHTAHTTP {
+				if isHTAPath {
+					return false
+				}
+				// Reject matching bare-URL script entries over disallowed plaintext
+				// HTTP with 404 (never leak SPA fallback), while letting unrelated
+				// SPA routes fall through for ordinary IE browsers.
+				if _, err := service.PublicScriptStartAddressWithDB(db, lookupHost, basePath, ""); err != service.ErrScriptNotFound {
+					c.Header("Cache-Control", "no-store")
+					c.Header("Vary", "User-Agent")
+					c.Status(http.StatusNotFound)
+					return true
+				}
 				return false
 			}
 			address, err := service.PublicScriptStartAddressWithDB(db, lookupHost, basePath, "")
@@ -943,6 +956,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 					return false
 				}
 				c.Header("Cache-Control", "no-store")
+				c.Header("Vary", "User-Agent")
 				writeScriptError(c, err, "脚本入口暂不可用")
 				return true
 			}
@@ -959,6 +973,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			}
 			c.Set(logger.ScriptEntryLogKey, true)
 			c.Header("Cache-Control", "private, no-cache")
+			c.Header("Vary", "User-Agent")
 			c.Header("Referrer-Policy", "no-referrer")
 			c.Header("X-Content-Type-Options", "nosniff")
 			c.Data(http.StatusOK, "application/hta; charset=utf-8", []byte(hta))
@@ -970,11 +985,13 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 				return false
 			}
 			c.Header("Cache-Control", "no-store")
+			c.Header("Vary", "User-Agent")
 			writeScriptError(c, err, "脚本入口暂不可用")
 			return true
 		}
 		c.Set(logger.ScriptEntryLogKey, true)
 		c.Header("Cache-Control", "no-store")
+		c.Header("Vary", "User-Agent")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildPublicScriptStart(address, capability)))

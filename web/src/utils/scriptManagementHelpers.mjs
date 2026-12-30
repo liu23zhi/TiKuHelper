@@ -207,8 +207,11 @@ export function buildScriptHTACommand(record = {}, options = {}) {
     ? record.htaCommand
     : (typeof record.launcherAuthorization?.htaCommand === 'string' ? record.launcherAuthorization.htaCommand : '')
   if (!raw || raw.length > 16384) return ''
-  const match = /^mshta (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)*\/payload\.hta$/.exec(raw)
+  const match = /^mshta (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)((?:\/[A-Za-z0-9_~.-]+)*)$/.exec(raw)
   if (!match) return ''
+  const path = match[3] || ''
+  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(path)) return ''
+  if (/\.hta$/i.test(path) && !path.endsWith('/payload.hta')) return ''
   const allowHttp = options?.allowHttp === true
   return match[1] === 'https' || isPrivateScriptHost(match[2]) || allowHttp ? raw : ''
 }
@@ -224,10 +227,9 @@ export function buildScriptShortHTACommand(record = {}, options = {}) {
   if (!match) return ''
   const hta = typeof grant.htaCommand === 'string' ? grant.htaCommand : ''
   if (!hta) return ''
-  const httpsCommand = `mshta https://${match[1]}${match[2]}/payload.hta`
-  if (hta === httpsCommand) return hta
-  const httpCommand = `mshta http://${match[1]}${match[2]}/payload.hta`
-  return allowHttp && hta === httpCommand ? hta : ''
+  const base = `${match[1]}${match[2]}`
+  if (hta === `mshta https://${base}` || hta === `mshta https://${base}/payload.hta`) return hta
+  return allowHttp && (hta === `mshta http://${base}` || hta === `mshta http://${base}/payload.hta`) ? hta : ''
 }
 
 export function buildScriptSavePayload(form = {}) {

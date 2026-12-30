@@ -39,6 +39,7 @@ func TestScriptShortAuthorizationHTTPUsesExplicitOwnerGrantOnly(t *testing.T) {
 	router := gin.New()
 	router.Use(ScriptPublicHostMiddleware)
 	router.PUT("/api/scripts/:id/short-authorization", func(c *gin.Context) { c.Set("user", actor) }, ConfigureScriptShortAuthorization)
+	router.POST("/api/scripts/:id/replace-link", func(c *gin.Context) { c.Set("user", actor) }, ReplaceScriptLink)
 	router.NoRoute(func(c *gin.Context) {
 		if !ScriptPublicPath(c) {
 			c.Status(http.StatusNotFound)
@@ -145,5 +146,47 @@ func TestScriptShortAuthorizationHTTPUsesExplicitOwnerGrantOnly(t *testing.T) {
 			t.Fatal("wrong address, times or counters after updating remaining uses")
 		}
 		submit(input, http.StatusConflict)
+	})
+
+	t.Run("replace and reconfigure release previous short address so a -> aa -> a succeeds over HTTP", func(t *testing.T) {
+		var current entity.UserScript
+		if err := db.First(&current, script.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		replacePath := fmt.Sprintf("/api/scripts/%d/replace-link", script.ID)
+		// Refresh via PUT to get a clean linkRevision and active a.muioi.com entry.
+		res := call(http.MethodPut, "console.test", path, `{"enabled":true,"address":"a.muioi.com","durationMinutes":10,"maxUses":2}`)
+		if res.Code != http.StatusOK {
+			t.Fatalf("reset to a.muioi.com failed: %d %s", res.Code, res.Body.String())
+		}
+		var first service.ScriptShortAuthorizationView
+		if err := json.Unmarshal(res.Body.Bytes(), &first); err != nil {
+			t.Fatal(err)
+		}
+		res = call(http.MethodPost, "console.test", replacePath, fmt.Sprintf(`{"kind":"short","revision":%q,"address":"aa.muioi.com"}`, first.LinkRevision))
+		if res.Code != http.StatusOK {
+			t.Fatalf("replace a -> aa failed: %d %s", res.Code, res.Body.String())
+		}
+		var moved service.ScriptListItem
+		if err := json.Unmarshal(res.Body.Bytes(), &moved); err != nil || moved.ShortAuthorization == nil || moved.ShortAuthorization.Address != "https://aa.muioi.com" {
+			t.Fatalf("unexpected moved item: %+v err=%v", moved, err)
+		}
+		if probe := call(http.MethodGet, "a.muioi.com", "/", ""); probe.Code != http.StatusNotFound {
+			t.Fatalf("released a.muioi.com still answered %d", probe.Code)
+		}
+		res = call(http.MethodPost, "console.test", replacePath, fmt.Sprintf(`{"kind":"short","revision":%q,"address":"a.muioi.com"}`, moved.LinkRevision))
+		if res.Code != http.StatusOK {
+			t.Fatalf("replace aa -> a failed: %d %s", res.Code, res.Body.String())
+		}
+		var back service.ScriptListItem
+		if err := json.Unmarshal(res.Body.Bytes(), &back); err != nil || back.ShortAuthorization == nil || back.ShortAuthorization.Address != "https://a.muioi.com" {
+			t.Fatalf("unexpected restored item: %+v err=%v", back, err)
+		}
+		if probe := call(http.MethodGet, "aa.muioi.com", "/", ""); probe.Code != http.StatusNotFound {
+			t.Fatalf("released aa.muioi.com still answered %d", probe.Code)
+		}
+		if probe := call(http.MethodGet, "a.muioi.com", "/", ""); probe.Code != http.StatusOK {
+			t.Fatalf("restored a.muioi.com answered %d", probe.Code)
+		}
 	})
 }
