@@ -165,6 +165,9 @@ jobs:
       - *node
       - name: 安装集成测试所需的锁定依赖
         run: npm ci --prefix web
+      # S02/S03/指标/S04 的 Go 子进程禁用网络，不能依赖另一台机器的构建缓存。
+      - name: 准备离线集成测试所需的 Go 模块
+        run: go mod download
       - name: 验证 SVG 持久化读写与原生界面集成
         run: npm run --prefix web test:integration:s02
       - name: 验证解析代理 HTTP 接口与原生导入页集成

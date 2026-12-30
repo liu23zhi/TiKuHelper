@@ -25,7 +25,9 @@ function command(job, text) {
 function checkIntegration(script, runner) {
   const { backend } = workflow().jobs
   const install = command(backend, 'npm ci --prefix web')
+  const modules = command(backend, 'go mod download')
   const integration = command(backend, 'npm run --prefix web ' + script)
+  assert.ok(backend.steps.indexOf(modules) < backend.steps.indexOf(integration), 'prepare Go modules before offline integration')
   assert.ok(backend.steps.indexOf(install) < backend.steps.indexOf(integration))
   const { scripts } = JSON.parse(fs.readFileSync(path.join(root, 'web/package.json'), 'utf8'))
   assert.equal(scripts[script], 'node scripts/' + runner)
