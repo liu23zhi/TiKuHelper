@@ -214,7 +214,15 @@ func TestEnsureTikuHashWithoutPlatSchemaKeepsUniqueRows(t *testing.T) {
 // 回填旧行时会撞 UNIQUE(hash, course_name) —— 旧实现直接 return err，
 // 标记永远写不上，于是每次启动都重跑。
 func TestEnsureTikuHashWithoutPlatSchemaSkipsConflictingRowAndCompletes(t *testing.T) {
-	db := newTikuMigrationTestDB(t)
+	checkTikuHashConflict(t, newTikuMigrationTestDB(t))
+}
+
+func TestPostgresTikuHashConflict(t *testing.T) {
+	checkTikuHashConflict(t, newPostgresMigrationTestDB(t, &entity.Tiku{}, &entity.SystemSetting{}))
+}
+
+func checkTikuHashConflict(t *testing.T, db *gorm.DB) {
+	t.Helper()
 
 	question := "冲突题目"
 	options := []string{"A"}

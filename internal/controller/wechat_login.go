@@ -371,6 +371,9 @@ func BindWechatLogin(c *gin.Context) {
 	}
 	captchaToken := strings.TrimSpace(payload.CaptchaToken)
 	if err := consumeCaptchaTokenWithDB(captchaToken, service.CaptchaSceneLoginPassword, strings.TrimSpace(c.ClientIP())); err != nil {
+		if respondCaptchaUnavailable(c, err) {
+			return
+		}
 		loginGate.failAccount(username, err.Error())
 		return
 	}

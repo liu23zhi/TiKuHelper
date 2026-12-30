@@ -384,7 +384,7 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 		}
 		changed := tx.Model(&script).Where("short_entry_generation = ? AND short_entry_used_count = ?", script.ShortEntryGeneration, script.ShortEntryUsedCount).Updates(updates)
 		if changed.Error != nil {
-			if errors.Is(changed.Error, gorm.ErrDuplicatedKey) {
+			if errors.Is(changed.Error, gorm.ErrDuplicatedKey) || postgresUniqueConflict(changed.Error, entity.TableNameUserScript, "ux_user_scripts_short_entry") {
 				return ErrScriptShortAddressInUse
 			}
 			return changed.Error

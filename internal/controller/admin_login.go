@@ -121,6 +121,9 @@ func AdminLogin(c *gin.Context) {
 
 	captchaToken := strings.TrimSpace(payload.CaptchaToken)
 	if err := consumeCaptchaTokenWithDB(captchaToken, service.CaptchaSceneLoginPassword, strings.TrimSpace(c.ClientIP())); err != nil {
+		if respondCaptchaUnavailable(c, err) {
+			return
+		}
 		// 验证码错误**计入失败**（45-*.md §0.1.4 三）。
 		gate.failIPOnly(err.Error())
 		return
