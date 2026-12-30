@@ -24,6 +24,7 @@
       :key="accountBanned ? 'appeal' : isAdmin ? 'admin' : 'user'"
       :id="navigationId"
       mode="inline"
+      :inline-indent="16"
       :theme="resolvedTheme"
       :inline-collapsed="collapsed"
       :force-sub-menu-render="true"
@@ -619,25 +620,74 @@ export default defineComponent({
   color: var(--text);
 }
 .menu.ant-menu :deep(.ant-menu-item) {
-  min-height: 40px;
+  min-height: 38px;
   height: auto;
   line-height: 1.45;
   width: 100%;
   margin: 2px 0;
-  padding-block: 8px;
+  padding-block: 7px;
   border-radius: 9px;
   color: var(--text-muted);
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(> .ant-menu-item),
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-item-group-list > .ant-menu-item) {
+  padding-inline: 12px !important;
 }
 .menu.ant-menu :deep(.ant-menu-submenu-title) {
   min-height: 40px;
   height: auto;
   line-height: 1.45;
-  border-radius: 9px;
+  width: 100%;
+  margin: 2px 0;
+  border-radius: 10px;
   font-weight: 550;
   color: var(--text);
+  transition: background-color 0.16s ease, color 0.16s ease;
 }
-.menu.ant-menu :deep(.ant-menu-item-icon) { font-size: 16px; }
-.menu.ant-menu :deep(.ant-menu-title-content) { white-space: normal; }
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-submenu-title) {
+  padding-inline: 12px 30px !important;
+}
+.menu.ant-menu :deep(.ant-menu-submenu-title:hover) {
+  background: var(--hover);
+  color: var(--text);
+}
+.menu.ant-menu :deep(.ant-menu-submenu-open > .ant-menu-submenu-title) {
+  font-weight: 600;
+  color: var(--text);
+}
+.menu.ant-menu :deep(.ant-menu-submenu-arrow) {
+  inset-inline-end: 12px;
+  color: var(--text-muted);
+}
+/* Collapsible group tray: rounded recessed surface instead of Ant's flat square block. */
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-sub.ant-menu-inline) {
+  margin: 4px 0 8px;
+  padding: 5px 6px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  overflow: hidden;
+}
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-sub.ant-menu-inline .ant-menu-item) {
+  min-height: 36px;
+  margin: 2px 0;
+  padding-block: 6px;
+  padding-inline: 14px 10px !important;
+  border-radius: 8px;
+}
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-sub.ant-menu-inline .ant-menu-item:not(.ant-menu-item-selected):hover) {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+.menu.ant-menu :deep(.ant-menu-item-icon) { font-size: 16px; flex-shrink: 0; }
+.menu.ant-menu :deep(.ant-menu-title-content) {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .menu.ant-menu :deep(.ant-menu-item:not(.ant-menu-item-selected):hover) {
   background: var(--hover);
   color: var(--text);
@@ -647,7 +697,8 @@ export default defineComponent({
   background: var(--primary);
   font-weight: 600;
 }
-.menu.ant-menu :deep(.ant-menu-item .navigation-link) { color: inherit; text-decoration: none; }
+.menu.ant-menu :deep(.ant-menu-item .navigation-link) { color: inherit; text-decoration: none; white-space: nowrap; }
+.menu-group-title, .menu-section-title, .menu-label { white-space: nowrap; }
 .menu :deep(.ant-menu-item-group-title) {
   padding: 6px 12px;
   font-size: 12px;
