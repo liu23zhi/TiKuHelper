@@ -129,6 +129,7 @@ test('仅提交号变化时也更新前端，提交号一致时复用已有产�
     }
     const fakeScript = join(fake, 'scripts', 'prepare-web-dist.ps1')
     writeFileSync(fakeScript, readFileSync(script))
+    writeFileSync(join(fake, 'web/package.json'), '{}')
     writeFileSync(join(fake, 'web/scripts/source-revision.cjs'), readFileSync(join(repoRoot, 'web/scripts/source-revision.cjs')))
     const html = '<title>题库</title><div id="app"></div><meta name="source-revision" content="REVISION">'
     writeFileSync(join(fake, 'web/dist/index.html'), html.replace('REVISION', 'a'.repeat(40)))
