@@ -27,7 +27,9 @@ const approvedInstructions = [
   [
     "WORKDIR /build",
     "COPY ./web .",
-    "RUN npm ci && npm run build"
+    "RUN npm ci",
+    "ARG VUE_APP_SOURCE_REVISION",
+    "RUN npm run build"
   ],
   [
     "ENV GO111MODULE=on  CGO_ENABLED=0  GOOS=linux",

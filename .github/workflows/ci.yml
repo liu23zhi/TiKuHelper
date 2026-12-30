@@ -321,7 +321,11 @@ jobs:
         run: npm ci
 
       - name: 构建生产环境前端
+        env:
+          VUE_APP_SOURCE_REVISION: ${{ github.sha }}
         run: npm run build
+      - name: 核对前端源码提交号
+        run: grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
 
       - name: 上传前端构建产物
         id: upload
@@ -372,6 +376,8 @@ jobs:
           DOCKER_BUILD_SUMMARY: "false"
         with:
           context: .
+          build-args: |
+            VUE_APP_SOURCE_REVISION=${{ github.sha }}
           file: ./Dockerfile
           load: true
           tags: tiku-adapter:ci-${{ github.sha }}
@@ -406,6 +412,7 @@ jobs:
       - name: 验证本次镜像中的网关和业务进程
         env:
           TIKU_GATEWAY_TEST_IMAGE: tiku-adapter:ci-${{ github.sha }}
+          TIKU_GATEWAY_TEST_REVISION: ${{ github.sha }}
         run: |
           set -euo pipefail
           docker image inspect "${TIKU_GATEWAY_TEST_IMAGE:?}" >/dev/null
