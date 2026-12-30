@@ -840,6 +840,13 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	if err := validateExistingSQLiteBillingLookupIndex(db); err != nil {
 		logger.FatalLog(err)
 	}
+	if db.Dialector.Name() == "postgres" {
+		if err := runStartupMigration("migratePostgresCharColumnsToVarchar", func() error {
+			return migratePostgresCharColumnsToVarchar(db)
+		}); err != nil {
+			logger.FatalLog(fmt.Errorf("migrate postgres char columns fail: %w", err))
+		}
+	}
 
 	err := db.AutoMigrate(&entity.Tiku{})
 	if err != nil {

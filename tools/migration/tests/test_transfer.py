@@ -474,6 +474,16 @@ api:
         self.assertIn("hta_http", ex_tokens.columns)
         self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "mysql"), "tinyint(1)")
         self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "postgres"), "boolean")
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["end_origin_hash"], "mysql"), "char(64)")
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["end_origin_hash"], "postgres"), "varchar(64)")
+
+        user_scripts = tables["user_scripts"]
+        self.assertEqual(storage_type("user_scripts", user_scripts.columns["short_code"], "mysql"), "char(16)")
+        self.assertEqual(storage_type("user_scripts", user_scripts.columns["short_code"], "postgres"), "varchar(16)")
+        self.assertEqual(
+            storage_type("recharge_orders", tables["recharge_orders"].columns["refund_channel_fingerprint"], "postgres"),
+            "varchar(64)",
+        )
 
         captcha_tokens = tables["captcha_tokens"]
         self.assertEqual(captcha_tokens.columns["challenge_id"].sqltype.lower(), "varchar(128)")

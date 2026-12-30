@@ -927,6 +927,7 @@ jobs:
           export TIKU_TEST_POSTGRES_DSN="$MATRIX_POSTGRES_DSN"
           go test -count=1 -v ./internal/registry -run 'Postgres' | tee "$RUNNER_TEMP/pg.log"
           grep -q '^--- PASS: TestPostgresBootstrapAndLogin ' "$RUNNER_TEMP/pg.log"
+          grep -q '^--- PASS: TestPostgresCharColumnsConvertedToVarchar ' "$RUNNER_TEMP/pg.log"
           grep -q '^--- PASS: TestPostgresEscrowWalletTransfers ' "$RUNNER_TEMP/pg.log"
           grep -q '^--- PASS: TestPostgresCaptchaTokenConsumption ' "$RUNNER_TEMP/pg.log"
           grep -q '^--- PASS: TestPostgresCaptchaProviderReadFailure ' "$RUNNER_TEMP/pg.log"
@@ -937,6 +938,7 @@ jobs:
           grep -q '^--- PASS: TestPostgresServiceConflicts ' "$RUNNER_TEMP/pg-reports.log"
           go test -count=1 -v ./internal/controller -run '^TestPostgres' | tee "$RUNNER_TEMP/pg-channels.log"
           grep -q '^--- PASS: TestPostgresSearchChannelBilling ' "$RUNNER_TEMP/pg-channels.log"
+          grep -q '^--- PASS: TestPostgresScriptHTABareURLEndToEnd ' "$RUNNER_TEMP/pg-channels.log"
           grep -q '^--- PASS: TestPostgresUserListFallback ' "$RUNNER_TEMP/pg-channels.log"
           grep -q '^--- PASS: TestPostgresQuestionImportSequence ' "$RUNNER_TEMP/pg-channels.log"
       - name: 真库验证索引触发器补全与安装权限

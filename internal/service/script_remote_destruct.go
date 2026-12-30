@@ -205,13 +205,14 @@ func matchRemoteDestructSession(db *gorm.DB, shortCode, authorization, identity 
 	if err := fresh.Select("id", "short_code", "deleted_at").Where("id = ?", session.ScriptID).First(&script).Error; err != nil {
 		return entity.ScriptRunSession{}, false
 	}
+	storedShortCode := strings.TrimSpace(script.ShortCode)
 	if script.DeletedAt == nil {
-		if script.ShortCode != shortCode {
+		if storedShortCode != shortCode {
 			return entity.ScriptRunSession{}, false
 		}
 	} else {
 		tombstone := "~" + strconv.FormatInt(int64(script.ID), 10)
-		if script.ShortCode != shortCode && script.ShortCode != tombstone {
+		if storedShortCode != shortCode && storedShortCode != tombstone {
 			return entity.ScriptRunSession{}, false
 		}
 	}

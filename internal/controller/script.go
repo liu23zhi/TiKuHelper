@@ -635,7 +635,7 @@ func ScriptBootstrap(c *gin.Context) {
 	// user's script. Non-wildcard deployments use the root NoRoute path and do
 	// not pass through this compatibility route.
 	script, err := service.ResolvePublicScriptWithDB(db, c.Request.Host, "/")
-	if err != nil || script.ShortCode != shortCode {
+	if err != nil || strings.TrimSpace(script.ShortCode) != shortCode {
 		writeScriptError(c, service.ErrScriptNotFound, "脚本不存在")
 		return
 	}
@@ -1039,7 +1039,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			return false
 		}
 		if err == nil {
-			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, service.ScriptExchangeTokenTTL)
+			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, strings.TrimSpace(script.ShortCode), capability, service.ScriptExchangeTokenTTL)
 			grant.LaunchOrigin = service.ScriptCommandOrigin(script)
 		}
 	}
@@ -1051,6 +1051,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 		writeScriptError(c, err, "生成脚本兑换令牌失败")
 		return true
 	}
+	cleanShortCode := strings.TrimSpace(grant.ShortCode)
 	if isHTAFormat {
 		exchangeOrigin := grant.LaunchOrigin
 		if htaHTTP {
@@ -1061,12 +1062,12 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			}
 		}
 		c.JSON(http.StatusOK, gin.H{
-			"exchangeUrl": strings.TrimRight(exchangeOrigin, "/") + "/api/script-command/" + grant.ShortCode + "/exchange-script",
+			"exchangeUrl": strings.TrimRight(exchangeOrigin, "/") + "/api/script-command/" + cleanShortCode + "/exchange-script",
 			"token":       grant.Token,
 		})
 		return true
 	}
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, grant.ShortCode, grant.Token, script.BillingMode != "")))
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, cleanShortCode, grant.Token, script.BillingMode != "")))
 	return true
 }
 
@@ -1080,7 +1081,7 @@ func scriptRunActorScope(c *gin.Context) string {
 }
 
 func buildScriptBootstrap(baseURL, shortCode, token string, managed ...bool) string {
-	exchangeURL := strings.TrimRight(baseURL, "/") + "/api/script-command/" + shortCode + "/exchange-script"
+	exchangeURL := strings.TrimRight(baseURL, "/") + "/api/script-command/" + strings.TrimSpace(shortCode) + "/exchange-script"
 	if len(managed) == 1 && managed[0] {
 		return service.BuildManagedScriptTextLoader(exchangeURL, "X-Script-Token", token)
 	}
