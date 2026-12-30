@@ -1,7 +1,12 @@
 <template>
-  <a-popover v-model:open="open" trigger="click" placement="bottomRight">
+  <a-popover v-model:open="open" trigger="click" :placement="popoverPlacement">
     <template #content>
-      <section :id="panelId" class="column-settings-panel" aria-label="显示列与顺序设置">
+      <section
+        :id="panelId"
+        class="column-settings-panel"
+        :style="{ maxHeight: `${panelMaxHeight}px` }"
+        aria-label="显示列与顺序设置"
+      >
         <div class="column-settings-actions">
           <a-button v-if="priorityKeys.length" size="small" @click="choosePriority">常用列</a-button>
           <a-button v-if="showAllButton" size="small" @click="chooseAll">全部列</a-button>
@@ -19,12 +24,14 @@
               :data-column-bucket="section.bucket"
               class="column-settings-row"
               :class="{
+                'is-sortable': canDragRow(section),
                 'is-hidden': !selectedSet.has(option.key),
                 'is-dragging': draggingKey === option.key,
                 'is-drop-target': dropTargetKey === option.key && draggingKey !== option.key,
               }"
               :draggable="canDragRow(section)"
               @dragstart="startDrag($event, section.bucket, option.key)"
+              @dragenter.prevent="dragOver($event, section.bucket, option.key)"
               @dragover.prevent="dragOver($event, section.bucket, option.key)"
               @drop.prevent="drop(section.bucket, option.key)"
               @dragend="clearDrag"
@@ -78,7 +85,17 @@
         <span class="sr-only" role="status" aria-live="polite">{{ announcement }}</span>
       </section>
     </template>
-    <a-button class="table-column-settings" :aria-controls="panelId" :aria-expanded="open" aria-label="列设置">
+    <a-button
+      ref="triggerRef"
+      class="table-column-settings"
+      :aria-controls="panelId"
+      :aria-expanded="open"
+      aria-label="列设置"
+      @pointerdown="updatePopoverViewportPlacement"
+      @click="updatePopoverViewportPlacement"
+      @keydown.enter="updatePopoverViewportPlacement"
+      @keydown.space="updatePopoverViewportPlacement"
+    >
       <SettingOutlined aria-hidden="true" /><span>列设置</span>
     </a-button>
   </a-popover>
@@ -111,6 +128,9 @@ export default defineComponent({
   emits: ['update:modelValue', 'update:order', 'reset', 'reset-order', 'show-all'],
   setup(props, { emit }) {
     const open = ref(false)
+    const triggerRef = ref(null)
+    const popoverPlacement = ref('bottomRight')
+    const panelMaxHeight = ref(520)
     const panelId = 'column-settings-' + useId()
     const draggingKey = ref('')
     const draggingBucket = ref('')
@@ -120,7 +140,34 @@ export default defineComponent({
     let alive = true
     let openedContext = null
 
-    watch(open, value => { openedContext = value ? props.contextKey : null }, { flush: 'sync' })
+    const updatePopoverViewportPlacement = () => {
+      if (typeof window === 'undefined') return
+      const raw = triggerRef.value
+      const triggerEl = raw?.$el instanceof Element ? raw.$el : (raw instanceof Element ? raw : null)
+      const viewportHeight = Number(window.innerHeight || 0)
+      if (!triggerEl || viewportHeight <= 0) {
+        popoverPlacement.value = 'bottomRight'
+        panelMaxHeight.value = 520
+        return
+      }
+      const rect = triggerEl.getBoundingClientRect()
+      const chromePadding = 48
+      const spaceBelow = Math.max(0, viewportHeight - rect.bottom - chromePadding)
+      const spaceAbove = Math.max(0, rect.top - chromePadding)
+      const preferredHeight = Math.min(520, Math.floor(viewportHeight * 0.65))
+      if (spaceBelow < Math.min(360, preferredHeight) && spaceAbove > spaceBelow) {
+        popoverPlacement.value = 'topRight'
+        panelMaxHeight.value = Math.max(200, Math.min(preferredHeight, Math.floor(spaceAbove)))
+      } else {
+        popoverPlacement.value = 'bottomRight'
+        panelMaxHeight.value = Math.max(200, Math.min(preferredHeight, Math.floor(spaceBelow)))
+      }
+    }
+
+    watch(open, value => {
+      if (value) updatePopoverViewportPlacement()
+      openedContext = value ? props.contextKey : null
+    }, { flush: 'sync' })
     watch(() => props.contextKey, () => { open.value = false; openedContext = null; clearDrag() }, { flush: 'sync' })
     onBeforeUnmount(() => { alive = false; open.value = false; openedContext = null; clearDrag() })
 
@@ -204,7 +251,7 @@ export default defineComponent({
     }
 
     const startDrag = (event, bucket, key) => {
-      if (!canReorder.value) { event.preventDefault(); return }
+      if (!canReorder.value || pointerActive) { event.preventDefault(); return }
       draggingKey.value = key
       draggingBucket.value = bucket
       if (event.dataTransfer) {
@@ -274,7 +321,8 @@ export default defineComponent({
     }
 
     return {
-      open, panelId, selectedSet, visibleSections, showSectionHeaders, canReorder, canDragRow,
+      open, triggerRef, popoverPlacement, panelMaxHeight, updatePopoverViewportPlacement,
+      panelId, selectedSet, visibleSections, showSectionHeaders, canReorder, canDragRow,
       draggingKey, dropTargetKey, announcement,
       update, toggleKey, moveInBucket, startDrag, dragOver, drop, clearDrag,
       startPointerDrag, pointerMove, finishPointerDrag,
@@ -291,6 +339,7 @@ export default defineComponent({
 .column-settings-section__title { margin-bottom: 6px; font-size: 11px; font-weight: 600; color: var(--console-muted); letter-spacing: 0.03em; }
 .column-settings-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .column-settings-row { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; transition: background-color 0.15s ease, border-color 0.15s ease; }
+.column-settings-row.is-sortable { user-select: none; }
 .column-settings-row:hover { background: var(--console-subtle, rgba(0, 0, 0, 0.03)); }
 .column-settings-row.is-hidden { opacity: 0.65; }
 .column-settings-row.is-dragging { opacity: 0.45; }

@@ -236,3 +236,55 @@ test('actual settings popover supports checkbox toggle, reorder step buttons, an
   w.vm.update(['name']); assert.equal(w.emitted('update:modelValue').length, count)
   assert.equal(w.vm.open, false)
 })
+
+test('column settings popover adapts placement to viewport space and supports HTML5 drag-and-drop reorder', async () => {
+  const prevInnerHeight = window.innerHeight
+  Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 })
+  try {
+    const w = mount(Component, {
+      attachTo: document.body,
+      props: {
+        modelValue: ['id', 'user', 'amount'],
+        options: [
+          { key: 'id', label: '标识', disabled: false, bucket: 'scrollable' },
+          { key: 'user', label: '用户', disabled: false, bucket: 'scrollable' },
+          { key: 'amount', label: '金额', disabled: false, bucket: 'scrollable' },
+        ],
+        contextKey: '708:admin',
+        'onUpdate:order': () => {},
+      },
+    })
+    wrappers.push(w)
+    const triggerBtn = w.find('button[aria-label="列设置"]').element
+    // Near bottom of viewport -> should flip upward to topRight
+    triggerBtn.getBoundingClientRect = () => ({ top: 720, bottom: 752, left: 1200, right: 1290, width: 90, height: 32 })
+    w.vm.updatePopoverViewportPlacement()
+    assert.equal(w.vm.popoverPlacement, 'topRight')
+    assert.ok(w.vm.panelMaxHeight >= 200 && w.vm.panelMaxHeight <= 520)
+
+    // Near top of viewport -> should open downward as bottomRight
+    triggerBtn.getBoundingClientRect = () => ({ top: 120, bottom: 152, left: 1200, right: 1290, width: 90, height: 32 })
+    w.vm.updatePopoverViewportPlacement()
+    assert.equal(w.vm.popoverPlacement, 'bottomRight')
+    assert.ok(w.vm.panelMaxHeight >= 200 && w.vm.panelMaxHeight <= 520)
+
+    await w.find('button[aria-label="列设置"]').trigger('click')
+    await flushPromises(); await new Promise(r => setTimeout(r, 35)); await nextTick()
+
+    const amountRow = document.querySelector('.column-settings-row[data-column-key="amount"]')
+    const idRow = document.querySelector('.column-settings-row[data-column-key="id"]')
+    assert.ok(amountRow && idRow)
+    assert.equal(amountRow.getAttribute('draggable'), 'true')
+
+    amountRow.dispatchEvent(new Event('dragstart', { bubbles: true, cancelable: true }))
+    idRow.dispatchEvent(new Event('dragenter', { bubbles: true, cancelable: true }))
+    idRow.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }))
+    idRow.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }))
+    amountRow.dispatchEvent(new Event('dragend', { bubbles: true }))
+    await nextTick()
+
+    assert.deepEqual(w.emitted('update:order').at(-1), [['amount', 'id', 'user']])
+  } finally {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: prevInnerHeight })
+  }
+})

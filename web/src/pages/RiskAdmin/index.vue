@@ -481,8 +481,10 @@
     <a-drawer
       :open="detailVisible"
       title="风控告警详情"
-      :width="'min(680px, 100vw)'"
+      :width="680"
+      :content-wrapper-style="{ maxWidth: '100vw' }"
       placement="right"
+      root-class-name="risk-detail-drawer"
       @close="closeDetail"
     >
       <template #extra>

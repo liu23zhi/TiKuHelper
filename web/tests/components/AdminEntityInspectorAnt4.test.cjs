@@ -172,9 +172,13 @@ test('AdminEntityInspectorHost loads user summary and request trace for admin an
   assert.match(document.body.textContent, /alice_vip/)
   assert.match(document.body.textContent, /黄金会员/)
   assert.match(document.body.textContent, /19 笔账单/)
+  const userDrawerEl = document.querySelector('.entity-inspector-drawer')
+  assert.ok(userDrawerEl, 'inspector drawer renders with entity-inspector-drawer root class')
+  assert.equal(host.vm.drawerWidth, 620)
 
   inspector.openRequestTraceInspector('req-xyz')
   await settle()
+  assert.equal(host.vm.drawerWidth, 700)
   assert.ok(requests.some((r) => r.url === '/api/billing-records' && r.params?.requestId === 'req-xyz'), 'fetches linked bills')
   assert.ok(requests.some((r) => r.url === '/api/logs' && r.params?.requestId === 'req-xyz'), 'fetches linked logs')
   assert.match(document.body.textContent, /搜题测试/)
@@ -241,6 +245,7 @@ test('LogDetailDrawer supports prev/next stepping and preserves SensitiveText de
   assert.match(document.body.textContent, /alice_vip/)
   assert.match(document.body.textContent, /#888/)
   assert.match(document.body.textContent, /#501/)
+  assert.ok(document.querySelector('.log-detail-drawer'), 'LogDetailDrawer renders with log-detail-drawer root class')
   // SensitiveText remains masked by default
   assert.match(document.body.textContent, /显示原文/)
   const buttons = [...document.body.querySelectorAll('button')]

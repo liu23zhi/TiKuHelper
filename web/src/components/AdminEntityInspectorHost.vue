@@ -4,8 +4,11 @@
     :open="inspector.open"
     :title="drawerTitle"
     :width="drawerWidth"
+    :content-wrapper-style="{ maxWidth: '100vw' }"
+    :z-index="1050"
     placement="right"
     destroy-on-close
+    root-class-name="entity-inspector-drawer"
     class="entity-inspector-drawer"
     @close="closeEntityInspector"
   >
@@ -426,7 +429,7 @@ export default defineComponent({
       }
       return titles[inspector.kind] || '关联详情'
     })
-    const drawerWidth = computed(() => inspector.kind === 'request' ? 'min(700px, 100vw)' : 'min(620px, 100vw)')
+    const drawerWidth = computed(() => (inspector.kind === 'request' ? 700 : 620))
 
     const billingDetailModel = computed(() => (
       billingRecord.value

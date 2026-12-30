@@ -1,9 +1,11 @@
 <template>
   <a-drawer
     :open="open"
-    :width="'min(680px, 100vw)'"
+    :width="680"
+    :content-wrapper-style="{ maxWidth: '100vw' }"
     placement="right"
     destroy-on-close
+    root-class-name="log-detail-drawer"
     class="log-detail-drawer"
     @close="$emit('update:open', false)"
   >
