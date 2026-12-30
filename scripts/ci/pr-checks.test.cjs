@@ -80,13 +80,15 @@ function checkComponents(job) {
 }
 
 function checkRace(job) {
+  assert.equal(job['timeout-minutes'], 25)
   assert.equal(job.strategy['fail-fast'], false)
+  assert.equal(job.strategy['max-parallel'], 3)
   const { matrix } = job.strategy
   assert.deepEqual(Object.keys(matrix), ['include'])
   assert.equal(matrix.include.length, 3)
   const packages = matrix.include.flatMap(row => row.packages.trim().split(/\s+/))
   assert.deepEqual(packages.sort(), ['./internal/api', './internal/controller', './internal/search', './internal/service'])
-  const step = command(job, 'go test -short -race -p 1 -count=1 $PACKAGES')
+  const step = command(job, 'go test -short -race -p 1 -count=1 -timeout=20m $PACKAGES')
   assert.equal(step.env.PACKAGES, expression('matrix.packages'))
 }
 

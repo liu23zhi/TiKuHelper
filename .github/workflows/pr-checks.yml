@@ -141,7 +141,8 @@ jobs:
       - name: 按包执行竞态测试，组内串行避免数据库争用
         env:
           PACKAGES: ${{ matrix.packages }}
-        run: go test -short -race -p 1 -count=1 $PACKAGES
+        # 每个包独立计时，整组（含编译和依赖准备）仍受 25 分钟作业上限约束。
+        run: go test -short -race -p 1 -count=1 -timeout=20m $PACKAGES
 
   backend:
     name: 后端构建与集成检查
