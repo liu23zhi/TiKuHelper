@@ -15,8 +15,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  pr-checks:
+    name: PR 补充检查
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/pr-checks.yml
+
   backend:
     name: Go 后端检查
+    needs: frontend
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -34,23 +40,22 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # cmd/adapter-service/dist/ 已从 git 删除（ff03630），而 //go:embed all:dist
-      # 是编译期读取。不先放产物，`go build` 依然 exit 0，但打出来的二进制
-      # 前端为空 —— 本地能跑测试、用户下载后却看到 503。
-      #
-      # 这里选择**现构建**而不是复用 frontend 作业的 artifact：backend 是
-      # 所有 Go 检查的前置，加 needs 会把它串到 frontend 后面，把原本并行的
-      # 两条流水线拉成串行。Go 测试本来就要 30 分钟，那点构建时间不是瓶颈。
+      # 与八个交叉编译目标使用同一次 Node 26 构建。检查源码的作业另行并行。
       - name: 配置 Node.js 环境
         uses: actions/setup-node@v7
         with:
           node-version: '26.x'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          package-manager-cache: false
+
+      - name: 下载本次前端构建产物
+        uses: actions/download-artifact@v8
+        with:
+          name: 前端构建产物-${{ github.sha }}
+          path: web/dist
 
       - name: 同步前端产物到 embed 目录
         shell: pwsh
-        run: ./scripts/prepare-web-dist.ps1 -Json
+        run: ./scripts/prepare-web-dist.ps1 -SkipBuild -Json
 
       - name: 检查变更 Go 文件的格式
         env:
@@ -287,39 +292,33 @@ jobs:
             go build -o "$output" ./cmd/adapter-service
 
   frontend:
-    name: Vue 前端检查
+    name: Vue 前端构建
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
       artifact-url: ${{ steps.upload.outputs.artifact-url }}
-    defaults:
+    defaults: &web-defaults
       run:
         shell: bash
         working-directory: web
     steps:
-      - name: 检出仓库代码
+      - &web-checkout
+        name: 检出仓库代码
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: 配置 Node.js 环境
+      - &web-node
+        name: 配置 Node.js 环境
         uses: actions/setup-node@v7
         with:
           node-version: '26.x'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: 安装锁定版本的前端依赖
+      - &web-install
+        name: 安装锁定版本的前端依赖
         run: npm ci
-
-      - name: 运行前端与仓库脚本测试
-        run: node --test "src/utils/*.test.mjs" "../test/*.test.mjs"
-
-      - name: 检查全部 Vue 单文件组件
-        run: node scripts/check-sfc.cjs
-
-      - name: 执行前端代码规范检查
-        run: npm run lint -- --no-fix
 
       - name: 构建生产环境前端
         run: npm run build
@@ -332,6 +331,24 @@ jobs:
           path: web/dist
           if-no-files-found: error
           retention-days: 14
+
+  web-checks:
+    name: Vue 前端检查
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: *web-defaults
+    steps:
+      - *web-checkout
+      - *web-node
+      - *web-install
+      - name: 运行前端与仓库脚本测试
+        run: node --test "src/utils/*.test.mjs" "../test/*.test.mjs"
+
+      - name: 检查全部 Vue 单文件组件
+        run: node scripts/check-sfc.cjs
+
+      - name: 执行前端代码规范检查
+        run: npm run lint -- --no-fix
 
   docker:
     name: Docker 镜像构建
@@ -933,13 +950,15 @@ jobs:
   summary:
     name: 持续集成摘要
     runs-on: ubuntu-24.04
-    needs: [backend, frontend, docker, python, release-build, probe-windows, mariadb-integration, database-matrix]
+    needs: [backend, frontend, web-checks, docker, python, release-build, probe-windows, mariadb-integration, database-matrix, pr-checks]
     if: always()
     steps:
       - name: 输出构建结果与产物链接
         env:
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
+          WEB_CHECKS_RESULT: ${{ needs.web-checks.result }}
+          PR_CHECKS_RESULT: ${{ needs.pr-checks.result }}
           DOCKER_RESULT: ${{ needs.docker.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
           PROBE_WINDOWS_RESULT: ${{ needs.probe-windows.result }}
@@ -972,7 +991,11 @@ jobs:
             printf '| Python 工具测试 | %s |\n' "$(result_label "$PYTHON_RESULT")"
             printf '| build-exe.ps1 探测回归（PowerShell 5.1） | %s |\n' "$(result_label "$PROBE_WINDOWS_RESULT")"
             printf '| 跨平台发布构建 | %s |\n' "$(result_label "$RELEASE_BUILD_RESULT")"
-            printf '| Vue 前端检查 | %s |\n' "$(result_label "$FRONTEND_RESULT")"
+            printf '| Vue 前端构建 | %s |\n' "$(result_label "$FRONTEND_RESULT")"
+            printf '| Vue 前端检查 | %s |\n' "$(result_label "$WEB_CHECKS_RESULT")"
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              printf '| PR 补充检查 | %s |\n' "$(result_label "$PR_CHECKS_RESULT")"
+            fi
             printf '| Docker 镜像构建 | %s |\n' "$(result_label "$DOCKER_RESULT")"
             printf '| MariaDB 集成与 SQLite 迁移 | %s |\n' "$(result_label "$MARIADB_RESULT")"
             printf '| PostgreSQL 与四库迁移 | %s |\n' "$(result_label "$MATRIX_RESULT")"
@@ -998,3 +1021,11 @@ jobs:
             printf '[查看完整运行日志](%s)\n' "$RUN_URL"
             printf '\n代码提交：`%s`\n' "$COMMIT_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
+          # push 与手动运行不触发 PR 补充检查。其余依赖失败、取消或跳过均不可报成功。
+          for result in "$BACKEND_RESULT" "$FRONTEND_RESULT" "$WEB_CHECKS_RESULT" "$DOCKER_RESULT" \
+            "$PYTHON_RESULT" "$PROBE_WINDOWS_RESULT" "$RELEASE_BUILD_RESULT" "$MATRIX_RESULT" "$MARIADB_RESULT"; do
+            [[ "$result" == success ]] || exit 1
+          done
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$PR_CHECKS_RESULT" == success ]] || exit 1
+          fi
