@@ -897,17 +897,24 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - name: PostgreSQL 真库初始化、登录、重启和托管结算重试
+      - name: PostgreSQL 真库登录与短信流程、报表、迁移及托管结算重试
         run: |
           set -euo pipefail
           export TIKU_TEST_POSTGRES_DSN="$MATRIX_POSTGRES_DSN"
           go test -count=1 -v ./internal/registry -run 'Postgres' | tee "$RUNNER_TEMP/pg.log"
           grep -q '^--- PASS: TestPostgresBootstrapAndLogin ' "$RUNNER_TEMP/pg.log"
           grep -q '^--- PASS: TestPostgresEscrowWalletTransfers ' "$RUNNER_TEMP/pg.log"
-          go test -count=1 -v ./internal/service -run '^TestPostgresReports$' | tee "$RUNNER_TEMP/pg-reports.log"
+          grep -q '^--- PASS: TestPostgresCaptchaTokenConsumption ' "$RUNNER_TEMP/pg.log"
+          grep -q '^--- PASS: TestPostgresCaptchaProviderReadFailure ' "$RUNNER_TEMP/pg.log"
+          grep -q '^--- PASS: TestPostgresTikuHashConflict ' "$RUNNER_TEMP/pg.log"
+          go test -count=1 -v ./internal/service -run '^TestPostgres' | tee "$RUNNER_TEMP/pg-reports.log"
           grep -q '^--- PASS: TestPostgresReports ' "$RUNNER_TEMP/pg-reports.log"
-          go test -count=1 -v ./internal/controller -run '^TestPostgresSearchChannelBilling$' | tee "$RUNNER_TEMP/pg-channels.log"
+          grep -q '^--- PASS: TestPostgresHTTPAuthFlow ' "$RUNNER_TEMP/pg-reports.log"
+          grep -q '^--- PASS: TestPostgresServiceConflicts ' "$RUNNER_TEMP/pg-reports.log"
+          go test -count=1 -v ./internal/controller -run '^TestPostgres' | tee "$RUNNER_TEMP/pg-channels.log"
           grep -q '^--- PASS: TestPostgresSearchChannelBilling ' "$RUNNER_TEMP/pg-channels.log"
+          grep -q '^--- PASS: TestPostgresUserListFallback ' "$RUNNER_TEMP/pg-channels.log"
+          grep -q '^--- PASS: TestPostgresQuestionImportSequence ' "$RUNNER_TEMP/pg-channels.log"
       - name: 真库验证索引触发器补全与安装权限
         run: |
           set -euo pipefail

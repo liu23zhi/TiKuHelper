@@ -9,6 +9,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// PostgreSQL reports the actual unique index even without GORM TranslateError.
+// Do not convert a conflicting primary key or a different unique index into a
+// business conflict. Callers must return the error to roll back the transaction.
+func postgresUniqueConflict(err error, table, index string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.TableName == table && pgErr.ConstraintName == index
+}
+
 // A missing object and a failed connection have different meanings on read
 // endpoints. Keep the driver error private and classify only known conditions.
 func missingManagementObject(err error) (table, column bool) {
