@@ -269,6 +269,21 @@ test('截断日志在正文上方明确提示且仍显示服务端提供的全�
   assert.match(logRows(w)[0].text(), /已截断（仅保留缓冲内日志）/)
 })
 
+test('运行中周期快照明确标注为当前进度且不冒充已完整收尾', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  const live = { ...entry2, id: 6, in_progress: true, lines: 3, bytes: Buffer.byteLength(full1) }
+  respond = c => {
+    if (c.path === logsPath) return status({ entries: [live], next_cursor: '' })
+    if (c.path === logsPath + '/6') return status({ ...live, text: full1 })
+    throw new Error('unexpected request ' + c.method + ' ' + c.path)
+  }
+  const w = await open()
+  assert.equal(logText(w), full1)
+  assert.match(logRows(w)[0].text(), /接收中或未完成收尾（当前进度）/)
+  assert.match(w.text(), /最终日志尚未确认完成，当前显示服务器收到的最后一份进度快照/)
+  assert.doesNotMatch(logRows(w)[0].text(), /已截断|（完整）/)
+})
+
 test('普通用户不能读取完整诊断日志，也不再显示旧诊断事件入口', async () => {
   defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
   setResponse()

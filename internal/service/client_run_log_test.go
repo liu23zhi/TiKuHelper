@@ -53,7 +53,7 @@ func TestClientRunLogStoresOneCompleteTextPerScriptRun(t *testing.T) {
 		t.Fatalf("list = %+v, next=%d, err=%v", rows, next, err)
 	}
 	row := rows[0]
-	if row.DeviceID != extensionlogs.ReceiptDeviceID(grant.Device) || row.Lines != 2 || row.Bytes != len(text) || row.Truncated {
+	if row.DeviceID != extensionlogs.ReceiptDeviceID(grant.Device) || row.Lines != 2 || row.Bytes != len(text) || row.Truncated || row.InProgress {
 		t.Fatalf("unexpected summary: %+v", row)
 	}
 	if row.Username != "admin" {
@@ -71,6 +71,91 @@ func TestClientRunLogStoresOneCompleteTextPerScriptRun(t *testing.T) {
 	}
 	if err := SaveScriptClientRunLogWithDB(db, grant, "6.3.0", text+"new line\n", false); !errors.Is(err, ErrClientRunLogConflict) {
 		t.Fatalf("different content for the same launch must conflict, got %v", err)
+	}
+}
+
+func TestClientRunLogStreamingSnapshotsGrowUntilFinalized(t *testing.T) {
+	db := newClientRunLogTestDB(t)
+	grant := ScriptReadyGrant{Owner: 12, Device: "script-device", Launch: "11111111-2222-4333-8444-555555555556", ActivatedAt: time.Date(2026, 12, 31, 1, 2, 3, 0, time.UTC)}
+	store := ClientRunLogStore{DB: db}
+	first := "2026-12-31T01:02:03.000Z [info] [start] Native host started\n"
+	second := first + "2026-12-31T01:02:04.000Z [info] [launch] Owned client started\n"
+	final := second + "2026-12-31T01:03:00.000Z [info] [stop] client-exit\n"
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", first, false, true); err != nil {
+		t.Fatal(err)
+	}
+	var created entity.ClientRunLog
+	if err := db.First(&created).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !created.InProgress || created.Text != first || created.LineCount != 1 {
+		t.Fatalf("first streaming snapshot: %+v", created)
+	}
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", first, false, true); err != nil {
+		t.Fatalf("identical in-progress retry: %v", err)
+	}
+	var retried entity.ClientRunLog
+	if err := db.First(&retried).Error; err != nil {
+		t.Fatal(err)
+	}
+	if retried.ID != created.ID || !retried.ReceivedAt.Equal(created.ReceivedAt) {
+		t.Fatal("identical snapshot retry must not create a row or refresh receive time")
+	}
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", second, false, true); err != nil {
+		t.Fatalf("append snapshot: %v", err)
+	}
+	var grown entity.ClientRunLog
+	if err := db.First(&grown).Error; err != nil {
+		t.Fatal(err)
+	}
+	if grown.ID != created.ID || grown.Text != second || !grown.InProgress || grown.LineCount != 2 || grown.ByteCount != len(second) {
+		t.Fatalf("grown snapshot did not update in place: %+v", grown)
+	}
+	if grown.ReceivedAt.Before(created.ReceivedAt) {
+		t.Fatal("a grown snapshot must advance receive time")
+	}
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", first, false, true); !errors.Is(err, ErrClientRunLogConflict) {
+		t.Fatalf("stale shorter snapshot must not rewrite newer bytes, got %v", err)
+	}
+	different := strings.Replace(second, "Owned client started", "Changed client body", 1)
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", different, false, true); !errors.Is(err, ErrClientRunLogConflict) {
+		t.Fatalf("divergent same-length snapshot must conflict, got %v", err)
+	}
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", final, false, false); err != nil {
+		t.Fatalf("final snapshot: %v", err)
+	}
+	var finished entity.ClientRunLog
+	if err := db.First(&finished).Error; err != nil {
+		t.Fatal(err)
+	}
+	if finished.ID != created.ID || finished.InProgress || finished.Text != final || finished.LineCount != 3 {
+		t.Fatalf("final snapshot did not finalize same row: %+v", finished)
+	}
+	var count int64
+	if err := db.Model(&entity.ClientRunLog{}).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("streaming snapshots must keep one row, count=%d err=%v", count, err)
+	}
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", final, false, false); err != nil {
+		t.Fatalf("final retry must be idempotent: %v", err)
+	}
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", final+"late line\n", false, false); !errors.Is(err, ErrClientRunLogConflict) {
+		t.Fatalf("finalized row must be immutable, got %v", err)
+	}
+	if err := store.SaveScriptSnapshot(grant, "6.4.0", second, false, true); !errors.Is(err, ErrClientRunLogConflict) {
+		t.Fatalf("partial retry must not reopen a finalized row, got %v", err)
+	}
+}
+
+func TestClientRunLogSingleFinalSnapshotCanCreateCompletedRow(t *testing.T) {
+	db := newClientRunLogTestDB(t)
+	grant := ScriptReadyGrant{Owner: 12, Device: "script-device", Launch: "11111111-2222-4333-8444-555555555557", ActivatedAt: time.Now().UTC()}
+	text := "one complete final snapshot\n"
+	if err := (ClientRunLogStore{DB: db}).SaveScriptSnapshot(grant, "6.4.0", text, false, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := ListClientRunLogsWithDB(db, ClientRunLogFilter{LaunchID: grant.Launch}, 10, 0)
+	if err != nil || len(rows) != 1 || rows[0].InProgress {
+		t.Fatalf("legacy one-shot rows must remain completed: rows=%+v err=%v", rows, err)
 	}
 }
 

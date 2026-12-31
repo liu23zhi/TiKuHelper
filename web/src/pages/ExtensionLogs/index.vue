@@ -7,8 +7,8 @@
     </ConsolePageHeading>
     <p v-if="!authorized" role="status">仅当前有效的管理员账号可查看客户端诊断日志。</p>
     <div v-else :key="generation" class="extension-log-panels">
-      <ConsolePanel title="完整版客户端日志" description="每次脚本/考试运行、每个 EXE 多浏览器会话保存一份完整的原生客户端日志，包含从启动到退出的全部脱敏审计记录。选择一条运行即可查看该次运行的完整版日志正文。">
-        <p class="run-log-note">旧客户端没有完整客户端日志。新客户端完成一次脚本运行或关闭一个 EXE 多浏览器会话后会自动上传；点击日志可切换到对应运行的完整正文。</p>
+      <ConsolePanel title="完整版客户端日志" description="每次脚本/考试运行、每个 EXE 多浏览器会话保存一份原生客户端日志，包含从启动到退出的脱敏审计记录。脚本运行期间会周期性更新同一份日志快照，结束时更新为最终版；选择一条运行即可查看当前收到的正文。">
+        <p class="run-log-note">旧客户端没有完整客户端日志。新客户端在脚本运行期间（包括非调试模式）先上传当前进度，结束时再上传最终版；未确认收尾的记录会明确标注。EXE 多浏览器会话在关闭后上传。点击日志可切换到对应运行。</p>
         <form class="extension-log-form filter-form" aria-label="完整日志筛选" @submit.prevent="submitFilters">
           <label for="extension-log-user">用户 ID<input id="extension-log-user" v-model.trim="draft.user" inputmode="numeric" placeholder="全部账号" /></label>
           <label for="extension-log-device">设备 ID<input id="extension-log-device" v-model.trim="draft.device" placeholder="完整设备 ID" /></label>
@@ -30,7 +30,7 @@
         </div>
         <p v-if="runLogError" role="alert">{{ runLogError }}</p>
         <p v-if="runLogReading && !runLogs.length" role="status">正在读取完整客户端日志…</p>
-        <p v-else-if="runLogLoaded && !runLogs.length && !runLogError" role="status">暂无完整客户端日志。新客户端完成一次脚本运行或关闭一个 EXE 多浏览器会话后会自动上传，请稍后刷新。</p>
+        <p v-else-if="runLogLoaded && !runLogs.length && !runLogError" role="status">暂无客户端日志。新客户端会在脚本运行期间及结束时自动上传进度，EXE 多浏览器会话在关闭后上传，请稍后刷新。</p>
         <div v-if="runLogs.length" class="extension-log-table" tabindex="0" aria-label="完整客户端日志表格，可横向滚动">
           <table>
             <caption class="sr-only">完整客户端运行日志，最新接收的在前</caption>
@@ -46,7 +46,7 @@
                 <td><DiagnosticIdentifier label="启动 ID" :value="entry.launch_id" /></td>
                 <td>{{ entry.version }}</td>
                 <td>{{ entry.lines }} 行 · {{ entry.bytes }} 字节</td>
-                <td>{{ entry.truncated ? '已截断（仅保留缓冲内日志）' : '完整' }}</td>
+                <td>{{ entry.in_progress ? (entry.truncated ? '接收中或未完成收尾（缓冲已截断）' : '接收中或未完成收尾（当前进度）') : (entry.truncated ? '已截断（仅保留缓冲内日志）' : '完整') }}</td>
                 <td><a-button type="link" data-action="view-run-log" :aria-expanded="expandedRunLogId === entry.id" :onClick="owned(toggleRunLog, entry)">{{ expandedRunLogId === entry.id ? '收起完整日志' : '查看完整日志' }}</a-button></td>
               </tr>
             </tbody>
@@ -61,6 +61,7 @@
           <p v-if="runLogDetailError" role="alert">{{ runLogDetailError }} <a-button type="link" data-action="retry-run-log" :onClick="owned(retryRunLog)">重试读取</a-button></p>
           <p v-else-if="runLogDetailReading" role="status">正在读取本次完整客户端日志…</p>
           <template v-else-if="expandedRunLog">
+            <p v-if="expandedRunLog.in_progress" role="status">该次运行的最终日志尚未确认完成，当前显示服务器收到的最后一份进度快照；客户端继续运行时会持续更新同一份日志。</p>
             <p v-if="expandedRunLog.truncated" role="alert">本次日志达到客户端内存缓冲上限，只保留了前面的部分。</p>
             <pre tabindex="0" aria-label="完整客户端运行日志正文" data-run-log-text>{{ expandedRunLog.text }}</pre>
           </template>
