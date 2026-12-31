@@ -37,12 +37,29 @@ func scriptReadyID(sessionKey, purpose string) string {
 	return id.String()
 }
 
+// ScriptClientEndedLogGrace allows an exiting native client to release its
+// exclusive lease slot FIRST (so a quick restart is never blocked even on weak
+// networks) and then finish sealing its final diagnostic log within 60 seconds.
+const ScriptClientEndedLogGrace = 60 * time.Second
+
 // WithScriptReadyConsent authorizes only the leased session's own startup
 // signal. Never renew a lease, grant a device, or create a consent here.
 // The callback receives the authorization transaction and must use that handle
 // for derived writes: production SQLite has a single connection, so writing
 // through the original store handle here would wait for itself until timeout.
 func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, authority string, use func(ScriptReadyGrant, *gorm.DB) error) error {
+	return s.withScriptReadyConsent(authorization, identity, ip, authority, false, use)
+}
+
+// WithScriptReadyConsentAllowClientEnded extends WithScriptReadyConsent with a
+// bounded 60-second grace window solely for sessions that explicitly ended via
+// client_ended (never admin_revoked, remote_destruct, heartbeat_timeout, or
+// hard expiry), used only for read-only policy checks and final log sealing.
+func (s AgreementStore) WithScriptReadyConsentAllowClientEnded(authorization, identity, ip, authority string, use func(ScriptReadyGrant, *gorm.DB) error) error {
+	return s.withScriptReadyConsent(authorization, identity, ip, authority, true, use)
+}
+
+func (s AgreementStore) withScriptReadyConsent(authorization, identity, ip, authority string, allowClientEndedGrace bool, use func(ScriptReadyGrant, *gorm.DB) error) error {
 	scheme, token, ok := strings.Cut(authorization, " ")
 	addr, err := netip.ParseAddr(ip)
 	host := normalizeScriptLauncherHost(authority)
@@ -96,7 +113,7 @@ func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, auth
 		if release.Summary != approvedDiagnosticAgreementSummary || !isAutomaticWindowsAgreement(release.Version, digest) {
 			return ErrDiagnosticConsent
 		}
-		auth, session, err := ResolveScriptRunSessionWithDB(tx, authorization, identity, ip)
+		auth, session, err := resolveScriptSession(tx, authorization, identity, allowClientEndedGrace, ip)
 		if err != nil {
 			return err
 		}
@@ -104,10 +121,15 @@ func (s AgreementStore) WithScriptReadyConsent(authorization, identity, ip, auth
 		if expectedEnd != session.EndOriginHash && IsPrivateScriptHost(host) {
 			expectedEnd = hashScriptSecret("end-origin:http://" + host)
 		}
+		now := time.Now()
+		activeLease := session.LeaseSlot != nil && *session.LeaseSlot == script.ID && ScriptRunSessionUsableAt(session, now)
+		endedWithinGrace := allowClientEndedGrace && session.LeaseSlot == nil && session.RevokedAt != nil &&
+			session.RevokedReason == entity.ScriptRevokeReasonClientEnded && now.Before(session.ExpiresAt) &&
+			now.Sub(*session.RevokedAt) >= 0 && now.Sub(*session.RevokedAt) <= ScriptClientEndedLogGrace
 		if session.ID != locator.ID || session.ScriptID != script.ID || session.UserID != script.UserID ||
-			session.AccessTokenID != script.AccessTokenID || session.SourceZoneHash == "" || session.LeaseSlot == nil ||
+			session.AccessTokenID != script.AccessTokenID || session.SourceZoneHash == "" ||
 			subtle.ConstantTimeCompare([]byte(session.EndOriginHash), []byte(expectedEnd)) != 1 ||
-			*session.LeaseSlot != script.ID || session.ActivatedAt.IsZero() || !ScriptRunSessionUsableAt(session, time.Now()) {
+			session.ActivatedAt.IsZero() || (!activeLease && !endedWithinGrace) {
 			return ErrAgreementProof
 		}
 		return use(ScriptReadyGrant{

@@ -294,17 +294,28 @@ func buildPublicScriptHTA(startAddress string, allowHTTP bool) string {
     return sha256Fallback(exePath);
   }
 
-  function run() {
+  function isDeviceBusy(req) {
+    return req && req.Status === 409 && String(req.ResponseText || "").indexOf("SCRIPT_DEVICE_BUSY") >= 0;
+  }
+
+  function run(attempt) {
+    attempt = attempt || 0;
     var shell = new ActiveXObject("WScript.Shell");
     var fso = new ActiveXObject("Scripting.FileSystemObject");
     var procEnv = shell.Environment("PROCESS");
     var exePath = "";
     var keepExe = false;
+    var retrying = false;
     try {
       var startHeaders = { "Content-Length": "0", "Accept": "application/json" };
       startHeaders[START_HEADER] = START_VALUE;
       startHeaders[FORMAT_HEADER] = FORMAT_HTA;
       var startReq = httpSend("POST", START_URL, startHeaders, 15000);
+      if (isDeviceBusy(startReq) && attempt < 3) {
+        retrying = true;
+        window.setTimeout(function () { run(attempt + 1); }, 1200);
+        return;
+      }
       if (startReq.Status !== 200) {
         throw new Error(extractErrorMessage(startReq.ResponseText, "\u811a\u672c\u542f\u52a8\u88ab\u62d2\u7edd (" + startReq.Status + ")"));
       }
@@ -383,11 +394,13 @@ func buildPublicScriptHTA(startAddress string, allowHTTP bool) string {
       if (!keepExe && exePath) {
         try { if (fso.FileExists(exePath)) { fso.DeleteFile(exePath, true); } } catch (e) {}
       }
-      try { window.close(); } catch (e) {}
+      if (!retrying) {
+        try { window.close(); } catch (e) {}
+      }
     }
   }
 
-  window.onload = run;
+  window.onload = function () { run(0); };
 })();
 </script>
 </head>

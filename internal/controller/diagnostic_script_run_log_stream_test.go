@@ -123,3 +123,109 @@ func TestScriptRunLogStreamingSnapshotsUpdateOneLaunch(t *testing.T) {
 		t.Fatalf("streaming rows=%d err=%v", count, err)
 	}
 }
+
+func TestScriptRunLogFinalUploadSucceedsAfterClientEndedLeaseWithoutBlockingRestart(t *testing.T) {
+	db, owner, _, version := localHTTPControllerFixture(t)
+	if err := db.AutoMigrate(&entity.ClientRunLog{}, &entity.IdempotencyRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	agreements.Publish(t, db)
+	release, err := (service.AgreementStore{DB: db, Scope: service.ClientKindExamClient}).Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := service.CreateUserScriptWithDB(db, owner, service.CreateUserScriptInput{
+		Name: "grace log", VersionID: version.ID, BillingMode: entity.ScriptBillingModeEscrow,
+		LauncherOrigin: &service.ScriptLauncherOrigin{Host: "runlog.example", HTTPS: true},
+		Agreement:      &service.ScriptAgreementAcceptance{Accepted: true, Version: release.Version, ContentHash: service.AgreementContentHash(release.Body)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address, err := url.Parse(item.DownloadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issueAndActivate := func(id string) service.ScriptRunSessionGrant {
+		t.Helper()
+		grant, err := service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, address.Host, address.Path, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ex, err := service.ExchangeScriptTokenWithDB(db, item.ShortCode, grant.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease, err := service.ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, ex.ActivationToken, id, "127.0.0.1", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lease
+	}
+	idA, idB := strings.Repeat("aa", 32), strings.Repeat("bb", 32)
+	leaseA := issueAndActivate(idA)
+
+	// Old EXE releases lease FIRST immediately on crash/exit.
+	if err := service.EndScriptRunSessionWithDB(db, item.ShortCode, "Bearer "+leaseA.Token, idA, "127.0.0.1", address.Host); err != nil {
+		t.Fatalf("end leaseA: %v", err)
+	}
+	// User immediately restarts on weak network -> new lease B activates right away with zero 409!
+	leaseB := issueAndActivate(idB)
+	if leaseB.Token == leaseA.Token {
+		t.Fatal("expected distinct replacement lease")
+	}
+
+	previousFiles := extensionLogFiles
+	extensionLogFiles = extensionlogs.New(filepath.Join(t.TempDir(), "private"))
+	t.Cleanup(func() { extensionLogFiles = previousFiles })
+	previousPolicy := clientRunLogPolicy
+	clientRunLogPolicy = func() (extensionlogs.Policy, error) {
+		return extensionlogs.Policy{Enabled: true, RetentionDays: 7, MaxSize: 10, MaxUnit: "MB"}, nil
+	}
+	t.Cleanup(func() { clientRunLogPolicy = previousPolicy })
+	previousDiagnosticDB := diagnosticDB
+	diagnosticDB = func() *gorm.DB { return db }
+	t.Cleanup(func() { diagnosticDB = previousDiagnosticDB })
+	router := gin.New()
+	if err := router.SetTrustedProxies(nil); err != nil {
+		t.Fatal(err)
+	}
+	router.GET("/api/extension-logs/script-ready", ScriptDiagnosticReady)
+	router.POST("/api/extension-logs/script-run-log", ScriptDiagnosticRunLog)
+
+	// GET script-ready remains strictly active-lease-only (returns 401 once ended).
+	readyReq := httptest.NewRequest(http.MethodGet, "https://runlog.example/api/extension-logs/script-ready", nil)
+	readyReq.RemoteAddr = "127.0.0.1:1234"
+	readyReq.Header.Set("Authorization", "Bearer "+leaseA.Token)
+	readyReq.Header.Set("X-Script-Identity", idA)
+	readyRec := httptest.NewRecorder()
+	router.ServeHTTP(readyRec, readyReq)
+	if readyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("GET script-ready after client_ended returned %d, want 401", readyRec.Code)
+	}
+
+	postLog := func(inProgress bool, text string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"version": "6.4.0", "text": text, "truncated": false, "in_progress": inProgress})
+		req := httptest.NewRequest(http.MethodPost, "https://runlog.example/api/extension-logs/script-run-log", strings.NewReader(string(body)))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("Authorization", "Bearer "+leaseA.Token)
+		req.Header.Set("X-Script-Identity", idA)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	// Streaming in_progress=true on an already-ended lease must still be rejected.
+	if rec := postLog(true, "streaming line\n"); rec.Code == http.StatusNoContent {
+		t.Fatalf("in_progress upload must not be admitted after client_ended")
+	}
+	// Final sealed upload (in_progress=false) succeeds even though leaseB is now active!
+	if rec := postLog(false, "2026-12-31T13:50:00.000Z [错误] [进程崩溃] 闪退后封口日志\n"); rec.Code != http.StatusNoContent {
+		t.Fatalf("final log upload within 60s post-end grace returned %d: %s", rec.Code, rec.Body.String())
+	}
+}

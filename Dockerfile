@@ -121,10 +121,15 @@ ENV USEREXAM_TOOL_PATH=/app/userexam-crypto.exe
 #              -e FAVICON_PATH=/app/data/favicon.ico ...
 # ENV FAVICON_PATH=/app/data/favicon.ico
 
+# 脚本租约 UDP 快速释放端口：客户端退出或闪退前发送零明文凭据的 CXEND1
+# 数据报，可在 TCP/TLS 未完成前立即释放单设备槽位；若宿主机未映射 UDP 端口，
+# 客户端仍会自动回退到同源 HTTPS POST /end。设为 off 可关闭该监听。
+ENV SCRIPT_LEASE_END_UDP_ADDR=:8062
+
 # 创建数据目录用于持久化数据库文件
 RUN mkdir -p /app/data
 
-EXPOSE 8060 8680 9043
+EXPOSE 8060 8680 9043 8062/udp
 WORKDIR /app
 
 # 声明数据卷用于持久化

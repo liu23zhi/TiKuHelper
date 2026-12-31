@@ -138,6 +138,14 @@ jobs:
           go test -short -p 1 ./... -count=1 \
             -covermode=atomic -coverprofile=coverage.out 2>&1 | tee coverage-test.log
 
+      - name: 闪退后弱网立即重启专项端到端回归（UDP 快速释放 + 409 自动退避重试 + 1 分钟断网兜底 + 不阻塞日志封口）
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -v ./internal/api -run '^TestScriptCrashWeakNetworkImmediateRestart$' \
+            2>&1 | tee "$RUNNER_TEMP/crash-weak-restart.log"
+          grep -q '^--- PASS: TestScriptCrashWeakNetworkImmediateRestart ' "$RUNNER_TEMP/crash-weak-restart.log"
+
       - name: 汇总 Go 覆盖率（只上报，不阻断）
         if: always()
         shell: bash

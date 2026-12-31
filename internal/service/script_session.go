@@ -20,6 +20,7 @@ type ScriptRunSessionGrant struct {
 	ScriptID      int32     `json:"scriptId"`
 	AccessTokenID int32     `json:"accessTokenId"`
 	HeartbeatURL  string    `json:"heartbeatUrl,omitempty"`
+	EndUDPPort    int       `json:"endUdpPort,omitempty"`
 }
 
 // ActivateScriptRunSessionWithDB consumes the short-lived activation ticket
