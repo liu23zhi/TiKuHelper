@@ -169,6 +169,18 @@ def check_script_renewal(db):
         raise AssertionError(f"{db.kind} 当前激活资格发生变化")
 
 
+def insert_run_log(db, launch_id):
+    long_browser_id = "browser-" + ("a1b2c3d4" * 12)  # 104 chars (>64, <=128)
+    stamp = fixture_time(db, WORK_TIME)
+    db.run(
+        "INSERT INTO client_run_logs(user_id,mode,launch_id,device_key,browser_id,version,text,"
+        "content_hash,byte_count,line_count,truncated,started_at,received_at,updated_at) "
+        f"VALUES(1,'native_browser',{db.param},'dev-key-1',{db.param},'1.0.0','run log line',"
+        f"'{hashlib.sha256(b'run log line').hexdigest()}',12,1,false,{db.param},{db.param},{db.param})",
+        (launch_id, long_browser_id, stamp, stamp, stamp),
+    )
+
+
 def seed(dsn):
     with connect(Connection.parse(dsn), readonly=False) as db:
         validate(db)
@@ -196,7 +208,6 @@ def seed(dsn):
             "INSERT INTO agreement_web_consents(release_id,subject,user_id,content_hash,accepted_at) "
             "VALUES(17,'a',1,'c','2026-03-16 01:02:03.123'),(17,'b',1,'c','2026-03-16 01:02:03.123')"
         )
-        long_browser_id = "browser-" + ("a1b2c3d4" * 12)  # 104 chars (>64, <=128)
         run_stamp = fixture_time(db, WORK_TIME)
         db.run(
             "INSERT INTO user_scripts(user_id,version_id,name,instruction,parameters,enabled,billing_mode,"
@@ -212,13 +223,9 @@ def seed(dsn):
             (script_id, run_stamp, script_id),
         )
         check_script_renewal(db)
-        db.run(
-            "INSERT INTO client_run_logs(user_id,mode,launch_id,device_key,browser_id,version,text,"
-            "content_hash,byte_count,line_count,truncated,started_at,received_at,updated_at) "
-            f"VALUES(1,'native_browser','launch-matrix-1','dev-key-1',{db.param},'1.0.0','run log line',"
-            f"'{hashlib.sha256(b'run log line').hexdigest()}',12,1,false,{db.param},{db.param},{db.param})",
-            (long_browser_id, run_stamp, run_stamp, run_stamp),
-        )
+        insert_run_log(db, "launch-matrix-1")
+        insert_run_log(db, "launch-matrix-2")
+        db.run("UPDATE client_run_logs SET in_progress=TRUE WHERE launch_id='launch-matrix-2'")
         db.run(
             "INSERT INTO script_exchange_tokens(script_id,version_id,purpose,launch_address,"
             "end_origin_hash,authorization_kind,authorization_generation,hta_http,token_hash,expires_at,created_at) "
@@ -350,6 +357,8 @@ def check_legacy_mariadb(binary, work):
             "ALTER TABLE script_activation_entitlements DROP INDEX idx_script_activation_entitlements_archived_script_id, "
             "DROP COLUMN archived_script_id, DROP COLUMN archived_script_name"
         )
+        db.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
+        insert_run_log(db, "legacy-run")
         db.run("""CREATE TABLE ai_model_architectures (
             id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, name VARCHAR(128) NOT NULL, model_name VARCHAR(128),
             input_token_price DECIMAL(18,8) NOT NULL DEFAULT 0, output_token_price DECIMAL(18,8) NOT NULL DEFAULT 0,
@@ -394,8 +403,11 @@ def check_legacy_mariadb(binary, work):
         extra = ("--yes",) if command == "migrate" else ()
         report = cli(work, command, source, target, *options, *extra)
         compatibility = report["compatibility"]
-        if set(compatibility["wideIds"]) != set(wide_ids) or len(compatibility["defaultedColumns"]) != 3:
-            raise AssertionError("未报告旧主键和补齐的脚本列")
+        if set(compatibility["wideIds"]) != set(wide_ids) or set(compatibility["defaultedColumns"]) != {
+            "user_scripts.short_entry_disabled", "script_activation_entitlements.archived_script_id",
+            "script_activation_entitlements.archived_script_name", "client_run_logs.in_progress",
+        }:
+            raise AssertionError("未报告旧主键和补齐的脚本与日志列")
         if report["billingNulPadding"] != {"rows": 2, "characters": 96}:
             raise AssertionError(f"{command} 历史题干补零统计错误")
         if len(report["tables"]) != 98 or "tiku_index_changes" in report["tables"]:
@@ -432,6 +444,8 @@ def check_legacy_mariadb(binary, work):
             "SELECT archived_script_id, archived_script_name FROM script_activation_entitlements"
         ) != [(None, "")]:
             raise AssertionError("旧脚本新增字段默认值错误")
+        if db.scalar("SELECT in_progress FROM client_run_logs WHERE launch_id='legacy-run'") is not False:
+            raise AssertionError("历史一次性提交的日志应已定稿")
         if db.scalar("SELECT name FROM ai_model_architectures") != "旧架构" or db.scalar(
             "SELECT address FROM location_cache"
         ) != "旧地址":
@@ -683,6 +697,10 @@ api:
             with connect(Connection.parse(dsn)) as db:
                 check_escrow_work(db)
                 check_script_renewal(db)
+                if list(db.run("SELECT launch_id,in_progress FROM client_run_logs ORDER BY launch_id")) != [
+                    ("launch-matrix-1", False), ("launch-matrix-2", True)
+                ]:
+                    raise AssertionError(f"{db.kind} 迁移或重启改变了日志定稿状态")
                 keys = db.run(
                     f"SELECT value FROM system_settings WHERE {db.quote('key')} IN "
                     "('jwt_secret','activation_signing_key','web_browser_key','registration_browser_key') "
