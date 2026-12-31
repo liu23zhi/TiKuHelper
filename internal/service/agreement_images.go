@@ -9,6 +9,7 @@ import (
 
 // 2026-12-28 修订：三种答题端补充题图和按需截图告知，内置版本仍固定为 v1.0。
 // 2026-12-31 修订：三种答题端补充白名单脚本错误类型与仅限本客户端自身脚本的脱敏调用帧告知，内置版本仍固定为 v1.0。
+// 2027-01-01 修订：浏览器扩展补充撤回后仍可使用本地题库设置管理服务地址与本地访问令牌的说明，内置版本仍固定为 v1.0。
 const imageAgreementSection = `六、题目图片采集与智能答题
 使用搜题时，客户端会读取当前题目的题干、选项、公式和图表，利用浏览器当前的访问条件读取相关图片。客户端会将可用的原始图片地址（可能含临时访问参数）、图片内容的 Base64 编码及题目文字一并发送到您配置的题库服务。Base64 是编码方式，不提供加密。题库服务可以在图片缺失或损坏时按地址补充下载。
 
@@ -20,6 +21,8 @@ const imageAgreementSection = `六、题目图片采集与智能答题
 
 const legacyDiagnosticExclusionClause = "诊断日志不包含密码、密钥、设备凭据、访问令牌、Cookie、验证码、姓名、联系方式、原始 IP、URL 或浏览历史、页面内容、表单、题目或答案、截图、自由文本或堆栈。"
 const stackDiagnosticDisclosureClause = "发生脚本运行错误时，诊断日志可额外记录白名单错误类型（如 SyntaxError、TypeError、ReferenceError、RangeError 等固定枚举）以及仅限本客户端自身脚本的脱敏调用帧（仅含脚本名、函数名、行号和列号，自动剥离域名、路径、查询参数、页面第三方脚本帧及原始异常消息文本）。\n\n诊断日志不包含密码、密钥、设备凭据、访问令牌、Cookie、验证码、姓名、联系方式、原始 IP、完整 URL 或浏览历史、页面内容、表单、题目或答案、截图、第三方脚本堆栈或原始异常消息文本。"
+const legacyExtensionWithdrawalSettingsClause = "撤回后题库配置、题库状态和答题设置将暂时锁定。"
+const extensionWithdrawalLocalSettingsClause = "撤回后题库状态和答题设置将暂时锁定；本地题库设置仍可管理服务地址与本地访问令牌，相关修改仅存于本机，不会自动联网。"
 
 // imageV1AgreementTemplate preserves the 2026-12-28 built-in v1.0 image-only
 // bodies so previously published releases keep their exact image rights without
@@ -41,13 +44,24 @@ func imageV1AgreementTemplate(scope string) entity.AgreementContent {
 	return c
 }
 
-// AgreementTemplate supplies new installations and the admin draft editor.
-// A site with a publication already in force keeps its immutable release.
-func AgreementTemplate(scope string) entity.AgreementContent {
+// stackV1AgreementTemplate preserves the 2026-12-31 built-in v1.0 bodies
+// (including sanitized own-script stack frame disclosure) so existing
+// browser-extension publications keep their exact digest and rights untouched.
+func stackV1AgreementTemplate(scope string) entity.AgreementContent {
 	c := imageV1AgreementTemplate(scope)
 	switch scope {
 	case ClientKindExtension, AgreementNativeBrowser, ClientKindExamClient:
 		c.Body = strings.Replace(c.Body, legacyDiagnosticExclusionClause, stackDiagnosticDisclosureClause, 1)
+	}
+	return c
+}
+
+// AgreementTemplate supplies new installations and the admin draft editor.
+// A site with a publication already in force keeps its immutable release.
+func AgreementTemplate(scope string) entity.AgreementContent {
+	c := stackV1AgreementTemplate(scope)
+	if scope == ClientKindExtension {
+		c.Body = strings.Replace(c.Body, legacyExtensionWithdrawalSettingsClause, extensionWithdrawalLocalSettingsClause, 1)
 	}
 	return c
 }
@@ -79,7 +93,8 @@ func currentVerifiedClientRelease(db *gorm.DB, mode string, userID int32, device
 		release.Summary != approvedDiagnosticAgreementSummary {
 		return entity.AgreementRelease{}, false
 	}
-	matchesCurrent := release.Body == AgreementTemplate(mode).Body
+	matchesCurrent := release.Body == AgreementTemplate(mode).Body ||
+		(mode == ClientKindExtension && release.Body == stackV1AgreementTemplate(mode).Body)
 	matchesImageV1 := allowImageV1 && release.Body == imageV1AgreementTemplate(mode).Body
 	if !matchesCurrent && !matchesImageV1 {
 		return entity.AgreementRelease{}, false

@@ -23,7 +23,8 @@ const webUIAgreementText = `题库网站用户协议
 四、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const ExtensionAgreementHash = "6870b60240f47a3db880ba7cde2cfcfa5ee19cbfccc48a98ddbfea0a2bbce887"
+const ExtensionAgreementHash = "a6036a4ee6e194bc2a085447417596a6f1f4cb585cb6fe4be3d257567aed2a54"
+const extensionAgreementStackV1Hash = "6870b60240f47a3db880ba7cde2cfcfa5ee19cbfccc48a98ddbfea0a2bbce887"
 const extensionAgreementImageV1Hash = "881bbf7472d15bbb8e1a4e3da809c4efe9bb2c46f9d22b6e5ec91c23874aaf1b"
 const extensionAgreementV1Hash = "0762f23028b441737c54785ed58f3a6cbcca27aa92a2d692a03928f3fb42c016"
 const extensionAgreementText = `浏览器扩展用户协议与必要运行日志告知

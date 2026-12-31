@@ -69,6 +69,24 @@ func TestImageAgreementTemplatesAndGrants(t *testing.T) {
 					t.Fatalf("missing disclosure %q", term)
 				}
 			}
+			if tc.scope == ClientKindExtension {
+				stackV1 := stackV1AgreementTemplate(tc.scope)
+				if AgreementContentHash(stackV1.Body) != extensionAgreementStackV1Hash ||
+					!isDiagnosticReceiptAgreement(stackV1.Version, extensionAgreementStackV1Hash) ||
+					!isExtensionSwitchAgreement(stackV1.Version, extensionAgreementStackV1Hash) ||
+					!isStackDiagnosticAgreement(stackV1.Version, extensionAgreementStackV1Hash) {
+					t.Fatal("preserved 2026-12-31 extension stack notice changed")
+				}
+				if !strings.Contains(next.Body, extensionWithdrawalLocalSettingsClause) ||
+					strings.Contains(next.Body, legacyExtensionWithdrawalSettingsClause) {
+					t.Fatal("extension agreement must clarify local tiku settings remain available after withdrawal")
+				}
+				for _, forbidden := range []string{"2027-01-01", "2026-12-31", "2026-12-28"} {
+					if strings.Contains(next.Body, forbidden) || strings.Contains(next.Summary, forbidden) || strings.Contains(next.Version, forbidden) {
+						t.Fatalf("user-facing agreement must not embed revision date %q", forbidden)
+					}
+				}
+			}
 			bad := next
 			bad.Body += "!"
 			d, err := store.SaveDraft(0, 0, bad)
@@ -278,5 +296,50 @@ func TestImageOnlyV10RetainsImagesButCannotGrantStackDiagnostics(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPreservedExtensionStackV1RetainsRightsWithoutOverwriting(t *testing.T) {
+	s := newImageAgreementStore(t, ClientKindExtension)
+	stackV1 := stackV1AgreementTemplate(ClientKindExtension)
+	old := entity.AgreementRelease{Scope: ClientKindExtension, DraftID: 103, Revision: 1, Version: stackV1.Version, Summary: stackV1.Summary, Body: stackV1.Body}
+	if err := s.DB.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.Model(&entity.AgreementHead{}).Where("id = ?", AgreementHeadID(ClientKindExtension)).Update("release_id", old.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	auth := decisionFixtureOwner(t, s.DB, "stack-v1-owner")
+	_, creds := decisionFixtureDevice(t, s, auth)
+	creds.BusinessDevice = "stack-v1-device"
+	before, err := s.DecisionStatus(creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ApplyDecision(creds, decisionAction(before, "accept", decisionFirst)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DecisionStatus(creds); err != nil {
+		t.Fatal(err)
+	}
+	var user entity.User
+	if err = s.DB.First(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !ImageAgreementCurrent(s.DB, ClientKindExtension, user.ID, creds.BusinessDevice, 0) {
+		t.Fatal("preserved stack-v1 extension release should keep image rights")
+	}
+	if !StackDiagnosticAgreementCurrent(s.DB, ClientKindExtension, user.ID, creds.BusinessDevice, 0) {
+		t.Fatal("preserved stack-v1 extension release should keep stack diagnostic rights")
+	}
+	draft, err := s.SaveDraft(0, 0, AgreementTemplate(ClientKindExtension))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Publish(draft.ID, draft.Revision); !errors.Is(err, ErrAgreementVersionPublished) {
+		t.Fatalf("unexpected publication over existing v1.0 release: %v", err)
+	}
+	if cur, err := s.Current(); err != nil || cur.ID != old.ID || cur.Body != old.Body {
+		t.Fatal("preserved stack-v1 publication was overwritten")
 	}
 }

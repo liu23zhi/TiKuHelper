@@ -112,7 +112,7 @@ func isExtensionSwitchAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case ExtensionAgreementHash, extensionAgreementImageV1Hash, extensionAgreementV1Hash,
+	case ExtensionAgreementHash, extensionAgreementStackV1Hash, extensionAgreementImageV1Hash, extensionAgreementV1Hash,
 		approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
 		return true
 	}
@@ -126,7 +126,7 @@ func isStackDiagnosticAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case ExtensionAgreementHash, NativeBrowserAgreementHash, ExamAgreementHash:
+	case ExtensionAgreementHash, extensionAgreementStackV1Hash, NativeBrowserAgreementHash, ExamAgreementHash:
 		return true
 	}
 	return false
@@ -144,7 +144,7 @@ func isDiagnosticStatusAgreement(version, contentHash string) bool {
 
 func isDiagnosticReceiptAgreement(version, hash string) bool {
 	return isAutomaticWindowsAgreement(version, hash) ||
-		(version == ApprovedDiagnosticAgreementVersion && (hash == ExtensionAgreementHash || hash == extensionAgreementImageV1Hash || hash == extensionAgreementV1Hash)) ||
+		(version == ApprovedDiagnosticAgreementVersion && (hash == ExtensionAgreementHash || hash == extensionAgreementStackV1Hash || hash == extensionAgreementImageV1Hash || hash == extensionAgreementV1Hash)) ||
 		isDiagnosticStatusAgreement(version, hash) || isLegacyDiagnosticReceipt(version, hash)
 }
 
