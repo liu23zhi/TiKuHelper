@@ -97,7 +97,7 @@ jobs:
         with:
           name: docker-build-${{ github.run_id }}-${{ github.run_attempt }}.dockerbuild
           path: ${{ runner.temp }}/docker-build-record.dockerbuild
-          retention-days: 7
+          retention-days: 2
 
       - name: 输出中文 Docker 构建摘要
         if: always()

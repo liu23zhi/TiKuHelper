@@ -264,3 +264,45 @@ test('PR and main summaries reject unsuccessful or missing gates, allowing PR om
     assert.equal(runSummary(t, ci, event, { 'pr-checks': 'skipped' }), 0)
   }
 })
+
+test('routine CI skips heavy Docker/binary uploads while keeping validation mandatory and retention short', () => {
+  const inputs = ci.on.workflow_dispatch?.inputs || {}
+  assert.equal(inputs.upload_docker_archive?.default, false)
+  assert.equal(inputs.upload_binaries?.default, true)
+
+  const dockerBuild = requiredStep(ci.jobs.docker, s => s.uses?.startsWith('docker/build-push-action@'), 'docker build')
+  const dockerTool = requiredStep(ci.jobs.docker, s => s.run?.includes('USEREXAM_TOOL_PATH'), 'docker tool check')
+  const dockerGateway = requiredStep(ci.jobs.docker, s => s.run?.includes('deployment-nginx.test.mjs'), 'docker gateway check')
+  for (const step of [dockerBuild, dockerTool, dockerGateway]) {
+    assert.equal(step.if, undefined, step.name)
+  }
+  const dockerSave = ci.jobs.docker.steps.find(s => s.run?.includes('docker save'))
+  const dockerUpload = ci.jobs.docker.steps.find(s => s.uses?.startsWith('actions/upload-artifact@'))
+  for (const step of [dockerSave, dockerUpload]) {
+    assert.ok(step)
+    assert.match(step.if || '', /github\.event_name == 'workflow_dispatch'/)
+    assert.match(step.if || '', /inputs\.upload_docker_archive/)
+  }
+  assert.equal(dockerUpload.with['compression-level'], undefined)
+
+  requiredStep(ci.jobs.backend, s => s.run?.includes('dist/tiku-adapter'), 'backend binary build')
+  requiredStep(ci.jobs['probe-windows'], s => s.run?.includes('.\\build-exe.ps1') && !s.run?.includes('-ProbeOnly'), 'exe build')
+  const backendUpload = ci.jobs.backend.steps.find(s => s.with?.name?.startsWith('后端构建产物-'))
+  const exeUpload = ci.jobs['probe-windows'].steps.find(s => s.with?.name?.startsWith('userexam-crypto-exe-'))
+  for (const step of [backendUpload, exeUpload]) {
+    assert.ok(step)
+    assert.match(step.if || '', /github\.event_name == 'workflow_dispatch'/)
+    assert.match(step.if || '', /inputs\.upload_binaries/)
+    assert.equal(step.with['compression-level'], undefined)
+  }
+
+  for (const flow of [ci, pr]) {
+    for (const [jobId, job] of Object.entries(flow.jobs)) {
+      for (const step of job.steps || []) {
+        if (!step.uses?.startsWith('actions/upload-artifact@')) continue
+        const days = Number(step.with?.['retention-days'])
+        assert.ok(Number.isInteger(days) && days >= 1 && days <= 2, `${jobId}/${step.with?.name}: retention-days=${days}`)
+      }
+    }
+  }
+})

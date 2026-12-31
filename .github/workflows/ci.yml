@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      upload_binaries:
+        description: '上传单机后端与 userexam-crypto.exe 产物（常规 push/PR 默认不上传以节省存储配额）'
+        type: boolean
+        default: true
+      upload_docker_archive:
+        description: '导出并上传 Docker 镜像 tar 归档（体积数百 MB，常规 push/PR 默认关闭）'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -114,12 +123,13 @@ jobs:
 
       - name: 上传后端构建产物
         id: upload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_binaries }}
         uses: actions/upload-artifact@v7
         with:
           name: 后端构建产物-${{ github.sha }}
           path: dist/tiku-adapter
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - name: 执行 Go 静态检查
         run: go vet ./...
@@ -177,7 +187,7 @@ jobs:
             coverage.out
             coverage-test.log
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 1
 
   python:
     name: Python 工具测试
@@ -342,7 +352,7 @@ jobs:
           name: 前端构建产物-${{ github.sha }}
           path: web/dist
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   web-checks:
     name: Vue 前端检查
@@ -427,17 +437,18 @@ jobs:
           node --test test/deployment-nginx.test.mjs
 
       - name: 导出 Docker 镜像归档
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_docker_archive }}
         run: docker save -o "$RUNNER_TEMP/tiku-adapter-ci.tar" "tiku-adapter:ci-${GITHUB_SHA}"
 
       - name: 上传 Docker 镜像归档
         id: upload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_docker_archive }}
         uses: actions/upload-artifact@v7
         with:
           name: Docker 镜像构建产物-${{ github.sha }}
           path: ${{ runner.temp }}/tiku-adapter-ci.tar
           if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
+          retention-days: 1
 
       - name: 输出 Docker 镜像构建摘要
         if: always()
@@ -470,7 +481,9 @@ jobs:
             printf '| 代码提交 | `%s` |\n' "$COMMIT_SHA"
             echo
             if [[ -n "$ARTIFACT_URL" ]]; then
-              printf '[下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入）\n' "$ARTIFACT_URL"
+              printf '[下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入，保留 1 天）\n' "$ARTIFACT_URL"
+            elif [[ "$BUILD_STATUS" == success ]]; then
+              echo '常规 CI 已完成镜像构建、脱机工具与网关实测，默认不上传数百 MB 的 Docker tar 归档以节省存储配额（需下载时请在手动触发中勾选 `upload_docker_archive`）。'
             else
               echo 'Docker 镜像归档未生成或上传失败。'
             fi
@@ -587,13 +600,13 @@ jobs:
           if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { throw "产物不是 PE 文件（期望 MZ 头）" }
 
       - name: 上传 Windows 原生构建的 userexam-crypto.exe
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_binaries }}
         uses: actions/upload-artifact@v7
         with:
           name: userexam-crypto-exe-${{ github.sha }}
           path: tools/userexam-crypto/dist/userexam-crypto.exe
           if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
+          retention-days: 2
 
   # SQLite → MariaDB 迁移链路与「真实数据库」迁移测试。
   #
@@ -861,7 +874,7 @@ jobs:
             2>&1 | tee maria-display-width.log
 
       - name: 上传 MariaDB 测试日志
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: MariaDB集成日志-${{ github.sha }}
@@ -873,7 +886,7 @@ jobs:
             maria-second.log
             maria-display-width.log
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 2
 
   database-matrix:
     name: PostgreSQL 启动与四种数据库 12 向迁移
@@ -1020,17 +1033,21 @@ jobs:
             echo '## 构建产物'
             echo
             if [[ -n "$BACKEND_ARTIFACT_URL" ]]; then
-              printf -- '- [下载后端构建产物](%s)\n' "$BACKEND_ARTIFACT_URL"
+              printf -- '- [下载后端构建产物](%s)（保留 2 天）\n' "$BACKEND_ARTIFACT_URL"
+            elif [[ "$BACKEND_RESULT" == success ]]; then
+              echo '- 后端单机二进制产物在常规 push/PR 下默认不上传（需下载请在手动触发中勾选 `upload_binaries`）。'
             else
               echo '- 后端构建产物未生成或上传失败。'
             fi
             if [[ -n "$FRONTEND_ARTIFACT_URL" ]]; then
-              printf -- '- [下载前端构建产物](%s)\n' "$FRONTEND_ARTIFACT_URL"
+              printf -- '- [下载前端构建产物](%s)（保留 1 天）\n' "$FRONTEND_ARTIFACT_URL"
             else
               echo '- 前端构建产物未生成或上传失败。'
             fi
             if [[ -n "$DOCKER_ARTIFACT_URL" ]]; then
-              printf -- '- [下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入）\n' "$DOCKER_ARTIFACT_URL"
+              printf -- '- [下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入，保留 1 天）\n' "$DOCKER_ARTIFACT_URL"
+            elif [[ "$DOCKER_RESULT" == success ]]; then
+              echo '- Docker 镜像已在本次 CI 完成构建、脱机工具与网关实测；常规 push/PR 默认不上传 tar 归档（需下载请在手动触发中勾选 `upload_docker_archive`）。'
             else
               echo '- Docker 镜像归档未生成或上传失败。'
             fi
