@@ -2290,6 +2290,20 @@ test('submitDestroy reports explicit non-200 and network errors, and escrow-clos
 
   Antd.message.destroy()
   await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 0, clearedTokens: 1, message: '当前没有在线客户端，已清理 1 个未使用的启动令牌，现在可以重新启动。' } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已清理 1 个未使用的启动令牌/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 1, clearedTokens: 0 } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已有 1 个客户端待处理本次自毁指令/)
+
+  Antd.message.destroy()
+  await settle()
   destroyClientsFixture = async () => { throw new Error('网络中断') }
   await state.handleDestroyClients(state.rows[0])
   await settle()

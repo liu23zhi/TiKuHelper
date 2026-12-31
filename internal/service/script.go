@@ -32,8 +32,14 @@ const (
 	// ScriptExchangeMinimumBalance is the spendable balance that must remain
 	// after a script's reservation before another launcher ticket can be issued.
 	// The reservation itself is returned only when the script is deleted.
-	ScriptExchangeMinimumBalance       = 9.0
-	ScriptExchangeTokenTTL             = 5 * time.Minute
+	ScriptExchangeMinimumBalance = 9.0
+	ScriptExchangeTokenTTL       = 5 * time.Minute
+	// ScriptPublicExchangeTokenTTL bounds the automated public launcher
+	// handshake (POST START_URL -> immediate POST /exchange-script, 15s HTTP
+	// timeout). Keeping this short prevents a weak-network or aborted launch
+	// from locking the script out for 5 minutes while leaving the downstream
+	// activation ticket at ScriptExchangeTokenTTL (5m) for EXE download/start.
+	ScriptPublicExchangeTokenTTL       = 30 * time.Second
 	ScriptRunSessionTTL                = 150 * time.Minute
 	ScriptVersionMaxBytes        int64 = 64 << 20
 	scriptCreateOperation              = "script-create"
@@ -53,7 +59,7 @@ var (
 	ErrScriptVersionInvalid           = errors.New("脚本版本无效")
 	ErrScriptNativeVersionRequired    = errors.New("请先发布已验证支持新版脚本租约的原生 C 客户端")
 	ErrScriptBalanceInsufficient      = errors.New("余额不足，创建脚本需要预扣 ¥10")
-	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用或等待令牌过期")
+	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用、等待过期或在控制台点击「销毁客户端」清理")
 	ErrScriptTokenBalanceInsufficient = errors.New("可用余额不足 ¥9，暂不能下发脚本兑换令牌；请充值后重试")
 	ErrScriptTokenInvalid             = errors.New("脚本兑换令牌无效或已过期")
 	ErrScriptTokenRequired            = errors.New("脚本兑换令牌不能为空")
@@ -1591,12 +1597,22 @@ func BuildManagedScriptTextLoader(address, header, credential string) string {
 		return ""
 	}
 	quote := func(value string) string { return strings.ReplaceAll(value, "'", "''") }
-	method := ""
 	if header == "X-Script-Token" {
-		method = "$q.Method='POST';$q.ContentLength=0;"
+		return "try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
+			"$code=0;$body=$null;$errMsg=$null;" +
+			"for($i=0;$i -lt 4;$i++){" +
+			"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');$q.Method='POST';$q.ContentLength=0;" +
+			"$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
+			"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;$errMsg=$null;" +
+			"try{$r=$q.GetResponse()}catch{$e=$_.Exception;$r=$_.Exception.Response;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +
+			"if(!$r){if($errMsg){throw $errMsg};throw 'Script response rejected'};" +
+			"$code=[int]$r.StatusCode;" +
+			"try{$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};" +
+			"if($code -eq 409 -and $body -match 'SCRIPT_DEVICE_BUSY' -and $i -lt 3){Start-Sleep -Milliseconds 1200;continue};break};" +
+			"if($code -ne 200){if($body -match '\"message\":\"([^\"]+)\"'){throw $Matches[1]};throw 'Script response rejected'};iex $body"
 	}
 	return "try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
-		"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');" + method +
+		"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');" +
 		"$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
 		"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;$errMsg=$null;" +
 		"try{$r=$q.GetResponse()}catch{$e=$_.Exception;$r=$_.Exception.Response;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +

@@ -487,7 +487,7 @@ func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath s
 		if err := tx.First(&owner, script.UserID).Error; err != nil {
 			return err
 		}
-		grant, err = issueScriptExchangeTokenAt(tx, owner, script.ID, ScriptExchangeTokenTTL, address)
+		grant, err = issueScriptExchangeTokenAt(tx, owner, script.ID, ScriptPublicExchangeTokenTTL, address)
 		if err != nil {
 			return err
 		}

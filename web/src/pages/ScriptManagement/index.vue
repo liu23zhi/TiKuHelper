@@ -1949,12 +1949,22 @@ async function submitDestroy(request, owns) {
         if (response?.status === 200) {
           const count = Number(response?.data?.destroyed) || 0
           const pending = Number(response?.data?.pending) || 0
-          if (count > 0) message.success(`已向 ${count} 个在线客户端发出自毁指令，等待客户端处理；结果以客户端实际状态为准。`)
-          else if (pending > 0) message.info(`已有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`)
-          else message.info('当前没有需要销毁的在线客户端。')
-      await loadScripts()
-      return
-    }
+          const clearedTokens = Number(response?.data?.clearedTokens) || 0
+          const serverMessage = String(response?.data?.message || '').trim()
+          if (count > 0) {
+            message.success(serverMessage || `已向 ${count} 个在线客户端发出自毁指令，等待客户端处理；结果以客户端实际状态为准。`)
+          } else if (clearedTokens > 0) {
+            message.success(serverMessage || (pending > 0
+              ? `已清理 ${clearedTokens} 个未使用的启动令牌；另有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`
+              : `当前没有在线客户端，已清理 ${clearedTokens} 个未使用的启动令牌，现在可以重新启动。`))
+          } else if (pending > 0) {
+            message.info(serverMessage || `已有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`)
+          } else {
+            message.info(serverMessage || '当前没有需要销毁的在线客户端。')
+          }
+          await loadScripts()
+          return
+        }
     const detail = String(response?.data?.message || response?.message || '').trim()
     message.error(detail || '下达自毁指令失败，请刷新列表核对后重试。')
   } catch (error) {
