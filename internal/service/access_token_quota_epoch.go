@@ -194,14 +194,14 @@ func latestAccessTokenQuotaEpochWithDB(db *gorm.DB, tokenID int32) (entity.Acces
 	return rows[0], true, nil
 }
 
-// isUniqueConstraintViolation 识别唯一约束冲突。
-//
-// 不引入驱动专属错误类型（sqlite 与 mysql 的驱动包在这里都要保持轻依赖），
-// 因此按错误文本判定；两种驱动的原文分别是
-// "UNIQUE constraint failed: ..." 与 "Error 1062 (23000): Duplicate entry ..."。
+// 仅将 PostgreSQL 的 (token_id, epoch) 唯一索引冲突视为并发重置。
+// 保留 SQLite 与 MySQL 现有的错误文本判断。
 func isUniqueConstraintViolation(err error) bool {
 	if err == nil {
 		return false
+	}
+	if postgresUniqueConflict(err, entity.TableNameAccessTokenQuotaEpoch, "uk_access_token_quota_epochs_token_epoch") {
+		return true
 	}
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "unique constraint failed") ||

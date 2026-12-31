@@ -635,7 +635,7 @@ func ScriptBootstrap(c *gin.Context) {
 	// user's script. Non-wildcard deployments use the root NoRoute path and do
 	// not pass through this compatibility route.
 	script, err := service.ResolvePublicScriptWithDB(db, c.Request.Host, "/")
-	if err != nil || script.ShortCode != shortCode {
+	if err != nil || strings.TrimSpace(script.ShortCode) != shortCode {
 		writeScriptError(c, service.ErrScriptNotFound, "脚本不存在")
 		return
 	}
@@ -929,12 +929,25 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 	}
 	capability := strings.TrimSpace(c.GetHeader(service.ScriptLauncherHeader))
 	if c.Request.Method == http.MethodGet {
-		if isHTAPath {
+		isHTAByUA := !isHTAPath && capability == "" && service.IsMSHTAUserAgent(c.GetHeader("User-Agent"))
+		if isHTAPath || isHTAByUA {
 			if capability != "" || c.Request.URL.RawPath != "" || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery || service.IsReservedScriptEntryPath(basePath) {
 				return false
 			}
 			allowHTAHTTP := service.AllowHTAHTTPWithDB(db)
 			if plainPublicHTTP && !allowHTAHTTP {
+				if isHTAPath {
+					return false
+				}
+				// Reject matching bare-URL script entries over disallowed plaintext
+				// HTTP with 404 (never leak SPA fallback), while letting unrelated
+				// SPA routes fall through for ordinary IE browsers.
+				if _, err := service.PublicScriptStartAddressWithDB(db, lookupHost, basePath, ""); err != service.ErrScriptNotFound {
+					c.Header("Cache-Control", "no-store")
+					c.Header("Vary", "User-Agent")
+					c.Status(http.StatusNotFound)
+					return true
+				}
 				return false
 			}
 			address, err := service.PublicScriptStartAddressWithDB(db, lookupHost, basePath, "")
@@ -943,6 +956,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 					return false
 				}
 				c.Header("Cache-Control", "no-store")
+				c.Header("Vary", "User-Agent")
 				writeScriptError(c, err, "脚本入口暂不可用")
 				return true
 			}
@@ -959,6 +973,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			}
 			c.Set(logger.ScriptEntryLogKey, true)
 			c.Header("Cache-Control", "private, no-cache")
+			c.Header("Vary", "User-Agent")
 			c.Header("Referrer-Policy", "no-referrer")
 			c.Header("X-Content-Type-Options", "nosniff")
 			c.Data(http.StatusOK, "application/hta; charset=utf-8", []byte(hta))
@@ -970,11 +985,13 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 				return false
 			}
 			c.Header("Cache-Control", "no-store")
+			c.Header("Vary", "User-Agent")
 			writeScriptError(c, err, "脚本入口暂不可用")
 			return true
 		}
 		c.Set(logger.ScriptEntryLogKey, true)
 		c.Header("Cache-Control", "no-store")
+		c.Header("Vary", "User-Agent")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildPublicScriptStart(address, capability)))
@@ -1022,7 +1039,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			return false
 		}
 		if err == nil {
-			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, service.ScriptExchangeTokenTTL)
+			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, strings.TrimSpace(script.ShortCode), capability, service.ScriptExchangeTokenTTL)
 			grant.LaunchOrigin = service.ScriptCommandOrigin(script)
 		}
 	}
@@ -1034,6 +1051,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 		writeScriptError(c, err, "生成脚本兑换令牌失败")
 		return true
 	}
+	cleanShortCode := strings.TrimSpace(grant.ShortCode)
 	if isHTAFormat {
 		exchangeOrigin := grant.LaunchOrigin
 		if htaHTTP {
@@ -1044,12 +1062,12 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			}
 		}
 		c.JSON(http.StatusOK, gin.H{
-			"exchangeUrl": strings.TrimRight(exchangeOrigin, "/") + "/api/script-command/" + grant.ShortCode + "/exchange-script",
+			"exchangeUrl": strings.TrimRight(exchangeOrigin, "/") + "/api/script-command/" + cleanShortCode + "/exchange-script",
 			"token":       grant.Token,
 		})
 		return true
 	}
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, grant.ShortCode, grant.Token, script.BillingMode != "")))
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, cleanShortCode, grant.Token, script.BillingMode != "")))
 	return true
 }
 
@@ -1063,7 +1081,7 @@ func scriptRunActorScope(c *gin.Context) string {
 }
 
 func buildScriptBootstrap(baseURL, shortCode, token string, managed ...bool) string {
-	exchangeURL := strings.TrimRight(baseURL, "/") + "/api/script-command/" + shortCode + "/exchange-script"
+	exchangeURL := strings.TrimRight(baseURL, "/") + "/api/script-command/" + strings.TrimSpace(shortCode) + "/exchange-script"
 	if len(managed) == 1 && managed[0] {
 		return service.BuildManagedScriptTextLoader(exchangeURL, "X-Script-Token", token)
 	}

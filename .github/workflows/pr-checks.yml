@@ -1,7 +1,10 @@
 name: PR 检查（仅验证）
 
 on:
+  # main PR 在 ci.yml 中调用本文件，复用同一轮的全包构建、vet 与短测试。
   pull_request:
+    branches-ignore: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -17,44 +20,36 @@ env:
 
 jobs:
   frontend:
-    name: 前端构建与回归检查
+    name: 前端构建与体积检查
     runs-on: ubuntu-24.04
-    # 组件回归曾耗时 14–15 分钟，为整项任务预留超时余量。
-    timeout-minutes: 30
+    timeout-minutes: 15
     outputs:
       artifact-url: ${{ steps.upload_frontend.outputs.artifact-url }}
-    defaults:
+    defaults: &web-defaults
       run:
         shell: bash
         working-directory: web
     steps:
-      - name: 检出代码
+      - &checkout
+        name: 检出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: 配置 Node.js 环境
+      - &node
+        name: 配置 Node.js 环境
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22.23.1'
           package-manager-cache: false
-      - name: 安装锁定版本的前端依赖
+      - &install
+        name: 安装锁定版本的前端依赖
         run: npm ci
-      - name: 测试 CI 配置与审计报告解析
-        run: node --test ../scripts/ci/*.test.cjs
-      - name: 验证前端嵌入脚本处理产物存在与缺失的情况
-        run: node --test ../scripts/prepare-web-dist.test.mjs
-      - name: 检查前端代码规范（关闭自动修复）
-        run: npm run lint -- --no-fix
-      - name: 测试前端依赖使用兼容性
-        run: npm run test:security
-      - name: 运行工具函数单元测试
-        run: npm run test:unit
-      - name: 运行实际组件回归测试
-        run: npm run test:components
-      - name: 解析并编译全部 Vue 单文件组件
-        run: npm run check:sfc
       - name: 构建生产环境前端
+        env:
+          VUE_APP_SOURCE_REVISION: ${{ github.sha }}
         run: npm run build
+      - name: 核对前端源码提交号
+        run: grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
       - name: 检查前端资源体积预算
         run: npm run check:bundle
       - name: 上传前端构建产物
@@ -66,51 +61,118 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  backend:
-    name: 后端构建与集成检查
+  web-checks:
+    name: 前端静态检查与单元回归
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults: *web-defaults
+    steps:
+      - *checkout
+      - *node
+      - *install
+      - name: 测试 CI 配置与审计报告解析
+        run: node --test ../scripts/ci/*.test.cjs
+      - name: 验证前端嵌入脚本处理产物存在与缺失的情况
+        run: node --test ../scripts/prepare-web-dist.test.mjs
+      - name: 检查前端代码规范（关闭自动修复）
+        run: npm run lint -- --no-fix
+      - name: 测试前端依赖使用兼容性
+        run: npm run test:security
+      - name: 运行工具函数单元测试
+        run: npm run test:unit
+      - name: 解析并编译全部 Vue 单文件组件
+        run: npm run check:sfc
+
+  components:
+    name: 前端组件回归（${{ matrix.shard }}）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults: *web-defaults
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/2', '2/2']
+    steps:
+      - *checkout
+      - *node
+      - *install
+      # 与 npm run test:components 使用同一文件集合，两台机器按相同顺序展开。
+      - name: 按文件分组执行全量组件回归
+        env:
+          SHARD: ${{ matrix.shard }}
+          LC_ALL: C
+        run: node --test --test-shard="$SHARD" tests/components/*.test.cjs
+
+  race:
+    name: Go 竞态检测（${{ matrix.name }}）
     needs: frontend
     runs-on: ubuntu-24.04
-    # 全部步骤曾耗时 16–17 分钟。离线测试和竞态检测的耗时随负载波动。
-    timeout-minutes: 40
-    outputs:
-      smoke-artifact-url: ${{ steps.upload_smoke.outputs.artifact-url }}
-      s04-artifact-url: ${{ steps.upload_s04.outputs.artifact-url }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - name: api
+            packages: ./internal/api
+          - name: controller
+            packages: ./internal/controller
+          - name: service-search
+            packages: ./internal/service ./internal/search
     steps:
-      - name: 检出代码
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: 按 go.mod 配置 Go 环境
+      - *checkout
+      - &go
+        name: 按 go.mod 配置 Go 环境
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
-      - name: 下载本次前端构建产物
+      - &download
+        name: 下载本次前端构建产物
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: frontend-dist
           path: web/dist
       # 复用本地嵌入脚本，校验入口文件及其挂载点。
-      - name: 嵌入本次前端构建产物
+      - &embed
+        name: 嵌入本次前端构建产物
         shell: pwsh
         run: ./scripts/prepare-web-dist.ps1 -SkipBuild -Json
+      - name: 按包执行竞态测试，组内串行避免数据库争用
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        # 每个包独立计时，整组（含编译和依赖准备）仍受 25 分钟作业上限约束。
+        run: go test -short -race -p 1 -count=1 -timeout=20m $PACKAGES
+
+  backend:
+    name: 后端构建与集成检查
+    needs: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      smoke-artifact-url: ${{ steps.upload_smoke.outputs.artifact-url }}
+      s04-artifact-url: ${{ steps.upload_s04.outputs.artifact-url }}
+    steps:
+      - *checkout
+      - *go
+      - *download
+      - *embed
       - name: 测试 CI 验证脚本（含模拟失败场景）
         run: python3 -B -m unittest discover -s scripts/ci -p '*_test.py'
-      - name: 编译全部 Go 包
-        run: go build ./...
-      - name: 执行 Go 静态检查
-        run: go vet ./...
-      - name: 运行 Go 离线短测试
-        run: go test -short -p 1 ./... -count=1
-      - name: 对核心 Go 包运行竞态检测
-        run: go test -short -race -p 1 ./internal/api ./internal/controller ./internal/service ./internal/search -count=1
-      - name: 配置 Node.js 环境
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '22.23.1'
-          package-manager-cache: false
+      - name: 非主线 PR 或手动运行时独立执行 Go 基础检查
+        if: github.event_name != 'pull_request' || github.base_ref != 'main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go build ./...
+          go vet ./...
+          go test -short -p 1 ./... -count=1
+      - *node
       - name: 安装集成测试所需的锁定依赖
         run: npm ci --prefix web
+      # S02/S03/指标/S04 的 Go 子进程禁用网络，不能依赖另一台机器的构建缓存。
+      - name: 准备离线集成测试所需的 Go 模块
+        run: go mod download
       - name: 验证 SVG 持久化读写与原生界面集成
         run: npm run --prefix web test:integration:s02
       - name: 验证解析代理 HTTP 接口与原生导入页集成
@@ -159,15 +221,8 @@ jobs:
         shell: bash
         working-directory: web
     steps:
-      - name: 检出代码
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: 配置 Node.js 环境
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '22.23.1'
-          package-manager-cache: false
+      - *checkout
+      - *node
       - name: 审计生产依赖并报告开发依赖风险
         run: |
           mkdir -p ../ci-output
@@ -195,13 +250,16 @@ jobs:
     name: PR 检查摘要
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [frontend, backend, audit]
+    needs: [frontend, web-checks, components, race, backend, audit]
     if: always()
     steps:
       - name: 汇总检查结果与报告链接
         shell: bash
         env:
           FRONTEND_RESULT: ${{ needs.frontend.result }}
+          WEB_CHECKS_RESULT: ${{ needs.web-checks.result }}
+          COMPONENTS_RESULT: ${{ needs.components.result }}
+          RACE_RESULT: ${{ needs.race.result }}
           BACKEND_RESULT: ${{ needs.backend.result }}
           AUDIT_RESULT: ${{ needs.audit.result }}
           FRONTEND_ARTIFACT_URL: ${{ needs.frontend.outputs.artifact-url }}
@@ -228,13 +286,14 @@ jobs:
             fi
           }
 
-          if [[ "$FRONTEND_RESULT" == failure || "$BACKEND_RESULT" == failure || "$AUDIT_RESULT" == failure ]]; then
-            overall='检查失败，请查看失败作业的日志。'
-          elif [[ "$FRONTEND_RESULT" == success && "$BACKEND_RESULT" == success && "$AUDIT_RESULT" == success ]]; then
-            overall='全部检查通过。'
-          else
-            overall='检查未全部完成，请查看各作业状态。'
-          fi
+          overall='全部检查通过。'
+          status=0
+          for result in "$FRONTEND_RESULT" "$WEB_CHECKS_RESULT" "$COMPONENTS_RESULT" "$RACE_RESULT" "$BACKEND_RESULT" "$AUDIT_RESULT"; do
+            if [[ "$result" != success ]]; then
+              overall='检查未全部通过，请查看对应作业。'
+              status=1
+            fi
+          done
 
           repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           {
@@ -250,12 +309,15 @@ jobs:
             printf -- '- [查看本次运行及日志](%s/actions/runs/%s)\n\n' "$repo_url" "$GITHUB_RUN_ID"
             echo '| 检查作业 | 结果 | 检查范围 |'
             echo '| --- | --- | --- |'
-            printf '| 前端构建与回归检查 | %s | 代码规范、单元与组件测试、Vue 编译、生产构建、资源体积 |\n' "$(result_label "$FRONTEND_RESULT")"
-            printf '| 后端构建与集成检查 | %s | Go 编译、静态检查、离线短测试、核心包竞态检测，及 SVG、解析代理、系统指标、HTTP 接口和服务启动集成 |\n' "$(result_label "$BACKEND_RESULT")"
+            printf '| 前端构建 | %s | 生产构建、资源体积 |\n' "$(result_label "$FRONTEND_RESULT")"
+            printf '| 前端检查 | %s | 规范、工具与安全测试、Vue 编译、工作流契约 |\n' "$(result_label "$WEB_CHECKS_RESULT")"
+            printf '| 组件回归 | %s | 全部组件测试文件，分两组 |\n' "$(result_label "$COMPONENTS_RESULT")"
+            printf '| Go 竞态 | %s | API、控制器、服务与搜索 |\n' "$(result_label "$RACE_RESULT")"
+            printf '| 后端集成 | %s | SVG、解析代理、系统指标、真实 HTTP 及服务启动 |\n' "$(result_label "$BACKEND_RESULT")"
             printf '| 前端依赖安全审计 | %s | 生产依赖高危或严重漏洞阻止通过，开发依赖仅警告 |\n' "$(result_label "$AUDIT_RESULT")"
             if [[ "$BACKEND_RESULT" == skipped && "$FRONTEND_RESULT" != success ]]; then
               echo
-              echo '后端需要本次前端构建产物。前端检查未通过，后端已跳过。'
+              echo '本次前端产物不可用，后端集成与竞态检查已跳过。'
             fi
             echo
             echo '## 构建产物与诊断报告'
@@ -267,3 +329,4 @@ jobs:
             echo
             echo '已上传的产物保留 7 天。'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

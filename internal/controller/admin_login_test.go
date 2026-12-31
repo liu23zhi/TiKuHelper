@@ -808,3 +808,26 @@ func TestAdministratorWebLoginUsesStoredPassword(t *testing.T) {
 		})
 	}
 }
+
+// Database errors during CAPTCHA consumption are neither a password failure
+// nor an invalid challenge. They must not create an account/IP lockout.
+func TestCaptchaStorageFailureDoesNotCountAgainstLogin(t *testing.T) {
+	db := newLoginRateLimitControllerDB(t)
+	if err := db.AutoMigrate(&entity.LoginFailureEvent{}); err != nil {
+		t.Fatal(err)
+	}
+	stubCtrlCaptcha(t, fmt.Errorf("driver detail: %w", service.ErrCaptchaStorageUnavailable))
+	body := map[string]any{"username": "fixture", "password": "fixture", "captchaToken": "test-token"}
+	for _, post := range []func(*testing.T, map[string]any, string) *httptest.ResponseRecorder{postUserLogin, postAdminLogin} {
+		w := post(t, body, "192.0.2.10:5000")
+		if w.Code != http.StatusServiceUnavailable || decodeBody(t, w)["message"] != service.ErrCaptchaStorageUnavailable.Error() {
+			t.Fatalf("unexpected CAPTCHA outage response: HTTP %d", w.Code)
+		}
+	}
+	for _, model := range []any{&entity.LoginAttempt{}, &entity.LoginFailureEvent{}} {
+		var n int64
+		if err := db.Model(model).Count(&n).Error; err != nil || n != 0 {
+			t.Fatalf("unexpected login failure count for %T: %d (%v)", model, n, err)
+		}
+	}
+}

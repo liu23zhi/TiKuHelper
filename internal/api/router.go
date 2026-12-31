@@ -347,6 +347,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/courses", controller.Auth, middleware.RequireAdmin, controller.Courses)
 	apiRouter.POST("/questions/search", controller.Auth, middleware.RequireAdmin, controller.GetQuestions)
 	apiRouter.POST("/questions", controller.Auth, middleware.RequireAdmin, controller.CreateQuestion)
+	apiRouter.GET("/questions/:id", controller.Auth, middleware.RequireAdmin, controller.GetQuestionByID)
 	apiRouter.POST("/questions/import", controller.Auth, middleware.RequireAdmin, controller.ImportQuestions)
 	apiRouter.PUT("/questions/:id", controller.Auth, middleware.RequireAdmin, controller.UpdateQuestions)
 	apiRouter.DELETE("/questions/:id", controller.Auth, middleware.RequireAdmin, controller.DeleteQuestion)
@@ -473,6 +474,7 @@ func SetAPIRouter(router *gin.Engine) {
 	// 两个「写」入口是需求 7：作废（state='voided'）与手工补录。
 	// ⚠️ 作废会同时把 active_key 置 NULL —— 只改 state 会让该行继续占唯一索引，
 	// 表现为「别人再绑同值时报唯一约束冲突」，而报错文案与手机号毫无字面关系。
+	apiRouter.GET("/admin/users/:id/summary", controller.Auth, middleware.RequireAdmin, controller.AdminUserSummary)
 	apiRouter.GET("/admin/users/:id/bindings", controller.Auth, middleware.RequireAdmin, controller.GetAdminUserBindings)
 	apiRouter.GET("/admin/bindings", controller.Auth, middleware.RequireAdmin, controller.ListAdminBindings)
 	apiRouter.POST("/admin/bindings", controller.Auth, middleware.RequireAdmin, controller.CreateAdminBindingHistory)
@@ -546,6 +548,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/logs/:id/sensitive-original", controller.Auth, middleware.RequireAdmin, controller.LogSensitiveOriginal)
 	apiRouter.GET("/billing-records", controller.Auth, controller.BillingRecordList)
 	apiRouter.GET("/billing-records/summary", controller.Auth, controller.BillingRecordSummary)
+	apiRouter.GET("/billing-records/:id", controller.Auth, middleware.RequireAdmin, controller.BillingRecordDetail)
 	apiRouter.PUT("/billing-records/:id/statement-visibility", controller.Auth, middleware.RequireAdmin, controller.UpdateBillingStatementVisibility)
 	apiRouter.GET("/recharge-orders", controller.Auth, controller.RechargeOrderList)
 	apiRouter.POST("/recharge-orders", controller.Auth, controller.CreateRechargeOrder)

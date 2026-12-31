@@ -1081,7 +1081,7 @@ func issueScriptExchangeTokenAt(db *gorm.DB, operator entity.User, scriptID int3
 			}
 			return err
 		}
-		shortCode = script.ShortCode
+		shortCode = strings.TrimSpace(script.ShortCode)
 		var user entity.User
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, script.UserID).Error; err != nil {
 			return err
@@ -1258,7 +1258,8 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 		if err := tx.Create(&entity.ScriptExchangeToken{ScriptID: script.ID, VersionID: version.ID, Purpose: "activation", EndOriginHash: scriptEndOriginHash(launchOrigin), TokenHash: hashScriptSecret(activationToken), ExpiresAt: activationExpiresAt, LaunchAddress: grant.LaunchAddress, AuthorizationKind: grant.AuthorizationKind, AuthorizationGeneration: grant.AuthorizationGeneration, HTAHTTP: grant.HTAHTTP}).Error; err != nil {
 			return err
 		}
-		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + script.ShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + script.ShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied, HTAHTTP: grant.HTAHTTP}
+		cleanShortCode := strings.TrimSpace(script.ShortCode)
+		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + cleanShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + cleanShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied, HTAHTTP: grant.HTAHTTP}
 		return nil
 	})
 	return result, err
@@ -1478,7 +1479,7 @@ func scriptLauncherCapability(script entity.UserScript) string {
 		return ""
 	}
 	mac := hmac.New(sha256.New, []byte(script.AccessKey))
-	_, _ = mac.Write([]byte("tikuhelper/script-launcher/v1\x00" + script.ShortCode))
+	_, _ = mac.Write([]byte("tikuhelper/script-launcher/v1\x00" + strings.TrimSpace(script.ShortCode)))
 	if script.LauncherGeneration > 0 {
 		_, _ = mac.Write([]byte("\x00" + fmt.Sprint(script.LauncherGeneration)))
 	}
@@ -1535,7 +1536,7 @@ func ScriptHTADowngradeAddress(address string, allowHTTP bool) string {
 }
 
 func buildScriptAddressCommand(address string) string {
-	return `powershell -c "iex(irm ` + address + ` -MaximumRedirection 0 -TimeoutSec 15)"`
+	return `powershell -c "iex(irm ` + address + `)"`
 }
 
 func buildScriptAddressHTACommand(address string, allowHTTP bool) string {
@@ -1543,7 +1544,7 @@ func buildScriptAddressHTACommand(address string, allowHTTP bool) string {
 	if effective == "" || !ScriptHTAAddressAllowed(effective, allowHTTP) || strings.ContainsAny(effective, " '\"`;$`\\\t\r\n?#") {
 		return ""
 	}
-	return "mshta " + strings.TrimRight(effective, "/") + ScriptHTAPayloadSuffix
+	return "mshta " + strings.TrimRight(effective, "/")
 }
 
 // BuildScriptHTACommand builds the Win7/legacy Windows mshta command for
@@ -1697,15 +1698,16 @@ func ResolvePublicScriptWithDB(db *gorm.DB, requestHost, requestPath string) (en
 		}
 		return entity.UserScript{}, err
 	}
+	cleanShortCode := strings.TrimSpace(script.ShortCode)
 	domain := normalizeScriptDomain(script.BaseDomain)
-	scriptHost := normalizePublicScriptHost(strings.ToLower(script.ShortCode) + "." + domain)
+	scriptHost := normalizePublicScriptHost(strings.ToLower(cleanShortCode) + "." + domain)
 	if domain == "" || !strings.EqualFold(host, scriptHost) {
 		return entity.UserScript{}, ErrScriptNotFound
 	}
 	// 公共主机名比较会忽略端口，但旧路径命令若明确绑定端口，也不能由其他端口访问。
 	if !wildcard && strings.Contains(domain, ":") {
 		actualAuthority := normalizeScriptLauncherHost(requestHost)
-		if actualAuthority == "" || actualAuthority != normalizeScriptLauncherHost(script.ShortCode+"."+domain) {
+		if actualAuthority == "" || actualAuthority != normalizeScriptLauncherHost(cleanShortCode+"."+domain) {
 			return entity.UserScript{}, ErrScriptNotFound
 		}
 	}

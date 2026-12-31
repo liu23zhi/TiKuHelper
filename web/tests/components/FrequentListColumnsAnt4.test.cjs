@@ -30,12 +30,10 @@ api.exports = {
 }
 require.cache[apiPath] = api
 const cases = [
-  { page: 'TikuComponent', keys: ['id','type','question','answer','source_name','extra','action'], optional: '拓展参数', optionalKey: 'extra', required: ['问题','答案','操作'] },
-  { page: 'BillingRecordList', keys: ['id','username','typeLabel','subject','amount','source','searchMode','referenceNo','effectiveMultiplier','cacheHitRate','accessTokenName','createdAt','clientIp','feeDetail'], optional: '访问令牌名称', optionalKey: 'accessTokenName', required: ['项目','金额','操作'], mobile: '.mobile-billing-card' },
-  // LogList：'project'（#36 项目列）与 'sensitiveFlag'（#31 敏感词列）必须同时存在。
-  // #31 的 squash 曾整体覆盖 index.vue，把 #36 加的项目列连同它在 requiredKeys 的槽位一起删掉；
-  // 这里两个都钉住，避免任一方再被整体覆盖时静默丢失。
-  { page: 'LogList', keys: ['createTime','module','status','sensitiveFlag','username','clientIp','qid','billingIds','summary','project','hitProvider','billingProvider','detail','requestId','mode','requestSource','answerCount','requestSnapshot','responseSnapshot'], optional: '原始请求', optionalKey: 'requestSnapshot', required: ['时间','状态','说明','项目','命中渠道 / 错误原因'], mobile: '.mobile-log-card' },
+  { page: 'TikuComponent', keys: ['id','type','question','answer','source_name','extra','action'], defaultKeys: ['id','type','question','answer','source_name','extra','action'], optional: '拓展参数', optionalKey: 'extra', required: ['问题','答案','操作'], resetLabel: '恢复全部列', hasAllButton: false },
+  { page: 'BillingRecordList', keys: ['id','username','typeLabel','subject','amount','source','searchMode','referenceNo','effectiveMultiplier','cacheHitRate','accessTokenName','createdAt','clientIp','feeDetail'], defaultKeys: ['username','typeLabel','subject','amount','source','referenceNo','createdAt','clientIp','feeDetail'], optional: '访问令牌名称', optionalKey: 'accessTokenName', required: ['项目','金额','操作'], mobile: '.mobile-billing-card', resetLabel: '恢复默认', hasAllButton: true },
+  // LogList：'project'（#36 项目列）与 'sensitiveFlag'（#31 敏感词列）必须同时存在，并包含右侧抽屉「操作」列。
+  { page: 'LogList', keys: ['createTime','module','status','sensitiveFlag','username','clientIp','qid','billingIds','summary','project','hitProvider','billingProvider','detail','requestId','mode','requestSource','answerCount','requestSnapshot','responseSnapshot','action'], defaultKeys: ['createTime','module','status','sensitiveFlag','username','clientIp','summary','project','hitProvider','action'], optional: '原始请求', optionalKey: 'requestSnapshot', required: ['时间','状态','说明','项目','命中渠道 / 错误原因','操作'], mobile: '.mobile-log-card', resetLabel: '恢复默认', hasAllButton: true },
 ]
 let wrapper
 async function settle() { await nextTick(); await flushPromises(); await new Promise(resolve => setTimeout(resolve, 30)); await nextTick() }
@@ -64,29 +62,32 @@ afterEach(async () => {
 })
 for (const item of cases) test(item.page + ': real settings hide, restore, prioritize and keep required columns without changing data', async () => {
   await mountPage(item)
-  assert.deepEqual(keys(), item.keys, 'DEFAULT_ORIGINAL_FULL_COLUMN_ORDER')
+  assert.deepEqual(keys(), item.defaultKeys, 'DEFAULT_SLIM_OR_FULL_COLUMN_ORDER')
   const originalRows = JSON.stringify(wrapper.vm.data || wrapper.vm.dataSource)
   const originalReads = reads
-  const originalWidth = wrapper.vm.tableScrollX
   await click(button('列设置'))
+  if (item.hasAllButton) {
+    await click(button('全部列'))
+    assert.deepEqual(keys(), item.keys, 'SHOW_ALL_COLUMNS_REVEALS_EVERY_FIELD')
+  }
+  const fullWidth = wrapper.vm.tableScrollX
   for (const label of item.required) assert.equal(checkbox(label).disabled, true, 'REQUIRED_COLUMN_LOCKED: ' + label)
   const optional = checkbox(item.optional)
   assert.equal(optional.checked, true)
   await click(optional)
   assert.equal(keys().includes(item.optionalKey), false, 'OPTIONAL_COLUMN_ACTUALLY_HIDDEN')
-  assert.ok(wrapper.vm.tableScrollX < originalWidth, 'VISIBLE_COLUMN_WIDTH_RECOMPUTED')
+  assert.ok(wrapper.vm.tableScrollX < fullWidth, 'VISIBLE_COLUMN_WIDTH_RECOMPUTED')
   await click(checkbox(item.optional))
   assert.deepEqual(keys(), item.keys, 'LOW_FREQUENCY_FIELD_RECOVERABLE_IN_ORIGINAL_ORDER')
   await click(button('常用列'))
   assert.ok(keys().length < item.keys.length, 'PRIORITY_PRESET_REDUCES_WIDTH')
   for (const label of item.required) assert.equal(checkbox(label).checked, true)
   if (item.mobile) assert.ok(wrapper.find(item.mobile).text().length > 0, 'MOBILE_CARD_REMAINS_USABLE')
-  await click(button('恢复全部列'))
-  assert.deepEqual(keys(), item.keys, 'RESET_RESTORES_ALL_ORIGINAL_FIELDS')
-  assert.equal(wrapper.vm.tableScrollX, originalWidth, 'RESTORED_WIDTH_RETAINS_ORIGINAL_EXPANSION_RULES')
+  await click(button(item.resetLabel))
+  assert.deepEqual(keys(), item.defaultKeys, 'RESET_RESTORES_DEFAULT_FIELDS')
   assert.equal(JSON.stringify(wrapper.vm.data || wrapper.vm.dataSource), originalRows, 'COLUMN_CONTROLS_DO_NOT_MUTATE_RECORDS')
   assert.equal(reads, originalReads, 'COLUMN_CONTROLS_HAVE_NO_API_READ_OR_WRITE')
-  console.log('LIST_COLUMN_WITNESS ' + JSON.stringify({ page: item.page, default: item.keys, restored: keys(), requiredLocked: item.required, reads }))
+  console.log('LIST_COLUMN_WITNESS ' + JSON.stringify({ page: item.page, default: item.defaultKeys, full: item.keys, restored: keys(), requiredLocked: item.required, reads }))
 })
 test('BillingRecordList: user settings cannot expose admin-only columns, including after live role retirement', async () => {
   const item = cases[1]
@@ -94,10 +95,10 @@ test('BillingRecordList: user settings cannot expose admin-only columns, includi
   await click(button('列设置'))
   await click(button('常用列'))
   user.setStoredCurrentUser(normal); await settle()
-  assert.deepEqual(keys(), item.keys.filter(key => !['username','effectiveMultiplier','clientIp'].includes(key)), 'NEW_OWNER_DEFAULT_IS_ROLE_FILTERED_FULL_SET')
+  assert.deepEqual(keys(), item.defaultKeys.filter(key => !['username','effectiveMultiplier','clientIp'].includes(key)), 'NEW_OWNER_DEFAULT_IS_ROLE_FILTERED_SLIM_SET')
   await click(button('列设置'))
   assert.equal([...document.querySelectorAll('label')].some(node => ['最终倍率','来源 IP','用户'].includes(node.textContent.trim()) && node.querySelector('input[type="checkbox"]')), false, 'ROLE_FILTERED_CHOICES_ONLY')
-  await click(button('恢复全部列'))
+  await click(button('全部列'))
   assert.equal(keys().includes('clientIp'), false)
   assert.equal(keys().includes('effectiveMultiplier'), false)
   assert.equal(keys().includes('username'), false)

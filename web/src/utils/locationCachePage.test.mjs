@@ -5,6 +5,7 @@ import test, { afterEach } from 'node:test'
 import { computed, createRenderer, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { createMemoryHistory, createRouter, onBeforeRouteLeave, RouterView, useRoute } from 'vue-router'
 import { sumTableColumnWidths } from './tableLayout.mjs'
+import { buildTablePreferenceScope, useTablePaginationPreferences } from '../composables/useTablePreferences.mjs'
 
 const require = createRequire(import.meta.url)
 require('../../tests/helpers/vue-dom.cjs')
@@ -44,6 +45,8 @@ async function createPage(overrides = {}) {
     computed, defineComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch,
     onBeforeRouteLeave, useRoute, useCurrentUserDisplay, isAdminUser, useUnsavedDraft,
     sumTableColumnWidths,
+    buildTablePreferenceScope,
+    useTablePaginationPreferences: options => useTablePaginationPreferences({ ...options, storage: null }),
     AdminDataTransfer: {},
     globalThis: { localStorage: undefined },
     message: { success() {} },

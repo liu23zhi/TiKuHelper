@@ -89,7 +89,10 @@
           :options="columnOptions"
           :context-key="columnContextKey"
           :priority-keys="priorityColumnKeys"
+          :has-custom-order="hasCustomColumnOrder"
           @update:model-value="setSelectedColumnKeys"
+          @update:order="setOrderedColumnKeys"
+          @reset-order="resetColumnOrder"
           @reset="resetColumns"
         />
       </div>
@@ -558,7 +561,7 @@ const formState = ref({
       return identity ? `${identity}:${isAdmin.value ? 'admin:all' : 'user:mine'}` : ''
     })
     const priorityColumnKeys = ['username', 'name', 'status', 'totalQuotaLimit', 'totalAmountUsed', 'operation']
-    const { visibleColumns: columns, selectedKeys, columnOptions, scopeKey: columnContextKey, setSelectedKeys, resetColumns } = useTableColumnPreferences({
+    const { visibleColumns: columns, selectedKeys, columnOptions, hasCustomOrder: hasCustomColumnOrder, scopeKey: columnContextKey, setSelectedKeys, setOrderedKeys: setOrderedColumnKeys, resetColumnOrder, resetColumns } = useTableColumnPreferences({
       pageKey: 'access-token-management', columns: allColumns, scope: columnScope, requiredKeys: ['name', 'username', 'operation'], priorityKeys: priorityColumnKeys,
     })
     const tableScrollX = computed(() => sumTableColumnWidths(columns.value))
@@ -652,9 +655,12 @@ const formState = ref({
       columns,
       selectedColumnKeys: selectedKeys,
       columnOptions,
+      hasCustomColumnOrder,
       columnContextKey,
       priorityColumnKeys,
       setSelectedColumnKeys: setSelectedKeys,
+      setOrderedColumnKeys,
+      resetColumnOrder,
       resetColumns,
       tableScrollX,
       remarkExpansion,

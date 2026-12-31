@@ -94,15 +94,33 @@
       </ConsolePanel>
 
       <ConsolePanel title="归档列表" :description="scopeDescription">
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
         <ConsoleTableShell label="已归档账号">
           <a-table
             table-layout="fixed"
+            :size="tableDensity"
             :data-source="rows"
-            :columns="columns"
+            :columns="visibleColumns"
             :loading="loading"
             :pagination="pagination"
             row-key="id"
-            :scroll="{ x: sumTableColumnWidths(columns) }"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             :locale="{ emptyText: emptyText }"
             @change="onTableChange"
           >
@@ -113,9 +131,7 @@
                 {{ reasonLabel(record.archivedReason) }}
               </a-tag>
               <span v-else-if="column.key === 'archivedAt'">{{ formatDateTime(record.archivedAt) }}</span>
-              <span v-else-if="column.key === 'archivedByUserId'" class="archived-operator">
-                {{ formatAdminUserIdentity(record.archivedByUsername, record.archivedByUserId) }}
-              </span>
+              <UserEntityLink v-else-if="column.key === 'archivedByUserId'" :user-id="record.archivedByUserId" :username="record.archivedByUsername" />
               <span v-else-if="column.key === 'balance'">{{ moneyText(record.balance) }}</span>
               <span v-else-if="column.key === 'giftBalance'">{{ moneyText(record.giftBalance) }}</span>
               <template v-else-if="column.key === 'action'">
@@ -214,8 +230,13 @@ import UserPortraitDialog from '@/components/UserPortraitDialog.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
 import { getArchivedUserDetail, getArchivedUserIdentity, getArchivedUsers, restoreArchivedUser } from '@/api/ArchivedUserApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
@@ -234,7 +255,7 @@ const emptyFilters = () => ({ reason: undefined, keyword: '', startTime: '', end
 
 export default {
   name: 'ArchivedUsersPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, UserAccountSummary, UserPortraitDialog, AdminDataTransfer },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, UserEntityLink, UserAccountSummary, UserPortraitDialog, AdminDataTransfer },
   setup() {
     const route = useRoute()
     const prefix = 'archived-users-' + useId()
@@ -271,6 +292,12 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
       current: 1, pageSize: 10, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'ArchivedUsers',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 10,
     })
 
     let alive = true
@@ -630,8 +657,28 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
     }, { flush: 'sync' })
     watch(() => route.path, () => { resetView() }, { flush: 'sync' })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'ArchivedUsers', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'ArchivedUsers', columns, scope: tablePrefScope,
+      requiredKeys: ['username', 'archivedReason', 'action'], pinnedEndKeys: ['action'],
+    })
+
     onMounted(() => {
       mounted = true
+      const rawKw = Array.isArray(route.query?.keyword) ? route.query.keyword[0] : route.query?.keyword
+      const kw = String(rawKw || '').trim()
+      if (kw) {
+        filters.keyword = kw
+        appliedFilters.value = { keyword: kw }
+      }
       if (canManage()) void load()
     })
     onBeforeUnmount(() => {
@@ -643,7 +690,10 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
 
     return {
       fieldId, canManage, rows, filters, loading, restoring, hasLoaded, total, lastLoadedAt,
-      filterError, listError, restoreError, pagination, columns, bindingColumns, reasonOptions,
+      filterError, listError, restoreError, pagination, columns, visibleColumns, bindingColumns, reasonOptions,
+      tableDensity, setTableDensity,
+      selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       reasonCounts, scopeDescription, emptyText, sumTableColumnWidths,
       detailOpen, detailLoading, detailError, detailUser, detailBindings,
       identityRevealed, identityLoading, identityError, identityCurrent, revealIdentity, hideIdentity, identityValue,

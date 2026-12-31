@@ -12,13 +12,15 @@
 
 ```bash
 docker compose config --quiet
-docker compose build tikuhelper
+VUE_APP_SOURCE_REVISION="$(git rev-parse HEAD)" docker compose build tikuhelper
 docker compose up -d --no-build
 docker compose ps
 docker compose exec -T tikuhelper /app/container-gateway --healthcheck
 ```
 
-构建也可与启动合并为 `docker compose up -d --build`。构建会下载与 amd64 或 arm64 匹配的 Elasticsearch 8.19.26 压缩包并核对 SHA-512。脱机工具由固定的 `linux/amd64` 构建阶段通过 Wine 编译，在 arm64 宿主上构建时需启用 x86-64 模拟（Docker Desktop 默认提供；独立 Buildx 环境需配置 binfmt）。
+页头显示构建提交号的前 8 位，悬停可查看完整值。GitHub Actions、本地 Web 构建和仓库根目录的 `build.sh` 自动读取提交号。直接使用 Compose 时，按上例在构建前传入提交号。无 Git 元数据或构建参数时，标签隐藏。运行中的容器改环境变量不会改变已嵌入的前端。
+
+构建也可与启动合并为 `VUE_APP_SOURCE_REVISION="$(git rev-parse HEAD)" docker compose up -d --build`。构建会下载与 amd64 或 arm64 匹配的 Elasticsearch 8.19.26 压缩包并核对 SHA-512。脱机工具由固定的 `linux/amd64` 构建阶段通过 Wine 编译，在 arm64 宿主上构建时需启用 x86-64 模拟（Docker Desktop 默认提供；独立 Buildx 环境需配置 binfmt）。
 
 4. 新库内置账号为 `admin`，初始密码为 `123456`。首次登录并完成必要的协议流程后，仍使用公开初始密码的管理员可选择「修改并重新登录」或「暂时跳过」。关闭弹窗也会记录已提示。建议在对外开放前完成改密。重启和升级保留已有密码。首次改密时首尾空格也属于密码，按完整输入校验 72 字节上限。
 5. 在「系统设置」确认站点和可信代理，在「默认账号配置」核对调用开关和价格。需要 HTTPS 时将匹配的证书与私钥放入 `nginx/ssl/`，并核对实际域名、证书链和有效期。
@@ -67,7 +69,7 @@ Go 8061 仅在容器内回环监听，Elasticsearch 9200 和 9300 同样只对�
 
 本地 HTTP 业务同时核对真实连接来源和实际 Host。允许 `127.0.0.1`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`[::1]`、IPv6 唯一本地和链路本地地址。局域网客户端请使用私有 IP 和 8680 端口，例如 `http://192.168.1.8:8680` 或 `http://[fd00::8]:8680`。明文可能暴露题目与凭据，客户端需逐地址确认。浏览器无法解析带接口区号的 IPv6 地址时，请换用其他可达地址。公网受保护业务、D04 状态上报和正式 PS1 脚本启动仍需 HTTPS。
 
-Win7 等旧版系统可使用 HTA 启动入口（`mshta <脚本地址>/payload.hta`）。HTA 入口默认与脚本协议一致（公网默认 HTTPS）；若需在无 TLS 1.2 的旧版系统上使用明文 HTTP，管理员可在「系统设置 / 脚本地址设置」中显式开启「允许旧版系统 HTA 使用明文 HTTP」（默认关闭）。该开关仅放宽 HTA 预览、取票、兑换与二进制下载四步链路，普通 WebUI、PS1 脚本、D04 上报与客户端激活/远程自毁仍强制要求 HTTPS。如需对外提供无端口 `http://<host>/.../payload.hta`，请将外部 80 端口反代转发到容器 8680 端口，且不要对该 HTA 域名配置强制 301 HTTPS 重定向或 HSTS。
+Win7 等旧版系统可使用 HTA 启动入口（`mshta <脚本地址>`，同时兼容旧版 `mshta <脚本地址>/payload.hta`）。对裸脚本地址的 `GET` 请求会按 `User-Agent` 自动区分 `mshta`（IE/Trident，返回 `application/hta` 与 `Cache-Control: private, no-cache`）与 PowerShell（返回 `text/plain` 与 `Cache-Control: no-store`），并统一返回 `Vary: User-Agent`，外部反代/CDN 不应对脚本入口做跨客户端共享缓存。HTA 入口默认与脚本协议一致（公网默认 HTTPS）；若需在无 TLS 1.2 的旧版系统上使用明文 HTTP，管理员可在「系统设置 / 脚本地址设置」中显式开启「允许旧版系统 HTA 使用明文 HTTP」（默认关闭）。该开关仅放宽 HTA 预览、取票、兑换与二进制下载四步链路，普通 WebUI、PS1 脚本、D04 上报与客户端激活/远程自毁仍强制要求 HTTPS。如需对外提供无端口 `http://<host>/...` HTA 入口，请将外部 80 端口反代转发到容器 8680 端口，且不要对该 HTA 域名配置强制 301 HTTPS 重定向或 HSTS。
 
 「系统设置 → 可信代理 IP」支持逐行填写 IPv4、IPv6、CIDR 及 IPv4 范围。填写后，普通客户端 IP 解析还会补入本机和私网段。**留空会信任所有来源的 `X-Forwarded-For`，客户端 IP 可能被伪造。** 仅显式配置的上游可转发 HTTPS 协议和协议审计来源，转发头不能取得本地会话资格。
 

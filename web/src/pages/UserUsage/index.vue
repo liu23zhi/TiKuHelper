@@ -206,12 +206,30 @@
       <a-alert v-if="billingLoadError" class="billing-load-error" type="error" show-icon :message="billingLoadError">
         <template #action><a-button size="small" :loading="tableLoading" @click="handleLoadBillingRecords">重试账单加载</a-button></template>
       </a-alert>
+      <ConsoleTableToolbar
+        :density="tableDensity"
+        @update:density="setTableDensity"
+      >
+        <template #columns>
+          <TableColumnSettings
+            :model-value="selectedColumnKeys"
+            :options="columnOptions"
+            :has-custom-order="hasCustomColumnOrder"
+            :context-key="columnScopeKey"
+            @update:model-value="setSelectedColumnKeys"
+            @update:order="setOrderedColumnKeys"
+            @reset-order="resetColumnOrder"
+            @reset="resetColumns"
+          />
+        </template>
+      </ConsoleTableToolbar>
       <ConsoleTableShell label="个人账单流水">
         <a-table
           class="personal-billing-table"
           bordered
+          :size="tableDensity"
           :data-source="dataSource"
-          :columns="columns"
+          :columns="visibleColumns"
           :loading="tableLoading"
           :pagination="pagination"
           @change="handleTableChange"
@@ -240,7 +258,7 @@
               <span>{{ buildBillingRecordModeText(record) }}</span>
             </template>
             <template v-else-if="column.key === 'referenceNo'">
-              <span class="reference-cell">{{ buildBillingRecordReferenceText(record) }}</span>
+              <CopyableIdentifier :value="buildBillingRecordReferenceText(record)" label="请求 ID" :max-length="24" />
             </template>
             <template v-else-if="column.key === 'accessTokenName'">
               <span>{{ record.accessTokenName || '-' }}</span>
@@ -477,6 +495,11 @@ import {
   formatBillingRecordTime,
 } from '@/utils/userPortalHelpers.mjs'
 import { useCurrentUserDisplay, setStoredCurrentUser, isAdminUser, refreshedUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import {
@@ -521,7 +544,7 @@ function normalizeMinRechargeAmount(value) {
 
 export default defineComponent({
   name: 'UserUsagePage',
-  components: { BalanceSummaryCard, RechargeQuickBonusBadge, OverflowTableText, BillingDetailDialog, SafePaymentIcon, RequestFailureAlert },
+  components: { BalanceSummaryCard, RechargeQuickBonusBadge, OverflowTableText, BillingDetailDialog, SafePaymentIcon, RequestFailureAlert, ConsoleTableToolbar, TableColumnSettings, CopyableIdentifier },
   setup() {
     const rechargeAmountId = 'user-usage-' + useId() + '-recharge-amount'
     // ── 等级提升 Tab（123 号 T-26）───────────────────────────────
@@ -632,6 +655,12 @@ export default defineComponent({
     const selectedBillingRecord = ref(null)
     const billingDetailOpen = ref(false)
     const { currentUser, captureUpdateGuard } = useCurrentUserDisplay()
+    useTablePaginationPreferences({
+      pageKey: 'UserUsageBilling',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 10,
+    })
     const instance = getCurrentInstance()
     const tableLoading = ref(false)
     const paymentMethodLoading = ref(false)
@@ -890,10 +919,26 @@ export default defineComponent({
           width: billingTableColumnWidths.feeDetail,
         },
       ])
-    const tableScrollX = computed(() => sumTableColumnWidths(columns.value))
+    const billingPrefScope = () => buildTablePreferenceScope(currentUser.value, { view: 'self-billing' })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'UserUsage:billing', scope: billingPrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'UserUsage:billing', columns, scope: billingPrefScope,
+      requiredKeys: ['subject', 'amount', 'feeDetail'], pinnedEndKeys: ['feeDetail'],
+    })
+    const tableScrollX = computed(() => sumTableColumnWidths(visibleColumns.value))
 
     return {
       rechargeAmountId,
+      tableDensity, setTableDensity,
+      visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       balanceFailure, balanceFailureContextKey, isCurrentBalanceFailure,
       orderFailure, orderFailureContextKey, isCurrentOrderFailure, clearOrderFailure, showOrderFailure, captureOrderFailureOwner,
       captureDataOwner, canLoadForCurrentUser, handleRefreshCurrentUser, currentUserLoading,
@@ -1012,7 +1057,10 @@ export default defineComponent({
           this.dataSource = Array.isArray(res?.data?.data) ? res.data.data : []
           this.pagination.total = Number(res?.data?.total || 0)
           this.pagination.current = Number(res?.data?.page || 1)
-          this.pagination.pageSize = Number(res?.data?.pageSize || 10)
+          const responseSize = Number(res?.data?.pageSize)
+          if (Number.isInteger(responseSize) && responseSize > 0) {
+            this.pagination.pageSize = responseSize
+          }
           // 追缴、冲回也会扣减钱包，但不计消费。仅采用服务端对本页的消费汇总。
           const amount = res.data?.summary?.currentPageAmount
           this.billingCurrentPageAmount = Number.isFinite(amount) && amount >= 0 ? amount : '--'
@@ -1066,8 +1114,9 @@ export default defineComponent({
       })
     },
     handleTableChange(paginationData) {
-      this.pagination.current = paginationData.current
-      this.pagination.pageSize = paginationData.pageSize
+      const nextSize = Number(paginationData?.pageSize) || this.pagination.pageSize
+      this.pagination.current = nextSize !== this.pagination.pageSize ? 1 : (Number(paginationData?.current) || 1)
+      this.pagination.pageSize = nextSize
       this.handleLoadBillingRecords()
     },
     formatDateTime(value) {

@@ -116,10 +116,10 @@ func buildIPSegmentSummary(db *gorm.DB, filter IPSegmentListQuery, summary *IPSe
 		Count(&summary.SegmentCount).Error; err != nil {
 		return err
 	}
-	// coveredAddresses：各段 (end-begin+1) 之和。SQLite/MySQL 都支持该算术聚合。
+	// IPv4 端点最高为 2^32-1，保留列本身的数值宽度。PostgreSQL 的 INTEGER 只有 32 位有符号范围。
 	var covered struct{ Total *int64 }
 	if err := applyIPSegmentFilters(db.Session(&gorm.Session{NewDB: true}).Model(&entity.IPSegment{}), filter).
-		Select("SUM(CAST(end_ip AS INTEGER) - CAST(begin_ip AS INTEGER) + 1) AS total").
+		Select("SUM(end_ip - begin_ip + 1) AS total").
 		Scan(&covered).Error; err != nil {
 		return err
 	}

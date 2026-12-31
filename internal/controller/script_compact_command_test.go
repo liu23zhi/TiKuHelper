@@ -32,9 +32,9 @@ func TestLongLocatorStartsWithoutHeaderAndLegacyHeaderRemainsCompatible(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	match := regexp.MustCompile(`iex\(irm (https://[^ ]+) `).FindStringSubmatch(item.Command)
-	if len(match) != 2 {
-		t.Fatalf("expected bearer UUID URL, got %s", item.Command)
+	match := regexp.MustCompile(`iex\(irm (https://[^ )]+)\)`).FindStringSubmatch(item.Command)
+	if len(match) != 2 || strings.Contains(item.Command, "-MaximumRedirection") || strings.Contains(item.Command, "-TimeoutSec") {
+		t.Fatalf("expected compact bearer UUID URL without extra flags, got %s", item.Command)
 	}
 	address, err := url.Parse(match[1])
 	if err != nil || address.RawQuery != "" || strings.Contains(item.Command, "X-Script-Launcher") {

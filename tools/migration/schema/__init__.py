@@ -82,6 +82,10 @@ def storage_type(t: str, col: Column, driver: str, mapping=None) -> str:
         "longtext": "text",
         "mediumtext": "text",
     }.get(mysql, mysql)
+    if pg.startswith("char("):
+        pg = "var" + pg
+    elif pg == "char":
+        pg = "varchar(1)"
     return mapping["postgres"].get(t + "." + col.name, pg)
 
 

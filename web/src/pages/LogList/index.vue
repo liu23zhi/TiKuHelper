@@ -44,6 +44,9 @@
         <a-form-item label="题目 ID">
           <a-input-number v-model:value="filters.qid" :min="1" placeholder="精确题目" style="width: 130px" @change="onFilterChange" />
         </a-form-item>
+        <a-form-item label="请求 ID">
+          <a-input v-model:value="filters.requestId" allow-clear placeholder="精确请求 ID" style="width: 210px" @press-enter="onFilterChange" @blur="onFilterChange" />
+        </a-form-item>
         <a-form-item label="客户端 IP">
           <a-input v-model:value="filters.clientIp" allow-clear placeholder="精确 IP" style="width: 160px" @press-enter="onFilterChange" @blur="onFilterChange" />
         </a-form-item>
@@ -73,13 +76,21 @@
         message="获取操作日志失败，请重试。" :retryable="true" :busy="tabLoading"
         :context-key="listFailureContext" :is-current="isCurrentListFailure" @retry="guardedRetryListFailure" />
       <a-alert v-else-if="loadError" class="log-read-error" type="error" show-icon :message="loadError" />
-      <TableColumnSettings :model-value="selectedColumnKeys" :options="columnOptions"
-        :context-key="columnScopeKey" :priority-keys="columnPriorityKeys"
-        @update:model-value="setSelectedColumnKeys" @reset="resetColumns" />
+      <ConsoleTableToolbar :density="tableDensity" @update:density="setTableDensity">
+        <template #left>
+          <span class="table-view-hint">默认展示核心列，完整请求/响应快照可在右侧「详情」抽屉查看，或在列设置中自由勾选与拖拽排序。</span>
+        </template>
+        <TableColumnSettings :model-value="selectedColumnKeys" :options="columnOptions"
+          :context-key="columnScopeKey" :priority-keys="columnPriorityKeys"
+          :has-custom-order="hasCustomColumnOrder" :show-all-button="true" reset-label="恢复默认"
+          @update:model-value="setSelectedColumnKeys" @update:order="setOrderedColumnKeys"
+          @reset-order="resetColumnOrder" @show-all="showAllColumns" @reset="resetColumns" />
+      </ConsoleTableToolbar>
       <ConsoleTableShell label="操作日志记录">
         <a-table
           class="desktop-log-table"
           bordered
+          :size="tableDensity"
           :data-source="dataSource"
           :columns="visibleColumns"
           :loading="tabLoading"
@@ -87,11 +98,12 @@
           row-key="id"
           table-layout="fixed"
           :scroll="{ x: tableScrollX }"
+          :row-class-name="record => selectedLogRecord?.id === record.id && logDetailOpen ? 'log-row-active' : ''"
           @change="handleTableChange"
         >
           <template #bodyCell="{ column, record, text }">
             <template v-if="column.key === 'module'">
-              <a-tag color="blue">{{ buildModuleLabel(record.module) }}</a-tag>
+              <a-tag color="blue" class="filterable-tag" title="点击按此模块筛选" @click="filterByModule(record.module)">{{ buildModuleLabel(record.module) }}</a-tag>
             </template>
             <template v-else-if="column.key === 'status'">
               <a-tag :color="buildStatusColor(record)">
@@ -107,7 +119,13 @@
               <span v-else class="log-sensitive-empty">-</span>
             </template>
             <template v-else-if="column.key === 'username'">
-              <span>{{ buildLogUsername(record) }}</span>
+              <UserEntityLink
+                v-if="buildLogUsername(record)"
+                :user-id="record.userId"
+                :username="record.username"
+                :clickable="isAdmin"
+              />
+              <span v-else>-</span>
             </template>
             <template v-else-if="column.key === 'summary'">
               <SensitiveText
@@ -146,7 +164,12 @@
               />
             </template>
             <template v-else-if="column.key === 'requestId'">
-              <span>{{ buildStructuredFields(record).requestId }}</span>
+              <CopyableIdentifier
+                :value="buildStructuredFields(record).requestId"
+                label="请求 ID"
+                :clickable="isAdmin"
+                @inspect="openRequestTrace"
+              />
             </template>
             <template v-else-if="column.key === 'mode'">
               <span class="log-params-cell">{{ buildStructuredFields(record, '\n').mode }}</span>
@@ -207,16 +230,40 @@
               />
             </template>
             <template v-else-if="column.key === 'clientIp'">
-              <span class="location-value">{{ formatValueWithLocation(record.clientIp, ipLocations[normalizeLocationKey(record.clientIp)]) || '-' }}</span>
+              <IpEntityCell
+                :ip="record.clientIp"
+                :location="ipLocations[normalizeLocationKey(record.clientIp)]"
+                :is-admin="isAdmin"
+                @filter="filterByIp"
+              />
             </template>
             <template v-else-if="column.key === 'qid'">
-              <span>{{ buildLogLocalQuestionId(record) }}</span>
+              <button
+                v-if="isAdmin && Number(record.qid) > 0"
+                type="button"
+                class="entity-pill-btn"
+                @click="openQuestion(record.qid)"
+              >#{{ record.qid }}</button>
+              <span v-else>{{ buildLogLocalQuestionId(record) }}</span>
             </template>
             <template v-else-if="column.key === 'billingIds'">
-              <span class="log-billing-ids">{{ record.billingIds?.length ? record.billingIds.join('\n') : '-' }}</span>
+              <span v-if="isAdmin && record.billingIds?.length" class="log-billing-pills">
+                <button
+                  v-for="billId in record.billingIds.slice(0, 2)"
+                  :key="billId"
+                  type="button"
+                  class="entity-pill-btn"
+                  @click="openBilling(billId)"
+                >#{{ billId }}</button>
+                <a-button v-if="record.billingIds.length > 2" type="link" size="small" style="padding: 0; height: auto" @click="openLogDetail(record)">+{{ record.billingIds.length - 2 }}</a-button>
+              </span>
+              <span v-else class="log-billing-ids">{{ record.billingIds?.length ? record.billingIds.join('\n') : '-' }}</span>
             </template>
             <template v-else-if="column.key === 'createTime'">
               <span class="log-time-cell">{{ formatDateForTable(text || record.createTime) }}</span>
+            </template>
+            <template v-else-if="column.key === 'action'">
+              <a-button type="link" size="small" style="padding: 0" @click="openLogDetail(record)">详情</a-button>
             </template>
             <template v-else>{{ text }}</template>
           </template>
@@ -262,17 +309,52 @@
       </div>
     </ConsolePanel>
     <AdminDataTransfer v-if="isAdmin" resource="logs" title="操作日志" />
+    <LogDetailDrawer
+      v-if="selectedLogRecord"
+      v-model:open="logDetailOpen"
+      :record="selectedLogRecord"
+      :is-admin="isAdmin"
+      :module-label="buildModuleLabel(selectedLogRecord.module)"
+      :status-label="buildStatusLabel(selectedLogRecord)"
+      :status-color="buildStatusColor(selectedLogRecord)"
+      :sensitive-badge="buildSensitiveBadge(selectedLogRecord)"
+      :formatted-time="formatDateForTable(selectedLogRecord.createTime)"
+      :ip-location="ipLocations[normalizeLocationKey(selectedLogRecord.clientIp)] || ''"
+      :structured="buildStructuredFields(selectedLogRecord, '\n')"
+      :project-text="buildProjectText(selectedLogRecord)"
+      :summary-text="sensitiveTextFor(selectedLogRecord.id, 'summary', buildStructuredFields(selectedLogRecord).summary)"
+      :detail-text="sensitiveTextFor(selectedLogRecord.id, 'detail', buildTableDetail(selectedLogRecord))"
+      :request-snapshot-text="sensitiveTextFor(selectedLogRecord.id, 'requestSnapshot', buildStructuredFields(selectedLogRecord).requestSnapshot)"
+      :response-snapshot-text="sensitiveTextFor(selectedLogRecord.id, 'responseSnapshot', buildStructuredFields(selectedLogRecord).responseSnapshot)"
+      :is-sensitive="isSensitiveRow(selectedLogRecord)"
+      :is-server-masked="isServerMaskedRow(selectedLogRecord)"
+      :is-revealed="field => isRevealed(selectedLogRecord.id, field)"
+      :has-prev="selectedLogIndex > 0"
+      :has-next="selectedLogIndex >= 0 && selectedLogIndex < dataSource.length - 1"
+      @prev="stepLogDetail(-1)"
+      @next="stepLogDetail(1)"
+      @toggle-reveal="(field, value) => setRevealed(selectedLogRecord.id, field, value)"
+      @filter-ip="filterByIp"
+    />
 
   </div>
 </template>
 
 <script>
 import { getLogList, getIpLocations, getLogSensitiveOriginal } from '@/api/TikuComponentApi';
-import { defineComponent, ref, reactive, computed, getCurrentInstance, shallowRef, markRaw, useId } from 'vue';
+import { defineComponent, ref, reactive, computed, getCurrentInstance, inject, shallowRef, markRaw, useId, watch } from 'vue';
+import { routeLocationKey } from 'vue-router';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
 import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import IpEntityCell from '@/components/IpEntityCell.vue'
+import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
+import LogDetailDrawer from './LogDetailDrawer.vue'
 import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import { useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { openBillingInspector, openQuestionInspector, openRequestTraceInspector } from '@/composables/useAdminEntityInspector.mjs'
 import OverflowTableText from '@/components/OverflowTableText.vue';
 import SensitiveText from '@/components/SensitiveText.vue';
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue';
@@ -393,6 +475,7 @@ function createLogListState() {
     action: undefined,
     userId: undefined,
     qid: undefined,
+    requestId: '',
     clientIp: '',
     createdFrom: '',
     createdTo: '',
@@ -449,10 +532,11 @@ const logColumnWidths = {
   answerCount: 76,
   requestSnapshot: 170,
   responseSnapshot: 170,
+  action: 88,
 }
 export default defineComponent({
   name: 'LogList',
-  components: { RequestFailureAlert, TableColumnSettings, OverflowTableText, SensitiveText, AdminDataTransfer },
+  components: { RequestFailureAlert, TableColumnSettings, ConsoleTableToolbar, UserEntityLink, IpEntityCell, CopyableIdentifier, LogDetailDrawer, OverflowTableText, SensitiveText, AdminDataTransfer },
   setup() {
     const filterIdPrefix = 'log-list-' + useId()
     const filterFieldId = field => filterIdPrefix + '-' + field
@@ -637,16 +721,67 @@ export default defineComponent({
           key: 'responseSnapshot',
           width: expandedColumnWidth('responseSnapshot'),
         },
+        {
+          title: '操作',
+          key: 'action',
+          fixed: 'right',
+          width: logColumnWidths.action,
+        },
       ])
-    const columnPriorityKeys = ['createTime', 'module', 'status', 'sensitiveFlag', 'username', 'summary', 'project', 'hitProvider', 'detail']
-    const { visibleColumns, selectedKeys: selectedColumnKeys, columnOptions, scopeKey: columnScopeKey,
-      setSelectedKeys: setSelectedColumnKeys, resetColumns } = useTableColumnPreferences({
+    const columnPriorityKeys = ['createTime', 'module', 'status', 'sensitiveFlag', 'username', 'summary', 'project', 'hitProvider', 'clientIp', 'action']
+    const logPreferenceScope = () => currentUser.value?.id ? `id:${currentUser.value.id}:role:${currentUser.value.role}:view:logs` : ''
+    const { visibleColumns, selectedKeys: selectedColumnKeys, columnOptions, hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys, resetColumnOrder, showAllColumns, resetColumns } = useTableColumnPreferences({
       pageKey: 'LogList', columns,
-      scope: () => currentUser.value?.id ? `id:${currentUser.value.id}:role:${currentUser.value.role}:view:logs` : '',
-      // 「项目」进 requiredKeys 而不是升 scope 版本：老用户已存的列偏好会立刻带上新列，
-      // 又不重置任何人的自定义列（代价是该列不可隐藏，见规格 §5.5 第 3 条审阅补充）。
-      requiredKeys: ['createTime', 'status', 'summary', 'project', 'hitProvider'], priorityKeys: columnPriorityKeys,
+      scope: logPreferenceScope,
+      requiredKeys: ['createTime', 'status', 'summary', 'project', 'hitProvider', 'action'],
+      priorityKeys: columnPriorityKeys,
+      defaultVisibleKeys: columnPriorityKeys,
     })
+    useTablePaginationPreferences({
+      pageKey: 'LogList', scope: logPreferenceScope, pagination, defaultPageSize: 10,
+    })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'LogList', scope: logPreferenceScope, defaultDensity: 'middle',
+    })
+    const selectedLogRecord = ref(null)
+    const logDetailOpen = ref(false)
+    const selectedLogIndex = computed(() => selectedLogRecord.value ? dataSource.value.findIndex(item => item.id === selectedLogRecord.value.id) : -1)
+    const route = inject(routeLocationKey, null)
+    const applyRouteQueryFilters = () => {
+      const q = route?.query || {}
+      let changed = false
+      if (q.userId !== undefined) {
+        const parsed = Number(Array.isArray(q.userId) ? q.userId[0] : q.userId)
+        if (Number.isInteger(parsed) && parsed > 0 && filters.userId !== parsed) { filters.userId = parsed; changed = true }
+      }
+      if (q.qid !== undefined) {
+        const parsed = Number(Array.isArray(q.qid) ? q.qid[0] : q.qid)
+        if (Number.isInteger(parsed) && parsed > 0 && filters.qid !== parsed) { filters.qid = parsed; changed = true }
+      }
+      if (q.clientIp !== undefined) {
+        const val = String(Array.isArray(q.clientIp) ? q.clientIp[0] : q.clientIp).trim()
+        if (val && filters.clientIp !== val) { filters.clientIp = val; changed = true }
+      }
+      if (q.requestId !== undefined) {
+        const val = String(Array.isArray(q.requestId) ? q.requestId[0] : q.requestId).trim()
+        if (val && filters.requestId !== val) { filters.requestId = val; changed = true }
+      }
+      if (q.module !== undefined) {
+        const val = String(Array.isArray(q.module) ? q.module[0] : q.module).trim()
+        if (val && filters.module !== val) { filters.module = val; changed = true }
+      }
+      return changed
+    }
+    applyRouteQueryFilters()
+    if (route) {
+      watch(() => [route.query?.userId, route.query?.qid, route.query?.clientIp, route.query?.requestId, route.query?.module], () => {
+        if (applyRouteQueryFilters()) {
+          pagination.current = 1
+          instance?.proxy?.handleLogList?.()
+        }
+      })
+    }
     const tableScrollX = computed(() => sumTableColumnWidths(visibleColumns.value))
 
     return {
@@ -664,7 +799,7 @@ export default defineComponent({
       pagination,
       filters,
       keywordInput,
-      activeFilterCount: computed(() => countActiveFilters({ keyword: filters.keyword, module: filters.module, action: filters.action, userId: filters.userId, qid: filters.qid, clientIp: filters.clientIp, createdFrom: filters.createdFrom, createdTo: filters.createdTo })),
+      activeFilterCount: computed(() => countActiveFilters({ keyword: filters.keyword, module: filters.module, action: filters.action, userId: filters.userId, qid: filters.qid, requestId: filters.requestId, clientIp: filters.clientIp, createdFrom: filters.createdFrom, createdTo: filters.createdTo })),
       isSnapshotExpanded: snapshots.isExpanded,
       toggleSnapshotExpanded: snapshots.toggle,
       // 敏感文本：默认遮挡，管理员点按钮才展开（取原文走单独的管理员接口）。
@@ -705,8 +840,13 @@ export default defineComponent({
       isAdmin: computed(() => isAdminUser(currentUser.value)),
       moduleOptions: LOG_MODULE_OPTIONS,
       actionOptions: LOG_ACTION_OPTIONS,
-      columns, visibleColumns, selectedColumnKeys, columnOptions, columnScopeKey,
-      columnPriorityKeys, setSelectedColumnKeys, resetColumns,
+      columns, visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      columnPriorityKeys, setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, showAllColumns, resetColumns,
+      tableDensity, setTableDensity,
+      selectedLogRecord, logDetailOpen, selectedLogIndex,
+      openRequestTrace: id => openRequestTraceInspector(id),
+      openQuestion: id => openQuestionInspector(id),
+      openBilling: id => openBillingInspector(id),
 
     };
   },
@@ -763,13 +903,16 @@ export default defineComponent({
       const owns = this.captureListRequest()
       loadError.value = ''
       tabLoading.value = true
-      getLogList(buildSearchParams({ keyword: filters.keyword, module: filters.module, action: filters.action, userId: filters.userId, qid: filters.qid, clientIp: filters.clientIp, createdFrom: filters.createdFrom, createdTo: filters.createdTo }, pagination.current, pagination.pageSize)).then(res => {
+      getLogList(buildSearchParams({ keyword: filters.keyword, module: filters.module, action: filters.action, userId: filters.userId, qid: filters.qid, requestId: filters.requestId, clientIp: filters.clientIp, createdFrom: filters.createdFrom, createdTo: filters.createdTo }, pagination.current, pagination.pageSize)).then(res => {
         if (!owns()) return
         if (res?.status == 200) {
           dataSource.value = Array.isArray(res?.data?.data) ? res.data.data : []
           pagination.total = res?.data?.total || 0
           pagination.current = res?.data?.page || 1
-          pagination.pageSize = res?.data?.pageSize || 10
+          const responseSize = Number(res?.data?.pageSize)
+          if (Number.isInteger(responseSize) && responseSize > 0) {
+            pagination.pageSize = responseSize
+          }
           // 来源 IP 归属地单独批量拉取（失败静默）。
           enrichClientIps(dataSource.value, owns)
         } else {
@@ -804,22 +947,45 @@ export default defineComponent({
       filters.action = undefined
       filters.userId = undefined
       filters.qid = undefined
+      filters.requestId = ''
       filters.clientIp = ''
       filters.createdFrom = ''
       filters.createdTo = ''
       pagination.current = 1
       this.handleLogList()
     },
+    openLogDetail(record) {
+      this.selectedLogRecord = record
+      this.logDetailOpen = true
+    },
+    stepLogDetail(delta) {
+      const idx = this.selectedLogIndex
+      const next = this.dataSource[idx + delta]
+      if (next) this.selectedLogRecord = next
+    },
+    filterByIp(ip) {
+      this.logState.filters.clientIp = String(ip || '').trim()
+      this.logState.pagination.current = 1
+      this.logDetailOpen = false
+      this.handleLogList()
+    },
+    filterByModule(moduleValue) {
+      if (!moduleValue) return
+      this.logState.filters.module = moduleValue
+      this.logState.pagination.current = 1
+      this.handleLogList()
+    },
     handleTableChange(paginationData) {
       const { pagination } = this.logState
-      pagination.current = paginationData.current
-      pagination.pageSize = paginationData.pageSize
+      const nextSize = Number(paginationData?.pageSize) || pagination.pageSize
+      pagination.current = nextSize !== pagination.pageSize ? 1 : (Number(paginationData?.current) || 1)
+      pagination.pageSize = nextSize
       this.handleLogList()
     },
     handleMobilePageChange(current, pageSize) {
       const { pagination } = this.logState
-      pagination.current = current
-      pagination.pageSize = pageSize
+      pagination.current = Number(current) || 1
+      pagination.pageSize = Number(pageSize) || pagination.pageSize
       this.handleLogList()
     },
     formatDateForTable(dateString) {
@@ -842,6 +1008,16 @@ export default defineComponent({
 .log-channel-name { white-space: pre-wrap; overflow-wrap: anywhere; }
 .log-channel-error { color: var(--console-danger, #c13e41); }
 .log-sensitive-empty { color: var(--console-muted); }
+.table-view-hint { font-size: 12px; color: var(--console-muted); }
+.filterable-tag { cursor: pointer; }
+.entity-pill-btn {
+  padding: 1px 6px; border: 1px solid var(--console-border, #d9d9d9); border-radius: 4px;
+  background: var(--console-subtle, rgba(22, 119, 255, 0.05)); color: var(--console-primary, #1677ff);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; cursor: pointer;
+}
+.entity-pill-btn:hover { background: var(--console-selected, rgba(22, 119, 255, 0.12)); }
+.log-billing-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.desktop-log-table :deep(.log-row-active > td) { background: var(--console-selected, rgba(22, 119, 255, 0.08)) !important; }
 .mobile-log-card__sensitive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; color: var(--console-muted); }
 .mobile-log-list, .mobile-log-pagination { display: none; }
 @media (max-width: 640px) {

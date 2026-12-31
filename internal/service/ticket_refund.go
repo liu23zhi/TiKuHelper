@@ -284,7 +284,7 @@ func CreateTicketRefundWithDB(db *gorm.DB, actor entity.User, input CreateTicket
 		// The nullable unique order ID also enforces this on SQLite if a
 		// concurrent request races the locking-read semantics.
 		if err := tx.Create(&row).Error; err != nil {
-			if errors.Is(err, gorm.ErrDuplicatedKey) {
+			if errors.Is(err, gorm.ErrDuplicatedKey) || postgresUniqueConflict(err, "ticket_refunds", "idx_ticket_refunds_order_id") {
 				return ErrTicketRefundOrderUnavailable
 			}
 			return err

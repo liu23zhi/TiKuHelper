@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -400,22 +401,34 @@ func normalizeCaptchaRequestIP(raw string) string {
 	return trimmed
 }
 
-func configuredCaptchaProviderFromDB(db *gorm.DB) (string, bool) {
-	if db == nil || !db.Migrator().HasTable(entity.TableNameSystemSetting) {
-		return "", false
+// ErrCaptchaStorageUnavailable distinguishes a failed transaction from an
+// invalid challenge. Infrastructure failures must not count as bad logins.
+var ErrCaptchaStorageUnavailable = errors.New("人机验证服务不可用")
+
+func configuredCaptchaProviderFromDB(db *gorm.DB) (string, error) {
+	if db == nil {
+		return "", nil
 	}
-	var setting entity.SystemSetting
-	if err := db.Session(&gorm.Session{NewDB: true}).
-		Where("`key` = ?", CaptchaProviderSettingKey).
-		First(&setting).Error; err != nil {
-		return "", false
+	// Older SQLite installations may not have a settings table yet.
+	if db.Dialector.Name() == "sqlite" && !db.Migrator().HasTable(entity.TableNameSystemSetting) {
+		return "", nil
 	}
-	return normalizeCaptchaProvider(setting.Value), true
+	setting, found, err := getSystemSettingByKey(db, CaptchaProviderSettingKey)
+	if err != nil {
+		return "", ErrCaptchaStorageUnavailable
+	}
+	if !found {
+		return "", nil
+	}
+	return normalizeCaptchaProvider(setting.Value), nil
 }
 
 func ensureCaptchaProviderAllowedWithDB(db *gorm.DB, expectedProvider string) error {
-	configured, explicit := configuredCaptchaProviderFromDB(db)
-	if !explicit || configured == expectedProvider {
+	configured, err := configuredCaptchaProviderFromDB(db)
+	if err != nil {
+		return err
+	}
+	if configured == "" || configured == expectedProvider {
 		return nil
 	}
 	if expectedProvider == CaptchaProviderLocal {
@@ -478,7 +491,7 @@ func CreateCaptchaChallengeWithDB(db *gorm.DB, scene string, requestIP string) (
 		ExpiresAt:   now.Add(captchaTTL),
 	}
 	if err := challengeDB.Create(&record).Error; err != nil {
-		return CaptchaChallengeResult{}, err
+		return CaptchaChallengeResult{}, ErrCaptchaStorageUnavailable
 	}
 	return CaptchaChallengeResult{
 		ChallengeID: challengeID,
@@ -515,6 +528,9 @@ func VerifyCaptchaChallengeWithDB(db *gorm.DB, challengeID string, scene string,
 		if err := captchaChallengeDB(tx).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("challenge_id = ? AND scene = ?", strings.TrimSpace(challengeID), strings.TrimSpace(scene)).
 			First(&record).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrCaptchaStorageUnavailable
+			}
 			verifyErr = fmt.Errorf("人机验证不存在或已过期")
 			return nil
 		}
@@ -572,8 +588,7 @@ func VerifyCaptchaChallengeWithDB(db *gorm.DB, challengeID string, scene string,
 		return nil
 	})
 	if txErr != nil {
-		resultErr = txErr
-		return CaptchaTokenResult{}, resultErr
+		return CaptchaTokenResult{}, ErrCaptchaStorageUnavailable
 	}
 	if verifyErr != nil {
 		resultErr = verifyErr
@@ -634,8 +649,8 @@ func VerifyRemoteCaptchaWithDB(db *gorm.DB, input RemoteCaptchaVerifyInput) (Cap
 	remoteChallengeID := remoteCaptchaChallengeID(captchaID)
 	var existingCount int64
 	if err := captchaTokenDB(db).Where("challenge_id = ?", remoteChallengeID).Count(&existingCount).Error; err != nil {
-		writeSecondCheckLog("failed", 0, "", "", "localError="+err.Error())
-		return CaptchaTokenResult{}, err
+		writeSecondCheckLog("failed", 0, "", "", "localError=验证码令牌读取失败")
+		return CaptchaTokenResult{}, ErrCaptchaStorageUnavailable
 	}
 	if existingCount > 0 {
 		writeSecondCheckLog("failed", 0, "", "", "localError=远程验证码已被使用，请重新验证")
@@ -694,11 +709,11 @@ func VerifyRemoteCaptchaWithDB(db *gorm.DB, input RemoteCaptchaVerifyInput) (Cap
 		ExpiresAt:   now.Add(captchaTTL),
 	}
 	if err := captchaTokenDB(db).Create(&token).Error; err != nil {
-		writeSecondCheckLog("failed", resp.StatusCode, remoteCode, remoteValid, string(body)+" localError="+err.Error())
+		writeSecondCheckLog("failed", resp.StatusCode, remoteCode, remoteValid, string(body)+" localError=验证码令牌写入失败")
 		if isCaptchaUniqueConstraintError(err) {
 			return CaptchaTokenResult{}, fmt.Errorf("远程验证码已被使用，请重新验证")
 		}
-		return CaptchaTokenResult{}, err
+		return CaptchaTokenResult{}, ErrCaptchaStorageUnavailable
 	}
 	writeSecondCheckLog("success", resp.StatusCode, remoteCode, remoteValid, string(body))
 	return CaptchaTokenResult{Token: tokenValue, Scene: token.Scene, ExpiresAt: token.ExpiresAt}, nil
@@ -944,9 +959,16 @@ func parseRemoteCaptchaCheckResponse(body []byte) (bool, string, error) {
 }
 
 func ConsumeCaptchaTokenWithDB(db *gorm.DB, tokenValue string, scene string, requestIP string) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		return ConsumeCaptchaTokenInTx(tx, tokenValue, scene, requestIP)
+	var consumeErr error
+	err := db.Transaction(func(tx *gorm.DB) error {
+		consumeErr = ConsumeCaptchaTokenInTx(tx, tokenValue, scene, requestIP)
+		return consumeErr
 	})
+	if err != nil && consumeErr == nil {
+		// Begin or commit failed. Do not return driver errors to the caller.
+		return ErrCaptchaStorageUnavailable
+	}
+	return err
 }
 
 func ConsumeCaptchaTokenInTx(db *gorm.DB, tokenValue string, scene string, requestIP string) error {
@@ -959,13 +981,20 @@ func ConsumeCaptchaTokenInTx(db *gorm.DB, tokenValue string, scene string, reque
 
 	var token entity.CaptchaToken
 	query := tokenDB.Where("token = ?", trimmedToken).Limit(1).Find(&token)
-	if query.Error != nil || query.RowsAffected != 1 {
+	if query.Error != nil {
+		return ErrCaptchaStorageUnavailable
+	}
+	if query.RowsAffected != 1 {
 		return fmt.Errorf("请先完成人机验证")
 	}
 	if token.Scene != strings.TrimSpace(scene) {
 		return fmt.Errorf("人机验证场景不匹配")
 	}
-	if configured, explicit := configuredCaptchaProviderFromDB(db); explicit {
+	configured, err := configuredCaptchaProviderFromDB(db)
+	if err != nil {
+		return err
+	}
+	if configured != "" {
 		tokenProvider := strings.ToLower(strings.TrimSpace(token.Provider))
 		if tokenProvider == "" {
 			if strings.HasPrefix(token.ChallengeID, "remote:") {
@@ -997,7 +1026,7 @@ func ConsumeCaptchaTokenInTx(db *gorm.DB, tokenValue string, scene string, reque
 		"consumed_at": &now,
 	})
 	if update.Error != nil {
-		return update.Error
+		return ErrCaptchaStorageUnavailable
 	}
 	if update.RowsAffected != 1 {
 		return fmt.Errorf("人机验证已过期，请重新验证")

@@ -1,15 +1,8 @@
-const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process'),Module=require('node:module')
-const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
-process.env.NODE_PATH=[path.join(root,'web/node_modules'),process.env.NODE_PATH].filter(Boolean).join(path.delimiter);Module._initPaths()
-const yaml=require('js-yaml'),runner=path.join(root,'web/scripts/run-system-metrics-flow.cjs')
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process')
+const {root, checkIntegration}=require('./workflow-contract.cjs')
+const runner=path.join(root,'web/scripts/run-system-metrics-flow.cjs')
 test('metrics flow is an unconditional backend gate using the existing locked UI install',()=>{
- const flow=yaml.load(fs.readFileSync(path.join(root,'.github/workflows/pr-checks.yml'),'utf8')),steps=flow.jobs.backend.steps
- const index=steps.findIndex(s=>s.run==='npm run --prefix web test:integration:metrics')
- assert.ok(index>=0,'missing required producer/API/native metrics join')
- assert.equal(steps[index]['continue-on-error'],undefined);assert.equal(steps[index].if,undefined)
- assert.ok(steps.slice(0,index).some(s=>String(s.run).includes('npm ci --prefix web')),'reuse this job locked dependencies')
- const pkg=JSON.parse(fs.readFileSync(path.join(root,'web/package.json'),'utf8'))
- assert.equal(pkg.scripts['test:integration:metrics'],'node scripts/run-system-metrics-flow.cjs')
+ checkIntegration('test:integration:metrics','run-system-metrics-flow.cjs')
 })
 function boundary(goBody,nodeExit){
  assert.ok(fs.existsSync(runner),'missing required metrics orchestrator; runtime sub-boundaries not yet exercised')

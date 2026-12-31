@@ -196,12 +196,31 @@
           :onChange="pageEntry.bind(handleMobilePageChange)"
         />
       </div>
+      <ConsoleTableToolbar
+        class="desktop-ticket-toolbar"
+        :density="tableDensity"
+        @update:density="setTableDensity"
+      >
+        <template #columns>
+          <TableColumnSettings
+            :model-value="selectedColumnKeys"
+            :options="columnOptions"
+            :has-custom-order="hasCustomColumnOrder"
+            :context-key="columnScopeKey"
+            @update:model-value="setSelectedColumnKeys"
+            @update:order="setOrderedColumnKeys"
+            @reset-order="resetColumnOrder"
+            @reset="resetColumns"
+          />
+        </template>
+      </ConsoleTableToolbar>
       <ConsoleTableShell label="工单列表" class="desktop-ticket-table"
         ><a-table
           bordered
           row-key="id"
+          :size="tableDensity"
           :data-source="tickets"
-          :columns="columns"
+          :columns="visibleColumns"
           :loading="listLoading"
           :pagination="pagination"
           :scroll="{ x: isAdmin ? 900 : 760 }"
@@ -210,10 +229,7 @@
             ><span v-if="column.key === 'subject'" class="ticket-subject"
               ><a-tag v-if="isSystemTicket(record)" color="geekblue">{{ TICKET_SYSTEM_ORIGIN_LABEL }}</a-tag
               >{{ record.subject || `工单 #${record.id}` }}</span
-            ><span v-else-if="column.key === 'userName'">{{
-              formatAdminUserIdentity(record.userName, record.userId)
-            }}</span
-            ><span v-else-if="column.key === 'category'">{{
+            ><UserEntityLink v-else-if="column.key === 'userName'" :user-id="record.userId" :username="record.userName" :clickable="isAdmin" /><span v-else-if="column.key === 'category'">{{
               ticketCategoryLabel(record.category) || "—"
             }}</span
             ><a-tag
@@ -894,6 +910,11 @@ import {
   TICKET_ATTACHMENT_MAX_PER_MESSAGE,
 } from "@/utils/ticketAttachmentHelpers.mjs";
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from "@/utils/currentUser";
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from "@/composables/useTablePreferences.mjs";
+import { useTableColumnPreferences } from "@/composables/useTableColumnPreferences.mjs";
+import ConsoleTableToolbar from "@/components/ConsoleTableToolbar.vue";
+import TableColumnSettings from "@/components/TableColumnSettings.vue";
+import UserEntityLink from "@/components/UserEntityLink.vue";
 import { useCurrentUserRequestScope } from "@/utils/currentUserScope";
 import { formatAdminUserIdentity } from "@/utils/adminUserIdentity.mjs";
 import {
@@ -1037,6 +1058,12 @@ const pagination = reactive({
   pageSizeOptions: ["10", "20", "50", "100"],
   showTotal: (total) => `共 ${total} 条`,
 });
+useTablePaginationPreferences({
+  pageKey: "Tickets",
+  scope: () => buildTablePreferenceScope(currentUser.value, isAdmin.value ? "admin" : "self"),
+  pagination,
+  defaultPageSize: 20,
+});
 const statusOptions = TICKET_STATUS_OPTIONS.map(({ value, label }) => ({
   value,
   label,
@@ -1067,6 +1094,19 @@ const columns = computed(() => {
     { title: "操作", key: "action", width: 100 }
   );
   return base;
+});
+const ticketPrefScope = () => buildTablePreferenceScope(currentUser.value, { view: isAdmin.value ? 'admin' : 'self' });
+const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+  pageKey: 'Tickets', scope: ticketPrefScope, defaultDensity: 'middle',
+});
+const {
+  visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+  hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+  setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+  resetColumnOrder, resetColumns,
+} = useTableColumnPreferences({
+  pageKey: 'Tickets', columns, scope: ticketPrefScope,
+  requiredKeys: ['subject', 'status', 'action'], pinnedEndKeys: ['action'],
 });
 const createVisible = ref(false);
 const createLoading = ref(false);
@@ -1739,8 +1779,9 @@ function resetFilters() {
   loadTickets();
 }
 function handleTableChange(nextPagination) {
-  pagination.current = nextPagination.current;
-  pagination.pageSize = nextPagination.pageSize;
+  const nextSize = Number(nextPagination?.pageSize) || pagination.pageSize;
+  pagination.current = nextSize !== pagination.pageSize ? 1 : (Number(nextPagination?.current) || 1);
+  pagination.pageSize = nextSize;
   loadTickets();
 }
 function handleMobilePageChange(page) {

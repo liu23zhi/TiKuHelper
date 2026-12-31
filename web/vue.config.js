@@ -1,5 +1,8 @@
 const path = require('node:path')
 const { defineConfig } = require('@vue/cli-service')
+const sourceRevision = require('./scripts/source-revision.cjs')
+
+process.env.VUE_APP_SOURCE_REVISION = sourceRevision()
 
 const cliServiceDir = path.dirname(require.resolve('@vue/cli-service/package.json')) + path.sep
 // These packages contain polyfills or webpack internals that must be left as-is.

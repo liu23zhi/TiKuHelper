@@ -193,19 +193,25 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 			return ErrScriptNotFound
 		}
 		short := input.Kind == "short"
+		previousShortAddress := script.ShortEntryAddress
+		var nextShortAddress string
 		// Renewing a link never renews its grant. Even an expired or
 		// revoked grant must be able to leave replacement_required.
 		if short {
 			if script.ShortEntryAddress == "" {
 				return ErrScriptNotFound
 			}
-			if e := preservePreviousScriptAddress(tx, script.ShortEntryAddress, scriptAddressShort, id); e != nil {
-				return e
-			}
 			inputCfg := ConfigureScriptShortAuthorizationInput{Address: input.Address, DomainFormat: input.DomainFormat, RequestHost: input.RequestHost, RequestHTTPS: input.RequestHTTPS}
-			if input.Address != "" {
+			if strings.TrimSpace(input.Address) != "" {
 				candidate, _, e := validateScriptShortAddressWithDB(tx, input.Address, input.RequestHost)
 				if e != nil {
+					return e
+				}
+				if candidate == script.ShortEntryAddress {
+					return ErrScriptShortAddressInUse
+				}
+				_, _, candidateKey := parseScriptReservedAddress(candidate)
+				if e := releaseReclaimableShortAddressInTx(tx, id, candidateKey); e != nil {
 					return e
 				}
 				if e = checkScriptAddressAvailable(tx, candidate, scriptAddressShort, 0); e != nil {
@@ -222,6 +228,7 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 			if e := validateScriptLaunchActorWithDB(tx, script, address); e != nil {
 				return e
 			}
+			nextShortAddress = address
 			updates["short_entry_address"] = address
 			if script.ShortEntryAddressKey != nil {
 				updates["short_entry_address_key"] = key
@@ -257,6 +264,11 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 		}
 		if result.RowsAffected != 1 {
 			return ErrLinkReplacementRequired
+		}
+		if short && previousShortAddress != "" && nextShortAddress != "" && nextShortAddress != previousShortAddress {
+			if err := releaseOwnedShortAddressInTx(tx, id, previousShortAddress); err != nil {
+				return err
+			}
 		}
 		var e error
 		item, e = loadScriptListItemWithDB(tx, id, script.UserID)

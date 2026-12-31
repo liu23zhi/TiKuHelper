@@ -13,7 +13,7 @@ test('log table has the requested columns, fixed layout, and wrapping centered c
   assert.deepEqual(titles, [
     '时间', '模块', '状态', '敏感词', '用户', '来源 IP', '本地题库 ID', '账单 ID',
     '说明', '项目', '命中渠道 / 错误原因', '计费渠道 / 耗时', '详情',
-    '请求 ID', '请求参数', '请求接口', '答案数', '原始请求', '原始响应',
+    '请求 ID', '请求参数', '请求接口', '答案数', '原始请求', '原始响应', '操作',
   ]);
   assert.match(source, /table-layout="fixed"/);
   assert.match(source, /:scroll="\{ x: tableScrollX \}"/);

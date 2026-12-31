@@ -33,3 +33,17 @@ func IsScriptHTAPayloadCandidatePath(rawPath string) bool {
 	trimmed := strings.ToLower(strings.TrimRight(rawPath, "/"))
 	return trimmed == ScriptHTAPayloadSuffix || strings.HasSuffix(trimmed, ScriptHTAPayloadSuffix)
 }
+
+// IsMSHTAUserAgent detects the WinINet/URLMon IE/Trident User-Agent sent by
+// Windows mshta.exe (Win7-Win11) while excluding PowerShell and modern
+// Chromium/Firefox browsers.
+func IsMSHTAUserAgent(ua string) bool {
+	if ua == "" {
+		return false
+	}
+	lower := strings.ToLower(ua)
+	if strings.Contains(lower, "powershell") {
+		return false
+	}
+	return strings.Contains(lower, "msie ") || strings.Contains(lower, "trident/")
+}

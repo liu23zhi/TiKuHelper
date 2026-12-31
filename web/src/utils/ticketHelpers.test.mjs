@@ -12,6 +12,8 @@ import {
   validateTicketDraft,
 } from "./ticketHelpers.mjs";
 import * as ticketHelpers from "./ticketHelpers.mjs";
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from "../composables/useTablePreferences.mjs";
+import { useTableColumnPreferences } from "../composables/useTableColumnPreferences.mjs";
 import * as ticketAttachmentHelpers from "./ticketAttachmentHelpers.mjs";
 // 页面 script 现在也从 ../pages/Tickets/createTicketTypeHelpers.mjs 引入创建类型的纯函数；
 // 这里是把它注入到被执行的 script 作用域里（与 ticketHelpers 同样的注入方式）。
@@ -75,6 +77,13 @@ async function loadTicketPage(overrides = {}) {
   const dependencies = {
     ...Vue,
     ...ticketHelpers,
+    buildTablePreferenceScope,
+    useTablePaginationPreferences: options => useTablePaginationPreferences({ ...options, storage: null }),
+    useTableDensityPreference: options => useTableDensityPreference({ ...options, storage: null }),
+    useTableColumnPreferences: options => useTableColumnPreferences({ ...options, storage: null }),
+    ConsoleTableToolbar: {},
+    TableColumnSettings: {},
+    UserEntityLink: {},
     ensureRequestFailure,
     defineOptions: () => {},
     onMounted: () => {},
