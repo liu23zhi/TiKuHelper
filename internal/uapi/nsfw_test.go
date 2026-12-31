@@ -56,6 +56,31 @@ func TestImageNSFWUploadsFileAndParsesVerdict(t *testing.T) {
 	}
 }
 
+// TestImageNSFWAcceptsFractionalInferenceTime 真实上游 uapis.cn 返回的 inference_time_ms
+// 为浮点毫秒（如 118.06204），不能因声明为 int64 导致整条 200 判定误判为 JSON 无效。
+func TestImageNSFWAcceptsFractionalInferenceTime(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"nsfw_score":0.0023384609,"normal_score":0.99766153,"is_nsfw":false,"label":"normal","suggestion":"pass","risk_level":"low","confidence":0.99766153,"inference_time_ms":118.06204}`)
+	}))
+	defer server.Close()
+
+	client := NewClient("uapi-test-only-key").SetImageNSFWURL(server.URL).SetMaxRetries(0)
+	result, err := client.ImageNSFW(context.Background(), ImageNSFWRequest{
+		Image:     []byte("\x89PNG\r\n\x1a\nfake-but-nonempty"),
+		ImageName: "shot.png",
+	})
+	if err != nil {
+		t.Fatalf("ImageNSFW with fractional inference_time_ms: %v", err)
+	}
+	if result.IsNSFW == nil || *result.IsNSFW || result.Suggestion != "pass" || result.RiskLevel != "low" {
+		t.Fatalf("unexpected verdict: %+v", result)
+	}
+	if result.InferenceTimeMS < 118.0 || result.InferenceTimeMS > 118.1 {
+		t.Fatalf("expected inference_time_ms ~118.06204, got %v", result.InferenceTimeMS)
+	}
+}
+
 // TestImageNSFWURLModeSendsOnlyAddress url 模式只发地址字段，不发任何字节。
 //
 // 这是「url 模式能绕过网关 10 MiB 请求体限制」的实现前提：

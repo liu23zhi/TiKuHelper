@@ -33,9 +33,10 @@ import (
 //  2. **只影响送检通道**，不改变工单图片本身的存储、加密、权限与展示规则。
 //  3. **url 模式下不再限制文件大小**，上限交给上游（实测到 200 MB 仍可用）。
 
-// SensitiveImageRequestBaseURLStatus 读取当前配置（管理员）。
+// SensitiveImageRequestBaseURLStatus 读取当前送检通道配置（管理员）。
 //
-// 同时回一个 `urlMode` 布尔，让前端不必自己判断「空串 = file 模式」这条隐含规则。
+// 返回 transferMode（file_only / file_first / url_only）、requestBaseUrl、
+// 兼容布尔 urlMode（是否开放中转）与 directMaxBytes（file 直传上限）。
 func SensitiveImageRequestBaseURLStatus(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	if !requireAdmin(c) {
@@ -46,31 +47,33 @@ func SensitiveImageRequestBaseURLStatus(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "数据库未初始化"})
 		return
 	}
-	baseURL := service.GetSensitiveImageRequestBaseURLWithDB(db)
+	cfg := service.GetSensitiveImageChannelConfigWithDB(db)
 	c.JSON(http.StatusOK, gin.H{
-		"requestBaseUrl": baseURL,
-		"urlMode":        baseURL != "",
-		"directMaxBytes": service.SensitiveImageDirectMaxBytes,
+		"requestBaseUrl": cfg.RequestBaseURL,
+		"transferMode":   cfg.TransferMode,
+		"urlMode":        cfg.URLMode,
+		"directMaxBytes": cfg.DirectMaxBytes,
 	})
 }
 
-// SensitiveImageRequestBaseURLUpdate 保存配置（管理员）。
+// SensitiveImageRequestBaseURLUpdate 保存送检模式与请求域名配置（管理员）。
 //
-// 空串合法，等于关闭 url 模式。非法值返回 400 并给出可执行的提示，
-// 不做「静默截断/自动补协议」—— 配置与实际请求地址不一致时排查成本极高。
+// 支持同时或分别提交 transferMode（file_only / file_first / url_only）与 requestBaseUrl。
+// 空串域名合法（清空时切回 file_only）；file_first / url_only 要求生效域名非空且合法。
 func SensitiveImageRequestBaseURLUpdate(c *gin.Context) {
 	if !requireAdmin(c) {
 		return
 	}
 	var request struct {
 		RequestBaseURL *string `json:"requestBaseUrl"`
+		TransferMode   *string `json:"transferMode"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "参数无效"})
 		return
 	}
-	if request.RequestBaseURL == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "缺少 requestBaseUrl 字段"})
+	if request.RequestBaseURL == nil && request.TransferMode == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "缺少 requestBaseUrl 或 transferMode 字段"})
 		return
 	}
 	db := sensitiveImageAdminDB(c)
@@ -78,21 +81,34 @@ func SensitiveImageRequestBaseURLUpdate(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "数据库未初始化"})
 		return
 	}
-	saved, err := service.SetSensitiveImageRequestBaseURLWithDB(db, *request.RequestBaseURL)
+	saved, err := service.UpdateSensitiveImageChannelConfigWithDB(db, request.TransferMode, request.RequestBaseURL)
 	if err != nil {
-		if errors.Is(err, service.ErrSensitiveImageBaseURLInvalid) {
+		switch {
+		case errors.Is(err, service.ErrSensitiveImageBaseURLInvalid):
 			c.JSON(http.StatusBadRequest, gin.H{
 				"message": "请填写 http(s) 协议 + 域名 + 可选端口，例如 http://guangzhou.zelly.cn:10086（不能带路径、账号或查询参数）",
 			})
 			return
+		case errors.Is(err, service.ErrSensitiveImageTransferModeInvalid):
+			c.JSON(http.StatusBadRequest, gin.H{
+				"message": "送检模式无效，仅支持 file_only（仅 file）、file_first（file 优先）或 url_only（仅 url）",
+			})
+			return
+		case errors.Is(err, service.ErrSensitiveImageBaseURLRequired):
+			c.JSON(http.StatusBadRequest, gin.H{
+				"message": "切换到 file 优先或仅 url 模式前，请先填写有效的公网请求域名",
+			})
+			return
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "保存图片检测通道配置失败"})
+			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"message": "保存图片检测请求域名失败"})
-		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"requestBaseUrl": saved,
-		"urlMode":        saved != "",
-		"directMaxBytes": service.SensitiveImageDirectMaxBytes,
+		"requestBaseUrl": saved.RequestBaseURL,
+		"transferMode":   saved.TransferMode,
+		"urlMode":        saved.URLMode,
+		"directMaxBytes": saved.DirectMaxBytes,
 	})
 }
 

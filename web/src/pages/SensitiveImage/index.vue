@@ -101,10 +101,20 @@
       </ConsolePanel>
 
       <ConsolePanel
-        title="请求域名（url 模式）"
-        description="留空 = 图片字节直接上传（受上游网关 10 MiB 上限）。填了域名 = 改由上游按地址抓图，不再受该上限约束。"
+        title="送检通道与请求域名"
+        description="支持「仅 file」「file 优先」「仅 url」三种模式自由切换。仅 file 强制直传并关闭公网中转；file 优先在小图走直传、大图超限时自动转 url；仅 url 全部经公网中转抓图。"
       >
-        <a-form layout="inline" class="quota-form" :onFinish="saveRequestBaseURL">
+        <a-form layout="inline" class="quota-form channel-form" :onFinish="saveRequestBaseURL">
+          <a-form-item label="送检模式" :html-for="fieldId('transfer-mode')">
+            <a-radio-group
+              :id="fieldId('transfer-mode')"
+              :value="transferModeDraft"
+              :disabled="savingRequestBaseURL || busy()"
+              option-type="button"
+              :options="transferModeOptions"
+              @update:value="value => setTransferModeDraft(value)"
+            />
+          </a-form-item>
           <a-form-item label="请求域名" :html-for="fieldId('request-base-url')">
             <a-input
               :id="fieldId('request-base-url')"
@@ -117,17 +127,16 @@
           </a-form-item>
           <a-form-item>
             <a-button type="primary" html-type="submit" :loading="savingRequestBaseURL" :disabled="busy()">
-              保存请求域名
+              保存通道配置
             </a-button>
           </a-form-item>
           <a-form-item>
-            <a-button :disabled="savingRequestBaseURL || busy()" @click="clearRequestBaseURL">清空（回到直传）</a-button>
+            <a-button :disabled="savingRequestBaseURL || busy()" @click="clearRequestBaseURL">清空域名（切回仅 file）</a-button>
           </a-form-item>
         </a-form>
         <p class="field-hint">
-          当前模式：<strong>{{ requestBaseURLMode ? 'url 模式（不限本地大小）' : 'file 直传（上限 ' + formatBytes(requestBaseURLState.directMaxBytes) + '）' }}</strong>。
-          填域名后，图片会在送检期间短暂挂到本服务的一个一次性地址供上游抓取（3 分钟或 5 次读取后失效，只回图片字节）。
-          该地址必须能被上游访问到，否则检测会以 SENSITIVE_IMAGE_RELAY_UNAVAILABLE 失败。
+          当前生效：<strong>{{ currentTransferModeText }}</strong>。
+          切到「仅 file」时可保留已填域名但立即关闭公网中转（路由返回 404）；「file 优先」与「仅 url」需配置上游可访问的公网域名，中转链接仅在送检期间有效（3 分钟或 5 次读取上限，送检结束立即失效，只回图片字节）。
         </p>
         <p v-if="requestBaseURLError" class="filter-error" role="alert">{{ requestBaseURLError }}</p>
         <p v-if="requestBaseURLSaveError" class="filter-error" role="alert">{{ requestBaseURLSaveError }}</p>
@@ -377,11 +386,16 @@ import {
   SENSITIVE_IMAGE_TAB_QUOTA,
   SENSITIVE_IMAGE_TAB_RECORDS,
   SENSITIVE_IMAGE_TABS,
+  SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+  SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS,
   buildDetectPayload,
   buildEntryQuery,
   buildGifControllerOptions,
+  buildSensitiveImageChannelPayload,
   createGifPlaybackController,
   describeDetectOutcome,
+  describeSensitiveImageTransferMode,
+  normalizeSensitiveImageChannelConfig,
   presentImageDetectionError,
   projectDetectResponse,
   readPositiveInt,
@@ -624,25 +638,36 @@ export default {
       }
     }
 
-    // ── 请求域名（url 模式）读取与保存 ──────────────────────────────
+    // ── 送检通道与请求域名（仅 file / file 优先 / 仅 url） ───────────
     //
     // 与额度并列但**独立成一组状态**：它们改的是「送检走哪条通道」，
-    // 与额度是两件事，共用一个错误变量会让「保存额度失败」出现在域名面板上。
-    const requestBaseURLState = reactive({ requestBaseUrl: '', urlMode: false, directMaxBytes: 0 })
+    // 与额度是两件事，共用一个错误变量会让「保存额度失败」出现在通道面板上。
+    const transferModeOptions = SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS
+    const requestBaseURLState = reactive({
+      requestBaseUrl: '',
+      transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+      urlMode: false,
+      directMaxBytes: 0,
+    })
     const requestBaseURLDraft = ref('')
+    const transferModeDraft = ref(SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY)
     const loadingRequestBaseURL = ref(false)
     const savingRequestBaseURL = ref(false)
     const requestBaseURLError = ref('')
     const requestBaseURLSaveError = ref('')
     const requestBaseURLMode = computed(() => requestBaseURLState.urlMode === true)
+    const currentTransferModeText = computed(() => describeSensitiveImageTransferMode(requestBaseURLState, formatBytes))
 
     // formatBytes 复用页面顶部已有的那个（同一文件里重名会直接编译失败）。
 
     const applyRequestBaseURL = source => {
-      requestBaseURLState.requestBaseUrl = String(source?.requestBaseUrl ?? '')
-      requestBaseURLState.urlMode = source?.urlMode === true
-      requestBaseURLState.directMaxBytes = Number(source?.directMaxBytes) || 0
-      requestBaseURLDraft.value = requestBaseURLState.requestBaseUrl
+      const normalized = normalizeSensitiveImageChannelConfig(source)
+      requestBaseURLState.requestBaseUrl = normalized.requestBaseUrl
+      requestBaseURLState.transferMode = normalized.transferMode
+      requestBaseURLState.urlMode = normalized.urlMode
+      requestBaseURLState.directMaxBytes = normalized.directMaxBytes
+      requestBaseURLDraft.value = normalized.requestBaseUrl
+      transferModeDraft.value = normalized.transferMode
     }
 
     const loadRequestBaseURL = async () => {
@@ -653,13 +678,13 @@ export default {
         const res = await getSensitiveImageRequestBaseURL()
         if (!canManage()) return false
         if (res?.status !== 200 || !res?.data || typeof res.data !== 'object') {
-          requestBaseURLError.value = String(res?.message || '').trim() || '读取请求域名配置失败'
+          requestBaseURLError.value = String(res?.message || '').trim() || '读取送检通道配置失败'
           return false
         }
         applyRequestBaseURL(res.data)
         return true
       } catch (error) {
-        requestBaseURLError.value = String(error?.message || '').trim() || '读取请求域名配置失败'
+        requestBaseURLError.value = String(error?.message || '').trim() || '读取送检通道配置失败'
         return false
       } finally {
         if (canManage()) loadingRequestBaseURL.value = false
@@ -669,31 +694,40 @@ export default {
     const setRequestBaseURLDraft = value => {
       if (!canManage() || savingRequestBaseURL.value) return
       requestBaseURLDraft.value = String(value ?? '')
+      requestBaseURLSaveError.value = ''
     }
 
-    // 保存：空串是合法输入（= 关闭 url 模式回到 file 直传），所以不做「非空才提交」的判断。
+    const setTransferModeDraft = value => {
+      if (!canManage() || savingRequestBaseURL.value) return
+      transferModeDraft.value = String(value ?? SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY)
+      requestBaseURLSaveError.value = ''
+    }
+
     const saveRequestBaseURL = async () => {
       if (!canManage() || savingRequestBaseURL.value) return
-      const next = String(requestBaseURLDraft.value ?? '').trim()
-      if (next === requestBaseURLState.requestBaseUrl) {
-        requestBaseURLSaveError.value = '没有需要保存的改动'
+      const built = buildSensitiveImageChannelPayload(
+        { transferMode: transferModeDraft.value, requestBaseUrl: requestBaseURLDraft.value },
+        requestBaseURLState,
+      )
+      if (built.error) {
+        requestBaseURLSaveError.value = built.error
         return
       }
       savingRequestBaseURL.value = true
       requestBaseURLSaveError.value = ''
       try {
-        const res = await updateSensitiveImageRequestBaseURL(next)
+        const res = await updateSensitiveImageRequestBaseURL(built.payload)
         if (!canManage()) return
         if (res?.status !== 200) {
           requestBaseURLSaveError.value = String(res?.data?.message || res?.message || '').trim()
-            || '保存请求域名失败'
+            || '保存送检通道配置失败'
           return
         }
         // 以后端回传为准：后端会做规范化（去末尾斜杠），本地猜的结果可能不一样。
         applyRequestBaseURL(res.data)
-        message.success(requestBaseURLMode.value ? '已切换到 url 模式' : '已切回 file 直传')
+        message.success(`已保存：${describeSensitiveImageTransferMode(requestBaseURLState, formatBytes)}`)
       } catch (error) {
-        if (canManage()) requestBaseURLSaveError.value = String(error?.message || '').trim() || '保存请求域名失败'
+        if (canManage()) requestBaseURLSaveError.value = String(error?.message || '').trim() || '保存送检通道配置失败'
       } finally {
         if (canManage()) savingRequestBaseURL.value = false
       }
@@ -702,6 +736,7 @@ export default {
     const clearRequestBaseURL = async () => {
       if (!canManage() || savingRequestBaseURL.value) return
       requestBaseURLDraft.value = ''
+      transferModeDraft.value = SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY
       await saveRequestBaseURL()
     }
 
@@ -967,9 +1002,10 @@ export default {
       columns,
       quota, loadingQuota, savingQuota, quotaError, quotaSaveError, quotaDraft,
       setQuotaDraft, saveQuota, loadQuota,
-      requestBaseURLState, requestBaseURLDraft, requestBaseURLMode,
+      transferModeOptions, requestBaseURLState, requestBaseURLDraft, transferModeDraft,
+      requestBaseURLMode, currentTransferModeText, savingRequestBaseURL,
       requestBaseURLError, requestBaseURLSaveError,
-      setRequestBaseURLDraft, saveRequestBaseURL, clearRequestBaseURL, loadRequestBaseURL,
+      setRequestBaseURLDraft, setTransferModeDraft, saveRequestBaseURL, clearRequestBaseURL, loadRequestBaseURL,
       detectForm, detecting, detectError, detectErrorCode, detectDiagnosticId, detectOutcome, detectOutcomeText,
       setDetectField, runDetect, detectRecord,
       gifPreview, gifFrameHint, openGifPreview, closeGifPreview,

@@ -439,3 +439,78 @@ export function summarizeQuota(payload) {
   const date = typeof body.date === 'string' ? body.date : '';
   return { enabled, perTicketLimit, dailyUserLimit, usedCount, remaining, userId, date };
 }
+
+// ---- 送检通道模式（仅 file / file 优先 / 仅 url） ----
+
+export const SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY = 'file_only';
+export const SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST = 'file_first';
+export const SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY = 'url_only';
+
+export const SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS = Object.freeze([
+  Object.freeze({
+    value: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+    label: '仅 file（直传）',
+  }),
+  Object.freeze({
+    value: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST,
+    label: 'file 优先（超限转 url）',
+  }),
+  Object.freeze({
+    value: SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY,
+    label: '仅 url（全量中转）',
+  }),
+]);
+
+export function normalizeSensitiveImageTransferMode(raw, fallbackUrlMode = false) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (
+    value === SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY ||
+    value === SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST ||
+    value === SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY
+  ) {
+    return value;
+  }
+  return fallbackUrlMode ? SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY : SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY;
+}
+
+export function normalizeSensitiveImageChannelConfig(source) {
+  const body = source && typeof source === 'object' ? source : {};
+  const requestBaseUrl = String(body.requestBaseUrl ?? '').trim();
+  const fallbackUrlMode = body.urlMode === true && requestBaseUrl !== '';
+  const transferMode = normalizeSensitiveImageTransferMode(body.transferMode, fallbackUrlMode);
+  const urlMode = requestBaseUrl !== '' && transferMode !== SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY;
+  const directMaxBytes = Number(body.directMaxBytes) || 0;
+  return { requestBaseUrl, transferMode, urlMode, directMaxBytes };
+}
+
+export function describeSensitiveImageTransferMode(config, formatBytesFn) {
+  const normalized = normalizeSensitiveImageChannelConfig(config);
+  const limitText = typeof formatBytesFn === 'function' ? formatBytesFn(normalized.directMaxBytes) : String(normalized.directMaxBytes);
+  switch (normalized.transferMode) {
+    case SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST:
+      return `file 优先（≤ ${limitText} 走 file 直传，超限或遇 413 自动转 url 中转）`;
+    case SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY:
+      return '仅 url 中转（全部图片由上游按中转地址抓图，不限本地大小）';
+    default:
+      return `仅 file 直传（上限 ${limitText}，公网中转路由已关闭）`;
+  }
+}
+
+export function buildSensitiveImageChannelPayload(draft, current) {
+  const mode = normalizeSensitiveImageTransferMode(draft?.transferMode, false);
+  const baseUrl = String(draft?.requestBaseUrl ?? '').trim();
+  const currMode = normalizeSensitiveImageTransferMode(current?.transferMode, current?.urlMode === true);
+  const currBaseUrl = String(current?.requestBaseUrl ?? '').trim();
+  if (mode === currMode && baseUrl === currBaseUrl) {
+    return { error: '没有需要保存的改动' };
+  }
+  if ((mode === SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST || mode === SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY) && !baseUrl) {
+    return { error: '切换到 file 优先或仅 url 模式前，请先填写有效的公网请求域名' };
+  }
+  return {
+    payload: {
+      transferMode: mode,
+      requestBaseUrl: baseUrl,
+    },
+  };
+}
