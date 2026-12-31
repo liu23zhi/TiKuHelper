@@ -94,11 +94,13 @@ test('saved script accepts only server launcher shape and ignores a legacy execu
 })
 
 test('compact authorized commands remain copyable without accepting arbitrary PowerShell', () => {
-  const command = `powershell -c "iex(irm https://uuid.example.test -Headers @{'X-Script-Launcher'='${'a'.repeat(43)}'} -MaximumRedirection 0 -TimeoutSec 15)"`
+  const command = `powershell -c "iex(irm https://uuid.example.test -Headers @{'X-Script-Launcher'='${'a'.repeat(43)}'})"`
+  const legacy = `powershell -c "iex(irm https://uuid.example.test -Headers @{'X-Script-Launcher'='${'a'.repeat(43)}'} -MaximumRedirection 0 -TimeoutSec 15)"`
   assert.equal(buildScriptCommand({ command }), command)
+  assert.equal(buildScriptCommand({ command: legacy }), legacy)
   assert.equal(buildScriptCommand({ command: command.replace('example.test', "example.test');calc;('") }), '')
   assert.equal(buildScriptCommand({ command: command.replace('https:', 'http:') }), '')
-  assert.equal(buildScriptCommand({ command: command.replace(' -MaximumRedirection 0', '') }), '')
+  assert.equal(buildScriptCommand({ command: legacy.replace(' -MaximumRedirection 0', '') }), '')
 })
 
 test('private HTTP automatic launchers stay copyable while public HTTP stays rejected', () => {
@@ -106,7 +108,7 @@ test('private HTTP automatic launchers stay copyable while public HTTP stays rej
   for (const host of ['127.0.0.1:8060', '127.8.9.10', 'localhost:8680', 'app.localhost:8060', '10.0.0.8:8060', '172.16.4.9:8680', '192.168.1.8:8060', '[::1]:8680', '[fd00::8]:8060', '[fe80::1]:8680']) {
     assert.equal(isPrivateScriptHost(host), true, host)
     assert.equal(isLocalHTTPLauncherRecord({ scheme: 'http', baseDomain: host, useWildcardDomain: false }), true, host)
-    const command = `powershell -c "iex(irm http://${host}/${locator} -MaximumRedirection 0 -TimeoutSec 15)"`
+    const command = `powershell -c "iex(irm http://${host}/${locator})"`
     assert.equal(buildScriptCommand({ command }), command, host)
     const legacy = `powershell -c "iex(irm http://${host}/${locator} -Headers @{'X-Script-Launcher'='${'a'.repeat(43)}'} -MaximumRedirection 0 -TimeoutSec 15)"`
     assert.equal(buildScriptCommand({ command: legacy }), legacy, host)
@@ -114,7 +116,7 @@ test('private HTTP automatic launchers stay copyable while public HTTP stays rej
   for (const host of ['console.test:8680', '8.8.8.8:8060', '192.168.1.8.example.com', '127.0.0.1.example.com', 'localhost.example.com', '[2001:db8::1]:8060', '127.0.0.1:0', '127.0.0.1:99999']) {
     assert.equal(isPrivateScriptHost(host), false, host)
     assert.equal(isLocalHTTPLauncherRecord({ scheme: 'http', baseDomain: host, useWildcardDomain: false }), false, host)
-    const command = `powershell -c "iex(irm http://${host}/${locator} -MaximumRedirection 0 -TimeoutSec 15)"`
+    const command = `powershell -c "iex(irm http://${host}/${locator})"`
     assert.equal(buildScriptCommand({ command }), '', host)
   }
   assert.equal(isLocalHTTPLauncherRecord({ scheme: 'http', baseDomain: '127.0.0.1:8060', useWildcardDomain: true }), false)
@@ -140,7 +142,7 @@ test('commands paused between authorized windows remain copyable without resetti
 
 test('consumed activation script qualification cannot reconstruct either launcher command', () => {
   const address = 'https://a.example.test'
-  const command = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
+  const command = `powershell -c "iex(irm ${address})"`
   const row = { command, billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z', enabled: true, shortAuthorization: { address, command, status: 'active', expiresAt: null } }
   assert.equal(buildScriptCommand(row), '')
   assert.equal(buildScriptShortCommand(row), '')
@@ -149,9 +151,11 @@ test('consumed activation script qualification cannot reconstruct either launche
 })
 
 test('bare UUID launch commands and guarded custom short commands are accepted only in their exact server shape', () => {
-  const command = 'powershell -c "iex(irm https://123e4567-e89b-12d3-a456-426614174000.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const command = 'powershell -c "iex(irm https://123e4567-e89b-12d3-a456-426614174000.example.test)"'
+  const legacy = 'powershell -c "iex(irm https://123e4567-e89b-12d3-a456-426614174000.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
   assert.equal(buildScriptCommand({ command }), command)
-  assert.equal(buildScriptCommand({ command: command.replace(' -TimeoutSec 15', '') }), '')
+  assert.equal(buildScriptCommand({ command: legacy }), legacy)
+  assert.equal(buildScriptCommand({ command: legacy.replace(' -TimeoutSec 15', '') }), '')
   assert.equal(buildScriptCommand({ command: command.replace('example.test', 'example.test;calc') }), '')
   const grant = { address: 'https://a.example.test', status: 'active', command: command.replace('123e4567-e89b-12d3-a456-426614174000.example.test', 'a.example.test'), expiresAt: null }
   assert.equal(buildScriptShortCommand({ shortAuthorization: grant }), grant.command)

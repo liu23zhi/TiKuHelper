@@ -44,7 +44,7 @@ func TestScriptShortAuthorizationIsExplicitExpiringAndSingleUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Address != "https://a.muioi.com" || view.Command != `powershell -c "iex(irm https://a.muioi.com -MaximumRedirection 0 -TimeoutSec 15)"` || view.Status != "active" || view.ExpiresAt.Before(time.Now().Add(4*time.Minute)) {
+	if view.Address != "https://a.muioi.com" || view.Command != `powershell -c "iex(irm https://a.muioi.com)"` || view.Status != "active" || view.ExpiresAt.Before(time.Now().Add(4*time.Minute)) {
 		t.Fatalf("wrong short authorization: %+v", view)
 	}
 	resolved, grant, err := IssueScriptShortExchangeTokenWithDB(db, "a.muioi.com", "/")

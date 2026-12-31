@@ -16,14 +16,18 @@ func TestLongScriptCommandIsBearerLocatorAndLegacyCompatibilityRemainsAvailable(
 	}
 	script.LauncherBearerEnabled = true
 	command := BuildScriptCommand(script)
-	if len(command) > 280 || !strings.HasPrefix(command, `powershell -c "iex(irm https://`) || !strings.Contains(command, "-MaximumRedirection 0 -TimeoutSec 15") {
-		t.Fatalf("new launcher should be compact with bounded non-redirecting transport: %s", command)
+	wantCommand := `powershell -c "iex(irm https://` + locator + `.fixture.invalid)"`
+	if len(command) > 280 || command != wantCommand {
+		t.Fatalf("new launcher should be compact without extra irm flags: got %s, want %s", command, wantCommand)
+	}
+	if strings.Contains(command, "-MaximumRedirection") || strings.Contains(command, "-TimeoutSec") {
+		t.Fatalf("compact command should not include -MaximumRedirection or -TimeoutSec: %s", command)
 	}
 	if strings.Contains(command, script.AccessKey) || strings.Contains(command, "$") {
 		t.Fatal("compact command exposed runtime key or needs parent-shell variable expansion")
 	}
 	start := strings.Index(command, "https://")
-	end := strings.Index(command[start:], " ")
+	end := strings.Index(command[start:], ")")
 	parsed, err := url.Parse(command[start : start+end])
 	if err != nil || parsed.RawQuery != "" || strings.Contains(command, "X-Script-Launcher") {
 		t.Fatalf("new long command must rely on the UUID address only: %v", err)

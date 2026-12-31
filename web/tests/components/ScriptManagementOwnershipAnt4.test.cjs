@@ -593,8 +593,8 @@ test('own command is visible in the script list and purchases have an independen
 function commandActions(scope) { return [...scope.querySelectorAll('.command-cell button')].map(button => button.textContent.replace(/\s/g, '')) }
 
 test('command actions allow admins to copy other owners commands without exposing owner-only settings', async () => {
-  const full = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
-  const short = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const full = 'powershell -c "iex(irm https://uuid.example.test)"'
+  const short = 'powershell -c "iex(irm https://a.example.test)"'
   listFixture = [{ ...row('自己的脚本', 111), command: full, compatibilityCommand: 'powershell -EncodedCommand YQA=' }, { ...row('其他脚本', 222), id: 8, downloadUrl: 'https://private.example.test', command: full }]
   const copies = []
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
@@ -633,7 +633,7 @@ test('native short subdomain slot builds HTTPS and restores the slot after savin
   await settle()
   const operation = state.saveShortAuthorization(true)
   assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://a.example.test', durationMinutes: 5, ...newShortQuota, startsAt: null })
-  const grant = { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"', expiresAt: new Date(Date.now() + 300000).toISOString() }
+  const grant = { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test)"', expiresAt: new Date(Date.now() + 300000).toISOString() }
   shortWrites[0].resolve(okay(grant)); await operation
   state.closeShortAuthorization(); await settle(); state.openShortAuthorization(state.rows[0]); await settle()
   assert.equal(document.querySelector('[data-script-short-address]').value, 'a')
@@ -987,7 +987,7 @@ test('native window controls add, edit and delete dated rows, and switching to f
 
 test('private HTTP automatic launchers expose the long command and long authorization without enabling short commands', async () => {
   const address = 'http://127.0.0.1:8060/123e4567-e89b-12d3-a456-426614174000'
-  const command = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
+  const command = `powershell -c "iex(irm ${address})"`
   listFixture = [{
     ...row('本地 HTTP 脚本', 111), scheme: 'http', baseDomain: '127.0.0.1:8060', useWildcardDomain: false,
     command, downloadUrl: address,
@@ -2002,9 +2002,9 @@ test('script interaction settings let a user explicitly choose if the read fails
 })
 
 test('administrators can view and copy other owners commands without status-query addresses or owner-only edit controls', async () => {
-  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid -MaximumRedirection 0 -TimeoutSec 15)"'
+  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid)"'
   const otherHta = 'mshta https://other.example.test/uuid/payload.hta'
-  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test)"'
   listFixture = [
     { ...row('本人', 111) },
     {
@@ -2041,7 +2041,7 @@ test('administrators can view and copy other owners commands without status-quer
 test('My Scripts copies each issued Windows command and regenerates only its corresponding entry without status-query address', async t => {
   const issued = (name, host) => ({
     status: 'active', address: 'https://' + host + '/' + name,
-    command: 'powershell -c "iex(irm https://' + host + '/' + name + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+    command: 'powershell -c "iex(irm https://' + host + '/' + name + ')"',
     htaCommand: 'mshta https://' + host + '/' + name + '/payload.hta', maxUses: 3, usedCount: 1,
   })
   const long = issued('long', '127.0.0.1:8060')
@@ -2119,7 +2119,7 @@ test('My Scripts rejects stale copies and stops both formats after expiry or exh
   // Do not wait for the three-second toast timer on each rejected click.
   const warning = t.mock.method(Antd.message, 'warning', () => {})
   const address = 'https://demo.example.test/item'
-  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ')"',
     htaCommand: 'mshta ' + address + '/payload.hta', usedCount: 0, maxUses: 1 }
   listFixture = [{ ...row('两个入口', normal.id), command: grant.command, htaCommand: grant.htaCommand,
     linkRevision: 'revision', agreementSigned: true, launcherAuthorization: { ...grant }, shortAuthorization: { ...grant } }]
@@ -2151,9 +2151,9 @@ test('My Scripts rejects stale copies and stops both formats after expiry or exh
 })
 
 test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in the table and authorization modal', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
   const longHta = 'mshta https://uuid.example.test'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
   const shortHta = 'mshta https://a.example.test'
   listFixture = [
     {
@@ -2219,9 +2219,9 @@ test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in
 })
 
 test('plaintext HTTP HTA commands stay hidden until allowHtaHttp is enabled and show risk warnings on display and copy', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
   const longHttpHta = 'mshta http://uuid.example.test/payload.hta'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
   const shortHttpHta = 'mshta http://a.example.test/payload.hta'
   listFixture = [{
     ...row('明文 HTA 脚本', normal.id),

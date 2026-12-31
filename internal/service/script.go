@@ -1536,7 +1536,7 @@ func ScriptHTADowngradeAddress(address string, allowHTTP bool) string {
 }
 
 func buildScriptAddressCommand(address string) string {
-	return `powershell -c "iex(irm ` + address + ` -MaximumRedirection 0 -TimeoutSec 15)"`
+	return `powershell -c "iex(irm ` + address + `)"`
 }
 
 func buildScriptAddressHTACommand(address string, allowHTTP bool) string {

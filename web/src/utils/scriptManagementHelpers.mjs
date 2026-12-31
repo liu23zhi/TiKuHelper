@@ -174,8 +174,8 @@ export function buildScriptCommand(record = {}) {
   const command = typeof record.command === 'string' ? record.command : ''
   if (command.length > 16384) return ''
   if (/^powershell -EncodedCommand [A-Za-z0-9+/]+={0,2}$/.test(command)) return command
-  const plain = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)* -MaximumRedirection 0 -TimeoutSec 15\)"$/.exec(command)
-  const withHeader = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)* -Headers @\{'X-Script-Launcher'='[A-Za-z0-9_-]{43}'\} -MaximumRedirection 0 -TimeoutSec 15\)"$/.exec(command)
+  const plain = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)*(?: -MaximumRedirection 0 -TimeoutSec 15)?\)"$/.exec(command)
+  const withHeader = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)* -Headers @\{'X-Script-Launcher'='[A-Za-z0-9_-]{43}'\}(?: -MaximumRedirection 0 -TimeoutSec 15)?\)"$/.exec(command)
   const match = plain || withHeader
   return match && (match[1] === 'https' || isPrivateScriptHost(match[2])) ? command : ''
 }
@@ -192,8 +192,8 @@ export function buildScriptShortCommand(record = {}, now = Date.now()) {
   if (!isScriptGrantUsable(grant, now)) return ''
   const address = String(grant.address || '')
   if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:\/[A-Za-z0-9_~.-]+)*$/.test(address)) return ''
-  const command = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
-  const legacy = `powershell -c "iex(irm ${address})"`
+  const command = `powershell -c "iex(irm ${address})"`
+  const legacy = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
   return grant.command === command || grant.command === legacy ? grant.command : ''
 }
 
