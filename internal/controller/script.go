@@ -769,7 +769,32 @@ func applyScriptDeepThinkingDefault(settings map[string]any) {
 	}
 }
 
+// Stored scripts may predate the dangerous-shortcut validation. Never emit a
+// shortcut that the original exam client consumes or treats as its own exit.
+// Removing only that key makes an unsafe answer/panel binding inactive; the
+// client then uses its safe answer default or keeps the held panel hidden.
+func stripManagedScriptReservedShortcuts(settings map[string]any) {
+	if settings == nil {
+		return
+	}
+	for _, key := range []string{
+		"common.settings.windows-answer-key",
+		"script.ui.panelShortcut",
+		"script.ui.exitShortcut",
+	} {
+		raw, ok := settings[key].(string)
+		if !ok || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if service.NormalizeScriptInteractionShortcut(raw) == "" {
+			delete(settings, key)
+			logger.SysWarn("托管脚本交互配置包含客户端保留或无效快捷键，已忽略该绑定: " + key)
+		}
+	}
+}
+
 func buildManagedScriptConfig(settings map[string]any) map[string]any {
+	stripManagedScriptReservedShortcuts(settings)
 	debugMode := settings["script.ui.debugMode"] == true
 	// 面板显示模式为“按住显示”时，客户端仍要先挂上面板（再由按键决定可见性），
 	// 否则显示面板按键永远没有可显示的对象。存量脚本里可能还存着旧的

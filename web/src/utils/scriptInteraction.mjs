@@ -38,7 +38,10 @@ export function normalizeInteractionShortcut(value) {
     }
   }
   if (!base || (used.has('Ctrl') && base === 'W') ||
-    (used.has('Alt') && (base === 'Space' || /^F\d+$/u.test(base)))) return ''
+    (used.has('Alt') && (base === 'Space' || /^F\d+$/u.test(base))) ||
+    // Verified on the unmodified CXExam V4.1.4.25512: this exits the client
+    // before any injected page listener can prevent it. Reject with/without Alt.
+    (used.has('Ctrl') && used.has('Shift') && base === 'Q')) return ''
   return [...modifiers.filter(key => used.has(key)), base].join('+')
 }
 
@@ -114,7 +117,7 @@ export function validateScriptInteraction(fields) {
       continue
     }
     const key = normalizeInteractionShortcut(value)
-    if (!key) return label + '不受支持，请重新录制。'
+    if (!key) return label + '不受支持，或会触发/干扰考试客户端，请换一个组合重新录制。'
     if (used.has(key)) return label + '不能与' + used.get(key) + '相同。'
     used.set(key, label)
   }

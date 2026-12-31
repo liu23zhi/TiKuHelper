@@ -93,6 +93,42 @@ func TestManagedScriptPanelModeControlsMounting(t *testing.T) {
 	}
 }
 
+func TestManagedScriptDropsShortcutsReservedByOriginalExamClient(t *testing.T) {
+	settings := map[string]any{
+		"common.settings.windows-answer-mode":    "manual",
+		"common.settings.windows-answer-key":     "Ctrl+Shift+Q",
+		"script.ui.panelMode":                    "hold",
+		"script.ui.panelShortcut":                "ctrl+alt+shift+q",
+		"script.ui.exitShortcut":                 "Ctrl+Shift+Q",
+		"common.settings.windows-panel-enabled":  true,
+		"common.settings.windows-safe-extra-key": "keep-me",
+	}
+	config := buildManagedScriptConfig(settings)
+	injected := config["settings"].(map[string]any)
+	for _, key := range []string{
+		"common.settings.windows-answer-key",
+		"script.ui.panelShortcut",
+		"script.ui.exitShortcut",
+	} {
+		if _, exists := injected[key]; exists {
+			t.Fatalf("unsafe stored shortcut %s was emitted to the native client: %#v", key, injected)
+		}
+	}
+	if injected["common.settings.windows-safe-extra-key"] != "keep-me" ||
+		injected["common.settings.windows-answer-mode"] != "manual" ||
+		injected["script.ui.panelMode"] != "hold" || config["panel"] != true {
+		t.Fatalf("sanitizing shortcuts changed unrelated interaction settings: %#v", injected)
+	}
+
+	safe := buildManagedScriptConfig(map[string]any{
+		"script.ui.panelMode":     "hold",
+		"script.ui.panelShortcut": "Ctrl+Shift+A",
+	})
+	if safe["settings"].(map[string]any)["script.ui.panelShortcut"] != "Ctrl+Shift+A" {
+		t.Fatal("safe panel shortcut must remain available after sanitization")
+	}
+}
+
 // 脚本没有本地 config.json，深度思考只能由下发设置决定：缺键补 true，显式 false 保持关闭。
 func TestScriptSettingsEnableDeepThinkingByDefault(t *testing.T) {
 	settings := map[string]any{"common.settings.tiku-adapter.script-activation-token": "synthetic-activation-ticket"}
