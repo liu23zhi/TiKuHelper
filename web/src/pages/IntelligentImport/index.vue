@@ -16,7 +16,7 @@
       <input type="checkbox" :checked="skipMissingAnswers" :disabled="!canImport() || loading || submitLoading" :onChange="pageEntry.bind(setSkipMissingAnswers)" />
       <span>仅导入有答案字段的题目，未导入题目保留</span>
     </label>
-    <main class="import-workspace">
+    <div class="import-workspace">
     <ConsolePanel class="compileBox" title="题目编辑" description="上传 .docx / .txt，或粘贴文本，识别后可继续校对。">
       <template #actions>
           <a-upload name="file" action="/sqp/api/upload" :onChange="pageEntry.bind(handleChange)" :showUploadList="false"
@@ -108,7 +108,7 @@
       </a-spin>
 
     </ConsolePanel>
-  </main>
+    </div>
 
   </div>
 </template>

@@ -92,12 +92,12 @@ export default {
 }
 .console-form-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 32px;
-  row-gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 20px 28px;
   min-width: 0;
   padding: 24px;
 }
+.execution-grid :deep(.ant-form-item) { margin: 0; }
 .execution-grid > *,
 .execution-grid :deep(.ant-form-item-control),
 .execution-grid :deep(.ant-form-item-control-input),
@@ -114,6 +114,7 @@ export default {
 }
 .unit-label {
   margin-left: 8px;
+  white-space: nowrap;
   color: var(--console-muted);
 }
 .hint {

@@ -3,9 +3,9 @@
     <ConsolePageHeading title="用户协议管理" description="各类协议独立发布、独立签收。即使版本号相同，同意记录也不互通。">
       <template v-if="authorized" #actions>
         <a :href="'/agreement-support?scope=' + agreementScope" target="_blank" rel="noopener noreferrer">查看公开页面</a>
-        <a-button :key="generation" data-action="edit-contacts" :aria-expanded="contacts.open"
-          :aria-controls="contacts.open ? contactsId : undefined" :aria-disabled="contacts.loading || contacts.saving" :onClick="owned(toggleContacts)">
-          {{ contacts.open ? '收起公开联系方式' : '配置公开联系方式' }}
+        <a-button :key="generation" data-action="edit-contacts" :aria-expanded="contactsOpen"
+          :aria-controls="contactsOpen ? contactsId : undefined" :aria-disabled="contacts.loading || contacts.saving" :onClick="owned(toggleContacts)">
+          {{ contactsOpen ? '收起公开联系方式' : '配置公开联系方式' }}
         </a-button>
       </template>
     </ConsolePageHeading>
@@ -25,11 +25,11 @@
         :model-value="activeTab"
         :tabs="pageTabs"
         aria-label="用户协议管理页签"
-        @update:model-value="onAgreementTabChange"
+        @update:model-value="setActiveTab"
       />
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
-      <div v-show="activeTab === 'contacts' || contacts.open" role="tabpanel">
-      <ConsolePanel v-if="contacts.open" :id="contactsId" title="公开联系方式" description="所有协议共用。未登录的访客也能查看，请勿填写密钥、Webhook 或私密资料。">
+      <div v-if="contactsOpen" role="tabpanel">
+      <ConsolePanel :id="contactsId" title="公开联系方式" description="所有协议共用。未登录的访客也能查看，请勿填写密钥、Webhook 或私密资料。">
         <p v-if="contacts.loading" role="status">正在读取公开联系方式…</p>
         <p v-if="contacts.error" role="alert">{{ contacts.error }}</p>
         <p v-if="contacts.saved" role="status">公开联系方式已保存。</p>
@@ -411,16 +411,10 @@ const pageTabs = [
   { key: 'records', label: '同意记录' },
   { key: 'contacts', label: '公开联系方式', tag: '全协议共用' },
 ]
-function onAgreementTabChange(nextTab) {
-  setActiveTab(nextTab)
-  if (nextTab === 'contacts' && !contacts.open) {
-    contacts.open = true
-    if (!contacts.loaded && !contacts.loading) void loadContacts()
-  }
-}
+const contactsOpen = computed(() => activeTab.value === 'contacts')
 let dialogKey = 0
 const blankContacts = () => ({
-  open: false, loaded: false, loading: false, saving: false, saved: false, error: '',
+  loaded: false, loading: false, saving: false, saved: false, error: '',
   fields: Object.fromEntries(publicContactKinds.map(({ kind }) => [kind, ''])),
 })
 const contacts = reactive(blankContacts())
@@ -485,12 +479,16 @@ function changeScope(value) {
 function open() {
   if (!authorized.value) return
   for (const type of Object.keys(lists)) loadPage(type, 0)
+  if (contactsOpen.value) void loadContacts()
 }
 const scope = useCurrentUserRequestScope(currentUser, {
   clear, reload: open,
   reset() { accessBlocked.value = false; accessMessage.value = '' },
 })
 onMounted(open)
+watch(contactsOpen, selected => {
+  if (selected && authorized.value) void loadContacts()
+})
 // The shared scope handles identity, role and logout. Invalidate status-only changes too.
 watch(currentUser, (next, previous) => {
   if (currentUserIdentity(next) !== currentUserIdentity(previous) || isAdminUser(next) !== isAdminUser(previous) ||
@@ -577,13 +575,7 @@ function applyContacts(channels) {
 }
 function toggleContacts() {
   if (contacts.saving || contacts.loading) return
-  contacts.open = !contacts.open
-  if (contacts.open) {
-    setActiveTab('contacts')
-    if (!contacts.loaded) void loadContacts()
-  } else if (activeTab.value === 'contacts') {
-    setActiveTab('versions')
-  }
+  setActiveTab(contactsOpen.value ? 'versions' : 'contacts')
 }
 async function loadContacts() {
   if (contacts.loading || contacts.loaded) return
@@ -603,7 +595,7 @@ async function loadContacts() {
   }
 }
 async function saveContacts() {
-  if (!contacts.open || !contacts.loaded || contacts.saving) return
+  if (!contactsOpen.value || !contacts.loaded || contacts.saving) return
   const owner = capture()
   const channels = publicContactKinds.map(({ kind }) => ({ kind, value: contacts.fields[kind].trim() })).filter(row => row.value)
   contacts.saving = true; contacts.saved = false; contacts.error = ''
@@ -919,8 +911,7 @@ async function commitDialog(target) {
 
 <style scoped>
 .agreement-access { padding: 20px 24px; }
-.agreement-panels { display: grid; gap: 20px; min-width: 0; }
-.agreement-tab-stack { display: grid; gap: 20px; min-width: 0; }
+.agreement-panels, .agreement-tab-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; min-width: 0; }
 .agreement-scope { display: flex; flex-wrap: wrap; gap: 8px; }
 .agreement-scope .ant-btn { min-height: 36px; height: auto; white-space: normal; }
 @media (max-width: 560px) {

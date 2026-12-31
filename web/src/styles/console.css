@@ -105,6 +105,9 @@ button, input, select, textarea { font-family: inherit; }
 }
 .ant-input-affix-wrapper input.ant-input { box-shadow: none; }
 .ant-input-affix-wrapper .ant-input-prefix { margin-inline-end: 8px; }
+/* Ant Space 4 keeps its wrapping fallback margin even when flex gap replaces
+   the item padding. Keep the last row clear of the following paragraph. */
+.ant-space-horizontal[style*="gap:"][style*="margin-bottom: -"] { margin-bottom: 0 !important; }
 
 /* Preserve page-specific widths and native controls in filters. */
 .console-page .ant-form-inline:is(.filter-form, .billing-filter-form) { display: flex; align-items: flex-start; flex-wrap: wrap; column-gap: 18px; row-gap: 12px; }

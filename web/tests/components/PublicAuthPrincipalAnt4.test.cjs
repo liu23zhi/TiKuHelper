@@ -126,6 +126,23 @@ test('PUBLIC_AUTH existing anonymous password uses actual local captcha verifica
   await finish('password'); assert.ok(notices.some(x => x.kind === 'success')); assert.equal(w.vm.submitting, false)
 })
 
+test('登录方式重建后焦点跟随本组的选中项，不抢走已移出的焦点', async () => {
+  const w = await open()
+  const group = '[role="radiogroup"][aria-label="登录方式"]'
+  w.get(group + ' input:checked').element.focus()
+  await mode(w, 'sms')
+  assert.ok(document.activeElement === w.get(group + ' input[value="sms"]').element)
+  await mode(w, 'wechat')
+  assert.ok(document.activeElement === w.get(group + ' input[value="wechat"]').element)
+  assert.notEqual(document.activeElement.name, w.get('[aria-label="微信登录方式"] input:checked').element.name)
+
+  const outside = document.createElement('button')
+  document.body.append(outside)
+  outside.focus()
+  await mode(w, 'password')
+  assert.ok(document.activeElement === outside)
+})
+
 test('PUBLIC_AUTH existing SMS 202 starts cooldown without false success and real second captcha retains SMS login payload', async () => {
   const w = await open(); await mode(w, 'sms')
   await w.get('input[autocomplete="tel-national"]').setValue('13800000000'); click(w, '发送验证码'); await settle(); await acceptCaptcha('sms_send_login', 'SYNTHETIC_SEND_CAPTCHA')

@@ -85,6 +85,69 @@ afterEach(async () => {
   notices.length = copiedPayloads.length = 0
 })
 
+test('staged switches share the main form, have separate descriptions and retain the smoothing preference', async () => {
+  const w = await start()
+  w.vm.setActiveTab('billing')
+  await settle()
+  const form = w.get('form.ai-config-form')
+  assert.equal(form.find('form').exists(), false)
+  const switches = form.findAll('.staged-billing-settings [role="switch"]')
+  assert.equal(switches.length, 2)
+  for (const [i, toggle] of switches.entries()) {
+    const item = toggle.element.closest('.ant-form-item')
+    assert.equal(item.querySelector('label').control, toggle.element)
+    const hint = document.getElementById(toggle.attributes('aria-describedby'))
+    assert.ok(hint?.textContent.includes(i ? '线性变化' : '总 token 数'))
+    assert.equal(hint.parentElement, item.parentElement)
+  }
+  await switches[0].trigger('click')
+  await settle()
+  assert.equal(w.vm.formState.aiBillingStrategy, 'disabled')
+  assert.ok(switches[1].element.disabled)
+  await switches[0].trigger('click')
+  await settle()
+  assert.equal(w.vm.formState.aiBillingStrategy, 'staged')
+  assert.equal(switches[1].attributes('aria-checked'), 'true')
+  assert.equal(switches[1].element.disabled, false)
+})
+
+test('a pending JSON edit cannot be overwritten by the strategy selector', async () => {
+  const w = await start()
+  w.vm.switchBillingEditorMode('json')
+  await settle()
+  assert.equal(w.find('.staged-billing-settings').exists(), false)
+  const draft = '{"aiBillingStrategy":"disabled"}'
+  await w.get('.billing-json-editor textarea').setValue(draft)
+  await settle()
+  assert.equal(w.vm.hasUnsavedChanges, true)
+  const radios = w.findAll('.billing-strategy-panel__selector input[type="radio"]')
+  assert.equal(radios.length, 3)
+  assert.ok(radios.every(radio => radio.element.disabled))
+  w.vm.selectBillingStrategy('progressive')
+  assert.equal(w.vm.billingConfigJsonText, draft)
+  assert.equal(w.vm.formState.aiBillingStrategy, 'staged')
+  w.vm.switchBillingEditorMode('form')
+  await settle()
+  assert.equal(w.vm.formState.aiBillingStrategy, 'disabled')
+  assert.ok(radios.every(radio => !radio.element.disabled))
+})
+
+test('refresh discards only the confirmed JSON draft after a successful read', async () => {
+  const w = await start()
+  w.vm.switchBillingEditorMode('json')
+  const saved = w.vm.billingConfigJsonText
+  w.vm.handleBillingJsonInput('{"unfinished"')
+  const first = w.vm.loadConfig(w.vm.currentConfigSnapshot, w.vm.billingConfigJsonText)
+  w.vm.handleBillingJsonInput('{"newer"')
+  await first
+  assert.equal(w.vm.billingConfigJsonText, '{"newer"')
+  assert.equal(w.vm.hasUnsavedChanges, true)
+  await w.vm.loadConfig(w.vm.currentConfigSnapshot, w.vm.billingConfigJsonText)
+  assert.equal(w.vm.billingConfigJsonText, saved)
+  assert.equal(w.vm.billingConfigJsonError, '')
+  assert.equal(w.vm.hasUnsavedChanges, false)
+})
+
 test('switches to progressive strategy, syncs with JSON mode, supports copy & paste import, and blocks invalid JSON', async () => {
   const w = await start()
   assert.equal(w.vm.formState.aiBillingStrategy, 'staged')
@@ -96,6 +159,8 @@ test('switches to progressive strategy, syncs with JSON mode, supports copy & pa
   assert.equal(w.vm.formState.aiBillingStrategy, 'progressive')
   assert.equal(w.vm.formState.enableAIStagedTokenBilling, false)
   assert.ok(w.element.querySelector('.progressive-billing-editor'), 'progressive table is visible')
+  assert.equal(w.find('.staged-billing-settings').exists(), false)
+  assert.ok(w.find('input[aria-label="第 2 档边际倍率"]').exists())
   assert.equal(w.element.querySelector('.staged-points-editor'), null, 'staged table hides in progressive form mode')
 
   // Copy JSON exports canonical Scheme B payload

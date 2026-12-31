@@ -88,11 +88,11 @@
         超出上限时，开了多个会话的设备会暂停搜题。关闭多余会话，待上报的用量回到上限以内后即可恢复。
       </p>
       <section class="expiry-section" aria-label="设备闲置自动移除">
-        <h3 class="limit-label">设备闲置自动移除</h3>
+        <h3 class="limit-label"><label :for="expiryInputId">设备闲置自动移除</label></h3>
         <p class="hint">自动移除只释放设备名额，不等于拉黑；设备再次请求时仍按现有绑定规则处理。</p>
         <p class="hint" data-device-expiry-state>{{ expiryStateText }}</p>
         <div class="limit-controls">
-          <a-input-number v-model:value="expiryDays" :min="expiryAllowDisable ? 0 : 1" :max="expiryMaxDays || undefined" :precision="0" :disabled="!expiryLoaded || expirySaving || busy() || expiryMaxDays === 0" />
+          <a-input-number :id="expiryInputId" v-model:value="expiryDays" :min="expiryAllowDisable ? 0 : 1" :max="expiryMaxDays || undefined" :precision="0" :disabled="!expiryLoaded || expirySaving || busy() || expiryMaxDays === 0" />
           <span class="limit-suffix">天</span>
           <a-button type="primary" :loading="expirySaving" :disabled="!expiryLoaded || busy() || expiryDays === null || expiryMaxDays === 0" @click="saveExpiry">保存</a-button>
         </div>
@@ -250,6 +250,7 @@
         </div>
         <a-input
           v-model:value="renameDraft"
+          aria-label="设备名称"
           :maxlength="DEVICE_LABEL_MAX_RUNES"
           show-count
           allow-clear
@@ -327,6 +328,7 @@ export default {
   setup() {
     const route = useRoute()
     const limitInputId = 'my-devices-limit-' + useId()
+    const expiryInputId = 'my-devices-expiry-' + useId()
     const statusFilterId = 'my-devices-state-' + useId()
     const limitRuleId = 'my-devices-limit-rule-' + useId()
     const mountedPath = route.path
@@ -886,7 +888,7 @@ export default {
       listView, listError, listDescription, listEmptyText, filteredDevices, statusFilter, statusFilterId, statusOptions, ipText, limitView, limitDraft, limitError, limitEditable, expiryDays, expiryLoaded, expiryMaxDays, expiryAllowDisable, expirySaving,
       limitText, limitHint, limitPanelDescription, limitCeilingText, limitCeilingHint,
       limitRuleText, deviceUsageText, deviceUsageHint, expiryStateText,
-      limitInputId, limitRuleId, columns, busy,
+      limitInputId, expiryInputId, limitRuleId, columns, busy,
       reload, removeDevice, deleteRemovedDevice, blockDevice, unblockDevice, saveDeviceLimit, saveExpiry,
       hasAnyAction, formatDeviceUsageTime, maskDeviceId, blockTarget, openBlockConfirm, closeBlockConfirm, confirmBlockDevice,
       // 来源 IP 与重命名
@@ -914,6 +916,7 @@ export default {
 .limit-label { color: var(--console-muted); font-size: 13px; }
 .expiry-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--console-border); }
 .expiry-section h3 { margin: 0; font-weight: 600; }
+.expiry-section .limit-controls { margin-top: 8px; }
 .limit-input { width: 104px; }
 .limit-suffix { color: var(--console-muted); font-size: 13px; }
 .limit-error { margin: 0; color: var(--console-danger, #b91c1c); font-size: 13px; }

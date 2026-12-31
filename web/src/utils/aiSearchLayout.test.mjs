@@ -238,6 +238,17 @@ test('index.vue 用到的布局类仍在（避免误删本地有效的规则）'
   }
 })
 
+test('阶段计费行让标签和开关同行，按可用宽度排列整组设置', () => {
+  const file = 'index.vue'
+  const rules = parseRules(extractStyleScoped(readSource(file), file).body)
+  const section = '.staged-billing-settings'
+  assert.match(declarationOf(rules, section, 'grid-template-columns'), /auto-fit.*minmax\(min\(100%,/)
+  assert.equal(declarationOf(rules, section + ' :deep(.ant-form-item-row)', 'flex-flow'), 'row nowrap')
+  for (const part of ['label', 'control']) {
+    assert.equal(declarationOf(rules, section + ' :deep(.ant-form-item-' + part + ')', 'flex'), 'none')
+  }
+})
+
 test('index.vue 的 .ocr-cache-grid 在 768px 断点降为单列', () => {
   const file = 'index.vue'
   const { body } = extractStyleScoped(readSource(file), file)

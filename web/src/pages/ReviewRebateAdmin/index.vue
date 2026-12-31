@@ -156,7 +156,7 @@
         <!-- 筛选。时间控件**追加在末尾**（在状态、用户 ID 之后）：
              位置选择器（querySelector 取第一个同类元素）在新增同级控件时会选错，
              保持既有控件顺序不变可以避免整类误点。 -->
-        <a-form :model="claimFilters" layout="inline" class="claim-filter-form" :onFinish="reloadClaims">
+        <a-form :model="claimFilters" layout="inline" class="claim-filter-form filter-form" :onFinish="reloadClaims">
           <a-form-item label="状态" :html-for="fieldId('claimStatusFilter')">
             <a-select
               :id="fieldId('claimStatusFilter')"

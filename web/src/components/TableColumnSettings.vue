@@ -3,9 +3,12 @@
     <template #content>
       <section
         :id="panelId"
+        ref="panelRef"
         class="column-settings-panel"
         :style="{ maxHeight: `${panelMaxHeight}px` }"
         aria-label="显示列与顺序设置"
+        @keydown.esc="dismissPanel"
+        @keydown.tab="handleTab"
       >
         <div class="column-settings-actions">
           <a-button v-if="priorityKeys.length" size="small" @click="choosePriority">常用列</a-button>
@@ -95,6 +98,8 @@
       @click="updatePopoverViewportPlacement"
       @keydown.enter="updatePopoverViewportPlacement"
       @keydown.space="updatePopoverViewportPlacement"
+      @keydown.esc="dismissPanel"
+      @keydown.tab="handleTab"
     >
       <SettingOutlined aria-hidden="true" /><span>列设置</span>
     </a-button>
@@ -129,6 +134,7 @@ export default defineComponent({
   setup(props, { emit }) {
     const open = ref(false)
     const triggerRef = ref(null)
+    const panelRef = ref(null)
     const popoverPlacement = ref('bottomRight')
     const panelMaxHeight = ref(520)
     const panelId = 'column-settings-' + useId()
@@ -155,23 +161,49 @@ export default defineComponent({
       const spaceBelow = Math.max(0, viewportHeight - rect.bottom - chromePadding)
       const spaceAbove = Math.max(0, rect.top - chromePadding)
       const preferredHeight = Math.min(520, Math.floor(viewportHeight * 0.65))
-      if (spaceBelow < Math.min(360, preferredHeight) && spaceAbove > spaceBelow) {
-        popoverPlacement.value = 'topRight'
-        panelMaxHeight.value = Math.max(200, Math.min(preferredHeight, Math.floor(spaceAbove)))
-      } else {
-        popoverPlacement.value = 'bottomRight'
-        panelMaxHeight.value = Math.max(200, Math.min(preferredHeight, Math.floor(spaceBelow)))
-      }
+      const above = spaceBelow < Math.min(360, preferredHeight) && spaceAbove > spaceBelow
+      popoverPlacement.value = above ? 'topRight' : 'bottomRight'
+      panelMaxHeight.value = Math.min(preferredHeight, Math.floor(above ? spaceAbove : spaceBelow))
     }
 
-    watch(open, value => {
-      if (value) updatePopoverViewportPlacement()
+    watch(open, (value, _, onCleanup) => {
       openedContext = value ? props.contextKey : null
+      if (!value) return
+      updatePopoverViewportPlacement()
+      window.addEventListener('resize', updatePopoverViewportPlacement)
+      window.addEventListener('scroll', updatePopoverViewportPlacement, { passive: true })
+      onCleanup(() => {
+        window.removeEventListener('resize', updatePopoverViewportPlacement)
+        window.removeEventListener('scroll', updatePopoverViewportPlacement)
+      })
     }, { flush: 'sync' })
     watch(() => props.contextKey, () => { open.value = false; openedContext = null; clearDrag() }, { flush: 'sync' })
     onBeforeUnmount(() => { alive = false; open.value = false; openedContext = null; clearDrag() })
 
     const owns = () => alive && open.value && openedContext === props.contextKey
+    const dismissPanel = event => {
+      if (!owns()) return
+      event.stopPropagation()
+      open.value = false
+      triggerRef.value?.focus()
+    }
+    // The popover is teleported to body. Preserve the trigger's place in the
+    // page's Tab order without trapping focus in the column list.
+    const handleTab = event => {
+      if (!owns()) return
+      const controls = panelRef.value?.querySelectorAll('button:enabled, input:enabled')
+      if (!controls?.length) return
+      if (event.currentTarget !== panelRef.value) {
+        if (event.shiftKey) open.value = false
+        else {
+          event.preventDefault()
+          controls[0].focus()
+        }
+      } else if (event.target === controls[event.shiftKey ? 0 : controls.length - 1]) {
+        if (event.shiftKey) event.preventDefault()
+        dismissPanel(event)
+      }
+    }
     const selectedSet = computed(() => new Set((Array.isArray(props.modelValue) ? props.modelValue : []).map(String)))
 
     const normalizedOptions = computed(() => (Array.isArray(props.options) ? props.options : []).map(option => ({
@@ -321,7 +353,7 @@ export default defineComponent({
     }
 
     return {
-      open, triggerRef, popoverPlacement, panelMaxHeight, updatePopoverViewportPlacement,
+      open, triggerRef, panelRef, popoverPlacement, panelMaxHeight, updatePopoverViewportPlacement, dismissPanel, handleTab,
       panelId, selectedSet, visibleSections, showSectionHeaders, canReorder, canDragRow,
       draggingKey, dropTargetKey, announcement,
       update, toggleKey, moveInBucket, startDrag, dragOver, drop, clearDrag,
