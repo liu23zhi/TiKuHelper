@@ -293,7 +293,7 @@
           row-key="id" :show-header="isAdmin" :class="{ 'personal-scripts': !isAdmin }" :scroll="isAdmin ? { x: tableScrollX } : undefined">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name' || !isAdmin">
-              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag></div>
+              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag><a-tag v-if="isAdministrator && record.parameterSnapshot?.['script.ui.debugMode'] === true" color="volcano" data-script-debug-badge>调试模式</a-tag></div>
               <p v-if="isEscrowClosing(record)" data-escrow-settlement class="table-hint">{{ settlementHint(record) }}</p>
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
               <div v-if="!isAdmin" class="script-meta">
@@ -473,12 +473,13 @@
                 :disabled="saving || initialInteractionState === 'loading'"
                 :onUpdate:checked="editorEntry.bind(setInteractionField, 'deepThinking')" />
             </div>
-            <div v-if="isAdministrator" class="editor-toggle-card">
+            <div v-if="isAdministrator" class="editor-toggle-card" data-script-debug-card>
               <div class="editor-toggle-card__body">
-                <label :for="fieldId('debugMode')" class="editor-toggle-card__title">调试模式</label>
-                <p class="hint">开启后，原 PowerShell 窗口或 HTA 调试控制台会显示调试输出；HTA 前置异常也会弹窗提示。启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
+                <label :for="fieldId('debugMode')" class="editor-toggle-card__title">调试模式（仅管理员可见）</label>
+                <p class="hint">仅管理员可见。开启后将忽略日志白名单过滤、脱敏省略及日志开关限制，上传客户端与页面的全部运行日志（含完整控制台输出、原始错误信息与完整调用堆栈），用于开发调试；同时在原 PowerShell 窗口或 HTA 调试控制台显示调试输出，启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
               </div>
               <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
+                :disabled="saving"
                 :onUpdate:checked="editorEntry.bind(setDebugMode)" />
             </div>
           </div>
@@ -1179,10 +1180,11 @@ const panelShortcutHint = '录制组合键时先按修饰键，再按主键。�
 const interactionFields = [...baseInteractionFields, 'manualAnswerCount', 'deepThinking']
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))
-const managedInteraction = computed(() => !editing.value || form.interactionChanged ||
-  (isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true)))
+const interactionDirty = computed(() => !editing.value || form.interactionChanged)
+const debugModeChanged = computed(() => isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true))
+const managedInteraction = computed(() => interactionDirty.value || debugModeChanged.value)
 const parameters = computed(() => {
-  const snapshot = managedInteraction.value && form.answerMode
+  const snapshot = interactionDirty.value && form.answerMode
     ? buildScriptInteractionParameters(form.parameterSnapshot, form, {
         preserveLegacyManualAnswerCount: Boolean(editing.value) && !form.manualAnswerCountEdited,
       }) : form.parameterSnapshot
@@ -1829,7 +1831,7 @@ async function handleSubmit() {
   saveError.value = ''
   if (initialInteractionState.value === 'loading') return message.warning('正在读取管理员预置，请稍候。')
   if (!form.answerMode) return message.warning('请先选择答题模式。')
-  if (managedInteraction.value) {
+  if (interactionDirty.value) {
     const error = validateScriptInteraction(form)
     if (error) return message.warning(error)
   }

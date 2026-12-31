@@ -835,6 +835,7 @@ func buildManagedScriptConfig(settings map[string]any) map[string]any {
 	if debugMode {
 		config["debugMode"] = true
 		config["quiet"] = false
+		config["captureConsole"] = true
 	}
 	return config
 }

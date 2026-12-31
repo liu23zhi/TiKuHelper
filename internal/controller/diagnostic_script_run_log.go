@@ -78,7 +78,10 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 	}
 	err := commitClientRunLog(db, func() error {
 		return consentFn(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
-			logs, err := currentClientRunLogs(tx, true)
+			// When an administrator explicitly enables developer debugMode on
+			// this script, bypass the global log-collection toggle so all debug
+			// logs are persisted for troubleshooting.
+			logs, err := currentClientRunLogs(tx, !grant.DebugMode)
 			if err != nil {
 				return err
 			}

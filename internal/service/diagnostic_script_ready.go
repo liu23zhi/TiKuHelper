@@ -23,6 +23,7 @@ type ScriptReadyGrant struct {
 	ContentHash                  string
 	ActivatedAt                  time.Time
 	Device, Launch, Batch, Event string
+	DebugMode                    bool
 }
 
 // The per-session token hash is high entropy. Separate domains produce
@@ -82,7 +83,7 @@ func (s AgreementStore) withScriptReadyConsent(authorization, identity, ip, auth
 		// before the first consistent read on repeatable-read databases.
 		lock := clause.Locking{Strength: "SHARE"}
 		var script entity.UserScript
-		if err := tx.Clauses(lock).Select("id", "user_id", "access_token_id", "agreement_release_id").
+		if err := tx.Clauses(lock).Select("id", "user_id", "access_token_id", "agreement_release_id", "parameters").
 			Where("id = ? AND enabled = ? AND deleted_at IS NULL", locator.ScriptID, true).Take(&script).Error; err != nil {
 			return err
 		}
@@ -136,6 +137,7 @@ func (s AgreementStore) withScriptReadyConsent(authorization, identity, ip, auth
 			Owner: auth.User.ID, ContentHash: digest, ActivatedAt: session.ActivatedAt,
 			Device: scriptReadyID(session.TokenHash, "device"), Launch: scriptReadyID(session.TokenHash, "launch"),
 			Batch: scriptReadyID(session.TokenHash, "batch"), Event: scriptReadyID(session.TokenHash, "event"),
+			DebugMode: ScriptParametersDebugMode(script.Parameters),
 		}, tx)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrInvalidAccessTokenAuthorization) {

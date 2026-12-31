@@ -45,7 +45,64 @@ const (
 	scriptCreateOperation              = "script-create"
 	scriptVersionPublishLockKey        = "script_version_publish_lock_v1"
 	scriptNameMaxCharacters            = 128 // entity.UserScript.Name is varchar(128).
+	ScriptDebugModeParameterKey        = "script.ui.debugMode"
 )
+
+// ScriptParametersDebugMode reports whether a script's persisted parameters
+// JSON has administrator-enabled developer debug mode turned on.
+func ScriptParametersDebugMode(rawJSON string) bool {
+	if strings.TrimSpace(rawJSON) == "" {
+		return false
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &params); err != nil {
+		return false
+	}
+	return params[ScriptDebugModeParameterKey] == true
+}
+
+// sanitizeScriptParametersForOperator enforces that script.ui.debugMode is
+// strictly administrator-controlled:
+//   - Administrators may explicitly enable (true) or disable (false/absent) it.
+//   - Non-administrators can never enable it on create or edit; when editing an
+//     existing script whose debug mode was turned on by an administrator, the
+//     stored debug flag is preserved untouched.
+func sanitizeScriptParametersForOperator(operator entity.User, incoming map[string]any, existingRaw string) map[string]any {
+	cleaned := make(map[string]any, len(incoming)+1)
+	for key, value := range incoming {
+		if key == ScriptDebugModeParameterKey {
+			continue
+		}
+		cleaned[key] = value
+	}
+	if isAdminUser(operator) {
+		if incoming[ScriptDebugModeParameterKey] == true {
+			cleaned[ScriptDebugModeParameterKey] = true
+		}
+		return cleaned
+	}
+	if ScriptParametersDebugMode(existingRaw) {
+		cleaned[ScriptDebugModeParameterKey] = true
+	}
+	return cleaned
+}
+
+func redactAdminOnlyScriptParameters(item *ScriptListItem, operator entity.User) {
+	if item == nil || isAdminUser(operator) || strings.TrimSpace(item.Parameters) == "" {
+		return
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(item.Parameters), &params); err != nil {
+		return
+	}
+	if _, ok := params[ScriptDebugModeParameterKey]; !ok {
+		return
+	}
+	delete(params, ScriptDebugModeParameterKey)
+	if raw, err := json.Marshal(params); err == nil {
+		item.Parameters = string(raw)
+	}
+}
 
 var (
 	ErrScriptForbidden                = errors.New("无权限操作脚本")
@@ -375,13 +432,11 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 	if multiplier >= 1_000_000_000_000 {
 		return ScriptListItem{}, errors.New("脚本答题倍率超出可存储范围")
 	}
-	parameterValues := input.Parameters
-	if parameterValues == nil {
-		parameterValues = input.PresetParams
+	rawParameterValues := input.Parameters
+	if rawParameterValues == nil {
+		rawParameterValues = input.PresetParams
 	}
-	if parameterValues == nil {
-		parameterValues = map[string]any{}
-	}
+	parameterValues := sanitizeScriptParametersForOperator(operator, rawParameterValues, "")
 	parameters, err := json.Marshal(parameterValues)
 	if err != nil {
 		return ScriptListItem{}, err
@@ -607,6 +662,9 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		}
 		return nil
 	})
+	if err == nil {
+		redactAdminOnlyScriptParameters(&result, operator)
+	}
 	if err == nil && mode == "" {
 		if _, levelErr := ReconcileUserLevelWithDB(db, operator.ID, entity.UserLevelTriggerConsumption); levelErr != nil {
 			logger.SysWarn(fmt.Sprintf("脚本预扣后等级重评失败（不影响创建）userId=%d: %v", operator.ID, levelErr))
@@ -771,6 +829,7 @@ func loadUserScriptListItems(db, query *gorm.DB, operator entity.User) ([]Script
 	settings := scriptDisplaySettings(db)
 	for i := range result {
 		result[i] = decorateScriptItem(result[i], settings)
+		redactAdminOnlyScriptParameters(&result[i], operator)
 		if balance, ok := escrowByID[result[i].ID]; ok && balance.UserID == result[i].UserID {
 			result[i].EscrowAvailableMicros = &balance.AvailableMicros
 			result[i].EscrowBalance = formatScriptEscrowMicros(balance.AvailableMicros)
@@ -915,7 +974,8 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 			parameterValues = input.PresetParams
 		}
 		if parameterValues != nil {
-			raw, err := json.Marshal(parameterValues)
+			sanitized := sanitizeScriptParametersForOperator(operator, parameterValues, script.Parameters)
+			raw, err := json.Marshal(sanitized)
 			if err != nil {
 				return err
 			}
@@ -989,6 +1049,9 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		item, err = loadScriptListItemWithDB(tx, script.ID, script.UserID)
 		if err == nil && !item.AgreementSigned {
 			item.hideObsoleteLaunchers()
+		}
+		if err == nil {
+			redactAdminOnlyScriptParameters(&item, operator)
 		}
 		return err
 	})

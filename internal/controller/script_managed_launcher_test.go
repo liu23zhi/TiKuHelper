@@ -176,8 +176,9 @@ func TestManagedScriptDebugModeKeepsPowerShellConsoleOpen(t *testing.T) {
 		"script.ui.debugMode": true,
 	}
 	config := buildManagedScriptConfig(settings)
-	if config["debugMode"] != true || config["quiet"] != false {
-		t.Fatalf("debug profile must enable native output: debugMode=%#v quiet=%#v", config["debugMode"], config["quiet"])
+	if config["debugMode"] != true || config["quiet"] != false || config["captureConsole"] != true {
+		t.Fatalf("debug profile must enable native output and console capture: debugMode=%#v quiet=%#v captureConsole=%#v",
+			config["debugMode"], config["quiet"], config["captureConsole"])
 	}
 	encodedConfig, err := json.Marshal(config)
 	if err != nil {

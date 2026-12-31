@@ -68,7 +68,11 @@ test('My Scripts exposes the auxiliary-device firmware update entry and passes l
 test('startup debug mode is visible only to administrators and enters the script parameter snapshot', async () => {
   const page = await read('pages/ScriptManagement/index.vue')
   const interaction = await read('utils/scriptInteraction.mjs')
-  assert.match(page, /v-if="isAdministrator"[^>]*label="调试模式"|v-if="isAdministrator"[\s\S]{0,260}调试模式/)
+  assert.match(page, /v-if="isAdministrator"[^>]*data-script-debug-card[\s\S]{0,420}调试模式（仅管理员可见）/)
+  assert.match(page, /v-if="isAdministrator && record\.parameterSnapshot\?\.\['script\.ui\.debugMode'\] === true"[^>]*data-script-debug-badge/)
+  assert.match(page, /忽略日志白名单过滤/)
+  assert.match(page, /const interactionDirty = computed/)
+  assert.match(page, /const debugModeChanged = computed/)
   assert.match(page, /buildScriptDebugParameters\(snapshot, form\.debugMode\)/)
   assert.match(page, /script\.ui\.debugMode/)
   assert.match(interaction, /export function buildScriptDebugParameters/)
