@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      archive_docker_image:
+        description: 导出并上传 Docker 镜像归档（保留 1 天）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -419,17 +424,22 @@ jobs:
           node --test test/deployment-nginx.test.mjs
 
       - name: 导出 Docker 镜像归档
-        run: docker save -o "$RUNNER_TEMP/tiku-adapter-ci.tar" "tiku-adapter:ci-${GITHUB_SHA}"
+        if: &archive-docker ${{ github.event_name == 'workflow_dispatch' && inputs.archive_docker_image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save "tiku-adapter:ci-${GITHUB_SHA}" | gzip -1 > "$RUNNER_TEMP/tiku-adapter-ci.tar.gz"
 
       - name: 上传 Docker 镜像归档
+        if: *archive-docker
         id: upload
         uses: actions/upload-artifact@v7
         with:
           name: Docker 镜像构建产物-${{ github.sha }}
-          path: ${{ runner.temp }}/tiku-adapter-ci.tar
+          path: ${{ runner.temp }}/tiku-adapter-ci.tar.gz
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          retention-days: 1
 
       - name: 输出 Docker 镜像构建摘要
         if: always()
@@ -439,6 +449,7 @@ jobs:
           IMAGE_TAG: tiku-adapter:ci-${{ github.sha }}
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
           IMAGE_ID: ${{ steps.build.outputs.imageid }}
+          ARCHIVE_REQUESTED: *archive-docker
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -455,14 +466,16 @@ jobs:
             echo
             echo '| 项目 | 内容 |'
             echo '| --- | --- |'
-            printf '| 构建结果 | %s |\n' "$BUILD_RESULT"
+            printf '| 作业结果 | %s |\n' "$BUILD_RESULT"
             printf '| 镜像标签 | `%s` |\n' "$IMAGE_TAG"
             printf '| 镜像摘要 | `%s` |\n' "${IMAGE_DIGEST:-未生成}"
             printf '| 镜像 ID | `%s` |\n' "${IMAGE_ID:-未生成}"
             printf '| 代码提交 | `%s` |\n' "$COMMIT_SHA"
             echo
-            if [[ -n "$ARTIFACT_URL" ]]; then
-              printf '[下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入）\n' "$ARTIFACT_URL"
+            if [[ "$ARCHIVE_REQUESTED" != true ]]; then
+              echo '本次未请求 Docker 镜像归档。'
+            elif [[ -n "$ARTIFACT_URL" ]]; then
+              printf '[下载 Docker 镜像归档](%s)（解开 ZIP 后运行 `docker load -i tiku-adapter-ci.tar.gz`）\n' "$ARTIFACT_URL"
             else
               echo 'Docker 镜像归档未生成或上传失败。'
             fi
@@ -976,6 +989,7 @@ jobs:
           MARIADB_RESULT: ${{ needs.mariadb-integration.result }}
           BACKEND_ARTIFACT_URL: ${{ needs.backend.outputs.artifact-url }}
           FRONTEND_ARTIFACT_URL: ${{ needs.frontend.outputs.artifact-url }}
+          DOCKER_ARCHIVE_REQUESTED: *archive-docker
           DOCKER_ARTIFACT_URL: ${{ needs.docker.outputs.artifact-url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
@@ -1021,8 +1035,10 @@ jobs:
             else
               echo '- 前端构建产物未生成或上传失败。'
             fi
-            if [[ -n "$DOCKER_ARTIFACT_URL" ]]; then
-              printf -- '- [下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入）\n' "$DOCKER_ARTIFACT_URL"
+            if [[ "$DOCKER_ARCHIVE_REQUESTED" != true ]]; then
+              echo '- 本次未请求 Docker 镜像归档。'
+            elif [[ -n "$DOCKER_ARTIFACT_URL" ]]; then
+              printf -- '- [下载 Docker 镜像归档](%s)（解开 ZIP 后运行 `docker load -i tiku-adapter-ci.tar.gz`）\n' "$DOCKER_ARTIFACT_URL"
             else
               echo '- Docker 镜像归档未生成或上传失败。'
             fi

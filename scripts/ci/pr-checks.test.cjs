@@ -41,6 +41,45 @@ test('validation workflows stay read-only and cannot publish images', () => {
   assert.doesNotMatch(JSON.stringify(pr), /docker\/build-push-action|"push":true/)
 })
 
+test('Docker checks always run and only an explicit manual request archives the tested image', t => {
+  const input = ci.on.workflow_dispatch.inputs.archive_docker_image
+  assert.equal(input.type, 'boolean')
+  assert.equal(input.default, false)
+  const { docker, summary } = ci.jobs
+  assert.equal(docker.if, undefined)
+  const build = requiredStep(docker, s => s.id === 'build', 'build Docker image')
+  assert.equal(build.with.load, true)
+  requiredStep(docker, s => s.env?.TIKU_DOCKER_TEST_IMAGE, 'check embedded tool')
+  const smoke = requiredStep(docker, s => s.env?.TIKU_GATEWAY_TEST_IMAGE, 'test gateway')
+  const archive = docker.steps.find(s => s.run?.includes('docker save'))
+  const upload = docker.steps.find(s => s.id === 'upload')
+  const guard = expression("github.event_name == 'workflow_dispatch' && inputs.archive_docker_image")
+  assert.ok(docker.steps.indexOf(smoke) < docker.steps.indexOf(archive))
+  assert.ok(docker.steps.indexOf(archive) < docker.steps.indexOf(upload))
+  for (const step of [archive, upload]) {
+    assert.equal(step.if, guard)
+    assert.equal(step['continue-on-error'], undefined)
+  }
+  assert.equal(upload.with['retention-days'], 1)
+  assert.equal(upload.with.path, expression('runner.temp') + '/tiku-adapter-ci.tar.gz')
+  assert.equal(docker.steps.find(s => s.env?.ARCHIVE_REQUESTED).env.ARCHIVE_REQUESTED, guard)
+  assert.equal(summary.steps.find(s => s.env?.DOCKER_ARCHIVE_REQUESTED).env.DOCKER_ARCHIVE_REQUESTED, guard)
+
+  // Exercise the workflow's actual pipeline without a Docker daemon. A failed
+  // save can still produce a valid gzip stream, so the shell must propagate it.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tiku-ci-archive-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const run = code => spawnSync('bash', ['-c', 'docker() { echo "$@"; return "$EXIT_CODE"; }\n' + archive.run], {
+    env: { PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_SHA: 'abcdef', EXIT_CODE: String(code) },
+    cwd: temp, timeout: 5000, encoding: 'utf8',
+  })
+  const success = run(0)
+  assert.equal(success.status, 0, success.stderr)
+  const bytes = fs.readFileSync(path.join(temp, 'tiku-adapter-ci.tar.gz'))
+  assert.equal(require('node:zlib').gunzipSync(bytes).toString(), 'save tiku-adapter:ci-abcdef\n')
+  assert.equal(run(42).status, 42)
+})
+
 test('PR jobs and steps have Chinese display names and required jobs cannot ignore errors', () => {
   const hasChinese = value => /[\u3400-\u9fff]/.test(value || '')
   assert.ok(hasChinese(pr.name))
