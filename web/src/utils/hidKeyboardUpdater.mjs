@@ -101,8 +101,13 @@ export async function requestKeyboardUpdater(hid = globalThis.navigator?.hid) {
     }
     throw error
   }
+  if (Array.isArray(selected) && selected.length > 1) throw new Error('请只选择一台辅助设备')
   const device = Array.isArray(selected) ? selected[0] : selected
   if (!device) throw new Error('没有选择辅助设备')
+  // The diagnostic firmware shares VID/PID, but exposes a different top-level usage.
+  if (device.collections?.some(c => c.usagePage === 0xff52 && c.usage === 2)) {
+    throw new Error('所选设备为独立心跳验证设备，请使用上方的 CH552 WebHID 维护台')
+  }
   await ensureOpen(device)
   return device
 }
