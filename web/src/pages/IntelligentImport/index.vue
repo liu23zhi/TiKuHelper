@@ -194,7 +194,14 @@ export default defineComponent({
       };
       prompt.modal = Modal.confirm({
         title: '有未保存的更改，确认' + action + '？', content: '此操作将放弃当前题目及未重新识别的校对编辑。',
-        okText: '放弃更改', cancelText: '保留编辑', autoFocusButton: 'cancel', focusTriggerAfterClose: false,
+        okText: '放弃更改', cancelText: '保留编辑', focusTriggerAfterClose: false,
+        // Ant 的延迟聚焦可能在账号切换后才执行。只在当前弹窗挂载时聚焦安全选项。
+        autoFocusButton: null,
+        cancelButtonProps: {
+          onVnodeMounted({ el }) {
+            if (discardPrompt === prompt && owns()) el.focus({ preventScroll: true });
+          },
+        },
         onOk: () => settle(true), onCancel: () => settle(false),
       });
       return prompt.promise;
