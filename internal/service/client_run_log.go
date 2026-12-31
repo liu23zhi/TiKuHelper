@@ -40,6 +40,7 @@ type ClientRunLogSummary struct {
 	Bytes      int       `json:"bytes"`
 	Lines      int       `json:"lines"`
 	Truncated  bool      `json:"truncated"`
+	InProgress bool      `json:"in_progress"`
 	StartedAt  time.Time `json:"started_at"`
 	ReceivedAt time.Time `json:"received_at"`
 }
@@ -52,7 +53,7 @@ type ClientRunLogDetail struct {
 func clientRunLogSummary(log entity.ClientRunLog, username string) ClientRunLogSummary {
 	return ClientRunLogSummary{
 		ID: log.ID, UserID: log.UserID, Username: username, Mode: log.Mode, DeviceID: log.DeviceKey, BrowserID: log.BrowserID, LaunchID: log.LaunchID,
-		Version: log.Version, Bytes: log.ByteCount, Lines: log.LineCount, Truncated: log.Truncated,
+		Version: log.Version, Bytes: log.ByteCount, Lines: log.LineCount, Truncated: log.Truncated, InProgress: log.InProgress,
 		StartedAt: log.StartedAt, ReceivedAt: log.ReceivedAt,
 	}
 }
@@ -98,6 +99,106 @@ func (s ClientRunLogStore) SaveScript(grant ScriptReadyGrant, version, text stri
 		StartedAt: grant.ActivatedAt.UTC(), ReceivedAt: time.Now().UTC(),
 	}
 	return s.save(entry)
+}
+
+// SaveScriptSnapshot persists an in-progress cumulative snapshot for a new
+// streaming client. While the stored row is still in progress, a retry may
+// repeat the same text or extend it by appending bytes. It may also finalize
+// the same prefix. Shrinking, rewriting or reopening a finalized row conflicts.
+// The final snapshot keeps the same launch row and therefore replaces the
+// partial body instead of creating a second log entry.
+func (s ClientRunLogStore) SaveScriptSnapshot(grant ScriptReadyGrant, version, text string, truncated, inProgress bool) error {
+	db := s.DB
+	if db == nil || grant.Owner <= 0 || grant.Launch == "" || grant.Device == "" || grant.ActivatedAt.IsZero() {
+		return ErrClientRunLogInvalid
+	}
+	if strings.TrimSpace(version) == "" || len(version) > 32 || len(text) == 0 || len(text) > MaxClientRunLogTextBytes ||
+		strings.IndexByte(text, 0) >= 0 {
+		return ErrClientRunLogInvalid
+	}
+	digest := sha256.Sum256([]byte(text))
+	entry := entity.ClientRunLog{
+		UserID: grant.Owner, Mode: extensionlogs.ModeExam, LaunchID: grant.Launch,
+		DeviceKey: extensionlogs.ReceiptDeviceID(grant.Device), Version: version, Text: text,
+		ContentHash: hex.EncodeToString(digest[:]), ByteCount: len(text),
+		LineCount: lineCount(text), Truncated: truncated, InProgress: inProgress,
+		StartedAt: grant.ActivatedAt.UTC(), ReceivedAt: time.Now().UTC(),
+	}
+	if _, active := s.DB.Statement.ConnPool.(gorm.TxCommitter); active {
+		return s.saveSnapshotInTx(entry)
+	}
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		s.DB = tx
+		return s.saveSnapshotInTx(entry)
+	})
+}
+
+func (s ClientRunLogStore) saveSnapshotInTx(entry entity.ClientRunLog) error {
+	var existing entity.ClientRunLog
+	err := s.DB.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("user_id = ? AND mode = ? AND launch_id = ?", entry.UserID, entry.Mode, entry.LaunchID).
+		First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if s.Limits.Limited && int64(entry.ByteCount) > s.Limits.RemainingBytes {
+			return extensionlogs.ErrReceiptCapacity
+		}
+		if err := s.DB.Create(&entry).Error; err != nil {
+			return err
+		}
+		return s.confirmSnapshotRetained(entry.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if !existing.InProgress {
+		// A delayed duplicate of the finalized snapshot is idempotent. A late
+		// partial cannot reopen a finalized row; different final content also
+		// conflicts, preserving the old one-shot immutability guarantee.
+		if existing.ContentHash == entry.ContentHash && existing.Truncated == entry.Truncated && existing.Version == entry.Version {
+			return nil
+		}
+		return ErrClientRunLogConflict
+	}
+	if !strings.HasPrefix(entry.Text, existing.Text) || (existing.Truncated && !entry.Truncated) {
+		return ErrClientRunLogConflict
+	}
+	if existing.ContentHash == entry.ContentHash && existing.InProgress == entry.InProgress &&
+		existing.Truncated == entry.Truncated && existing.Version == entry.Version {
+		return nil
+	}
+	if s.Limits.Limited && int64(entry.ByteCount) > s.Limits.RemainingBytes {
+		return extensionlogs.ErrReceiptCapacity
+	}
+	entry.ID = existing.ID
+	entry.StartedAt = existing.StartedAt
+	entry.ReceivedAt = time.Now().UTC()
+	err = s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", existing.ID).Updates(map[string]any{
+		"version": entry.Version, "text": entry.Text, "content_hash": entry.ContentHash,
+		"byte_count": entry.ByteCount, "line_count": entry.LineCount,
+		"truncated": entry.Truncated, "in_progress": entry.InProgress, "received_at": entry.ReceivedAt,
+	}).Error
+	if err != nil {
+		return err
+	}
+	return s.confirmSnapshotRetained(existing.ID)
+}
+
+func (s ClientRunLogStore) confirmSnapshotRetained(id int64) error {
+	removed, err := s.prune()
+	if err != nil {
+		return err
+	}
+	if removed == 0 {
+		return nil
+	}
+	var kept int64
+	if err = s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", id).Count(&kept).Error; err != nil {
+		return err
+	}
+	if kept != 1 {
+		return extensionlogs.ErrReceiptCapacity
+	}
+	return nil
 }
 
 // SaveNativeBrowserClientRunLogWithDB persists one complete audit log for a

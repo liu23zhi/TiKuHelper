@@ -20,6 +20,9 @@ type scriptRunLogInput struct {
 	Version   string `json:"version"`
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated"`
+	// Nil is the legacy one-shot immutable upload. New streaming clients send
+	// an explicit boolean: true while running, false for the final snapshot.
+	InProgress *bool `json:"in_progress"`
 }
 
 var clientRunLogPolicy = func() (extensionlogs.Policy, error) {
@@ -73,7 +76,10 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 			if err != nil {
 				return err
 			}
-			return logs.SaveScript(grant, input.Version, input.Text, input.Truncated)
+			if input.InProgress == nil {
+				return logs.SaveScript(grant, input.Version, input.Text, input.Truncated)
+			}
+			return logs.SaveScriptSnapshot(grant, input.Version, input.Text, input.Truncated, *input.InProgress)
 		})
 	})
 	if errors.Is(err, service.ErrClientRunLogConflict) {
