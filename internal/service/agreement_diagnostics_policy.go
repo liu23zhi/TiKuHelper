@@ -93,7 +93,10 @@ func isAutomaticWindowsAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case NativeBrowserAgreementHash, ExamAgreementHash, nativeBrowserAgreementV1Hash, examAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
+	case NativeBrowserAgreementHash, ExamAgreementHash,
+		nativeBrowserAgreementImageV1Hash, ExamAgreementImageV1Hash,
+		nativeBrowserAgreementV1Hash, examAgreementV1Hash,
+		approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
 		return true
 	}
 	return false
@@ -109,7 +112,21 @@ func isExtensionSwitchAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case ExtensionAgreementHash, extensionAgreementV1Hash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
+	case ExtensionAgreementHash, extensionAgreementImageV1Hash, extensionAgreementV1Hash,
+		approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
+		return true
+	}
+	return false
+}
+
+// Only the exact current v1.0 bodies disclosing sanitized JS error types and
+// own-script stack frames authorize stack-frame diagnostic collection.
+func isStackDiagnosticAgreement(version, hash string) bool {
+	if version != ApprovedDiagnosticAgreementVersion {
+		return false
+	}
+	switch hash {
+	case ExtensionAgreementHash, NativeBrowserAgreementHash, ExamAgreementHash:
 		return true
 	}
 	return false
@@ -127,7 +144,7 @@ func isDiagnosticStatusAgreement(version, contentHash string) bool {
 
 func isDiagnosticReceiptAgreement(version, hash string) bool {
 	return isAutomaticWindowsAgreement(version, hash) ||
-		(version == ApprovedDiagnosticAgreementVersion && (hash == ExtensionAgreementHash || hash == extensionAgreementV1Hash)) ||
+		(version == ApprovedDiagnosticAgreementVersion && (hash == ExtensionAgreementHash || hash == extensionAgreementImageV1Hash || hash == extensionAgreementV1Hash)) ||
 		isDiagnosticStatusAgreement(version, hash) || isLegacyDiagnosticReceipt(version, hash)
 }
 

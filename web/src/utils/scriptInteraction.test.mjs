@@ -62,20 +62,25 @@ test('managed scripts enable deep thinking unless it is explicitly disabled', ()
   assert.equal(kept['cx.new.study.deepThinking'], true)
 })
 
-test('exam-client exit shortcut is rejected for answer, panel and exit bindings', () => {
-  for (const value of ['Ctrl+Shift+Q', 'ctrl+shift+q', 'Ctrl+Alt+Shift+Q']) {
+test('exam-client exit and reserved shortcuts are rejected for answer, panel and exit bindings', () => {
+  for (const value of [
+    'Ctrl+Shift+Q', 'ctrl+shift+q', 'Ctrl+Alt+Shift+Q', 'Ctrl+Q', 'Ctrl+W',
+    'Ctrl+F4', 'F5', 'Ctrl+R', 'Ctrl+Shift+R', 'F11', 'Shift+F11', 'F12',
+    'Ctrl+Shift+I', 'Ctrl+Shift+J', 'Alt+ArrowLeft', 'Alt+ArrowRight',
+  ]) {
     assert.equal(normalizeInteractionShortcut(value), '', `${value} must be rejected case-insensitively`)
   }
   assert.equal(normalizeInteractionShortcut('Ctrl+Shift+A'), 'Ctrl+Shift+A')
-  assert.equal(normalizeInteractionShortcut('Ctrl+Q'), 'Ctrl+Q')
   assert.equal(normalizeInteractionShortcut('Shift+Q'), 'Shift+Q')
   assert.equal(normalizeInteractionShortcut('F9'), 'F9')
+  assert.equal(normalizeInteractionShortcut('Alt+ArrowUp'), 'Alt+ArrowUp')
 
   const base = { answerMode: 'auto', answerKey: '', exitKey: '', panelMode: 'never', panelKey: '', manualAnswerCount: 1, deepThinking: true }
   for (const [field, patch, label] of [
     ['answerKey', { answerMode: 'manual', answerKey: 'Ctrl+Shift+Q' }, '答题按键'],
     ['exitKey', { exitKey: 'Ctrl+Shift+Q' }, '自毁按键'],
     ['panelKey', { panelMode: 'hold', panelKey: 'Ctrl+Shift+Q' }, '显示面板按键'],
+    ['panelKey', { panelMode: 'hold', panelKey: 'F11' }, '显示面板按键'],
   ]) {
     const message = validateScriptInteraction({ ...base, ...patch })
     assert.match(message, new RegExp(label))

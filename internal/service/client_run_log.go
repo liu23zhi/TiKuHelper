@@ -14,12 +14,30 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const MaxClientRunLogTextBytes = 2 * 1024 * 1024
+const (
+	MaxClientRunLogTextBytes    = 2 * 1024 * 1024
+	MaxClientRunLogSegmentBytes = 256 * 1024
+)
 
 var (
-	ErrClientRunLogInvalid  = errors.New("客户端运行日志格式无效")
-	ErrClientRunLogConflict = errors.New("该次运行已经保存了另一份客户端日志")
+	ErrClientRunLogInvalid        = errors.New("客户端运行日志格式无效")
+	ErrClientRunLogConflict       = errors.New("该次运行已经保存了另一份客户端日志")
+	ErrClientRunLogOffsetMismatch = errors.New("客户端运行日志分段偏移不一致")
 )
+
+// ClientRunLogOffsetMismatchError reports the server's committed UTF-8 byte
+// length so a segmented uploader can re-align its cursor and resend safely.
+type ClientRunLogOffsetMismatchError struct {
+	ExpectedOffset int
+}
+
+func (e *ClientRunLogOffsetMismatchError) Error() string {
+	return fmt.Sprintf("%s（expected_offset=%d）", ErrClientRunLogOffsetMismatch.Error(), e.ExpectedOffset)
+}
+
+func (e *ClientRunLogOffsetMismatchError) Unwrap() error {
+	return ErrClientRunLogOffsetMismatch
+}
 
 type ClientRunLogFilter struct {
 	UserID   int32
@@ -229,6 +247,133 @@ func (s ClientRunLogStore) SaveNativeBrowser(owner int32, session extensionlogs.
 	return s.save(entry)
 }
 
+// SaveSegmentedRunLog appends or finalizes a UTF-8 delta chunk for one
+// authorized client run (native_browser, extension, or native_exam). Overlapping
+// retries whose bytes match the stored slice are idempotent; gaps or mismatched
+// overlaps return *ClientRunLogOffsetMismatchError with the committed offset so
+// the client can self-heal without re-sending the entire log.
+func (s ClientRunLogStore) SaveSegmentedRunLog(owner int32, session extensionlogs.Session, offset int, chunkText string, truncated, inProgress bool, startedAt time.Time) error {
+	db := s.DB
+	if db == nil || owner <= 0 || !extensionlogs.KnownMode(session.Mode) || !session.Valid() {
+		return ErrClientRunLogInvalid
+	}
+	if offset < 0 || offset > MaxClientRunLogTextBytes || len(chunkText) > MaxClientRunLogSegmentBytes ||
+		strings.IndexByte(chunkText, 0) >= 0 ||
+		startedAt.IsZero() || startedAt.Year() < 2000 || startedAt.After(time.Now().Add(5*time.Minute)) {
+		return ErrClientRunLogInvalid
+	}
+	// Empty chunks are only valid when finalizing an already-uploaded run.
+	if len(chunkText) == 0 && (offset == 0 || inProgress) {
+		return ErrClientRunLogInvalid
+	}
+	entry := entity.ClientRunLog{
+		UserID: owner, Mode: session.Mode, LaunchID: strings.ToLower(session.LaunchID),
+		DeviceKey: extensionlogs.ReceiptDeviceID(session.DeviceID), BrowserID: session.BrowserID,
+		Version: session.Version, Truncated: truncated, InProgress: inProgress,
+		StartedAt: startedAt.UTC(), ReceivedAt: time.Now().UTC(),
+	}
+	if _, active := s.DB.Statement.ConnPool.(gorm.TxCommitter); active {
+		return s.saveSegmentedInTx(entry, offset, chunkText)
+	}
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		s.DB = tx
+		return s.saveSegmentedInTx(entry, offset, chunkText)
+	})
+}
+
+func (s ClientRunLogStore) saveSegmentedInTx(entry entity.ClientRunLog, offset int, chunkText string) error {
+	var existing entity.ClientRunLog
+	err := s.DB.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("user_id = ? AND mode = ? AND launch_id = ?", entry.UserID, entry.Mode, entry.LaunchID).
+		First(&existing).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if offset != 0 {
+			return &ClientRunLogOffsetMismatchError{ExpectedOffset: 0}
+		}
+		if len(chunkText) == 0 {
+			return ErrClientRunLogInvalid
+		}
+		if s.Limits.Limited && int64(len(chunkText)) > s.Limits.RemainingBytes {
+			return extensionlogs.ErrReceiptCapacity
+		}
+		digest := sha256.Sum256([]byte(chunkText))
+		entry.Text = chunkText
+		entry.ContentHash = hex.EncodeToString(digest[:])
+		entry.ByteCount = len(chunkText)
+		entry.LineCount = lineCount(chunkText)
+		if err := s.DB.Create(&entry).Error; err != nil {
+			return err
+		}
+		return s.confirmSnapshotRetained(entry.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if !existing.InProgress {
+		// Allow idempotent retries of already-finalized segments or empty finalize
+		// calls matching the committed tail, while preventing reopening or mutation.
+		if !entry.InProgress {
+			if offset == existing.ByteCount && len(chunkText) == 0 {
+				return nil
+			}
+			if offset >= 0 && offset+len(chunkText) <= existing.ByteCount &&
+				existing.Text[offset:offset+len(chunkText)] == chunkText {
+				return nil
+			}
+		}
+		return ErrClientRunLogConflict
+	}
+	if offset > existing.ByteCount {
+		return &ClientRunLogOffsetMismatchError{ExpectedOffset: existing.ByteCount}
+	}
+	overlapEnd := offset + len(chunkText)
+	if overlapEnd > existing.ByteCount {
+		overlapEnd = existing.ByteCount
+	}
+	overlapLen := overlapEnd - offset
+	if overlapLen > 0 && existing.Text[offset:overlapEnd] != chunkText[:overlapLen] {
+		return &ClientRunLogOffsetMismatchError{ExpectedOffset: existing.ByteCount}
+	}
+	suffix := chunkText[overlapLen:]
+	mergedTruncated := existing.Truncated || entry.Truncated
+	if len(suffix) == 0 {
+		// Duplicate retry of an already-committed segment. Only write when
+		// finalizing at the exact tail or advancing the truncated flag.
+		finalizeTail := !entry.InProgress && offset+len(chunkText) == existing.ByteCount
+		if !finalizeTail && mergedTruncated == existing.Truncated {
+			return nil
+		}
+		nextInProgress := existing.InProgress && !finalizeTail
+		now := time.Now().UTC()
+		if err := s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", existing.ID).Updates(map[string]any{
+			"version": entry.Version, "truncated": mergedTruncated,
+			"in_progress": nextInProgress, "received_at": now,
+		}).Error; err != nil {
+			return err
+		}
+		return s.confirmSnapshotRetained(existing.ID)
+	}
+	newByteCount := existing.ByteCount + len(suffix)
+	if newByteCount > MaxClientRunLogTextBytes {
+		return ErrClientRunLogInvalid
+	}
+	if s.Limits.Limited && int64(newByteCount) > s.Limits.RemainingBytes {
+		return extensionlogs.ErrReceiptCapacity
+	}
+	fullText := existing.Text + suffix
+	digest := sha256.Sum256([]byte(fullText))
+	now := time.Now().UTC()
+	if err := s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", existing.ID).Updates(map[string]any{
+		"version": entry.Version, "text": fullText,
+		"content_hash": hex.EncodeToString(digest[:]),
+		"byte_count": newByteCount, "line_count": lineCount(fullText),
+		"truncated": mergedTruncated, "in_progress": entry.InProgress, "received_at": now,
+	}).Error; err != nil {
+		return err
+	}
+	return s.confirmSnapshotRetained(existing.ID)
+}
+
 func (s ClientRunLogStore) save(entry entity.ClientRunLog) error {
 	if _, active := s.DB.Statement.ConnPool.(gorm.TxCommitter); active {
 		return s.saveInTx(entry)
@@ -329,7 +474,7 @@ func (s ClientRunLogStore) List(filter ClientRunLogFilter, limit int, beforeID i
 	if err != nil {
 		return nil, 0, err
 	}
-	q = q.Select("id, user_id, mode, launch_id, device_key, browser_id, version, byte_count, line_count, truncated, started_at, received_at")
+	q = q.Select("id, user_id, mode, launch_id, device_key, browser_id, version, byte_count, line_count, truncated, in_progress, started_at, received_at")
 	if filter.UserID > 0 {
 		q = q.Where("user_id = ?", filter.UserID)
 	}
@@ -387,10 +532,9 @@ func (s ClientRunLogStore) Read(id int64) (ClientRunLogDetail, error) {
 	return ClientRunLogDetail{ClientRunLogSummary: clientRunLogSummary(row, usernames[row.UserID]), Text: row.Text}, nil
 }
 
-// Only these two complete-log modes take part in this budget. Receipt
-// records and other modes are not candidates for SQL cleanup.
+// All three client run-log modes share the same retention budget.
 func (s ClientRunLogStore) managed() *gorm.DB {
-	return s.DB.Model(&entity.ClientRunLog{}).Where("mode IN ?", []string{extensionlogs.ModeBrowser, extensionlogs.ModeExam})
+	return s.DB.Model(&entity.ClientRunLog{}).Where("mode IN ?", []string{extensionlogs.ModeExtension, extensionlogs.ModeBrowser, extensionlogs.ModeExam})
 }
 
 // retention computes one global predicate before filtering or pagination.

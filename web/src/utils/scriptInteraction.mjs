@@ -37,11 +37,10 @@ export function normalizeInteractionShortcut(value) {
       if (!base) return ''
     }
   }
-  if (!base || (used.has('Ctrl') && base === 'W') ||
-    (used.has('Alt') && (base === 'Space' || /^F\d+$/u.test(base))) ||
-    // Verified on the unmodified CXExam V4.1.4.25512: this exits the client
-    // before any injected page listener can prevent it. Reject with/without Alt.
-    (used.has('Ctrl') && used.has('Shift') && base === 'Q')) return ''
+  if (!base || (used.has('Ctrl') && (base === 'W' || base === 'Q' || base === 'R' || base === 'F4')) ||
+    (used.has('Ctrl') && used.has('Shift') && (base === 'I' || base === 'J')) ||
+    base === 'F5' || base === 'F11' || base === 'F12' ||
+    (used.has('Alt') && (base === 'Space' || base === 'ArrowLeft' || base === 'ArrowRight' || /^F\d+$/u.test(base)))) return ''
   return [...modifiers.filter(key => used.has(key)), base].join('+')
 }
 

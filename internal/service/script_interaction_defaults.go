@@ -231,10 +231,10 @@ func NormalizeScriptInteractionShortcut(value string) string {
 			return ""
 		}
 	}
-	if base == "" || (used[0] && base == "W") || (used[1] && (base == "Space" || (len(base) > 1 && base[0] == 'F'))) ||
-		// The unmodified CXExam client exits on Ctrl+Shift+Q before an injected
-		// page can consume it. Block Alt variants too rather than guessing.
-		(used[0] && used[2] && base == "Q") {
+	if base == "" || (used[0] && (base == "W" || base == "Q" || base == "R" || base == "F4")) ||
+		(used[0] && used[2] && (base == "I" || base == "J")) ||
+		base == "F5" || base == "F11" || base == "F12" ||
+		(used[1] && (base == "Space" || base == "ArrowLeft" || base == "ArrowRight" || (len(base) > 1 && base[0] == 'F'))) {
 		return ""
 	}
 	keys := make([]string, 0, 4)

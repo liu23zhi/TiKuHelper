@@ -8,6 +8,7 @@ import (
 )
 
 // 2026-12-28 修订：三种答题端补充题图和按需截图告知，内置版本仍固定为 v1.0。
+// 2026-12-31 修订：三种答题端补充白名单脚本错误类型与仅限本客户端自身脚本的脱敏调用帧告知，内置版本仍固定为 v1.0。
 const imageAgreementSection = `六、题目图片采集与智能答题
 使用搜题时，客户端会读取当前题目的题干、选项、公式和图表，利用浏览器当前的访问条件读取相关图片。客户端会将可用的原始图片地址（可能含临时访问参数）、图片内容的 Base64 编码及题目文字一并发送到您配置的题库服务。Base64 是编码方式，不提供加密。题库服务可以在图片缺失或损坏时按地址补充下载。
 
@@ -17,9 +18,13 @@ const imageAgreementSection = `六、题目图片采集与智能答题
 
 搜题业务与诊断日志分开处理。题库服务可能在业务记录或题库中保存题目文字、图片地址、图片摘要和答案，用于检索、复用和核对。客户端可在本次答题期间临时复用已采集图片。原始图片与截图不写入常规搜题日志、诊断日志、账单或持久化答题缓存。`
 
-// AgreementTemplate supplies new installations and the admin draft editor.
-// A site with a publication already in force keeps its immutable release.
-func AgreementTemplate(scope string) entity.AgreementContent {
+const legacyDiagnosticExclusionClause = "诊断日志不包含密码、密钥、设备凭据、访问令牌、Cookie、验证码、姓名、联系方式、原始 IP、URL 或浏览历史、页面内容、表单、题目或答案、截图、自由文本或堆栈。"
+const stackDiagnosticDisclosureClause = "发生脚本运行错误时，诊断日志可额外记录白名单错误类型（如 SyntaxError、TypeError、ReferenceError、RangeError 等固定枚举）以及仅限本客户端自身脚本的脱敏调用帧（仅含脚本名、函数名、行号和列号，自动剥离域名、路径、查询参数、页面第三方脚本帧及原始异常消息文本）。\n\n诊断日志不包含密码、密钥、设备凭据、访问令牌、Cookie、验证码、姓名、联系方式、原始 IP、完整 URL 或浏览历史、页面内容、表单、题目或答案、截图、第三方脚本堆栈或原始异常消息文本。"
+
+// imageV1AgreementTemplate preserves the 2026-12-28 built-in v1.0 image-only
+// bodies so previously published releases keep their exact image rights without
+// inheriting the newer sanitized error-type / own-script stack disclosure.
+func imageV1AgreementTemplate(scope string) entity.AgreementContent {
 	c := baseAgreementTemplate(scope)
 	var details string
 	switch scope {
@@ -36,16 +41,24 @@ func AgreementTemplate(scope string) entity.AgreementContent {
 	return c
 }
 
-// ImageAgreementCurrent is an additional check after normal device/lease
-// authentication. Only the verified actor, never a script ID from the payload,
-// can select the acceptance. Legacy, stale or unpublished agreements fail closed.
-func ImageAgreementCurrent(db *gorm.DB, mode string, userID int32, device string, scriptID int32) bool {
+// AgreementTemplate supplies new installations and the admin draft editor.
+// A site with a publication already in force keeps its immutable release.
+func AgreementTemplate(scope string) entity.AgreementContent {
+	c := imageV1AgreementTemplate(scope)
+	switch scope {
+	case ClientKindExtension, AgreementNativeBrowser, ClientKindExamClient:
+		c.Body = strings.Replace(c.Body, legacyDiagnosticExclusionClause, stackDiagnosticDisclosureClause, 1)
+	}
+	return c
+}
+
+func currentVerifiedClientRelease(db *gorm.DB, mode string, userID int32, device string, scriptID int32, allowImageV1 bool) (entity.AgreementRelease, bool) {
 	if db == nil || userID <= 0 || scriptID < 0 {
-		return false
+		return entity.AgreementRelease{}, false
 	}
 	if scriptID > 0 {
 		if mode != "" && mode != ClientKindExamClient {
-			return false
+			return entity.AgreementRelease{}, false
 		}
 		mode = ClientKindExamClient
 	} else {
@@ -53,27 +66,58 @@ func ImageAgreementCurrent(db *gorm.DB, mode string, userID int32, device string
 			var err error
 			mode, err = RecordedClientScope(db, userID, device)
 			if err != nil {
-				return false
+				return entity.AgreementRelease{}, false
 			}
 		}
 		if mode != ClientKindExtension && mode != AgreementNativeBrowser {
-			return false
+			return entity.AgreementRelease{}, false
 		}
 	}
 	db = db.Session(&gorm.Session{NewDB: true})
 	release, err := (AgreementStore{DB: db, Scope: mode}).Current()
 	if err != nil || release.Scope != mode || release.ID <= 0 || release.Version != ApprovedDiagnosticAgreementVersion ||
-		release.Summary != approvedDiagnosticAgreementSummary || release.Body != AgreementTemplate(mode).Body {
-		return false
+		release.Summary != approvedDiagnosticAgreementSummary {
+		return entity.AgreementRelease{}, false
+	}
+	matchesCurrent := release.Body == AgreementTemplate(mode).Body
+	matchesImageV1 := allowImageV1 && release.Body == imageV1AgreementTemplate(mode).Body
+	if !matchesCurrent && !matchesImageV1 {
+		return entity.AgreementRelease{}, false
 	}
 	if scriptID == 0 {
 		ok, err := clientAgreementAcceptedAt(db, mode, userID, device, release.ID)
-		return err == nil && ok
+		return release, err == nil && ok
 	}
 	var count int64
 	err = db.Model(&entity.UserScript{}).
 		Where("id = ? AND user_id = ? AND enabled = ? AND deleted_at IS NULL AND agreement_release_id = ?", scriptID, userID, true, release.ID).
 		Where("EXISTS (SELECT 1 FROM agreement_heads WHERE id = ? AND client_scope = ? AND release_id = ?)", AgreementHeadID(mode), mode, release.ID).
 		Count(&count).Error
-	return err == nil && count == 1
+	return release, err == nil && count == 1
+}
+
+// ImageAgreementCurrent is an additional check after normal device/lease
+// authentication. Only the verified actor, never a script ID from the payload,
+// can select the acceptance. Legacy, stale or unpublished agreements fail closed.
+func ImageAgreementCurrent(db *gorm.DB, mode string, userID int32, device string, scriptID int32) bool {
+	_, ok := currentVerifiedClientRelease(db, mode, userID, device, scriptID, true)
+	return ok
+}
+
+// CurrentImageAgreementHash returns the exact published content hash for a
+// verified image-capable client release (either current or preserved Gen-2 v1.0).
+func CurrentImageAgreementHash(db *gorm.DB, mode string, userID int32, device string, scriptID int32) string {
+	release, ok := currentVerifiedClientRelease(db, mode, userID, device, scriptID, true)
+	if !ok {
+		return ""
+	}
+	return AgreementContentHash(release.Body)
+}
+
+// StackDiagnosticAgreementCurrent verifies that the actor has signed the exact
+// current v1.0 release disclosing sanitized JS error types and own-script stack
+// frames. Earlier v1.0 releases (including image-only v1.0) fail closed.
+func StackDiagnosticAgreementCurrent(db *gorm.DB, mode string, userID int32, device string, scriptID int32) bool {
+	_, ok := currentVerifiedClientRelease(db, mode, userID, device, scriptID, false)
+	return ok
 }

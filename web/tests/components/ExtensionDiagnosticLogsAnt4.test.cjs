@@ -316,3 +316,77 @@ test('离开页面后迟到响应不再填充日志或正文', async () => {
   resolveList(status({ entries: [entry2, entry1], next_cursor: '' })); await settle()
   assert.equal(calls.some(c => c.path === logsPath + '/2'), false)
 })
+
+test('中文诊断日志统计错误警告与崩溃线索，并支持按级别和关键词筛选及重置视图', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  const crashLog = [
+    '2026-12-31T10:00:00.000Z [信息] [启动] 原生考试宿主启动：宿主PID=1234',
+    '2026-12-31T10:00:01.000Z [信息] [快捷键] 页面收到「按住显示面板」按下，已切换为显示面板',
+    '2026-12-31T10:00:02.000Z [警告] [搜题答题] 普通搜题失败：结果数=0，耗时=3000ms，说明=题库请求超时',
+    '2026-12-31T10:00:03.000Z [错误] [进程崩溃] 托管客户端疑似崩溃或异常退出：客户端PID=5678，主进程退出码=0xC0000005（访问违例崩溃）'
+  ].join('\n') + '\n'
+  const crashEntry = { ...entry2, id: 9, bytes: Buffer.byteLength(crashLog), lines: 4 }
+  respond = async c => {
+    if (c.path === logsPath) return status({ entries: [crashEntry], next_cursor: '' })
+    if (c.path === logsPath + '/9') return status({ ...crashEntry, text: crashLog })
+    throw new Error('unexpected request ' + c.method + ' ' + c.path)
+  }
+  const w = await open()
+  // 默认视图原样保留完整日志文本
+  assert.equal(logText(w), crashLog)
+  assert.match(w.get('[data-run-log-stats]').text(), /共 4 行/)
+  assert.match(w.get('[data-run-log-stats]').text(), /错误 1/)
+  assert.match(w.get('[data-run-log-stats]').text(), /警告 1/)
+  assert.match(w.get('[data-run-log-crash-badge]').text(), /检测到崩溃\/闪退线索 1 条/)
+
+  // 仅错误与崩溃
+  await w.get('[data-log-level-filter]').setValue('error'); await settle()
+  assert.match(logText(w), /进程崩溃/)
+  assert.doesNotMatch(logText(w), /普通搜题失败/)
+  assert.match(w.get('[data-run-log-filter-status]').text(), /显示 1 \/ 4 行/)
+
+  // 警告与错误 + 关键词筛选
+  await w.get('[data-log-level-filter]').setValue('warn_error')
+  await w.get('[data-log-keyword-filter]').setValue('搜题'); await settle()
+  assert.match(logText(w), /普通搜题失败/)
+  assert.doesNotMatch(logText(w), /进程崩溃/)
+
+  // 重置视图恢复原始完整日志
+  await by(w, 'reset-log-view').trigger('click'); await settle()
+  assert.equal(logText(w), crashLog)
+  assert.equal(w.find('[data-run-log-filter-status]').exists(), false)
+})
+
+test('日志页顶部突出展示退出归因，清晰区分第三方客户端先退与宿主因租约失效主动终止', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  const clientCrashLog = [
+    '2026-12-31T11:00:00.000Z [信息] [启动] 原生考试宿主启动：宿主PID=1234',
+    '2026-12-31T11:00:05.000Z [错误] [进程崩溃] 检测到托管考试客户端异常退出/闪退：退出归因=第三方考试客户端自行异常闪退/崩溃导致整体退出，客户端PID=5678，主进程退出码=0xC0000005（访问违例崩溃），退出前最近关键错误=[页面会话] CDP 连接断开（距结束120ms）',
+    '2026-12-31T11:00:05.100Z [信息] [汇总] 运行结束汇总：结果=成功，退出归因=第三方考试客户端自行异常闪退/崩溃导致整体退出，宿主退出码=0',
+    '2026-12-31T11:00:05.200Z [信息] [结束] 运行结束：托管考试客户端已退出，退出归因=第三方考试客户端自行异常闪退/崩溃导致整体退出，停止代码=client-exit'
+  ].join('\n') + '\n'
+  const leaseLostLog = [
+    '2026-12-31T11:05:00.000Z [信息] [启动] 原生考试宿主启动：宿主PID=2234',
+    '2026-12-31T11:05:30.000Z [错误] [脚本会话] 脚本租约或心跳已失效，宿主主动停止运行并即将关闭托管客户端：退出归因=脚本租约或心跳失效导致宿主主动终止并关闭客户端(非客户端先退)，失效原因=心跳接口返回异常HTTP状态(令牌失效/被撤销/服务端异常)，HTTP状态=403，客户端PID=6678(当前仍存活)',
+    '2026-12-31T11:05:30.100Z [错误] [结束] 运行结束：脚本租约或心跳失效导致宿主主动终止，退出归因=脚本租约或心跳失效导致宿主主动终止并关闭客户端(非客户端先退)，停止代码=script-lease-lost'
+  ].join('\n') + '\n'
+  const eCrash = { ...entry1, id: 11, bytes: Buffer.byteLength(clientCrashLog), lines: 4 }
+  const eLease = { ...entry2, id: 12, bytes: Buffer.byteLength(leaseLostLog), lines: 3 }
+  respond = async c => {
+    if (c.path === logsPath) return status({ entries: [eLease, eCrash], next_cursor: '' })
+    if (c.path === logsPath + '/12') return status({ ...eLease, text: leaseLostLog })
+    if (c.path === logsPath + '/11') return status({ ...eCrash, text: clientCrashLog })
+    throw new Error('unexpected request ' + c.method + ' ' + c.path)
+  }
+  const w = await open()
+  const leaseBanner = w.get('[data-run-log-attribution]')
+  assert.equal(leaseBanner.text(), '退出归因：脚本租约或心跳失效导致宿主主动终止并关闭客户端(非客户端先退)')
+  assert.equal(leaseBanner.classes().includes('run-log-attribution-danger'), true)
+  assert.equal(logText(w), leaseLostLog)
+
+  await logRows(w)[1].get('[data-action="view-run-log"]').trigger('click'); await settle()
+  const crashBanner = w.get('[data-run-log-attribution]')
+  assert.equal(crashBanner.text(), '退出归因：第三方考试客户端自行异常闪退/崩溃导致整体退出')
+  assert.equal(crashBanner.classes().includes('run-log-attribution-danger'), true)
+  assert.equal(logText(w), clientCrashLog)
+})

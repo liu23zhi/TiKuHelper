@@ -143,7 +143,7 @@ func buildPublicScriptHTA(startAddress string, allowHTTP bool) string {
 
   function httpSend(method, url, headers, recvTimeoutMs) {
     var req = new ActiveXObject("WinHttp.WinHttpRequest.5.1");
-    req.SetTimeouts(15000, 15000, 15000, recvTimeoutMs);
+    req.SetTimeouts(30000, 30000, 30000, recvTimeoutMs);
     req.Option(6) = false;
     try { req.Option(9) = 0x0A80; } catch (e) {}
     req.Open(method, url, false);
