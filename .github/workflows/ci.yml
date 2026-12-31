@@ -45,20 +45,34 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # 与八个交叉编译目标使用同一次 Node 26 构建。检查源码的作业另行并行。
-      - name: 配置 Node.js 环境
+      # 后端和交叉编译优先复用本次 Node 26 构建，产物不可用时在各自的检出目录重建。
+      - &consumer-node
+        name: 配置 Node.js 环境
         uses: actions/setup-node@v7
         with:
           node-version: '26.x'
           package-manager-cache: false
 
-      - name: 下载本次前端构建产物
+      - &download-frontend
+        name: 下载本次前端构建产物
+        id: download_frontend
+        if: needs.frontend.outputs.artifact-url != ''
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: 前端构建产物-${{ github.sha }}
           path: web/dist
 
-      - name: 同步前端产物到 embed 目录
+      - &ensure-frontend
+        name: 核对前端产物，必要时从源码重建
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download_frontend.outcome }}
+          EXPECTED_HASH: ${{ needs.frontend.outputs.dist-hash }}
+          DOWNLOADED_HASH: ${{ hashFiles('web/dist/**') }}
+        run: bash scripts/ci/ensure-frontend.sh
+
+      - &embed-frontend
+        name: 同步前端产物到 embed 目录
         shell: pwsh
         run: ./scripts/prepare-web-dist.ps1 -SkipBuild -Json
 
@@ -119,12 +133,17 @@ jobs:
 
       - name: 上传后端构建产物
         id: upload
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: 后端构建产物-${{ github.sha }}
           path: dist/tiku-adapter
           if-no-files-found: error
           retention-days: 14
+
+      - name: 提示后端构建产物上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::后端构建产物上传失败，本次没有对应的下载链接。"
 
       - name: 执行 Go 静态检查
         run: go vet ./...
@@ -166,7 +185,9 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: 上传覆盖率产物
+        id: upload_coverage
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: Go覆盖率-${{ github.sha }}
@@ -175,6 +196,10 @@ jobs:
             coverage-test.log
           if-no-files-found: warn
           retention-days: 14
+
+      - name: 提示覆盖率产物上传失败
+        if: ${{ !cancelled() && steps.upload_coverage.outcome == 'failure' }}
+        run: echo "::warning::覆盖率产物上传失败，本次没有对应的下载链接。"
 
   python:
     name: Python 工具测试
@@ -256,17 +281,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # 前端只由 frontend 作业构建一次，这里复用它的 artifact，
-      # 避免 8 个矩阵各自 npm ci + npm run build（那是 8×几分钟）。
-      - name: 下载前端构建产物
-        uses: actions/download-artifact@v8
-        with:
-          name: 前端构建产物-${{ github.sha }}
-          path: web/dist
-
-      - name: 同步前端产物到 embed 目录
-        shell: pwsh
-        run: ./scripts/prepare-web-dist.ps1 -SkipBuild -Json
+      - *consumer-node
+      - *download-frontend
+      - *ensure-frontend
+      - *embed-frontend
 
       # 编译前**自证**产物已就位。这一步是必要的：go:embed 缺文件时
       # go build 依然 exit 0（只是 embed 到空目录），失败会被推迟到运行时。
@@ -302,6 +320,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       artifact-url: ${{ steps.upload.outputs.artifact-url }}
+      dist-hash: ${{ steps.verify_frontend.outputs.dist-hash }}
     defaults: &web-defaults
       run:
         shell: bash
@@ -329,17 +348,27 @@ jobs:
         env:
           VUE_APP_SOURCE_REVISION: ${{ github.sha }}
         run: npm run build
-      - name: 核对前端源码提交号
-        run: grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
+      - name: 核对前端源码提交号并记录产物摘要
+        id: verify_frontend
+        env:
+          DIST_HASH: ${{ hashFiles('web/dist/**') }}
+        run: |
+          grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
+          echo "dist-hash=$DIST_HASH" >> "$GITHUB_OUTPUT"
 
       - name: 上传前端构建产物
         id: upload
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: 前端构建产物-${{ github.sha }}
           path: web/dist
           if-no-files-found: error
           retention-days: 14
+
+      - name: 提示前端构建产物上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::前端构建产物上传失败，本次没有对应的下载链接。"
 
   web-checks:
     name: Vue 前端检查
@@ -433,6 +462,7 @@ jobs:
       - name: 上传 Docker 镜像归档
         if: *archive-docker
         id: upload
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: Docker 镜像构建产物-${{ github.sha }}
@@ -440,6 +470,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+
+      - name: 提示 Docker 镜像归档上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::Docker 镜像归档上传失败，本次没有对应的下载链接。"
 
       - name: 输出 Docker 镜像构建摘要
         if: always()
@@ -592,6 +626,8 @@ jobs:
           if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { throw "产物不是 PE 文件（期望 MZ 头）" }
 
       - name: 上传 Windows 原生构建的 userexam-crypto.exe
+        id: upload
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: userexam-crypto-exe-${{ github.sha }}
@@ -599,6 +635,10 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+      - name: 提示 Windows 产物上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::userexam-crypto.exe 上传失败，本次没有对应的下载链接。"
 
   # SQLite → MariaDB 迁移链路与「真实数据库」迁移测试。
   #
@@ -866,7 +906,9 @@ jobs:
             2>&1 | tee maria-display-width.log
 
       - name: 上传 MariaDB 测试日志
+        id: upload
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: MariaDB集成日志-${{ github.sha }}
@@ -879,6 +921,10 @@ jobs:
             maria-display-width.log
           if-no-files-found: warn
           retention-days: 14
+
+      - name: 提示 MariaDB 测试日志上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::MariaDB 测试日志上传失败，本次没有对应的下载链接。"
 
   database-matrix:
     name: PostgreSQL 启动与四种数据库 12 向迁移

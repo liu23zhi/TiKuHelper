@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       artifact-url: ${{ steps.upload_frontend.outputs.artifact-url }}
+      dist-hash: ${{ steps.verify_frontend.outputs.dist-hash }}
     defaults: &web-defaults
       run:
         shell: bash
@@ -48,18 +49,28 @@ jobs:
         env:
           VUE_APP_SOURCE_REVISION: ${{ github.sha }}
         run: npm run build
-      - name: 核对前端源码提交号
-        run: grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
+      - name: 核对前端源码提交号并记录产物摘要
+        id: verify_frontend
+        env:
+          DIST_HASH: ${{ hashFiles('web/dist/**') }}
+        run: |
+          grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
+          echo "dist-hash=$DIST_HASH" >> "$GITHUB_OUTPUT"
       - name: 检查前端资源体积预算
         run: npm run check:bundle
       - name: 上传前端构建产物
         id: upload_frontend
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: frontend-dist
           path: web/dist
           if-no-files-found: error
           retention-days: 7
+
+      - name: 提示前端构建产物上传失败
+        if: ${{ !cancelled() && steps.upload_frontend.outcome == 'failure' }}
+        run: echo "::warning::前端构建产物上传失败，本次没有对应的下载链接。"
 
   web-checks:
     name: 前端静态检查与单元回归
@@ -127,12 +138,23 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - *node
       - &download
         name: 下载本次前端构建产物
+        id: download_frontend
+        if: needs.frontend.outputs.artifact-url != ''
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: frontend-dist
           path: web/dist
+      - &ensure-frontend
+        name: 核对前端产物，必要时从源码重建
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download_frontend.outcome }}
+          EXPECTED_HASH: ${{ needs.frontend.outputs.dist-hash }}
+          DOWNLOADED_HASH: ${{ hashFiles('web/dist/**') }}
+        run: bash scripts/ci/ensure-frontend.sh
       # 复用本地嵌入脚本，校验入口文件及其挂载点。
       - &embed
         name: 嵌入本次前端构建产物
@@ -155,7 +177,11 @@ jobs:
     steps:
       - *checkout
       - *go
+      - *node
+      - name: 安装集成测试所需的锁定依赖
+        run: npm ci --prefix web
       - *download
+      - *ensure-frontend
       - *embed
       - name: 测试 CI 验证脚本（含模拟失败场景）
         run: python3 -B -m unittest discover -s scripts/ci -p '*_test.py'
@@ -167,9 +193,6 @@ jobs:
           go build ./...
           go vet ./...
           go test -short -p 1 ./... -count=1
-      - *node
-      - name: 安装集成测试所需的锁定依赖
-        run: npm ci --prefix web
       # S02/S03/指标/S04 的 Go 子进程禁用网络，不能依赖另一台机器的构建缓存。
       - name: 准备离线集成测试所需的 Go 模块
         run: go mod download
@@ -189,6 +212,7 @@ jobs:
         run: python3 -B scripts/ci/run-s04-main-flow.py --binary ci-output/tiku-ci --evidence ci-output/s04-main-flow
       - name: 上传 HTTP 冒烟测试报告
         id: upload_smoke
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -196,9 +220,14 @@ jobs:
           path: ci-output/http-smoke.json
           if-no-files-found: warn
           retention-days: 7
+
+      - name: 提示 HTTP 冒烟测试报告上传失败
+        if: ${{ !cancelled() && steps.upload_smoke.outcome == 'failure' }}
+        run: echo "::warning::HTTP 冒烟测试报告上传失败，本次没有对应的下载链接。"
       # 仅归档结构化结果。命令记录可能包含合成凭据，运行目录还包含数据库和二进制。
       - name: 上传 S04 启动集成测试结果
         id: upload_s04
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() && (steps.s04.outcome == 'success' || steps.s04.outcome == 'failure') }}
         with:
@@ -209,6 +238,10 @@ jobs:
             ci-output/s04-main-flow/attempt-*/*/RESULT.json
           if-no-files-found: warn
           retention-days: 7
+
+      - name: 提示 S04 启动集成测试结果上传失败
+        if: ${{ !cancelled() && steps.upload_s04.outcome == 'failure' }}
+        run: echo "::warning::S04 启动集成测试结果上传失败，本次没有对应的下载链接。"
 
   audit:
     name: 前端依赖安全审计
@@ -236,6 +269,7 @@ jobs:
             --policy ../scripts/ci/audit-policy.json
       - name: 上传依赖审计报告
         id: upload_audit
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -245,6 +279,10 @@ jobs:
             ci-output/npm-audit-production.json
           if-no-files-found: error
           retention-days: 7
+
+      - name: 提示依赖审计报告上传失败
+        if: ${{ !cancelled() && steps.upload_audit.outcome == 'failure' }}
+        run: echo "::warning::依赖审计报告上传失败，本次没有对应的下载链接。"
 
   summary:
     name: PR 检查摘要
@@ -317,7 +355,7 @@ jobs:
             printf '| 前端依赖安全审计 | %s | 生产依赖高危或严重漏洞阻止通过，开发依赖仅警告 |\n' "$(result_label "$AUDIT_RESULT")"
             if [[ "$BACKEND_RESULT" == skipped && "$FRONTEND_RESULT" != success ]]; then
               echo
-              echo '本次前端产物不可用，后端集成与竞态检查已跳过。'
+              echo '前端构建或校验未通过，后端集成与竞态检查已跳过。'
             fi
             echo
             echo '## 构建产物与诊断报告'
