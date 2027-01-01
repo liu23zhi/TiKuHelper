@@ -66,7 +66,7 @@ func TestScriptBearerLocatorChecksFullWindowBudgetAndRevokesOldAddress(t *testin
 	}
 }
 
-func TestScriptShortReconfigurationCannotReviveReplacedOrRevokedAddress(t *testing.T) {
+func TestScriptShortReconfigurationReleasesReplacedAddressAndBlocksRevokedRevival(t *testing.T) {
 	db, owner, _, script := shortAuthorizationFixture(t)
 	input := ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "muioi.com/first", DurationMinutes: 5}
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, input); err != nil {
@@ -80,15 +80,15 @@ func TestScriptShortReconfigurationCannotReviveReplacedOrRevokedAddress(t *testi
 		t.Fatal(err)
 	}
 	input.Address = "muioi.com/first"
-	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, input); !errors.Is(err, ErrScriptShortAddressInUse) {
-		t.Fatalf("replaced address was revived: %v", err)
+	if view, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, input); err != nil || view.Address != "https://muioi.com/first" {
+		t.Fatalf("replaced address could not be switched back: %+v %v", view, err)
 	}
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{Enabled: false}); err != nil {
 		t.Fatal(err)
 	}
-	input.Address = "muioi.com/second"
+	input.Address = "muioi.com/first"
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, input); !errors.Is(err, ErrScriptShortAddressInUse) {
-		t.Fatalf("revoked address was revived: %v", err)
+		t.Fatalf("revoked address was revived directly: %v", err)
 	}
 }
 

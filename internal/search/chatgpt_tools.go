@@ -49,7 +49,6 @@ const (
 	aiToolMaxStreamBytes     = 2 * 1024 * 1024
 	aiToolMaxArgumentBytes   = 4096
 	aiTikuMaxArgumentBytes   = 64 * 1024
-	aiToolMaxAttachmentURLs  = 4
 	aiToolMaxWebReadURLRunes = 2048
 )
 
@@ -574,7 +573,8 @@ func (in *ChatGptClient) searchAnswerWithToolModeWithOptions(parent context.Cont
 			for _, candidateEndpoint := range endpoints {
 				endpoint = candidateEndpoint
 				for recovery := 0; ; recovery++ {
-					in.appendAISearchTrace(&debug.Usage, AISearchTrace{Round: round + 1, Attempt: retry + 1, AttemptBudget: attempts, Stage: "模型调用开始", Model: modelName, Endpoint: endpoint, ModelCallCount: round + 1 + compactor.summaryRequests, ModelCallBudget: maxModelCalls, RemainingModelCalls: remainingModelCalls, SearchCount: searches, SearchBudget: maxSearches, RemainingSearches: remainingSearches, RemainingWebReads: remainingWebReads, RequestBody: string(encoded)})
+					safeBody := redactAIImageData(string(encoded))
+					in.appendAISearchTrace(&debug.Usage, AISearchTrace{Round: round + 1, Attempt: retry + 1, AttemptBudget: attempts, Stage: "模型调用开始", Model: modelName, Endpoint: endpoint, ModelCallCount: round + 1 + compactor.summaryRequests, ModelCallBudget: maxModelCalls, RemainingModelCalls: remainingModelCalls, SearchCount: searches, SearchBudget: maxSearches, RemainingSearches: remainingSearches, RemainingWebReads: remainingWebReads, RequestBody: safeBody})
 					attemptStartedAt := time.Now()
 					result, status, callErr = in.requestAIToolRound(ctx, endpoint, encoded)
 					if callErr == nil && requireInitialSearch && (len(result.Calls) == 0 || result.Calls[0].Function.Name != "web_search") {
@@ -586,8 +586,8 @@ func (in *ChatGptClient) searchAnswerWithToolModeWithOptions(parent context.Cont
 						applyAIModelCallUsageToTrace(&responseTrace, debug.Usage.ModelCalls[len(debug.Usage.ModelCalls)-1])
 					}
 					in.appendAISearchTrace(&debug.Usage, responseTrace)
-					requestBodies = append(requestBodies, string(encoded))
-					rawResponses = append(rawResponses, result.Raw)
+					requestBodies = append(requestBodies, safeBody)
+					rawResponses = append(rawResponses, redactAIImageData(result.Raw))
 					addAISearchUsage(&debug.Usage, result.Usage)
 					// A compression stage has its own finite retries. Replay this
 					// answer round once, rather than multiplying those attempts.
@@ -764,7 +764,7 @@ func buildAISearchBudgetPrompt(remainingModelCalls int, remainingSearches int, r
 		remainingWebReads = 0
 	}
 	if finalRound {
-		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，按作答规则用已有信息直接输出最终答案 JSON，覆盖全部小问，格式为 {\"answers\":[\"答案\"]}。确实无法推出完整答案时返回 {\"answers\":[]}。不得调用工具或输出额外文字，不得编造依据。", remainingModelCalls, remainingSearches, remainingWebReads)
+		return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。这是最后一次模型调用，按作答规则用已有信息与学科常识直接输出最终答案 JSON，覆盖全部小问，格式为 {\"answers\":[\"答案\"]}。任何题目都严禁返回空答案 {\"answers\":[]} 或“不确定”，必须给出最可能的明确答案。不得调用工具或输出额外文字，不得编造依据。", remainingModelCalls, remainingSearches, remainingWebReads)
 	}
 	return fmt.Sprintf("当前预算：本次模型调用完成后还剩模型调用 %d 次，web_search 搜索还剩 %d 次，web_read 网页读取还剩 %d 次。%s", remainingModelCalls, remainingSearches, remainingWebReads, buildAIResearchBudgetGuidance(remainingModelCalls, remainingSearches, remainingWebReads))
 }
@@ -796,30 +796,16 @@ func addAISearchUsage(total *AISearchUsage, usage AISearchUsage) {
 	total.Trace = append(total.Trace, usage.Trace...)
 }
 
-type aiToolContextTransport struct {
-	ctx  context.Context
-	base http.RoundTripper
-}
-
-func (transport aiToolContextTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return transport.base.RoundTrip(req.Clone(transport.ctx))
-}
-
 func buildAISearchToolPromptParts(ctx context.Context, req model.SearchRequest, client *http.Client) []openAIContentPart {
+	if req.QuestionEvidence.UsesInlineImages() {
+		parts, _, _ := (&ChatGptClient{}).buildAISearchToolPromptPartsWithOCRDetailed(ctx, req, client)
+		return parts
+	}
 	parts := []openAIContentPart{{Type: "text", Text: buildAISearchPrompt(req)}}
 	urls := extractAISearchURLs(req)
-	if len(urls) > aiToolMaxAttachmentURLs {
-		urls = urls[:aiToolMaxAttachmentURLs]
-	}
 	var loadedImageURLs []string
 	if client != nil {
-		bounded := *client
-		transport := bounded.Transport
-		if transport == nil {
-			transport = http.DefaultTransport
-		}
-		bounded.Transport = aiToolContextTransport{ctx: ctx, base: transport}
-		attachmentParts, loadedURLs := downloadAISearchAttachmentPartsWithImageURLs(&bounded, urls)
+		attachmentParts, loadedURLs := downloadAISearchAttachmentPartsWithImageURLs(ctx, client, urls)
 		parts = append(parts, attachmentParts...)
 		loadedImageURLs = loadedURLs
 	}
@@ -841,44 +827,11 @@ func (in *ChatGptClient) buildAISearchToolPromptPartsWithOCR(ctx context.Context
 
 func (in *ChatGptClient) buildAISearchToolPromptPartsWithOCRDetailed(ctx context.Context, req model.SearchRequest, client *http.Client, testTarget ...string) ([]openAIContentPart, []AIOCRCallUsage, []AIAttachmentDiagnostic) {
 	parts := []openAIContentPart{{Type: "text", Text: buildAISearchPrompt(req)}}
-	urls := extractAISearchURLs(req)
 	if len(testTarget) > 0 {
-		// Explicit OCR tests use the validated image URL intact, including
-		// escaped query parameters and non-ASCII path characters.
-		urls = []string{testTarget[0]}
+		// Explicit OCR tests use the validated image URL intact.
+		return in.appendAISearchAttachments(ctx, parts, client, urlAttachmentSources(testTarget[:1]))
 	}
-	if len(urls) > aiToolMaxAttachmentURLs {
-		urls = urls[:aiToolMaxAttachmentURLs]
-	}
-	if client != nil {
-		bounded := *client
-		transport := bounded.Transport
-		if transport == nil {
-			transport = http.DefaultTransport
-		}
-		bounded.Transport = aiToolContextTransport{ctx: ctx, base: transport}
-		attachments, diagnostics := downloadAISearchAttachmentResultsDetailed(&bounded, urls)
-		sentIndex := 1
-		for _, attachment := range attachments {
-			parts = append(parts, attachment.part)
-			for index := range diagnostics {
-				if diagnostics[index].SourceIndex == attachment.sourceIndex {
-					diagnostics[index].SentIndex = sentIndex
-					break
-				}
-			}
-			sentIndex++
-		}
-		if references := buildAISearchAttachmentReferences(urls, attachments); references != "" {
-			parts = append(parts, openAIContentPart{Type: "text", Text: references})
-		}
-		ocrText, calls := in.runAISearchImageOCR(ctx, attachments)
-		if strings.TrimSpace(ocrText) != "" {
-			parts = append(parts, openAIContentPart{Type: "text", Text: ocrText})
-		}
-		return parts, calls, diagnostics
-	}
-	return parts, nil, nil
+	return in.appendAISearchAttachments(ctx, parts, client, questionAttachmentSources(req))
 }
 
 func (in *ChatGptClient) requestAIToolRound(ctx context.Context, endpoint string, payload []byte) (aiToolStreamResult, int, error) {

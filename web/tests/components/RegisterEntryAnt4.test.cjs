@@ -36,12 +36,13 @@ for (const [path, status, enabled] of [
     assert.ok(reads.every(([method, url]) => method === 'get' && url === '/api/public/register-status'))
   })
 }
-test('open registration keeps invitation parameters and the browser agreement gate', async () => {
+test('open registration preserves the invitation and defers agreement to the signed-in account', async () => {
   registration = { status: 200, data: { registerEnabled: true } }
   await router.push('/register?inviteCode=join-me')
   assert.equal(router.currentRoute.value.name, 'adapterregister')
   assert.equal(router.currentRoute.value.query.inviteCode, 'join-me')
-  assert.equal(router.currentRoute.value.meta.webAgreement, 'browser')
+  assert.equal(router.currentRoute.value.meta.webAgreement, undefined)
+  assert.deepEqual(reads, [['get', '/api/public/register-status']])
 })
 
 test('late closed registration result cannot redirect a newer navigation', async () => {

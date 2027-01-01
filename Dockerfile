@@ -1,11 +1,13 @@
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS builder1
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder1
 
 WORKDIR /build
 COPY ./web .
-RUN npm ci && npm run build
+RUN npm ci
+ARG VUE_APP_SOURCE_REVISION
+RUN npm run build
 
 
-FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS builder2
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder2
 ENV GO111MODULE=on \
     CGO_ENABLED=0 \
     GOOS=linux
@@ -38,7 +40,7 @@ RUN go build -ldflags "-s -w -extldflags '-static'" -o tiku-adapter ./cmd/adapte
 # PyInstaller 和 SQLite3MC，再从源码打包并运行 --selftest。最终镜像只接收生成的
 # exe，不在运行时执行它。构建阶段固定为 amd64（在 arm64 构建机上需启用 amd64 模拟），
 # 主镜像仍沿用下方多架构基础镜像的默认平台选择。
-FROM --platform=linux/amd64 ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 AS userexam-builder
+FROM --platform=linux/amd64 ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS userexam-builder
 ENV DEBIAN_FRONTEND=noninteractive \
     WINEPREFIX=/opt/wineprefix \
     WINEARCH=win64 \
@@ -57,7 +59,7 @@ COPY tools/userexam-crypto/userexam_crypto.py tools/userexam-crypto/userexam_cry
 RUN bash /build/scripts/build-userexam-exe-wine.sh
 
 
-FROM ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ENV TZ=Asia/Shanghai TIKU_BUNDLED=1
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates tzdata nginx wget \
@@ -119,10 +121,15 @@ ENV USEREXAM_TOOL_PATH=/app/userexam-crypto.exe
 #              -e FAVICON_PATH=/app/data/favicon.ico ...
 # ENV FAVICON_PATH=/app/data/favicon.ico
 
+# 脚本租约 UDP 快速释放端口：客户端退出或闪退前发送零明文凭据的 CXEND1
+# 数据报，可在 TCP/TLS 未完成前立即释放单设备槽位；若宿主机未映射 UDP 端口，
+# 客户端仍会自动回退到同源 HTTPS POST /end。设为 off 可关闭该监听。
+ENV SCRIPT_LEASE_END_UDP_ADDR=:8062
+
 # 创建数据目录用于持久化数据库文件
 RUN mkdir -p /app/data
 
-EXPOSE 8060 8680 9043
+EXPOSE 8060 8680 9043 8062/udp
 WORKDIR /app
 
 # 声明数据卷用于持久化

@@ -24,8 +24,17 @@
       </template>
     </ConsolePageHeading>
 
-    <OrdinaryNativePreset v-if="isAdmin" :entry="pageEntry" admin />
-    <ConsolePanel v-if="isAdmin" title="新建脚本默认交互设置" description="只作为新建脚本的初始值；用户可以更改，不更新已保存的脚本。">
+    <ConsolePageTabs
+      v-if="isAdmin"
+      :model-value="adminTab"
+      :tabs="adminTabs"
+      aria-label="脚本管理页签"
+      @update:model-value="setAdminTab"
+    />
+
+    <div v-if="isAdmin" v-show="adminTab === 'client'" role="tabpanel" class="script-admin-tab-stack">
+    <OrdinaryNativePreset :entry="pageEntry" admin />
+    <ConsolePanel title="新建脚本默认交互设置" description="只作为新建脚本的初始值；用户可以更改，不更新已保存的脚本。">
       <a-form layout="vertical" :disabled="adminInteractionBusy || !adminInteractionSaved">
         <a-form-item label="默认答题模式" :html-for="fieldId('adminAnswerMode')" required>
           <a-radio-group :id="fieldId('adminAnswerMode')" data-script-admin-answer-mode :value="adminInteraction.answerMode"
@@ -68,26 +77,16 @@
         </a-form-item>
       </a-form>
       <p v-if="adminInteractionError" role="alert" class="hint">{{ adminInteractionError }}</p>
-      <a-button v-if="adminInteractionError && !adminInteractionSaved" :onClick="pageEntry.bind(loadAdminInteraction)">重试读取</a-button>
-      <a-button data-script-admin-answer-save type="primary" :loading="adminInteractionBusy"
-        :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
+      <div class="section-actions interaction-actions">
+        <a-button v-if="adminInteractionError && !adminInteractionSaved" :onClick="pageEntry.bind(loadAdminInteraction)">重试读取</a-button>
+        <a-button data-script-admin-answer-save type="primary" :loading="adminInteractionBusy"
+          :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
+      </div>
     </ConsolePanel>
-
-    <!-- 诉求 ②：这行绑定提示只属于用户侧「我的脚本」。
-         管理员视图（script-admin）是运维入口，提示他去绑手机/微信没有意义 ——
-         服务端也按同一判据放行（CreateScript 的 SkipOwnerBindingCheck）。 -->
-    <a-alert
-      v-if="!isAdmin"
-      type="info"
-      show-icon
-      class="page-alert"
-      message="创建脚本前须绑定手机号和微信"
-      description="冻结金模式可重复启动，每次使用新的运行令牌；一次性激活码只允许创建并运行一条脚本，不冻结余额。购买和兑换激活码不要求双绑定。"
-    />
 
     <!-- 诉求 ③：管理员的动作是「上传新版本 EXE」，不是「新建脚本」。
          这个面板就是管理视图的主操作，标题与提示都按这个语义写死。 -->
-    <ConsolePanel v-if="isAdmin" title="管理员上传 EXE" description="上传后自动发布为最新版本；已有托管脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
+    <ConsolePanel title="管理员上传 EXE" description="上传后自动发布为最新版本；已有托管脚本会原子切换到新版本，正在下载的旧版本会继续完成。">
       <a-space wrap>
         <a-input :id="fieldId('uploadVersion')" :value="uploadVersion" :onUpdate:value="pageEntry.bind(setUploadVersion)" aria-label="EXE 版本号" placeholder="版本标签（可选）" style="width: 180px" :disabled="uploading" />
         <a-upload :show-upload-list="false" accept=".exe,application/vnd.microsoft.portable-executable" :custom-request="pageEntry.bind(handleUpload)" :disabled="uploadGate.disabled || uploadHistoryBusy">
@@ -116,6 +115,7 @@
           <a-table
             v-if="versionReadState !== 'error'"
             :columns="uploadRecordColumns"
+            :scroll="{ x: sumTableColumnWidths(uploadRecordColumns) }"
             :data-source="versionReadState === 'ready' ? uploadRecordRows : []"
             :loading="versionReadState === 'loading'"
             :pagination="{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }"
@@ -134,8 +134,21 @@
         </a-collapse-panel>
       </a-collapse>
     </ConsolePanel>
+    </div>
 
-    <ConsolePanel v-if="isAdmin" title="脚本地址设置" description="短地址沿用下方域名规则，修改设置不会更改已签发的启动命令。">
+    <div v-if="isAdmin" v-show="adminTab === 'domains'" role="tabpanel" class="script-admin-tab-stack">
+    <ConsolePanel title="脚本地址设置" description="长地址服务器地址仅供管理员保存和查看。修改它不会更改启动命令或短地址规则。">
+      <div class="domain-field">
+        <label :for="fieldId('serverAddress')">长地址服务器地址</label>
+        <a-input :id="fieldId('serverAddress')" :value="serverAddress" :onUpdate:value="pageEntry.bind(setServerAddress)"
+          aria-label="长地址服务器地址" :aria-invalid="!!serverAddressError" :aria-describedby="fieldId('serverAddressHint')"
+          placeholder="https://example.test:8443" :disabled="domainSaving || !domainReady" autocomplete="off" />
+        <p v-if="serverAddressError" :id="fieldId('serverAddressHint')" class="form-error" role="alert">{{ serverAddressError }}</p>
+        <p v-else :id="fieldId('serverAddressHint')" class="hint">
+          填写域名、IPv4 或方括号内的 IPv6，可带端口，不含路径。省略协议时使用 HTTPS。
+          仅本机或可信局域网可使用 HTTP，例如 <code>http://127.0.0.1:8060</code>。
+        </p>
+      </div>
       <div class="domain-field">
         <label :for="fieldId('domains')">短地址可用域名</label>
         <a-textarea :id="fieldId('domains')" :value="domainText" :onUpdate:value="pageEntry.bind(setDomainText)" aria-label="短地址可用域名" :rows="4" placeholder="每行一条，例如：&#10;*.example.test&#10;example.test/*&#10;example.test:8443/*" :disabled="domainSaving || !domainReady" />
@@ -161,11 +174,11 @@
       </div>
       <a-alert v-if="domainError" type="error" show-icon :message="domainError" class="page-alert" role="alert" />
       <a-space wrap class="domain-settings-actions">
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
       </a-space>
     </ConsolePanel>
 
-    <ConsolePanel v-if="isAdmin" title="命令授权与兼容设置" description="分别控制长、短命令是否允许永不过期，以及旧版 Windows 的 HTA 明文 HTTP 兼容开关。修改后限制新建或更新授权，已有授权保留原有效期。">
+    <ConsolePanel title="命令授权与兼容设置" description="分别控制长、短命令是否允许永不过期，以及旧版 Windows 的 HTA 明文 HTTP 兼容开关。修改后限制新建或更新授权，已有授权保留原有效期。">
       <a-form layout="vertical">
         <div class="form-grid">
           <a-form-item label="允许长命令永不过期" :html-for="fieldId('fullForever')">
@@ -204,11 +217,13 @@
           message="已开启 HTA 明文 HTTP 兼容（存在明文传输风险）"
           description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用。此开关不影响 PS1 或其他接口。"
         />
-        <a-button type="primary" :loading="domainSaving" :disabled="!domainReady || !domainDirty" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
+        <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
       </a-form>
     </ConsolePanel>
+    </div>
 
-    <ConsolePanel v-if="isAdmin" title="脚本计费政策" description="冻结金目标、重启最低额和倍率由管理员统一设置。">
+    <div v-if="isAdmin" v-show="adminTab === 'billing'" role="tabpanel" class="script-admin-tab-stack">
+    <ConsolePanel title="脚本计费政策" description="冻结金目标、重启最低额和倍率由管理员统一设置。">
       <a-alert v-if="policyError" type="error" show-icon :message="policyError" class="page-alert" />
       <a-form layout="vertical">
         <div class="form-grid">
@@ -230,15 +245,30 @@
         <a-button type="primary" :loading="savingPrice" :disabled="!activationPrice" :onClick="pageEntry.bind(saveActivationPrice)">保存激活码售价</a-button>
       </a-form>
     </ConsolePanel>
+    </div>
+
+    <div v-show="!isAdmin || adminTab === 'scripts'" role="tabpanel" class="script-admin-tab-stack">
+    <!-- 诉求 ②：这行绑定提示只属于用户侧「我的脚本」。
+         管理员视图（script-admin）是运维入口，提示他去绑手机/微信没有意义 ——
+         服务端也按同一判据放行（CreateScript 的 SkipOwnerBindingCheck）。 -->
+    <a-alert
+      v-if="!isAdmin"
+      type="info"
+      show-icon
+      class="page-alert"
+      message="创建脚本前须绑定手机号和微信"
+      description="冻结金模式可重复启动，每次使用新的运行令牌。每个激活码可运行一次，用完后可编辑脚本换码或改用冻结金。购买和兑换激活码不要求双绑定。"
+    />
 
     <ConsoleSummaryGrid v-if="listReady">
-      <a-card :bordered="false" class="summary-card"><a-statistic title="脚本数" :value="summary.total" /></a-card>
-      <a-card :bordered="false" class="summary-card"><a-statistic title="启用脚本" :value="summary.enabled" /></a-card>
+      <a-card :bordered="false" class="summary-card"><a-statistic title="脚本数" :value="summary.total ?? '—'" /></a-card>
+      <a-card :bordered="false" class="summary-card"><a-statistic title="启用脚本" :value="summary.enabled ?? '—'" /></a-card>
       <a-card :bordered="false" class="summary-card">
-        <a-statistic v-if="isAdmin" title="旧版预扣额" prefix="¥" :value="summary.reserved" :precision="6" />
+        <a-statistic v-if="isAdmin" title="旧版预扣额" :prefix="summary.reserved === null ? undefined : '¥'" :value="summary.reserved ?? '—'" :precision="6" />
         <a-statistic v-else title="当前冻结金额" :prefix="summary.escrowBalance === null ? undefined : '¥'" :value="summary.escrowBalance ?? '—'" :precision="6" />
       </a-card>
     </ConsoleSummaryGrid>
+    <p v-if="summaryError" class="hint" role="status">脚本统计暂时不可用。<a-button type="link" size="small" :onClick="pageEntry.bind(loadScriptSummary)">重试统计</a-button></p>
 
     <ConsolePanel title="脚本指令" :description="scopeDescription">
       <p v-if="loading" role="status">正在加载…</p>
@@ -255,16 +285,18 @@
         :key="'revoke-' + notice.scriptId + '-' + notice.reason"
         :type="scriptNoticeAlertType(notice.level)"
         show-icon
+        :closable="notice.reason === 'remote_destruct'"
         class="page-alert"
         :message="'脚本「' + notice.scriptName + '」：' + notice.message"
         :description="notice.hint"
+        @close="dismissRevokeNotice(notice)"
       />
       <ConsoleTableShell ref="scriptTableShell" label="脚本指令列表">
         <a-table bordered table-layout="fixed" :data-source="rows" :columns="columns" :loading="loading" :pagination="false"
           row-key="id" :show-header="isAdmin" :class="{ 'personal-scripts': !isAdmin }" :scroll="isAdmin ? { x: tableScrollX } : undefined">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name' || !isAdmin">
-              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag></div>
+              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag><a-tag v-if="isAdministrator && record.parameterSnapshot?.['script.ui.debugMode'] === true" color="volcano" data-script-debug-badge>调试模式</a-tag></div>
               <p v-if="isEscrowClosing(record)" data-escrow-settlement class="table-hint">{{ settlementHint(record) }}</p>
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
               <div v-if="!isAdmin" class="script-meta">
@@ -274,12 +306,12 @@
                 <span>更新于 {{ formatDateTime(record.updatedAt) }}</span>
               </div>
             </template>
-            <span v-else-if="column.key === 'owner'">{{ formatAdminUserIdentity(record.ownerName, record.ownerId) }}</span>
+            <UserEntityLink v-else-if="column.key === 'owner'" :user-id="record.ownerId" :username="record.ownerName" :clickable="isAdmin" />
             <template v-if="column.key === 'command'">
               <div class="command-cell">
                 <span v-if="record.agreementSigned === false" class="table-hint">考试模式协议未签收或已过期，无法启动。请新建脚本指令，重新签收当前协议。</span>
                 <template v-else-if="isOwnScript(record) || isAdmin">
-                  <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。</span>
+                  <span v-if="isScriptRunConsumed(record)" class="table-hint">一次性资格已使用（长、短命令共用）；不代表客户端已启动。<template v-if="isOwnScript(record)">本次运行结束后，可在「编辑」中换新激活码或改用冻结金。</template></span>
                   <div class="command-group" data-script-command-group="long">
                     <div class="command-group-header">
                       <strong class="command-group-title">{{ isAdmin ? '长命令' : '长地址' }}</strong>
@@ -315,7 +347,7 @@
                       :ps1="commandFor(record, 'short', 'ps1')" :hta="commandFor(record, 'short', 'hta')"
                       :busy="replacingLink"
                       :onCopyCommand="pageEntry.bind(copyCommand, record, 'short')" />
-                    <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
+                    <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization, true) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
                   </div>
                 </template>
               </div>
@@ -331,7 +363,7 @@
               <!-- 远程自毁（2026-12-06 用户需求）：「销毁使用该脚本url激活的客户端」。
                    用户原话的语义是销毁该脚本 URL 的全部在线客户端 —— 服务端按脚本
                    下发指令，客户端在下一次心跳收到后删除自身痕迹并退出。 -->
-              <a-popconfirm title="销毁使用该脚本激活的客户端？" description="在线客户端将在下一次心跳时删除自身痕迹并退出，无法撤销。" ok-text="销毁客户端" cancel-text="取消" :disabled="destroying || saving || deleting || isEscrowClosing(record)" :onConfirm="pageEntry.bind(handleDestroyClients, record)">
+              <a-popconfirm title="向使用该脚本激活的在线客户端发出自毁指令？" description="客户端只接受激活时绑定的源，收到后先隐藏面板再清理自身痕迹；执行结果以客户端实际状态为准，指令无法撤销。" ok-text="销毁客户端" cancel-text="取消" :disabled="destroying || saving || deleting || isEscrowClosing(record)" :onConfirm="pageEntry.bind(handleDestroyClients, record)">
                 <a-button type="link" danger style="padding: 0" data-script-destroy-row :disabled="destroying || saving || deleting || isEscrowClosing(record)">销毁客户端</a-button>
               </a-popconfirm>
               <a-popconfirm title="删除此脚本？" :description="record.billingMode === 'escrow' ? '删除后停止受理新请求，已受理请求结算完成后返还剩余冻结金。' : '删除成功后无法继续启动；一次性资格不会重新发放。'" ok-text="删除" cancel-text="取消" :onConfirm="pageEntry.bind(handleDelete, record)">
@@ -342,9 +374,11 @@
           <template #emptyText><a-empty v-if="listReady && !loading && !readError" description="暂无脚本指令" /></template>
         </a-table>
       </ConsoleTableShell>
+      <ConsolePageControls label="脚本指令分页" :page="listPage" :has-next="listHasNext" :busy="scriptListBusy()" :onChange="pageEntry.bind(turnScriptPage)" />
     </ConsolePanel>
+    </div>
 
-    <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="820px" wrap-class-name="script-editor-modal" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: !editing && !scriptSigned }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
+    <a-modal v-if="modalOpen" :key="editorKey" :open="modalOpen" :title="editing ? '编辑脚本指令' : '新建脚本指令'" width="820px" wrap-class-name="script-editor-modal" ok-text="保存" cancel-text="取消" :confirm-loading="saving" :ok-button-props="{ disabled: (!editing && !scriptSigned) || (form.renewing && (!form.confirmReuse || (form.billingMode === 'escrow' ? !escrowPolicy : !form.entitlementId))) }" :closable="!saving && !activationBusy" :mask-closable="!saving && !activationBusy" :keyboard="!saving && !activationBusy" :cancel-button-props="{ disabled: saving || activationBusy }" :onOk="editorEntry.bind(handleSubmit)" :onCancel="editorEntry.bind(closeModal)" :wrap-props="{ 'aria-modal': true }">
       <div ref="modalSurface" class="script-editor-surface" :onInputCapture="editorEntry.guardNative" :onChangeCapture="editorEntry.guardNative" :onClickCapture="editorEntry.guardNative" :onKeydownCapture="editorEntry.guardNative">
       <a-form layout="vertical" :model="form" :disabled="saving" class="script-editor-form">
         <section class="editor-section editor-section--identity">
@@ -442,12 +476,13 @@
                 :disabled="saving || initialInteractionState === 'loading'"
                 :onUpdate:checked="editorEntry.bind(setInteractionField, 'deepThinking')" />
             </div>
-            <div v-if="isAdministrator" class="editor-toggle-card">
+            <div v-if="isAdministrator" class="editor-toggle-card" data-script-debug-card>
               <div class="editor-toggle-card__body">
-                <label :for="fieldId('debugMode')" class="editor-toggle-card__title">调试模式</label>
-                <p class="hint">开启后，原 PowerShell 窗口或 HTA 调试控制台会显示调试输出；HTA 前置异常也会弹窗提示。启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
+                <label :for="fieldId('debugMode')" class="editor-toggle-card__title">调试模式（仅管理员可见）</label>
+                <p class="hint">仅管理员可见。开启后将忽略日志白名单过滤、脱敏省略及日志开关限制，上传客户端与页面的全部运行日志（含完整控制台输出、原始错误信息与完整调用堆栈），用于开发调试；同时在原 PowerShell 窗口或 HTA 调试控制台显示调试输出，启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
               </div>
               <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
+                :disabled="saving"
                 :onUpdate:checked="editorEntry.bind(setDebugMode)" />
             </div>
           </div>
@@ -457,22 +492,26 @@
           <header class="editor-section__head">
             <div>
               <h3 class="editor-section__title">脚本计费与运行</h3>
-              <p class="editor-section__desc">创建后不能切换计费模式。公网启动地址须使用 HTTPS。</p>
+              <p v-if="canRenew" class="editor-section__desc">原激活码已使用。请选择续用方式，或仅编辑脚本信息。请先退出正在运行的客户端。</p>
+              <p v-else-if="renewalCandidate" class="editor-section__desc">请更新服务端并刷新页面后再续用脚本。</p>
+              <p v-else class="editor-section__desc">激活码用完后，脚本所有者可换码或改用冻结金。公网启动地址须使用 HTTPS。</p>
             </div>
             <span class="editor-section__badge">计费与租约</span>
           </header>
-          <a-form-item label="计费模式" :html-for="fieldId('billingMode')">
+          <a-form-item :label="canRenew ? '续用方式' : '计费模式'" :html-for="fieldId('billingMode')">
+            <a-button v-if="canRenew && form.renewing" type="link" :disabled="activationBusy || saving" :onClick="editorEntry.bind(cancelRenewal)">取消续用，仅编辑脚本信息</a-button>
             <div :id="fieldId('billingMode')" class="editor-mode-cards" data-script-billing-mode>
               <button
                 type="button"
                 class="editor-mode-card"
                 :class="{ 'is-selected': form.billingMode === 'escrow' }"
                 :aria-pressed="form.billingMode === 'escrow'"
-                :disabled="editing || activationBusy || saving"
+                :data-script-renewal="canRenew ? 'escrow' : undefined"
+                :disabled="(editing && !canRenew) || activationBusy || saving"
                 @click="editorEntry.bind(setFormField, 'billingMode')('escrow')"
               >
                 <span class="editor-mode-card__head">
-                  <strong>冻结金模式</strong>
+                  <strong>{{ canRenew ? '改用冻结金' : '冻结金模式' }}</strong>
                   <span class="editor-mode-card__pill">可重复启动</span>
                 </span>
                 <span class="editor-mode-card__desc">按实际搜题消耗结算，关闭脚本后自动返还剩余冻结金。</span>
@@ -480,16 +519,17 @@
               <button
                 type="button"
                 class="editor-mode-card"
-                :class="{ 'is-selected': form.billingMode === 'activation_code' }"
-                :aria-pressed="form.billingMode === 'activation_code'"
-                :disabled="editing || activationBusy || saving"
+                :class="{ 'is-selected': activationSelected }"
+                :aria-pressed="activationSelected"
+                :data-script-renewal="canRenew ? 'activation_code' : undefined"
+                :disabled="(editing && !canRenew) || activationBusy || saving"
                 @click="editorEntry.bind(setFormField, 'billingMode')('activation_code')"
               >
                 <span class="editor-mode-card__head">
-                  <strong>一次性激活码</strong>
+                  <strong>{{ canRenew ? '换新激活码' : '一次性激活码' }}</strong>
                   <span class="editor-mode-card__pill">0 倍率计费</span>
                 </span>
-                <span class="editor-mode-card__desc">一条脚本只允许成功运行一次，答题倍率为 0，不冻结钱包余额。</span>
+                <span class="editor-mode-card__desc">每个激活码只能成功运行一次，长短命令共用这次资格，不冻结钱包余额。</span>
               </button>
               <div v-if="form.billingMode === 'legacy'" class="editor-mode-card is-selected is-readonly">
                 <span class="editor-mode-card__head">
@@ -503,7 +543,7 @@
           <template v-if="form.billingMode === 'escrow'">
             <div v-if="escrowPolicy" class="editor-policy-strip">
               <div class="editor-policy-metric">
-                <span>创建冻结</span>
+                <span>{{ form.renewing ? '续用冻结' : '创建冻结' }}</span>
                 <strong>¥{{ displayMicros(escrowPolicy.targetMicros) }}</strong>
               </div>
               <div class="editor-policy-metric">
@@ -515,7 +555,7 @@
                 <strong>{{ displayMicros(escrowPolicy.multiplierMicros) }}X</strong>
               </div>
             </div>
-            <p v-else class="editor-inline-banner editor-inline-banner--warn">冻结金政策未读取成功，请刷新后再创建。</p>
+            <p v-else class="editor-inline-banner editor-inline-banner--warn">冻结金政策未读取成功。<a-button size="small" :onClick="editorEntry.bind(loadBillingSettings)">重新读取</a-button></p>
             <div class="editor-toggle-card editor-toggle-card--compact">
               <div class="editor-toggle-card__body">
                 <label :for="fieldId('autoTopUp')" class="editor-toggle-card__title">再次启动时自动补足冻结金</label>
@@ -524,29 +564,41 @@
               <a-switch :id="fieldId('autoTopUp')" :checked="form.autoTopUp" :onUpdate:checked="editorEntry.bind(setFormField, 'autoTopUp')" />
             </div>
           </template>
-          <template v-if="form.billingMode === 'activation_code'">
+          <template v-if="activationSelected">
             <div class="editor-subpanel">
-              <p class="hint" style="margin-top: 0">一条脚本只允许成功运行一次，答题倍率为 0；不冻结钱包余额。</p>
-              <template v-if="!editing">
-                <p v-if="form.entitlementId" role="status" class="editor-inline-banner editor-inline-banner--ok">已兑换，待创建。<template v-if="activationFrozenUntil">请在 {{ formatDateTime(activationFrozenUntil) }} 前创建；超时后激活码恢复未使用。</template><template v-else>未创建的资格将在兑换 30 分钟后释放。</template></p>
+              <p class="hint" style="margin-top: 0">一次性激活码按 0 倍率计费。</p>
+              <template v-if="canRedeem">
+                <p v-if="form.entitlementId" role="status" class="editor-inline-banner editor-inline-banner--ok">
+                  <span>已兑换，待保存。<template v-if="activationFrozenUntil">请在 {{ formatDateTime(activationFrozenUntil) }} 前保存。</template>未绑定的资格将在兑换 30 分钟后释放。</span>
+                  <a-button size="small" :onClick="editorEntry.bind(clearActivationSelection)">更换激活码</a-button>
+                </p>
                 <template v-else>
                   <div class="editor-activation-actions">
                     <a-popconfirm title="确认从钱包购买一次性激活码？" description="按显示价格扣除钱包余额，购买后可在购买记录找回或分享给他人。" ok-text="确认" cancel-text="取消" :onConfirm="editorEntry.bind(buyActivationCode)">
                       <a-button :loading="purchasingCode" :disabled="!canBuyActivationCode">{{ activationPrice?.enabled ? '钱包购买 ¥' + activationPrice.price : '购买暂未开放' }}</a-button>
                     </a-popconfirm>
-                    <a-button :onClick="editorEntry.bind(openPurchases)">从购买记录选择</a-button>
+                    <a-button :disabled="activationBusy" :onClick="editorEntry.bind(openPurchases)">从购买记录选择</a-button>
                   </div>
                   <a-form-item label="激活码" :html-for="fieldId('activationCode')" class="editor-activation-input">
                     <div class="editor-activation-redeem-row">
                       <a-input :id="fieldId('activationCode')" :value="activationCode" autocomplete="off" :maxlength="68" :disabled="activationBusy || Boolean(purchasedCode)" :onUpdate:value="editorEntry.bind(setActivationCode)" placeholder="输入激活码" />
-                      <a-button type="primary" :loading="redeemingCode" :disabled="activationBusy || !activationCode" :onClick="editorEntry.bind(redeemActivationCode)">兑换创建资格</a-button>
+                      <a-button type="primary" :loading="redeemingCode" :disabled="activationBusy || !activationCode" :onClick="editorEntry.bind(redeemActivationCode)">{{ form.renewing ? '兑换续用资格' : '兑换创建资格' }}</a-button>
                     </div>
-                    <p v-if="purchasedCode" class="hint">本次购买的激活码已填入，可直接兑换；不会写入脚本参数。</p>
+                    <p v-if="purchasedCode" class="hint">激活码已填入，可直接兑换。<a-button size="small" type="link" :onClick="editorEntry.bind(clearActivationSelection)">更换激活码</a-button></p>
                   </a-form-item>
                 </template>
               </template>
             </div>
           </template>
+          <div v-if="form.renewing" class="editor-subpanel">
+            <strong>原长短命令将继续有效</strong>
+            <p class="hint">有效期内次数已用完的入口将各补 1 次，其他入口保留剩余次数。已过期的入口需手动续期，已撤销的入口不会恢复。</p>
+            <label class="editor-agreement-consent" :class="{ 'is-checked': form.confirmReuse }">
+              <input type="checkbox" data-script-confirm-reuse :checked="form.confirmReuse" :disabled="saving || activationBusy"
+                :onChange="editorEntry.bind(confirmReuse)" />
+              <span>我确认继续使用原地址，持有原命令的人仍可{{ form.billingMode === 'escrow' ? '消耗我的冻结金' : '使用新激活码的唯一一次运行资格' }}。</span>
+            </label>
+          </div>
           <div v-if="form.billingMode !== 'legacy'" class="editor-runtime-row">
             <a-form-item label="运行令牌有效期（分钟）" :html-for="fieldId('runDurationMinutes')" class="editor-runtime-duration">
               <div class="editor-duration-controls">
@@ -576,19 +628,19 @@
 
         <!-- 跳过手机号/微信绑定校验（2026-11-17 用户需求）。
              「仅管理员可见」：showSkipBindingButton 按**角色**判断（不是视图模式）。
-             只在新建时出现 —— 编辑已有脚本不涉及绑定门槛。 -->
-        <section v-if="showSkipBindingButton && !editing" class="editor-section editor-section--admin">
+             续用时仅在管理员的个人视图中提供此选项。 -->
+        <section v-if="canRequestSkipBinding" class="editor-section editor-section--admin">
           <header class="editor-section__head">
             <div>
               <h3 class="editor-section__title">管理员选项</h3>
-              <p class="editor-section__desc">仅管理员可见。用于在创建脚本时跳过手机号/微信绑定校验。</p>
+              <p class="editor-section__desc">仅管理员可见。用于在创建或续用脚本时跳过手机号和微信绑定校验。</p>
             </div>
             <span class="editor-section__badge editor-section__badge--warn">管理员专属</span>
           </header>
           <div class="editor-toggle-card editor-toggle-card--compact">
             <div class="editor-toggle-card__body">
               <label :for="fieldId('skipBinding')" class="editor-toggle-card__title">跳过绑定校验</label>
-              <p class="hint">开启后本次创建不校验该账号是否绑定手机号和微信。普通用户看不到此开关，服务端也会按角色拒绝非管理员传入的跳过请求。</p>
+              <p class="hint">开启后本次操作不校验该账号是否绑定手机号和微信。普通用户看不到此开关，服务端也会按角色拒绝非管理员传入的跳过请求。</p>
             </div>
             <a-popconfirm
               :title="buildSkipBindingConfirmText({ isAdmin: true }).title"
@@ -666,8 +718,23 @@
             <p class="short-address-preview" data-script-short-preview>完整地址：<code>{{ authorizationAddress || '填写后显示完整地址' }}</code></p>
             <p v-if="authorizationReservedError" class="form-error" role="alert">{{ authorizationReservedError }}</p>
           </template>
-          <a-alert v-if="replacingShort" type="warning" show-icon message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
+          <a-alert v-if="replacingShort" type="warning" show-icon class="replace-short-alert" message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
+          <a-alert v-if="replacingShortNoRemainingUses" type="warning" show-icon class="replace-no-uses-alert" data-script-replace-no-uses-alert
+            message="当前短地址已没有剩余使用次数（剩余 0 次）"
+            description="重新生成短地址不会增加使用次数，更换后仍无法启动。如需继续使用，请先在「短命令授权设置」中增加剩余可用次数或开启不限次数。">
+            <template v-if="selectedAuthorization?.status !== 'replacement_required'" #action>
+              <a-button size="small" type="primary" ghost data-script-switch-short-authorization
+                :disabled="authorizationBusy" :onClick="pageEntry.bind(switchReplaceToShortAuthorization)">去增加次数</a-button>
+            </template>
+          </a-alert>
           <template v-else>
+          <p v-if="sameShortAddress" class="hint">
+            <template v-if="preserveShortSchedule">
+              {{ selectedAuthorization?.status === 'expired' ? '短命令已过期，请重新设置有效期。' : '仅修改次数会保留原有效期和时段。' }}
+              <a-button type="link" size="small" data-script-reset-schedule :onClick="pageEntry.bind(changeShortSchedule)">重新设置有效期</a-button>
+            </template>
+            <template v-else>保存时将按下方设置更新有效期。</template>
+          </p>
           <a-form-item label="有效期" :html-for="fieldId('authorizationDurationMode')">
             <a-radio-group :id="fieldId('authorizationDurationMode')" class="authorization-mode-options" :value="shortAuthorizationForm.durationMode" :onUpdate:value="pageEntry.bind(setShortAuthorizationField, 'durationMode')" button-style="solid">
               <a-radio-button value="limited">限时</a-radio-button>
@@ -711,16 +778,27 @@
             </a-space>
             <p class="hint">从生效时开始计时，{{ shortAuthorizationMode === 'short' ? '最长 24 小时。' : '最长 365 天。' }}</p>
           </a-form-item>
-          <a-form-item label="可使用次数" :html-for="fieldId('authorizationMaxUses')">
+          <a-form-item v-if="shortAuthorizationMode === 'full'" label="可使用次数" :html-for="fieldId('authorizationMaxUses')">
             <a-input-number :id="fieldId('authorizationMaxUses')" :value="shortAuthorizationForm.maxUses" :onUpdate:value="pageEntry.bind(setShortAuthorizationField, 'maxUses')" :min="0" :max="1000000" :precision="0" />
             <p class="hint">0 表示不限次数。{{ shortAuthorizationForm.durationMode === 'windows' ? '所有时段共用此次数，不会随时段重置。' : '' }}服务端成功激活会话时计 1 次；签发、兑换票据和下载不计次。计次不代表客户端已启动。</p>
+          </a-form-item>
+          <a-form-item v-else label="剩余可用次数" :html-for="fieldId('remainingUses')">
+            <a-space wrap>
+              <a-input-number :id="fieldId('remainingUses')" data-script-remaining-uses :value="shortAuthorizationForm.unlimited ? null : shortAuthorizationForm.remainingUses"
+                :disabled="authorizationBusy || isScriptRunConsumed(shortAuthorizationRecord) || shortAuthorizationForm.unlimited"
+                :onUpdate:value="pageEntry.bind(setShortAuthorizationField, 'remainingUses')" :min="0" :max="1000000" :precision="0" placeholder="不限" />
+              <a-switch :id="fieldId('unlimitedUses')" data-script-unlimited-uses :checked="shortAuthorizationForm.unlimited"
+                :onUpdate:checked="pageEntry.bind(setShortAuthorizationField, 'unlimited')" />
+              <label :for="fieldId('unlimitedUses')">不限次数</label>
+            </a-space>
+            <p class="hint">0 表示已用完，填 3 表示还能用 3 次。{{ shortAuthorizationForm.durationMode === 'windows' ? '所有时段共用剩余次数。' : '' }}服务端成功激活会话时计 1 次，签发、兑换票据和下载不计次。计次不代表客户端已启动。</p>
           </a-form-item>
           </template>
           <p v-if="authorizationError" class="form-error" role="alert">{{ authorizationError }}</p>
         </a-form>
         <div v-if="selectedAuthorization" class="short-authorization-result">
           <a-tag :color="selectedAuthorization.status === 'active' ? 'green' : 'default'">{{ shortAuthorizationStatus(selectedAuthorization.status) }}</a-tag>
-          <p class="hint">{{ authorizationUsesText(selectedAuthorization) }}<template v-if="selectedAuthorization.windows?.length"> · 已设置 {{ selectedAuthorization.windows.length }} 个时段，共用次数</template><template v-else-if="selectedAuthorization.startsAt"> · 生效于 {{ formatDateTime(selectedAuthorization.startsAt) }}</template><template v-if="selectedAuthorization.expiresAt"> · 有效至 {{ formatDateTime(selectedAuthorization.expiresAt) }}</template><template v-else> · 永久有效</template></p>
+          <p class="hint">{{ authorizationUsesText(selectedAuthorization, shortAuthorizationMode === 'short') }}<template v-if="selectedAuthorization.windows?.length"> · 已设置 {{ selectedAuthorization.windows.length }} 个时段，共用次数</template><template v-else-if="selectedAuthorization.startsAt"> · 生效于 {{ formatDateTime(selectedAuthorization.startsAt) }}</template><template v-if="selectedAuthorization.expiresAt"> · 有效至 {{ formatDateTime(selectedAuthorization.expiresAt) }}</template><template v-else> · 永久有效</template></p>
           <ScriptCommandVariants v-if="!replacingShort && (selectedPS1Command || selectedHTACommand)"
             modal :admin="isAdmin" :kind="selectedCommandKind" :script-name="shortAuthorizationRecord.name"
             :ps1="selectedPS1Command" :hta="selectedHTACommand" :busy="authorizationBusy"
@@ -733,14 +811,18 @@
             <a-button :disabled="!selectedAuthorizationFormat || isScriptRunConsumed(shortAuthorizationRecord)" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, shortAuthorizationRecord, 'short')">随机重新生成</a-button>
             <a-button type="primary" :disabled="!authorizationAddress || authorizationAddress === selectedAuthorization?.address || !!authorizationReservedError || isScriptRunConsumed(shortAuthorizationRecord)" :loading="replacingLink" :onClick="pageEntry.bind(replaceLink, shortAuthorizationRecord, 'short', true)">更换为填写的地址</a-button>
           </template>
-          <a-button v-else type="primary" :disabled="isScriptRunConsumed(shortAuthorizationRecord)" :loading="shortAuthorizationBusy" :onClick="pageEntry.bind(saveShortAuthorization, true)">{{ ['active', 'scheduled', 'paused'].includes(selectedAuthorization?.status) ? '更新授权' : shortAuthorizationMode === 'short' ? '生成短命令' : '启用授权' }}</a-button>
+          <a-button v-else type="primary" :disabled="isScriptRunConsumed(shortAuthorizationRecord)" :loading="shortAuthorizationBusy" :onClick="pageEntry.bind(saveShortAuthorization, true)">{{ sameShortAddress || ['active', 'scheduled', 'paused'].includes(selectedAuthorization?.status) ? '更新授权' : shortAuthorizationMode === 'short' ? '生成短命令' : '启用授权' }}</a-button>
         </a-space>
       </div>
     </a-modal>
-    <ScriptActivationPurchases v-if="purchasesOpen" :key="principal()" :can-use="canAct" @close="purchasesOpen = false" @use="usePurchasedCode" />
+    <ScriptActivationPurchases v-if="purchasesOpen" :key="principal()" :can-use="canAct" :renewing="form.renewing" @close="purchasesOpen = false" @use="usePurchasedCode" />
     <FirmwareUpdateModal
       :open="firmwareModalOpen && canUse()"
       :scripts="firmwareScripts"
+      :page="listPage"
+      :has-next="listHasNext"
+      :list-busy="loading"
+      :onChangePage="pageEntry.bind(turnScriptPage)"
       @close="closeFirmwareUpdate"
     />
     <a-modal v-if="activeCloseConfirmation" :open="true" title="客户端正在运行，仍要关闭脚本？" ok-text="确认关闭" cancel-text="取消" :ok-button-props="{ danger: true }" :mask-closable="false" :onOk="pageEntry.bind(confirmActiveScriptClose)" :onCancel="pageEntry.bind(cancelActiveScriptClose)" :wrap-props="{ 'aria-modal': true }">
@@ -753,17 +835,18 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { Collapse as ACollapse, CollapsePanel as ACollapsePanel, message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import { isWebAgreementRelease } from '@/api/WebAgreementApi'
-import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
-import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord, normalizeScriptRows } from '@/utils/scriptManagementHelpers.mjs'
-import { collectScriptRevokeNotices, scriptNoticeAlertType } from '@/utils/scriptRevokeNotice.mjs'
+import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptsSummary, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
+import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord } from '@/utils/scriptManagementHelpers.mjs'
+import { CONSOLE_LIST_PAGE_SIZE, readConsoleListPage } from '@/utils/consoleListPage.mjs'
+import { collectScriptRevokeNotices, filterDismissedScriptNotices, scriptNoticeAlertType, scriptNoticeIdentity } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
-import { parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
+import { normalizeScriptServerAddress, parseScriptDomainFormat, buildScriptDomainFromFormat, splitScriptDomainForFormat, isBuiltinScriptHostReserved } from '@/utils/scriptDomainFormats.mjs'
 import { validateScriptAuthorizationWindows } from '@/utils/scriptAuthorizationWindows.mjs'
 import { describeScriptAdminAction, describeScriptUploadGate, validateScriptUploadFile } from '@/utils/scriptUploadGate.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
@@ -772,12 +855,26 @@ import ScriptCommandVariants from './ScriptCommandVariants.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
 import FirmwareUpdateModal from './FirmwareUpdateModal.vue'
+import ConsolePageControls from '@/components/ConsolePageControls.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
 import { buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 defineOptions({ name: 'ScriptManagement' })
 
 const route = useRoute()
+const { activeTab: adminTab, setActiveTab: setAdminTab } = useQuerySyncedTab({
+  validTabs: ['scripts', 'client', 'domains', 'billing'],
+  defaultTab: 'scripts',
+})
+const adminTabs = [
+  { key: 'scripts', label: '脚本列表' },
+  { key: 'client', label: '客户端与默认交互' },
+  { key: 'domains', label: '域名与授权策略' },
+  { key: 'billing', label: '计费政策' },
+]
 
 // ── 为什么不能用 route.path === mountedPath 做授权判据（2026-11-14 实测缺陷）──────
 //
@@ -825,9 +922,12 @@ const replaceActiveShort = ref(false)
 const replacingShort = computed(() => shortAuthorizationMode.value === 'short'
   && (replaceActiveShort.value || shortAuthorizationRecord.value?.shortAuthorization?.status === 'replacement_required'))
 const selectedAuthorization = computed(() => shortAuthorizationRecord.value?.[shortAuthorizationMode.value === 'full' ? 'launcherAuthorization' : 'shortAuthorization'])
+const replacingShortNoRemainingUses = computed(() => replacingShort.value
+  && !isScriptRunConsumed(shortAuthorizationRecord.value)
+  && shortAuthorizationNoRemainingUses(selectedAuthorization.value))
 let authorizationWindowKey = 0
 const emptyAuthorizationWindow = () => ({ key: ++authorizationWindowKey, startsAt: '', expiresAt: '' })
-const emptyAuthorizationForm = () => ({ address: '', domainFormat: '', slot: '', durationMode: 'limited', durationMinutes: 5, startMode: 'immediate', startsAt: '', maxUses: 1, windows: [emptyAuthorizationWindow()] })
+const emptyAuthorizationForm = () => ({ address: '', domainFormat: '', slot: '', durationMode: 'limited', durationMinutes: 5, startMode: 'immediate', startsAt: '', maxUses: 0, remainingUses: 1, unlimited: false, windows: [emptyAuthorizationWindow()] })
 const shortAuthorizationForm = reactive(emptyAuthorizationForm())
 const authorizationError = ref('')
 const DEFAULT_RESERVED_SHORT_PREFIXES = Object.freeze(['api', 'adapter-service', 'sqp', 'health', 'healthz', 'readyz', 'metrics', 'assets', 'static', 'dist', 'css', 'js', 'img', 'fonts', 'adapter', 'favicon.ico', 'index.html', 'theme-init.js'])
@@ -836,6 +936,11 @@ const authorizationAddress = computed(() => {
   if (selectedAuthorizationFormat.value) return normalizeShortAuthorizationAddress(buildScriptDomainFromFormat(selectedAuthorizationFormat.value, shortAuthorizationForm.slot))
   return ''
 })
+const shortScheduleEdited = ref(false)
+let shortBasis
+const sameShortAddress = computed(() => shortAuthorizationMode.value === 'short' && Boolean(authorizationAddress.value)
+  && authorizationAddress.value === normalizeShortAuthorizationAddress(selectedAuthorization.value?.address))
+const preserveShortSchedule = computed(() => sameShortAddress.value && !shortScheduleEdited.value)
 const allowFullNeverExpire = ref(true), allowShortNeverExpire = ref(false), allowHtaHttp = ref(false)
 const savedExpiryPolicy = ref('true:false:false')
 const savedAllowHtaHttp = ref(false)
@@ -896,6 +1001,9 @@ const routeViewMode = computed(() => {
 const isAdministrator = computed(() => isAdminUser(currentUser.value))
 const isAdmin = computed(() => routeViewMode.value !== 'self' && isAdministrator.value)
 const rows = ref([])
+const listPage = ref(1)
+const listHasNext = ref(false)
+let listAbort
 const firmwareScripts = computed(() => rows.value.map(record => ({
   id: record.id,
   name: record.name,
@@ -920,7 +1028,33 @@ const hasClosingScripts = computed(() => rows.value.some(row => isEscrowClosing(
 //   1. 撤销状态本来就随列表一起返回（后端 revokeNotice 字段），再查一次会不一致；
 //   2. rows 刷新时通知自动跟着更新，不需要额外维护失效逻辑。
 // warning 排在 info 前的排序由 collectScriptRevokeNotices 负责（见其单测）。
-const revokeNotices = computed(() => collectScriptRevokeNotices(rows.value))
+const SCRIPT_NOTICE_DISMISSED_KEY = 'dsh.scriptManagement.dismissedRevokeNotices.v1'
+function readDismissedNoticeKeys() {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SCRIPT_NOTICE_DISMISSED_KEY) || '[]')
+    return Array.isArray(parsed) ? parsed.filter(key => typeof key === 'string').slice(-200) : []
+  } catch {
+    return []
+  }
+}
+const dismissedNoticeKeys = reactive(new Set(readDismissedNoticeKeys()))
+function persistDismissedNoticeKeys() {
+  try {
+    window.localStorage.setItem(SCRIPT_NOTICE_DISMISSED_KEY, JSON.stringify([...dismissedNoticeKeys].slice(-200)))
+  } catch {
+    // 存储不可用时仍保留本次页面内的关闭效果。
+  }
+}
+function dismissRevokeNotice(notice) {
+  const key = scriptNoticeIdentity(notice)
+  if (!key) return
+  dismissedNoticeKeys.add(key)
+  persistDismissedNoticeKeys()
+}
+const revokeNotices = computed(() => filterDismissedScriptNotices(
+  collectScriptRevokeNotices(rows.value),
+  dismissedNoticeKeys,
+))
 const loading = ref(false)
 const uploading = ref(false)
 const uploadVersion = ref('')
@@ -936,7 +1070,7 @@ const modalOpen = ref(false)
 const editing = ref(false)
 // 「跳过手机号/微信绑定校验」按钮的勾选状态（2026-11-17 用户需求）。
 //
-// 只影响**新建**：编辑已有脚本不涉及绑定门槛，所以按钮也只在新建时显示。
+// 新建与明确续用需要校验绑定，普通编辑不触发。
 // 默认 false —— 忘记初始化时必须保持门槛生效，不能因为「没读到」而放行。
 const skipBindingCheck = ref(false)
 // 按钮可见性：仅管理员。
@@ -947,7 +1081,17 @@ const skipBindingCheck = ref(false)
 // （用户在「我的脚本」里创建自己的脚本时被绑定门槛拦住）。
 // 用错会表现为「按钮在别的视图里有、在自己要用的视图里消失」。
 const showSkipBindingButton = computed(() => shouldShowSkipBindingButton({ isAdmin: isAdminUser(currentUser.value) }))
-const summary = reactive({ total: 0, enabled: 0, reserved: 0, escrowBalance: null })
+const summary = reactive({ total: null, enabled: null, reserved: null, escrowBalance: null })
+const summaryError = ref(false)
+let summaryTicket = 0
+let summaryAbort
+const serverAddress = ref(''), savedServerAddress = ref('')
+const normalizedServerAddress = computed(() => normalizeScriptServerAddress(serverAddress.value))
+const serverAddressError = computed(() => {
+  if (normalizedServerAddress.value === null) return '请填写域名或 IP，可带端口，不含路径、凭据、通配符或查询参数。公网地址须使用 HTTPS。'
+  if (!normalizedServerAddress.value && savedServerAddress.value) return '已设置的长地址服务器地址不能为空。'
+  return ''
+})
 const domainText = ref('')
 const reservedSiteHosts = ref([])
 const fallbackAllowed = ref(false)
@@ -959,9 +1103,11 @@ const domainError = ref('')
 // 保存按钮的 dirty 判据：只有内容真的变了才允许保存，避免「点了一下但什么都没改」的无效往返。
 const domainSavedText = ref('')
 const deniedDomainSavedText = ref('')
-const domainDirty = computed(() => domainText.value.trim() !== domainSavedText.value.trim()
+const domainDirty = computed(() => normalizedServerAddress.value !== savedServerAddress.value
+  || domainText.value.trim() !== domainSavedText.value.trim()
   || deniedDomainText.value.trim() !== deniedDomainSavedText.value.trim()
   || savedExpiryPolicy.value !== `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}:${allowHtaHttp.value}`)
+const canSaveDomainSettings = computed(() => domainReady.value && !domainSaving.value && domainDirty.value && !serverAddressError.value)
 // Only short addresses use the administrator's templates.
 const domainFormats = ref([])
 const scriptAdminAction = describeScriptAdminAction()
@@ -980,10 +1126,10 @@ const currentNativeVersion = computed(() => nativeVersions.value.find((item) => 
 const visibleUploads = computed(() => nativeVersions.value.filter(item => item.uploadHistoryHidden !== true && !removedUploadIds.has(item.id)))
 const previousNativeVersions = computed(() => visibleUploads.value.filter((item) => item.isCurrent === false).slice(0, 2))
 const uploadRecordColumns = [
-  { title: '版本号', dataIndex: 'version' },
-  { title: '上传时间', dataIndex: 'uploadedAt' },
-  { title: '上传用户', dataIndex: 'uploader' },
-  { title: '操作', key: 'operation' },
+  { title: '版本号', dataIndex: 'version', width: 130 },
+  { title: '上传时间', dataIndex: 'uploadedAt', width: 170 },
+  { title: '上传用户', dataIndex: 'uploader', width: 180 },
+  { title: '操作', key: 'operation', width: 72 },
 ]
 const uploadRecordRows = computed(() => visibleUploads.value.map(release => ({
   id: release.id,
@@ -1012,12 +1158,21 @@ const authorizationReservedError = computed(() => {
   return prefix && reservedShortPrefixes.value.includes(prefix) ? `路径首段“${prefix}”为系统保留路径，请更换后再保存。` : ''
 })
 let purchaseIntentKey = '', purchaseIntentQuote = ''
-const canBuyActivationCode = computed(() => modalOpen.value && !editing.value && form.billingMode === 'activation_code'
+const emptyForm = () => ({ id: undefined, name: '', enabled: true, parameterSnapshot: {}, interactionChanged: false, manualAnswerCountEdited: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, renewing: false, confirmReuse: false, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false })
+const form = reactive(emptyForm())
+const editingRecord = shallowRef(null)
+const renewalCandidate = computed(() => editing.value && editingRecord.value && isOwnScript(editingRecord.value)
+  && isScriptRunConsumed(editingRecord.value) && editingRecord.value.agreementSigned !== false)
+const canRenew = computed(() => renewalCandidate.value && editingRecord.value.shortRemainingSupported === true && Boolean(editingRecord.value.linkRevision))
+const activationSelected = computed(() => form.billingMode === 'activation_code' && (!canRenew.value || form.renewing))
+const canRedeem = computed(() => activationSelected.value && (!editing.value || (canRenew.value && form.renewing)))
+const canRequestSkipBinding = computed(() => showSkipBindingButton.value && (!editing.value || (form.renewing && !isAdmin.value)))
+const canBuyActivationCode = computed(() => modalOpen.value && canRedeem.value
   && !saving.value && !activationBusy.value && !purchasedCode.value && !form.entitlementId
   && (purchaseUncertain.value || activationPrice.value?.enabled === true))
-
-const emptyForm = () => ({ id: undefined, name: '', enabled: true, parameterSnapshot: {}, interactionChanged: false, manualAnswerCountEdited: false, debugMode: false, ...scriptInteractionFromParameters(), billingMode: 'escrow', entitlementId: undefined, autoTopUp: false, runDurationMinutes: 150, notifyOnDenied: false })
-const form = reactive(emptyForm())
+watch(escrowPolicy, () => {
+  if (form.renewing && form.billingMode === 'escrow') form.confirmReuse = false
+})
 const initialInteractionState = ref('')
 const adminInteraction = ref(scriptInteractionFromParameters())
 const adminInteractionSaved = shallowRef(null)
@@ -1028,17 +1183,17 @@ const panelShortcutHint = '录制组合键时先按修饰键，再按主键。�
 const interactionFields = [...baseInteractionFields, 'manualAnswerCount', 'deepThinking']
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))
-const managedInteraction = computed(() => !editing.value || form.interactionChanged ||
-  (isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true)))
+const interactionDirty = computed(() => !editing.value || form.interactionChanged)
+const debugModeChanged = computed(() => isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true))
+const managedInteraction = computed(() => interactionDirty.value || debugModeChanged.value)
 const parameters = computed(() => {
-  const snapshot = managedInteraction.value && form.answerMode
+  const snapshot = interactionDirty.value && form.answerMode
     ? buildScriptInteractionParameters(form.parameterSnapshot, form, {
         preserveLegacyManualAnswerCount: Boolean(editing.value) && !form.manualAnswerCountEdited,
       }) : form.parameterSnapshot
   return isAdministrator.value ? buildScriptDebugParameters(snapshot, form.debugMode) : snapshot
 })
 const draft = useUnsavedDraft(form, { focusTriggerAfterClose: false })
-const editingRecord = computed(() => editing.value ? rows.value.find(item => item.id === form.id) : null)
 const scopeDescription = computed(() => isAdmin.value ? '当前显示全部用户的脚本；删除和编辑仍由服务端校验权限。' : '当前只显示自己的脚本。')
 // Keep a complete address and its actions visible when this column is
 // scrolled into view, even with a narrow viewport or a docked sidebar.
@@ -1072,7 +1227,9 @@ function resetForm(record) {
   const fields = emptyForm()
   if (record) {
     const normalized = normalizeScriptRecord(record)
-    for (const name of Object.keys(fields)) if (Object.hasOwn(normalized, name)) fields[name] = normalized[name]
+    for (const name of Object.keys(fields)) {
+      if (!['renewing', 'confirmReuse', 'entitlementId'].includes(name) && Object.hasOwn(normalized, name)) fields[name] = normalized[name]
+    }
     fields.billingMode = ['escrow', 'activation_code'].includes(normalized.billingMode) ? normalized.billingMode : 'legacy'
     Object.assign(fields, scriptInteractionFromParameters(fields.parameterSnapshot, {
       defaultManualAnswerCount: fields.billingMode === 'legacy' ? 4 : 1,
@@ -1182,17 +1339,47 @@ function loadAdminInteraction() { return transferAdminInteraction(false) }
 function saveAdminInteraction() { return transferAdminInteraction(true) }
 
 function setFormField(name, value) {
-  if (!editorEntry.value.isCurrent() || saving.value || !Object.hasOwn(form, name) || name === 'entitlementId') return
+  if (!editorEntry.value.isCurrent() || saving.value || !Object.hasOwn(form, name) || ['renewing', 'confirmReuse', 'entitlementId'].includes(name)) return
   if (name === 'billingMode') {
-    if (editing.value || activationBusy.value || !['escrow', 'activation_code'].includes(value)) return
+    if ((editing.value && !canRenew.value) || activationBusy.value || !['escrow', 'activation_code'].includes(value)) return
+    if (editing.value) {
+      form.renewing = true
+      form.confirmReuse = false
+      saveError.value = ''
+    }
   }
   form[name] = value
+}
+function confirmReuse(event) {
+  if (canRenew.value && form.renewing && !saving.value && !activationBusy.value) form.confirmReuse = event.target.checked
+}
+function cancelRenewal() {
+  if (!canRenew.value || saving.value || activationBusy.value) return
+  form.billingMode = 'activation_code'
+  form.renewing = form.confirmReuse = false
+  resetSkipBinding()
+  saveError.value = ''
+}
+function clearActivationSelection() {
+  if (!canRedeem.value || saving.value || activationBusy.value) return
+  form.entitlementId = undefined
+  form.confirmReuse = false
+  activationCode.value = ''
+  purchasedCode.value = false
+  activationFrozenUntil.value = null
+  saveError.value = ''
 }
 function setUploadVersion(value) {
   if (isAdmin.value && !uploading.value && value !== uploadVersion.value) {
     uploadVersion.value = value
     uploadError.value = ''
   }
+}
+function setServerAddress(value) {
+  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value) return
+  domainRevision++
+  serverAddress.value = value
+  domainError.value = ''
 }
 function setDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; domainText.value = value } }
 function setDeniedDomainText(value) { if (canAct() && isAdmin.value && !domainSaving.value) { domainRevision++; deniedDomainText.value = value } }
@@ -1244,6 +1431,7 @@ function setScriptSignature(event) {
 function startEditor(record) {
   if (!canAct() || modalOpen.value || saving.value || deleting.value || activeCloseConfirmation.value || isEscrowClosing(record)) return
   editing.value = Boolean(record)
+  editingRecord.value = record ? { ...record } : null
   resetForm(record)
   if (!record) form.answerMode = ''
   draft.savedConfigSnapshot.value = draft.currentConfigSnapshot.value
@@ -1256,14 +1444,17 @@ function openCreate() { startEditor() }
 function openPurchases() { if (canAct()) purchasesOpen.value = true }
 function usePurchasedCode(code) {
   if (!canAct() || !isRedeemableScriptCode(code) || saving.value || activationBusy.value) return
+  if (editing.value && !canRedeem.value) return
   purchasesOpen.value = false
   if (!modalOpen.value) startEditor()
-  if (editing.value) return
+  if (!editorEntry.value.isCurrent()) return
+  form.confirmReuse = false
   form.billingMode = 'activation_code'; form.entitlementId = undefined
   activationCode.value = code; purchasedCode.value = true; activationFrozenUntil.value = null
 }
 function openEdit(record) { if (rows.value.includes(record)) startEditor(record) }
 function retireEditor() {
+  editingRecord.value = null
   scriptAgreement.value = null; scriptSigned.value = false; agreementLoading.value = false
   hidePrivate(modalSurface.value)
   activationCode.value = ''; purchasedCode.value = false; purchaseUncertain.value = false; purchaseIntentKey = ''; purchaseIntentQuote = ''
@@ -1285,11 +1476,25 @@ async function closeModal() {
   if (await draft.requestRouteLeave({ path: route.path }) && owns()) retireEditor()
 }
 
-function extractSummary(response, dataRows) {
-  const source = response?.data?.summary || {}
-  summary.total = Number(source.total ?? dataRows.length) || 0
-  summary.enabled = Number(source.enabled ?? dataRows.filter((row) => row.enabled).length) || 0
-  summary.reserved = Number(source.reserved ?? source.reservedAmount ?? dataRows.reduce((sum, row) => sum + row.reservedFee, 0)) || 0
+async function loadScriptSummary() {
+  if (!canAct()) return
+  const owns = captureOwner(), ticket = ++summaryTicket
+  const current = () => owns() && ticket === summaryTicket
+  summaryAbort?.abort()
+  summaryAbort = new AbortController()
+  summaryError.value = false
+  try {
+    const response = await getScriptsSummary(buildScriptListParams(isAdmin.value), summaryAbort.signal)
+    if (!current()) return
+    const source = response?.status === 200 ? response.data : null
+    if (!source || !['total', 'enabled', 'reserved'].every(key => Number.isFinite(source[key]))) {
+      summaryError.value = true
+      return
+    }
+    Object.assign(summary, { total: source.total, enabled: source.enabled, reserved: source.reserved })
+  } catch {
+    if (current()) summaryError.value = true
+  }
 }
 
 async function loadFrozenAmount(ownerId, current) {
@@ -1324,43 +1529,76 @@ function scheduleClosingPoll() {
   }, 5000)
 }
 
-async function loadScripts({ quiet = false } = {}) {
+function setScriptPage(page) {
+  listAbort?.abort()
+  listPage.value = page
+  listHasNext.value = false
+  rows.value = []
+}
+
+function turnScriptPage(page) {
+  if (!canAct() || scriptListBusy() || page < 1 || (page > listPage.value && !listHasNext.value)) return
+  setScriptPage(page)
+  return loadScripts({ refreshSummary: false })
+}
+
+async function loadScripts({ quiet = false, refreshSummary = !quiet, retreatOnEmpty = quiet } = {}) {
   if (!canAct()) return
   const owns = captureOwner(), ticket = ++readTicket
   const scope = buildScriptListParams(isAdmin.value)
+  const page = listPage.value
+  listAbort?.abort()
+  listAbort = new AbortController()
+  const { signal } = listAbort
   const current = () => owns() && ticket === readTicket && (!quiet || !scriptListBusy())
   if (!quiet) {
     loading.value = true; readError.value = ''
-    summary.escrowBalance = null
-    if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
+    if (refreshSummary && !isAdmin.value) {
+      summary.escrowBalance = null
+      void loadFrozenAmount(String(currentUser.value.id), current)
+    }
   }
   try {
-    const response = await getScripts(scope)
+    const response = await getScripts({ ...scope, page, pageSize: CONSOLE_LIST_PAGE_SIZE }, signal)
     if (!current()) return
-    const data = response?.data
     // A malformed success response (for example from an upstream proxy)
     // must not be mistaken for an authoritative empty list.
-    if (response?.status !== 200 || !Array.isArray(Array.isArray(data) ? data : data?.items ?? data?.records ?? data?.rows)) {
+    const result = response?.status === 200 ? readConsoleListPage(response.data, page, CONSOLE_LIST_PAGE_SIZE) : null
+    if (!result) {
       if (!quiet) readError.value = response?.status === 403 ? '无权限查看脚本列表。请核对当前账号。' : '加载脚本列表失败，请重试。'
       return
     }
-    const normalized = normalizeScriptRows(response)
+    if (retreatOnEmpty && !result.items.length && page > 1) {
+      setScriptPage(page - 1)
+      return loadScripts({ refreshSummary: refreshSummary || quiet })
+    }
+    const normalized = result.items.map(normalizeScriptRecord)
     if (quiet) {
       if (!normalized.every(row => Number.isSafeInteger(Number(row.id)) && Number(row.id) > 0)) return
       const existing = new Map(rows.value.map(row => [row.id, row]))
+      const summaryMayHaveChanged = normalized.length !== existing.size || normalized.some(row => {
+        const before = existing.get(row.id)
+        return !before || before.enabled !== row.enabled || before.reservedFee !== row.reservedFee
+      })
       rows.value = normalized.map(row => {
         const before = existing.get(row.id)
         return before && JSON.stringify(before) === JSON.stringify(row) ? before : row
       })
+      if (summaryMayHaveChanged) void loadScriptSummary()
       if (!isAdmin.value) void loadFrozenAmount(String(currentUser.value.id), current)
     } else rows.value = normalized
+    listHasNext.value = result.hasNext
     readError.value = ''
-    extractSummary(response, normalized)
     listReady.value = true
   } catch {
     if (!quiet && current()) readError.value = '加载脚本列表失败，请重试。'
   } finally {
-    if (!quiet && current()) loading.value = false
+    if (!quiet && current()) {
+      loading.value = false
+      if (refreshSummary) {
+        void loadScriptSummary()
+      }
+    }
   }
 }
 
@@ -1437,7 +1675,7 @@ function secureIntentKey(prefix) {
 function createRetryKey(payload) {
   const signature = JSON.stringify(payload)
   if (retry?.signature === signature) return retry.key
-  const key = secureIntentKey('script-create-')
+  const key = secureIntentKey(payload.renewal ? 'script-renew-' : 'script-create-')
   retry = { signature, key }
   return key
 }
@@ -1445,7 +1683,7 @@ function scriptErrorCode(error) {
   return String(error?.response?.data?.code || error?.data?.code || '')
 }
 function setActivationCode(value) {
-  if (!editorEntry.value.isCurrent() || editing.value || activationBusy.value || purchasedCode.value || form.billingMode !== 'activation_code') return
+  if (!editorEntry.value.isCurrent() || !canRedeem.value || saving.value || activationBusy.value || purchasedCode.value || form.entitlementId) return
   activationCode.value = String(value ?? '').slice(0, 68)
 }
 function showActivationPurchaseFailure(error) {
@@ -1482,7 +1720,7 @@ async function buyActivationCode() {
     }
     clearScriptPurchaseIntent(currentUser.value?.id)
     activationCode.value = code; purchasedCode.value = true; purchaseUncertain.value = false; purchaseIntentKey = ''; purchaseIntentQuote = ''
-    message.success('购买成功，请兑换创建资格。')
+    message.success(form.renewing ? '购买成功，请兑换续用资格。' : '购买成功，请兑换创建资格。')
   } catch (error) {
     if (owns()) showActivationPurchaseFailure(error)
   } finally {
@@ -1491,7 +1729,7 @@ async function buyActivationCode() {
 }
 async function redeemActivationCode() {
   const owns = editorEntry.value.isCurrent, code = activationCode.value.trim()
-  if (!owns() || editing.value || form.billingMode !== 'activation_code' || saving.value || activationBusy.value || form.entitlementId) return
+  if (!owns() || !canRedeem.value || saving.value || activationBusy.value || form.entitlementId) return
   if (!isRedeemableScriptCode(code)) return message.warning('请输入有效激活码。')
   redeemingCode.value = true
   try {
@@ -1499,11 +1737,11 @@ async function redeemActivationCode() {
     if (!owns()) return
     const id = Number(response?.data?.id)
     if (response?.status !== 200 || !Number.isSafeInteger(id) || id <= 0 || response?.data?.scriptId) {
-      message.error('未取得可用的创建资格，请确认激活码状态。'); return
+      message.error('未取得可用资格，请确认激活码状态。'); return
     }
     form.entitlementId = id; activationCode.value = ''; purchasedCode.value = false
     activationFrozenUntil.value = response.data.frozenUntil || null
-    message.success('已兑换一次脚本创建资格。')
+    message.success(form.renewing ? '已兑换新资格，保存后生效。' : '已兑换一次脚本创建资格。')
   } catch {
     if (owns()) message.error('兑换未完成，请核对激活码或重试。')
   } finally {
@@ -1522,7 +1760,7 @@ function scriptBillingText(record) {
 // 点击瞬间就翻转，确认弹窗还没出现状态就已经变了。放在 popconfirm 的
 // onConfirm 里，语义是「确认后才生效」，与用户的心理模型一致。
 function confirmSkipBinding() {
-  if (!editorEntry.value.isCurrent()) return
+  if (!editorEntry.value.isCurrent() || !canRequestSkipBinding.value || saving.value) return
   skipBindingCheck.value = true
 }
 
@@ -1550,6 +1788,10 @@ const scriptSaveMessages = new Map([
   ['SCRIPT_IDEMPOTENCY_PENDING', '上一次保存正在处理，请稍后刷新列表核对。'],
   ['SCRIPT_IDEMPOTENCY_CONFLICT', '保存请求与上一次提交不一致，请刷新列表核对后重试。'],
   ['SCRIPT_ESCROW_CLOSE_PENDING', '脚本正在关闭结算，请稍后刷新列表。'],
+  ['SCRIPT_RENEWAL_BUSY', '客户端仍在运行，请先退出客户端，再重试续用。'],
+  ['SCRIPT_RENEWAL_STALE', '脚本授权或资格已变化，请刷新列表后重新编辑。'],
+  ['SCRIPT_RENEWAL_POLICY_CHANGED', '冻结金政策已变化，请核对最新金额并重新确认。'],
+  ['SCRIPT_RENEWAL_CONFIRM_REQUIRED', '请确认原命令的持有人可以继续使用本次额度。'],
   ['SCRIPT_LAUNCHER_HTTPS_REQUIRED', '请使用 HTTPS 打开此页面后重试。'],
 ])
 
@@ -1558,6 +1800,17 @@ function describeScriptSaveFailure(error, isEditing) {
   const response = error?.response ?? error
   const { status, data } = response ?? {}
   if (Number.isInteger(status) && status >= 400 && status < 500) {
+    if (form.renewing) {
+      if (data?.code === 'SCRIPT_ACTIVATION_UNAVAILABLE') return '新激活码已使用或资格过期，请更换激活码后重新兑换。'
+      if (data?.code === 'SCRIPT_AGREEMENT_REQUIRED') return '脚本协议已失效，请按当前协议重新创建脚本。'
+      if (data?.code === 'SCRIPT_BINDINGS_REQUIRED') return canRequestSkipBinding.value
+        ? '续用前请绑定手机号和微信，或在「管理员选项」中跳过本次校验。' : '续用前请绑定手机号和微信。'
+      if (data?.code === 'SCRIPT_RENEWAL_POLICY_CHANGED') {
+        form.confirmReuse = false
+        escrowPolicy.value = null
+        void loadBillingSettings()
+      }
+    }
     if (!isEditing && status === 403 && data?.code === 'SCRIPT_BINDINGS_REQUIRED') {
       return showSkipBindingButton.value
         ? '创建脚本前请绑定手机号和微信，或在「管理员选项」中跳过本次校验。'
@@ -1581,16 +1834,16 @@ async function handleSubmit() {
   saveError.value = ''
   if (initialInteractionState.value === 'loading') return message.warning('正在读取管理员预置，请稍候。')
   if (!form.answerMode) return message.warning('请先选择答题模式。')
-  if (managedInteraction.value) {
+  if (interactionDirty.value) {
     const error = validateScriptInteraction(form)
     if (error) return message.warning(error)
   }
-  // 跳过绑定校验（2026-11-17）：只在新建时生效。
+  // 普通编辑只更改元数据，只有新建或明确续用时可提交跳过校验意向。
   //
   // 二次确认由模板里的 a-popconfirm 承担（与页面其它危险操作同一交互范式），
   // 用户点「仍然跳过」后才会把 skipBindingCheck 置真再来调用本函数。
   // 这里不再弹窗 —— 嵌套 confirm 会让「取消」出现在两个层级，用户分不清。
-  const requestSkipBinding = !editing.value && skipBindingCheck.value && showSkipBindingButton.value
+  const requestSkipBinding = skipBindingCheck.value && canRequestSkipBinding.value
   // buildCreateScriptPayload 负责「只有显式 true 才写字段」，
   // 并清掉可能残留的脏值（上一次勾过、这次取消）。
   const payload = buildCreateScriptPayload({
@@ -1607,8 +1860,17 @@ async function handleSubmit() {
     payload.runDurationMinutes = minutes
     payload.notifyOnDenied = form.notifyOnDenied === true
     if (form.billingMode === 'escrow') {
-      if (!isEditing && !escrowPolicy.value) return message.warning('请刷新并确认当前冻结金政策。')
+      if ((!isEditing || form.renewing) && !escrowPolicy.value) return message.warning('请刷新并确认当前冻结金政策。')
       payload.autoTopUp = form.autoTopUp === true
+    }
+  }
+  if (isEditing && form.renewing) {
+    if (!canRenew.value || editingRecord.value.id !== form.id) return message.warning('脚本状态已变化，请刷新后重新编辑。')
+    if (form.billingMode === 'activation_code' && !form.entitlementId) return message.warning('请先兑换新激活码。')
+    if (!form.confirmReuse) return message.warning('请先确认原命令可继续使用本次额度。')
+    payload.renewal = {
+      billingMode: form.billingMode, revision: editingRecord.value.linkRevision, confirmReuse: true,
+      ...(form.billingMode === 'escrow' ? escrowPolicy.value : { entitlementId: form.entitlementId }),
     }
   }
   if (!isEditing) {
@@ -1626,7 +1888,9 @@ async function handleSubmit() {
   }
   saving.value = true
   try {
-    const response = isEditing ? await updateScript(payload) : await createScript(payload, createRetryKey(payload))
+    const response = isEditing
+      ? await updateScript(payload, payload.renewal ? createRetryKey(payload) : undefined, isAdmin.value)
+      : await createScript(payload, createRetryKey(payload))
     if (!owns()) return
     if (response?.status !== 200) {
       if (!isEditing && response?.data?.code === 'SCRIPT_AGREEMENT_REQUIRED') {
@@ -1637,11 +1901,17 @@ async function handleSubmit() {
       saveError.value = describeScriptSaveFailure(response, isEditing)
       return
     }
-    if (!isEditing) retry = null
+    if (payload.renewal && (response.data?.id !== payload.id || response.data.billingMode !== payload.renewal.billingMode
+      || !response.data.linkRevision || response.data.linkRevision === payload.renewal.revision)) {
+      saveError.value = '续用结果未确认，请刷新列表核对后重试。'
+      return
+    }
+    if (!isEditing || payload.renewal) retry = null
     draft.savedConfigSnapshot.value = sentSnapshot
     const sameDraft = draft.currentConfigSnapshot.value === sentSnapshot
     if (sameDraft) retireEditor()
-    message.success(isEditing ? '脚本已更新' : '脚本已创建')
+    message.success(payload.renewal ? '脚本已续用' : isEditing ? '脚本已更新' : '脚本已创建')
+    if (!isEditing && listPage.value > 1) setScriptPage(1)
     await loadScripts()
   } catch (error) {
     if (owns()) saveError.value = describeScriptSaveFailure(error, isEditing)
@@ -1679,15 +1949,27 @@ function handleDelete(record) {
 async function submitDestroy(request, owns) {
   destroying.value = true
   try {
-    const response = await request
-    if (!owns()) return
-    if (response?.status === 200) {
-      const count = Number(response?.data?.destroyed) || 0
-      if (count > 0) message.success(`已向 ${count} 个在线客户端下达自毁指令，客户端将在下一次心跳时删除自身痕迹并退出。`)
-      else message.info('当前没有需要销毁的在线客户端。')
-      await loadScripts()
-      return
-    }
+        const response = await request
+        if (!owns()) return
+        if (response?.status === 200) {
+          const count = Number(response?.data?.destroyed) || 0
+          const pending = Number(response?.data?.pending) || 0
+          const clearedTokens = Number(response?.data?.clearedTokens) || 0
+          const serverMessage = String(response?.data?.message || '').trim()
+          if (count > 0) {
+            message.success(serverMessage || `已向 ${count} 个在线客户端发出自毁指令，等待客户端处理；结果以客户端实际状态为准。`)
+          } else if (clearedTokens > 0) {
+            message.success(serverMessage || (pending > 0
+              ? `已清理 ${clearedTokens} 个未使用的启动令牌；另有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`
+              : `当前没有在线客户端，已清理 ${clearedTokens} 个未使用的启动令牌，现在可以重新启动。`))
+          } else if (pending > 0) {
+            message.info(serverMessage || `已有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`)
+          } else {
+            message.info(serverMessage || '当前没有需要销毁的在线客户端。')
+          }
+          await loadScripts()
+          return
+        }
     const detail = String(response?.data?.message || response?.message || '').trim()
     message.error(detail || '下达自毁指令失败，请刷新列表核对后重试。')
   } catch (error) {
@@ -1750,7 +2032,7 @@ async function submitScriptClose(record, owns, confirmActiveSessionId) {
       showScriptCloseFailure(record, response, owns)
       return
     }
-    await loadScripts()
+    await loadScripts({ retreatOnEmpty: true })
   } catch (error) {
     if (owns()) showScriptCloseFailure(record, error, owns)
   } finally { if (owns()) deleting.value = false }
@@ -1782,10 +2064,14 @@ async function replaceLink(record, kind, manual = false) {
   if (kind === 'short' && (shortAuthorizationRecord.value !== record || !replacingShort.value || !selectedAuthorizationFormat.value
     || (manual === true && (!authorizationAddress.value || authorizationReservedError.value || authorizationAddress.value === record.shortAuthorization?.address)))) return
   const owns = captureOwner()
+  const shortNoRemainingUses = kind === 'short' && shortAuthorizationNoRemainingUses(record.shortAuthorization)
   if (kind === 'launcher' && record.launcherAuthorization?.status !== 'replacement_required'
     && !window.confirm('原长地址的 PS1 和 HTA 指令将同时失效。短地址、有效期和剩余次数不变。确认重新生成长地址？')) return
+  if (shortNoRemainingUses
+    && !window.confirm('当前短地址已没有剩余使用次数，重新生成不会增加使用次数，更换后仍无法启动。是否仍要重新生成短地址？')) return
   if (!owns()) return
   replacingLink.value = true
+  if (kind === 'short') authorizationError.value = ''
   try {
     const data = { kind, revision: record.linkRevision }
     if (kind === 'short') {
@@ -1794,7 +2080,12 @@ async function replaceLink(record, kind, manual = false) {
     }
     const res = await replaceScriptLink(record.id, data)
     if (!owns()) return
-    if (res.status !== 200) { message.error(res.message || '更换失败，请刷新后重试'); return }
+    if (res?.status !== 200) {
+      const text = res?.data?.message || res?.message || '更换失败，请刷新后重试'
+      if (kind === 'short' && shortAuthorizationRecord.value === record) authorizationError.value = text
+      message.error(text)
+      return
+    }
     if (kind === 'short') closeShortAuthorization(true)
     // Do not keep a revoked command copyable if the follow-up list read fails.
     if (kind === 'short') record.shortAuthorization = null
@@ -1806,8 +2097,15 @@ async function replaceLink(record, kind, manual = false) {
     await loadScripts()
     if (!owns()) return
     if (readError.value) message.warning('地址已更换，请刷新列表后再复制。')
+    else if (shortNoRemainingUses) message.warning('短地址已更换，但当前剩余使用次数为 0，暂不可用；请在「短命令授权设置」中增加次数后再使用。')
     else message.success('已更换，请重新复制。原有效期和使用次数未改变。')
-  } catch { if (owns()) message.error('无法确认更换结果，请刷新核对') }
+  } catch (error) {
+    if (owns()) {
+      const text = error?.response?.data?.message || '无法确认更换结果，请刷新核对'
+      if (kind === 'short' && shortAuthorizationRecord.value === record) authorizationError.value = text
+      message.error(text)
+    }
+  }
   finally { if (owns()) replacingLink.value = false }
 }
 
@@ -1867,7 +2165,18 @@ function copyCommand(record, kind = 'long', format = 'ps1') {
   return copyText(command, format === 'hta' ? 'HTA 命令' : 'PS1 命令', isPlaintextHTACommand(command))
 }
 function shortAuthorizationStatus(status) { return ({ replacement_required: '已暂停，需更换或重新生成', active: '已启用', scheduled: '待生效', paused: '等待下一时段', consumed: '不可再次启动', used: '已使用', exhausted: '次数已用完', expired: '已过期', disabled: '已撤销' })[status] || '未启用' }
-function authorizationUsesText(grant) { return Number(grant?.maxUses) > 0 ? `入口已计 ${Number(grant.usedCount) || 0} / ${grant.maxUses} 次` : `入口已计 ${Number(grant?.usedCount) || 0} 次 · 不限次数` }
+function remainingUses(grant) { return Math.max(0, Number(grant.maxUses) - (Number(grant.usedCount) || 0)) }
+function shortAuthorizationNoRemainingUses(grant) {
+  if (!grant) return false
+  if (grant.status === 'exhausted' || grant.status === 'used') return true
+  const maxUses = Number(grant.maxUses)
+  return Number.isFinite(maxUses) && maxUses > 0 && remainingUses(grant) <= 0
+}
+function authorizationUsesText(grant, short = false) {
+  const used = Number(grant?.usedCount) || 0
+  if (!(Number(grant?.maxUses) > 0)) return `入口已计 ${used} 次 · 不限次数`
+  return `入口已计 ${used} / ${grant.maxUses} 次` + (short ? ` · 剩余 ${remainingUses(grant)} 次` : '')
+}
 function localDateTimeInput(value) {
   if (!value) return ''
   const date = new Date(value)
@@ -1903,19 +2212,36 @@ function openShortAuthorization(record, mode = 'short', replace = false) {
   if (replace === true && !canReplaceEntry(record, 'short')) return
   replaceActiveShort.value = replace === true
   shortAuthorizationMode.value = mode === 'full' ? 'full' : 'short'
-  const grant = record[shortAuthorizationMode.value === 'full' ? 'launcherAuthorization' : 'shortAuthorization']
+  shortAuthorizationRecord.value = record
+  restoreAuthorizationForm(record)
+}
+function restoreAuthorizationForm(record) {
+  const grant = selectedAuthorization.value
   const permanent = !grant?.expiresAt && authorizationAllowsForever.value && (Boolean(grant) || shortAuthorizationMode.value === 'full')
   const durationMinutes = grant?.expiresAt ? Math.min(shortAuthorizationMode.value === 'full' ? 525600 : 1440, Math.max(1, Math.ceil((Date.parse(grant.expiresAt) - Math.max(Date.now(), Date.parse(grant.startsAt) || 0)) / 60000))) : (permanent ? 0 : 5)
-  Object.assign(shortAuthorizationForm, { durationMode: grant?.windows?.length ? 'windows' : permanent ? 'permanent' : 'limited', durationMinutes, startMode: grant?.startsAt ? 'scheduled' : 'immediate', startsAt: localDateTimeInput(grant?.startsAt), maxUses: grant?.maxUses ?? (shortAuthorizationMode.value === 'full' ? 0 : 1), windows: grant?.windows?.length ? grant.windows.map(window => ({ ...emptyAuthorizationWindow(), startsAt: localDateTimeInput(window.startsAt), expiresAt: localDateTimeInput(window.expiresAt), startsAtSource: window.startsAt, expiresAtSource: window.expiresAt })) : [emptyAuthorizationWindow()] })
+  shortScheduleEdited.value = false
+  shortBasis = { revision: record.linkRevision, expectedUsedCount: record.shortAuthorization?.usedCount ?? 0 }
+  Object.assign(shortAuthorizationForm, {
+    durationMode: grant?.windows?.length ? 'windows' : permanent ? 'permanent' : 'limited',
+    durationMinutes, startMode: grant?.startsAt ? 'scheduled' : 'immediate', startsAt: localDateTimeInput(grant?.startsAt),
+    maxUses: grant?.maxUses ?? 0, remainingUses: grant?.maxUses > 0 ? remainingUses(grant) : 1, unlimited: grant?.maxUses === 0,
+    windows: grant?.windows?.length ? grant.windows.map(window => ({ ...emptyAuthorizationWindow(), startsAt: localDateTimeInput(window.startsAt), expiresAt: localDateTimeInput(window.expiresAt), startsAtSource: window.startsAt, expiresAtSource: window.expiresAt })) : [emptyAuthorizationWindow()],
+  })
   restoreShortAddress(record.shortAuthorization?.address || '')
   if (replaceActiveShort.value) shortAuthorizationForm.slot = ''
   authorizationError.value = ''
-  shortAuthorizationRecord.value = record
+}
+function switchReplaceToShortAuthorization() {
+  const record = shortAuthorizationRecord.value
+  if (!canAct() || authorizationBusy.value || !record || !replacingShort.value || record.shortAuthorization?.status === 'replacement_required') return
+  replaceActiveShort.value = false
+  restoreAuthorizationForm(record)
 }
 function closeShortAuthorization(force = false) {
   if (authorizationBusy.value && force !== true) return
   hidePrivate(shortAuthorizationSurface.value)
   shortAuthorizationRecord.value = null; shortAuthorizationBusy.value = false; replaceActiveShort.value = false
+  shortBasis = undefined
   Object.assign(shortAuthorizationForm, emptyAuthorizationForm())
   authorizationError.value = ''
 }
@@ -1929,40 +2255,83 @@ function setShortAuthorizationField(field, value) {
   if (field === 'windows') return
   if (field === 'domainFormat' && !authorizationDomainFormats.value.some(format => format.raw === value)) return
   if (field === 'address') { restoreShortAddress(String(value || '')); authorizationError.value = ''; return }
+  if (['durationMode', 'durationMinutes', 'startsAt', 'startMode'].includes(field)) changeShortSchedule()
   shortAuthorizationForm[field] = value
   if (field === 'durationMinutes') shortAuthorizationForm.durationMode = Number(value) === 0 && authorizationAllowsForever.value ? 'permanent' : 'limited'
   if (field === 'startsAt') shortAuthorizationForm.startMode = value ? 'scheduled' : 'immediate'
   authorizationError.value = ''
 }
+function changeShortSchedule() {
+  shortScheduleEdited.value = true
+  authorizationError.value = ''
+}
 function addAuthorizationWindow() {
   if (!canAct() || !shortAuthorizationRecord.value || isScriptRunConsumed(shortAuthorizationRecord.value) || shortAuthorizationBusy.value || shortAuthorizationForm.windows.length >= 32) return
-  shortAuthorizationForm.windows.push(emptyAuthorizationWindow()); authorizationError.value = ''
+  shortAuthorizationForm.windows.push(emptyAuthorizationWindow()); changeShortSchedule()
 }
 function removeAuthorizationWindow(index) {
   if (!canAct() || !shortAuthorizationRecord.value || isScriptRunConsumed(shortAuthorizationRecord.value) || shortAuthorizationBusy.value || shortAuthorizationForm.windows.length <= 1 || !Number.isInteger(index) || index < 0 || index >= shortAuthorizationForm.windows.length) return
-  shortAuthorizationForm.windows.splice(index, 1); authorizationError.value = ''
+  shortAuthorizationForm.windows.splice(index, 1); changeShortSchedule()
 }
 function setAuthorizationWindowField(index, field, value) {
   if (!canAct() || !shortAuthorizationRecord.value || isScriptRunConsumed(shortAuthorizationRecord.value) || shortAuthorizationBusy.value || !Number.isInteger(index) || !shortAuthorizationForm.windows[index] || !['startsAt', 'expiresAt'].includes(field)) return
   shortAuthorizationForm.windows[index][field] = String(value || '')
   shortAuthorizationForm.windows[index][field + 'Source'] = ''
-  authorizationError.value = ''
+  changeShortSchedule()
+}
+function buildAuthorizationPayload(record, full, enabled) {
+  const fail = text => { authorizationError.value = text; return null }
+  if (!full && (record.shortRemainingSupported !== true || !shortBasis?.revision)) {
+    // An old server would interpret an absent maxUses as an unlimited grant.
+    return fail('请更新服务端并刷新页面后再设置短命令。')
+  }
+  const payload = full ? { enabled } : { enabled, ...shortBasis }
+  if (!enabled) return payload
+  if (full) {
+    payload.maxUses = shortAuthorizationForm.maxUses
+    if (!Number.isSafeInteger(payload.maxUses) || payload.maxUses < 0 || payload.maxUses > 1000000) return fail('请填写有效的使用次数。')
+  } else {
+    if (!authorizationAddress.value) return fail('请填写有效的 HTTPS 短地址：选择格式后填写子域名或路径。')
+    if (authorizationReservedError.value) return null
+    payload.address = authorizationAddress.value
+    payload.unlimited = shortAuthorizationForm.unlimited === true
+    payload.remainingUses = payload.unlimited ? 0 : shortAuthorizationForm.remainingUses
+    payload.preserveSchedule = preserveShortSchedule.value
+    if (!Number.isSafeInteger(payload.remainingUses) || payload.remainingUses < 0 || payload.remainingUses > 1000000) {
+      return fail('剩余次数须为 0 至 1000000 的整数。')
+    }
+    if (!payload.unlimited && payload.remainingUses === 0 && (!sameShortAddress.value || !payload.expectedUsedCount)) {
+      return fail('尚未使用的短命令请至少设置 1 次，或选择不限次数。')
+    }
+    if (payload.preserveSchedule) {
+      if (record.shortAuthorization.status === 'expired') return fail('短命令已过期，请重新设置有效期。')
+      return payload
+    }
+  }
+  const maxDurationMinutes = full ? 525600 : 1440
+  if (shortAuthorizationForm.durationMode === 'windows') {
+    const checked = validateScriptAuthorizationWindows(shortAuthorizationForm.windows.map(window => ({
+      startsAt: window.startsAtSource || window.startsAt, expiresAt: window.expiresAtSource || window.expiresAt,
+    })), { maxDurationMinutes })
+    return checked.error ? fail(checked.error) : { ...payload, windows: checked.windows }
+  }
+  const permanent = shortAuthorizationForm.durationMode === 'permanent'
+  const durationMinutes = permanent ? 0 : Number(shortAuthorizationForm.durationMinutes)
+  const scheduled = shortAuthorizationForm.startMode === 'scheduled'
+  const startsAt = scheduled && shortAuthorizationForm.startsAt ? new Date(shortAuthorizationForm.startsAt) : null
+  if ((!permanent && (!Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > maxDurationMinutes))
+      || (permanent && !authorizationAllowsForever.value) || (scheduled && !startsAt)
+      || (startsAt && (Number.isNaN(startsAt.getTime()) || startsAt.getTime() > Date.now() + 365 * 86400000))) {
+    return fail('请填写有效的授权时间，生效时间不晚于未来 365 天。')
+  }
+  return { ...payload, durationMinutes, startsAt: startsAt?.toISOString() || null }
 }
 async function saveShortAuthorization(enabled) {
   const record = shortAuthorizationRecord.value
   if (!canAct() || replacingShort.value || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record) || !canUseScriptEntry(record)) return
-  const permanent = shortAuthorizationForm.durationMode === 'permanent'
-  const multiple = shortAuthorizationForm.durationMode === 'windows'
-  const durationMinutes = permanent ? 0 : Number(shortAuthorizationForm.durationMinutes)
-  const maxUses = Number(shortAuthorizationForm.maxUses), full = shortAuthorizationMode.value === 'full'
-  const scheduled = shortAuthorizationForm.startMode === 'scheduled'
-  const startsAt = scheduled && shortAuthorizationForm.startsAt ? new Date(shortAuthorizationForm.startsAt) : null
-  if (enabled && !full && !authorizationAddress.value) { authorizationError.value = '请填写有效的 HTTPS 短地址：选择格式后填写子域名或路径。'; return }
-  if (enabled && !full && authorizationReservedError.value) return
-  const checkedWindows = multiple ? validateScriptAuthorizationWindows(shortAuthorizationForm.windows.map(window => ({ startsAt: window.startsAtSource || window.startsAt, expiresAt: window.expiresAtSource || window.expiresAt })), { maxDurationMinutes: full ? 525600 : 1440 }) : null
-  if (enabled && checkedWindows?.error) { authorizationError.value = checkedWindows.error; return }
-  if (enabled && ((!multiple && ((!permanent && (!Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > (full ? 525600 : 1440))) || (permanent && !authorizationAllowsForever.value) || (scheduled && !startsAt) || (startsAt && (Number.isNaN(startsAt.getTime()) || startsAt.getTime() > Date.now() + 365 * 86400000)))) || !Number.isSafeInteger(maxUses) || maxUses < 0 || maxUses > 1000000)) { authorizationError.value = '请填写有效的授权时间与使用次数，生效时间不晚于未来 365 天。'; message.warning(authorizationError.value); return }
-  const payload = enabled ? { enabled: true, ...(!full ? { address: authorizationAddress.value } : {}), ...(multiple ? { windows: checkedWindows.windows } : { durationMinutes, startsAt: startsAt?.toISOString() || null }), maxUses } : { enabled: false }
+  const full = shortAuthorizationMode.value === 'full'
+  const payload = buildAuthorizationPayload(record, full, enabled)
+  if (!payload) return
   const owns = captureOwner(), current = () => owns() && shortAuthorizationRecord.value === record
   shortAuthorizationBusy.value = true
   try {
@@ -1975,8 +2344,8 @@ async function saveShortAuthorization(enabled) {
       record.command = response.data.command || ''; record.instruction = record.command
       record.htaCommand = response.data.htaCommand || ''
       if (response.data.address) record.downloadUrl = response.data.address
-    } else restoreShortAddress(response.data.address || authorizationAddress.value)
-    message.success(enabled ? '命令授权已更新，请使用新的指令。' : '命令授权已撤销')
+    } else restoreAuthorizationForm(record)
+    message.success(!enabled ? '命令授权已撤销' : payload.preserveSchedule ? '剩余次数已更新，原地址和有效期不变。' : '命令授权已更新，请使用新的指令。')
   } catch (error) {
     if (current()) { authorizationError.value = error?.response?.data?.message || '命令授权结果未确认，请刷新核对。'; message.error(authorizationError.value) }
   } finally { if (current()) shortAuthorizationBusy.value = false }
@@ -2009,7 +2378,8 @@ async function loadVersions({ quiet = false } = {}) {
   }
 }
 
-function applySavedDomainSettings(policy) {
+function applySavedDomainSettings(policy, origin) {
+  serverAddress.value = savedServerAddress.value = origin
   domainText.value = domainSavedText.value = policy.domains.join('\n')
   reservedSiteHosts.value = Array.isArray(policy.reservedSiteHosts) ? policy.reservedSiteHosts : []
   deniedDomainText.value = deniedDomainSavedText.value = (policy.deniedDomains ?? []).join('\n')
@@ -2027,12 +2397,13 @@ async function loadDomainSettings() {
     const response = await getScriptDomainSettings()
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
-    if (response?.status !== 200 || !Array.isArray(policy?.domains)
+    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
+    if (response?.status !== 200 || origin === null || !Array.isArray(policy?.domains)
       || !Array.isArray(policy.deniedDomains ?? [])) {
       message.warning('域名设置未读取成功，请刷新页面。')
       return
     }
-    applySavedDomainSettings(policy)
+    applySavedDomainSettings(policy, origin)
   } catch {
     if (owns() && ticket === domainRevision) message.warning('域名设置未读取成功，请刷新页面。')
   }
@@ -2070,24 +2441,29 @@ function splitDomainSettingsLines(text) {
 }
 
 async function saveDomainSettings() {
-  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value || !domainDirty.value) return
+  if (!canAct() || !isAdmin.value || !canSaveDomainSettings.value) return
   const owns = captureOwner(), ticket = ++domainRevision
   domainSaving.value = true
   domainError.value = ''
   try {
     const domains = splitDomainSettingsLines(domainText.value)
     const deniedDomains = splitDomainSettingsLines(deniedDomainText.value)
-    const response = await updateScriptDomainSettings({ domains, deniedDomains, allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: allowHtaHttp.value })
+    const requestedOrigin = normalizedServerAddress.value
+    const response = await updateScriptDomainSettings({
+      serverAddress: requestedOrigin, domains, deniedDomains,
+      allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: allowHtaHttp.value,
+    })
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
-    if (response?.status !== 200 || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
+    const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
+    if (response?.status !== 200 || origin !== requestedOrigin || !Array.isArray(policy?.domains) || !Array.isArray(policy?.deniedDomains)) {
       const detail = response?.status === 200 ? '域名设置保存结果未确认：未收到完整策略，请刷新核对。' : response?.data?.message || '保存域名设置未完成，请刷新核对。'
       domainError.value = detail
       message.error(detail)
       return
     }
     const changedHtaHttp = (policy.allowHtaHttp === true) !== savedAllowHtaHttp.value
-    applySavedDomainSettings(policy)
+    applySavedDomainSettings(policy, origin)
     void loadDomainFormats()
     if (changedHtaHttp) void loadScripts()
     message.success('脚本域名设置已保存')
@@ -2202,12 +2578,14 @@ function startReads() {
 function retireScope() {
   const ticket = ++epoch
   stopClosingPoll()
-  readTicket += 1; domainRevision += 1; billingReadTicket += 1; policyRevision += 1; priceRevision += 1; retry = null; draining.value = true
+  readTicket += 1; summaryTicket += 1; summaryAbort?.abort(); domainRevision += 1; billingReadTicket += 1; policyRevision += 1; priceRevision += 1; retry = null; draining.value = true
   hidePrivate(pageSurface.value); retireEditor(); cancelActiveScriptClose(); purchasesOpen.value = false
-  closeShortAuthorization(true); rows.value = []; versions.value = []; removedUploadIds.clear()
-  Object.assign(summary, { total: 0, enabled: 0, reserved: 0, escrowBalance: null })
+  closeShortAuthorization(true); closeFirmwareUpdate(); setScriptPage(1); versions.value = []; removedUploadIds.clear()
+  Object.assign(summary, { total: null, enabled: null, reserved: null, escrowBalance: null })
+  summaryError.value = false
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
   domainSavedText.value = deniedDomainSavedText.value = ''
+  serverAddress.value = savedServerAddress.value = ''
   allowFullNeverExpire.value = true; allowShortNeverExpire.value = false; allowHtaHttp.value = savedAllowHtaHttp.value = false; savedExpiryPolicy.value = 'true:false:false'
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
   domainFormats.value = []; fallbackAllowed.value = false; reservedSiteHosts.value = []; replacingLink.value = false
@@ -2338,10 +2716,12 @@ onBeforeUnmount(() => {
 .editor-agreement-consent input[type='checkbox'] { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: var(--console-primary); cursor: pointer; }
 .editor-save-error { margin-top: 4px; }
 .script-page-heading { margin-block-end: 8px; }
+.script-admin-tab-stack { display: flex; flex-direction: column; gap: var(--section-gap); min-width: 0; }
+.script-admin-tab-stack > :is(.page-alert, .hint) { margin: 0; }
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
-.upload-history { margin-block-start: 8px; }
-.exe-upload-records { margin-block-start: 8px; }
+.hint + .interaction-actions, .upload-history, .exe-upload-records,
+.exe-upload-records :deep(.ant-table-wrapper) { margin-block-start: 8px; }
 .exe-upload-records :deep(.ant-table-cell) { overflow-wrap: anywhere; }
 .upload-result { max-width: 100%; overflow-wrap: anywhere; }
 .domain-settings-actions { margin-top: 12px; }
@@ -2350,7 +2730,9 @@ onBeforeUnmount(() => {
 .command-cell { text-align: start; }
 .short-authorization-form, .short-authorization-actions { margin-top: 20px; }
 .short-authorization-result { padding: 16px; border: 1px solid var(--console-border); border-radius: 12px; }
-.consumed-authorization-alert { margin-top: 12px; }
+.consumed-authorization-alert, .replace-no-uses-alert { margin-top: 12px; }
+.replace-short-alert + .replace-no-uses-alert { margin-top: 12px; }
+.short-authorization-form .replace-short-alert:last-child, .short-authorization-form .replace-no-uses-alert:last-child { margin-bottom: 16px; }
 .short-address-slot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .short-address-slot :deep(.ant-input) { flex: 1 1 120px; min-width: 0; }
 .short-address-affix { color: var(--console-muted); font-size: 13px; overflow-wrap: anywhere; }
@@ -2384,5 +2766,10 @@ onBeforeUnmount(() => {
 .switch-description { margin-left: 10px; color: var(--console-muted); }
 .billing-panel, .preview-panel { margin-top: 16px; }
 .command-preview { display: flex; align-items: flex-start; gap: 12px; padding: 12px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-surface-muted, #f8faf9); }
-@media (max-width: 700px) { .form-grid, .authorization-window-fields, .editor-hero-row, .editor-choice-grid--2, .editor-choice-grid--3, .editor-field-grid, .editor-mode-cards, .editor-policy-strip, .editor-runtime-row { grid-template-columns: 1fr; } .editor-activation-redeem-row { flex-direction: column; align-items: stretch; } .command-preview { flex-direction: column; } }
+@media (max-width: 700px) {
+  .form-grid, .authorization-window-fields, .editor-hero-row, .editor-choice-grid--2, .editor-choice-grid--3,
+  .editor-field-grid, .editor-mode-cards, .editor-policy-strip, .editor-runtime-row { grid-template-columns: minmax(0, 1fr); }
+  .editor-activation-redeem-row { flex-direction: column; align-items: stretch; }
+  .command-preview { flex-direction: column; }
+}
 </style>

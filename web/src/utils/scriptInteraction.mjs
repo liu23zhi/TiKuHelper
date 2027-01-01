@@ -37,8 +37,10 @@ export function normalizeInteractionShortcut(value) {
       if (!base) return ''
     }
   }
-  if (!base || (used.has('Ctrl') && base === 'W') ||
-    (used.has('Alt') && (base === 'Space' || /^F\d+$/u.test(base)))) return ''
+  if (!base || (used.has('Ctrl') && (base === 'W' || base === 'Q' || base === 'R' || base === 'F4')) ||
+    (used.has('Ctrl') && used.has('Shift') && (base === 'I' || base === 'J')) ||
+    base === 'F5' || base === 'F11' || base === 'F12' ||
+    (used.has('Alt') && (base === 'Space' || base === 'ArrowLeft' || base === 'ArrowRight' || /^F\d+$/u.test(base)))) return ''
   return [...modifiers.filter(key => used.has(key)), base].join('+')
 }
 
@@ -114,7 +116,7 @@ export function validateScriptInteraction(fields) {
       continue
     }
     const key = normalizeInteractionShortcut(value)
-    if (!key) return label + '不受支持，请重新录制。'
+    if (!key) return label + '不受支持，或会触发/干扰考试客户端，请换一个组合重新录制。'
     if (used.has(key)) return label + '不能与' + used.get(key) + '相同。'
     used.set(key, label)
   }

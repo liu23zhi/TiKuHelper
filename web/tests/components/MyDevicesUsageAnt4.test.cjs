@@ -109,6 +109,7 @@ test('real device page reads nested expiry data, saves custom days and deletes o
   wrapper = mount(Page, { attachTo: document.body, global: { plugins: [Antd, router] } })
   await settle()
   assert.equal(wrapper.vm.expiryLoaded, true)
+  assert.equal(wrapper.get('.expiry-section label').element.control, wrapper.get('.expiry-section input').element)
   assert.equal(wrapper.vm.expiryDays, 3)
   assert.equal(wrapper.vm.expiryMaxDays, 7)
   assert.ok(wrapper.text().includes('管理员上限：7 天'))

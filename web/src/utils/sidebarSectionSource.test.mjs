@@ -310,22 +310,20 @@ test('模板按标题决定是否渲染分区标题（缺标题即退化为扁�
   assert.ok(templateEnd > templateStart, '源码缺少 <template>…</template> 到 <script> 的边界');
   const template = source.slice(templateStart, templateEnd);
 
-  // 只有一个 v-for 遍历 menuSections，菜单项由分区驱动渲染。
-  assert.match(template, /v-for="section in menuSections" :key="section\.key"/);
+  // 只有一个 v-for 遍历 filteredMenuSections（由 menuSections 派生），菜单项由分区驱动渲染。
+  assert.match(template, /v-for="section in filteredMenuSections" :key="section\.key"/);
 
-  // 分区容器受 section.title 守卫：标题为空时不会渲染空标题节点。
-  assert.match(template, /<a-menu-item-group v-if="section\.title"/);
+  // 分区容器受 section.title 守卫：共享区可折叠为 a-sub-menu，管理独占区使用 a-menu-item-group + 7 业务域 a-sub-menu。
+  assert.match(template, /<a-sub-menu[\s\S]*?v-if="section\.collapsible && section\.title"/);
+  assert.match(template, /<a-menu-item-group v-else-if="section\.title"/);
   assert.equal((template.match(/<a-menu-item-group/g) || []).length, 1, '模板里应恰好一个分区容器');
   assert.match(template, /<template #title>\s*<span class="menu-section-title">\{\{ section\.title \}\}<\/span>/);
+  assert.match(template, /v-for="group in section\.groups"/);
 
   // 无标题分支必须存在，否则普通用户会看到空分区壳。
   assert.match(template, /v-else[\s\S]*?v-for="item in section\.items"/);
 
-  // 分区必须真的挂在菜单里，且分区标题与菜单项仍然只有一套渲染逻辑（两处 a-menu-item 同构）。
-  // 两个分支各渲染一次菜单项。有标题分支带 :key/:data-menu-key（分区前缀 + 真实 key），
-  // 所以不能用 `v-for="item in section.items"` 后紧跟 `>` 的严格形式匹配。
-  const itemOccurrences = (template.match(/<a-menu-item\s+v-for="item in section\.items"/g) || []).length;
-  assert.equal(itemOccurrences, 2, '两个分支各渲染一次菜单项');
+  // 菜单链接不再带 /adapter 段。
   assert.match(template, /:href="'\/' \+ item\.key"/, '菜单链接不应再带 /adapter 段');
 
   // 分区标题有样式（标题不是裸文本，且折叠态隐藏）。

@@ -33,7 +33,33 @@ var (
 	ErrSensitiveWordCacheFilterInvalid = errors.New("敏感词检测记录筛选参数无效")
 	// ErrSensitiveWordCacheUnavailable 表示数据库不可用。
 	ErrSensitiveWordCacheUnavailable = errors.New("敏感词检测记录不可用")
+	ErrSensitiveWordCacheSchema      = errors.New("敏感词检测记录的数据表未就绪")
 )
+
+type sensitiveWordCacheReadError struct {
+	stage string
+	err   error
+}
+
+func (e *sensitiveWordCacheReadError) Error() string { return e.stage + ": " + e.err.Error() }
+func (e *sensitiveWordCacheReadError) Unwrap() error { return e.err }
+
+func sensitiveWordCacheReadFailure(stage string, err error) error {
+	if _, column := missingManagementObject(err); column {
+		err = errors.Join(ErrSensitiveWordCacheSchema, err)
+	}
+	return &sensitiveWordCacheReadError{stage: stage, err: err}
+}
+
+// SensitiveWordCacheFailureStage is safe to use in operational logs. The
+// returned string is a fixed operation name and contains no SQL or input.
+func SensitiveWordCacheFailureStage(err error) string {
+	var readErr *sensitiveWordCacheReadError
+	if errors.As(err, &readErr) {
+		return readErr.stage
+	}
+	return "database"
+}
 
 // 敏感词检测记录的三种状态。判据 ① 要求按这三态筛选。
 //
@@ -57,6 +83,7 @@ type SensitiveWordCacheListQuery struct {
 	State       string `json:"state"`
 	CheckedFrom string `json:"checkedFrom"`
 	CheckedTo   string `json:"checkedTo"`
+	SkipStates  bool   `json:"-"` // The console reads global counters independently.
 }
 
 // SensitiveWordCacheListItem 是下发给管理端的一条记录。
@@ -160,33 +187,28 @@ func parseSensitiveWordCacheRange(filters SensitiveWordCacheListQuery) (from, to
 	return from, to, nil
 }
 
-// applySensitiveWordCacheFilters 把筛选条件落到查询上。
-//
-// 三态筛选必须用**与 classifySensitiveWordCacheState 完全一致**的 SQL 条件：
-// 两处口径一旦漂移，就会出现「列表显示 hit 但按 hit 筛不出来」的诡异现象。
-// 所以这里刻意把条件写成同一套判定的直译，并配 test 里的交叉断言。
-func applySensitiveWordCacheFilters(query *gorm.DB, filters SensitiveWordCacheListQuery) (*gorm.DB, error) {
+// This is the Unicode White_Space set used by strings.TrimSpace. SQL TRIM's
+// default removes only spaces. The arguments preserve tabs and non-ASCII
+// whitespace across dialects, without modifying any stored detector result.
+const sensitiveWordCacheWhitespace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+func sensitiveWordCacheFailedPredicate(db *gorm.DB) (string, string) {
+	errorText := "COALESCE(" + db.Statement.Quote("error") + ", '')"
+	switch db.Dialector.Name() {
+	case "mysql": // includes MariaDB
+		return errorText + " REGEXP ?", "[^" + sensitiveWordCacheWhitespace + "]"
+	case "postgres":
+		return "BTRIM(" + errorText + ", ?) <> ''", sensitiveWordCacheWhitespace
+	default:
+		return "TRIM(" + errorText + ", ?) <> ''", sensitiveWordCacheWhitespace
+	}
+}
+
+func applySensitiveWordCacheFilters(query *gorm.DB, filters SensitiveWordCacheListQuery, from, to *time.Time) *gorm.DB {
 	if condition, args := util.BuildInstrConditionForDB(query, filters.Keyword,
 		"COALESCE(text_hash, '')", "COALESCE(masked_text, '')",
-		"COALESCE(api_status, '')", "COALESCE(error, '')", "COALESCE(words, '')"); condition != "" {
+		"COALESCE(api_status, '')", "COALESCE("+query.Statement.Quote("error")+", '')", "COALESCE(words, '')"); condition != "" {
 		query = query.Where(condition, args...)
-	}
-	state, err := normalizeSensitiveWordCacheState(filters.State)
-	if err != nil {
-		return nil, err
-	}
-	switch state {
-	case SensitiveWordCacheStateFailed:
-		// 失败：error 非空（含空白字符也算非空 —— 与 classify 的 TrimSpace 判定对齐）。
-		query = query.Where("TRIM(COALESCE(error, '')) <> ''")
-	case SensitiveWordCacheStateHit:
-		query = query.Where("TRIM(COALESCE(error, '')) = ''").Where("sensitive = ?", true)
-	case SensitiveWordCacheStateClean:
-		query = query.Where("TRIM(COALESCE(error, '')) = ''").Where("sensitive = ?", false)
-	}
-	from, to, err := parseSensitiveWordCacheRange(filters)
-	if err != nil {
-		return nil, err
 	}
 	if from != nil {
 		query = query.Where("checked_at >= ?", *from)
@@ -194,20 +216,49 @@ func applySensitiveWordCacheFilters(query *gorm.DB, filters SensitiveWordCacheLi
 	if to != nil {
 		query = query.Where("checked_at < ?", *to)
 	}
-	return query, nil
+	return query
 }
 
-// validateSensitiveWordCacheFilters 只做参数校验，不碰 DB。
-//
-// 单独一个函数而不是「拿 nil 传进 applyFilters 试一下」：
-// applyFilters 会对 *gorm.DB 调 Where，db 为 nil 时那里直接 panic
-// （gorm getInstance 解引用空 Statement）—— 校验不该依赖调用方的 nil 处理。
-func validateSensitiveWordCacheFilters(filters SensitiveWordCacheListQuery) error {
-	if _, err := normalizeSensitiveWordCacheState(filters.State); err != nil {
-		return err
+func filterSensitiveWordCacheState(query *gorm.DB, state string) *gorm.DB {
+	failed, whitespace := sensitiveWordCacheFailedPredicate(query)
+	sensitive := "COALESCE(" + query.Statement.Quote("sensitive") + ", FALSE)"
+	switch state {
+	case SensitiveWordCacheStateFailed:
+		return query.Where(failed, whitespace)
+	case SensitiveWordCacheStateHit:
+		return query.Where("NOT ("+failed+") AND "+sensitive+" = TRUE", whitespace)
+	case SensitiveWordCacheStateClean:
+		return query.Where("NOT ("+failed+") AND "+sensitive+" = FALSE", whitespace)
+	default:
+		return query
 	}
-	_, _, err := parseSensitiveWordCacheRange(filters)
-	return err
+}
+
+func countSensitiveWordCacheStates(query *gorm.DB) (SensitiveWordCacheStateCounts, error) {
+	var tally struct {
+		Total  int64
+		Failed int64
+		Hit    int64
+	}
+	failed, whitespace := sensitiveWordCacheFailedPredicate(query)
+	sensitive := "COALESCE(" + query.Statement.Quote("sensitive") + ", FALSE)"
+	err := query.Select("COUNT(*) AS total, COUNT(CASE WHEN "+failed+" THEN 1 END) AS failed, "+
+		"COUNT(CASE WHEN NOT ("+failed+") AND "+sensitive+" = TRUE THEN 1 END) AS hit",
+		whitespace, whitespace).Scan(&tally).Error
+	return SensitiveWordCacheStateCounts{Hit: tally.Hit, Clean: tally.Total - tally.Hit - tally.Failed, Failed: tally.Failed}, err
+}
+
+func (counts SensitiveWordCacheStateCounts) total(state string) int64 {
+	switch state {
+	case SensitiveWordCacheStateFailed:
+		return counts.Failed
+	case SensitiveWordCacheStateHit:
+		return counts.Hit
+	case SensitiveWordCacheStateClean:
+		return counts.Clean
+	default:
+		return counts.Hit + counts.Clean + counts.Failed
+	}
 }
 
 // ListSensitiveWordCacheWithDB 返回敏感词检测记录的管理端分页视图。
@@ -215,8 +266,12 @@ func validateSensitiveWordCacheFilters(filters SensitiveWordCacheListQuery) erro
 // 只读：不改任何缓存行。缓存行的写入/重试完全由 sensitive_words.go 负责。
 func ListSensitiveWordCacheWithDB(db *gorm.DB, filters SensitiveWordCacheListQuery, page, pageSize int) (SensitiveWordCacheListResult, error) {
 	result := SensitiveWordCacheListResult{Data: make([]SensitiveWordCacheListItem, 0)}
-	// 先校验筛选参数：非法状态/日期必须 400，而不是拿全量结果糊过去。
-	if err := validateSensitiveWordCacheFilters(filters); err != nil {
+	state, err := normalizeSensitiveWordCacheState(filters.State)
+	if err != nil {
+		return result, err
+	}
+	from, to, err := parseSensitiveWordCacheRange(filters)
+	if err != nil {
 		return result, err
 	}
 	if db == nil {
@@ -228,75 +283,46 @@ func ListSensitiveWordCacheWithDB(db *gorm.DB, filters SensitiveWordCacheListQue
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}
+	if page-1 > int(^uint(0)>>1)/pageSize {
+		return result, fmt.Errorf("%w: 分页参数格式无效", ErrSensitiveWordCacheFilterInvalid)
+	}
 	result.Page, result.PageSize = page, pageSize
-	// 表还没建好（未迁移）时返回空列表而不是报错：管理页要能正常打开。
-	if !db.Migrator().HasTable(entity.TableNameSensitiveWordCache) {
-		return result, nil
+	base := applySensitiveWordCacheFilters(db.Session(&gorm.Session{NewDB: true}).Model(&entity.SensitiveWordCache{}), filters, from, to)
+	pageRows := filterSensitiveWordCacheState(base.Session(&gorm.Session{}), state)
+	if filters.SkipStates {
+		// The default page needs a count, not classification of every record.
+		err = pageRows.Session(&gorm.Session{}).Count(&result.Total).Error
+	} else {
+		// Date and keyword still scope all three counts for legacy callers.
+		result.States, err = countSensitiveWordCacheStates(base.Session(&gorm.Session{}))
+		result.Total = result.States.total(state)
 	}
-	session := db.Session(&gorm.Session{NewDB: true})
-	base, err := applySensitiveWordCacheFilters(session.Model(&entity.SensitiveWordCache{}), filters)
 	if err != nil {
-		return result, err
-	}
-	if err := base.Count(&result.Total).Error; err != nil {
-		return result, err
+		if missing, _ := missingManagementObject(err); missing {
+			return result, nil
+		}
+		return result, sensitiveWordCacheReadFailure("list_counts", err)
 	}
 	var rows []entity.SensitiveWordCache
-	if err := base.Order("checked_at DESC, text_hash ASC").
+	if err := pageRows.
+		Select("text_hash", "sensitive", "words", "masked_text", "api_status", "error", "attempt_count", "checked_at").
+		Order("checked_at DESC, text_hash ASC").
 		Limit(pageSize).Offset((page - 1) * pageSize).Find(&rows).Error; err != nil {
-		return result, err
+		return result, sensitiveWordCacheReadFailure("list_page", err)
 	}
 	for _, row := range rows {
 		result.Data = append(result.Data, SensitiveWordCacheListItem{
 			TextHash:     row.TextHash,
 			Sensitive:    row.Sensitive,
 			Words:        decodeSensitiveWordCacheWords(row.Words),
-			MaskedText:   row.MaskedText,
+			MaskedText:   cacheDisplayMaskedText(row.TextHash, row.MaskedText),
 			APIStatus:    row.APIStatus,
-			Error:        row.Error,
+			Error:        safeSensitiveWordDiagnostic(row.Error),
 			AttemptCount: row.AttemptCount,
 			CheckedAt:    row.CheckedAt,
 			State:        classifySensitiveWordCacheState(row.Sensitive, row.Error),
 		})
 	}
-	// 三态计数在**不受 state 筛选**的范围内统计（其余筛选条件保留），
-	// 否则筛了 hit 之后 clean/failed 恒为 0，计数就没有参考价值。
-	//
-	// ⚠️ 每个计数必须**各自重建** base 查询：gorm 的链式 API 在同一个
-	// *gorm.DB 上连续 Where 会**累积条件**，复用同一个 countBase 会让
-	// 后面的计数继承前面的 `sensitive = ?`，结果是三个计数里只有
-	// 第一个对、其余恒 0（实测 Hit:0 Clean:0 Failed:1）。
-	countFilters := SensitiveWordCacheListQuery{
-		Keyword: filters.Keyword, CheckedFrom: filters.CheckedFrom, CheckedTo: filters.CheckedTo,
-	}
-	countFor := func(state string) (int64, error) {
-		query, err := applySensitiveWordCacheFilters(
-			db.Session(&gorm.Session{NewDB: true}).Model(&entity.SensitiveWordCache{}),
-			SensitiveWordCacheListQuery{
-				Keyword: countFilters.Keyword, State: state,
-				CheckedFrom: countFilters.CheckedFrom, CheckedTo: countFilters.CheckedTo,
-			},
-		)
-		if err != nil {
-			return 0, err
-		}
-		var count int64
-		if err := query.Count(&count).Error; err != nil {
-			return 0, err
-		}
-		return count, nil
-	}
-	var counts SensitiveWordCacheStateCounts
-	if counts.Failed, err = countFor(SensitiveWordCacheStateFailed); err != nil {
-		return result, err
-	}
-	if counts.Hit, err = countFor(SensitiveWordCacheStateHit); err != nil {
-		return result, err
-	}
-	if counts.Clean, err = countFor(SensitiveWordCacheStateClean); err != nil {
-		return result, err
-	}
-	result.States = counts
 	return result, nil
 }
 
@@ -308,36 +334,31 @@ func SensitiveWordCacheStatusWithDB(db *gorm.DB) (SensitiveWordCacheStateCounts,
 	if db == nil {
 		return counts, nil, ErrSensitiveWordCacheUnavailable
 	}
-	if !db.Migrator().HasTable(entity.TableNameSensitiveWordCache) {
-		return counts, nil, nil
-	}
-	countWhere := func(condition string, args ...any) (int64, error) {
-		var count int64
-		// 每次都从干净会话重建：链式 Where 会累积，复用会串条件。
-		query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.SensitiveWordCache{}).Where(condition, args...)
-		if err := query.Count(&count).Error; err != nil {
-			return 0, err
+	counts, err := countSensitiveWordCacheStates(db.Session(&gorm.Session{NewDB: true}).Model(&entity.SensitiveWordCache{}))
+	if err != nil {
+		if missing, _ := missingManagementObject(err); missing {
+			return counts, nil, nil
 		}
-		return count, nil
-	}
-	var err error
-	if counts.Failed, err = countWhere("TRIM(COALESCE(error, '')) <> ''"); err != nil {
-		return counts, nil, err
-	}
-	if counts.Hit, err = countWhere("TRIM(COALESCE(error, '')) = '' AND sensitive = ?", true); err != nil {
-		return counts, nil, err
-	}
-	if counts.Clean, err = countWhere("TRIM(COALESCE(error, '')) = '' AND sensitive = ?", false); err != nil {
-		return counts, nil, err
+		return counts, nil, sensitiveWordCacheReadFailure("status_counts", err)
 	}
 	var latest entity.SensitiveWordCache
-	if err := db.Session(&gorm.Session{NewDB: true}).Order("checked_at DESC").
-		Limit(1).Find(&latest).Error; err != nil {
-		return counts, nil, err
+	if err := db.Session(&gorm.Session{NewDB: true}).Select("checked_at").Where("checked_at IS NOT NULL").
+		Order("checked_at DESC").Limit(1).Find(&latest).Error; err != nil {
+		return counts, nil, sensitiveWordCacheReadFailure("status_latest", err)
 	}
-	if latest.TextHash == "" {
+	if latest.CheckedAt.IsZero() {
 		return counts, nil, nil
 	}
 	checkedAt := latest.CheckedAt
 	return counts, &checkedAt, nil
+}
+
+// An upstream masked value may echo the input. Discard a match against the
+// cached fingerprint without changing the original detection or cached keys.
+func cacheDisplayMaskedText(textHash, text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || textHash == hashSensitiveWordText(trimmed) || (trimmed != text && textHash == hashSensitiveWordText(text)) {
+		return ""
+	}
+	return text
 }

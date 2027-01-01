@@ -54,7 +54,7 @@ function getAccessTokens(payload) {
   calls.push(call)
   return promise
 }
-const api = new Proxy({ getAccessTokens }, { get(value, name) { if (name === '__esModule' || name === 'then') return undefined; return name in value ? value[name] : () => deny('API_' + String(name)) } })
+const api = new Proxy({ getAccessTokens, getAccessTokensSummary: async () => ({ status: 200, data: { total: 0, enabledCount: 0, disabledCount: 0, totalAmountUsed: 0 } }) }, { get(value, name) { if (name === '__esModule' || name === 'then') return undefined; return name in value ? value[name] : () => deny('API_' + String(name)) } })
 const originalLoad = Module._load
 Module._load = function (request, parent, main) {
   let filename
@@ -114,7 +114,7 @@ async function clickRead(w, label) {
   const before = calls.length, node = nativeButton(w, label)
   node.click(); await settle()
   assert.equal(calls.length, before + 1, 'ONE_GET_FROM_NATIVE_' + label)
-  assert.deepEqual(calls.at(-1).payload, {}, 'ORIGINAL_MINE_GET_PARAMS')
+  assert.deepEqual(calls.at(-1).payload, { page: 1, pageSize: 20 }, 'OWN_PAGED_GET_PARAMS')
   return calls.at(-1)
 }
 function http503() { return buildResponsePayload({ status: 503, headers: { 'X-Request-ID': DIAGNOSTIC }, data: { message: PRIVATE, detail: PRIVATE, config: { url: PRIVATE, token: PRIVATE } } }) }
@@ -185,7 +185,7 @@ after(() => { record(); Module._load = originalLoad })
 
 for (const actor of [A, ADMIN]) scenario(actor.role + ' original successful empty remains the actual Antd Empty positive', async result => {
   const w = await open(actor), read = calls.at(-1)
-  assert.deepEqual(read.payload, actor.role === 'admin' ? { scope: 'all' } : {}); assert.equal(read.actor, actor.id)
+  assert.deepEqual(read.payload, { ...(actor.role === 'admin' ? { scope: 'all' } : {}), page: 1, pageSize: 20 }); assert.equal(read.actor, actor.id)
   await finish(read, ok([])); confirmedEmpty(result, snapshot(w, result, 'HTTP200 empty'), 'SUCCESS')
   expect(result, calls.length - result.readStart === 1, 'NO_AUTOMATIC_EXTRA_GET')
 })
@@ -260,7 +260,7 @@ scenario('actor replacement retains existing owner retirement and only its own s
   const old = await clickRead(w, '刷新'), count = calls.length
   user.setStoredCurrentUser(B); await settle()
   assert.equal(calls.length, count + 1, 'ORIGINAL_ACTOR_CHANGE_STARTS_OWN_READ')
-  const own = calls.at(-1); assert.equal(own.actor, B.id); assert.deepEqual(own.payload, {})
+  const own = calls.at(-1); assert.equal(own.actor, B.id); assert.deepEqual(own.payload, { page: 1, pageSize: 20 })
   const pending = snapshot(w, result, 'new actor own GET pending'); safeState(result, pending, PENDING, 'NEW_ACTOR_PENDING')
   expect(result, pending.visibleRows.length === 0 && !visibleText(w.element).includes('SYNTHETIC_OLD_ACTOR_ROW'), 'OLD_ACTOR_ROWS_RETIRED')
   await finish(old, http503()); const ignored = snapshot(w, result, 'retired actor HTTP503 ignored')

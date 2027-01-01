@@ -68,7 +68,11 @@ test('My Scripts exposes the auxiliary-device firmware update entry and passes l
 test('startup debug mode is visible only to administrators and enters the script parameter snapshot', async () => {
   const page = await read('pages/ScriptManagement/index.vue')
   const interaction = await read('utils/scriptInteraction.mjs')
-  assert.match(page, /v-if="isAdministrator"[^>]*label="调试模式"|v-if="isAdministrator"[\s\S]{0,260}调试模式/)
+  assert.match(page, /v-if="isAdministrator"[^>]*data-script-debug-card[\s\S]{0,420}调试模式（仅管理员可见）/)
+  assert.match(page, /v-if="isAdministrator && record\.parameterSnapshot\?\.\['script\.ui\.debugMode'\] === true"[^>]*data-script-debug-badge/)
+  assert.match(page, /忽略日志白名单过滤/)
+  assert.match(page, /const interactionDirty = computed/)
+  assert.match(page, /const debugModeChanged = computed/)
   assert.match(page, /buildScriptDebugParameters\(snapshot, form\.debugMode\)/)
   assert.match(page, /script\.ui\.debugMode/)
   assert.match(interaction, /export function buildScriptDebugParameters/)
@@ -127,4 +131,21 @@ test('activation purchase never sends the code or a wallet mutation without its 
     method: 'post',
   })
   assert.deepEqual(invoke(key, '12.345678').data, { quotedPrice: '12.345678' })
+})
+
+test('explicit renewal updates have a stable idempotency header and isolate the admin scope from ordinary edits', async () => {
+  const api = await read('api/TikuComponentApi.js')
+  const start = api.indexOf('export function updateScript(')
+  const end = api.indexOf('\n}', start)
+  const declaration = api.slice(start, end + 2).replace('export ', '')
+  const invoke = new Function('request', declaration + '; return updateScript')(config => config)
+  const data = { id: 7, name: '脚本' }
+  const plain = { method: 'put', url: '/api/scripts/7', errorFeedback: 'local', data }
+  assert.deepEqual(invoke(data, undefined, true), plain)
+  const renewal = { ...data, renewal: { revision: 'v1', billingMode: 'activation_code', entitlementId: 4, confirmReuse: true } }
+  assert.throws(() => invoke(renewal), TypeError)
+  const key = 'script-renew-' + 'a'.repeat(32)
+  const expected = { ...plain, data: renewal, retryPolicy: 'single', headers: { 'Idempotency-Key': key } }
+  assert.deepEqual(invoke(renewal, key), expected)
+  assert.deepEqual(invoke(renewal, key, true), { ...expected, params: { scope: 'all' } })
 })

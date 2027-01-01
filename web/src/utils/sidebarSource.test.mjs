@@ -49,3 +49,19 @@ test('sidebar collapse toggle shows an icon like the menu items do', async () =>
   assert.match(menu, /\.collapse-button\.is-collapsed/);
   assert.match(menu, /\.collapse-button-icon\s*\{[^}]*font-size/);
 });
+
+test('sidebar width prevents label wrapping and drawers/submenu trays use rounded surfaces', async () => {
+  const [tokens, consoleCss, menu] = await Promise.all([
+    readFile(resolve(testDir, '../styles/theme-tokens.css'), 'utf8'),
+    readFile(resolve(testDir, '../styles/console.css'), 'utf8'),
+    readFile(menuPath, 'utf8'),
+  ]);
+
+  const widthMatch = tokens.match(/--layout-sider-width:\s*(\d+)px/);
+  assert.ok(widthMatch && Number(widthMatch[1]) >= 260, `expected --layout-sider-width >= 260px, got ${widthMatch?.[0]}`);
+  assert.match(menu, /:inline-indent="16"/);
+  assert.match(menu, /\.ant-menu-sub\.ant-menu-inline\)\s*\{[^}]*border-radius:\s*12px/s);
+  assert.match(menu, /\.ant-menu-title-content\)\s*\{[^}]*white-space:\s*nowrap/s);
+  assert.match(consoleCss, /\.ant-drawer-right\s+\.ant-drawer-content-wrapper\s*\{[^}]*border-radius:\s*16px 0 0 16px/s);
+  assert.match(consoleCss, /\.ant-drawer-left\s+\.ant-drawer-content-wrapper\s*\{[^}]*border-radius:\s*0 16px 16px 0/s);
+});

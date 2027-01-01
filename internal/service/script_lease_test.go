@@ -3,8 +3,11 @@ package service
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,6 +180,149 @@ func TestScriptLeaseSourceIsServerCacheOnly(t *testing.T) {
 	}
 	if _, _, err := ResolveScriptRunSessionWithDB(db, grant.Token, identity, "203.0.113.3"); !errors.Is(err, ErrInvalidAccessTokenAuthorization) {
 		t.Fatalf("different region must not be admitted: %v", err)
+	}
+}
+
+func TestScriptLeaseSourceFallsBackToIPSegmentCache(t *testing.T) {
+	db, item := newScriptLeaseFixture(t)
+	if err := db.AutoMigrate(&entity.LocationCache{}, &entity.IPSegment{}); err != nil {
+		t.Fatal(err)
+	}
+	begin, ok1 := ipv4ToUint32("198.51.100.0")
+	end, ok2 := ipv4ToUint32("198.51.100.255")
+	if !ok1 || !ok2 {
+		t.Fatal("failed to convert test CIDR bounds")
+	}
+	seg := entity.IPSegment{
+		BeginIP:   begin,
+		EndIP:     end,
+		BeginText: "198.51.100.0",
+		EndText:   "198.51.100.255",
+		SampleIP:  "198.51.100.1",
+		Region:    "中国 广东 东莞",
+		Source:    "",
+		FetchedAt: time.Now(),
+	}
+	if err := db.Create(&seg).Error; err != nil {
+		t.Fatal(err)
+	}
+	identity := strings.Repeat("34", 32)
+	insertLeaseTicket(t, db, item, "segment-ticket")
+	grant, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "segment-ticket", identity, "198.51.100.42", 0)
+	if err != nil {
+		t.Fatalf("expected IP covered by ip_segments to activate without exact cache row: %v", err)
+	}
+	if _, _, err := ResolveScriptRunSessionWithDB(db, grant.Token, identity, "198.51.100.99"); err != nil {
+		t.Fatalf("expected sibling IP in same segment to match session region: %v", err)
+	}
+}
+
+func TestScriptLeaseSourceWarmsLocationCacheForValidTicketAndSession(t *testing.T) {
+	db, item := newScriptLeaseFixture(t)
+	if err := db.AutoMigrate(&entity.LocationCache{}, &entity.IPSegment{}, &entity.SystemSetting{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&entity.SystemSetting{Key: UAPIAPIKeySettingKey, Value: "test-uapi-key"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var upstreamCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		ip := r.URL.Query().Get("ip")
+		w.Header().Set("Content-Type", "application/json")
+		switch ip {
+		case "203.0.113.10":
+			_, _ = w.Write([]byte(`{"ip":"203.0.113.10","beginip":"203.0.113.0","endip":"203.0.113.63","region":"中国 广东 中山","llc":"移动","isp":"China Mobile"}`))
+		case "2001:db8:abcd::1":
+			_, _ = w.Write([]byte(`{"ip":"2001:db8:abcd::1","region":"中国 广东 中山","llc":"移动","isp":"China Mobile"}`))
+		case "198.51.100.77":
+			_, _ = w.Write([]byte(`{"ip":"198.51.100.77","beginip":"198.51.100.0","endip":"198.51.100.255","region":"中国 浙江 杭州","llc":"电信","isp":"Chinanet"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	prevURL := locationIPInfoURL
+	locationIPInfoURL = server.URL
+	t.Cleanup(func() { locationIPInfoURL = prevURL })
+
+	identity := strings.Repeat("56", 32)
+	// Invalid ticket must never trigger upstream geolocation lookups.
+	if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "bogus-ticket", identity, "203.0.113.10", 0); !errors.Is(err, ErrScriptTokenInvalid) {
+		t.Fatalf("expected invalid ticket error, got %v", err)
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatalf("invalid ticket triggered %d upstream calls, want 0", upstreamCalls.Load())
+	}
+
+	insertLeaseTicket(t, db, item, "warm-ticket")
+	if err := PreflightLeasedScriptRunSessionWithDB(db, item.ShortCode, "warm-ticket", "invalid", "203.0.113.10", 0); !errors.Is(err, ErrScriptRunIdentityRequired) {
+		t.Fatalf("invalid identity: %v", err)
+	}
+	if err := PreflightLeasedScriptRunSessionWithDB(db, item.ShortCode, "warm-ticket", identity, "203.0.113.10", 151); !errors.Is(err, ErrScriptDurationInvalid) {
+		t.Fatalf("invalid duration: %v", err)
+	}
+	if upstreamCalls.Load() != 0 {
+		t.Fatal("invalid preflight parameters must not consume location credits")
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := ActivateLeasedScriptRunSessionWithDB(tx, item.ShortCode, "warm-ticket", identity, "203.0.113.10", 0)
+		return err
+	}); !errors.Is(err, ErrScriptSourceUnavailable) || upstreamCalls.Load() != 0 {
+		t.Fatalf("transactional activation must use local sources only: %v, calls=%d", err, upstreamCalls.Load())
+	}
+	// Preflight warms outside the rolled-back transaction so cache persists for actual activation.
+	if err := PreflightLeasedScriptRunSessionWithDB(db, item.ShortCode, "warm-ticket", identity, "203.0.113.10", 0); err != nil {
+		t.Fatalf("preflight with valid ticket should warm location cache and succeed: %v", err)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 upstream lookup during preflight, got %d", upstreamCalls.Load())
+	}
+	grant, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "warm-ticket", identity, "203.0.113.10", 0)
+	if err != nil {
+		t.Fatalf("activation after preflight warm failed: %v", err)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("activation should reuse warmed cache without extra upstream calls, got %d", upstreamCalls.Load())
+	}
+	if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "warm-ticket", strings.Repeat("aa", 32), "2001:db8:abcd::1", 0); err == nil || upstreamCalls.Load() != 1 {
+		t.Fatalf("a consumed ticket with a different identity must not trigger a lookup: %v", err)
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		_, _, err := ResolveScriptRunSessionWithDB(tx, grant.Token, identity, "2001:db8:abcd::1")
+		return err
+	}); !errors.Is(err, ErrInvalidAccessTokenAuthorization) || upstreamCalls.Load() != 1 {
+		t.Fatalf("transactional validation must not trigger an upstream request: %v", err)
+	}
+
+	// Sibling IPv4 in the persisted ip_segments range resolves with 0 extra upstream calls.
+	if _, _, err := ResolveScriptRunSessionWithDB(db, grant.Token, identity, "203.0.113.25"); err != nil {
+		t.Fatalf("sibling IPv4 in warmed segment failed: %v", err)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("sibling IPv4 should hit ip_segments with 0 extra upstream calls, got %d", upstreamCalls.Load())
+	}
+
+	// Unauthenticated token must never trigger upstream lookup.
+	if _, _, err := ResolveScriptRunSessionWithDB(db, "sr_invalid", identity, "2001:db8:abcd::1"); !errors.Is(err, ErrInvalidAccessTokenAuthorization) {
+		t.Fatalf("expected auth error for invalid session, got %v", err)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("invalid session triggered upstream lookup: %d", upstreamCalls.Load())
+	}
+
+	// Authenticated session switching to an uncached IPv6 in the SAME region warms once and succeeds.
+	if _, _, err := ResolveScriptRunSessionWithDB(db, grant.Token, identity, "2001:db8:abcd::1"); err != nil {
+		t.Fatalf("authenticated session same-region IPv6 should warm and succeed: %v", err)
+	}
+	if upstreamCalls.Load() != 2 {
+		t.Fatalf("expected 1 warm call for same-region IPv6, got total %d", upstreamCalls.Load())
+	}
+
+	// Authenticated session from a DIFFERENT region warms and is still rejected.
+	if _, _, err := ResolveScriptRunSessionWithDB(db, grant.Token, identity, "198.51.100.77"); !errors.Is(err, ErrInvalidAccessTokenAuthorization) {
+		t.Fatalf("different region must be rejected even after warm, got %v", err)
 	}
 }
 

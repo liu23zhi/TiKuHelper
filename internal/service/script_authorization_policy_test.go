@@ -28,7 +28,7 @@ func TestShortAuthorizationGeneratesFreshAddressFromAllowedFormat(t *testing.T) 
 			t.Fatalf("renewed address for %s: %+v, %v (previous %s)", format, second, err, first.Address)
 		}
 		previous, _ := url.Parse(first.Address)
-		if _, _, err := IssueScriptShortExchangeTokenWithDB(db, previous.Host, previous.Path); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
+		if _, _, err := IssueScriptShortExchangeTokenWithDB(db, previous.Host, previous.Path); !errors.Is(err, ErrScriptNotFound) {
 			t.Fatalf("previous address still active: %v", err)
 		}
 	}
@@ -61,7 +61,9 @@ func TestShortAuthorizationRetainsAddressesAfterExpiryRevocationAndReplacement(t
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, first.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "muioi.com/new", DurationMinutes: 5}); err != nil {
 		t.Fatal(err)
 	}
-	assertOccupied()
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, second.ID, input); err != nil {
+		t.Fatalf("replaced short address was not released for reuse: %v", err)
+	}
 }
 
 func TestShortAuthorizationRetainsHistoricalExchangeAddress(t *testing.T) {
@@ -94,16 +96,17 @@ func TestShortAuthorizationRetainsHistoricalExchangeAddress(t *testing.T) {
 	if err := db.Where("launch_address <> ''").Delete(&entity.ScriptExchangeToken{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, address := range []string{previous, "https://muioi.com/ambiguous"} {
-		if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, second.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: address, DurationMinutes: 5}); !errors.Is(err, ErrScriptShortAddressInUse) {
-			t.Fatalf("historical address %s reassigned: %v", address, err)
-		}
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, second.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "https://muioi.com/ambiguous", DurationMinutes: 5}); !errors.Is(err, ErrScriptShortAddressInUse) {
+		t.Fatalf("ambiguous historical address reassigned: %v", err)
 	}
 	if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "muioi.com", "/ambiguous"); !errors.Is(err, ErrScriptShortAuthorizationInactive) {
 		t.Fatalf("ambiguous legacy address remained active: %v", err)
 	}
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, first.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "https://muioi.com/ambiguous", DurationMinutes: 5}); !errors.Is(err, ErrScriptShortAddressInUse) {
 		t.Fatalf("ambiguous legacy address returned to one of its owners: %v", err)
+	}
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, second.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: previous, DurationMinutes: 5}); err != nil {
+		t.Fatalf("non-ambiguous retired historical address %s was not released by backfill: %v", previous, err)
 	}
 }
 
@@ -127,15 +130,21 @@ func TestLegacyLauncherCannotMoveToPreviouslyRevokedShortAddress(t *testing.T) {
 	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, first.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: address, DurationMinutes: 5}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, first.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "different.muioi.com", DurationMinutes: 5}); err != nil {
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, first.ID, ConfigureScriptShortAuthorizationInput{Enabled: false}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := UpdateUserScriptWithDB(db, owner, second.ID, UpdateUserScriptInput{BaseDomain: "new.muioi.com"}); !errors.Is(err, ErrScriptShortAddressInUse) {
-		t.Fatalf("legacy launcher took a retired short address: %v", err)
+		t.Fatalf("legacy launcher took a revoked short address: %v", err)
 	}
 	var stored entity.UserScript
 	if err := db.First(&stored, second.ID).Error; err != nil || stored.BaseDomain != "b.muioi.com" {
 		t.Fatalf("failed move changed the launcher: %q, %v", stored.BaseDomain, err)
+	}
+	if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, first.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "different.muioi.com", DurationMinutes: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateUserScriptWithDB(db, owner, second.ID, UpdateUserScriptInput{BaseDomain: "new.muioi.com"}); err != nil {
+		t.Fatalf("legacy launcher could not use a released short address after replacement: %v", err)
 	}
 }
 

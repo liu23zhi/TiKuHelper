@@ -359,7 +359,7 @@ func EditTicketRefundWithDB(db *gorm.DB, actor entity.User, id int64, input Tick
 		}
 		if !keepLines && len(next) > 0 {
 			if err := tx.Create(&next).Error; err != nil {
-				if errors.Is(err, gorm.ErrDuplicatedKey) {
+				if errors.Is(err, gorm.ErrDuplicatedKey) || postgresUniqueConflict(err, "ticket_refund_order_lines", "idx_ticket_refund_order_lines_order_id") {
 					return ErrTicketRefundOrderUnavailable
 				}
 				return err

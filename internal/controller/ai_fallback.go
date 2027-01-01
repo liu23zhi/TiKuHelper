@@ -76,6 +76,9 @@ func AIFallback(c *gin.Context) {
 		return
 	}
 
+	if !admitQuestionImages(c, input.QuestionEvidence, billingCtx.UserID, billingCtx.ScriptID) {
+		return
+	}
 	requestID := uuid.NewString()
 	req := model.SearchRequest{
 		RequestContext:   ownerContext,
@@ -185,7 +188,7 @@ func collectFallbackAnswer(req model.SearchRequest, result service.AIFallbackRes
 		if result.Error == nil || result.Error.Code != service.AIFallbackErrorCodeNoAnswer {
 			return
 		}
-		middleware.CollectAnswer(util.FillAnswerResponse(nil, &req), req.CourseName, "", "")
+		middleware.CollectAnswer(imageCollectionResponse(util.FillAnswerResponse(nil, &req), req), req.CourseName, "", "")
 		return
 	}
 	if result.Result == nil {
@@ -193,7 +196,7 @@ func collectFallbackAnswer(req model.SearchRequest, result service.AIFallbackRes
 	}
 	answers, _ := internalsearch.UsableChannelAnswers(req, [][]string{result.Result.Answers})
 	if len(answers) > 0 {
-		middleware.CollectAnswer(util.FillAnswerResponse(answers, &req), req.CourseName, "", "ai")
+		middleware.CollectAnswer(imageCollectionResponse(util.FillAnswerResponse(answers, &req), req), req.CourseName, "", "ai")
 	}
 }
 
@@ -305,6 +308,10 @@ func aiFallbackResultStatus(result service.AIFallbackResult) string {
 }
 
 func buildAIFallbackAuditSnapshot(value any) string {
+	if req, ok := value.(model.SearchRequest); ok {
+		req.QuestionEvidence = req.QuestionEvidence.WithoutImageData()
+		value = req
+	}
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return ""

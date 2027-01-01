@@ -80,9 +80,13 @@ func resolveScriptLaunch(db *gorm.DB) gin.HandlerFunc {
 		if parameters == nil {
 			parameters = map[string]any{}
 		}
-		c.JSON(http.StatusOK, gin.H{
+		response := gin.H{
 			"origin": origin, "token": grant.Token, "identity": input.Identity,
 			"expiresAt": grant.ExpiresAt, "heartbeatUrl": grant.HeartbeatURL, "parameters": parameters,
-		})
+		}
+		if grant.EndUDPPort > 0 {
+			response["endUdpPort"] = grant.EndUDPPort
+		}
+		c.JSON(http.StatusOK, response)
 	}
 }

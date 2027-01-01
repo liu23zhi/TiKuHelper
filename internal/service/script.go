@@ -32,14 +32,77 @@ const (
 	// ScriptExchangeMinimumBalance is the spendable balance that must remain
 	// after a script's reservation before another launcher ticket can be issued.
 	// The reservation itself is returned only when the script is deleted.
-	ScriptExchangeMinimumBalance       = 9.0
-	ScriptExchangeTokenTTL             = 5 * time.Minute
+	ScriptExchangeMinimumBalance = 9.0
+	ScriptExchangeTokenTTL       = 5 * time.Minute
+	// ScriptPublicExchangeTokenTTL bounds the automated public launcher
+	// handshake (POST START_URL -> immediate POST /exchange-script, 15s HTTP
+	// timeout). Keeping this short prevents a weak-network or aborted launch
+	// from locking the script out for 5 minutes while leaving the downstream
+	// activation ticket at ScriptExchangeTokenTTL (5m) for EXE download/start.
+	ScriptPublicExchangeTokenTTL       = 30 * time.Second
 	ScriptRunSessionTTL                = 150 * time.Minute
 	ScriptVersionMaxBytes        int64 = 64 << 20
 	scriptCreateOperation              = "script-create"
 	scriptVersionPublishLockKey        = "script_version_publish_lock_v1"
 	scriptNameMaxCharacters            = 128 // entity.UserScript.Name is varchar(128).
+	ScriptDebugModeParameterKey        = "script.ui.debugMode"
 )
+
+// ScriptParametersDebugMode reports whether a script's persisted parameters
+// JSON has administrator-enabled developer debug mode turned on.
+func ScriptParametersDebugMode(rawJSON string) bool {
+	if strings.TrimSpace(rawJSON) == "" {
+		return false
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &params); err != nil {
+		return false
+	}
+	return params[ScriptDebugModeParameterKey] == true
+}
+
+// sanitizeScriptParametersForOperator enforces that script.ui.debugMode is
+// strictly administrator-controlled:
+//   - Administrators may explicitly enable (true) or disable (false/absent) it.
+//   - Non-administrators can never enable it on create or edit; when editing an
+//     existing script whose debug mode was turned on by an administrator, the
+//     stored debug flag is preserved untouched.
+func sanitizeScriptParametersForOperator(operator entity.User, incoming map[string]any, existingRaw string) map[string]any {
+	cleaned := make(map[string]any, len(incoming)+1)
+	for key, value := range incoming {
+		if key == ScriptDebugModeParameterKey {
+			continue
+		}
+		cleaned[key] = value
+	}
+	if isAdminUser(operator) {
+		if incoming[ScriptDebugModeParameterKey] == true {
+			cleaned[ScriptDebugModeParameterKey] = true
+		}
+		return cleaned
+	}
+	if ScriptParametersDebugMode(existingRaw) {
+		cleaned[ScriptDebugModeParameterKey] = true
+	}
+	return cleaned
+}
+
+func redactAdminOnlyScriptParameters(item *ScriptListItem, operator entity.User) {
+	if item == nil || isAdminUser(operator) || strings.TrimSpace(item.Parameters) == "" {
+		return
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(item.Parameters), &params); err != nil {
+		return
+	}
+	if _, ok := params[ScriptDebugModeParameterKey]; !ok {
+		return
+	}
+	delete(params, ScriptDebugModeParameterKey)
+	if raw, err := json.Marshal(params); err == nil {
+		item.Parameters = string(raw)
+	}
+}
 
 var (
 	ErrScriptForbidden                = errors.New("无权限操作脚本")
@@ -53,7 +116,7 @@ var (
 	ErrScriptVersionInvalid           = errors.New("脚本版本无效")
 	ErrScriptNativeVersionRequired    = errors.New("请先发布已验证支持新版脚本租约的原生 C 客户端")
 	ErrScriptBalanceInsufficient      = errors.New("余额不足，创建脚本需要预扣 ¥10")
-	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用或等待令牌过期")
+	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用、等待过期或在控制台点击「销毁客户端」清理")
 	ErrScriptTokenBalanceInsufficient = errors.New("可用余额不足 ¥9，暂不能下发脚本兑换令牌；请充值后重试")
 	ErrScriptTokenInvalid             = errors.New("脚本兑换令牌无效或已过期")
 	ErrScriptTokenRequired            = errors.New("脚本兑换令牌不能为空")
@@ -121,6 +184,11 @@ type CreateUserScriptInput struct {
 }
 
 type UpdateUserScriptInput struct {
+	Renewal                 *ScriptRenewalInput `json:"renewal,omitempty"`
+	IdempotencyKey          string              `json:"-"`
+	RequestSkipBindingCheck bool                `json:"skipBindingCheck,omitempty"`
+	SkipOwnerBindingCheck   bool                `json:"-"`
+
 	Name                  string         `json:"name"`
 	Instruction           string         `json:"instruction"`
 	Command               string         `json:"command"`
@@ -143,8 +211,9 @@ type UpdateUserScriptInput struct {
 }
 
 type ScriptListItem struct {
-	LinkRevision      string `gorm:"-" json:"linkRevision"`
-	AgreementSigned   bool   `gorm:"-" json:"agreementSigned"`
+	ShortRemainingSupported bool   `gorm:"-" json:"shortRemainingSupported"`
+	LinkRevision            string `gorm:"-" json:"linkRevision"`
+	AgreementSigned         bool   `gorm:"-" json:"agreementSigned"`
 	entity.UserScript
 	Username              string                        `json:"username,omitempty"`
 	Version               string                        `json:"version"`
@@ -363,13 +432,11 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 	if multiplier >= 1_000_000_000_000 {
 		return ScriptListItem{}, errors.New("脚本答题倍率超出可存储范围")
 	}
-	parameterValues := input.Parameters
-	if parameterValues == nil {
-		parameterValues = input.PresetParams
+	rawParameterValues := input.Parameters
+	if rawParameterValues == nil {
+		rawParameterValues = input.PresetParams
 	}
-	if parameterValues == nil {
-		parameterValues = map[string]any{}
-	}
+	parameterValues := sanitizeScriptParametersForOperator(operator, rawParameterValues, "")
 	parameters, err := json.Marshal(parameterValues)
 	if err != nil {
 		return ScriptListItem{}, err
@@ -405,10 +472,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		// 这是一条**共享**的服务层校验，所以按调用来源（SkipOwnerBindingCheck）
 		// 分流，而不是一刀切删掉 —— 用户侧「我的脚本」的绑定门槛保留，
 		// 理由见 ValidateScriptOwnerBinding 的注释。
-		if input.SkipOwnerBindingCheck {
-			// 管理视图：跳过绑定门槛，其余校验（版本有效性、余额、幂等）一律照旧。
-		} else if user.Phone == nil || strings.TrimSpace(*user.Phone) == "" ||
-			user.WechatID == nil || strings.TrimSpace(*user.WechatID) == "" {
+		if !input.SkipOwnerBindingCheck && !scriptOwnerBound(user) {
 			// A binding can change after authentication. A matching completed
 			// receipt is a read, but an expired/missing receipt cannot create a
 			// claim or mutate the wallet while the account is unbound.
@@ -598,6 +662,9 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		}
 		return nil
 	})
+	if err == nil {
+		redactAdminOnlyScriptParameters(&result, operator)
+	}
 	if err == nil && mode == "" {
 		if _, levelErr := ReconcileUserLevelWithDB(db, operator.ID, entity.UserLevelTriggerConsumption); levelErr != nil {
 			logger.SysWarn(fmt.Sprintf("脚本预扣后等级重评失败（不影响创建）userId=%d: %v", operator.ID, levelErr))
@@ -680,18 +747,67 @@ func attachScriptEscrowBalanceWithDB(db *gorm.DB, item *ScriptListItem) error {
 	return nil
 }
 
-func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]ScriptListItem, error) {
+func scriptListScope(db *gorm.DB, operator entity.User, all bool) *gorm.DB {
 	query := db.Session(&gorm.Session{NewDB: true}).Table(entity.TableNameUserScript + " AS user_scripts").
-		Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").
-		Joins("LEFT JOIN users ON users.id = user_scripts.user_id").
-		Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").
-		Where("user_scripts.deleted_at IS NULL").Order("user_scripts.id desc")
+		Where("user_scripts.deleted_at IS NULL")
 	if !(all && isAdminUser(operator)) {
 		query = query.Where("user_scripts.user_id = ?", operator.ID)
 	}
-	var result []ScriptListItem
+	return query
+}
+
+func scriptListProjection(query *gorm.DB) *gorm.DB {
+	return query.Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").
+		Joins("LEFT JOIN users ON users.id = user_scripts.user_id").
+		Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").
+		Order("user_scripts.id DESC")
+}
+
+func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]ScriptListItem, error) {
+	query := scriptListProjection(scriptListScope(db, operator, all))
+	return loadUserScriptListItems(db, query, operator)
+}
+
+func ListUserScriptPageWithDB(db *gorm.DB, operator entity.User, all bool, page, pageSize int) (ConsoleListPage[ScriptListItem], error) {
+	result := ConsoleListPage[ScriptListItem]{Items: []ScriptListItem{}, Page: page, PageSize: pageSize}
+	offset, err := ConsoleListOffset(page, pageSize)
+	if err != nil {
+		return result, err
+	}
+	var ids []int32
+	if err := scriptListScope(db, operator, all).Order("user_scripts.id DESC").
+		Limit(pageSize+1).Offset(offset).Pluck("user_scripts.id", &ids).Error; err != nil {
+		return result, err
+	}
+	ids, result.HasNext = splitConsolePageIDs(ids, pageSize)
+	if len(ids) > 0 {
+		query := scriptListProjection(scriptListScope(db, operator, all)).Where("user_scripts.id IN ?", ids)
+		result.Items, err = loadUserScriptListItems(db, query, operator)
+	}
+	return result, err
+}
+
+type ScriptListSummary struct {
+	Total    int64   `json:"total"`
+	Enabled  int64   `json:"enabled"`
+	Reserved float64 `json:"reserved"`
+}
+
+func GetUserScriptListSummaryWithDB(db *gorm.DB, operator entity.User, all bool) (ScriptListSummary, error) {
+	var summary ScriptListSummary
+	err := scriptListScope(db, operator, all).Select(`COUNT(*) AS total,
+		COALESCE(SUM(CASE WHEN user_scripts.enabled THEN 1 ELSE 0 END),0) AS enabled,
+		COALESCE(SUM(user_scripts.reserved_fee),0) AS reserved`).Scan(&summary).Error
+	return summary, err
+}
+
+func loadUserScriptListItems(db, query *gorm.DB, operator entity.User) ([]ScriptListItem, error) {
+	result := make([]ScriptListItem, 0)
 	if err := query.Find(&result).Error; err != nil {
 		return nil, err
+	}
+	if len(result) == 0 {
+		return result, nil
 	}
 	escrowIDs := make([]int32, 0)
 	for _, item := range result {
@@ -713,6 +829,7 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 	settings := scriptDisplaySettings(db)
 	for i := range result {
 		result[i] = decorateScriptItem(result[i], settings)
+		redactAdminOnlyScriptParameters(&result[i], operator)
 		if balance, ok := escrowByID[result[i].ID]; ok && balance.UserID == result[i].UserID {
 			result[i].EscrowAvailableMicros = &balance.AvailableMicros
 			result[i].EscrowBalance = formatScriptEscrowMicros(balance.AvailableMicros)
@@ -747,7 +864,7 @@ func ListUserScriptsWithDB(db *gorm.DB, operator entity.User, all bool) ([]Scrip
 	return result, nil
 }
 
-// attachScriptRevokeNotices 给列表项挂上撤销通知（批量查询，避免 N+1）。
+// attachScriptRevokeNotices 在同一条查询内按脚本取最新会话。
 func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 	if db == nil || len(items) == 0 {
 		return nil
@@ -757,17 +874,16 @@ func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 		ids = append(ids, item.ID)
 	}
 	var sessions []entity.ScriptRunSession
-	if err := db.Session(&gorm.Session{NewDB: true}).
-		Select("id", "script_id", "revoked_at", "revoked_reason", "expires_at").
-		Where("script_id IN ?", ids).Order("id desc").Find(&sessions).Error; err != nil {
+	sessionTable := entity.TableNameScriptRunSession
+	if err := db.Session(&gorm.Session{NewDB: true}).Table(entity.TableNameUserScript+" AS notice_scripts").
+		Select("latest.id, latest.script_id, latest.revoked_at, latest.revoked_reason, latest.expires_at").
+		Joins("JOIN "+sessionTable+" AS latest ON latest.id = (SELECT history.id FROM "+sessionTable+
+			" AS history WHERE history.script_id = notice_scripts.id ORDER BY history.id DESC LIMIT 1)").
+		Where("notice_scripts.id IN ?", ids).Find(&sessions).Error; err != nil {
 		return err
 	}
-	// 每个 script_id 只保留 id 最大的那条（查询已按 id desc，首次命中即最新）。
 	latest := make(map[int32]entity.ScriptRunSession, len(ids))
 	for _, session := range sessions {
-		if _, seen := latest[session.ScriptID]; seen {
-			continue
-		}
 		latest[session.ScriptID] = session
 	}
 	now := time.Now()
@@ -781,6 +897,7 @@ func attachScriptRevokeNotices(db *gorm.DB, items []ScriptListItem) error {
 			RevokedReason: session.RevokedReason,
 			ExpiresAt:     session.ExpiresAt,
 			Now:           now,
+			RequestKey:    fmt.Sprintf("session-%d", session.ID),
 		})
 		if notice.Level == ScriptNoticeNone {
 			continue
@@ -796,11 +913,15 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 	if db == nil {
 		return ScriptListItem{}, errors.New("数据库不可用")
 	}
+	if input.Renewal != nil {
+		linkPolicyMu.RLock()
+		defer linkPolicyMu.RUnlock()
+	}
 	var item ScriptListItem
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var script entity.UserScript
 		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND deleted_at IS NULL", scriptID)
-		if !isAdminUser(operator) {
+		if input.Renewal != nil || !isAdminUser(operator) {
 			query = query.Where("user_id = ?", operator.ID)
 		}
 		if err := query.First(&script).Error; err != nil {
@@ -808,6 +929,23 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 				return ErrScriptNotFound
 			}
 			return err
+		}
+		var renewalClaimID int64
+		if input.Renewal != nil {
+			fingerprint, err := json.Marshal(input)
+			if err != nil {
+				return err
+			}
+			scope := fmt.Sprintf("script-renew:user:%d:script:%d", operator.ID, script.ID)
+			claim, created, err := ClaimIdempotencyWithDB(tx, scope, "script-renew", input.IdempotencyKey, fingerprint)
+			if err != nil {
+				return err
+			}
+			if !created {
+				item, err = replayScriptCreationReceiptWithDB(tx, operator.ID, claim)
+				return err
+			}
+			renewalClaimID = claim.ID
 		}
 		if script.EscrowClosingAt != nil {
 			return ErrScriptEscrowClosePending
@@ -819,6 +957,9 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		updates := map[string]any{}
 		if input.Description != nil {
 			updates["description"] = strings.TrimSpace(*input.Description)
+		}
+		if input.Renewal != nil && (input.BaseDomain != "" || input.Scheme != "" || input.UseWildcardDomain != nil) {
+			return ErrScriptBillingModeInvalid
 		}
 		if script.LauncherLocator == nil {
 			if err := updateLegacyScriptAddress(tx, script, input, updates); err != nil {
@@ -833,7 +974,8 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 			parameterValues = input.PresetParams
 		}
 		if parameterValues != nil {
-			raw, err := json.Marshal(parameterValues)
+			sanitized := sanitizeScriptParametersForOperator(operator, parameterValues, script.Parameters)
+			raw, err := json.Marshal(sanitized)
 			if err != nil {
 				return err
 			}
@@ -883,33 +1025,35 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 				updates["auto_top_up"] = *input.AutoTopUp
 			}
 		}
+		if input.Renewal != nil {
+			if err := renewConsumedScriptInTx(tx, script, input, updates); err != nil {
+				return err
+			}
+		}
 		if err := tx.Model(&script).Updates(updates).Error; err != nil {
 			return err
 		}
-		if err := tx.Table(entity.TableNameUserScript+" AS user_scripts").Select("user_scripts.*, users.username AS username, script_versions.version AS version, script_versions.sha256 AS version_sha256").Joins("LEFT JOIN users ON users.id = user_scripts.user_id").Joins("LEFT JOIN script_versions ON script_versions.id = user_scripts.version_id").Where("user_scripts.id = ?", script.ID).First(&item).Error; err != nil {
-			return err
+		if input.Renewal != nil {
+			if input.Renewal.BillingMode == entity.ScriptBillingModeActivation {
+				// Capture the new name only after writing metadata. The archived
+				// use record retains the name at the previous binding.
+				if err := BindScriptActivationEntitlementInTx(tx, script.UserID, input.Renewal.EntitlementID, script.ID); err != nil {
+					return err
+				}
+			}
+			if err := CompleteIdempotencyWithDB(tx, renewalClaimID, 200, []byte(fmt.Sprintf(`{"ID":%d}`, script.ID))); err != nil {
+				return err
+			}
 		}
-		displaySettings := scriptDisplaySettings(tx)
-		item = decorateScriptItem(item, displaySettings)
-		if err := attachScriptEscrowBalanceWithDB(tx, &item); err != nil {
-			return err
-		}
-		if item.UserID != operator.ID && !isAdminUser(operator) {
-			item.Command, item.Instruction, item.CompatibilityCommand, item.HTACommand = "", "", "", ""
-			item.DownloadURL = ""
-		} else {
-			item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript, displaySettings)
-			item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript, displaySettings)
-		}
-		if !scriptAgreementCurrent(tx, item.UserScript) {
+		var err error
+		item, err = loadScriptListItemWithDB(tx, script.ID, script.UserID)
+		if err == nil && !item.AgreementSigned {
 			item.hideObsoleteLaunchers()
 		}
-		items := []ScriptListItem{item}
-		if err := attachScriptRunConsumption(tx, items); err != nil {
-			return err
+		if err == nil {
+			redactAdminOnlyScriptParameters(&item, operator)
 		}
-		item = items[0]
-		return nil
+		return err
 	})
 	return item, err
 }
@@ -1006,7 +1150,7 @@ func issueScriptExchangeTokenAt(db *gorm.DB, operator entity.User, scriptID int3
 			}
 			return err
 		}
-		shortCode = script.ShortCode
+		shortCode = strings.TrimSpace(script.ShortCode)
 		var user entity.User
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, script.UserID).Error; err != nil {
 			return err
@@ -1183,7 +1327,8 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 		if err := tx.Create(&entity.ScriptExchangeToken{ScriptID: script.ID, VersionID: version.ID, Purpose: "activation", EndOriginHash: scriptEndOriginHash(launchOrigin), TokenHash: hashScriptSecret(activationToken), ExpiresAt: activationExpiresAt, LaunchAddress: grant.LaunchAddress, AuthorizationKind: grant.AuthorizationKind, AuthorizationGeneration: grant.AuthorizationGeneration, HTAHTTP: grant.HTAHTTP}).Error; err != nil {
 			return err
 		}
-		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + script.ShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + script.ShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied, HTAHTTP: grant.HTAHTTP}
+		cleanShortCode := strings.TrimSpace(script.ShortCode)
+		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + cleanShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + cleanShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied, HTAHTTP: grant.HTAHTTP}
 		return nil
 	})
 	return result, err
@@ -1288,7 +1433,7 @@ func validateScriptEntitlementUnusedWithDB(db *gorm.DB, script entity.UserScript
 	if !found {
 		return ErrScriptActivationEntitlementUnavailable
 	}
-	if grant.RunConsumedAt != nil {
+	if scriptActivationSpent(grant) {
 		return ErrScriptActivationRunConsumed
 	}
 	return nil
@@ -1403,7 +1548,7 @@ func scriptLauncherCapability(script entity.UserScript) string {
 		return ""
 	}
 	mac := hmac.New(sha256.New, []byte(script.AccessKey))
-	_, _ = mac.Write([]byte("tikuhelper/script-launcher/v1\x00" + script.ShortCode))
+	_, _ = mac.Write([]byte("tikuhelper/script-launcher/v1\x00" + strings.TrimSpace(script.ShortCode)))
 	if script.LauncherGeneration > 0 {
 		_, _ = mac.Write([]byte("\x00" + fmt.Sprint(script.LauncherGeneration)))
 	}
@@ -1460,7 +1605,7 @@ func ScriptHTADowngradeAddress(address string, allowHTTP bool) string {
 }
 
 func buildScriptAddressCommand(address string) string {
-	return `powershell -c "iex(irm ` + address + ` -MaximumRedirection 0 -TimeoutSec 15)"`
+	return `powershell -c "iex(irm ` + address + `)"`
 }
 
 func buildScriptAddressHTACommand(address string, allowHTTP bool) string {
@@ -1468,7 +1613,7 @@ func buildScriptAddressHTACommand(address string, allowHTTP bool) string {
 	if effective == "" || !ScriptHTAAddressAllowed(effective, allowHTTP) || strings.ContainsAny(effective, " '\"`;$`\\\t\r\n?#") {
 		return ""
 	}
-	return "mshta " + strings.TrimRight(effective, "/") + ScriptHTAPayloadSuffix
+	return "mshta " + strings.TrimRight(effective, "/")
 }
 
 // BuildScriptHTACommand builds the Win7/legacy Windows mshta command for
@@ -1515,12 +1660,22 @@ func BuildManagedScriptTextLoader(address, header, credential string) string {
 		return ""
 	}
 	quote := func(value string) string { return strings.ReplaceAll(value, "'", "''") }
-	method := ""
 	if header == "X-Script-Token" {
-		method = "$q.Method='POST';$q.ContentLength=0;"
+		return "try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
+			"$code=0;$body=$null;$errMsg=$null;" +
+			"for($i=0;$i -lt 4;$i++){" +
+			"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');$q.Method='POST';$q.ContentLength=0;" +
+			"$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
+			"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;$errMsg=$null;" +
+			"try{$r=$q.GetResponse()}catch{$e=$_.Exception;$r=$_.Exception.Response;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +
+			"if(!$r){if($errMsg){throw $errMsg};throw 'Script response rejected'};" +
+			"$code=[int]$r.StatusCode;" +
+			"try{$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};" +
+			"if($code -eq 409 -and $body -match 'SCRIPT_DEVICE_BUSY' -and $i -lt 3){Start-Sleep -Milliseconds 1200;continue};break};" +
+			"if($code -ne 200){if($body -match '\"message\":\"([^\"]+)\"'){throw $Matches[1]};throw 'Script response rejected'};iex $body"
 	}
 	return "try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
-		"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');" + method +
+		"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');" +
 		"$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
 		"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;$errMsg=$null;" +
 		"try{$r=$q.GetResponse()}catch{$e=$_.Exception;$r=$_.Exception.Response;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +
@@ -1540,6 +1695,7 @@ func scriptDisplaySettings(db *gorm.DB) ScriptDomainSettings {
 }
 
 func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) ScriptListItem {
+	item.ShortRemainingSupported = true
 	item.LinkRevision = scriptLinkRevision(item.UserScript)
 	// A reserved wildcard root cannot host a launcher. Present the existing
 	// reissue action without disabling unrelated short entries or the API.
@@ -1621,15 +1777,16 @@ func ResolvePublicScriptWithDB(db *gorm.DB, requestHost, requestPath string) (en
 		}
 		return entity.UserScript{}, err
 	}
+	cleanShortCode := strings.TrimSpace(script.ShortCode)
 	domain := normalizeScriptDomain(script.BaseDomain)
-	scriptHost := normalizePublicScriptHost(strings.ToLower(script.ShortCode) + "." + domain)
+	scriptHost := normalizePublicScriptHost(strings.ToLower(cleanShortCode) + "." + domain)
 	if domain == "" || !strings.EqualFold(host, scriptHost) {
 		return entity.UserScript{}, ErrScriptNotFound
 	}
 	// 公共主机名比较会忽略端口，但旧路径命令若明确绑定端口，也不能由其他端口访问。
 	if !wildcard && strings.Contains(domain, ":") {
 		actualAuthority := normalizeScriptLauncherHost(requestHost)
-		if actualAuthority == "" || actualAuthority != normalizeScriptLauncherHost(script.ShortCode+"."+domain) {
+		if actualAuthority == "" || actualAuthority != normalizeScriptLauncherHost(cleanShortCode+"."+domain) {
 			return entity.UserScript{}, ErrScriptNotFound
 		}
 	}

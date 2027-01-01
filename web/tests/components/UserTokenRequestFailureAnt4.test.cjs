@@ -38,6 +38,7 @@ const apiPath = path.join(web, 'src/api/TikuComponentApi.js'), api = new Module(
 api.exports = {
   getUserList: payload => read('users', payload),
   getAccessTokens: payload => read('tokens', payload),
+  getAccessTokensSummary: () => Promise.resolve(ok({ total: 1, enabledCount: 1, disabledCount: 0, totalAmountUsed: 1.234567 })),
   getSystemSettings: () => Promise.resolve(ok({ newUserBonusAmount: 0 })),
   getPhoneLocations: () => Promise.resolve(ok({})), getIpLocations: () => Promise.resolve(ok({})),
   ...Object.fromEntries(['addUser', 'updateUser', 'adjustUserBalance', 'resetUserPassword', 'delUser', 'createAccessToken', 'updateAccessToken', 'deleteAccessToken', 'createWechatLoginQRCode', 'resolveAdminWechatIDByScan', 'resolveAdminWechatIDByCode'].map(name => [name, () => { calls.push({ kind: 'FORBIDDEN_WRITE', name }); throw new Error('Read-only fixture forbids ' + name) }])),
@@ -139,13 +140,13 @@ test('users: latest query failure owns diagnostics; query mutation clears inline
 test('tokens: mine/all query retires the old failure and late response without escalating ordinary users', async () => {
   queued.push(failure()); const w = await page('tokens')
   const staleRetry = w.vm.retryTokenList, oldNode = button(w, /重试/).element
-  hold = true; await w.fixtureRouter.push('/token-admin'); await settle(); const all = pending.at(-1); await settle(); assert.equal(alert(w).exists(), false); assert.deepEqual(all.payload, { scope: 'all' })
+  hold = true; await w.fixtureRouter.push('/token-admin'); await settle(); const all = pending.at(-1); await settle(); assert.equal(alert(w).exists(), false); assert.deepEqual(all.payload, { scope: 'all', page: 1, pageSize: 20 })
   await w.fixtureRouter.push('/my-tokens'); await settle(); const mine = pending.at(-1)
   all.resolve(failure(503, OLD_ID)); await settle(); assert.equal(alert(w).exists(), false); assert.equal(w.vm.tableLoading, true)
   mine.resolve(failure()); await settle(); assert.ok(alert(w).text().includes(ID))
   const count = readCount(); staleRetry(); oldNode.click(); await settle(); assert.equal(readCount(), count)
   user.setStoredCurrentUser({ ...ADMIN, role: 'user' }); await settle()
-  assert.equal(alert(w).exists(), false); assert.equal(w.vm.showAllTokens, false); const ordinary = pending.at(-1); assert.deepEqual(ordinary.payload, {})
+  assert.equal(alert(w).exists(), false); assert.equal(w.vm.showAllTokens, false); const ordinary = pending.at(-1); assert.deepEqual(ordinary.payload, { page: 1, pageSize: 20 })
   const ordinaryCount = readCount(); assert.ok(!w.findAll('button').some(b => b.text().includes('显示全部令牌'))); assert.equal(readCount(), ordinaryCount); ordinary.resolve(healthy('tokens')); await settle(); assertNoWrites()
 })
 

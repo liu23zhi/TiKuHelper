@@ -26,6 +26,13 @@ const ScriptRemoteDestructReasonLiteral = entity.ScriptRevokeReasonRemoteDestruc
 // 文案由服务端统一给出 —— 客户端是执行者，不由它自拟措辞。
 const ScriptRemoteDestructMessage = "服务器已下达远程销毁指令：请删除本程序全部运行痕迹并退出。"
 
+// ScriptRemoteDestructPendingWindow 是自毁指令视为「仍在等待客户端处理」的统计窗口。
+// 新版客户端每 15 秒心跳一次且断网 1 分钟自毁，旧版客户端每 60 秒心跳一次；
+// 超过该窗口后，在线客户端必然已拉取指令并退出，离线客户端也已超时结束，
+// 不应再按 150 分钟会话硬期限把早已结束的历史记录一直累计为「待处理」。
+// 注：remoteDestructHeartbeatAck 本身仍按整场会话有效，断网后更晚恢复心跳的客户端仍会收到 destroy=true。
+const ScriptRemoteDestructPendingWindow = ScriptHeartbeatTimeout
+
 // ScriptDestructResult 是一次远程自毁指令的执行回执。
 //
 // Destroyed 是「被下达销毁指令的运行中会话数」，不是「已确认删除的客户端数」：
@@ -34,6 +41,12 @@ const ScriptRemoteDestructMessage = "服务器已下达远程销毁指令：请�
 type ScriptDestructResult struct {
 	Scope     string `json:"scope"`
 	Destroyed int64  `json:"destroyed"`
+	// Pending 是当前范围内最近 ScriptRemoteDestructPendingWindow 内已发出自毁指令、
+	// 仍在等待客户端处理的会话数；仅用于避免短时间内重复点击被误报为“没有在线客户端”。
+	Pending int64 `json:"pending"`
+	// ClearedTokens 是本次一并作废的未使用启动令牌数（exchange / activation），
+	// 用于立即解除弱网中断留下的兑换令牌占位并阻断在途激活。
+	ClearedTokens int64 `json:"clearedTokens"`
 }
 
 // ScriptHeartbeatState 是心跳应答的完整状态。DestroyRequested 只在
@@ -65,20 +78,74 @@ type ScriptHeartbeatState struct {
 //
 // 「没有在线客户端」不是错误 —— 按钮的含义是「让用这个 URL 激活的客户端
 // 自毁」，没有客户端就没有要销毁的对象。前端按 Destroyed=0 提示即可。
-func requestScriptClientDestructionWithDB(db *gorm.DB, scriptIDs []int32, now time.Time) (int64, error) {
+func requestScriptClientDestructionWithDB(db *gorm.DB, scriptIDs []int32, now time.Time) (int64, int64, int64, error) {
 	if db == nil || len(scriptIDs) == 0 {
-		return 0, nil
+		return 0, 0, 0, nil
 	}
-	result := db.Model(&entity.ScriptRunSession{}).
-		Where("script_id IN ? AND lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ?",
-			scriptIDs, now).
-		Updates(map[string]any{
-			"revoked_at":           now,
-			"revoked_reason":       entity.ScriptRevokeReasonRemoteDestruct,
-			"lease_slot":           nil,
-			"destroy_requested_at": now,
-		})
-	return result.RowsAffected, result.Error
+	var destroyed, pending, clearedTokens int64
+	heartbeatCutoff := now.Add(-ScriptHeartbeatTimeout)
+	pendingCutoff := now.Add(-ScriptRemoteDestructPendingWindow)
+	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		// 先回收早已心跳超时或已到寿/已撤销但残留槽位的死租约（与 claimScriptLeaseSlot 同口径），
+		// 避免早已闪退/断网的客户端被误记成「远程自毁」并长期污染待处理计数。
+		if err := tx.Model(&entity.ScriptRunSession{}).Where(
+			"script_id IN ? AND lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ? AND (last_heartbeat_at IS NULL OR last_heartbeat_at <= ?)",
+			scriptIDs, now, heartbeatCutoff,
+		).Updates(map[string]any{
+			"lease_slot":     nil,
+			"revoked_at":     now,
+			"revoked_reason": entity.ScriptRevokeReasonHeartbeatTimeout,
+		}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&entity.ScriptRunSession{}).Where(
+			"script_id IN ? AND lease_slot IS NOT NULL AND (revoked_at IS NOT NULL OR expires_at <= ?)",
+			scriptIDs, now,
+		).Updates(map[string]any{"lease_slot": nil}).Error; err != nil {
+			return err
+		}
+
+		// 只向真正仍在心跳存活窗口内的在线会话下发远程自毁指令。
+		result := tx.Model(&entity.ScriptRunSession{}).
+			Where("script_id IN ? AND lease_slot IS NOT NULL AND revoked_at IS NULL AND expires_at > ? AND last_heartbeat_at IS NOT NULL AND last_heartbeat_at > ?",
+				scriptIDs, now, heartbeatCutoff).
+			Updates(map[string]any{
+				"revoked_at":           now,
+				"revoked_reason":       entity.ScriptRevokeReasonRemoteDestruct,
+				"lease_slot":           nil,
+				"destroy_requested_at": now,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		destroyed = result.RowsAffected
+
+		// 同步作废未使用的兑换/激活令牌：既阻断尚未完成激活的在途客户端，
+		// 也让卡在「已有未使用兑换令牌」的脚本可以通过点击「销毁客户端」立即恢复。
+		if tx.Migrator().HasTable(&entity.ScriptExchangeToken{}) {
+			tokenRes := tx.Model(&entity.ScriptExchangeToken{}).
+				Where("script_id IN ? AND used_at IS NULL AND expires_at > ?", scriptIDs, now).
+				Update("expires_at", now.Add(-time.Second))
+			if tokenRes.Error != nil {
+				return tokenRes.Error
+			}
+			clearedTokens = tokenRes.RowsAffected
+		}
+
+		// 只统计仍在待处理窗口内（ScriptRemoteDestructPendingWindow）的远程自毁请求，
+		// 不把 150 分钟会话硬期限内早已结束的历史记录持续累加。
+		if err := tx.Model(&entity.ScriptRunSession{}).
+			Where("script_id IN ? AND revoked_reason = ? AND destroy_requested_at IS NOT NULL AND destroy_requested_at > ? AND expires_at > ?",
+				scriptIDs, entity.ScriptRevokeReasonRemoteDestruct, pendingCutoff, now).
+			Count(&pending).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return destroyed, pending, clearedTokens, nil
 }
 
 // RequestScriptClientDestructionWithDB 按范围销毁脚本客户端。
@@ -110,8 +177,10 @@ func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scr
 		if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.UserScript{}).Pluck("id", &ids).Error; err != nil {
 			return empty, err
 		}
-		destroyed, err := requestScriptClientDestructionWithDB(db, ids, now)
+		destroyed, pending, clearedTokens, err := requestScriptClientDestructionWithDB(db, ids, now)
 		empty.Destroyed = destroyed
+		empty.Pending = pending
+		empty.ClearedTokens = clearedTokens
 		return empty, err
 	case entity.ScriptDestructScopeAccount:
 		var ids []int32
@@ -119,8 +188,10 @@ func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scr
 			Where("user_id = ? AND deleted_at IS NULL", operator.ID).Pluck("id", &ids).Error; err != nil {
 			return empty, err
 		}
-		destroyed, err := requestScriptClientDestructionWithDB(db, ids, now)
+		destroyed, pending, clearedTokens, err := requestScriptClientDestructionWithDB(db, ids, now)
 		empty.Destroyed = destroyed
+		empty.Pending = pending
+		empty.ClearedTokens = clearedTokens
 		return empty, err
 	case entity.ScriptDestructScopeScript:
 		if scriptID <= 0 {
@@ -139,8 +210,10 @@ func RequestScriptClientDestructionWithDB(db *gorm.DB, operator entity.User, scr
 			// 不会走到这个分支，这里是单脚本按钮，打错 ID 就是错误。
 			return empty, ErrScriptNotFound
 		}
-		destroyed, err := requestScriptClientDestructionWithDB(db, []int32{id}, now)
+		destroyed, pending, clearedTokens, err := requestScriptClientDestructionWithDB(db, []int32{id}, now)
 		empty.Destroyed = destroyed
+		empty.Pending = pending
+		empty.ClearedTokens = clearedTokens
 		return empty, err
 	default:
 		return empty, ErrScriptDestructScopeInvalid
@@ -189,13 +262,14 @@ func matchRemoteDestructSession(db *gorm.DB, shortCode, authorization, identity 
 	if err := fresh.Select("id", "short_code", "deleted_at").Where("id = ?", session.ScriptID).First(&script).Error; err != nil {
 		return entity.ScriptRunSession{}, false
 	}
+	storedShortCode := strings.TrimSpace(script.ShortCode)
 	if script.DeletedAt == nil {
-		if script.ShortCode != shortCode {
+		if storedShortCode != shortCode {
 			return entity.ScriptRunSession{}, false
 		}
 	} else {
 		tombstone := "~" + strconv.FormatInt(int64(script.ID), 10)
-		if script.ShortCode != shortCode && script.ShortCode != tombstone {
+		if storedShortCode != shortCode && storedShortCode != tombstone {
 			return entity.ScriptRunSession{}, false
 		}
 	}

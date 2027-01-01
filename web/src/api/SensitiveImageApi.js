@@ -123,7 +123,7 @@ export function manualDetectSensitiveImage(payload) {
   })
 }
 
-// ── 图片检测请求域名（url 模式） ──────────────────────────────────────────
+// ── 图片检测送检通道与请求域名（仅 file / file 优先 / 仅 url） ───────────────
 //
 // 背景：上游网关按**总请求体**卡 10,485,760 字节，而它文档标称 20 MB。
 // 也就是说 file 直传路径上「超过 10 MiB 的图永远送不出去」，且返回的是 nginx
@@ -132,11 +132,13 @@ export function manualDetectSensitiveImage(payload) {
 // 它的 url 模式由上游自己去抓图，请求体只有一个地址串，不受该闸门限制
 // （实测 20 MiB / 100 MB / 200 MB 均可正常判定）。
 //
-// 管理员在这里配置的是**中转地址前缀**，例如 http://guangzhou.zelly.cn:10086。
-// 留空 = 不启用（保持 file 直传 + 10 MiB 上限，默认不动任何东西）。
+// 支持三种送检模式：
+//   - file_only（仅 file）：一律走 file 直传（≤ 10 MiB − 1 KiB），公开中转 404；
+//   - file_first（file 优先）：≤ 10 MiB − 1 KiB 优先走 file 直传，超限或遇 413 自动转 url 中转；
+//   - url_only（仅 url）：全部经公网中转抓图。
 
-// getSensitiveImageRequestBaseURL 读当前配置。
-// 响应含 urlMode（是否已切到 url 模式）与 directMaxBytes（file 模式下的实际上限）。
+// getSensitiveImageRequestBaseURL 读当前送检通道配置。
+// 响应含 transferMode、requestBaseUrl、兼容布尔 urlMode 与 directMaxBytes。
 export function getSensitiveImageRequestBaseURL() {
   return request({
     errorFeedback: 'local',
@@ -145,15 +147,23 @@ export function getSensitiveImageRequestBaseURL() {
   })
 }
 
-// updateSensitiveImageRequestBaseURL 保存配置。空串合法 = 关闭 url 模式。
+// updateSensitiveImageRequestBaseURL 保存送检模式与/或公网请求域名。
 //
-// 不在前端「自动补 http://」或截掉末尾斜杠：后端会做规范化并在非法时返回
-// 可读的 400，本地再猜一次只会让「填的值」和「实际生效的值」对不上。
-export function updateSensitiveImageRequestBaseURL(requestBaseUrl) {
+// 兼容字符串入参（旧调用：仅更新 requestBaseUrl）与对象入参（{ transferMode, requestBaseUrl }）。
+// 不在前端「自动补 http://」或截掉末尾斜杠：由后端统一规范化与校验。
+export function updateSensitiveImageRequestBaseURL(input) {
+  let data
+  if (input && typeof input === 'object') {
+    data = {}
+    if (input.transferMode !== undefined) data.transferMode = String(input.transferMode ?? '')
+    if (input.requestBaseUrl !== undefined) data.requestBaseUrl = String(input.requestBaseUrl ?? '')
+  } else {
+    data = { requestBaseUrl: String(input ?? '') }
+  }
   return request({
     errorFeedback: 'local',
     url: REQUEST_BASE_URL,
     method: 'post',
-    data: { requestBaseUrl: String(requestBaseUrl ?? '') },
+    data,
   })
 }

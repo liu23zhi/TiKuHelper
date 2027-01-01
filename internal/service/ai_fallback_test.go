@@ -112,6 +112,34 @@ func TestSearchAIFallbackWithDBReturnsAIUnavailableWhenConfigMissing(t *testing.
 	}
 }
 
+func TestSearchAIFallbackUsesAnswerOCRSetting(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	if err := saveSystemSettingValue(db, UAPIAPIKeySettingKey, "uapi-test-only", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	original := runAIFallbackSearchWithUsage
+	t.Cleanup(func() { runAIFallbackSearchWithUsage = original })
+	for _, enabled := range []bool{false, true} {
+		input := UpdateAISearchConfigInput{Enabled: true, BaseURL: "https://ai.example.com/v1", APIKey: "sk-test", Model: "gpt-4o-mini"}
+		if enabled {
+			input.ImageOCREnabled = &enabled
+		}
+		if _, err := UpdateAISearchConfigWithDB(db, input); err != nil {
+			t.Fatal(err)
+		}
+		runAIFallbackSearchWithUsage = func(client *internalsearch.ChatGptClient, req model.SearchRequest) ([][]string, internalsearch.AISearchUsage, error) {
+			if (client.OCRCacheProvider != nil) != enabled || client.OCRProvider != nil {
+				t.Fatalf("unexpected OCR provider when enabled=%t", enabled)
+			}
+			return [][]string{{"A"}}, internalsearch.AISearchUsage{}, nil
+		}
+		result := SearchAIFallbackWithDB(db, model.SearchRequest{Question: "看图选择", Options: []string{"甲", "乙"}, DeepThinking: true})
+		if !result.Success {
+			t.Fatalf("fallback failed: %+v", result.Error)
+		}
+	}
+}
+
 func TestSearchAIFallbackWithDBReturnsNoAnswerWhenAnswerIsUncertain(t *testing.T) {
 	db := newSearchAccountConfigTestDB(t)
 	_, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{Enabled: true, BaseURL: "https://ai.example.com/v1", APIKey: "sk-test", Model: "gpt-4o-mini"})

@@ -25,7 +25,10 @@ type aiStagedTokenBillingCall struct {
 	OutputTokens      int64
 	TotalTokens       int64
 	BaseAmount        float64
+	MinFee            float64
+	ProgressiveAmount float64
 	Amount            float64
+	BillingMode       string
 	StageMultiplier   float64
 	FinalMultiplier   float64
 	PriceMatched      bool
@@ -46,13 +49,21 @@ type aiStagedTokenBillingResult struct {
 }
 
 func aiStagedTokenBillingMode(settings service.AIStagedTokenBillingSettings) string {
-	if !settings.Enabled {
+	switch settings.EffectiveStrategy() {
+	case service.AIBillingStrategyProgressive:
+		return service.AIBillingStrategyProgressive
+	case service.AIBillingStrategyStaged:
+		if settings.SmoothFactor {
+			return "smooth"
+		}
+		return "fixed"
+	default:
 		return "disabled"
 	}
-	if settings.SmoothFactor {
-		return "smooth"
-	}
-	return "fixed"
+}
+
+func calculateAIProgressiveAmount(baseAmount float64, cfg service.AIProgressiveBillingConfig) (minFee float64, progressiveAmount float64, totalAmount float64) {
+	return service.CalculateAIProgressiveBillingAmount(baseAmount, cfg)
 }
 
 func calculateAIStagedTokenMultiplier(totalTokens int64, smooth bool) float64 {
@@ -112,6 +123,8 @@ func calculateAIStagedTokenBilling(price service.ResolvedAIModelTokenPrice, usag
 }
 
 func calculateAIStagedTokenBillingWithPrices(fallbackPrice service.ResolvedAIModelTokenPrice, fallbackMatched bool, callPrices map[string]resolvedAIModelPriceLookup, usage searchpkg.AISearchUsage, settings service.AIStagedTokenBillingSettings) aiStagedTokenBillingResult {
+	strategy := settings.EffectiveStrategy()
+	mode := aiStagedTokenBillingMode(settings)
 	calls := usage.ModelCalls
 	if len(calls) == 0 {
 		baseAmount, amount := float64(0), float64(0)
@@ -122,14 +135,35 @@ func calculateAIStagedTokenBillingWithPrices(fallbackPrice service.ResolvedAIMod
 		if totalTokens == 0 {
 			totalTokens = usage.InputTokens + usage.OutputTokens
 		}
+		unroundedAmount := baseAmount
+		minFee := float64(0)
+		progressiveAmount := float64(0)
 		stageMultiplier := 1.0
-		if settings.Enabled && fallbackMatched && totalTokens > 0 {
-			stageMultiplier = calculateAIStagedTokenMultiplierWithPoints(totalTokens, settings.SmoothFactor, settings.MultiplierPoints)
-			amount = util.RoundMoney(baseAmount * stageMultiplier)
+		finalMultiplier := fallbackPrice.Multiplier
+		applicable := fallbackMatched && totalTokens > 0
+		switch strategy {
+		case service.AIBillingStrategyProgressive:
+			if fallbackMatched && totalTokens > 0 && baseAmount > 0 {
+				minFee, progressiveAmount, unroundedAmount = calculateAIProgressiveAmount(baseAmount, settings.Progressive)
+				amount = util.RoundMoney(unroundedAmount)
+				stageMultiplier = service.RoundAIStagedTokenMultiplier(unroundedAmount / baseAmount)
+				finalMultiplier = service.RoundAIStagedTokenMultiplier(fallbackPrice.Multiplier * (unroundedAmount / baseAmount))
+			} else {
+				unroundedAmount = 0
+				amount = 0
+				applicable = false
+			}
+		case service.AIBillingStrategyStaged:
+			if fallbackMatched && totalTokens > 0 {
+				stageMultiplier = calculateAIStagedTokenMultiplierWithPoints(totalTokens, settings.SmoothFactor, settings.MultiplierPoints)
+				unroundedAmount = baseAmount * stageMultiplier
+				amount = util.RoundMoney(unroundedAmount)
+				finalMultiplier = fallbackPrice.Multiplier * stageMultiplier
+			}
 		}
 		return aiStagedTokenBillingResult{
 			BaseAmount:    baseAmount,
-			Amount:        baseAmount * stageMultiplier,
+			Amount:        unroundedAmount,
 			RoundedAmount: amount,
 			Calls: []aiStagedTokenBillingCall{{
 				CallIndex:         0,
@@ -140,11 +174,14 @@ func calculateAIStagedTokenBillingWithPrices(fallbackPrice service.ResolvedAIMod
 				OutputTokens:      usage.OutputTokens,
 				TotalTokens:       totalTokens,
 				BaseAmount:        baseAmount,
-				Amount:            baseAmount * stageMultiplier,
+				MinFee:            minFee,
+				ProgressiveAmount: progressiveAmount,
+				Amount:            unroundedAmount,
+				BillingMode:       mode,
 				StageMultiplier:   stageMultiplier,
-				FinalMultiplier:   fallbackPrice.Multiplier * stageMultiplier,
+				FinalMultiplier:   finalMultiplier,
 				PriceMatched:      fallbackMatched,
-				Applicable:        fallbackMatched && totalTokens > 0,
+				Applicable:        applicable,
 				AggregateFallback: true,
 			}},
 		}
@@ -184,6 +221,7 @@ func calculateAIStagedTokenBillingWithPrices(fallbackPrice service.ResolvedAIMod
 			CacheWriteTokens:  call.CacheWriteTokens,
 			OutputTokens:      call.OutputTokens,
 			TotalTokens:       totalTokens,
+			BillingMode:       mode,
 			PriceMatched:      callMatched,
 		}
 		if totalTokens <= 0 || !callMatched {
@@ -199,8 +237,27 @@ func calculateAIStagedTokenBillingWithPrices(fallbackPrice service.ResolvedAIMod
 			TotalTokens:       totalTokens,
 		}
 		baseAmount, _ := calculateAIModelPriceTableAmount(callPrice, callUsage)
+		if strategy == service.AIBillingStrategyProgressive {
+			if baseAmount <= 0 {
+				result.Calls = append(result.Calls, explanation)
+				continue
+			}
+			minFee, progressiveAmount, amount := calculateAIProgressiveAmount(baseAmount, settings.Progressive)
+			explanation.BaseAmount = baseAmount
+			explanation.MinFee = minFee
+			explanation.ProgressiveAmount = progressiveAmount
+			explanation.Amount = amount
+			explanation.StageMultiplier = service.RoundAIStagedTokenMultiplier(amount / baseAmount)
+			explanation.FinalMultiplier = service.RoundAIStagedTokenMultiplier(callPrice.Multiplier * (amount / baseAmount))
+			explanation.Applicable = true
+			result.BaseAmount += baseAmount
+			result.Amount += amount
+			result.Calls = append(result.Calls, explanation)
+			continue
+		}
+
 		stageMultiplier := 1.0
-		if settings.Enabled {
+		if strategy == service.AIBillingStrategyStaged {
 			stageMultiplier = calculateAIStagedTokenMultiplierWithPoints(totalTokens, settings.SmoothFactor, settings.MultiplierPoints)
 		}
 		amount := baseAmount * stageMultiplier
@@ -286,4 +343,19 @@ func formatAIStagedBillingMultiplierSummary(billing aiStagedTokenBillingResult) 
 		parts = append(parts, fmt.Sprintf("call=%d stage=%.4fx final=%.4fx tokens=%d", call.CallIndex, call.StageMultiplier, call.FinalMultiplier, call.TotalTokens))
 	}
 	return strings.Join(parts, ";")
+}
+
+func formatAIProgressiveTiersSnapshot(cfg service.AIProgressiveBillingConfig) string {
+	normalized, err := service.NormalizeAIProgressiveBillingConfig(cfg)
+	if err != nil {
+		normalized = service.DefaultAIProgressiveBillingConfig()
+	}
+	parts := make([]string, 0, len(normalized.Tiers))
+	for _, tier := range normalized.Tiers {
+		parts = append(parts, fmt.Sprintf("%s:%s",
+			strconv.FormatFloat(tier.BaseAmount, 'f', -1, 64),
+			strconv.FormatFloat(tier.MarginalMultiplier, 'f', -1, 64),
+		))
+	}
+	return strings.Join(parts, ",")
 }

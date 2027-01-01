@@ -6,6 +6,7 @@ import * as Vue from 'vue'
 import * as billingHelpers from './userPortalHelpers.mjs'
 import { useTableExpansion } from '../composables/useTableExpansion.mjs'
 import { useTableColumnPreferences } from '../composables/useTableColumnPreferences.mjs'
+import { useTablePaginationPreferences, useTableDensityPreference } from '../composables/useTablePreferences.mjs'
 import { sumTableColumnWidths } from './tableLayout.mjs'
 import { buildSearchParams, countActiveFilters } from './listSearchHelpers.mjs'
 // 筛选定义已提取到共享 helper（138 §3.2.3 / B1-4）。这里**注入真实实现**而不是
@@ -92,6 +93,39 @@ test('administrator detail retains each original round and requires explicit sta
   assert.equal(sample.feeDetails[0].detail, 'model=gpt-6.1-sol;finalMultiplier=2.06;totalTokens=5949')
 })
 
+test('administrator detail explains progressive billing breakdown while personal scope still hides internals', () => {
+  const progressiveSample = {
+    id: 99,
+    type: 'normal_search',
+    direction: 'expense',
+    subject: '搜索答案，题目：累进测试',
+    searchMode: 'normal',
+    effectiveMultiplier: '9.2189x',
+    amount: 0.028505,
+    showInStatement: true,
+    feeDetails: [{
+      provider: 'ai',
+      category: 'AI模型调用',
+      callIndex: 1,
+      amount: 0.028505,
+      cacheHitRate: 0.5,
+      detail: 'model=gpt-6.1-sol；totalTokens=1470；finalMultiplier=9.2189；billingMode=progressive；baseAmount=0.003092；minFee=0.022000；progressiveAmount=0.006505',
+    }],
+  }
+  const adminView = billingHelpers.buildBillingDetailViewModel(progressiveSample, { viewerScope: 'admin' })
+  assert.deepEqual(adminView.items[0].metadata, [
+    { label: '模型', value: 'gpt-6.1-sol' },
+    { label: '计费方式', value: '保底分段累进' },
+    { label: '基础费', value: '¥ 0.003092' },
+    { label: '计费构成', value: '保底 ¥ 0.022 + 累进 ¥ 0.006505' },
+    { label: '等效倍率', value: '9.22x' },
+    { label: 'Token数量', value: '1,470' },
+    { label: '缓存命中率', value: '50%' },
+  ])
+  const personalView = billingHelpers.buildBillingDetailViewModel(progressiveSample, { viewerScope: 'self' })
+  assert.deepEqual(personalView.items[0].metadata, [])
+})
+
 test('administrator model calls distinguish zero cache usage from historical missing input splits', () => {
   const record = { ...sample, feeDetails: [
     { ...sample.feeDetails[0], cacheHitRate: 0 },
@@ -114,8 +148,8 @@ test('detail dialog uses escaped Vue text, defaults to self, and only emits edit
   const script = parse(source).descriptor.script.content
     .replace(/import[^\n]+\n/g, '')
     .replace('export default', 'return')
-  const component = new Function('computed', 'defineComponent', 'ref', 'watch', 'onBeforeUnmount', 'document', 'buildBillingDetailViewModel', 'RequestFailureAlert', script)(
-    Vue.computed, Vue.defineComponent, Vue.ref, Vue.watch, Vue.onBeforeUnmount, document, billingHelpers.buildBillingDetailViewModel, RequestFailureAlert,
+  const component = new Function('computed', 'defineComponent', 'ref', 'watch', 'onBeforeUnmount', 'document', 'buildBillingDetailViewModel', 'RequestFailureAlert', 'UserEntityLink', 'openRequestTraceInspector', script)(
+    Vue.computed, Vue.defineComponent, Vue.ref, Vue.watch, Vue.onBeforeUnmount, document, billingHelpers.buildBillingDetailViewModel, RequestFailureAlert, {}, () => {},
   )
   assert.equal(component.props.viewerScope.default, 'self')
   assert.equal(component.props.canEditStatement.default, false)
@@ -160,9 +194,16 @@ async function loadBillingPage(role = 'admin', save = async () => ({ status: 200
     useTableExpansion,
     // Exercise the real computed preferences; isolate only optional browser persistence.
     useTableColumnPreferences: options => useTableColumnPreferences({ ...options, storage: null }),
+    useTablePaginationPreferences: options => useTablePaginationPreferences({ ...options, storage: null }),
+    useTableDensityPreference: options => useTableDensityPreference({ ...options, storage: null }),
+    openRequestTraceInspector: () => {},
     sumTableColumnWidths,
     RequestFailureAlert,
     TableColumnSettings: {},
+    ConsoleTableToolbar: {},
+    UserEntityLink: {},
+    IpEntityCell: {},
+    CopyableIdentifier: {},
     AdminDataTransfer: {},
     OverflowTableText: {},
     BillingDetailDialog: {},
@@ -172,7 +213,7 @@ async function loadBillingPage(role = 'admin', save = async () => ({ status: 200
     getCurrentInstance: () => ({ proxy: { handleLoad() {} } }),
     isAdminUser: user => user.role === 'admin',
     // 视图模式由**入口**决定（2026-11-14 拆路由）：见 BillingRecordList 里 routeViewMode。
-    useRoute: () => ({ meta: viewMode ? { viewMode } : {} }),
+    useRoute: () => ({ meta: viewMode ? { viewMode } : {}, query: {} }),
     normalizeLocationKey: value => String(value || '').trim(),
     formatValueWithLocationBase: value => value,
     formatMoneyValue: value => String(value),
@@ -222,32 +263,37 @@ test('billing columns keep admin metadata separate and expansion adjusts the who
     const page = await loadBillingPage(role, undefined, undefined, role === 'admin' ? 'admin' : 'self')
     try {
       const keys = page.state.columns.value.map(column => column.key)
-      assert.deepEqual(page.state.visibleColumns.value.map(column => column.key), keys, 'default visible columns preserve every role-allowed source field in order')
+      const expectedDefaultKeys = role === 'admin'
+        ? ['username', 'typeLabel', 'subject', 'amount', 'source', 'referenceNo', 'createdAt', 'clientIp', 'feeDetail']
+        : ['typeLabel', 'subject', 'amount', 'source', 'referenceNo', 'createdAt', 'feeDetail']
+      assert.deepEqual(page.state.visibleColumns.value.map(column => column.key), expectedDefaultKeys, 'default slim view shows high-signal role-allowed columns in source order')
+      page.state.showAllColumns()
+      assert.deepEqual(page.state.visibleColumns.value.map(column => column.key), keys, 'showAllColumns preserves every role-allowed source field in order')
       assert.equal(keys.includes('effectiveMultiplier'), role === 'admin')
       assert.equal(keys.includes('username'), role === 'admin')
       assert.equal(keys.includes('clientIp'), role === 'admin')
       assert.equal(keys.includes('cacheHitRate'), true)
       assert.equal(page.state.columns.value.find(column => column.key === 'source').width, 160)
       page.state.dataSource.value = [{ id: 1 }, { id: 2 }]
-      const collapsedWidth = page.state.tableScrollX.value
+      const fullWidth = page.state.tableScrollX.value
       page.state.toggleSubject(1)
       assert.equal(page.state.columns.value.find(column => column.key === 'subject').width, 236)
-      assert.equal(page.state.tableScrollX.value, collapsedWidth + 66)
+      assert.equal(page.state.tableScrollX.value, fullWidth + 66)
       page.state.toggleSubject(1)
-      assert.equal(page.state.tableScrollX.value, collapsedWidth)
+      assert.equal(page.state.tableScrollX.value, fullWidth)
       assert.equal(page.state.isSubjectExpanded(2), false)
       page.state.setSelectedColumnKeys(['subject', 'amount', 'feeDetail'])
       assert.deepEqual(page.state.visibleColumns.value.map(column => column.key), ['subject', 'amount', 'feeDetail'])
       assert.deepEqual(page.state.columns.value.map(column => column.key), keys, 'display selection does not shrink original role-scoped columns')
       const selectedWidth = page.state.tableScrollX.value
       assert.equal(selectedWidth, sumTableColumnWidths(page.state.visibleColumns.value))
-      assert.ok(selectedWidth < collapsedWidth, 'scroll width follows selected columns, not the full source')
+      assert.ok(selectedWidth < fullWidth, 'scroll width follows selected columns, not the full source')
       page.state.toggleSubject(1)
       assert.equal(page.state.tableScrollX.value, selectedWidth + 66, 'selected project column still expands by the original amount')
       page.state.toggleSubject(1)
       page.state.resetColumns()
-      assert.deepEqual(page.state.visibleColumns.value.map(column => column.key), keys)
-      assert.equal(page.state.tableScrollX.value, collapsedWidth)
+      assert.deepEqual(page.state.visibleColumns.value.map(column => column.key), expectedDefaultKeys)
+      assert.equal(page.state.tableScrollX.value, sumTableColumnWidths(page.state.visibleColumns.value))
     } finally { page.close() }
   }
 })

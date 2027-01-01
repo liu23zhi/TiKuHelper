@@ -5,10 +5,10 @@ const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
 const source=fs.readFileSync(path.join(root,'Dockerfile'),'utf8')
 const {checksums, packageRun, elasticRun} = require('./docker-runtime-contract.cjs')
 const expected=[
-  {tag:"node:26-alpine",digest:"sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5",prefix:"",suffix:" AS builder1"},
-  {tag:"golang:1.27.4",digest:"sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666",prefix:"",suffix:" AS builder2"},
-  {tag:"ubuntu:24.04",digest:"sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",prefix:"--platform=linux/amd64 ",suffix:" AS userexam-builder"},
-  {tag:"ubuntu:24.04",digest:"sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",prefix:"",suffix:""}
+  {tag:"node:26-alpine",digest:"sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33",prefix:"",suffix:" AS builder1"},
+  {tag:"golang:1.27.5",digest:"sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a",prefix:"",suffix:" AS builder2"},
+  {tag:"ubuntu:26.04",digest:"sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",prefix:"--platform=linux/amd64 ",suffix:" AS userexam-builder"},
+  {tag:"ubuntu:26.04",digest:"sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",prefix:"",suffix:""}
 ]
 const froms=source.split(/\r?\n/).filter(line=>/^FROM /i.test(line))
 for(const [i,base] of expected.entries()) {
@@ -27,7 +27,9 @@ const approvedInstructions = [
   [
     "WORKDIR /build",
     "COPY ./web .",
-    "RUN npm ci && npm run build"
+    "RUN npm ci",
+    "ARG VUE_APP_SOURCE_REVISION",
+    "RUN npm run build"
   ],
   [
     "ENV GO111MODULE=on  CGO_ENABLED=0  GOOS=linux",
@@ -58,8 +60,9 @@ const approvedInstructions = [
     "COPY --from=userexam-builder /build/tools/userexam-crypto/dist/userexam-crypto.exe /app/userexam-crypto.exe",
     "RUN test -s /app/userexam-crypto.exe && chmod 0755 /app/userexam-crypto.exe",
     "ENV USEREXAM_TOOL_PATH=/app/userexam-crypto.exe",
+    "ENV SCRIPT_LEASE_END_UDP_ADDR=:8062",
     "RUN mkdir -p /app/data",
-    "EXPOSE 8060 8680 9043",
+    "EXPOSE 8060 8680 9043 8062/udp",
     "WORKDIR /app",
     "VOLUME [\"/app/data\"]",
     "HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 CMD [\"/app/container-gateway\", \"--healthcheck\"]",

@@ -166,6 +166,25 @@ func scriptWebHostOccupiedWithDB(db *gorm.DB, authority string) (bool, error) {
 			}
 		}
 	}
+	// A rotated/released dedicated root short host that ran a client session
+	// stays EntryOnlyWebHost so retired root leases keep host-boundary 404/CORS
+	// semantics and never expose WebUI, without blocking short-address reuse or
+	// affecting shared path-based entries (path != "").
+	if fresh.Migrator().HasTable(&entity.ScriptRunSession{}) {
+		var sessions []entity.ScriptRunSession
+		err := fresh.Select("launch_address").
+			Where("launch_address IN ? OR launch_address LIKE ? OR launch_address LIKE ?",
+				roots, "https://"+host+":%", "http://"+host+":%").
+			Find(&sessions).Error
+		if err != nil {
+			return false, err
+		}
+		for _, session := range sessions {
+			if rootMatches(session.LaunchAddress) {
+				return true, nil
+			}
+		}
+	}
 	return false, nil
 }
 

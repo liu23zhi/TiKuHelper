@@ -40,13 +40,13 @@ var deviceLimitExpectedMounts = []struct {
 	method  string
 	path    string
 	handler string
-	// group 是注册语句里的变量名（apiRouter / legacySearchRouter）。
+	// group 是注册语句里的变量名（apiRouter / legacyCompatRouter）。
 	group string
 }{
 	{http.MethodPost, "/search", "SearchWithIdempotency", "apiRouter"},
 	{http.MethodPost, "/search/tasks", "CreateSearchTask", "apiRouter"},
-	{http.MethodPost, "/search", "SearchWithIdempotency", "legacySearchRouter"},
-	{http.MethodPost, "/search/tasks", "CreateSearchTask", "legacySearchRouter"},
+	{http.MethodPost, "/search", "SearchWithIdempotency", "legacyCompatRouter"},
+	{http.MethodPost, "/search/tasks", "CreateSearchTask", "legacyCompatRouter"},
 	{http.MethodPost, "/ai-fallback", "AIFallback", "apiRouter"},
 	{http.MethodPost, "/ai-fallback/tasks", "CreateAIFallbackTask", "apiRouter"},
 }

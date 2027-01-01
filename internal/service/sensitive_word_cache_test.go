@@ -197,6 +197,33 @@ func TestSensitiveWordCacheListNeverExposesOriginalText(t *testing.T) {
 	}
 }
 
+func TestSensitiveWordCacheRejectsAnUpstreamPlaintextEcho(t *testing.T) {
+	db := newSensitiveWordCacheListDB(t)
+	const original = "一段不应作为屏蔽文本保存的原文"
+	var calls int
+	detect := func(_ context.Context, text string) (uapi.ProfanityCheckResponse, error) {
+		calls++
+		return uapi.ProfanityCheckResponse{Status: "clean", MaskedText: " " + text + " "}, nil
+	}
+	for range 2 {
+		result := RunSensitiveWordCheckWithDB(context.Background(), db, detect, original, "")
+		if result.Flag || result.Error != "" {
+			t.Fatalf("echo suppression changed detection: %+v", result)
+		}
+	}
+	var row entity.SensitiveWordCache
+	if err := db.Take(&row, "text_hash = ?", hashSensitiveWordText(original)).Error; err != nil || row.MaskedText != "" || calls != 1 {
+		t.Fatalf("unexpected cache content or detector calls: masked=%q calls=%d err=%v", row.MaskedText, calls, err)
+	}
+	if err := db.Model(&row).Updates(map[string]any{"masked_text": original, "error": "legacy message with " + original}).Error; err != nil {
+		t.Fatal(err)
+	}
+	list, err := ListSensitiveWordCacheWithDB(db, SensitiveWordCacheListQuery{}, 1, 20)
+	if err != nil || len(list.Data) != 1 || list.Data[0].MaskedText != "" || list.Data[0].Error != "upstream" {
+		t.Fatalf("legacy echo or provider text exposed: %+v %v", list, err)
+	}
+}
+
 // TestSensitiveWordCacheSecondCheckMakesNoUpstreamCall 是判据 ③ 的钉子。
 //
 // 「同一文本二次检测不产生上游调用」—— 这条本来就由 service 层实现

@@ -20,6 +20,7 @@ type ScriptRunSessionGrant struct {
 	ScriptID      int32     `json:"scriptId"`
 	AccessTokenID int32     `json:"accessTokenId"`
 	HeartbeatURL  string    `json:"heartbeatUrl,omitempty"`
+	EndUDPPort    int       `json:"endUdpPort,omitempty"`
 }
 
 // ActivateScriptRunSessionWithDB consumes the short-lived activation ticket
@@ -38,11 +39,18 @@ func PreflightLeasedScriptRunSessionWithDB(db *gorm.DB, shortCode, activationTok
 	if db == nil {
 		return errors.New("数据库不可用")
 	}
+	// Warm IP geolocation outside the rolled-back preflight transaction so a
+	// valid ticket populates the cache permanently and holds no DB lock during
+	// any upstream lookup.
+	lease, err := prepareScriptRunLease(db, shortCode, activationToken, identity, clientIP, durationMinutes)
+	if err != nil {
+		return err
+	}
 	tx := db.Begin()
 	if tx.Error != nil {
 		return tx.Error
 	}
-	_, activationErr := ActivateLeasedScriptRunSessionWithDB(tx, shortCode, activationToken, identity, clientIP, durationMinutes)
+	_, activationErr := activateScriptRunSessionWithDB(tx, shortCode, activationToken, identity, lease)
 	rollbackErr := tx.Rollback().Error
 	if activationErr != nil {
 		return activationErr
@@ -246,6 +254,10 @@ func ResolveScriptRunSessionWithDB(db *gorm.DB, authorization, identity string, 
 // allowEnded is used exclusively to acknowledge a lost /end response. All
 // identity, origin-zone, account, script and key checks remain in force.
 func resolveScriptSession(db *gorm.DB, authorization, identity string, allowEnded bool, clientIP ...string) (AccessTokenAuthContext, entity.ScriptRunSession, error) {
+	return resolveScriptSessionWithLocation(db, authorization, identity, allowEnded, true, clientIP...)
+}
+
+func resolveScriptSessionWithLocation(db *gorm.DB, authorization, identity string, allowEnded, mayLookup bool, clientIP ...string) (AccessTokenAuthContext, entity.ScriptRunSession, error) {
 	tokenValue, err := parseBasicToken(authorization)
 	if err != nil {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本运行会话令牌不能为空")
@@ -276,14 +288,8 @@ func resolveScriptSession(db *gorm.DB, authorization, identity string, allowEnde
 	if subtle.ConstantTimeCompare([]byte(session.IdentityHash), []byte(identityHash)) != 1 {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本身份码不匹配")
 	}
-	if session.SourceZoneHash != "" {
-		if len(clientIP) != 1 || !validScriptLeaseIdentity(identity) {
-			return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本来源无效")
-		}
-		zone, err := scriptSourceZoneHash(freshDB, clientIP[0])
-		if err != nil || subtle.ConstantTimeCompare([]byte(session.SourceZoneHash), []byte(zone)) != 1 {
-			return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本来源不匹配")
-		}
+	if session.SourceZoneHash != "" && (len(clientIP) != 1 || !validScriptLeaseIdentity(identity)) {
+		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本来源无效")
 	}
 	var script entity.UserScript
 	if err := freshDB.Where("id = ? AND user_id = ? AND access_token_id = ? AND enabled = ? AND deleted_at IS NULL", session.ScriptID, session.UserID, session.AccessTokenID, true).First(&script).Error; err != nil {
@@ -308,6 +314,16 @@ func resolveScriptSession(db *gorm.DB, authorization, identity string, allowEnde
 	}
 	if banned, err := IsBanned(freshDB, user.ID); err != nil || banned {
 		return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本所属账号已封禁")
+	}
+	if session.SourceZoneHash != "" {
+		zone, err := scriptSourceZoneHash(freshDB, clientIP[0])
+		if errors.Is(err, ErrScriptSourceUnavailable) && mayLookup && !ended && warmScriptSourceZoneWithDB(freshDB, clientIP[0]) {
+			// A lease may expire or be revoked while the provider is answering.
+			return resolveScriptSessionWithLocation(db, authorization, identity, allowEnded, false, clientIP...)
+		}
+		if err != nil || subtle.ConstantTimeCompare([]byte(session.SourceZoneHash), []byte(zone)) != 1 {
+			return AccessTokenAuthContext{}, entity.ScriptRunSession{}, invalidScriptSessionAuth("脚本来源不匹配")
+		}
 	}
 	return AccessTokenAuthContext{User: user, AccessToken: accessToken}, session, nil
 }

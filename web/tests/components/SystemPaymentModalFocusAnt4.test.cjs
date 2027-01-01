@@ -53,7 +53,7 @@ async function appPage(){
  const Host={render:()=>h('section',[h(Page)])},router=createRouter({history:createMemoryHistory(),routes:[{path:'/system-settings',component:Host}]})
  await router.push('/system-settings');await router.isReady()
  const app=mount(App,{attachTo:document.body,global:{plugins:[Antd,router],stubs:{transition:false,'transition-group':false},config:{errorHandler:e=>runtime.push(e?.name||'vue-error')}}})
- roots.push({app,router});await settle();const pages=app.findAllComponents(Page);assert.equal(pages.length,1,'one real Page inside App');const w=pages[0];await readyParent(w)
+ roots.push({app,router});await settle();const pages=app.findAllComponents(Page);assert.equal(pages.length,1,'one real Page inside App');const w=pages[0];await readyParent(w);w.vm.setActiveTab?.('payment');await settle()
  const metrics=w.findComponent(MetricsPanel);assert.equal(metrics.exists(),false,'server details owns diagnostics');assert.ok(calls.every(c=>c.url!=='/api/system-metrics'),'settings must not read server diagnostics')
  check(w.vm.canManageSettings(),'real cached admin admission','setup');check(app.findComponent(Antd.ConfigProvider).props('locale')?.locale==='zh-cn','real App zhCN','setup')
  return{w,app}
@@ -84,7 +84,7 @@ function cancelNow(e,label){
  return{...e,count}
 }
 async function drained(e){await until(()=>!e.w.vm.paymentMethodMounted&&!e.dialog.isConnected,'original private dialog drain');await settle()}
-function foreground(w){const form=w.vm.settingsForm?.$el||w.element.querySelector('form'),n=form?.querySelector('input:not([type="password"]):not([type="hidden"])');assert.ok(n&&visible(n)&&!n.disabled,'legitimate main settings foreground input');return n}
+function foreground(w){const form=w.vm.settingsForm?.$el||w.element.querySelector('form'),n=[...(form?.querySelectorAll('input:not([type="password"]):not([type="hidden"])')||[])].find(el=>visible(el)&&!el.disabled);assert.ok(n&&visible(n)&&!n.disabled,'legitimate main settings foreground input');return n}
 async function cleanReturn(e,label){
  const q=cancelNow(e,label);await drained(q)
  check(document.activeElement===e.opener,label+' clean Cancel restores exact owned opener after drain','goal-return')

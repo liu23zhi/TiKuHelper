@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
-const ScriptHeartbeatTimeout = 5 * time.Minute
+const ScriptHeartbeatTimeout = 1 * time.Minute
 
 var (
-	ErrScriptDeviceBusy        = errors.New("该脚本已有设备在线")
+	ErrScriptDeviceBusy        = errors.New("该脚本已有设备在线，若原客户端刚退出或闪退请稍候重试")
 	ErrScriptSourceUnavailable = errors.New("无法确认脚本来源归属地")
 	ErrScriptDurationInvalid   = errors.New("脚本会话时长必须在 1 至 150 分钟之间")
 )
@@ -36,17 +37,26 @@ func validScriptLeaseIdentity(identity string) bool {
 }
 
 func ActivateLeasedScriptRunSessionWithDB(db *gorm.DB, shortCode, ticket, identity, clientIP string, durationMinutes int) (ScriptRunSessionGrant, error) {
+	lease, err := prepareScriptRunLease(db, shortCode, ticket, identity, clientIP, durationMinutes)
+	if err != nil {
+		return ScriptRunSessionGrant{}, err
+	}
+	return activateScriptRunSessionWithDB(db, shortCode, ticket, identity, lease)
+}
+
+func prepareScriptRunLease(db *gorm.DB, shortCode, ticket, identity, clientIP string, durationMinutes int) (*scriptRunLeaseRequest, error) {
 	if len(ticket) > 256 || !validScriptLeaseIdentity(strings.TrimSpace(identity)) {
-		return ScriptRunSessionGrant{}, ErrScriptRunIdentityRequired
+		return nil, ErrScriptRunIdentityRequired
 	}
 	if durationMinutes < 0 || durationMinutes > int(ScriptRunSessionTTL/time.Minute) {
-		return ScriptRunSessionGrant{}, ErrScriptDurationInvalid
+		return nil, ErrScriptDurationInvalid
 	}
 	ttl := ScriptRunSessionTTL
 	if durationMinutes > 0 {
 		ttl = time.Duration(durationMinutes) * time.Minute
 	}
-	return activateScriptRunSessionWithDB(db, shortCode, ticket, identity, &scriptRunLeaseRequest{clientIP, ttl})
+	warmScriptSourceZoneForTicketWithDB(db, shortCode, ticket, clientIP)
+	return &scriptRunLeaseRequest{clientIP, ttl}, nil
 }
 
 // A response-lost retry with the exact same ticket and run identity gets
@@ -61,13 +71,25 @@ func scriptRunLeaseGrant(session entity.ScriptRunSession, token, shortCode strin
 	return ScriptRunSessionGrant{
 		Token: token, ExpiresAt: session.ExpiresAt, ScriptID: session.ScriptID, AccessTokenID: session.AccessTokenID,
 		HeartbeatURL: "/api/script-command/" + shortCode + "/heartbeat",
+		EndUDPPort:   ScriptLeaseEndUDPPort(),
 	}
 }
 
+func normalizeScriptSourceRegion(raw string) string {
+	region := strings.ToLower(strings.Join(strings.Fields(raw), " "))
+	switch region {
+	case "", "未知", "unknown", "-", "本地地址", "私有地址":
+		return ""
+	}
+	return region
+}
+
 // scriptSourceZoneHash binds to the region from the existing trusted location
-// cache, not to a region asserted by the client. Cache misses cannot cause
-// outbound calls. Private addresses have no public region; bind them to the
-// exact normalized address instead of treating all private networks alike.
+// cache or standard IP segment table, not to a region asserted by the client.
+// Cache misses here never cause outbound calls inside DB transactions; callers
+// with an authenticated ticket or live session warm the cache beforehand.
+// Private addresses have no public region; bind them to the exact normalized
+// address instead of treating all private networks alike.
 func scriptSourceZoneHash(db *gorm.DB, clientIP string) (string, error) {
 	ip, err := netip.ParseAddr(strings.TrimSpace(clientIP))
 	if err != nil || !ip.IsValid() || ip.Zone() != "" {
@@ -85,17 +107,94 @@ func scriptSourceZoneHash(db *gorm.DB, clientIP string) (string, error) {
 	if err != nil {
 		return "", ErrScriptSourceUnavailable
 	}
-	cached := loadLocationCacheRows(db, entity.LocationKindIP, source, []string{key})
-	row, ok := cached[locationCacheLookupKey(key)]
-	if !ok {
-		return "", ErrScriptSourceUnavailable
+	var region string
+	if cachedHasTable(db, entity.TableNameLocationCache, &entity.LocationCache{}) {
+		cached := loadLocationCacheRows(db, entity.LocationKindIP, source, []string{key})
+		if row, ok := cached[locationCacheLookupKey(key)]; ok {
+			region = normalizeScriptSourceRegion(ipLocationFromCacheRow(row).Region)
+		}
 	}
-	region := strings.ToLower(strings.Join(strings.Fields(ipLocationFromCacheRow(row).Region), " "))
-	switch region {
-	case "", "未知", "unknown", "-", "本地地址", "私有地址":
+	if region == "" && cachedHasTable(db, entity.TableNameIPSegment, &entity.IPSegment{}) {
+		if segment, segErr := findIPSegmentWithSource(db, key, true); segErr == nil && segment != nil {
+			region = normalizeScriptSourceRegion(segment.Region)
+		}
+	}
+	if region == "" {
 		return "", ErrScriptSourceUnavailable
 	}
 	return hashScriptSecret("geo-region:" + region), nil
+}
+
+// warmScriptSourceZoneWithDB resolves and caches a global public clientIP via
+// UApiPro ONLY when the local location cache and IP segment table miss and a
+// UApiPro API key is configured. Must only be called outside write transactions
+// after the caller has proved a valid ticket or live session.
+func warmScriptSourceZoneWithDB(db *gorm.DB, clientIP string) bool {
+	if db == nil {
+		return false
+	}
+	if _, inTx := db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		return false
+	}
+	ip, err := netip.ParseAddr(strings.TrimSpace(clientIP))
+	if err != nil || !ip.IsValid() || ip.Zone() != "" {
+		return false
+	}
+	ip = ip.Unmap()
+	if ip.IsPrivate() || ip.IsLoopback() || !ip.IsGlobalUnicast() {
+		return false
+	}
+	fresh := db.Session(&gorm.Session{NewDB: true})
+	if !cachedHasTable(fresh, entity.TableNameSystemSetting, &entity.SystemSetting{}) ||
+		!cachedHasTable(fresh, entity.TableNameLocationCache, &entity.LocationCache{}) {
+		return false
+	}
+	apiKey := GetUAPIAPIKeyWithDB(fresh)
+	if apiKey == "" {
+		return false
+	}
+	if _, lookupErr := LookupIPLocationsDetailedWithDB(fresh, []string{ip.String()}, LocationQueryOptions{UAPIKey: apiKey}); lookupErr != nil {
+		logger.SysWarn("脚本来源归属地查询失败")
+		return false
+	}
+	return true
+}
+
+// warmScriptSourceZoneForTicketWithDB warms the IP location cache only after
+// confirming that the request carries a real, unexpired activation ticket for
+// an enabled script matching shortCode, preventing unauthenticated DoS against
+// upstream geolocation credits.
+func warmScriptSourceZoneForTicketWithDB(db *gorm.DB, shortCode, ticket, clientIP string) {
+	if db == nil {
+		return
+	}
+	if _, inTx := db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		return
+	}
+	shortCode = strings.TrimSpace(shortCode)
+	ticket = strings.TrimSpace(ticket)
+	if shortCode == "" || ticket == "" || len(ticket) > 256 {
+		return
+	}
+	fresh := db.Session(&gorm.Session{NewDB: true})
+	if _, err := scriptSourceZoneHash(fresh, clientIP); err == nil {
+		return
+	}
+	var locator entity.ScriptExchangeToken
+	if err := fresh.Where("token_hash = ? AND purpose = ? AND used_at IS NULL", hashScriptSecret(ticket), "activation").
+		Take(&locator).Error; err != nil || !time.Now().Before(locator.ExpiresAt) {
+		return
+	}
+	var script entity.UserScript
+	if err := fresh.Where("id = ? AND short_code = ? AND enabled = ? AND deleted_at IS NULL", locator.ScriptID, shortCode, true).
+		Take(&script).Error; err != nil {
+		return
+	}
+	if validateIssuedScriptAuthorization(script, locator, time.Now()) != nil ||
+		validateScriptLaunchActorWithDB(fresh, script, locator.LaunchAddress) != nil {
+		return
+	}
+	warmScriptSourceZoneWithDB(fresh, clientIP)
 }
 
 func ScriptRunSessionUsableAt(session entity.ScriptRunSession, now time.Time) bool {

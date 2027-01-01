@@ -336,8 +336,9 @@ test('判据④：页面源码引用两个 tab key（不是写字面量导致与
   assert.match(pageSource, /SENSITIVE_IMAGE_TABS/, '页面未引用 Tab 定义数组');
   // v-for 渲染两个 Tab（写死两个 a-tab-pane 就无法从常量派生）。
   assert.match(pageSource, /v-for="tab in tabs"/, '页面必须按 tabs 数组渲染 Tab');
-  // a-tabs 绑定了受控的 activeKey（不受控的话切 Tab 状态不可读）。
-  assert.match(pageSource, /v-model:activeKey="activeTab"/, 'Tab 必须受控绑定 activeTab');
+  // ConsolePageTabs 与 activeTab 受控绑定（不受控的话切 Tab 状态不可读）。
+  assert.match(pageSource, /<ConsolePageTabs\b[\s\S]*?:model-value="pageTab"/, '页面必须受控绑定顶部标签页');
+  assert.match(pageSource, /activeTab\.value = next/, '列表 activeTab 必须与受控标签页同步');
 });
 
 test('判据④：GIF 播放控制器是真实状态机（播放/暂停/重播/逐帧/取模回绕）', () => {
@@ -589,4 +590,77 @@ test('T12 管理端仅显示已登记分类和本地诊断编号，批量失败�
   const button = readFileSync(path.resolve(here, '../components/SensitiveImageDetectButton.vue'), 'utf8');
   assert.match(button, /presentImageDetectionError/);
   assert.match(pageSource, /presentImageDetectionError/);
+});
+
+test('送检通道三态模式（file_only / file_first / url_only）纯函数校验与页面接线', () => {
+  const {
+    SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+    SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST,
+    SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY,
+    SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS,
+    normalizeSensitiveImageChannelConfig,
+    describeSensitiveImageTransferMode,
+    buildSensitiveImageChannelPayload,
+  } = helpersEsm;
+
+  assert.deepEqual(
+    SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS.map(item => item.value),
+    [
+      SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+      SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST,
+      SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY,
+    ],
+  );
+
+  // 旧响应缺 transferMode 时按 urlMode 兼容回落
+  const legacyURL = normalizeSensitiveImageChannelConfig({ requestBaseUrl: 'http://guangzhou.zelly.cn:10086', urlMode: true, directMaxBytes: 10484736 });
+  assert.equal(legacyURL.transferMode, SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY);
+  assert.equal(legacyURL.urlMode, true);
+
+  const fileOnlyWithSavedDomain = normalizeSensitiveImageChannelConfig({
+    requestBaseUrl: 'http://guangzhou.zelly.cn:10086',
+    transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+    urlMode: false,
+    directMaxBytes: 10484736,
+  });
+  assert.equal(fileOnlyWithSavedDomain.transferMode, SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY);
+  assert.equal(fileOnlyWithSavedDomain.urlMode, false);
+  assert.match(describeSensitiveImageTransferMode(fileOnlyWithSavedDomain, v => `${v}B`), /仅 file 直传/);
+
+  // 缺域名时拒绝切到 file_first / url_only
+  for (const mode of [SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST, SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY]) {
+    const blocked = buildSensitiveImageChannelPayload(
+      { transferMode: mode, requestBaseUrl: '' },
+      { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY, requestBaseUrl: '' },
+    );
+    assert.ok(blocked.error, `${mode} 缺域名必须拦截`);
+  }
+
+  // 有域名时三种模式可自由切换
+  const toFileFirst = buildSensitiveImageChannelPayload(
+    { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST, requestBaseUrl: 'http://guangzhou.zelly.cn:10086' },
+    { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY, requestBaseUrl: '' },
+  );
+  assert.deepEqual(toFileFirst.payload, {
+    transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST,
+    requestBaseUrl: 'http://guangzhou.zelly.cn:10086',
+  });
+  assert.match(describeSensitiveImageTransferMode({ ...toFileFirst.payload, directMaxBytes: 10484736 }, () => '10 MiB'), /file 优先/);
+
+  const toURLOnly = buildSensitiveImageChannelPayload(
+    { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY, requestBaseUrl: 'http://guangzhou.zelly.cn:10086' },
+    toFileFirst.payload,
+  );
+  assert.equal(toURLOnly.payload.transferMode, SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY);
+  assert.match(describeSensitiveImageTransferMode(toURLOnly.payload, () => '10 MiB'), /仅 url/);
+
+  // 未修改时拒绝无意义提交
+  const unchanged = buildSensitiveImageChannelPayload(toURLOnly.payload, toURLOnly.payload);
+  assert.ok(unchanged.error);
+
+  // 确认页面与 API 层接线
+  assert.match(pageSource, /transferModeDraft/);
+  assert.match(pageSource, /buildSensitiveImageChannelPayload/);
+  assert.match(pageSource, /describeSensitiveImageTransferMode/);
+  assert.match(apiSource, /transferMode/);
 });

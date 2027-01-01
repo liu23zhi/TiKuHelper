@@ -25,18 +25,20 @@ type stubMoneyColumnType struct {
 	hasDec    bool
 }
 
-func (s stubMoneyColumnType) Name() string                      { return s.name }
-func (s stubMoneyColumnType) DatabaseTypeName() string          { return s.dbType }
-func (s stubMoneyColumnType) ColumnType() (string, bool)        { return s.colType, s.hasColTyp }
-func (s stubMoneyColumnType) PrimaryKey() (bool, bool)          { return false, false }
-func (s stubMoneyColumnType) AutoIncrement() (bool, bool)       { return false, false }
-func (s stubMoneyColumnType) Length() (int64, bool)             { return 0, false }
-func (s stubMoneyColumnType) DecimalSize() (int64, int64, bool) { return s.precision, s.scale, s.hasDec }
-func (s stubMoneyColumnType) Nullable() (bool, bool)            { return true, true }
-func (s stubMoneyColumnType) Unique() (bool, bool)              { return false, false }
-func (s stubMoneyColumnType) ScanType() reflect.Type            { return nil }
-func (s stubMoneyColumnType) Comment() (string, bool)           { return "", false }
-func (s stubMoneyColumnType) DefaultValue() (string, bool)      { return "", false }
+func (s stubMoneyColumnType) Name() string                { return s.name }
+func (s stubMoneyColumnType) DatabaseTypeName() string    { return s.dbType }
+func (s stubMoneyColumnType) ColumnType() (string, bool)  { return s.colType, s.hasColTyp }
+func (s stubMoneyColumnType) PrimaryKey() (bool, bool)    { return false, false }
+func (s stubMoneyColumnType) AutoIncrement() (bool, bool) { return false, false }
+func (s stubMoneyColumnType) Length() (int64, bool)       { return 0, false }
+func (s stubMoneyColumnType) DecimalSize() (int64, int64, bool) {
+	return s.precision, s.scale, s.hasDec
+}
+func (s stubMoneyColumnType) Nullable() (bool, bool)       { return true, true }
+func (s stubMoneyColumnType) Unique() (bool, bool)         { return false, false }
+func (s stubMoneyColumnType) ScanType() reflect.Type       { return nil }
+func (s stubMoneyColumnType) Comment() (string, bool)      { return "", false }
+func (s stubMoneyColumnType) DefaultValue() (string, bool) { return "", false }
 
 type stubMoneyMigrator struct {
 	migrator.Migrator
@@ -84,7 +86,7 @@ type stubMoneyDialector struct {
 	mig  *stubMoneyMigrator
 }
 
-func (d stubMoneyDialector) Name() string               { return d.name }
+func (d stubMoneyDialector) Name() string                    { return d.name }
 func (d stubMoneyDialector) Migrator(*gorm.DB) gorm.Migrator { return d.mig }
 
 func TestMoneyColumnTypeNeedsWideningAcrossDialects(t *testing.T) {
@@ -182,8 +184,12 @@ func TestEnsureClientRunLogBrowserIDSchemaWidensAndIsIdempotentOnSQLite(t *testi
 		ContentHash: strings.Repeat("a", 64), ByteCount: 2, LineCount: 1,
 		StartedAt: now, ReceivedAt: now, UpdatedAt: now,
 	}
-	if err := db.Create(&existing).Error; err != nil {
+	// 旧表还没有流式日志列。单独补列，避免 AutoMigrate 提前扩宽 browser_id。
+	if err := db.Omit("InProgress").Create(&existing).Error; err != nil {
 		t.Fatalf("seed legacy row: %v", err)
+	}
+	if err := db.Migrator().AddColumn(&entity.ClientRunLog{}, "InProgress"); err != nil {
+		t.Fatalf("add log progress column: %v", err)
 	}
 
 	needs, err := clientRunLogBrowserIDNeedsWidening(db, "client_run_logs")
@@ -202,7 +208,7 @@ func TestEnsureClientRunLogBrowserIDSchemaWidensAndIsIdempotentOnSQLite(t *testi
 
 	// Verify existing row, indexes, and 128-char browser_id insert.
 	var stored entity.ClientRunLog
-	if err := db.Where("launch_id = ?", "launch-1").Take(&stored).Error; err != nil || stored.BrowserID != "legacy-browser-id" {
+	if err := db.Where("launch_id = ? AND in_progress = ?", "launch-1", false).Take(&stored).Error; err != nil || stored.BrowserID != "legacy-browser-id" {
 		t.Fatalf("existing row lost or altered: %+v err=%v", stored, err)
 	}
 	if !db.Migrator().HasIndex("client_run_logs", "ux_client_run_log_scope") || !db.Migrator().HasIndex("client_run_logs", "idx_client_run_log_received") {
@@ -212,7 +218,7 @@ func TestEnsureClientRunLogBrowserIDSchemaWidensAndIsIdempotentOnSQLite(t *testi
 	second := entity.ClientRunLog{
 		UserID: 9, Mode: "native_browser", LaunchID: "launch-2", DeviceKey: "dev-1",
 		BrowserID: longID, Version: "1.0.0", Text: "ok2",
-		ContentHash: strings.Repeat("c", 64), ByteCount: 3, LineCount: 1,
+		ContentHash: strings.Repeat("c", 64), ByteCount: 3, LineCount: 1, InProgress: true,
 		StartedAt: now, ReceivedAt: now, UpdatedAt: now,
 	}
 	if err := db.Create(&second).Error; err != nil {
@@ -222,6 +228,10 @@ func TestEnsureClientRunLogBrowserIDSchemaWidensAndIsIdempotentOnSQLite(t *testi
 	// Second call must be a clean idempotent no-op.
 	if err := ensureClientRunLogBrowserIDSchema(db); err != nil {
 		t.Fatalf("second ensureClientRunLogBrowserIDSchema: %v", err)
+	}
+	var pending entity.ClientRunLog
+	if err := db.Where("launch_id = ?", "launch-2").Take(&pending).Error; err != nil || !pending.InProgress || pending.BrowserID != longID {
+		t.Fatalf("streaming row lost or altered: %+v err=%v", pending, err)
 	}
 }
 

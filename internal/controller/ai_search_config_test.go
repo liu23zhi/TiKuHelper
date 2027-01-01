@@ -53,6 +53,27 @@ func TestUpdateAISearchConfigRejectsInvalidCountAsBadRequest(t *testing.T) {
 	}
 }
 
+func TestUpdateAISearchConfigRejectsInvalidProgressiveBillingAsBadRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	original := updateAISearchConfig
+	t.Cleanup(func() { updateAISearchConfig = original })
+	updateAISearchConfig = func(input service.UpdateAISearchConfigInput) (service.AISearchConfigView, error) {
+		if input.AIBillingStrategy == nil || *input.AIBillingStrategy != service.AIBillingStrategyProgressive {
+			t.Fatalf("progressive strategy not parsed: %+v", input)
+		}
+		return service.AISearchConfigView{}, fmt.Errorf("%w: 保底起步价必须是大于或等于 0 的有限数值", service.ErrAIBillingSettingsInvalid)
+	}
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPut, "/api/ai-search-config", bytes.NewBufferString(`{"aiBillingStrategy":"progressive","progressiveBillingConfig":{"minFee":-1,"tiers":[{"baseAmount":0,"marginalMultiplier":1}]}}`))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	ctx.Set("user", &entity.User{ID: 1, Role: "admin", Status: "enabled"})
+	UpdateAISearchConfig(ctx)
+	if recorder.Code != http.StatusBadRequest || !bytes.Contains(recorder.Body.Bytes(), []byte("保底起步价")) {
+		t.Fatalf("expected 400 with Chinese billing validation error, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestAISearchConfigTestRejectsNonAdmin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

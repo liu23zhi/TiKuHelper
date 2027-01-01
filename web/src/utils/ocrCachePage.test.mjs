@@ -8,6 +8,7 @@ import { inheritTransportRequestId } from './requestHelpers.mjs'
 import { inheritRequestFailureView } from './requestFailureView.mjs'
 import { renderToString } from 'vue/server-renderer'
 import { sumTableColumnWidths } from './tableLayout.mjs'
+import { buildTablePreferenceScope, useTablePaginationPreferences } from '../composables/useTablePreferences.mjs'
 import { buildAIToolTestPayload } from './aiSearchConfigHelpers.mjs'
 
 const row = { url: 'https://images.example.test/question.png?token=original', urlHash: 'a'.repeat(64), imageSha256: 'b'.repeat(64), contentType: 'image/png', ocrText: '完整识别结果\n第二行', updatedAt: '2026-11-02T00:00:00Z' }
@@ -30,6 +31,7 @@ async function createPage(overrides = {}) {
   let bootstrapping = true
   const dependencies = {
     computed, defineComponent, reactive, ref, shallowRef, watch, nextTick, onMounted, onBeforeUnmount, useId, useRoute, sumTableColumnWidths,
+    buildTablePreferenceScope, useTablePaginationPreferences: options => useTablePaginationPreferences({ ...options, storage: null }),
     useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch, getStoredCurrentUser, inheritTransportRequestId, inheritRequestFailureView,
     RequestFailureAlert: {}, OverflowTableText: {}, buildAIToolTestPayload,
     AdminDataTransfer: {},

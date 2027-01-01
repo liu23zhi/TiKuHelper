@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -33,6 +35,20 @@ var checkRemoteCaptchaWithDB = func(input service.RemoteCaptchaProxyInput) ([]by
 
 var loadCaptchaSettings = func() (service.SystemSettingDetail, error) {
 	return service.GetSystemSettingDetailWithDB(withDatabasePriority(dao.User.UnderlyingDB(), context.Background(), dbqueue.PriorityLow))
+}
+
+func respondCaptchaUnavailable(c *gin.Context, err error) bool {
+	if !errors.Is(err, service.ErrCaptchaStorageUnavailable) {
+		return false
+	}
+	c.JSON(http.StatusServiceUnavailable, gin.H{"message": service.ErrCaptchaStorageUnavailable.Error()})
+	return true
+}
+
+func respondCaptchaFailure(c *gin.Context, err error) {
+	if !respondCaptchaUnavailable(c, err) {
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+	}
 }
 
 func requireCaptchaProvider(c *gin.Context, expected string) (service.SystemSettingDetail, bool) {
@@ -69,7 +85,7 @@ func CreateCaptchaChallenge(c *gin.Context) {
 	}
 	result, err := createCaptchaChallengeWithDB(strings.TrimSpace(payload.Scene), strings.TrimSpace(c.ClientIP()))
 	if err != nil {
-		c.JSON(400, gin.H{"message": err.Error()})
+		respondCaptchaFailure(c, err)
 		return
 	}
 	c.JSON(200, result)
@@ -96,7 +112,7 @@ func VerifyRemoteCaptcha(c *gin.Context) {
 		APIKey:     settings.CaptchaAPIKey,
 	})
 	if err != nil {
-		c.JSON(400, gin.H{"message": err.Error()})
+		respondCaptchaFailure(c, err)
 		return
 	}
 	c.JSON(200, result)
@@ -115,7 +131,7 @@ func ProxyRemoteCaptchaGenerate(c *gin.Context) {
 		RequestIP:   strings.TrimSpace(c.ClientIP()),
 	})
 	if err != nil {
-		c.JSON(400, gin.H{"message": err.Error()})
+		respondCaptchaFailure(c, err)
 		return
 	}
 	c.Data(200, contentType, payload)
@@ -139,7 +155,7 @@ func ProxyRemoteCaptchaCheck(c *gin.Context) {
 		RequestIP:  strings.TrimSpace(c.ClientIP()),
 	})
 	if err != nil {
-		c.JSON(400, gin.H{"message": err.Error()})
+		respondCaptchaFailure(c, err)
 		return
 	}
 	c.Data(200, contentType, payload)
@@ -160,7 +176,7 @@ func VerifyCaptchaChallenge(c *gin.Context) {
 	}
 	result, err := verifyCaptchaChallengeWithDB(strings.TrimSpace(payload.ChallengeID), strings.TrimSpace(payload.Scene), strings.TrimSpace(payload.CaptchaCode), strings.TrimSpace(c.ClientIP()))
 	if err != nil {
-		c.JSON(400, gin.H{"message": err.Error()})
+		respondCaptchaFailure(c, err)
 		return
 	}
 	c.JSON(200, result)

@@ -2,6 +2,7 @@ package service
 
 import (
 	"errors"
+	"math"
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -23,6 +24,55 @@ func scriptAuthorizationStatus(enabled bool, starts, expires *time.Time, maximum
 		return "scheduled"
 	}
 	return "active"
+}
+
+// The billing transaction already holds the script lock and invalidates its
+// tickets. Only replenish spent grants that can still be used in this term.
+// A scheduled start or an upcoming window stays scheduled.
+func replenishScriptEntryUsesInTx(tx *gorm.DB, script entity.UserScript, updates map[string]any, now time.Time) error {
+	if status, _ := storedScriptAuthorizationStatus(script, false, now); status == "exhausted" && scriptLauncherSchemeAllowed(script) {
+		if err := validateScriptLauncherDomainWithDB(tx, script); err == nil {
+			if script.LauncherUsedCount == math.MaxInt64 {
+				return ErrScriptAuthorizationLimitInvalid
+			}
+			updates["launcher_max_uses"] = script.LauncherUsedCount + 1
+		} else if !errors.Is(err, ErrScriptDomainUnavailable) {
+			return err
+		}
+	}
+	if status, _ := storedScriptAuthorizationStatus(script, true, now); status != "exhausted" || normalizeScriptScheme(script.Scheme) != "https" {
+		return nil
+	}
+	host, _, key := parseScriptReservedAddress(script.ShortEntryAddress)
+	owned, err := ownsCurrentShortEntry(tx, script, key)
+	if err != nil || !owned {
+		return err
+	}
+	address, _, err := validateScriptShortAddressWithDB(tx, script.ShortEntryAddress, host)
+	if errors.Is(err, ErrScriptDomainUnavailable) || errors.Is(err, ErrScriptReservedPrefix) || errors.Is(err, ErrScriptShortAddressInvalid) {
+		return nil
+	}
+	if err != nil || address != script.ShortEntryAddress {
+		return err
+	}
+	if err := validateScriptLauncherDomainWithDB(tx, script, address); err != nil {
+		if errors.Is(err, ErrScriptDomainUnavailable) {
+			return nil
+		}
+		return err
+	}
+	if err := checkScriptAddressAvailable(tx, address, scriptAddressShort, script.ID); err != nil {
+		if errors.Is(err, ErrScriptShortAddressInUse) {
+			return nil
+		}
+		return err
+	}
+	if script.ShortEntryUsedCount == math.MaxInt64 {
+		return ErrScriptAuthorizationLimitInvalid
+	}
+	updates["short_entry_max_uses"] = script.ShortEntryUsedCount + 1
+	updates["short_entry_address_key"] = key
+	return nil
 }
 
 var ErrScriptFullNeverExpireDisabled = errors.New("管理员未允许长命令永不过期，请设置结束时间")
@@ -174,10 +224,9 @@ func countScriptActivationInTx(tx *gorm.DB, script entity.UserScript, grant enti
 	query := tx.Model(&entity.UserScript{}).Where("id = ? AND enabled = ? AND deleted_at IS NULL AND escrow_closing_at IS NULL", script.ID, true)
 	var claimed *gorm.DB
 	if short {
+		// Exhaustion closes admission via the counter, not by retiring the
+		// address. Its owner can edit the remaining budget in-place.
 		updates := map[string]any{"short_entry_used_at": now, "short_entry_used_count": gorm.Expr("short_entry_used_count + 1")}
-		if script.ShortEntryMaxUses > 0 && script.ShortEntryUsedCount+1 >= script.ShortEntryMaxUses {
-			updates["short_entry_address_key"] = nil
-		}
 		claimed = query.Where("short_entry_generation = ? AND short_entry_address_key = ? AND short_entry_used_count = ?",
 			grant.AuthorizationGeneration, *script.ShortEntryAddressKey, script.ShortEntryUsedCount).UpdateColumns(updates)
 	} else {
@@ -206,7 +255,7 @@ func validateIssuedScriptAuthorization(script entity.UserScript, grant entity.Sc
 		starts, expires = script.LauncherStartsAt, script.LauncherExpiresAt
 		raw = script.LauncherWindows
 	case "short", scriptAuthorizationShortRun:
-		if script.ShortEntryNeedsReplacement || script.ShortEntryGeneration != grant.AuthorizationGeneration {
+		if script.ShortEntryDisabled || script.ShortEntryNeedsReplacement || script.ShortEntryGeneration != grant.AuthorizationGeneration {
 			return ErrScriptTokenInvalid
 		}
 		starts, expires = script.ShortEntryStartsAt, script.ShortEntryExpiresAt

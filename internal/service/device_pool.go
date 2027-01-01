@@ -1035,11 +1035,18 @@ func persistDeviceBinding(db *gorm.DB, userID int32, normalized string, options 
 	if hasDeviceHistoryColumn(db) {
 		updates["history_hidden_at"] = nil
 	}
-	if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "owner_kind") {
+	hasOwner := db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "owner_kind")
+	hasToken := db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "token_id")
+	if hasOwner {
 		updates["owner_kind"] = ownerKind
 	}
-	if db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "token_id") {
+	if hasToken {
 		updates["token_id"] = options.TokenID
+	}
+	if hasOwner && hasToken && db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "d04_generation") {
+		// Changing the credential changes the binding lifetime, even when the
+		// old device row stays active. A switch back cannot revive an old proof.
+		updates["d04_generation"] = gorm.Expr("d04_generation + CASE WHEN COALESCE(owner_kind, '') <> ? OR COALESCE(token_id, 0) <> ? THEN 1 ELSE 0 END", ownerKind, options.TokenID)
 	}
 	if deviceLabel != "" && db.Migrator().HasColumn(entity.TableNameAccountDeviceBinding, "device_label") {
 		// label 为空时**不覆盖**：老客户端不报 label，不该把已有名字抹掉。

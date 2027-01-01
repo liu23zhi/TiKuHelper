@@ -103,7 +103,7 @@ async function start() {
   user.setStoredCurrentUser(A)
   const Host = defineComponent({ render: () => h(Antd.ConfigProvider, { locale: zhCN, autoInsertSpaceInButton: false }, () => h(Page)) })
   const host = mount(Host, { attachTo: document.body, global: { plugins: [Antd], config: { errorHandler: error => runtimeErrors.push(String(error.stack || error)), warnHandler: warning => warnings.push(String(warning)) } } })
-  wrappers.push(host); await settle(); const w = host.findComponent(Page); hosts.set(w, host)
+  wrappers.push(host); await settle(); const w = host.findComponent(Page); hosts.set(w, host); w.vm.setActiveTab?.('pricing'); await settle()
   assert.equal(reads().at(-1)?.name, 'getAIModelPrices'); reads().at(-1).resolve(ok(clone(ROWS))); await settle(); assert.equal(ocrStatusReads, ocrReadStart + 1, 'one initial readonly OCR status GET per parent'); return w
 }
 async function openEditor(w, action = 'update', row = 0) {

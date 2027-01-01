@@ -22,7 +22,11 @@ axios.defaults.adapter=config=>{
  let data
  if(url==='/api/public/register-status')data={siteName:'Synthetic Token App'}
  else if(url==='/api/user/level' && !paramsKeys.length)data={data:{deviceLimit:3}}
- else if(url==='/api/access-tokens'){if(paramsKeys.length)return Promise.reject(deny('unexpected-token-params'));data=[{...ROW}]}
+ else if(url==='/api/access-tokens'){
+  if(paramsKeys.join(',')!=='page,pageSize'||config.params.page!==1||config.params.pageSize!==20)return Promise.reject(deny('unexpected-token-params'))
+  data=[{...ROW}]
+ }
+ else if(url==='/api/access-tokens/summary'&&!paramsKeys.length)data={total:1,enabledCount:1,disabledCount:0,totalAmountUsed:ROW.totalAmountUsed}
  else return Promise.reject(deny('unknownGET'))
  return Promise.resolve({status:200,data,headers:{},config,request:{memoryOnly:true}})
 }

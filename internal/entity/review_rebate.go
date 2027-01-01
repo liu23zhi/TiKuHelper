@@ -68,8 +68,7 @@ type ReviewRebateProgram struct {
 	StoreURL string `gorm:"column:store_url;type:varchar(512);not null;default:''" json:"storeUrl"`
 	// ExtensionID 限定抓取范围：只读这个扩展条目的公开评价。
 	ExtensionID string `gorm:"column:extension_id;type:varchar(128);not null;default:''" json:"extensionId"`
-	// Enabled 是活动开关。与系统设置里的总开关是**与**关系：
-	// 总开关关闭时任何活动都不生效（入口直接拒绝）。
+	// Enabled 是活动开关。对应商店有生效的扩展 ID 时，已启用活动才能开放。
 	Enabled bool `gorm:"column:enabled;not null;default:false" json:"enabled"`
 	// MaxClaimsPerUser 是每账号累计提交次数上限（默认 3）。
 	MaxClaimsPerUser int `gorm:"column:max_claims_per_user;type:int(11);not null;default:3" json:"maxClaimsPerUser"`

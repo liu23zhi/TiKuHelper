@@ -73,13 +73,15 @@ type searchTaskStore struct {
 }
 
 type searchTaskResponse struct {
-	Success      bool                        `json:"success"`
-	Status       string                      `json:"status"`
-	TaskID       string                      `json:"taskId,omitempty"`
-	StatusURL    string                      `json:"statusUrl,omitempty"`
-	Result       *model.SearchResponse       `json:"result,omitempty"`
-	Error        *model.SearchError          `json:"error,omitempty"`
-	DeviceAccess *searchDeviceAccessResponse `json:"deviceAccess,omitempty"`
+	ImageAgreementHash   string                      `json:"imageAgreementHash,omitempty"`
+	ImageEvidenceVersion int                         `json:"imageEvidenceVersion,omitempty"`
+	Success              bool                        `json:"success"`
+	Status               string                      `json:"status"`
+	TaskID               string                      `json:"taskId,omitempty"`
+	StatusURL            string                      `json:"statusUrl,omitempty"`
+	Result               *model.SearchResponse       `json:"result,omitempty"`
+	Error                *model.SearchError          `json:"error,omitempty"`
+	DeviceAccess         *searchDeviceAccessResponse `json:"deviceAccess,omitempty"`
 }
 
 type searchDeviceAccessResponse struct {
@@ -347,6 +349,19 @@ func GetSearchTaskHealth(c *gin.Context) {
 		return
 	}
 	response := buildSearchTaskResponse(defaultSearchTaskStore.healthProbeForActor(userID, scriptRunActorScope(c)))
+	if scriptID := aIFallbackVerifiedScriptSession(c).ScriptID; imageAgreementCurrent(c, userID, scriptID) {
+		response.ImageEvidenceVersion = 2
+		if scriptID > 0 {
+			if db := resolveSearchPersistenceDB(); db != nil {
+				response.ImageAgreementHash = service.CurrentImageAgreementHash(
+					db.WithContext(c.Request.Context()), c.GetHeader("X-Client-Mode"), userID, c.GetHeader(middleware.DeviceIDHeader), scriptID,
+				)
+			}
+			if response.ImageAgreementHash == "" {
+				response.ImageAgreementHash = service.ExamAgreementHash
+			}
+		}
+	}
 	if value, ok := c.Get(middleware.DeviceAccessProbeContextKey); ok {
 		if decision, ok := value.(service.DevicePoolDecision); ok && decision.Allowed &&
 			decision.Reason == service.DevicePoolReasonAlreadyRegistered && decision.Limit > 0 && decision.Used > int64(decision.Limit) {

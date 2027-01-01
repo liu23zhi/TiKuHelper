@@ -68,7 +68,7 @@ test('UserList starts with separate ID and username columns and recalculates its
 })
 test('UserList restores both identity columns in older preferences and keeps the ID when a username is blank', async () => {
  const previous = await page('UserList')
- window.localStorage.setItem(previous.vm.columnContextKey, JSON.stringify({ version: 1, selectedKeys: ['username', 'role', 'operation'] }))
+ window.localStorage.setItem('tikuhelper:columns:v1:user-list:' + encodeURIComponent('id:91:admin'), JSON.stringify({ version: 1, selectedKeys: ['username', 'role', 'operation'] }))
  previous.unmount()
  const w = await page('UserList')
  assert.deepEqual(keys(w), ['id', 'username', 'role', 'operation'])
@@ -114,10 +114,21 @@ test('token column choices restore in the same tab without persisting token plai
  const stored = JSON.stringify(storedPreferences()); assert.ok(!stored.includes(token.tokenValue) && !stored.includes('visibleTokenIds') && !stored.includes('remark'))
  b.unmount(); const other = await page('AccessTokenManagement', { ...normal, id: 94 }); assert.ok(keys(other).includes('tokenValue'))
 })
-test('logout clears the retired user and token preference scope before relogin', async () => {
- const users = await page('UserList'), tokens = await page('AccessTokenManagement'); await choose(users, ['id', 'username', 'operation']); await choose(tokens, ['name', 'operation'])
+test('logout clears sensitive session filters while retaining non-sensitive column and page-size layout for the same account+role', async () => {
+ const users = await page('UserList'), tokens = await page('AccessTokenManagement')
+ await choose(users, ['id', 'username', 'operation']); users.vm.pagination.pageSize = 50
+ await choose(tokens, ['name', 'operation'])
+ users.vm.filters.role = 'admin'; users.vm.filters.status = 'disabled'; await settle()
  user.clearStoredCurrentUser(); await settle(); users.unmount(); tokens.unmount()
- const nextUsers = await page('UserList'), nextTokens = await page('AccessTokenManagement'); assert.deepEqual(keys(nextUsers), USER_COLUMNS); assert.ok(keys(nextTokens).includes('tokenValue'))
+ // Different account cannot see previous user's layout.
+ const otherUsers = await page('UserList', { ...admin, id: 93 })
+ assert.deepEqual(keys(otherUsers), USER_COLUMNS); assert.equal(otherUsers.vm.pagination.pageSize, 10)
+ otherUsers.unmount()
+ // Same account + same role relogin: sensitive filters cleared, non-sensitive UI layout restored.
+ const nextUsers = await page('UserList'), nextTokens = await page('AccessTokenManagement')
+ assert.equal(nextUsers.vm.filters.role, undefined); assert.equal(nextUsers.vm.filters.status, undefined)
+ assert.deepEqual(keys(nextUsers), ['id', 'username', 'operation']); assert.equal(nextUsers.vm.pagination.pageSize, 50)
+ assert.deepEqual(keys(nextTokens), ['name', 'operation'])
 })
 
 test('UserList restores applied keyword in memory plus safe facets/page size after same-tab remount without persisting keyword', async () => {
@@ -130,13 +141,13 @@ test('UserList restores applied keyword in memory plus safe facets/page size aft
  b.vm.resetFilters(); await settle(); b.unmount(); const c = await page('UserList'); assert.equal(c.vm.filters.role, undefined); assert.equal(c.vm.filters.status, undefined)
  console.log('USER_FILTER_RESTORE_OBSERVED ' + JSON.stringify({ role: b.vm.filters.role, status: b.vm.filters.status, remountPage: 1, request: last, resetRole: c.vm.filters.role ?? null }))
 })
-test('UserList filter session is isolated by identity and role, clears on logout and never restores invalid facets', async () => {
+ test('UserList filter session is isolated by identity and role, clears sensitive facets on logout while retaining non-sensitive pageSize', async () => {
  const a = await page('UserList'); a.vm.filters.role = 'admin'; a.vm.filters.status = 'disabled'; a.vm.pagination.pageSize = 100; await settle(); a.unmount()
  const other = await page('UserList', { ...admin, id: 93 }); assert.equal(other.vm.filters.role, undefined); assert.equal(other.vm.pagination.pageSize, 10); other.unmount()
  const back = await page('UserList'); assert.equal(back.vm.filters.role, 'admin'); assert.equal(back.vm.pagination.pageSize, 100)
  user.setStoredCurrentUser({ ...admin, role: 'user' }); await settle(); assert.equal(back.vm.filters.role, undefined); assert.equal(back.vm.filters.status, undefined); assert.equal(back.vm.pagination.pageSize, 10)
  back.vm.filters.keyword = 'PRIVATE_ROLE_QUERY'; back.vm.keywordInput = 'PRIVATE_ROLE_INPUT'; user.clearStoredCurrentUser(); await settle(); assert.equal(back.vm.filters.keyword, ''); assert.equal(back.vm.keywordInput, ''); back.unmount()
- const logged = await page('UserList'); assert.equal(logged.vm.filters.role, undefined); assert.equal(logged.vm.pagination.pageSize, 10)
+ const logged = await page('UserList'); assert.equal(logged.vm.filters.role, undefined); assert.equal(logged.vm.filters.status, undefined); assert.equal(logged.vm.pagination.pageSize, 100)
 })
 
 

@@ -40,6 +40,8 @@ type index struct {
 	addr, password, alias string
 	status                atomic.Pointer[Status]
 	count                 atomic.Int64
+	nextCaptureCheck      time.Time
+	captureCheckErr       error
 }
 
 var instances sync.Map
@@ -103,10 +105,13 @@ func start(parent context.Context, db *gorm.DB, addr, password string) func() {
 }
 func (i *index) report(state, msg string) {
 	var pending int64
-	if e := i.db.Model(&change{}).Count(&pending).Error; e != nil {
+	if e := quietCaptureDB(i.db).Model(&change{}).Count(&pending).Error; e != nil {
 		pending = -1
 	}
-	i.status.Store(&Status{State: state, Indexed: i.count.Load(), Pending: pending, Error: msg})
+	next := Status{State: state, Indexed: i.count.Load(), Pending: pending, Error: msg}
+	if prev := i.status.Load(); prev == nil || *prev != next {
+		i.status.Store(&next)
+	}
 }
 func (i *index) run(ctx context.Context) {
 	for ctx.Err() == nil {
@@ -117,8 +122,8 @@ func (i *index) run(ctx context.Context) {
 				return
 			}
 			prev := i.status.Load()
-			if prev == nil || prev.State != "fallback" {
-				logger.SysWarn("搜索索引暂不可用，已回退数据库：" + err.Error())
+			if prev == nil || prev.State != "fallback" || prev.Error != err.Error() {
+				logger.SysWarn("搜索索引已回退到数据库（" + err.Error() + "）")
 			}
 			i.report("fallback", err.Error())
 			pause = 5 * time.Second
@@ -178,16 +183,12 @@ func (i *index) request(ctx context.Context, method, path string, body any, out 
 var errMissing = errors.New("索引暂不存在")
 
 func (i *index) initialize() error {
-	_, e := InstallOutbox(i.db)
-	if e != nil {
-		return errors.New("无法建立数据库变更队列，请检查触发器权限")
-	}
 	row := entity.SystemSetting{Key: "tiku_index_namespace_v1", Value: uuid.NewString()}
-	if e = i.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; e != nil {
+	if e := i.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; e != nil {
 		return errUnavailable
 	}
 	row.ID = 0
-	if e = i.db.Where(map[string]any{"key": row.Key}).First(&row).Error; e != nil {
+	if e := i.db.Where(map[string]any{"key": row.Key}).First(&row).Error; e != nil {
 		return errUnavailable
 	}
 	id, e := uuid.Parse(row.Value)
@@ -198,7 +199,31 @@ func (i *index) initialize() error {
 	return nil
 }
 
+const captureCheckInterval = 30 * time.Second
+
+func (i *index) pauseCandidates() {
+	if prev := i.status.Load(); prev != nil && prev.State == "ready" {
+		i.status.Store(&Status{State: "building", Indexed: i.count.Load(), Pending: -1})
+	}
+}
+
+func (i *index) checkCapture() error {
+	if time.Now().Before(i.nextCaptureCheck) {
+		return i.captureCheckErr
+	}
+	db := quietCaptureDB(i.db)
+	_, i.captureCheckErr = maintainCapture(db, db, "", i.pauseCandidates)
+	i.nextCaptureCheck = time.Now().Add(captureCheckInterval)
+	if i.captureCheckErr != nil {
+		i.pauseCandidates()
+	}
+	return i.captureCheckErr
+}
+
 func (i *index) sync(ctx context.Context) error {
+	if err := i.checkCapture(); err != nil {
+		return err
+	}
 	if i.alias == "" {
 		if err := i.initialize(); err != nil {
 			return err
@@ -209,6 +234,16 @@ func (i *index) sync(ctx context.Context) error {
 		return err
 	}
 	for ctx.Err() == nil {
+		// Continuous queue traffic must not postpone a scheduled catalog check.
+		if !time.Now().Before(i.nextCaptureCheck) {
+			if err := i.checkCapture(); err != nil {
+				return err
+			}
+			state, err = i.reconcile(ctx)
+			if err != nil {
+				return err
+			}
+		}
 		var changes []change
 		if e := i.db.Order("id").Limit(500).Find(&changes).Error; e != nil {
 			return errors.New("读取增量队列失败")
@@ -409,9 +444,12 @@ func CandidateIDs(ctx context.Context, db *gorm.DB, question, kind string, compl
 	ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 	defer cancel()
 	clean := func() bool {
-		var item change
-		r := db.Session(&gorm.Session{NewDB: true}).WithContext(ctx).Select("id").Limit(1).Find(&item)
-		return r.Error == nil && r.RowsAffected == 0
+		check := db.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
+		queue := check.Model(&change{}).Select("1")
+		rebuild := check.Model(&entity.SystemSetting{}).Select("1").Where(map[string]any{"key": pendingRebuild})
+		var dirty int
+		err := check.Raw("SELECT CASE WHEN EXISTS (?) OR EXISTS (?) THEN 1 ELSE 0 END", queue, rebuild).Scan(&dirty).Error
+		return err == nil && dirty == 0 && i.status.Load() == status
 	}
 	if !clean() {
 		return nil, false

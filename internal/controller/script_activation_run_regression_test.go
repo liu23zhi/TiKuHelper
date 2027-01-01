@@ -18,7 +18,7 @@ import (
 
 func TestScriptActivationCodeKeepsOnlyTheFirstClientAfterRecordedSearch(t *testing.T) {
 	db := newSearchControllerTestDB(t)
-	if err := db.AutoMigrate(&entity.IdempotencyRecord{}, &entity.ScriptActivationEntitlement{}, &entity.ScriptActivationRecord{}, &entity.ScriptSubsidizedUsage{}); err != nil {
+	if err := db.AutoMigrate(&entity.IdempotencyRecord{}, &entity.ScriptActivationEntitlement{}, &entity.ScriptActivationRecord{}, &entity.ScriptSubsidizedUsage{}, &entity.ScriptEscrow{}, &entity.ScriptEscrowEntry{}, &entity.ScriptEscrowWork{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := seedControllerUser(t, db, 0, "one-run-owner", "user")
@@ -178,5 +178,69 @@ func TestScriptActivationCodeKeepsOnlyTheFirstClientAfterRecordedSearch(t *testi
 		if _, err := update(db, owner, script.ID, input); !errors.Is(err, service.ErrScriptActivationRunConsumed) {
 			t.Fatalf("multi-window reauthorization restored the spent entitlement: %v", err)
 		}
+	}
+
+	// Reuse the very same short address after changing funding. Previously
+	// admitted zero-price statements must not be re-priced or refunded.
+	if err := db.Model(&owner).Update("balance", 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	policy, err := service.GetScriptEscrowPolicyWithDB(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid, err := service.UpdateUserScriptWithDB(db, owner, script.ID, service.UpdateUserScriptInput{
+		IdempotencyKey: "to-escrow", Renewal: &service.ScriptRenewalInput{
+			BillingMode: entity.ScriptBillingModeEscrow, Revision: short.LinkRevision, ConfirmReuse: true, ScriptEscrowPolicy: policy,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, newExchange, err := service.IssueScriptShortExchangeTokenWithDB(db, shortAddress.Host, shortAddress.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newTicket, err := service.ExchangeScriptTokenWithDB(db, paid.ShortCode, newExchange.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paidSession, err := service.ActivateLeasedScriptRunSessionWithDB(db, paid.ShortCode, newTicket.ActivationToken, secondID, ip, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withStubSearchDependencies(t, (&stubSearchClient{}).SearchAnswer,
+		func(string, string, url.Values) (resolvedSearchRequestContext, error) {
+			t.Error("expected the authenticated script resolver")
+			return resolvedSearchRequestContext{}, service.ErrInvalidAccessTokenAuthorization
+		},
+		func(resolvedSearchRequestContext, string) []func(model.SearchRequest) ([][]string, error) {
+			return []func(model.SearchRequest) ([][]string, error){func(model.SearchRequest) ([][]string, error) { return [][]string{{"A"}}, nil }}
+		}, nil, func() {
+			r := gin.New()
+			r.POST("/api/search", SearchWithIdempotency)
+			for range 2 {
+				req := httptest.NewRequest(http.MethodPost, "/api/search?use=icodef&noRecord=1", strings.NewReader(`{"question":"paid fixture","options":["A","B"],"skipCache":true}`))
+				req.RemoteAddr = ip + ":12345"
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+paidSession.Token)
+				req.Header.Set("X-Script-Identity", secondID)
+				req.Header.Set("Idempotency-Key", "after-escrow")
+				out := httptest.NewRecorder()
+				r.ServeHTTP(out, req)
+				if out.Code != 200 {
+					t.Fatalf("paid execution got %d", out.Code)
+				}
+			}
+		})
+	var amounts []float64
+	if err := db.Model(&entity.BillingRecord{}).Where("access_token_id = ? AND type = ?", paid.AccessTokenID, searchBillingRecordTypeNormal).Order("id").Pluck("amount", &amounts).Error; err != nil || len(amounts) != 3 || amounts[0] != 0 || amounts[1] != 0 || amounts[2] != 2.5 {
+		t.Fatalf("expected two prior zero charges and one paid execution: %v, %v", amounts, err)
+	}
+	if err := service.EndScriptRunSessionWithDB(db, paid.ShortCode, "Bearer "+paidSession.Token, secondID, ip, host); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := service.CloseUserScriptWithDB(db, owner, paid.ID, 0); err != nil || closed.RefundedMicros != 77_500_000 {
+		t.Fatalf("unexpected refund after conversion: %+v %v", closed, err)
 	}
 }

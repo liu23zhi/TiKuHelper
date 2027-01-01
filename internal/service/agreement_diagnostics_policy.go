@@ -3,6 +3,7 @@ package service
 import "github.com/itihey/tikuAdapter/internal/entity"
 
 const (
+	// 硬规则：所有内置默认协议永久使用 v1.0。修订说明只写在源码注释中。
 	ApprovedDiagnosticAgreementVersion = "v1.0"
 	approvedDiagnosticAgreementSummary = "用户协议与必要运行日志告知"
 	approvedDiagnosticAgreementHash    = "3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0"
@@ -92,7 +93,10 @@ func isAutomaticWindowsAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case NativeBrowserAgreementHash, ExamAgreementHash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
+	case NativeBrowserAgreementHash, ExamAgreementHash,
+		nativeBrowserAgreementImageV1Hash, ExamAgreementImageV1Hash,
+		nativeBrowserAgreementV1Hash, examAgreementV1Hash,
+		approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
 		return true
 	}
 	return false
@@ -108,7 +112,21 @@ func isExtensionSwitchAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case ExtensionAgreementHash, approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
+	case ExtensionAgreementHash, extensionAgreementStackV1Hash, extensionAgreementImageV1Hash, extensionAgreementV1Hash,
+		approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash, legacyOptionalWindowsHash:
+		return true
+	}
+	return false
+}
+
+// Only the exact current v1.0 bodies disclosing sanitized JS error types and
+// own-script stack frames authorize stack-frame diagnostic collection.
+func isStackDiagnosticAgreement(version, hash string) bool {
+	if version != ApprovedDiagnosticAgreementVersion {
+		return false
+	}
+	switch hash {
+	case ExtensionAgreementHash, extensionAgreementStackV1Hash, NativeBrowserAgreementHash, ExamAgreementHash:
 		return true
 	}
 	return false
@@ -126,7 +144,7 @@ func isDiagnosticStatusAgreement(version, contentHash string) bool {
 
 func isDiagnosticReceiptAgreement(version, hash string) bool {
 	return isAutomaticWindowsAgreement(version, hash) ||
-		(version == ApprovedDiagnosticAgreementVersion && hash == ExtensionAgreementHash) ||
+		(version == ApprovedDiagnosticAgreementVersion && (hash == ExtensionAgreementHash || hash == extensionAgreementStackV1Hash || hash == extensionAgreementImageV1Hash || hash == extensionAgreementV1Hash)) ||
 		isDiagnosticStatusAgreement(version, hash) || isLegacyDiagnosticReceipt(version, hash)
 }
 

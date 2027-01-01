@@ -73,7 +73,7 @@ async function open(path = '/login') {
       component: LoginLayout,
       children: [
         { path: '', component: Login, meta: productionRouter.resolve('/login').meta },
-        { path: '/admin-login', name: 'admin-login', component: Login },
+        { path: '/admin-login', name: 'admin-login', component: Login, meta: productionRouter.resolve('/admin-login').meta },
         { path: '/register', component: { template: '<button data-register-fixture>注册表单</button>' }, meta: productionRouter.resolve('/register').meta },
         { path: '/wechat-bind', component: { template: '<button data-wechat-bind-fixture>微信绑定表单</button>' }, meta: productionRouter.resolve('/wechat-bind').meta },
       ],
@@ -202,62 +202,83 @@ test('the signed-out login form is usable without any agreement request even wit
   assert.deepEqual(calls, [])
 })
 
-test('registration hides its form until explicit server-confirmed browser assent and never repeats on reload with a receipt', async () => {
+test('public registration and WeChat binding render without reading or writing a browser receipt', async () => {
+  const calls = respond(() => response(503))
+  const { wrapper, router } = await open('/register')
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), true)
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  await router.push('/wechat-bind')
+  await settle()
+  assert.equal(wrapper.find('[data-wechat-bind-fixture]').exists(), true)
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  await router.push('/admin-login')
+  await settle()
+  assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
+  assert.deepEqual(calls, [])
+})
+
+test('the first console entry following registration requires explicit account assent and does not repeat for the current version', async () => {
   const save = deferred()
   let receipt = false
   const calls = respond(({ path, method }) => {
-    assert.equal(path, browser)
-    if (method === 'GET') return response(200, { agreement: release, accepted: receipt })
+    assert.equal(path, account)
+    if (method === 'GET') return response(200, { agreement: release, accepted: receipt, userId: userA.id, ...(receipt ? { acceptedAt } : {}) })
     return save.promise
   })
-  const { wrapper } = await open('/register')
-  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
-  assert.equal(wrapper.find('a[href="/agreement-support"]').exists(), false)
+  const { wrapper, router } = await open('/register')
+  assert.equal(wrapper.find('[data-register-fixture]').exists(), true)
+  await router.push('/login')
+  await settle()
+  assert.deepEqual(calls, [])
+  user.setStoredCurrentUser(userA)
+  await router.push('/profile')
+  await settle()
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
   assert.match(modal(wrapper).text(), /v1\.0/)
   assert.equal(modal(wrapper).get('pre').text(), release.body)
   assert.equal(modal(wrapper).find('em').exists(), false)
   assert.equal(document.activeElement, modal(wrapper).element)
   await modal(wrapper).trigger('keydown', { key: 'Escape' })
-  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
   assert.equal(calls.length, 1)
   await accept(wrapper).trigger('click')
   assert.equal(accept(wrapper).element.disabled, true)
   assert.deepEqual(calls.map(({ method, data }) => ({ method, data })), [
     { method: 'GET', data: undefined },
-    { method: 'POST', data: { version: 'v1.0', content_hash: 'a'.repeat(64) } },
+    { method: 'POST', data: { version: 'v1.0', content_hash: 'a'.repeat(64), userId: userA.id } },
   ])
-  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
   receipt = true
-  save.resolve(response(200, accepted(release)))
+  save.resolve(response(200, accepted(release, userA.id)))
   await settle()
-  assert.equal(wrapper.find('[data-register-fixture]').exists(), true)
+  assert.equal(wrapper.findComponent(Profile).exists(), true)
   assert.equal(wrapper.find('[data-web-agreement]').exists(), false)
-  assert.equal(wrapper.find('a[href="/agreement-support"]').exists(), false)
-  const reopened = await open('/register')
-  assert.equal(reopened.wrapper.find('[data-register-fixture]').exists(), true)
+  const reopened = await open('/profile')
+  assert.equal(reopened.wrapper.findComponent(Profile).exists(), true)
   assert.equal(reopened.wrapper.find('[data-web-agreement]').exists(), false)
   assert.equal(calls.length, 3)
 })
 
 test('a newer release replaces the stale dialog without auto-assent, and a failed mutation requires a status read before resubmission', async () => {
+  user.setStoredCurrentUser(userA)
   let published = release
   let mutation = 0
   const calls = respond(({ method }) => {
-    if (method === 'GET') return response(200, { agreement: published, accepted: false })
+    if (method === 'GET') return response(200, { agreement: published, accepted: false, userId: userA.id })
     if (++mutation === 1) {
       published = amended
       return response(409, { code: 'version_conflict' })
     }
     return response(503)
   })
-  const { wrapper } = await open('/register')
+  const { wrapper } = await open('/profile')
   await accept(wrapper).trigger('click')
   await settle()
   assert.equal(modal(wrapper).get('pre').text(), amended.body)
   assert.equal(mutation, 1)
   await accept(wrapper).trigger('click')
   await settle()
-  assert.equal(wrapper.find('[data-register-fixture]').exists(), false)
+  assert.equal(wrapper.findComponent(Profile).exists(), false)
   assert.match(modal(wrapper).text(), /未能确认/)
   assert.equal(wrapper.find('button[data-web-agreement-accept]').exists(), false)
   await wrapper.get('button[data-web-agreement-retry]').trigger('click')
@@ -267,23 +288,16 @@ test('a newer release replaces the stale dialog without auto-assent, and a faile
   ])
 })
 
-test('WeChat binding still requires browser assent before showing its form', async () => {
-  const calls = respond(() => response(200, { agreement: release, accepted: false }))
-  const { wrapper } = await open('/wechat-bind')
-  assert.equal(wrapper.find('[data-wechat-bind-fixture]').exists(), false)
-  assert.equal(modal(wrapper).get('pre').text(), release.body)
-  assert.deepEqual(calls.map(c => [c.path, c.method]), [[browser, 'GET']])
-})
-
-test('browser assent does not attest the account, and changing account retires pending responses before rendering personal center', async () => {
+test('after WeChat binding login the account must sign, and changing accounts retires pending responses', async () => {
   const pending = deferred()
   const calls = respond(({ path, method, data }) => {
     if (path === browser) return response(200, { agreement: release, accepted: true })
     if (method === 'POST') return data.userId === userA.id ? pending.promise : response(200, { ...accepted(release, userB.id), acceptedIp: '2001:db8::56' })
     return response(200, { agreement: release, accepted: false, userId: user.getStoredCurrentUser().id })
   })
-  const { wrapper, router } = await open('/register')
-  assert.equal(wrapper.find('[data-register-fixture]').exists(), true)
+  const { wrapper, router } = await open('/wechat-bind')
+  assert.equal(wrapper.find('[data-wechat-bind-fixture]').exists(), true)
+  assert.deepEqual(calls, [])
   user.setStoredCurrentUser(userA)
   await router.push('/profile')
   await settle()
@@ -338,7 +352,7 @@ test('no published version does not gate registration or write a receipt; profil
   await settle()
   assert.match(review.textContent, /尚未发布正式协议/)
   assert.deepEqual(calls.map(c => [c.path, c.method]), [
-    [browser, 'GET'], [account, 'GET'], [account, 'GET'], [account, 'GET'],
+    [account, 'GET'], [account, 'GET'], [account, 'GET'],
   ])
 })
 

@@ -306,7 +306,7 @@ func GetScriptActivationEntitlementByScriptWithDB(db *gorm.DB, userID, scriptID 
 	return row, err == nil, err
 }
 
-// BindScriptActivationEntitlementInTx must be called in the script creation
+// BindScriptActivationEntitlementInTx must be called in the creation or renewal
 // transaction, after the caller has freshly checked both account bindings.
 // The persisted script is scoped to the owner; no other script can consume
 // the same entitlement until an unconsumed binding is explicitly restored.
@@ -351,6 +351,9 @@ func BindScriptActivationEntitlementInTx(tx *gorm.DB, userID int32, entitlementI
 	if err != nil {
 		return err
 	}
+	if scriptActivationSpent(row) {
+		return ErrScriptActivationEntitlementUnavailable
+	}
 	if row.ScriptID != nil {
 		if *row.ScriptID == scriptID {
 			return nil
@@ -362,7 +365,7 @@ func BindScriptActivationEntitlementInTx(tx *gorm.DB, userID int32, entitlementI
 		return ErrScriptActivationEntitlementUnavailable
 	}
 	updated := tx.Model(&entity.ScriptActivationEntitlement{}).
-		Scopes(scriptActivationRedeemedBy(userID)).
+		Scopes(scriptActivationRedeemedBy(userID), unspentScriptActivation).
 		Where("id = ? AND script_id IS NULL AND redeemed_at = ?", entitlementID, row.RedeemedAt).
 		Updates(map[string]any{"script_id": scriptID, "script_bound_at": now})
 	if updated.Error != nil {
@@ -420,6 +423,9 @@ func redeemGeneratedAdminScriptCode(db *gorm.DB, userID int32, code string) (ent
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&grant, *adminCode.UsedEntitlementID).Error; err != nil {
 				return err
 			}
+			if scriptActivationSpent(grant) {
+				return ErrAdminScriptActivationCodeUsed
+			}
 			grant.FrozenUntil = activeScriptActivationFreeze(grant, now)
 			return nil
 		}
@@ -469,7 +475,7 @@ func ResolveScriptActivationEntitlementRunInTx(tx *gorm.DB, userID, scriptID int
 	if err != nil {
 		return 0, err
 	}
-	if row.ActivationTicketID == nil && row.RunSessionID == nil && row.RunConsumedAt == nil {
+	if !scriptActivationSpent(row) {
 		return 0, nil
 	}
 	if row.ActivationTicketID != nil && *row.ActivationTicketID == activationTicketID &&
@@ -508,7 +514,7 @@ func ConsumeScriptActivationEntitlementRunInTx(tx *gorm.DB, userID, scriptID int
 		return 0, err
 	}
 	updated := tx.Model(&entity.ScriptActivationEntitlement{}).
-		Scopes(scriptActivationRedeemedBy(userID)).Where("script_id = ? AND activation_ticket_id IS NULL AND run_session_id IS NULL AND run_consumed_at IS NULL", scriptID).
+		Scopes(scriptActivationRedeemedBy(userID), unspentScriptActivation).Where("script_id = ?", scriptID).
 		Updates(map[string]any{"activation_ticket_id": activationTicketID, "run_session_id": runSessionID, "run_consumed_at": time.Now()})
 	if updated.Error != nil {
 		return 0, updated.Error

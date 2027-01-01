@@ -5,831 +5,1168 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CH552 烧录台 · WebHID</title>
+  <title>CH552 设备维护 · 心跳验证版</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4547'/%3E%3Cpath d='M5 18h6l3-9 5 15 3-9h5' stroke='%2394efcf' stroke-width='2.5' fill='none' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
   <style>
     :root {
-      color-scheme: light;
-      --paper: #f5f5f0;
-      --ink: #142f32;
-      --muted: #5e6d6d;
-      --edge: #dce1dc;
-      --teal: #006c62;
-      --mint: #98eed0;
-      --mono: "Cascadia Mono", Consolas, "Liberation Mono", monospace;
-      --gap: 18px;
-      --pad: 26px;
-      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
-      font-size: 15px;
-      line-height: 1.55;
-      color: var(--ink);
-      background: var(--paper);
-      -webkit-font-smoothing: antialiased;
+      color-scheme: light dark;
+      --bg: #f3f6f5; --surface: #fff; --subtle: #f6f9f8; --ink: #142e33; --soft: #50656a;
+      --border: #d9e4e0; --accent: #006c60; --tint: #e3f6ed; --ring: #0770ba;
+      --warn-bg: #fff5df; --warn: #734200; --error-bg: #fff0ed; --error: #a42e1d;
+      --mono: 'Cascadia Mono', Consolas, 'Liberation Mono', monospace;
+      --pad: clamp(16px, 3.2vw, 28px);
+      font: 15px/1.6 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans CJK SC', sans-serif;
+      color: var(--ink); background: var(--bg); -webkit-font-smoothing: antialiased;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0c171a; --surface: #152528; --subtle: #1b3033; --ink: #edf8f6; --soft: #acbfbd;
+        --border: #32474b; --accent: #83e6c8; --tint: #183f3a; --ring: #92ccff;
+        --warn-bg: #372c17; --warn: #ffce83; --error-bg: #3e2527; --error: #ffb2a5;
+      }
     }
     * { box-sizing: border-box; }
-    body, h1, h2, p, dl, dd, ol { margin: 0; }
-    h1, h2 { line-height: 1.3; font-weight: 650; }
-    h2 { font-size: 19px; }
-    button, input { margin: 0; color: inherit; font: inherit; }
-    button, summary, label, input { cursor: pointer; -webkit-tap-highlight-color: transparent; }
-    button { padding: 0; background: none; border: 0; }
-    button:disabled, input:disabled, label:has(input:disabled) { cursor: not-allowed; }
-    :focus-visible { outline: 3px solid #168cce; outline-offset: 4px; }
     [hidden] { display: none !important; }
-    svg { display: block; flex: none; }
-    .icon {
-      width: 18px;
-      height: 18px;
-      fill: none;
-      stroke: currentColor;
-      stroke-width: 1.8;
-      stroke-linecap: round;
-      stroke-linejoin: round;
+    body, h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
+    body { width: min(936px, 100% - 40px); margin: 0 auto; overflow-wrap: anywhere; }
+    button, input, textarea { font: inherit; color: inherit; }
+    button, summary { -webkit-tap-highlight-color: transparent; cursor: pointer; }
+    button { background: none; border: 0; margin: 0; padding: 0; text-align: inherit; }
+    input, textarea { margin: 0; accent-color: var(--accent); }
+    button:disabled, input:disabled, textarea:disabled { cursor: not-allowed; opacity: .56; }
+    :focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
+    [tabindex="-1"] { outline: 0; }
+    h1, h2, h3, summary { line-height: 1.35; font-weight: 650; }
+    h1 { font-size: clamp(19px, 3vw, 23px); }
+    h2 { font-size: 20px; }
+    h3 { font-size: 16px; }
+    p, small, footer { color: var(--soft); }
+    p { font-size: 14px; }
+    small, footer { font-size: 13px; }
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    svg { flex: none; display: block; }
+    .icon { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .between { justify-content: space-between; }
+    .row > * { min-width: 0; }
+    header { padding: 26px 0 21px; }
+    .mark { width: 37px; height: 37px; }
+    .edition { padding: 2px 9px; color: var(--accent); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+    header small.row { gap: 6px; }
+    header small .icon { width: 17px; height: 17px; }
+    main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .panel, .option { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
+    .hero {
+      position: relative; isolation: isolate; overflow: hidden; min-width: 0; border-radius: 20px;
+      padding: clamp(24px, 4vw, 38px); color: #f4fffc;
+      background: radial-gradient(ellipse at 79% 54%, #235951, transparent 52%), linear-gradient(128deg, #103b3c, #0a272f 90%);
     }
-    .shell { width: min(1112px, 100% - 64px); margin-inline: auto; }
-    header { position: relative; padding-block: 25px 22px; }
-    .brand, .local, summary, .head, .badge, .reading, .label-row, .status-line, .clear, footer {
-      display: flex;
-      align-items: center;
+    .hero :focus-visible { outline-color: #ffdc99; }
+    .hero-content { width: 60%; }
+    .hero h2 { font-size: clamp(24px, 4vw, 31px); letter-spacing: -.025em; margin: 13px 0 6px; }
+    .hero p { color: #c4d8d6; max-width: 31em; }
+    .role { font-weight: 600; color: #a2f4d6; font-size: 14px; }
+    .role::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    [data-state="offline"] .role { color: #ccdadc; }
+    [data-state="busy"] .role, [data-state="pending"] .role, [data-state="recovery"] .role, [data-state="trial"] .role { color: #ffe09b; }
+    .board { position: absolute; width: 44%; height: 100%; inset: 0 0 auto auto; z-index: -1; pointer-events: none; }
+    .hero:has(.readings:not([hidden])) .board { height: calc(100% - 90px); }
+    .button {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px;
+      padding: 9px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      font-size: 14px; font-weight: 600; text-align: center;
     }
-    .brand { gap: 13px; }
-    .mark { width: 40px; height: 40px; }
-    h1 { font-size: 24px; letter-spacing: -.025em; }
-    .protocol {
-      font: 600 14px/1.15 var(--mono);
-      border-left: 1px solid #c8d0cb;
-      padding-left: 14px;
-      color: var(--muted);
-    }
-    .local {
-      gap: 6px;
-      color: var(--muted);
-      font-size: 13px;
-      margin-left: auto;
-      margin-right: 160px;
-    }
-    .local .icon { color: var(--teal); width: 17px; }
-    summary {
-      position: absolute;
-      top: 26px;
-      right: 0;
-      min-height: 38px;
-      gap: 9px;
-      padding: 0 12px;
-      border: 1px solid #cdd5d0;
-      border-radius: 10px;
-      list-style: none;
-      font-weight: 600;
-      font-size: 14px;
-    }
+    .button:hover:enabled, .option:hover:enabled { color: var(--accent); border-color: var(--accent); }
+    .primary { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+    .primary:hover:enabled { color: var(--surface); filter: brightness(1.1); }
+    .hero .button { color: #052d2b; background: #9ceecf; border: none; min-width: 156px; }
+    .hero .button:hover:enabled { background: #c0ffe6; color: #052d2b; }
+    .hero .secondary { background: transparent; color: #f0fffc; border: 1px solid #629992; min-width: auto; }
+    .hero-actions { margin-top: 22px; }
+    dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
+    dt { color: var(--soft); font-size: 13px; }
+    dd { margin-top: 3px; font-weight: 600; }
+    .readings { margin-top: 23px; padding-top: 19px; border-top: 1px solid #ffffff30; }
+    .readings dt { color: #bcd3d1; }
+    .readings dd { font-size: 18px; }
+    #pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #71908f; margin-left: 7px; }
+    #pulse.live { background: #9ffcd5; box-shadow: 0 0 0 4px #9ffcd52b; }
+    .actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .option { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 22px var(--pad); }
+    .option[aria-expanded="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .option strong { display: block; font-size: 18px; font-weight: 650; }
+    .option small { margin-top: 3px; display: block; }
+    .tile { display: grid; place-items: center; border-radius: 12px; width: 44px; height: 44px; color: var(--accent); background: var(--tint); }
+    .arrow { width: 17px; color: var(--soft); }
+    .option[aria-expanded="true"] .arrow, details[open] > summary .arrow { transform: rotate(90deg); color: var(--accent); }
+    #feedback, .note { background: var(--tint); color: var(--accent); border-radius: 12px; padding: 13px 16px; font-size: 14px; }
+    #feedback[data-tone="warn"], .caution { background: var(--warn-bg); color: var(--warn); }
+    #feedback[data-tone="error"], .invalid { color: var(--error); background: var(--error-bg); }
+    #status { font-size: 14px; color: inherit; flex: 1 1 180px; }
+    progress { display: block; width: 100%; height: 7px; border: 0; margin-top: 10px; accent-color: var(--accent); }
+    progress::-webkit-progress-bar { background: #688b8c25; border-radius: 4px; }
+    progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+    .operation, .inside { padding: var(--pad); }
+    .operation { scroll-margin-top: 15px; }
+    .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    .package { padding: 15px; background: var(--subtle); border-radius: 10px; }
+    .hash { margin-top: 10px; font-size: 12px; color: var(--soft); }
+    .check { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; cursor: pointer; }
+    .check input { flex: none; width: 18px; height: 18px; margin-top: 2px; }
+    .check small { display: block; margin-top: 4px; }
+    .link { color: var(--accent); padding: 9px 2px; min-height: 42px; font-size: 14px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+    .cancel { color: var(--soft); }
+    .controls { border-top: 1px solid var(--border); padding-top: 16px; }
+    .extras details + details, .inside { border-top: 1px solid var(--border); }
+    summary { list-style: none; padding: 17px var(--pad); font-size: 15px; display: flex; align-items: center; gap: 12px; }
     summary::-webkit-details-marker { display: none; }
-    summary .chevron { width: 15px; }
-    summary:hover, details[open] summary { background: white; border-color: #95b2a7; }
-    details[open] .chevron { transform: rotate(180deg); }
-    .guide {
-      background: #fff;
-      border: 1px solid var(--edge);
-      border-radius: 14px;
-      padding: 19px var(--pad);
-      margin-top: 22px;
-      font-size: 14px;
-      line-height: 1.8;
-      overflow-wrap: anywhere;
+    summary .arrow { margin-left: auto; }
+    summary .icon:first-child { color: var(--soft); width: 19px; }
+    summary small { font-weight: 400; }
+    .fields { display: grid; grid-template-columns: 1fr 1fr; gap: var(--pad); }
+    .fields > div { min-width: 0; }
+    .field { display: block; width: 100%; border-radius: 9px; border: 1px solid var(--border); background: var(--subtle); padding: 10px 12px; }
+    textarea.field { resize: vertical; min-height: 94px; }
+    .field[aria-invalid=true] { border-color: var(--error); }
+    .validation { color: var(--error); margin-top: 5px; }
+    .meter { font: 13px/1.6 var(--mono); color: var(--soft); }
+    .readback { font-size: 13px; color: var(--soft); }
+    .readback bdi { font-family: var(--mono); color: var(--ink); }
+    .readback pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); margin: 4px 0 0; max-height: 10em; overflow: auto; }
+    .guide { padding-left: 1.5em; margin: 0; color: var(--soft); font-size: 14px; }
+    .guide li + li { margin-top: 7px; }
+    .guide li::marker { color: var(--accent); font-weight: 650; }
+    #log { list-style: none; padding: 0; max-height: 290px; overflow: auto; }
+    #log li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 8px 0; font-size: 14px; }
+    #log li + li { border-top: 1px solid var(--border); }
+    #log time { color: var(--soft); font-size: 13px; }
+    footer { justify-content: center; text-align: center; padding: 19px 0 28px; }
+    @media (max-width: 750px) {
+      .hero-content { width: 68%; }
+      .board { width: 36%; }
+      .option { gap: 10px; padding: 17px; }
+      .tile { width: 36px; height: 36px; }
+      .fields { grid-template-columns: minmax(0, 1fr); }
+      .fields > div + div { border-top: 1px solid var(--border); padding-top: 18px; }
     }
-    .guide ol { margin-top: 6px; padding-left: 1.5em; }
-    .guide li::marker { color: var(--teal); font-weight: 650; }
-    .guide p { color: #854e14; font-weight: 600; }
-    code { font: 600 .98em var(--mono); color: var(--teal); }
-    main { display: grid; grid-template-columns: 39fr 61fr; gap: var(--gap); }
-    .panel {
-      min-width: 0;
-      border: 1px solid var(--edge);
-      border-radius: 18px;
-      background: white;
-      box-shadow: 0 2px 3px rgb(34 56 50 / 3%);
+    @media (max-width: 620px) {
+      body { width: min(100% - 28px, 520px); }
+      header { padding: 18px 0; }
+      header small, .board { display: none !important; }
+      .hero { padding: 21px; border-radius: 16px; }
+      .hero-content { width: 100%; }
+      .hero h2 { margin: 8px 0 5px; }
+      .hero-actions { margin-top: 17px; }
+      .hero-actions .button { flex: 1 1 auto; }
+      .actions { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+      .option { padding: 15px 17px; }
+      .option strong { font-size: 16px; }
+      dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      main { gap: 12px; }
+      .inside, .operation { padding: 17px; }
+      .controls .button { width: 100%; }
+      footer { padding-bottom: 18px; }
+      .edition { font-size: 11px; padding: 2px 6px; }
+      .mark { width: 30px; height: 30px; }
     }
-    .device, .writer {
-      display: flex;
-      flex-direction: column;
-      padding: 24px var(--pad) var(--pad);
+    @media (max-width: 365px) {
+      .option { padding: 13px; }
+      .tile { width: 32px; height: 32px; }
+      .brand { gap: 7px; }
+      #log li { grid-template-columns: minmax(0, 1fr); gap: 3px; }
     }
-    .head, .status-line { justify-content: space-between; gap: 12px; }
-    .device {
-      color: white;
-      background: linear-gradient(133deg, #103f43, #0b3035 75%);
-      border-color: #10393d;
-      isolation: isolate;
-      overflow: hidden;
-    }
-    .device :focus-visible { outline-color: #ffdc99; }
-    .badge {
-      font-size: 13px;
-      line-height: 1.45;
-      gap: 7px;
-      color: #cfdfdf;
-      background: rgb(255 255 255 / 8%);
-      padding: 5px 11px;
-      border-radius: 20px;
-    }
-    .badge::before, #pulse {
-      content: "";
-      flex: none;
-      width: 7px;
-      height: 7px;
-      background: #9cb6b7;
-      border-radius: 50%;
-    }
-    [data-state="online"] .badge { color: var(--mint); background: #164f4c; }
-    [data-state="online"] .badge::before { background: currentColor; }
-    [data-state="connecting"] .badge, [data-state="busy"] .badge { color: #ffe3a5; }
-    [data-state="error"] .badge { color: #ffc4b8; background: #593e3b; }
-    [data-state="connecting"] .badge::before, [data-state="busy"] .badge::before,
-    [data-state="error"] .badge::before { background: currentColor; }
-    .board {
-      flex: 1;
-      position: relative;
-      min-height: 138px;
-      margin-inline: calc(-1 * var(--pad));
-      background: radial-gradient(ellipse at center, #27635f 0, transparent 68%);
-    }
-    .board svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-    .traces { color: #66b5a9; }
-    [data-state="online"] .traces, [data-state="busy"] .traces { color: #9ff8cf; }
-    dl {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      row-gap: 17px;
-      margin: 4px 0 24px;
-    }
-    dl > div { min-width: 0; }
-    dl > div:nth-child(odd) { padding-right: 12px; }
-    dl > div:nth-child(even) { padding-left: 24px; border-left: 1px solid #34595d; }
-    dt { color: #b4cecd; font-size: 13px; }
-    .reading { gap: 9px; }
-    #pulse { display: inline-block; background-color: #577875; transition: background .09s, box-shadow .09s; }
-    #pulse.tick { background: var(--mint); box-shadow: 0 0 0 4px #74f7d031, 0 0 10px #74f7d03b; }
-    dd {
-      margin-top: 4px;
-      font: 600 21px/1.25 var(--mono);
-      color: #f5fcfa;
-      overflow-wrap: anywhere;
-    }
-    .action {
-      width: 100%;
-      min-height: 46px;
-      padding: 10px 16px;
-      background: var(--teal);
-      border-radius: 10px;
-      color: white;
-      font-weight: 650;
-    }
-    .action:enabled:hover { background: #00544e; }
-    .action:enabled:active { transform: translateY(1px); }
-    #connect { color: #0c3939; background: var(--mint); }
-    #connect:enabled:hover { background: #b2f7e0; }
-    [data-state="online"] #connect, [data-state="busy"] #connect {
-      color: #d9f9ed;
-      background: transparent;
-      box-shadow: inset 0 0 0 1px #608787;
-    }
-    [data-state="online"] #connect:enabled:hover { background: #215154; }
-    #connect:disabled { opacity: .65; }
-    #flash:disabled { color: #5a6e6b; background: #e4ebe8; }
-    .description { margin-top: 6px; color: var(--muted); font-size: 14px; }
-    .targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
-    .option { position: relative; }
-    .option input, #supply {
-      width: 18px;
-      height: 18px;
-      accent-color: var(--teal);
-      flex: none;
-    }
-    .option input { position: absolute; right: 16px; top: 17px; }
-    .option-body {
-      display: block;
-      background-color: #fff;
-      border: 1px solid #ced7d2;
-      border-radius: 12px;
-      padding: 14px 16px;
-    }
-    .option:hover input:enabled + .option-body { border-color: #4b9d8c; }
-    .option input:checked + .option-body {
-      border-color: #008577;
-      box-shadow: inset 0 0 0 1px #008577;
-      background: #effaf6;
-    }
-    .option input:focus-visible { outline: none; }
-    .option input:focus-visible + .option-body { outline: 3px solid #168cce; outline-offset: 3px; }
-    .option input:disabled + .option-body { opacity: .73; }
-    .label-row { gap: 10px; padding-right: 24px; font-size: 14px; font-weight: 600; }
-    .release {
-      padding: 3px 6px;
-      font: 700 14px/1.1 var(--mono);
-      color: #485d5b;
-      background: #edf0ed;
-      border-radius: 5px;
-    }
-    :checked + .option-body .release { color: var(--teal); background: #d0f0e3; }
-    .signal { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 16px; }
-    .interval { white-space: nowrap; font: 600 25px/1.1 var(--mono); }
-    .interval small { margin-left: 5px; color: var(--muted); font-size: 15px; font-weight: 500; }
-    .signal svg { width: min(48%, 116px); height: 27px; stroke: #879d98; fill: none; stroke-width: 2; }
-    .signal path { vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
-    :checked + .option-body .signal svg { stroke: #008577; }
-    .supply {
-      display: flex;
-      gap: 11px;
-      align-items: flex-start;
-      padding: 13px 15px;
-      background: #fbf7ec;
-      color: #563f25;
-      border-radius: 10px;
-    }
-    #supply { margin-top: 2px; }
-    .supply strong { display: block; font-size: 14px; font-weight: 650; }
-    .supply small { display: block; margin-top: 2px; color: #775a36; font-size: 13px; }
-    .supply small, .supply strong, .description, footer { text-wrap: balance; }
-    .supply small span { display: inline-block; }
-    .progress-area { margin-top: auto; padding: 19px 0 20px; }
-    .status-line { font-size: 14px; }
-    #status { overflow-wrap: anywhere; }
-    [data-state="error"] #status { color: #a1281d; }
-    #percent { flex: none; font: 600 14px var(--mono); color: var(--teal); font-variant-numeric: tabular-nums; }
-    progress {
-      appearance: none;
-      display: block;
-      width: 100%;
-      height: 7px;
-      background: #e8edea;
-      overflow: hidden;
-      border: 0;
-      border-radius: 7px;
-      margin-top: 10px;
-      color: var(--teal);
-    }
-    progress::-webkit-progress-bar { background-color: #e8edea; }
-    progress::-webkit-progress-value { background: #008577; border-radius: 7px; }
-    progress::-moz-progress-bar { background: #008577; border-radius: 7px; }
-    .history { grid-column: 1 / -1; padding: 0 var(--pad); }
-    .history .head { padding-block: 10px; border-bottom: 1px solid #e6ebe7; }
-    .history h2 { font-size: 16px; }
-    .clear { gap: 6px; min-height: 32px; font-size: 13px; color: var(--muted); }
-    .clear:not(:disabled):hover { color: var(--teal); }
-    .clear .icon { width: 16px; }
-    #log {
-      margin: 12px 0;
-      padding: 0;
-      list-style: none;
-      font: 13px/25px var(--mono), "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
-      height: 100px;
-      overflow: auto;
-      overflow-wrap: anywhere;
-      scroll-padding-block: 12px;
-      scrollbar-color: #b8c9c2 transparent;
-    }
-    #log:empty { display: grid; place-content: center; }
-    #log:empty::before { content: "连接设备后，这里会显示操作记录"; color: var(--muted); }
-    #log li::before { content: "›"; margin-right: 10px; font-weight: 700; color: var(--teal); }
-    footer { justify-content: center; margin: 18px auto 24px; font-size: 13px; line-height: 1.7; color: var(--muted); }
-    @media (min-width: 951px) and (min-height: 830px) {
-      :root { --gap: 22px; --pad: 30px; }
-      header { padding-block: 40px 28px; }
-      summary { top: 41px; }
-      .device, .writer { padding-top: 28px; }
-      .targets { margin: 22px 0; }
-      .option-body { padding-block: 18px; }
-      .option input { top: 21px; }
-      .supply { padding-block: 16px; }
-      .progress-area { padding-block: 25px; }
-      #log { height: 125px; }
-    }
-    @media (max-width: 950px) {
-      :root { --gap: 14px; --pad: 20px; }
-      .shell { width: calc(100% - 40px); }
-      .targets { gap: 10px; }
-      .option-body { padding-inline: 12px; }
-      .option input { right: 12px; }
-      .signal { gap: 6px; }
-      .signal svg { width: 42%; }
-      .label-row { gap: 6px; }
-      dl > div:nth-child(even) { padding-left: 16px; }
-    }
-    @media (max-width: 760px) {
-      .shell { width: min(560px, 100% - 28px); }
-      header { padding-block: 19px 16px; }
-      summary { top: 18px; min-height: 36px; gap: 5px; font-size: 13px; padding-inline: 10px; }
-      .local { display: none; }
-      .brand { gap: 10px; }
-      .mark { width: 34px; height: 34px; }
-      h1 { font-size: 21px; }
-      h2 { font-size: 17px; }
-      main { grid-template-columns: minmax(0, 1fr); }
-      .panel { border-radius: 15px; }
-      .device, .writer { padding-top: 18px; }
-      .board { min-height: 94px; }
-      dl { margin: 0 0 16px; row-gap: 11px; }
-      dd { margin-top: 1px; font-size: 18px; }
-      .supply { padding: 11px 12px; }
-      .progress-area { padding-block: 15px 17px; }
-      .targets { margin: 15px 0; }
-      .action { min-height: 45px; }
-      .guide { margin-top: 16px; font-size: 13px; }
-      footer { margin: 14px 6px 22px; }
-    }
-    @media (max-width: 480px) {
-      :root { --pad: 16px; }
-      .protocol { display: none; }
-      .description, .status-line { font-size: 13px; }
-      .label-row { font-size: 13px; padding-right: 18px; }
-      .option-body { padding: 12px 10px; }
-      .option input { top: 15px; right: 10px; width: 16px; height: 16px; }
-      .interval { font-size: 21px; }
-      .interval small { font-size: 13px; margin-left: 2px; }
-      .signal svg { width: 39%; height: 21px; }
-      .release { font-size: 13px; }
-    }
-    @media (max-width: 380px) {
-      .label-row { flex-direction: column; align-items: flex-start; }
-      .signal svg, summary > svg:first-child { display: none; }
-      .signal { margin-top: 6px; }
-      .mark { width: 28px; }
-      h1 { font-size: 18px; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      #pulse { transition: none; }
-    }
-    @media (forced-colors: active) {
-      .action, .badge { border: 1px solid ButtonText; }
-      .option input:checked + .option-body { outline: 2px solid Highlight; }
-      #pulse.tick { background: Highlight; }
+    @media (prefers-reduced-motion: no-preference) {
+      button { transition: background .16s, border-color .16s, color .16s; }
+      #pulse { transition: background .14s, box-shadow .14s; }
     }
   </style>
 </head>
 <body data-state="offline">
-  <div class="shell">
-    <header>
-      <div class="brand">
-        <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
-          <rect width="40" height="40" rx="11" fill="#0e4547"/>
-          <path d="M7 22h7l4-12 5 19 4-11h6" stroke="#98eed0" fill="none" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
-        </svg>
-        <h1>CH552 烧录台</h1>
-        <span class="protocol">WebHID</span>
-        <span class="local">
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 3 4 6v6c0 4 4 7.5 8 9 4-1.5 8-5 8-9V6Z"/><path d="m8.5 12 2.5 2.5 5-5"/>
-          </svg>
-          烧录全程在本机完成
-        </span>
+  <svg width="0" height="0" aria-hidden="true">
+    <defs>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="chip" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/><rect x="9" y="9" width="6" height="6" rx="1"/>
+      </symbol>
+    </defs>
+  </svg>
+  <header class="row between">
+    <div class="brand row">
+      <svg class="mark" viewBox="0 0 36 36" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#103e40"/>
+        <path d="M6 18h6l4-9 5 18 3-9h6" fill="none" stroke="#9eedd3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h1>CH552 设备维护</h1>
+      <span class="edition">心跳验证版</span>
+    </div>
+    <small class="row">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6q0 5 8 9 8-4 8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg>
+      本地运行 · WebHID
+    </small>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="device">
+      <svg class="board" viewBox="0 0 380 262" aria-hidden="true">
+        <defs>
+          <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r=".85" fill="#b0f5d9" opacity=".26"/></pattern>
+          <linearGradient id="ceramic" x1="0" x2=".8" y1="0" y2="1"><stop stop-color="#345357"/><stop offset="1" stop-color="#0b222b"/></linearGradient>
+          <linearGradient id="metal" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#658782"/><stop offset=".4" stop-color="#defff4"/><stop offset=".75" stop-color="#829f9a"/><stop offset="1" stop-color="#42746f"/></linearGradient>
+          <linearGradient id="mask"><stop stop-color="#000"/><stop offset=".2" stop-color="#fff"/><stop offset=".88" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient>
+          <mask id="fade"><rect width="380" height="262" fill="url(#mask)"/></mask>
+          <g id="trace" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M141 96V71l-16-16H0m155 41V63l-33-33H60m109 66V55l-36-36V6m50 90V21m-56 91H98L76 90H41m86 37H50l-26 26H0m127-12H95l-45 45H14" opacity=".56"/>
+            <path d="M197 96V67l26-26h49m-61 55V79l24-24h83m-93 41V86l15-15h92m-93 25v-4l7-7h55" opacity=".38"/>
+            <g fill="currentColor"><circle cx="60" cy="30" r="3"/><circle cx="183" cy="21" r="3"/><circle cx="41" cy="90" r="3"/><circle cx="301" cy="85" r="3"/><circle cx="272" cy="41" r="3"/><circle cx="95" cy="141" r="2.3"/></g>
+          </g>
+          <g id="pins" fill="url(#metal)"><rect x="137" y="89" width="8" height="19" rx="1"/><rect x="151" y="89" width="8" height="19" rx="1"/><rect x="165" y="89" width="8" height="19" rx="1"/><rect x="179" y="89" width="8" height="19" rx="1"/><rect x="193" y="89" width="8" height="19" rx="1"/><rect x="207" y="89" width="8" height="19" rx="1"/><rect x="221" y="89" width="8" height="19" rx="1"/><rect x="235" y="89" width="8" height="19" rx="1"/></g>
+        </defs>
+        <g mask="url(#fade)" color="#7bcbb5"><rect width="380" height="262" fill="url(#dots)"/><use href="#trace"/><use href="#trace" transform="rotate(180 190 131)"/></g>
+        <use href="#pins"/><use href="#pins" transform="rotate(180 190 131)"/>
+        <rect x="126" y="104" width="128" height="60" rx="6" fill="#092025"/>
+        <rect x="127" y="100" width="126" height="59" rx="5" fill="url(#ceramic)" stroke="#72a7a0"/>
+        <circle cx="138" cy="111" r="3" fill="#10262b" stroke="#749a92"/>
+        <text x="190" y="137" fill="#d0efe4" font-family="monospace" font-weight="bold" font-size="22" letter-spacing="2" text-anchor="middle">CH552</text>
+      </svg>
+      <div class="hero-content">
+        <div id="role" class="role row">未连接</div>
+        <h2 id="device">连接你的 CH552</h2>
+        <p id="intro">用 USB 数据线接入设备，在浏览器弹窗中选择对应的 CH552。连接时只读取设备信息。</p>
+        <div class="hero-actions row">
+          <button class="button" type="button" id="connect" disabled>连接设备</button>
+          <button class="button" type="button" id="start" hidden>返回正常模式</button>
+          <button class="button secondary" type="button" id="refresh" hidden>刷新</button>
+          <button class="button secondary" type="button" id="disconnect" hidden>断开连接</button>
+        </div>
       </div>
-      <details>
-        <summary>
-          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 6C8.6 4 5.3 4 2 5v14c3.3-1 6.6-1 10 1 3.4-2 6.7-2 10-1V5c-3.3-1-6.6-1-10 1Zm0 0v14"/>
-          </svg>
-          首刷指南
-          <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-        </summary>
-        <div class="guide">
-          <p>仅适用于支持 5 V 且按 5 V 供电的 CH552 板卡。固定 3.3 V 的板卡请勿试写，切勿将 5 V 接入 3.3 V 电源轨。</p>
-          <ol>
-            <li>按板卡说明进入原厂 ISP。若引导设备 <code>4348:55E0</code> 或 <code>1A86:55E0</code> 使用 WinUSB 后出现代码 10，请为该引导设备恢复 WCH 原厂驱动，再用 WCHISPStudio 识别芯片。</li>
-            <li>确认所选芯片为 CH552，保留原厂 ISP。首刷会覆盖原应用，请先确认可恢复，再写入同目录的 <code>Ch552WebHid.hex</code> 并校验。</li>
-            <li>退出原厂工具，重新插拔并正常启动。应用设备 <code>1209:C55D</code> 使用 Windows 系统 HID 驱动，勿替换为 WinUSB。点击「连接设备」，选择 CH552 WebHID。</li>
-            <li>首次连接会显示「维护模式」。先烧录 v1，确认每秒增加一次心跳，再烧录 v2，确认每秒增加四次。重新插拔并连接，可检查版本是否保留。</li>
-            <li>芯片手册给出的程序区编程次数约为 200 次。即使复用已有代码，切换版本也需要更新提交记录，请避免频繁切换。</li>
-          </ol>
+      <dl class="readings" id="readings" hidden>
+        <div><dt>设备标识</dt><dd id="uid" class="mono"></dd></div>
+        <div><dt>Boot1 / 应用版本</dt><dd id="versions" class="mono"></dd></div>
+        <div><dt>心跳计数<span id="pulse"></span></dt><dd id="beat" class="mono"></dd></div>
+        <div><dt>心跳周期</dt><dd id="period" class="mono"></dd></div>
+      </dl>
+    </section>
+
+    <noscript><p class="note caution">请启用 JavaScript 后重新打开维护页。</p></noscript>
+    <section id="feedback" class="row" hidden aria-label="当前进度">
+      <p id="status" role="status" aria-live="polite" aria-atomic="true"></p>
+      <strong id="percent" class="mono" hidden></strong>
+      <progress id="progress" aria-label="传输进度" max="100" value="0" hidden></progress>
+    </section>
+    <div class="actions">
+      <button type="button" class="option" id="update" aria-controls="firmware" aria-expanded="false" disabled>
+        <span class="tile"><svg class="icon" aria-hidden="true"><use href="#chip"/></svg></span>
+        <span><strong>更新固件</strong><small id="releaseHint">查看 Boot1 与心跳应用整包</small></span>
+        <svg class="icon arrow" aria-hidden="true"><use href="#arrow"/></svg>
+      </button>
+      <button type="button" class="option" id="repair" aria-controls="repairPanel" aria-expanded="false" disabled>
+        <span class="tile"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8a9 9 0 1 0-1.7 10.5M20 3v5h-5"/><path d="M8 13h2l2-4 2 7 1-3h2"/></svg></span>
+        <span><strong>修复设备</strong><small>中断后恢复，或重新识别失联设备</small></span>
+        <svg class="icon arrow" aria-hidden="true"><use href="#arrow"/></svg>
+      </button>
+    </div>
+
+    <section id="repairPanel" class="operation stack panel" hidden aria-labelledby="repairTitle">
+      <div class="row between">
+        <h2 id="repairTitle" tabindex="-1">修复设备</h2>
+        <button class="link cancel" type="button" data-close>收起</button>
+      </div>
+      <p id="repairHelp">先点下方按钮，再按提示断开并重新接入目标设备。请只连接一台待修复设备，出现选择框时选中 CH552 Recovery。</p>
+      <p>进入恢复模式不会写入固件。连接后请核对设备标识，再选择配套整包。</p>
+      <div class="row"><button class="button primary" type="button" id="recover">进入恢复模式</button></div>
+    </section>
+
+    <section id="firmware" class="operation stack panel" hidden aria-labelledby="updateTitle">
+      <div class="row between">
+        <h2 id="updateTitle" tabindex="-1">更新固件</h2>
+        <button class="link cancel" type="button" data-close>收起</button>
+      </div>
+      <div class="package">
+        <dl>
+          <div><dt>板型</dt><dd class="mono" id="board"></dd></div>
+          <div><dt>整包版本</dt><dd class="mono" id="target"></dd></div>
+          <div><dt>Boot1 / 应用版本</dt><dd class="mono" id="targetVersions"></dd></div>
+          <div><dt>包体大小</dt><dd class="mono" id="bytes"></dd></div>
+        </dl>
+        <p class="hash">布局 <span class="mono" id="layout"></span> · SHA-256 <span class="mono" id="hash"></span></p>
+      </div>
+      <div class="row">
+        <button class="button" type="button" id="openPackage">导入离线包</button>
+        <input type="file" id="packageFile" accept=".json,application/json" hidden>
+        <button class="link" type="button" id="savePackage">保存离线包</button>
+        <button class="link" type="button" id="builtIn" hidden>使用内置包</button>
+      </div>
+      <p id="packageHint">只接受与当前页面匹配的 JSON 恢复包。导入后仍需确认，设备会再次校验。</p>
+      <div class="controls stack" id="installArea">
+        <p id="installHint"></p>
+        <div id="consent" class="stack" hidden>
+          <label class="check"><input type="checkbox" id="single"><span>我已核对设备和版本，了解只有一个应用槽。写入中断后需重新修复，无法自动回滚。</span></label>
+          <label class="check"><input type="checkbox" id="supply"><span>我已确认芯片 VCC 为 5 V，写入期间保持供电。<small>网页无法测量电压。固定 3.3 V 的板卡请勿写入。切勿向 3.3 V 电源轨接入 5 V。</small></span></label>
+        </div>
+        <div class="row"><button class="button primary" type="button" id="install" disabled>确认更新</button></div>
+      </div>
+    </section>
+
+    <div class="panel extras">
+      <details id="settings">
+        <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg>设备设置<svg class="icon arrow" aria-hidden="true"><use href="#arrow"/></svg></summary>
+        <div class="inside stack">
+          <p class="note" id="settingsHint">连接正常模式的设备后，可单独修改显示名称或诊断文本。</p>
+          <div id="fields" class="fields" hidden>
+            <div class="stack">
+              <div class="row between"><label for="name">USB 显示名称</label><span id="nameMeter" class="meter"></span></div>
+              <input class="field" type="text" id="name" autocomplete="off" spellcheck="false" aria-describedby="nameHelp nameError">
+              <p class="validation" id="nameError" hidden></p>
+              <p id="nameHelp">最多 32 个 UTF-16 码元。改名后请重新插拔并核对显示名称。</p>
+              <p class="readback">设备当前名称　<bdi id="currentName"></bdi></p>
+              <div class="row">
+                <button class="button" type="button" id="saveName" disabled>保存名称</button>
+                <button class="link" type="button" id="defaultName" disabled>恢复默认名称</button>
+              </div>
+            </div>
+            <div class="stack">
+              <div class="row between"><label for="config">诊断文本</label><span id="configMeter" class="meter"></span></div>
+              <textarea class="field" id="config" rows="3" spellcheck="false" aria-describedby="configHelp configError"></textarea>
+              <p class="validation" id="configError" hidden></p>
+              <p id="configHelp">配置按 UTF-8 字节计数。内容仅供诊断，留空即可清除。</p>
+              <div class="readback">设备读回文本<pre id="currentConfig"></pre></div>
+              <div><button class="button" type="button" id="saveConfig" disabled>保存配置</button></div>
+            </div>
+          </div>
         </div>
       </details>
-    </header>
-    <main>
-      <section class="panel device" aria-labelledby="device-title">
-        <div class="head">
-          <h2 id="device-title">当前设备</h2>
-          <span class="badge" id="connection">未连接</span>
+      <details>
+        <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M3 6h1m-1 6h1m-1 6h1"/></svg>操作记录<small id="logCount"></small><svg class="icon arrow" aria-hidden="true"><use href="#arrow"/></svg></summary>
+        <div class="inside">
+          <ol id="log" tabindex="0" aria-label="最近操作"></ol>
+          <button type="button" id="clearLog" class="link">清空记录</button>
         </div>
-        <div class="board" aria-hidden="true">
-          <svg viewBox="0 0 430 156" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <linearGradient id="ceramic" x1="0" y1="0" x2=".85" y2="1">
-                <stop stop-color="#325356"/><stop offset=".5" stop-color="#203e42"/><stop offset="1" stop-color="#102f35"/>
-              </linearGradient>
-              <linearGradient id="pin-metal" x1="0" x2="0" y1="0" y2="1">
-                <stop stop-color="#618e8d"/><stop offset=".25" stop-color="#ecffed"/><stop offset=".5" stop-color="#85aaa8"/><stop offset=".75" stop-color="#4e7277"/><stop offset="1" stop-color="#b0ddcd"/>
-              </linearGradient>
-              <linearGradient id="mask-gradient">
-                <stop stop-color="black"/><stop offset=".23" stop-color="white"/><stop offset=".77" stop-color="white"/><stop offset="1" stop-color="black"/>
-              </linearGradient>
-              <mask id="mask-traces"><rect width="430" height="156" fill="url(#mask-gradient)"/></mask>
-              <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse">
-                <circle cx="5" cy="3" r=".8" fill="#8ae1cc" opacity=".36"/>
-              </pattern>
-              <g id="branch" stroke="currentColor" fill="none" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round">
-                <path opacity=".6" d="M155 33v-7h-28l-20 20H-2M172 33v-8l-11-11h-47L89 39H42M189 33v-7L175 12h-7M206 33V9"/>
-                <path opacity=".45" d="M135 52h-19l-21 21H12M133 62h-12l-25 25H72m-7 0H48L22 113H-2M134 78h-10l-24 24H52m81-12-22 22H80l-33 33H15"/>
-                <path stroke-width="2" d="M155 123v7h-27l-10-10H92l-14 14H61M172 123v8l-13 13h-24M189 123v10l-11 11M206 123v20" opacity=".7"/>
-                <circle cx="206" cy="7" r="2.4"/><circle cx="42" cy="39" r="2.5"/><circle cx="68.5" cy="87" r="3" stroke-width="1.8"/>
-                <circle cx="58" cy="134" r="3"/><circle cx="178" cy="144" r="2.5"/><circle cx="206" cy="146" r="2.5"/>
-                <path d="M138 104h-8l-9 9H85l-12 12H42" stroke-width="2" opacity=".9"/>
-                <circle cx="42" cy="125" r="2.5" fill="currentColor"/>
-              </g>
-              <g id="pins" fill="url(#pin-metal)" stroke="#bdd9cc" stroke-width=".5">
-                <rect width="9" height="18" x="151" y="31" rx="1.5"/>
-                <rect width="9" height="18" x="168" y="31" rx="1.5"/>
-                <rect width="9" height="18" x="185" y="31" rx="1.5"/>
-                <rect width="9" height="18" x="202" y="31" rx="1.5"/>
-                <rect width="9" height="18" x="219" y="31" rx="1.5"/>
-                <rect width="9" height="18" x="236" y="31" rx="1.5"/>
-                <rect width="9" height="18" x="253" y="31" rx="1.5"/>
-                <rect width="9" height="18" x="270" y="31" rx="1.5"/>
-              </g>
-            </defs>
-            <g mask="url(#mask-traces)">
-              <rect x="0" y="12" width="430" height="130" fill="url(#dots)"/>
-              <g class="traces">
-                <use href="#branch"/>
-                <use href="#branch" transform="rotate(180 215 78)"/>
-              </g>
-            </g>
-            <rect x="137" y="47" width="156" height="73" rx="9" fill="#041d22" opacity=".5"/>
-            <use href="#pins"/><use href="#pins" transform="rotate(180 215 78)"/>
-            <rect x="138" y="43" width="154" height="71" rx="7" fill="#071f24" stroke="#60887f" stroke-width="1"/>
-            <rect x="140" y="42" width="150" height="67" rx="6" fill="url(#ceramic)" stroke="#75a699"/>
-            <path d="M145 45h140" stroke="#b2e3cf" stroke-linecap="round" opacity=".32"/>
-            <circle cx="151" cy="53" r="3" fill="#0c292d" stroke="#769d94" stroke-width=".7"/>
-            <g fill="none" stroke="#83cdb7" stroke-width="1" opacity=".75">
-              <path d="M131 48v-8a5 5 0 0 1 5-5h7m144 0h7a5 5 0 0 1 5 5v8M131 108v8a5 5 0 0 0 5 5h7m144 0h7a5 5 0 0 0 5-5v-8"/>
-            </g>
-            <text x="215" y="84" fill="#d7eee6" font-family="Consolas, 'Liberation Mono', monospace" font-weight="bold" font-size="25" text-anchor="middle" letter-spacing="2">CH552</text>
-          </svg>
+      </details>
+      <details>
+        <summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 2.8c-1 .4-1 1.2-1 2.2M13 17h-.1"/></svg>连接与恢复帮助<svg class="icon arrow" aria-hidden="true"><use href="#arrow"/></svg></summary>
+        <div class="inside stack">
+          <ul class="guide">
+            <li>请用桌面版 Chrome 或 Edge。若本地文件无法连接，可用 HTTPS 或 localhost 打开此页。</li>
+            <li>只适用于预装配套恢复层的 CH552 心跳验证设备，尚需在样板上验证。旧版设备请继续使用原配页面。</li>
+            <li>若找不到设备，请检查 USB 数据线、端口和授权，并关闭其他正在使用设备的程序。</li>
+            <li id="windowHelp"></li>
+            <li>切换模式时设备可能断开。请重新选择同一台，核对标识和运行状态。写入完成后需重新连接确认试运行。</li>
+            <li>升级中断请先重新连接查看状态。不要反复写入，持续无法识别时请联系售后。</li>
+          </ul>
         </div>
-        <dl>
-          <div><dt>应用版本</dt><dd id="version">—</dd></div>
-          <div><dt>当前分区</dt><dd id="slot">—</dd></div>
-          <div><dt class="reading">心跳计数<span id="pulse" aria-hidden="true"></span></dt><dd id="beat">—</dd></div>
-          <div><dt>心跳周期</dt><dd id="period">—</dd></div>
-        </dl>
-        <button class="action" type="button" id="connect">连接设备</button>
-      </section>
-      <section class="panel writer" aria-labelledby="writer-title">
-        <h2 id="writer-title">选择心跳应用</h2>
-        <p class="description">先烧录 v1，再切换到 v2。设备会返回版本和心跳。</p>
-        <div class="targets" role="radiogroup" aria-labelledby="writer-title">
-          <label class="option">
-            <input id="v1" type="radio" name="target" value="1" checked>
-            <span class="option-body">
-              <span class="label-row"><span class="release">v1</span>标准心跳</span>
-              <span class="signal">
-                <span class="interval">1<small> s</small></span>
-                <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
-                  <path d="M2 22h27V6h31v16h58"/>
-                </svg>
-              </span>
-            </span>
-          </label>
-          <label class="option">
-            <input id="v2" type="radio" name="target" value="2">
-            <span class="option-body">
-              <span class="label-row"><span class="release">v2</span>快速心跳</span>
-              <span class="signal">
-                <span class="interval">250<small> ms</small></span>
-                <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
-                  <path d="M2 22h10V6h9v16h20V6h9v16h20V6h9v16h20V6h9v16h10"/>
-                </svg>
-              </span>
-            </span>
-          </label>
-        </div>
-        <label class="supply">
-          <input type="checkbox" id="supply" aria-describedby="power-note">
-          <span>
-            <strong>我已确认 CH552 的 VCC 正在使用 5&nbsp;V 供电</strong>
-            <small id="power-note"><span>固定 3.3&nbsp;V 的板卡请勿写入。</span><span>切勿将 5&nbsp;V 接入 3.3&nbsp;V 电源轨。</span></small>
-          </span>
-        </label>
-        <div class="progress-area">
-          <div class="status-line">
-            <p id="status" role="status" aria-live="polite" aria-atomic="true">请先连接设备。新板请看首刷指南。</p>
-            <span id="percent" aria-hidden="true">0%</span>
-          </div>
-          <progress id="progress" aria-label="烧录进度" max="100" value="0"></progress>
-        </div>
-        <button class="action" type="button" id="flash" disabled>开始烧录</button>
-      </section>
-      <section class="panel history" aria-labelledby="log-title">
-        <div class="head">
-          <h2 id="log-title">操作日志</h2>
-          <button id="clear" type="button" class="clear" aria-label="清空操作日志">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M3 6h18M9 6V3h6v3M5.5 6l1 15h11l1-15M10 10v7m4-7v7"/>
-            </svg>
-            清空
-          </button>
-        </div>
-        <ol id="log" role="log" aria-labelledby="log-title" tabindex="0"></ol>
-      </section>
-    </main>
-    <footer>请使用桌面版 Chrome 或 Edge。若直接打开文件无法连接，请通过 HTTPS 或 localhost 打开本页。</footer>
-  </div>
-  <script>'use strict'
-;(() => {
-  const images = {"1":{"data":[174,130,175,131,190,255,7,191,255,4,144,0,1,34,190,254,7,191,255,4,144,3,232,34,195,238,148,232,239,148,3,64,4,144,0,1,34,144,0,0,34,255],"crc":32481},"2":{"data":[174,130,175,131,190,255,7,191,255,4,144,0,2,34,190,254,7,191,255,4,144,0,250,34,195,238,148,250,239,148,0,64,4,144,0,1,34,144,0,0,34,255],"crc":3330}}
-  const [INFO, BEGIN, DATA, COMMIT, CANCEL] = [1, 2, 3, 4, 5]
-  const filter = { vendorId: 0x1209, productId: 0xc55d, usagePage: 0xff52, usage: 1 }
-  const messages = [
-    '', '设备拒绝了损坏的报告', '不支持该应用版本', '另一个写入会话尚未结束，请等待 10 秒',
-    '传输顺序错误或会话已超时', '应用内容与固件不匹配', '芯片写入或读回校验失败',
-    '尚未确认芯片使用 5 V 供电', '芯片型号不符', '当前已运行此版本'
-  ]
-  const $ = id => document.getElementById(id)
-  const target = () => $('v1').checked ? 1 : 2
-  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
-  const random16 = () => crypto.getRandomValues(new Uint16Array(1))[0] || 1
-  let current = null
-  let sequence = random16()
-  let pulseTimer
+      </details>
+    </div>
 
-  function log(text) {
-    const li = document.createElement('li')
-    li.textContent = new Date().toTimeString().slice(0, 8) + '  ' + text
-    const list = $('log')
-    list.append(li)
-    if (list.children.length > 60) list.firstElementChild.remove()
-    list.scrollTop = list.scrollHeight
+    <section class="stack panel operation" id="savePanel" hidden aria-labelledby="saveTitle">
+      <h2 id="saveTitle" tabindex="-1">确认设置</h2>
+      <p id="change"></p>
+      <label class="check"><input type="checkbox" id="settingsSupply"><span>我已确认芯片 VCC 为 5 V。网页无法测量电压，固定 3.3 V 的板卡请勿写入。</span></label>
+      <div class="row">
+        <button class="button primary" id="commitSettings" type="button" disabled>确认写入</button>
+        <button class="link cancel" id="cancelSettings" type="button">取消</button>
+      </div>
+    </section>
+  </main>
+  <footer>CH552 · WebHID 心跳验证版　仅限配套设备和固件</footer>
+  <script>
+'use strict'
+
+// Both the local file and the site use the same closed, offline release package.
+const deviceClient = (() => {
+  const bundle = {"manifest":{"board":"CH552","protocol":33,"layout":"CH552-OnlyA-1780-2E00","base":6016,"bytes":5728,"boot1":2,"app":2,"version":2,"configVersion":2,"maxConfig":2544,"defaultName":"ChaoXing-Plus-Tools","windowMs":8000,"sha256":"e6afa0c1bf887952d8083daffcc068b4b9ee527b05ed20566c0d59cc0d59fd0e","authentication":"boot0-pinned-sha256","imageFile":"system.bin","vid":4617,"pid":50525,"usagePage":65362,"usage":2},"image":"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"}
+  const release = Object.freeze(bundle.manifest)
+  let selectedPackage = bundle
+  const bus = navigator.hid
+  const filter = { vendorId: release.vid, productId: release.pid, usagePage: release.usagePage, usage: release.usage }
+  const [INFO, HOLD, ENTER, BEGIN, DATA, COMMIT, CONFIRM, READ, CANCEL, START, TRY] = [1,2,3,4,5,6,7,8,9,10,11]
+  const SYSTEM = 1, CONFIG = 2, NAME = 3
+  const reasons = ['', '报告损坏', '设备、板型或对象不匹配', '事务不匹配、顺序错误或设备忙',
+    '需要确认供电', '写入或读回失败', '设备拒绝未批准或损坏的内容', '设备已安装此版本', '当前状态不允许此操作']
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const hex = bytes => Array.from(bytes, v => v.toString(16).padStart(2, '0')).join('')
+  const fromHex = s => Uint8Array.from(s.match(/../g), x => parseInt(x, 16))
+  const word = (p, at) => p[at] | p[at + 1] << 8
+  const put = (p, at, v) => { p[at] = v; p[at+1] = v >>> 8 }
+  let counter = crypto.getRandomValues(new Uint16Array(1))[0]
+  const nonce = () => (counter = counter % 65535 + 1)
+  const listeners = new Set()
+  let current, pending, polling, timer, sequence = 0, epoch = 0
+  let state = { info: null, message: '', busy: false, progress: null, error: false, pending: false }
+  const notify = changes => {
+    state = { ...state, ...changes, pending: Boolean(pending) }
+    for (const fn of listeners) fn(state)
+  }
+  function fail(message) { throw new Error(message) }
+  function crc16(bytes) {
+    let sum = 0xffff
+    for (const b of bytes) {
+      sum ^= b << 8
+      for (let n = 0; n < 8; ++n) sum = ((sum << 1) ^ ((sum & 0x8000) ? 0x1021 : 0)) & 65535
+    }
+    return sum
+  }
+  function matches(device) {
+    return device.vendorId === filter.vendorId && device.productId === filter.productId &&
+      device.collections?.some(c => c.usagePage === filter.usagePage && c.usage === filter.usage)
+  }
+  async function checkedImage(source) {
+    if (!source || !source.manifest || Object.keys(source.manifest).length !== Object.keys(release).length ||
+        Object.keys(release).some(k => source.manifest[k] !== release[k]) || typeof source.image !== 'string' || source.image.length !== bundle.image.length)
+      fail('该包不在本页批准目录中，请使用同板型的配套恢复包。')
+    let data
+    try { data = Uint8Array.from(atob(source.image), c => c.charCodeAt(0)) }
+    catch { fail('恢复包编码错误，未写入。') }
+    if (data.length !== release.bytes || hex(new Uint8Array(await crypto.subtle.digest('SHA-256', data))) !== release.sha256)
+      fail('整包摘要或长度不符，没有执行写入。')
+    return data
   }
 
-  function progress(value, text) {
-    $('status').textContent = text
-    $('progress').value = value
-    $('percent').textContent = value + '%'
+  function close() {
+    const previous = current
+    current = null
+    clearTimeout(timer)
+    previous?.stop?.()
+    if (previous?.device.opened) previous.device.close().catch(() => {})
+  }
+  function live(s) {
+    if (!s || current !== s || s.epoch !== epoch) fail('连接已变更，请重新核对设备。')
+  }
+  // One in-flight command. Reject old device events, truncated reports and stale ACKs.
+  function exchange(s, op, obj=0, tx=0, pos=0, count=0, payload, crc=0) {
+    live(s)
+    const { device } = s
+    if (!device.opened || s.stop) fail('设备忙或已断开。')
+    const packet = new Uint8Array(32)
+    packet.set([84,75,release.protocol,op])
+    put(packet,4,++sequence)
+    packet[6] = obj
+    packet[7] = count
+    put(packet,8,pos)
+    put(packet,10,tx)
+    if (op === DATA) packet.set(payload,12)
+    else if (op !== INFO) {
+      packet.set(fromHex(s.id),12)
+      if (payload) packet.set(payload,16)
+    }
+    put(packet,28,crc)
+    put(packet,30,crc16(packet.subarray(0,30)))
+    return new Promise((resolve,reject) => {
+      function finish(error, value) {
+        if (s.stop !== cancel) return
+        clearTimeout(expiry)
+        device.removeEventListener('inputreport', receive)
+        s.stop = null
+        if (error) reject(error)
+        else resolve(value)
+      }
+      const cancel = () => finish(new Error('设备连接中断，请先重新读取状态。'))
+      function receive(event) {
+        if (s !== current || event.reportId !== 0 || event.data.byteLength !== 32) return
+        const p = new Uint8Array(event.data.buffer,event.data.byteOffset,32).slice()
+        if (word(p,0) !== word(packet,0) || p[2] !== release.protocol || p[3] !== (op|128) ||
+            word(p,4) !== word(packet,4) || (op !== INFO && word(p,10) !== tx)) return
+        if (word(p,30) !== crc16(p.subarray(0,30))) return finish(new Error('设备应答校验失败。'))
+        if (p[6]) return finish(Object.assign(new Error(reasons[p[6]] || '设备拒绝请求'), { rejected:true }))
+        finish(null,p)
+      }
+      const expiry = setTimeout(() => finish(new Error('设备未应答，请重新连接确认状态。')),
+        op === COMMIT && obj === SYSTEM ? 20000 : 2200)
+      s.stop = cancel
+      device.addEventListener('inputreport', receive)
+      try { device.sendReport(0,packet).catch(cancel) } catch { cancel() }
+    })
+  }
+
+  async function query(s) {
+    const p = await exchange(s, INFO)
+    live(s)
+    const id = hex(p.slice(12,16)).toUpperCase(), role = ['recovery','trial','normal'][p[7]&3]
+    const version = p[21], phase = p[20], generation = word(p,8), tx = word(p,10)
+    if (!role || p[23] !== 0x52 || word(p,16) !== release.base || word(p,18) !== release.bytes ||
+        /^(00000000|FFFFFFFF)$/.test(id) || (s.id && id !== s.id) || (pending && id !== pending.id))
+      throw Object.assign(new Error('设备标识或固件布局不匹配，请重新选择原设备。'), { mismatch:true })
+    if (phase > 3 || version > release.version || (role !== 'recovery' && !version) ||
+        (role === 'normal' && phase !== 3) || (role === 'trial' && phase !== 2))
+      fail('设备报告的版本或启动状态异常。')
+    s.id = id
+    const valid = version > 0, confirmed = valid && phase === 3
+    const boot1 = p[22] >> 4, app = (p[22] >> 2) & 3, active = p[22] & 3
+    if (boot1 !== version || app !== version) fail('Boot1 和应用的组合不在批准目录中。')
+    const info = {id,role,version,boot1,app,valid,confirmed,generation,tx,
+      settingsKnown:false,configValid:false,config:'',name:'',active,
+      canInstall:!active && role !== 'trial' && !(confirmed && version === release.version)}
+    if (role === 'recovery') {
+      if (hex(p.slice(26,30)) !== release.sha256.slice(0,8)) fail('此设备使用另一代恢复目录，请使用原配维护页。')
+      info.window = word(p,24)
+    } else {
+      const nameLength = (p[7] >> 2)*2, configLength = word(p,24)
+      if (nameLength > 64 || (configLength !== 65535 && configLength > release.maxConfig)) fail('设置长度不合法。')
+      Object.assign(info,{nameLength,configLength,configCrc:word(p,26),configValid:configLength !== 65535,
+        beats:word(p,28),period:version === 1 ? 1000 : 250})
+    }
+    return info
+  }
+  async function read(s,obj,length) {
+    const tx = nonce(), bytes = new Uint8Array(length)
+    for (let pos=0; pos<length; pos+=16) {
+      const n = Math.min(16,length-pos)
+      const p = await exchange(s,READ,obj,tx,pos,n)
+      if (word(p,8) !== pos) fail('读取偏移不匹配。')
+      bytes.set(p.subarray(12,12+n),pos)
+    }
+    return bytes
+  }
+  async function settings(s,info) {
+    if (info.role === 'recovery' || info.active) return info
+    const name = await read(s,NAME,info.nameLength)
+    info.name = name.length ? new TextDecoder('utf-16le',{fatal:true}).decode(name) : release.defaultName
+    if (info.configValid) {
+      const config = await read(s,CONFIG,info.configLength)
+      if (crc16(config) !== info.configCrc) fail('诊断文本读回校验失败。')
+      try { info.config = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(config) }
+      catch { info.configValid = false }
+    }
+    info.settingsKnown = true
+    return info
+  }
+  function sameSettings(before, after) {
+    if (before?.settingsKnown && (!after.settingsKnown || before.name !== after.name ||
+        before.configValid !== after.configValid || before.config !== after.config)) fail('用户数据核对不一致，请检查设备设置。')
+  }
+  async function identify(device,ticket) {
+    if (!matches(device) || device.opened) fail('选择的设备不匹配或已被占用。')
+    if (ticket !== epoch) fail('已取消等待。')
+    const s = current = { device, epoch:ticket }
+    try {
+      await device.open()
+      live(s)
+      const info = await query(s)
+      return {s,info}
+    } catch (e) {
+      if (s === current) close()
+      else if (device.opened && current?.device !== device) device.close().catch(() => {})
+      throw e
+    }
+  }
+  function selected(list) {
+    if (list.length !== 1) fail(list.length ? '请只选择一台设备。' : '没有选择设备，未写入。')
+    return list[0]
+  }
+  async function choose(ticket) {
+    if (!bus?.requestDevice || !window.isSecureContext) fail('请使用支持 WebHID 的桌面浏览器和安全页面。')
+    return identify(selected(await bus.requestDevice({filters:[filter]})),ticket)
+  }
+  async function hold(s,info) {
+    if (info.role !== 'recovery') fail('当前设备还没有进入恢复模式。')
+    await exchange(s,HOLD,0,nonce())
+    const checked = await query(s)
+    if (checked.role !== 'recovery' || checked.window) fail('未能保持恢复模式，请重新插拔。')
+    return checked
+  }
+
+  async function write(s,obj,bytes,tx) {
+    const pin = obj === SYSTEM ? fromHex(release.sha256.slice(0,24)) : undefined
+    const begin = await exchange(s,BEGIN,obj,tx,bytes.length,5,pin,crc16(bytes))
+    if (word(begin,8) !== 0) fail('起始偏移异常。')
+    try {
+      for (let pos=0;pos<bytes.length;pos+=16) {
+        const chunk = bytes.subarray(pos,pos+16)
+        const ack = await exchange(s,DATA,obj,tx,pos,chunk.length,chunk)
+        if (word(ack,8) !== pos+chunk.length) fail('写入偏移与设备确认不符。')
+        if (!(pos % 128)) notify({progress: 5 + 75*pos/bytes.length})
+      }
+    } catch (error) {
+      if (s === current) await exchange(s,CANCEL,obj,tx).catch(() => {})
+      throw error
+    }
+  }
+  function done(s,info,message) {
+    live(s)
+    pending = null
+    notify({info,message,progress:null,error:false})
+  }
+
+  // Re-enumeration is expected. No automatic choice when more than one device matches.
+  async function reconnect(plan, fromChooser=false) {
+    const ticket = epoch
+    pending = plan
+    close()
+    notify({info:null,message:'等待设备重新枚举，正在核对同一台 CH552…',progress:null})
+    const end = Date.now()+16000
+    while (ticket === epoch && Date.now()<end) {
+      let pair
+      if (fromChooser) pair = await choose(ticket)
+      else {
+        await sleep(350)
+        if (ticket !== epoch || !bus.getDevices) break
+        const list = (await bus.getDevices()).filter(matches)
+        if (list.length > 1) break
+        if (!list.length) continue
+        try { pair = await identify(list[0],ticket) }
+        catch (error) {
+          if (error.mismatch) throw error
+          continue
+        }
+      }
+      const {s,info} = pair
+      live(s)
+      if (plan.to === 'boot' && info.role === 'recovery') {
+        const recovery = await hold(s,info)
+        pending = null
+        if (plan.update) {
+          if (recovery.generation !== plan.before.generation || recovery.version !== plan.before.version)
+            fail('切换前后启动记录不一致，请重新核对设备。')
+          return program(s,recovery,plan.before,plan.bytes)
+        }
+        return done(s,recovery,'已与同一台设备的固定恢复层建立连接。')
+      }
+      if (plan.to === 'trial' && info.role !== 'recovery') return confirmTrial(s,info,plan)
+      if (plan.confirmedTx && info.role === 'trial') {
+        if (info.tx !== plan.confirmedTx || info.generation !== plan.generation || info.version !== release.version)
+          fail('试运行信息与本次安装不匹配，请重新检查设备。')
+        // A failed send is not proof of a failed commit. Only the user's next
+        // selection may retry confirmation, never the image transfer.
+        if (fromChooser) return confirmTrial(s,info,plan)
+        close()
+        return notify({message:'原设备仍在试运行。请重新选择同一设备继续确认，或取消等待并进入修复。'})
+      }
+      if (plan.to === 'normal' && info.role === 'normal' && info.confirmed) {
+        if (plan.confirmedTx && (plan.confirmedTx !== info.tx || info.version !== release.version ||
+            info.generation !== ((plan.generation+1)&65535))) fail('确认回执与本次安装不匹配，请重新检查设备。')
+        const after = await settings(s,info)
+        sameSettings(plan.before,after)
+        return done(s,after,plan.message)
+      }
+      close()
+      if (fromChooser) break
+    }
+    if (ticket !== epoch) return
+    notify({message:'请重新选择原设备完成核对。连接失败时可取消等待，重新插拔后进入修复。'})
+  }
+
+  async function transition(s,op,obj,tx,plan,bytes) {
+    pending = plan
+    try {
+      await exchange(s,op,obj,tx,bytes?.length || 0,bytes ? 5 : 0,bytes ? fromHex(release.sha256.slice(0,24)) : undefined)
+    } catch (error) {
+      if (s.epoch !== epoch) throw error
+      if (error.rejected) { pending = null; throw error }
+      // The last ACK may be lost during detach. Only read the next state; never replay the write.
+    }
+    if (s.epoch === epoch) return reconnect(plan)
+  }
+  async function confirmTrial(s,info,plan) {
+    if (info.tx !== plan.tx || info.version !== release.version ||
+        info.generation !== ((plan.generation + (info.confirmed ? 1 : 0)) & 65535))
+      fail('并非本次试运行，已停止确认。请重新核对设备。')
+    sameSettings(plan.before,await settings(s,info))
+    if (info.role === 'trial') {
+      notify({message:'试运行通信正常，正在确认本次版本…',progress:95})
+      try { await exchange(s,CONFIRM,SYSTEM,plan.tx,0,5) }
+      catch (error) {
+        if (error.rejected || s.epoch !== epoch) throw error
+        return reconnect({...plan,to:'normal',confirmedTx:plan.tx,message:'已重新查询确认状态。'})
+      }
+      try { info = await settings(s,await query(s)) }
+      catch (error) {
+        if (s.epoch !== epoch || error.mismatch) throw error
+        return reconnect({...plan,to:'normal',confirmedTx:plan.tx,message:'已重新查询确认状态。'})
+      }
+    }
+    if (info.role !== 'normal' || !info.confirmed || info.tx !== plan.tx ||
+        info.generation !== ((plan.generation+1)&65535) || info.version !== release.version)
+      fail('尚未确认成功。请重新连接并检查设备状态。')
+    sameSettings(plan.before,info)
+    done(s,info,'已确认本次整包，设置读回完成。请断电重插，检查独立启动。')
+  }
+  async function program(s,info,before,bytes) {
+    if (!info.canInstall || info.role !== 'recovery') fail('当前状态不允许安装。请刷新设备信息。')
+    let tx = nonce()
+    if (tx === info.tx) tx = tx === 65535 ? 1 : tx+1
+    const existing = info.version === release.version
+    if (!existing) {
+      notify({message:'正在安装 Boot1 与应用整包，请勿断电。',progress:5})
+      await write(s,SYSTEM,bytes,tx)
+    }
+    notify({message:existing ? '正在核验已有整包并重建启动记录…' : '设备正在核对批准目录和写入结果…',progress:85})
+    const plan = {id:s.id,to:'trial',tx,before,generation:(info.generation+(existing?1:2))&65535}
+    return transition(s,existing?TRY:COMMIT,SYSTEM,tx,plan,existing?bytes:null)
+  }
+  async function readCurrent() {
+    const s = current
+    const info = await settings(s,await query(s))
+    live(s)
+    return info
+  }
+  async function save(obj,text) {
+    const s = current, before = await readCurrent()
+    if (before.role !== 'normal' || !before.confirmed || before.active) fail('请先连接正常运行的设备。')
+    if (/[\ud800-\udfff]/u.test(text)) fail('存在不完整的字符。')
+    const name = obj === NAME
+    if (name && ((text && !text.trim()) || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(text) || text.trim().length > 32))
+      fail('名称无效。')
+    if (name) text = text.trim()
+    const bytes = name ? new Uint8Array(text.length*2) : new TextEncoder().encode(text)
+    if (bytes.length > release.maxConfig) fail('诊断文本过长。')
+    if (name) for (let i=0;i<text.length;i++) put(bytes,2*i,text.charCodeAt(i))
+    const after = {...before}
+    if (name) after.name = text || release.defaultName
+    else { after.config = text; after.configValid = true }
+    if (name ? after.name === before.name && (text || !before.nameLength) : before.configValid && text === before.config)
+      return done(s,before,'内容相同，未重复写入。')
+    const tx = nonce()
+    await write(s,obj,bytes,tx)
+    if (name) return transition(s,COMMIT,obj,tx,{id:s.id,to:'normal',before:after,message:'设备已重新连接，名称校验一致。'})
+    await exchange(s,COMMIT,obj,tx)
+    const verified = await readCurrent()
+    sameSettings(after,verified)
+    done(s,verified,'配置已写入并读回，内容一致。')
+  }
+  function watch(s) {
+    clearTimeout(timer)
+    if (!s || state.busy || pending) return
+    timer = setTimeout(async () => {
+      if (s !== current || state.busy) return
+      polling = (async () => {
+        const latest = await query(s)
+        if (s !== current) return
+        const old = state.info
+        if (old && old.role === latest.role && old.generation === latest.generation && old.nameLength === latest.nameLength &&
+            old.configLength === latest.configLength && old.configCrc === latest.configCrc && !old.active && !latest.active)
+          notify({info:{...old,beats:latest.beats}})
+        else {
+          const info = await settings(s,latest)
+          if (s === current) notify({info})
+        }
+      })()
+      try { await polling } catch (e) {
+        if (s === current) { close(); notify({info:null,error:true,message:e.message}) }
+      } finally { polling = null; if (s === current) watch(s) }
+    },650)
+  }
+  async function run(fn) {
+    if (state.busy) return
+    clearTimeout(timer)
+    const ticket = ++epoch
+    if (current) current.epoch = ticket
+    notify({busy:true,error:false,message:'正在核对设备…',progress:null})
+    try {
+      if (polling) await polling
+      if (ticket === epoch) await fn(ticket)
+    } catch (e) {
+      if (ticket !== epoch) return
+      close()
+      notify({info:null,message:e.message,error:true,progress:null})
+      throw e
+    } finally {
+      if (ticket === epoch) { notify({busy:false,progress:null}); watch(current) }
+    }
+  }
+  bus?.addEventListener?.('disconnect', event => {
+    if (!current || current.device !== event.device) return
+    close()
+    if (!pending) notify({info:null,error:true,message:'设备已断开。请重新连接核对实际状态。'})
+  })
+  function disconnect() {
+    ++epoch
+    pending = null
+    close()
+    notify({info:null,message:'已断开连接。',busy:false,error:false,progress:null})
+  }
+  window.addEventListener('pagehide', disconnect)
+  return {
+    release, disconnect,
+    subscribe(fn) { listeners.add(fn); fn(state); return () => listeners.delete(fn) },
+    connect: () => run(async ticket => {
+      const {s,info} = await choose(ticket)
+      const result = info.role === 'recovery' ? await hold(s,info) : await settings(s,info)
+      done(s,result,info.role === 'trial' ? '此试运行没有本页发起的事务。请进入修复模式重新核对。' : '已连接，未写入设备。')
+    }),
+    refresh: () => run(async () => done(current,await readCurrent(),'已重新读取设备状态。')),
+    repair: () => run(async ticket => {
+      if (!current) {
+        notify({message:'请重新插入设备，在选择框中选中 CH552 Recovery。'})
+        const {s,info} = await choose(ticket)
+        if (info.role !== 'recovery') fail('请选择固定恢复接口，或连接正常设备后再切换。')
+        return done(s,await hold(s,info),'已保持恢复模式，可以核对整包。')
+      }
+      const s = current
+      return transition(s,ENTER,0,nonce(),{id:s.id,to:'boot'})
+    }),
+    start: () => run(async () => transition(current,START,0,nonce(),{id:current.id,to:'normal',message:'已返回已确认的应用。'})),
+    resume: () => run(async () => {
+      if (!pending) fail('没有待核对的操作。')
+      return reconnect(pending,true)
+    }),
+    install: () => run(async () => {
+      const s = current, bytes = await checkedImage(selectedPackage)
+      const info = await readCurrent()
+      if (!info.canInstall) fail('请核对版本，当前设备无需重复写入。')
+      if (info.role === 'recovery') return program(s,info,null,bytes)
+      return transition(s,ENTER,0,nonce(),{id:s.id,to:'boot',update:true,before:info,bytes})
+    }),
+    saveName: text => run(() => save(NAME,text)),
+    saveConfig: text => run(() => save(CONFIG,text)),
+    async importPackage(file) {
+      if (!file || file.size > 20000) fail('请选择配套的离线恢复包。')
+      let imported
+      try { imported = JSON.parse(await file.text()) }
+      catch { fail('无法读取此 JSON 恢复包。') }
+      await checkedImage(imported)
+      selectedPackage = imported
+    },
+    useBuiltIn() { selectedPackage = bundle },
+    async savePackage() {
+      await checkedImage(bundle)
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(bundle)],{type:'application/json'}))
+      link.download = 'CH552-' + release.version + '-recovery.json'
+      link.click()
+      setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+    },
+  }
+})()
+
+;(() => {
+  'use strict'
+  const client = deviceClient
+  const $ = id => document.getElementById(id)
+  function text(id, value) {
+    const node = $(id)
+    if (node.textContent !== String(value)) node.textContent = value
+  }
+  const show = (id, visible) => { $(id).hidden = !visible }
+  const encoder = new TextEncoder()
+  const supported = window.isSecureContext && typeof navigator.hid?.requestDevice === 'function'
+  const release = client.release
+  const pair = item => item.boot1 && item.app ? 'v' + item.boot1 + ' / v' + item.app : '—'
+  const seconds = release.windowMs / 1000
+  const unsupported = window.isSecureContext
+    ? '此浏览器无法使用 WebHID。请用桌面版 Chrome 或 Edge 打开。'
+    : '当前页面不在安全环境中，请用 HTTPS 或 localhost 打开。'
+  let state = {}
+  let panel = ''
+  let packageRejected = false
+  let pendingChange = null
+  let identity = ''
+  let lastName, lastConfig, lastBeat, pulseTimer
+  let action = ''
+  let localMessage = ''
+  let localError = false
+  let lastLog = ''
+
+  text('board', release.board)
+  text('target', 'v' + release.version)
+  text('targetVersions', pair(release))
+  text('bytes', release.bytes.toLocaleString() + ' B')
+  text('layout', release.layout)
+  text('hash', release.sha256)
+  text('releaseHint', '安装 v' + release.version + ' · Boot1 与心跳应用')
+  text('windowHelp', '如正常模式没有响应，请点「修复设备」，按网页提示重新插拔。上电后约 ' + seconds + ' 秒内选择 CH552 Recovery。若错过窗口，可重新尝试。')
+
+  function log(message) {
+    if (!message || message === lastLog) return
+    lastLog = message
+    const list = $('log'), li = document.createElement('li'), time = document.createElement('time')
+    time.className = 'mono'
+    time.textContent = new Date().toTimeString().slice(0, 8)
+    const detail = document.createElement('span')
+    detail.textContent = message
+    li.append(time, detail)
+    list.prepend(li)
+    while (list.children.length > 40) list.lastElementChild.remove()
+    text('logCount', list.children.length)
+    $('clearLog').disabled = false
+  }
+
+  function announce() {
+    const message = !supported ? unsupported : state.error ? state.message : localMessage || state.message
+    const error = !supported || state.error || (localMessage && localError)
+    const progressing = !error && state.busy && Number.isFinite(state.progress)
+    show('feedback', Boolean(message || progressing))
+    $('feedback').dataset.tone = error ? 'error' : state.pending ? 'warn' : 'info'
+    text('status', message || '')
+    show('progress', progressing)
+    show('percent', progressing)
+    if (progressing) {
+      const value = Math.round(Math.min(100, Math.max(0, state.progress)))
+      $('progress').value = value
+      text('percent', value + '%')
+    }
+    if (error || !state.busy) log(message)
+  }
+
+  function resetChecks() {
+    $('single').checked = false
+    $('supply').checked = false
+    $('settingsSupply').checked = false
+  }
+
+  function cancelChange() {
+    pendingChange = null
+    $('settingsSupply').checked = false
+    show('savePanel', false)
+  }
+
+  const locked = () => Boolean(state.busy || action)
+  const ready = () => supported && !locked() && !state.pending
+  const canStart = () => state.info?.role === 'recovery' && state.info.valid && state.info.confirmed
+  const canEdit = () => ready() && state.info?.role === 'normal' && state.info.confirmed && state.info.valid && state.info.settingsKnown
+  const canInstall = () => ready() && state.info?.canInstall && state.info.role !== 'trial' && !packageRejected
+
+  function validate(id, error) {
+    $(id).setAttribute('aria-invalid', String(Boolean(error)))
+    text(id + 'Error', error)
+    show(id + 'Error', Boolean(error))
   }
 
   function controls() {
-    const state = document.body.dataset.state
-    const busy = state === 'busy'
-    const ready = state === 'online'
-    const same = current?.info?.version === target()
-    $('connect').disabled = busy || state === 'connecting'
-    $('connect').textContent = ready || busy ? '断开连接' : state === 'connecting' ? '正在连接…' :
-      state === 'error' ? '重新连接' : '连接设备'
-    $('supply').disabled = !ready
-    $('v1').disabled = $('v2').disabled = busy
-    $('flash').disabled = !ready || same || Boolean(current?.info?.target) || !$('supply').checked
-    $('flash').textContent = busy ? '正在烧录…' : same ? '已是当前版本' : '烧录 v' + target()
+    const info = state.info
+    const busy = locked()
+    const pending = state.pending
+    const online = Boolean(info)
+    const editing = canEdit()
+    show('connect', !online || pending)
+    text('connect', pending ? '重新选择同一设备' : '连接设备')
+    $('connect').disabled = busy || !supported
+    show('start', canStart() && !pending)
+    $('start').disabled = !ready()
+    show('disconnect', online || pending)
+    $('disconnect').disabled = busy && !pending
+    text('disconnect', pending ? '取消等待' : '断开连接')
+    show('refresh', online && !pending)
+    $('refresh').disabled = busy
+    for (const id of ['update', 'repair', 'openPackage', 'savePackage', 'builtIn']) $(id).disabled = busy || pending
+    $('recover').disabled = !ready()
+    show('consent', Boolean(canInstall()))
+    $('install').disabled = !canInstall() || !$('supply').checked || !$('single').checked
+    $('name').disabled = $('config').disabled = !editing
+    const rawName = $('name').value
+    const name = rawName.trim()
+    const config = $('config').value
+    const count = encoder.encode(config).length
+    text('nameMeter', name.length + ' / 32')
+    text('configMeter', count + ' / ' + release.maxConfig + ' B')
+    const nameError = !name ? '请填写名称，或点「恢复默认名称」。'
+      : /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(rawName) ? '名称含有控制字符或不完整的字符。'
+      : name.length > 32 ? '名称超过 32 个 UTF-16 码元，请缩短。' : ''
+    const configError = count > release.maxConfig ? '超出 ' + (count - release.maxConfig) + ' 字节，请缩短文本。'
+      : /[\ud800-\udfff]/u.test(config) ? '诊断文本中有不完整的字符。' : ''
+    validate('name', nameError)
+    validate('config', configError)
+    $('saveName').disabled = !editing || Boolean(nameError) || name === lastName
+    $('defaultName').disabled = !editing || lastName === release.defaultName
+    $('saveConfig').disabled = !editing || Boolean(configError) || (info.configValid && config === lastConfig)
+    $('commitSettings').disabled = !editing || !pendingChange || !$('settingsSupply').checked
   }
 
-  function state(value) {
-    document.body.dataset.state = value
-    $('connection').textContent = {
-      offline: '未连接', connecting: '连接中', online: '已连接', busy: '烧录中', error: '连接已关闭'
-    }[value]
+  function render(next) {
+    state = next
+    const info = state.info
+    const recovery = info?.role === 'recovery'
+    const normal = info?.role === 'normal' && info.confirmed && info.valid
+    const identityKey = info && [info.id, info.role, info.generation, info.version,
+      info.valid, info.confirmed, info.settingsKnown, info.configValid, info.canInstall].join('/')
+    if (identity !== identityKey) {
+      identity = identityKey
+      cancelChange()
+      resetChecks()
+      lastName = lastConfig = lastBeat = undefined
+      $('name').value = $('config').value = ''
+      text('currentName', '')
+      text('currentConfig', '')
+      localMessage = ''
+    }
+
+    document.body.dataset.state = state.pending ? 'pending' : state.busy ? 'busy' : info?.role || 'offline'
+    text('role', state.pending ? '等待重新连接' : !info ? '未连接' : recovery ? 'Boot0 恢复模式' :
+      normal ? (info.configValid ? '正常模式' : '配置待修复') : '试运行待确认')
+    text('device', state.pending ? '请核对原设备' : !info ? '连接你的 CH552' :
+      recovery ? 'CH552 Recovery' : info.name || release.defaultName)
+    text('intro', state.pending ? '模式切换后，请重新授权同一台设备。核对完成前不要重复写入。'
+      : !info ? '用 USB 数据线接入设备，在浏览器弹窗中选择对应的 CH552。连接不会写入固件或配置。'
+      : recovery ? (info.valid ? '已连接固定恢复程序，请先核对设备标识与版本。' : '当前应用不可用，请在此模式安装配套整包。')
+      : !normal ? '完成同机、同版本的通信确认后才能结束试运行。'
+      : '整包 v' + info.version + ' 已确认 · 启动记录 ' + info.generation)
+    show('readings', Boolean(info))
+    if (info) {
+      text('uid', info.id)
+      text('versions', pair(info))
+      text('beat', normal && info.configValid ? info.beats : '—')
+      text('period', normal && info.configValid && info.period ? info.period + ' ms' : '—')
+      if (normal && info.configValid && lastBeat !== undefined && info.beats !== lastBeat) {
+        clearTimeout(pulseTimer)
+        $('pulse').classList.add('live')
+        pulseTimer = setTimeout(() => $('pulse').classList.remove('live'), 180)
+      }
+      lastBeat = info.beats
+    }
+
+    const known = normal && info.settingsKnown
+    show('fields', Boolean(known))
+    text('settingsHint', !normal ? '连接已确认的正常设备后，可单独修改显示名称和诊断文本。'
+      : !known ? '暂未读到设置。请刷新或重新连接后再试。'
+      : !info.configValid ? '配置损坏或尚未初始化。请重新写入诊断文本，留空也可以。'
+      : '可单独保存各项设置。完成后会自动读回，也可以通过「刷新」再次核对。')
+    if (known) {
+      const name = info.name || release.defaultName
+      const value = info.configValid ? info.config ?? '' : ''
+      if (name !== lastName) { lastName = name; $('name').value = name; cancelChange() }
+      if (value !== lastConfig) { lastConfig = value; $('config').value = value; cancelChange() }
+      text('currentName', name)
+      text('currentConfig', info.configValid ? (value || '（空）') : '（无有效配置）')
+    }
+
+    text('recover', recovery ? '查看恢复包' : info ? '切换到恢复模式' : '等待修复设备')
+    text('repairHelp', recovery ? '已连接固定恢复程序。请检查设备标识和整包版本，再继续修复。'
+      : info ? '先向当前设备请求切换模式。如果连接无响应，请断开后按提示重新接入。'
+      : '先点下方按钮，再按提示重新插拔目标设备。只连接一台待修复设备，上电后约 ' + seconds + ' 秒内选择 CH552 Recovery。')
+    text('install', recovery ? '确认修复' : '确认更新')
+    text('installHint', packageRejected ? '导入失败。请重新导入配套包，或明确选择使用内置包。'
+      : !info ? '请先连接并识别设备。'
+      : state.pending || info.role === 'trial' ? '请先完成当前设备的重新连接与试运行确认。'
+      : info.canInstall ? '本次将向设备 ' + info.id + ' 安装整包 v' + release.version + '。'
+      : info.valid && info.confirmed && info.version === release.version
+        ? '设备已确认此版本，无需重复写入。' : '当前设备不允许安装此包。请核对设备、版本和恢复状态。')
     controls()
+    announce()
   }
 
-  function readings(session, info) {
-    if (current !== session) return
-    const last = session.info
-    session.info = info
-    $('version').textContent = info.version ? 'v' + info.version : '维护模式'
-    $('slot').textContent = ['—', 'A', 'B'][info.slot]
-    $('beat').textContent = info.version ? String(info.beats) : '—'
-    $('period').textContent = info.version ? info.period + ' ms' : '—'
-    if (last?.version === info.version && last.beats !== info.beats) {
-      clearTimeout(pulseTimer)
-      $('pulse').classList.add('tick')
-      pulseTimer = setTimeout(() => $('pulse').classList.remove('tick'), 125)
-    }
+  function selectPanel(id) {
+    panel = id
+    show('repairPanel', id === 'repair')
+    show('firmware', id === 'update')
+    $('update').setAttribute('aria-expanded', String(id === 'update'))
+    $('repair').setAttribute('aria-expanded', String(id === 'repair'))
+    cancelChange()
+    resetChecks()
     controls()
-  }
-
-  function close(session, reason, failed = true) {
-    if (session !== current) return
-    current = null
-    clearTimeout(session.timer)
-    session.cancel?.(new Error(reason))
-    const device = session.device
-    if (device?.opened) device.close().catch(() => {})
-    $('supply').checked = false
-    for (const key of ['version', 'slot', 'beat', 'period']) $(key).textContent = '—'
-    $('pulse').classList.remove('tick')
-    state(failed ? 'error' : 'offline')
-    progress(0, reason)
-    log(reason)
-  }
-
-  function crc16(bytes) {
-    let crc = 0xffff
-    for (const byte of bytes) {
-      crc ^= byte << 8
-      for (let i = 0; i < 8; ++i)
-        crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 0xffff
-    }
-    return crc
-  }
-
-  function decode(bytes) {
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    const word = offset => view.getUint16(offset, true)
-    if (bytes[0] !== 85 || bytes[1] !== 82 || bytes[2] !== 1 ||
-        word(30) !== crc16(bytes.subarray(0, 30))) throw new Error('应答格式或校验错误')
-    if (bytes[6]) throw new Error(messages[bytes[6]] || '设备拒绝了请求')
-    if (bytes[23] !== 0x52 || word(26) !== images[1].crc || word(28) !== images[2].crc)
-      throw new Error('设备或应用目录不匹配，请使用同一套 HEX 和 HTML')
-    const version = bytes[7]
-    const slot = bytes[8]
-    const period = word(18)
-    if (version > 2 || slot > 2 || bytes[9] > 2 || Boolean(version) !== Boolean(slot) ||
-        period !== [0, 1000, 250][version] || word(20) !== (images[version]?.crc || 0) ||
-        word(24) !== (images[version]?.data.length || 0)) throw new Error('设备运行信息与镜像不符')
-    return { version, slot, period, target: bytes[9], received: word(10),
-      generation: word(12), beats: view.getUint32(14, true), words: bytes[22] }
-  }
-
-  // One in-flight command per device. Install the listener before sending to catch fast replies.
-  function exchange(session, op, version = 0, token = 0, offset = 0, data = []) {
-    if (current !== session || !session.device.opened) return Promise.reject(new Error('设备已断开'))
-    if (session.cancel) return Promise.reject(new Error('设备正忙'))
-    const device = session.device
-    const frame = new Uint8Array(32)
-    const view = new DataView(frame.buffer)
-    const put = (at, value) => view.setUint16(at, value, true)
-    frame.set([85, 82, 1, op])
-    put(4, ++sequence)
-    frame[6] = version
-    frame[7] = op === BEGIN ? 5 : data.length
-    put(8, offset)
-    put(10, token)
-    frame.set(data, 12)
-    if (op === BEGIN) put(28, images[version].crc)
-    put(30, crc16(frame.subarray(0, 30)))
-    return new Promise((resolve, reject) => {
-      function finish(err, value) {
-        if (session.cancel !== finish) return
-        clearTimeout(timeout)
-        session.cancel = null
-        device.removeEventListener('inputreport', receive)
-        if (err) reject(err)
-        else resolve(value)
-      }
-      function receive(e) {
-        if (e.reportId !== 0 || e.data.byteLength !== 32) return
-        const bytes = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength)
-        if (bytes[3] !== (op | 128) || bytes[4] !== frame[4] || bytes[5] !== frame[5]) return
-        try { finish(null, decode(bytes)) } catch (err) { finish(err) }
-      }
-      session.cancel = finish
-      const timeout = setTimeout(() => finish(new Error('应答超时，请重新连接并核对设备版本')),
-        op === COMMIT ? 8000 : 2000)
-      device.addEventListener('inputreport', receive)
-      device.sendReport(0, frame).catch(() => finish(new Error('HID 发送失败，请检查连接和设备占用')))
-    })
-  }
-
-  function poll(session) {
-    if (current !== session || session.busy) return
-    session.timer = setTimeout(async () => {
-      if (current !== session || session.busy) return
-      try {
-        session.poll = exchange(session, INFO)
-        const info = await session.poll
-        if (current !== session) return
-        if (!session.busy && session.info.target !== info.target) {
-          progress(0, info.target ? '设备有其他传输，请等待会话结束。' : '设备已就绪。')
-        }
-        readings(session, info)
-        poll(session)
-      } catch (err) { close(session, err.message) }
-      finally { session.poll = null }
-    }, 160)
-  }
-
-  async function connect() {
-    if (current) return close(current, '已断开连接。', false)
-    const session = {}
-    current = session
-    state('connecting')
-    progress(0, '请选择 CH552 WebHID 设备。')
-    try {
-      const devices = await navigator.hid.requestDevice({ filters: [filter] })
-      if (current !== session) return
-      if (!devices.length) return close(session, '未选择设备。', false)
-      const [device] = devices
-      if (devices.length !== 1 || device.vendorId !== filter.vendorId ||
-          device.productId !== filter.productId || !device.collections.some(
-            c => c.usagePage === filter.usagePage && c.usage === filter.usage))
-        throw new Error('请选择一个已安装配套固件的 CH552 WebHID 设备')
-      session.device = device
-      if (!device.opened) await device.open()
-      if (current !== session) return device.close().catch(() => {})
-      const info = await exchange(session, INFO)
-      if (current !== session) return
-      readings(session, info)
-      state('online')
-      const label = info.target ? '设备有其他传输，闲置 10 秒后可重试' :
-        info.version ? '设备正在运行 v' + info.version : '已进入维护模式，可以安装首个应用'
-      progress(0, label + '。')
-      log('已连接 CH552 WebHID。' + label + '。')
-      poll(session)
-    } catch (err) {
-      if (err.name === 'NotFoundError') close(session, '未选择设备。', false)
-      else close(session, err.name === 'Error' ? err.message : '无法打开 HID，请关闭占用设备的程序并检查首刷固件。')
+    if (id) {
+      $(id + 'Title').focus({ preventScroll: true })
+      $(id === 'update' ? 'firmware' : 'repairPanel').scrollIntoView({ block: 'nearest' })
     }
   }
 
-  async function flash() {
-    const session = current
-    const id = target()
-    if (!session?.info || session.info.target || session.busy ||
-        !$('supply').checked || session.info.version === id) return
-    session.busy = true
-    clearTimeout(session.timer)
-    state('busy')
-    const token = random16()
-    const image = images[id]
-    let started = false
-    let committing = false
+  function feedback(message, isError) {
+    localMessage = message
+    localError = isError
+    announce()
+    if (message) $('feedback').scrollIntoView({ block: 'nearest' })
+  }
+
+  async function perform(name, fn) {
+    if (locked()) return
+    action = name
+    resetChecks()
+    cancelChange()
+    feedback('', false)
+    controls()
     try {
-      await session.poll
-      const before = await exchange(session, INFO)
-      if (before.version === id) throw new Error('该版本已经在运行，请重新连接')
-      if (crc16(image.data) !== image.crc) throw new Error('内置镜像已损坏')
-      if (session !== current) return
-      progress(5, '正在准备 v' + id + '…')
-      log('准备安装 v' + id + '，镜像 ' + image.data.length + ' 字节。')
-      await exchange(session, BEGIN, id, token, image.data.length)
-      started = true
-      for (let i = 0; i < image.data.length; i += 16) {
-        const part = image.data.slice(i, i + 16)
-        const ack = await exchange(session, DATA, id, token, i, part)
-        if (ack.target !== id || ack.received !== i + part.length) throw new Error('设备接收长度异常')
-        progress(10 + Math.round(50 * ack.received / image.data.length), '正在传输应用…')
-      }
-      progress(65, '正在写入并读回校验，请勿拔出设备。')
-      committing = true
-      const installed = await exchange(session, COMMIT, id, token)
-      if (installed.version !== id || installed.slot === before.slot ||
-          installed.generation !== ((before.generation + 1) & 65535)) throw new Error('提交信息与预期不一致')
-      readings(session, installed)
-      progress(90, '已读回校验，正在确认新版本心跳…')
-      log(installed.words ? '程序区已写入 ' + installed.words * 2 + ' 字节并校验。' :
-        '备用分区已有相同代码，已校验并切换，未重写应用代码。')
-      const deadline = Date.now() + installed.period + 2500
-      while (Date.now() < deadline) {
-        await wait(150)
-        const info = await exchange(session, INFO)
-        if (info.version !== id || info.generation !== installed.generation ||
-            info.slot !== installed.slot) throw new Error('运行版本发生变化')
-        readings(session, info)
-        if (info.beats === installed.beats) continue
-        if (current !== session) return
-        const message = 'v' + id + ' 已运行，设备心跳已确认。'
-        progress(100, message)
-        log(message)
-        return
-      }
-      throw new Error('未检测到新版本心跳')
+      await fn()
     } catch (err) {
-      if (started && !committing && current === session)
-        await exchange(session, CANCEL, id, token).catch(() => {})
-      const hint = committing && !err.message.includes('重新连接') ? '。请重新连接核对实际版本。' : ''
-      close(session, err.message + hint)
+      feedback(err.message || '操作未完成。请重新连接并核对状态。', true)
     } finally {
-      if (current === session) {
-        session.busy = false
-        $('supply').checked = false
-        state('online')
-        poll(session)
-      }
+      action = ''
+      render(state)
+      if (name !== 'package' && (state.error || state.pending || state.message)) $('feedback').scrollIntoView({ block: 'nearest' })
     }
   }
 
-  $('connect').addEventListener('click', connect)
-  $('flash').addEventListener('click', flash)
-  $('clear').addEventListener('click', () => $('log').replaceChildren())
-  $('supply').addEventListener('change', controls)
-  for (const id of ['v1', 'v2']) $(id).addEventListener('change', () => {
-    controls()
-    if (current?.info && !current.info.target && !current.busy) progress(0, current.info.version === target()
-      ? '当前版本相同，无需重复写入。' : '请确认芯片供电后开始烧录。')
+  $('connect').onclick = () => perform('connect', () => state.pending ? client.resume() : client.connect())
+  $('start').onclick = () => {
+    if (ready() && canStart()) perform('start', () => client.start())
+  }
+  $('disconnect').onclick = async () => {
+    if (!state.pending) return perform('disconnect', () => client.disconnect())
+    try { await client.disconnect() } catch (err) { feedback(err.message, true) }
+  }
+  $('refresh').onclick = () => perform('refresh', () => client.refresh())
+  for (const id of ['update', 'repair']) {
+    $(id).onclick = () => selectPanel(panel === id ? '' : id)
+  }
+  for (const button of document.querySelectorAll('[data-close]')) {
+    button.onclick = () => {
+      const previous = panel
+      selectPanel('')
+      $(previous).focus()
+    }
+  }
+  $('recover').onclick = async () => {
+    if (state.info?.role !== 'recovery') await perform('repair', () => client.repair())
+    if (state.info?.role === 'recovery' && !state.pending) selectPanel('update')
+  }
+  for (const id of ['supply', 'single', 'settingsSupply']) $(id).onchange = controls
+  $('install').onclick = () => {
+    if (!canInstall() || !$('supply').checked || !$('single').checked || panel !== 'update') return
+    selectPanel('')
+    perform('install', () => client.install())
+  }
+
+  $('savePackage').onclick = () => perform('package', async () => {
+    await client.savePackage()
+    feedback('已请求保存离线恢复包，请检查浏览器下载记录。', false)
   })
-  addEventListener('pagehide', () => {
-    if (current) close(current, '连接已关闭。', false)
-  })
-  $('supply').checked = false
-  state('offline')
-  if (!window.isSecureContext || !navigator.hid?.requestDevice) {
-    const reason = !window.isSecureContext ? '请使用 HTTPS 或 localhost 打开本页。' :
-      '此浏览器不支持 WebHID，请使用桌面版 Chrome 或 Edge。'
-    progress(0, reason)
-    $('connect').disabled = true
-    log(reason)
-  } else {
-    navigator.hid.addEventListener('disconnect', e => {
-      if (current?.device === e.device)
-        close(current, '设备已断开，请重新连接核对实际版本。')
+  $('openPackage').onclick = () => { resetChecks(); controls(); $('packageFile').click() }
+  $('packageFile').onchange = () => {
+    const file = $('packageFile').files[0]
+    $('packageFile').value = ''
+    if (!file || locked() || state.pending) return
+    perform('package', async () => {
+      packageRejected = true
+      try {
+        await client.importPackage(file)
+        packageRejected = false
+        feedback('离线包校验通过，请核对目标设备与版本。', false)
+      } finally {
+        show('builtIn', packageRejected)
+      }
     })
   }
+  $('builtIn').onclick = () => {
+    client.useBuiltIn()
+    packageRejected = false
+    resetChecks()
+    feedback('已选择当前页面内置的配套恢复包。', false)
+    render(state)
+    show('builtIn', false)
+  }
+
+  for (const id of ['name', 'config']) $(id).oninput = () => { cancelChange(); controls() }
+  function planChange(field, value, trigger) {
+    if (!canEdit() || $(trigger).disabled) return
+    selectPanel('')
+    pendingChange = { identity, field, value, trigger }
+    text('change', '设备 ' + state.info.id + ' · ' + (field === 'name' ?
+      value ? '将显示名称改为“' + value + '”' : '将恢复默认显示名称。' :
+      '将替换诊断文本，共 ' + encoder.encode(value).length + ' 字节。'))
+    show('savePanel', true)
+    $('saveTitle').focus({ preventScroll: true })
+    $('savePanel').scrollIntoView({ block: 'nearest' })
+  }
+  $('saveName').onclick = () => planChange('name', $('name').value.trim(), 'saveName')
+  $('defaultName').onclick = () => planChange('name', '', 'defaultName')
+  $('saveConfig').onclick = () => planChange('config', $('config').value, 'saveConfig')
+  $('cancelSettings').onclick = () => {
+    const trigger = pendingChange?.trigger
+    cancelChange()
+    if (trigger) $(trigger).focus()
+  }
+  $('commitSettings').onclick = () => {
+    const change = pendingChange
+    if (!change || change.identity !== identity || !canEdit() || !$('settingsSupply').checked) return
+    perform('save', () => change.field === 'name' ? client.saveName(change.value) : client.saveConfig(change.value))
+  }
+  $('settings').ontoggle = () => { if (!$('settings').open) cancelChange() }
+  $('clearLog').onclick = () => {
+    lastLog = ''
+    $('log').replaceChildren()
+    text('logCount', '')
+    $('clearLog').disabled = true
+  }
+  $('clearLog').disabled = true
+  client.subscribe(render)
+  if (document.body.dataset.repair === 'true') selectPanel('repair')
 })()
-</script>
+
+  </script>
 </body>
 </html>

@@ -50,6 +50,14 @@
 
       <a-alert v-if="quotaError" type="error" show-icon :message="quotaError" class="status-alert" />
 
+      <ConsolePageTabs
+        :model-value="pageTab"
+        :tabs="pageTabs"
+        aria-label="敏感图片检测视图"
+        @update:model-value="setPageTab"
+      />
+
+      <div v-show="pageTab === 'settings'" role="tabpanel" class="sensitive-settings-tab">
       <ConsolePanel
         title="额度配置"
         description="三个键互相独立：只提交改动的那一项，未提交的键保持现值。上限填 0 会被后端拒绝。"
@@ -93,10 +101,20 @@
       </ConsolePanel>
 
       <ConsolePanel
-        title="请求域名（url 模式）"
-        description="留空 = 图片字节直接上传（受上游网关 10 MiB 上限）。填了域名 = 改由上游按地址抓图，不再受该上限约束。"
+        title="送检通道与请求域名"
+        description="支持「仅 file」「file 优先」「仅 url」三种模式自由切换。仅 file 强制直传并关闭公网中转；file 优先在小图走直传、大图超限时自动转 url；仅 url 全部经公网中转抓图。"
       >
-        <a-form layout="inline" class="quota-form" :onFinish="saveRequestBaseURL">
+        <a-form layout="inline" class="quota-form channel-form" :onFinish="saveRequestBaseURL">
+          <a-form-item label="送检模式" :html-for="fieldId('transfer-mode')">
+            <a-radio-group
+              :id="fieldId('transfer-mode')"
+              :value="transferModeDraft"
+              :disabled="savingRequestBaseURL || busy()"
+              option-type="button"
+              :options="transferModeOptions"
+              @update:value="value => setTransferModeDraft(value)"
+            />
+          </a-form-item>
           <a-form-item label="请求域名" :html-for="fieldId('request-base-url')">
             <a-input
               :id="fieldId('request-base-url')"
@@ -109,17 +127,16 @@
           </a-form-item>
           <a-form-item>
             <a-button type="primary" html-type="submit" :loading="savingRequestBaseURL" :disabled="busy()">
-              保存请求域名
+              保存通道配置
             </a-button>
           </a-form-item>
           <a-form-item>
-            <a-button :disabled="savingRequestBaseURL || busy()" @click="clearRequestBaseURL">清空（回到直传）</a-button>
+            <a-button :disabled="savingRequestBaseURL || busy()" @click="clearRequestBaseURL">清空域名（切回仅 file）</a-button>
           </a-form-item>
         </a-form>
         <p class="field-hint">
-          当前模式：<strong>{{ requestBaseURLMode ? 'url 模式（不限本地大小）' : 'file 直传（上限 ' + formatBytes(requestBaseURLState.directMaxBytes) + '）' }}</strong>。
-          填域名后，图片会在送检期间短暂挂到本服务的一个一次性地址供上游抓取（3 分钟或 5 次读取后失效，只回图片字节）。
-          该地址必须能被上游访问到，否则检测会以 SENSITIVE_IMAGE_RELAY_UNAVAILABLE 失败。
+          当前生效：<strong>{{ currentTransferModeText }}</strong>。
+          切到「仅 file」时可保留已填域名但立即关闭公网中转（路由返回 404）；「file 优先」与「仅 url」需配置上游可访问的公网域名，中转链接仅在送检期间有效（3 分钟或 5 次读取上限，送检结束立即失效，只回图片字节）。
         </p>
         <p v-if="requestBaseURLError" class="filter-error" role="alert">{{ requestBaseURLError }}</p>
         <p v-if="requestBaseURLSaveError" class="filter-error" role="alert">{{ requestBaseURLSaveError }}</p>
@@ -205,18 +222,15 @@
           </template>
         </a-alert>
       </ConsolePanel>
+      </div>
 
-      <a-tabs v-model:activeKey="activeTab" class="sensitive-image-tabs">
+      <div v-show="pageTab !== 'settings'" role="tabpanel">
         <!--
-          两个 Tab 各自独立分页：quotaPagination / recordPagination 是两套对象，
+          两个列表 Tab 各自独立分页：quotaPagination / recordPagination 是两套对象，
           「在 A Tab 翻到第 3 页再切到 B Tab」不会串页。
         -->
-        <a-tab-pane
-          v-for="tab in tabs"
-          :key="tab.key"
-          :tab="tab.label"
-        >
-          <ConsolePanel :title="tab.label" :description="tab.description">
+        <template v-for="tab in tabs" :key="tab.key">
+          <ConsolePanel v-show="activeTab === tab.key" :title="tab.label" :description="tab.description">
             <a-form v-if="tab.key === QUOTA_TAB" layout="inline" class="filter-form" :onFinish="reloadCurrentTab">
               <a-form-item label="记录状态" :html-for="fieldId('quota-status')">
                 <a-select
@@ -248,15 +262,34 @@
 
             <p v-if="currentError" class="filter-error" role="alert">{{ currentError }}</p>
 
+            <ConsoleTableToolbar
+              :density="tableDensity"
+              @update:density="setTableDensity"
+            >
+              <template #columns>
+                <TableColumnSettings
+                  :model-value="selectedColumnKeys"
+                  :options="columnOptions"
+                  :has-custom-order="hasCustomColumnOrder"
+                  :context-key="columnScopeKey"
+                  @update:model-value="setSelectedColumnKeys"
+                  @update:order="setOrderedColumnKeys"
+                  @reset-order="resetColumnOrder"
+                  @reset="resetColumns"
+                />
+              </template>
+            </ConsoleTableToolbar>
+
             <ConsoleTableShell :label="tab.label">
               <a-table
                 table-layout="fixed"
+                :size="tableDensity"
                 :data-source="currentRows"
-                :columns="columns"
+                :columns="visibleColumns"
                 :loading="currentLoading"
                 :pagination="currentPagination"
                 row-key="imageSha256"
-                :scroll="{ x: sumTableColumnWidths(columns) }"
+                :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
                 :locale="{ emptyText: currentEmptyText }"
                 @change="onCurrentTableChange"
               >
@@ -288,8 +321,8 @@
               </a-table>
             </ConsoleTableShell>
           </ConsolePanel>
-        </a-tab-pane>
-      </a-tabs>
+        </template>
+      </div>
 
       <!-- GIF 播放控制器：只在动图记录上出现（后端目前只收 png/jpeg，故当前恒不出现）。 -->
       <a-modal
@@ -326,14 +359,19 @@
 </template>
 
 <script>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, useId } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import {
   getSensitiveImageEntries,
   getSensitiveImageQuota,
@@ -348,11 +386,16 @@ import {
   SENSITIVE_IMAGE_TAB_QUOTA,
   SENSITIVE_IMAGE_TAB_RECORDS,
   SENSITIVE_IMAGE_TABS,
+  SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+  SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS,
   buildDetectPayload,
   buildEntryQuery,
   buildGifControllerOptions,
+  buildSensitiveImageChannelPayload,
   createGifPlaybackController,
   describeDetectOutcome,
+  describeSensitiveImageTransferMode,
+  normalizeSensitiveImageChannelConfig,
   presentImageDetectionError,
   projectDetectResponse,
   readPositiveInt,
@@ -360,6 +403,7 @@ import {
   summarizeQuota,
 } from './sensitiveImageHelpers.mjs'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
 const STATUS_LABELS = { pending: '检测中', clean: '正常', sensitive: '敏感', error: '检测失败' }
@@ -370,7 +414,7 @@ const emptyDetectForm = () => ({ imageSha256: '', ticketId: '' })
 
 export default {
   name: 'SensitiveImagePage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, AdminDataTransfer },
+  components: { ConsolePageHeading, ConsolePageTabs, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, AdminDataTransfer },
   setup() {
     const route = useRoute()
     const prefix = 'sensitive-image-' + useId()
@@ -381,8 +425,22 @@ export default {
     // 常量暴露给模板（避免模板里写字面量导致与 helper 定义漂移）。
     const QUOTA_TAB = SENSITIVE_IMAGE_TAB_QUOTA
     const tabs = SENSITIVE_IMAGE_TABS
+    const { activeTab: pageTab, setActiveTab: setPageTab } = useQuerySyncedTab({
+      validTabs: [SENSITIVE_IMAGE_TAB_RECORDS, SENSITIVE_IMAGE_TAB_QUOTA, 'settings'],
+      defaultTab: SENSITIVE_IMAGE_TAB_RECORDS,
+    })
+    const pageTabs = [
+      { key: SENSITIVE_IMAGE_TAB_RECORDS, label: '全部检测记录' },
+      { key: SENSITIVE_IMAGE_TAB_QUOTA, label: '未得出结论' },
+      { key: 'settings', label: '配置与手动重检' },
+    ]
 
-    const activeTab = ref(SENSITIVE_IMAGE_TAB_RECORDS)
+    const activeTab = ref(pageTab.value === SENSITIVE_IMAGE_TAB_QUOTA ? SENSITIVE_IMAGE_TAB_QUOTA : SENSITIVE_IMAGE_TAB_RECORDS)
+    watch(pageTab, (next) => {
+      if (next === SENSITIVE_IMAGE_TAB_RECORDS || next === SENSITIVE_IMAGE_TAB_QUOTA) {
+        activeTab.value = next
+      }
+    })
     const quotaStatusOptions = SENSITIVE_IMAGE_QUOTA_TAB_STATUS_OPTIONS
     const quotaStatus = ref(SENSITIVE_IMAGE_QUOTA_TAB_STATUS)
 
@@ -396,6 +454,18 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'SensitiveImage:quota',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: quotaPagination,
+      defaultPageSize: 20,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'SensitiveImage:records',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: recordPagination,
+      defaultPageSize: 20,
     })
 
     // 两套独立数据与加载态：切 Tab 不会互相覆盖。
@@ -568,25 +638,36 @@ export default {
       }
     }
 
-    // ── 请求域名（url 模式）读取与保存 ──────────────────────────────
+    // ── 送检通道与请求域名（仅 file / file 优先 / 仅 url） ───────────
     //
     // 与额度并列但**独立成一组状态**：它们改的是「送检走哪条通道」，
-    // 与额度是两件事，共用一个错误变量会让「保存额度失败」出现在域名面板上。
-    const requestBaseURLState = reactive({ requestBaseUrl: '', urlMode: false, directMaxBytes: 0 })
+    // 与额度是两件事，共用一个错误变量会让「保存额度失败」出现在通道面板上。
+    const transferModeOptions = SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS
+    const requestBaseURLState = reactive({
+      requestBaseUrl: '',
+      transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+      urlMode: false,
+      directMaxBytes: 0,
+    })
     const requestBaseURLDraft = ref('')
+    const transferModeDraft = ref(SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY)
     const loadingRequestBaseURL = ref(false)
     const savingRequestBaseURL = ref(false)
     const requestBaseURLError = ref('')
     const requestBaseURLSaveError = ref('')
     const requestBaseURLMode = computed(() => requestBaseURLState.urlMode === true)
+    const currentTransferModeText = computed(() => describeSensitiveImageTransferMode(requestBaseURLState, formatBytes))
 
     // formatBytes 复用页面顶部已有的那个（同一文件里重名会直接编译失败）。
 
     const applyRequestBaseURL = source => {
-      requestBaseURLState.requestBaseUrl = String(source?.requestBaseUrl ?? '')
-      requestBaseURLState.urlMode = source?.urlMode === true
-      requestBaseURLState.directMaxBytes = Number(source?.directMaxBytes) || 0
-      requestBaseURLDraft.value = requestBaseURLState.requestBaseUrl
+      const normalized = normalizeSensitiveImageChannelConfig(source)
+      requestBaseURLState.requestBaseUrl = normalized.requestBaseUrl
+      requestBaseURLState.transferMode = normalized.transferMode
+      requestBaseURLState.urlMode = normalized.urlMode
+      requestBaseURLState.directMaxBytes = normalized.directMaxBytes
+      requestBaseURLDraft.value = normalized.requestBaseUrl
+      transferModeDraft.value = normalized.transferMode
     }
 
     const loadRequestBaseURL = async () => {
@@ -597,13 +678,13 @@ export default {
         const res = await getSensitiveImageRequestBaseURL()
         if (!canManage()) return false
         if (res?.status !== 200 || !res?.data || typeof res.data !== 'object') {
-          requestBaseURLError.value = String(res?.message || '').trim() || '读取请求域名配置失败'
+          requestBaseURLError.value = String(res?.message || '').trim() || '读取送检通道配置失败'
           return false
         }
         applyRequestBaseURL(res.data)
         return true
       } catch (error) {
-        requestBaseURLError.value = String(error?.message || '').trim() || '读取请求域名配置失败'
+        requestBaseURLError.value = String(error?.message || '').trim() || '读取送检通道配置失败'
         return false
       } finally {
         if (canManage()) loadingRequestBaseURL.value = false
@@ -613,31 +694,40 @@ export default {
     const setRequestBaseURLDraft = value => {
       if (!canManage() || savingRequestBaseURL.value) return
       requestBaseURLDraft.value = String(value ?? '')
+      requestBaseURLSaveError.value = ''
     }
 
-    // 保存：空串是合法输入（= 关闭 url 模式回到 file 直传），所以不做「非空才提交」的判断。
+    const setTransferModeDraft = value => {
+      if (!canManage() || savingRequestBaseURL.value) return
+      transferModeDraft.value = String(value ?? SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY)
+      requestBaseURLSaveError.value = ''
+    }
+
     const saveRequestBaseURL = async () => {
       if (!canManage() || savingRequestBaseURL.value) return
-      const next = String(requestBaseURLDraft.value ?? '').trim()
-      if (next === requestBaseURLState.requestBaseUrl) {
-        requestBaseURLSaveError.value = '没有需要保存的改动'
+      const built = buildSensitiveImageChannelPayload(
+        { transferMode: transferModeDraft.value, requestBaseUrl: requestBaseURLDraft.value },
+        requestBaseURLState,
+      )
+      if (built.error) {
+        requestBaseURLSaveError.value = built.error
         return
       }
       savingRequestBaseURL.value = true
       requestBaseURLSaveError.value = ''
       try {
-        const res = await updateSensitiveImageRequestBaseURL(next)
+        const res = await updateSensitiveImageRequestBaseURL(built.payload)
         if (!canManage()) return
         if (res?.status !== 200) {
           requestBaseURLSaveError.value = String(res?.data?.message || res?.message || '').trim()
-            || '保存请求域名失败'
+            || '保存送检通道配置失败'
           return
         }
         // 以后端回传为准：后端会做规范化（去末尾斜杠），本地猜的结果可能不一样。
         applyRequestBaseURL(res.data)
-        message.success(requestBaseURLMode.value ? '已切换到 url 模式' : '已切回 file 直传')
+        message.success(`已保存：${describeSensitiveImageTransferMode(requestBaseURLState, formatBytes)}`)
       } catch (error) {
-        if (canManage()) requestBaseURLSaveError.value = String(error?.message || '').trim() || '保存请求域名失败'
+        if (canManage()) requestBaseURLSaveError.value = String(error?.message || '').trim() || '保存送检通道配置失败'
       } finally {
         if (canManage()) savingRequestBaseURL.value = false
       }
@@ -646,6 +736,7 @@ export default {
     const clearRequestBaseURL = async () => {
       if (!canManage() || savingRequestBaseURL.value) return
       requestBaseURLDraft.value = ''
+      transferModeDraft.value = SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY
       await saveRequestBaseURL()
     }
 
@@ -798,6 +889,7 @@ export default {
       if (!sha) return
       detectForm.imageSha256 = sha
       detectForm.ticketId = ''
+      setPageTab('settings')
       return runDetect()
     }
 
@@ -883,8 +975,26 @@ export default {
       gifController = null
     })
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'SensitiveImage', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'SensitiveImage', columns, scope: tablePrefScope,
+      requiredKeys: ['imageSha256', 'status', 'action'], pinnedEndKeys: ['action'],
+    })
+
     return {
       fieldId, canManage, busy, tabs, QUOTA_TAB,
+      pageTab, pageTabs, setPageTab,
+      tableDensity, setTableDensity,
+      visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       activeTab, quotaStatus, quotaStatusOptions, setQuotaStatus,
       quotaPagination, recordPagination,
       currentRows, currentLoading, currentError, currentPagination,
@@ -892,9 +1002,10 @@ export default {
       columns,
       quota, loadingQuota, savingQuota, quotaError, quotaSaveError, quotaDraft,
       setQuotaDraft, saveQuota, loadQuota,
-      requestBaseURLState, requestBaseURLDraft, requestBaseURLMode,
+      transferModeOptions, requestBaseURLState, requestBaseURLDraft, transferModeDraft,
+      requestBaseURLMode, currentTransferModeText, savingRequestBaseURL,
       requestBaseURLError, requestBaseURLSaveError,
-      setRequestBaseURLDraft, saveRequestBaseURL, clearRequestBaseURL, loadRequestBaseURL,
+      setRequestBaseURLDraft, setTransferModeDraft, saveRequestBaseURL, clearRequestBaseURL, loadRequestBaseURL,
       detectForm, detecting, detectError, detectErrorCode, detectDiagnosticId, detectOutcome, detectOutcomeText,
       setDetectField, runDetect, detectRecord,
       gifPreview, gifFrameHint, openGifPreview, closeGifPreview,

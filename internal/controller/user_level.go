@@ -166,8 +166,9 @@ func classifyUserLevelError(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, service.ErrRechargePromotionTierThresholdConflict),
 		errors.Is(err, service.ErrRechargePromotionTierThresholdInvalid),
-		errors.Is(err, service.ErrRechargePromotionTierDuplicateThreshold):
-		// 冲突/非法档位是**管理员可修正的输入错误**，必须是 400 而不是 500，
+		errors.Is(err, service.ErrRechargePromotionTierDuplicateThreshold),
+		errors.Is(err, service.ErrInvalidRechargeQuickAmountsConfig):
+		// 冲突/非法档位与快捷金额配置是**管理员可修正的输入错误**，必须是 400 而不是 500，
 		// 否则前端会当成系统故障、不给管理员改的机会。
 		return http.StatusBadRequest
 	}
@@ -260,5 +261,51 @@ func RechargePromotionTierPreview(c *gin.Context) {
 		"threshold": tier.Threshold,
 		"rate":      tier.Rate,
 		"gift":      gift,
+	})
+}
+
+// ─────────────────────── 充值快捷金额与赠送标签 ───────────────────────
+
+// RechargeQuickAmountsGet 返回充值快捷金额配置以及联动当前赠送档位后的展示项。
+//
+//	GET /api/admin/recharge-quick-amounts
+func RechargeQuickAmountsGet(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+	db := userLevelDB(c)
+	config := service.GetRechargeQuickAmountsConfigWithDB(db)
+	options, tiers := service.GetRechargeQuickAmountOptionsWithDB(db)
+	c.JSON(http.StatusOK, gin.H{
+		"config":  config,
+		"options": options,
+		"tiers":   tiers,
+	})
+}
+
+// RechargeQuickAmountsSave 保存充值快捷金额与右上角赠送标签配置。
+//
+//	PUT /api/admin/recharge-quick-amounts
+func RechargeQuickAmountsSave(c *gin.Context) {
+	if !requireAdmin(c) {
+		return
+	}
+	var input service.RechargeQuickAmountsConfig
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "快捷金额参数错误"})
+		return
+	}
+	db := userLevelDB(c)
+	saved, err := service.SaveRechargeQuickAmountsConfigWithDB(db, input)
+	if err != nil {
+		writeUserLevelFailure(c, err, "保存快捷金额配置失败")
+		return
+	}
+	tiers := service.RechargePromotionTiersWithDB(db)
+	options := service.BuildRechargeQuickAmountOptions(saved, tiers)
+	c.JSON(http.StatusOK, gin.H{
+		"config":  saved,
+		"options": options,
+		"tiers":   tiers,
 	})
 }

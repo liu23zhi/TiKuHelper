@@ -25,6 +25,13 @@ test('real alert shows only validated server ID and fixed copy; never auto retri
  node('retry-request').click();await settle()
  assert.equal(wrapper.emitted('retry').length,1)
 })
+test('fallback text appears once and distinct recovery advice is retained',async()=>{
+ fixture({failure:{status:400}});await settle()
+ const details=()=>wrapper.findAll('.ant-alert-description p').map(p=>p.text())
+ assert.deepEqual(details(),['读取列表失败'])
+ await wrapper.setProps({failure:failure(403)})
+ assert.deepEqual(details(),['读取列表失败','请确认账号权限后再操作。'])
+})
 test('Vue proxy is unwrapped for WeakMap metadata, without changing the enumerable payload',async()=>{
  const source=failure();clip();fixture({failure:reactive(source)});await settle()
  assert.equal(wrapper.get('[data-request-diagnostic]').text(),ID)

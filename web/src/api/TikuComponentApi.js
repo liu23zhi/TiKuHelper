@@ -559,21 +559,23 @@ export function getLogSensitiveOriginal(id, signal) {
   })
 }
 
-export function getBillingRecords(params) {
+export function getBillingRecords(params, options) {
   return request({
     errorFeedback: 'local',
     url: `/api/billing-records`,
     method: 'get',
-    params
+    signal: options?.signal,
+    params: options?.includeSummary === false ? { ...params, includeSummary: false } : params
   })
 }
 
-export function getBillingRecordsSummary(params) {
+export function getBillingRecordsSummary(params, signal) {
   return request({
     errorFeedback: 'local',
     url: `/api/billing-records/summary`,
     method: 'get',
-    params
+    params,
+    signal
   })
 }
 
@@ -824,13 +826,18 @@ export function resetAIModelPrices() {
   })
 }
 
-export function getAccessTokens(params = {}) {
+export function getAccessTokens(params = {}, signal) {
   return request({
     errorFeedback: 'local',
     url: `/api/access-tokens`,
     method: 'get',
-    params
+    params,
+    signal
   })
+}
+
+export function getAccessTokensSummary(params = {}, signal) {
+  return request({ errorFeedback: 'local', url: '/api/access-tokens/summary', method: 'get', params, signal })
 }
 
 export function createAccessToken(data) {
@@ -861,13 +868,18 @@ export function deleteAccessToken(data) {
 
 // Script management is available to every authenticated user. The backend
 // applies the owner/admin scope; the UI only uses `scope=all` for admins.
-export function getScripts(params = {}) {
+export function getScripts(params = {}, signal) {
   return request({
     errorFeedback: 'local',
     url: `/api/scripts`,
     method: 'get',
     params,
+    signal
   })
+}
+
+export function getScriptsSummary(params = {}, signal) {
+  return request({ errorFeedback: 'local', url: '/api/scripts/summary', method: 'get', params, signal })
 }
 
 export function getScriptCreationAgreement() {
@@ -885,9 +897,12 @@ export function createScript(data, idempotencyKey) {
   })
 }
 
-export function updateScript(data) {
+export function updateScript(data, idempotencyKey, adminScope = false) {
+  if (data.renewal && !idempotencyKey) throw new TypeError('缺少脚本续用请求编号')
   return request({
     errorFeedback: 'local',
+    ...(data.renewal ? { retryPolicy: 'single', headers: { 'Idempotency-Key': idempotencyKey } } : {}),
+    ...(data.renewal && adminScope ? { params: { scope: 'all' } } : {}),
     url: `/api/scripts/${data.id}`,
     method: 'put',
     data,
@@ -924,7 +939,8 @@ export function deleteScript(data) {
 
 // 远程自毁（2026-12-06）：销毁「使用该脚本 URL 激活的客户端」。
 // 注意语义：服务端只下发指令，删除发生在客户端下一次心跳 —— 回执里的
-// destroyed 是「被下达指令的客户端数」，不是「已删除数」。
+// destroyed 是本次「被转入待处理状态的客户端数」，pending 是仍待客户端处理的
+// 请求数；二者都不是「已删除数」。客户端只接受激活时绑定源上的有效指令。
 export function destroyScriptClients(id) {
   return request({ errorFeedback: 'local', retryPolicy: 'single', url: `/api/scripts/${id}/destroy-clients`, method: 'post' })
 }

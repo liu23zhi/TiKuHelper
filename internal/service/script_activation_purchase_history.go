@@ -59,7 +59,7 @@ func ListScriptActivationCodePurchasesWithDB(db *gorm.DB, userID int32, signingK
 		item := ScriptActivationCodePurchaseRecord{
 			EntitlementID: row.ID, Price: row.PurchasePrice, CreatedAt: row.CreatedAt, Status: entity.ScriptActivationCodeStatusUnused,
 		}
-		if row.ScriptID != nil {
+		if row.ScriptID != nil || scriptActivationSpent(row) {
 			item.Status = entity.ScriptActivationCodeStatusUsed
 			item.RedeemedAt = row.RedeemedAt
 			item.ScriptBoundAt = row.ScriptBoundAt

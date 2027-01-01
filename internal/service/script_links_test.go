@@ -31,7 +31,7 @@ func TestScriptReissueActiveLegacyLauncherKeepsAuthorization(t *testing.T) {
 	}
 	if after.LongAddressID != seed.LongAddressID || grant.Address == before.Address || grant.Address != after.DownloadURL ||
 		!strings.HasPrefix(after.Command, "powershell -c ") || !strings.Contains(after.Command, grant.Address) ||
-		after.HTACommand != "mshta "+grant.Address+ScriptHTAPayloadSuffix ||
+		after.HTACommand != "mshta "+grant.Address ||
 		grant.Command != after.Command || grant.HTACommand != after.HTACommand {
 		t.Fatal("replacement must deliver both variants for the new launcher and preserve the read-only status link")
 	}

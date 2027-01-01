@@ -243,7 +243,7 @@ var searchAIAnswer = func(resolved resolvedSearchRequestContext, req model.Searc
 		MaxAIWebReads:         resolved.AIConfig.MaxAIWebReads,
 		SearchTool:            service.BuildUAPISearchToolWithDB(toolDB),
 		TikuSearchTool:        service.BuildAITikuChannels(toolDB, resolved.Channels),
-		OCRCacheProvider:      service.BuildCachedUAPIImageOCRProviderWithDB(toolDB),
+		OCRCacheProvider:      resolved.AIConfig.BuildAnswerOCRProvider(toolDB),
 		OCRAPI:                "https://uapis.cn/api/v1/image/ocr",
 		ContextCompression:    service.BuildAIContextCompressionConfigWithDB(toolDB, resolved.AIConfig),
 		RequestID:             resolved.RequestID,
@@ -334,6 +334,15 @@ func executeSearch(c *gin.Context) {
 	// Keep admitted shared work within its task budget; one HTTP observer
 	// disappearing does not select a new cancellation policy.
 	resolved := resolveResult
+	if !admitQuestionImages(c, req.QuestionEvidence, resolved.UserID, resolved.ScriptID) {
+		return
+	}
+	if req.QuestionEvidence.UsesInlineImages() {
+		safe := req
+		safe.QuestionEvidence = req.QuestionEvidence.WithoutImageData()
+		data, _ := json.Marshal(safe)
+		rawBody = string(data)
+	}
 	req.RequestID = strings.TrimSpace(resolved.RequestID)
 	req.DeepThinking = resolved.ScriptBilling.resolveDeepThinking(req.DeepThinking)
 
@@ -519,7 +528,7 @@ func executeSearch(c *gin.Context) {
 		if channel, ok := resolved.channel(source); ok && channel.Template != nil {
 			source = channel.ProviderLabel
 		}
-		if collected := middleware.CollectAnswer(resp, req.CourseName, req.Extra, source); collected.ID > 0 {
+		if collected := middleware.CollectAnswer(imageCollectionResponse(resp, req), req.CourseName, req.Extra, source); collected.ID > 0 {
 			backfillSearchAuditLocalQuestionID(resolved, collected.ID)
 		}
 	}
@@ -874,7 +883,7 @@ func buildSearchUnauthorizedResponse(c *gin.Context, err error, rawBody string) 
 			UserAgent:     c.GetHeader("User-Agent"),
 			ClientIP:      c.ClientIP(),
 			Authorization: maskAuthorizationHeader(c.GetHeader("Authorization")),
-			Body:          sanitizeSearchUnauthorizedBody(rawBody),
+			Body:          sanitizeSearchUnauthorizedBody(imageSafeSearchBody(rawBody)),
 		},
 	}
 }
@@ -1347,7 +1356,10 @@ func appendAIToolBillingCharges(charges []searchBillingCharge, db *gorm.DB, req 
 		})
 	}
 
-	ocrPrice := service.GetImageOCRPricePerCallWithDB(db)
+	var ocrPrice float64
+	if len(usage.OCRCalls) > 0 {
+		ocrPrice = service.GetImageOCRPricePerCallWithDB(db)
+	}
 	for index, call := range usage.OCRCalls {
 		if strings.TrimSpace(call.Status) != "success" {
 			continue
@@ -1585,7 +1597,7 @@ func resolveCompletedAIBillingCharge(db *gorm.DB, resolved resolvedSearchRequest
 	cacheWriteTokens := usage.CacheWriteTokens
 	outputTokens := usage.OutputTokens
 	totalTokens := usage.TotalTokens
-	if len(usage.ModelCalls) > 0 && (stageSettings.Enabled || (inputTokens == 0 && outputTokens == 0 && totalTokens == 0)) {
+	if len(usage.ModelCalls) > 0 && (stageSettings.EffectiveStrategy() != service.AIBillingStrategyDisabled || (inputTokens == 0 && outputTokens == 0 && totalTokens == 0)) {
 		inputTokens, cachedInputTokens, cacheWriteTokens, outputTokens, totalTokens = sumAIModelCallUsage(usage.ModelCalls)
 		snapshotUsage.InputTokens = inputTokens
 		snapshotUsage.CachedInputTokens = cachedInputTokens
@@ -1662,8 +1674,10 @@ func buildUnpricedAIModelBillingSnapshot(resolved resolvedSearchRequestContext, 
 }
 
 func appendAIStagedBillingSnapshot(snapshot string, settings service.AIStagedTokenBillingSettings, billing aiStagedTokenBillingResult, baseAmount float64, amount float64, matched bool) string {
+	strategy := settings.EffectiveStrategy()
 	parts := []string{
-		fmt.Sprintf("stageBillingEnabled=%t", settings.Enabled),
+		"aiBillingStrategy=" + strategy,
+		fmt.Sprintf("stageBillingEnabled=%t", strategy == service.AIBillingStrategyStaged),
 		fmt.Sprintf("stageBillingSmooth=%t", settings.SmoothFactor),
 		"stageBillingMode=" + aiStagedTokenBillingMode(settings),
 		fmt.Sprintf("stageBillingPriceMatched=%t", matched),
@@ -1671,6 +1685,16 @@ func appendAIStagedBillingSnapshot(snapshot string, settings service.AIStagedTok
 		fmt.Sprintf("stageBillingBaseAmount=%.6f", baseAmount),
 		fmt.Sprintf("stageBillingFinalAmount=%.6f", amount),
 		"stageBillingMultipliers=" + url.QueryEscape(formatAIStagedBillingMultiplierSummary(billing)),
+	}
+	if strategy == service.AIBillingStrategyProgressive {
+		normalized, err := service.NormalizeAIProgressiveBillingConfig(settings.Progressive)
+		if err != nil {
+			normalized = service.DefaultAIProgressiveBillingConfig()
+		}
+		parts = append(parts,
+			fmt.Sprintf("progressiveMinFee=%.6f", normalized.MinFee),
+			"progressiveTiers="+url.QueryEscape(formatAIProgressiveTiersSnapshot(normalized)),
+		)
 	}
 	for index, call := range billing.Calls {
 		if index >= 20 {
@@ -1692,6 +1716,13 @@ func appendAIStagedBillingSnapshot(snapshot string, settings service.AIStagedTok
 			fmt.Sprintf("totalTokens=%d", call.TotalTokens),
 			fmt.Sprintf("baseAmount=%.6f", call.BaseAmount),
 			fmt.Sprintf("amount=%.6f", call.Amount),
+		}
+		if call.Applicable && call.BillingMode == service.AIBillingStrategyProgressive {
+			callParts = append(callParts,
+				"billingMode="+service.AIBillingStrategyProgressive,
+				fmt.Sprintf("minFee=%.6f", call.MinFee),
+				fmt.Sprintf("progressiveAmount=%.6f", call.ProgressiveAmount),
+			)
 		}
 		if call.Applicable {
 			callParts = append(callParts,
@@ -1881,7 +1912,7 @@ func resolveLocalSearchMatchRows(db *gorm.DB, req model.SearchRequest) []localSe
 
 	// hash 公式集中在 pkg/util.BuildTikuHashCandidates：返回「当前公式 + 旧 plat 公式 +
 	// 更早的未格式化题面变体」，保证公式切换与灰度共存期间已有题库不会失联。
-	hashCandidates := util.BuildTikuHashCandidates(req.Question, req.Options, req.Type)
+	hashCandidates := util.BuildTikuHashCandidates(req.ImageLookupQuestion(req.Question), req.Options, req.Type)
 
 	rows := make([]localSearchMatchRow, 0)
 	// ⚠️ 这是裸表查询（Table + 目标结构体不是 entity.Tiku），

@@ -11,8 +11,13 @@
     :wrap-props="{ 'aria-modal': true }"
   >
     <div class="firmware-modal">
+      <aside class="firmware-maintenance" aria-label="独立心跳设备">
+        <a href="/firmware/ch552-webhid/flash.html" target="_blank" rel="noopener noreferrer"
+          aria-label="CH552 WebHID 维护台（新标签页打开）">CH552 WebHID 维护台 <span aria-hidden="true">↗</span></a>
+        <p class="firmware-hint">维护台仅适用于新版独立心跳验证设备，无键盘功能。v1 键盘请继续使用下方配置，两类固件不能混用。</p>
+      </aside>
       <p class="firmware-lead">
-        辅助设备是 CH552 HID 键盘。本页通过 WebHID 写入当前配置；写入后重新插拔设备，设备下次上电时执行所选动作。
+        CH552 HID 键盘通过 WebHID 写入当前配置。写入后重新插拔设备，设备下次上电时执行所选动作。
         默认网页模式会通过 Windows 的 Win+R 打开
         <code>{{ defaultUrl }}</code>。
       </p>
@@ -55,12 +60,13 @@
           id="firmware-script-select"
           class="firmware-select"
           :value="selectedScriptId"
-          :disabled="busy || bundleLoading || !eligibleScripts.length"
+          :disabled="busy || listBusy || bundleLoading || !eligibleScripts.length"
           @change="changeScript($event.target.value)"
         >
           <option v-if="!eligibleScripts.length" value="">当前没有可写入的长命令</option>
           <option v-for="script in eligibleScripts" :key="script.id" :value="String(script.id)">{{ script.name }}</option>
         </select>
+        <ConsolePageControls label="固件脚本分页" :page="page" :has-next="hasNext" :busy="busy || listBusy" @change="$emit('changePage', $event)" />
 
         <div class="firmware-field-label">长命令格式</div>
         <div class="firmware-format" role="radiogroup" aria-label="长命令格式">
@@ -174,12 +180,16 @@ import { loadFirmwareBundle } from '@/utils/hidFirmwareBundle.mjs'
 import { requestKeyboardUpdater, writeKeyboardRecord } from '@/utils/hidKeyboardUpdater.mjs'
 import { downloadFirmwareImage } from '@/utils/firmwareDownload.mjs'
 import { isPlaintextHTACommand } from '@/utils/scriptManagementHelpers.mjs'
+import ConsolePageControls from '@/components/ConsolePageControls.vue'
 
 const props = defineProps({
   open: Boolean,
   scripts: { type: Array, default: () => [] },
+  page: { type: Number, default: 1 },
+  hasNext: Boolean,
+  listBusy: Boolean,
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'changePage'])
 
 const PHASE_LABEL = Object.freeze({
   begin: '正在写入配置',
@@ -231,8 +241,9 @@ const browserMessage = computed(() => {
   if (!navigator.hid) return '当前浏览器没有 WebHID，请使用桌面版 Chrome 或 Edge'
   return ''
 })
-const canStart = computed(() => !busy.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value)
-const canDownload = computed(() => !busy.value && !bundleLoading.value && Boolean(bundle.value) && !commandError.value)
+const scriptPageLoading = computed(() => mode.value === 'script' && props.listBusy)
+const canStart = computed(() => !busy.value && !scriptPageLoading.value && !completed.value && !bundleLoading.value && Boolean(bundle.value) && !browserMessage.value && !commandError.value)
+const canDownload = computed(() => !busy.value && !scriptPageLoading.value && !bundleLoading.value && Boolean(bundle.value) && !commandError.value)
 const primaryLabel = computed(() => {
   if (completed.value) return '已完成'
   if (phase.value === 'connecting') return '正在连接辅助设备…'
@@ -432,6 +443,8 @@ watch(() => props.scripts, () => {
 
 <style scoped>
 .firmware-modal { display: grid; gap: 12px; min-width: 0; }
+.firmware-maintenance { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; background: var(--surface-subtle); border-radius: var(--radius-control); }
+.firmware-maintenance a { justify-self: start; color: var(--primary); font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
 .firmware-lead, .firmware-hint { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.7; }
 .firmware-field-label { margin-top: 2px; font-size: 13px; font-weight: 600; color: var(--text); }
 .firmware-mode, .firmware-format { display: flex; flex-wrap: wrap; gap: 8px; }

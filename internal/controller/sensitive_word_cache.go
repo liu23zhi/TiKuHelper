@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -48,6 +49,7 @@ func sensitiveWordCacheListQuery(c *gin.Context) (service.SensitiveWordCacheList
 		State:       c.Query("state"),
 		CheckedFrom: c.Query("checkedFrom"),
 		CheckedTo:   c.Query("checkedTo"),
+		SkipStates:  c.Query("includeStates") == "false",
 	}
 	page, pageErr := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, pageSizeErr := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
@@ -60,7 +62,7 @@ func sensitiveWordCacheListQuery(c *gin.Context) (service.SensitiveWordCacheList
 
 // SensitiveWordCacheList 返回敏感词检测记录列表。
 //
-//	GET /adapter-service/admin/sensitive-word-cache?state=hit|clean|failed&page=1&pageSize=20
+//	GET /api/admin/sensitive-word-cache?state=hit|clean|failed&page=1&pageSize=20
 //
 // 判据 ①：能按「命中 / 未命中 / 失败」三态筛选（state 参数）。
 // 判据 ②：`MaskedText` 可看、**原文不可看** —— 缓存表按设计不存原文
@@ -80,12 +82,16 @@ func SensitiveWordCacheList(c *gin.Context) {
 		writeSensitiveWordCacheFailure(c, err, "获取敏感词检测记录失败")
 		return
 	}
+	if filters.SkipStates {
+		c.JSON(http.StatusOK, gin.H{"data": result.Data, "page": result.Page, "pageSize": result.PageSize, "total": result.Total})
+		return
+	}
 	c.JSON(http.StatusOK, result)
 }
 
 // SensitiveWordCacheStatus 返回三态计数与最近一次检测时间。
 //
-//	GET /adapter-service/admin/sensitive-word-cache/status
+//	GET /api/admin/sensitive-word-cache/status
 func SensitiveWordCacheStatus(c *gin.Context) {
 	if !requireAdmin(c) {
 		return
@@ -100,12 +106,17 @@ func SensitiveWordCacheStatus(c *gin.Context) {
 
 // writeSensitiveWordCacheFailure 把 service 层错误映射成 HTTP 响应。
 //
-// 筛选参数非法返回 400（管理员能自己改对），其余 500（系统故障）。
-// 不能把 400 混成 500 —— 那会让管理员以为系统坏了而不去改筛选条件。
+// Invalid filters are 400. A failed optional read is 503 and never includes
+// database, request parameter, provider, or cached record contents.
 func writeSensitiveWordCacheFailure(c *gin.Context, err error, fallback string) {
 	if errors.Is(err, service.ErrSensitiveWordCacheFilterInvalid) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
-	c.JSON(http.StatusInternalServerError, gin.H{"message": fallback})
+	code, message := "sensitive_word_cache_unavailable", fallback
+	if errors.Is(err, service.ErrSensitiveWordCacheSchema) {
+		code, message = "sensitive_word_cache_schema_unavailable", "敏感词检测记录的数据表未就绪"
+	}
+	logger.SysWarn("读取敏感词检测缓存失败 code=" + code + " stage=" + service.SensitiveWordCacheFailureStage(err) + " requestId=" + c.GetString("transport_request_id"))
+	c.JSON(http.StatusServiceUnavailable, gin.H{"message": message, "code": code})
 }

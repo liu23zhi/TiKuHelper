@@ -47,7 +47,7 @@
         </div>
       </ConsoleSummaryGrid>
 
-      <a-tabs v-model:activeKey="activeTab" class="blacklist-tabs">
+      <a-tabs :active-key="activeTab" class="blacklist-tabs" @change="setActiveTab">
         <a-tab-pane key="entries" tab="黑名单规则">
           <ConsolePanel title="筛选" description="关键词只匹配脱敏值与拉黑原因，不匹配规则原文。">
             <a-form layout="inline" class="filter-form" :on-finish="reloadEntries">
@@ -103,15 +103,33 @@
           </ConsolePanel>
 
           <ConsolePanel title="规则列表" :description="entryScopeDescription">
+            <ConsoleTableToolbar
+              :density="tableDensity"
+              @update:density="setTableDensity"
+            >
+              <template #columns>
+                <TableColumnSettings
+                  :model-value="entrySelectedColumnKeys"
+                  :options="entryColumnOptions"
+                  :has-custom-order="entryHasCustomOrder"
+                  :context-key="entryColumnScopeKey"
+                  @update:model-value="setEntrySelectedColumnKeys"
+                  @update:order="setEntryOrderedColumnKeys"
+                  @reset-order="resetEntryColumnOrder"
+                  @reset="resetEntryColumns"
+                />
+              </template>
+            </ConsoleTableToolbar>
             <ConsoleTableShell label="黑名单规则">
               <a-table
                 table-layout="fixed"
+                :size="tableDensity"
                 :data-source="entries"
-                :columns="entryColumns"
+                :columns="visibleEntryColumns"
                 :loading="loadingEntries"
                 :pagination="entryPagination"
                 row-key="id"
-                :scroll="{ x: sumTableColumnWidths(entryColumns) }"
+                :scroll="{ x: sumTableColumnWidths(visibleEntryColumns) }"
                 :locale="{ emptyText: entryEmptyText }"
                 @change="onEntryTableChange"
               >
@@ -206,16 +224,34 @@
           </ConsolePanel>
 
           <ConsolePanel title="命中列表" :description="hitScopeDescription">
+            <ConsoleTableToolbar
+              :density="tableDensity"
+              @update:density="setTableDensity"
+            >
+              <template #columns>
+                <TableColumnSettings
+                  :model-value="hitSelectedColumnKeys"
+                  :options="hitColumnOptions"
+                  :has-custom-order="hitHasCustomOrder"
+                  :context-key="hitColumnScopeKey"
+                  @update:model-value="setHitSelectedColumnKeys"
+                  @update:order="setHitOrderedColumnKeys"
+                  @reset-order="resetHitColumnOrder"
+                  @reset="resetHitColumns"
+                />
+              </template>
+            </ConsoleTableToolbar>
             <ConsoleTableShell label="黑名单命中记录">
               <a-table
                 table-layout="fixed"
+                :size="tableDensity"
                 class="hits-table"
                 :data-source="hits"
-                :columns="hitColumns"
+                :columns="visibleHitColumns"
                 :loading="loadingHits"
                 :pagination="hitPagination"
                 row-key="id"
-                :scroll="{ x: sumTableColumnWidths(hitColumns) }"
+                :scroll="{ x: sumTableColumnWidths(visibleHitColumns) }"
                 :locale="{ emptyText: hitEmptyText }"
                 @change="onHitTableChange"
               >
@@ -223,7 +259,7 @@
                   <span v-if="column.key === 'entryId'">{{ record.entryId ?? '-' }}</span>
                   <a-tag v-else-if="column.key === 'kind'" :color="kindColor(record.kind)">{{ kindLabel(record.kind) }}</a-tag>
                   <span v-else-if="column.key === 'valueMasked'" class="masked-cell">{{ record.valueMasked || '—' }}</span>
-                  <span v-else-if="column.key === 'clientIp'" class="masked-cell">{{ record.clientIp || '—' }}</span>
+                  <IpEntityCell v-else-if="column.key === 'clientIp'" :ip="record.clientIp" is-admin @filter="ip => { setHitFilter('clientIp', ip); reloadHits() }" />
                   <span v-else-if="column.key === 'path'" class="path-cell">{{ record.path || '—' }}</span>
                   <a-tag v-else-if="column.key === 'action'" :color="actionColor(record.action)">{{ actionLabel(record.action) }}</a-tag>
                   <span v-else-if="column.key === 'hitCount'" class="count-cell">{{ record.hitCount ?? 1 }}</span>
@@ -308,7 +344,12 @@ import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import IpEntityCell from '@/components/IpEntityCell.vue'
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import {
   createBlacklistEntry,
   deleteBlacklistEntry,
@@ -319,6 +360,7 @@ import {
   setBlacklistSwitch,
 } from '@/api/BlacklistApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
@@ -340,7 +382,7 @@ function readNonnegativeInt(value) {
 
 export default {
   name: 'BlacklistPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, AdminDataTransfer },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleSummaryGrid, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, IpEntityCell, AdminDataTransfer },
   setup() {
     const route = useRoute()
     const prefix = 'blacklist-' + useId()
@@ -348,7 +390,10 @@ export default {
     const mountedPath = route.path
     const { currentUser } = useCurrentUserDisplay()
 
-    const activeTab = ref('entries')
+    const { activeTab, setActiveTab } = useQuerySyncedTab({
+      validTabs: ['entries', 'hits'],
+      defaultTab: 'entries',
+    })
     const entries = ref([])
     const hits = ref([])
     const loadingEntries = ref(false)
@@ -384,6 +429,18 @@ export default {
       current: 1, pageSize: 20, total: 0,
       showSizeChanger: true, pageSizeOptions: ['10', '20', '50', '100'],
       showTotal: value => `共 ${value} 条`,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'Blacklist:entries',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: entryPagination,
+      defaultPageSize: 20,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'Blacklist:hits',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination: hitPagination,
+      defaultPageSize: 20,
     })
 
     let alive = true
@@ -893,8 +950,39 @@ export default {
       }
     }
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'Blacklist', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns: visibleEntryColumns, selectedKeys: entrySelectedColumnKeys, columnOptions: entryColumnOptions,
+      hasCustomOrder: entryHasCustomOrder, scopeKey: entryColumnScopeKey,
+      setSelectedKeys: setEntrySelectedColumnKeys, setOrderedKeys: setEntryOrderedColumnKeys,
+      resetColumnOrder: resetEntryColumnOrder, resetColumns: resetEntryColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'Blacklist:entries', columns: entryColumns, scope: tablePrefScope,
+      requiredKeys: ['kind', 'valueMasked', 'action'], pinnedEndKeys: ['action'],
+    })
+    const {
+      visibleColumns: visibleHitColumns, selectedKeys: hitSelectedColumnKeys, columnOptions: hitColumnOptions,
+      hasCustomOrder: hitHasCustomOrder, scopeKey: hitColumnScopeKey,
+      setSelectedKeys: setHitSelectedColumnKeys, setOrderedKeys: setHitOrderedColumnKeys,
+      resetColumnOrder: resetHitColumnOrder, resetColumns: resetHitColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'Blacklist:hits', columns: hitColumns, scope: tablePrefScope,
+      requiredKeys: ['kind', 'valueMasked', 'action'],
+    })
+
     onMounted(() => {
       mounted = true
+      const rawPrefillIp = Array.isArray(route.query?.prefillIp) ? route.query.prefillIp[0] : route.query?.prefillIp
+      const prefillIp = String(rawPrefillIp || '').trim()
+      if (prefillIp && canManage()) {
+        setActiveTab('entries')
+        openCreate()
+        draft.kind = 'ip'
+        draft.pattern = prefillIp
+      }
       if (canManage()) refreshPage()
     })
     onBeforeUnmount(() => {
@@ -904,7 +992,12 @@ export default {
     })
 
     return {
-      fieldId, canManage, activeTab,
+      fieldId, canManage, activeTab, setActiveTab,
+      tableDensity, setTableDensity,
+      visibleEntryColumns, entrySelectedColumnKeys, entryColumnOptions, entryHasCustomOrder, entryColumnScopeKey,
+      setEntrySelectedColumnKeys, setEntryOrderedColumnKeys, resetEntryColumnOrder, resetEntryColumns,
+      visibleHitColumns, hitSelectedColumnKeys, hitColumnOptions, hitHasCustomOrder, hitColumnScopeKey,
+      setHitSelectedColumnKeys, setHitOrderedColumnKeys, resetHitColumnOrder, resetHitColumns,
       blacklistEnabled, loadingSwitch, switchError, toggleSwitch, loadSwitch, refreshPage,
       entries, hits, loadingEntries, loadingHits, writing,
       hasLoadedEntries, hasLoadedHits, entriesTotal, hitsTotal,

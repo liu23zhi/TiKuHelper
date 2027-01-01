@@ -29,6 +29,9 @@ export function getSensitiveWordCacheEntries(params, feedback) {
     url: '/api/admin/sensitive-word-cache',
     method: 'get',
     params,
+    signal: feedback?.signal,
+    retryPolicy: 'single',
+    timeout: 20_000,
   }
   if (feedback?.errorFeedback === 'local') config.errorFeedback = 'local'
   return request(config)
@@ -38,6 +41,9 @@ export function getSensitiveWordCacheStatus(feedback) {
   const config = {
     url: '/api/admin/sensitive-word-cache/status',
     method: 'get',
+    signal: feedback?.signal,
+    retryPolicy: 'single',
+    timeout: 20_000,
   }
   if (feedback?.errorFeedback === 'local') config.errorFeedback = 'local'
   return request(config)

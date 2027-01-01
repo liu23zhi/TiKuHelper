@@ -225,8 +225,8 @@ func TestScriptEditPreservesLegacyLocatorAndAuthorizations(t *testing.T) {
 	if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"new.test/*"}}); err != nil {
 		t.Fatal(err)
 	}
-	if edited, err := UpdateUserScriptWithDB(db, admin, item.ID, UpdateUserScriptInput{Name: "new"}); err != nil || edited.Name != "new" || edited.Description != item.Description || edited.DownloadURL != "" || edited.Command != "" {
-		t.Fatalf("admin edit did not preserve old metadata or hide credentials: %v", err)
+	if edited, err := UpdateUserScriptWithDB(db, admin, item.ID, UpdateUserScriptInput{Name: "new"}); err != nil || edited.Name != "new" || edited.Description != item.Description || edited.DownloadURL != item.DownloadURL || edited.Command != long.Command || edited.ShortAuthorization == nil || edited.ShortAuthorization.Address != short.Address {
+		t.Fatalf("admin metadata edit changed a legacy address or grant: %v", err)
 	}
 	rows, err := ListUserScriptsWithDB(db, owner, false)
 	if err != nil || len(rows) != 1 {

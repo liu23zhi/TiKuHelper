@@ -1,10 +1,11 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { Modal } from 'ant-design-vue'
 
-export function useUnsavedDraft(formState, { focusTriggerAfterClose } = {}) {
+export function useUnsavedDraft(formState, { focusTriggerAfterClose, isExtraDirty } = {}) {
   const currentConfigSnapshot = computed(() => JSON.stringify(formState))
   const savedConfigSnapshot = ref(currentConfigSnapshot.value)
-  const hasUnsavedChanges = computed(() => savedConfigSnapshot.value === null || currentConfigSnapshot.value !== savedConfigSnapshot.value)
+  const hasUnsavedChanges = computed(() => savedConfigSnapshot.value === null ||
+    currentConfigSnapshot.value !== savedConfigSnapshot.value || isExtraDirty?.() === true)
   let ticket = null
   const settle = (owned, allow) => {
     if (ticket !== owned) return

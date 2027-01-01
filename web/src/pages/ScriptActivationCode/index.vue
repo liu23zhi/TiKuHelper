@@ -2,7 +2,7 @@
   <div class="console-page script-activation-code-page">
     <ConsolePageHeading
       title="脚本一次性激活码"
-      description="管理员预生成的一次性脚本激活码。列表只显示后 4 位；详情显示全码与兑换、创建和运行记录。兑换后 30 分钟未创建脚本可重新使用。"
+      description="管理员预生成的一次性脚本激活码。列表只显示后 4 位；详情显示全码与兑换、绑定和运行记录。兑换后 30 分钟内未绑定脚本可重新使用。"
     >
       <template #actions>
         <a-button :loading="loading" :disabled="!canManage() || loading || writing" @click="loadCodes">刷新</a-button>
@@ -91,23 +91,42 @@
 
         <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="page-alert" />
 
+        <ConsoleTableToolbar
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="selectedColumnKeys"
+              :options="columnOptions"
+              :has-custom-order="hasCustomColumnOrder"
+              :context-key="columnScopeKey"
+              @update:model-value="setSelectedColumnKeys"
+              @update:order="setOrderedColumnKeys"
+              @reset-order="resetColumnOrder"
+              @reset="resetColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
+
         <ConsoleTableShell label="激活码列表">
           <a-table
             table-layout="fixed"
-            :columns="columns"
+            :columns="visibleColumns"
             :data-source="codes"
             :loading="loading"
             :pagination="pagination"
-            size="small"
+            :size="tableDensity"
             row-key="id"
-            :scroll="{ x: tableScrollX }"
+            :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
             @change="handleTableChange"
           >
             <template #bodyCell="{ column, record }">
               <code v-if="column.key === 'codeMask'" class="code-mask" :title="masksCode(record) ? '仅显示后 4 位' : undefined">{{ record.codeMask }}</code>
               <a-tag v-else-if="column.key === 'status'" :color="statusMeta(record.status).color">{{ statusMeta(record.status).label }}</a-tag>
               <span v-else-if="column.key === 'remark'" class="remark-preview" :title="record.remark">{{ record.remark || '—' }}</span>
-              <span v-else-if="column.key === 'usedBy'">{{ record.usedBy ? formatAdminUserIdentity(record.usedByUsername, record.usedBy) : '—' }}</span>
+              <UserEntityLink v-else-if="column.key === 'usedBy' && record.usedBy" :user-id="record.usedBy" :username="record.usedByUsername" />
+              <span v-else-if="column.key === 'usedBy'">—</span>
               <span v-else-if="column.key === 'usedAt'">{{ formatTime(record.usedAt) || '未使用' }}</span>
               <span v-else-if="column.key === 'expiresAt'">{{ formatTime(record.expiresAt) || '永不过期' }}</span>
               <a-space v-else-if="column.key === 'actions'">
@@ -183,7 +202,12 @@ import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
 import { isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 import {
@@ -204,7 +228,7 @@ import {
 
 export default {
   name: 'ScriptActivationCodePage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell },
+  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, UserEntityLink },
   setup() {
     const route = useRoute()
     const { currentUser, captureUpdateGuard } = useCurrentUserDisplay()
@@ -259,7 +283,7 @@ export default {
     const statusOptions = [
       { label: '全部状态', value: '' },
       { label: '未使用', value: 'unused' },
-      { label: '已兑换，待创建', value: 'frozen' },
+      { label: '已兑换，待绑定', value: 'frozen' },
       { label: '已使用', value: 'used' },
       { label: '已禁用', value: 'disabled' },
       { label: '已过期', value: 'expired' },
@@ -276,11 +300,32 @@ export default {
     ]
     const tableScrollX = sumTableColumnWidths(columns)
 
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const pagePref = useTablePaginationPreferences({
+      pageKey: 'ScriptActivationCode', scope: tablePrefScope, defaultPageSize: 20,
+    })
+    filters.pageSize = pagePref.pageSize.value
+    watch(() => pagePref.pageSize.value, size => { filters.pageSize = size }, { flush: 'sync' })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'ScriptActivationCode', scope: tablePrefScope, defaultDensity: 'small',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'ScriptActivationCode', columns, scope: tablePrefScope,
+      requiredKeys: ['codeMask', 'status', 'actions'], pinnedEndKeys: ['actions'],
+    })
+
     const pagination = computed(() => ({
       current: filters.page,
       pageSize: filters.pageSize,
       total: total.value,
-      showSizeChanger: false,
+      showSizeChanger: true,
+      pageSizeOptions: ['10', '20', '50', '100'],
+      showTotal: v => `共 ${v} 条`,
     }))
 
     // 时间一律用原生 Date + toLocaleString 按上海时区渲染。
@@ -422,7 +467,9 @@ export default {
     }
 
     const handleTableChange = page => {
-      filters.page = page?.current || 1
+      const nextSize = Number(page?.pageSize) || filters.pageSize
+      filters.page = nextSize !== filters.pageSize ? 1 : (page?.current || 1)
+      filters.pageSize = pagePref.setPageSize(nextSize)
       loadCodes()
     }
 
@@ -432,7 +479,10 @@ export default {
 
     return {
       canManage, batchLimit, loading, writing, loadError, createError,
-      codes, total, createdCodes, createForm, filters, statusOptions, columns, tableScrollX,
+      codes, total, createdCodes, createForm, filters, statusOptions, columns, visibleColumns, tableScrollX,
+      tableDensity, setTableDensity, sumTableColumnWidths,
+      selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       pagination, detailOpen, detailLoading, detailError, detail, summary, timeline,
       loadCodes, searchCodes, submitCreate, openDetail, closeDetail, toggleDisabled,
       handleTableChange, formatTime, statusMeta, masksCode,

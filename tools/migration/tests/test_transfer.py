@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import closing, redirect_stderr
+from contextlib import closing, nullcontext, redirect_stderr
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -15,10 +15,19 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from migration import cli, legacy
-from migration.adapters import Blocked, Connection, Difference, connect
-from migration.adapters.catalog import Column, catalog, sqlite_destination
-from migration.schema import MANIFEST, manifest, storage_type, validate
-from migration.transfer import check_table, convert, migrate, next_id, preflight, rows
+from migration.adapters import Blocked, Connection, Database, Difference, connect
+from migration.adapters.catalog import (
+    OUTBOX_TABLE,
+    OUTBOX_TRIGGERS,
+    Column,
+    catalog,
+    mysql_grants,
+    mysql_has_privileges,
+    sqlite_destination,
+)
+from migration.outbox import check_target_permissions, create_queue, install_outbox, target_trigger_admin
+from migration.schema import MANIFEST, manifest, source_plan, storage_type, validate
+from migration.transfer import analyze_postgres_tables, check_table, compare, convert, migrate, next_id, preflight, rows
 
 
 class TransferTests(unittest.TestCase):
@@ -266,6 +275,15 @@ api:
             with self.assertRaises(Difference):
                 check_table(src, dest, table, table, 1, manifest()[table])
 
+    def test_sensitive_cache_index_keeps_the_shipped_order(self):
+        with connect(self.source, readonly=False) as db:
+            indexes = validate(db)["sensitive_word_cache"].indexes
+            self.assertEqual(indexes["idx_sensitive_word_cache_checked_hash"], (False, ("checked_at", "text_hash")))
+            db.run("DROP INDEX idx_sensitive_word_cache_checked_hash")
+            db.run("CREATE INDEX idx_sensitive_word_cache_checked_hash ON sensitive_word_cache (checked_at, text_hash DESC)")
+            with self.assertRaisesRegex(Blocked, "idx_sensitive_word_cache_checked_hash"):
+                validate(db)
+
     def test_index_state_excluded_and_user_triggers_refused(self):
         with connect(self.source, readonly=False) as db:
             db.run("CREATE TABLE tiku_index_changes(kind text,row_id int)")
@@ -298,6 +316,128 @@ api:
                 with self.assertRaisesRegex(Blocked, "触发器"):
                     validate(db)
 
+    def test_target_outbox_is_recreated_from_missing_partial_or_complete_source(self):
+        names = {t: t for t in manifest()}
+        for count in (None, 0, 1, 6):
+            with self.subTest(source_triggers=count):
+                source = self.database(f"source-{count}.db")
+                target = Connection("sqlite", str(self.dir / f"out-{count}.db"))
+                with connect(source, readonly=False) as db:
+                    if count is not None:
+                        create_queue(db, OUTBOX_TABLE)
+                        install_outbox(db, names, OUTBOX_TABLE)
+                        for name in list(OUTBOX_TRIGGERS)[count:]:
+                            db.run(f"DROP TRIGGER {name}")
+                        db.run("INSERT INTO tiku_index_changes(id,kind,row_id) VALUES(18000,'tiku',777)")
+                    db.run(
+                        "INSERT INTO system_settings(key,value) VALUES('tiku_index_namespace_v1','old'),"
+                        "('tiku_index_checkpoint_v1','old'),('tiku_index_rebuild_v1','old'),('jwt_secret','keep')"
+                    )
+                    db.run("INSERT INTO tiku(question,type,options,answer,hash) VALUES('existing',1,'[]','[]','q')")
+                    db.finish(commit=True)
+                before = Path(source.database).read_bytes()
+                with connect(source) as db, redirect_stderr(StringIO()):
+                    self.assertEqual(migrate(db, target, 500)["tiku"]["rows"], 1)
+                self.assertEqual(Path(source.database).read_bytes(), before)
+                with connect(target, readonly=False) as db:
+                    self.assertEqual(db.scalar("SELECT COUNT(*) FROM tiku_index_changes"), 0)
+                    self.assertEqual(db.run("SELECT key,value FROM system_settings"), [("jwt_secret", "keep")])
+                    db.run("UPDATE tiku SET question='write after migration' WHERE id=1")
+                    self.assertEqual(db.run("SELECT id,kind,row_id FROM tiku_index_changes"), [(1, "tiku", 1)])
+
+    def test_compare_checks_queue_structure_and_all_triggers(self):
+        target = Connection("sqlite", str(self.dir / "out.db"))
+        names = {t: t for t in manifest()}
+        with connect(self.source) as source, redirect_stderr(StringIO()):
+            migrate(source, target, 500)
+            with connect(target, readonly=False) as dest:
+                dest.run("INSERT INTO tiku_index_changes(kind,row_id) VALUES('tiku',123)")
+                # Ordinary verification is read-only and permits subsequent derived events.
+                compare(source, dest, names, 500)
+                with self.assertRaisesRegex(Difference, "发布前应为空"):
+                    compare(source, dest, names, 500, empty_queue=True)
+                dest.run("DROP TABLE tiku_index_changes")
+                with self.assertRaisesRegex(Difference, "缺少题库索引队列表"):
+                    compare(source, dest, names, 500)
+                dest.run("CREATE TABLE tiku_index_changes(id INTEGER PRIMARY KEY,kind text,row_id int)")
+                with self.assertRaisesRegex(Difference, "队列结构不一致"):
+                    compare(source, dest, names, 500)
+                dest.run("DROP TRIGGER tiku_es_evidence_delete")
+                with self.assertRaisesRegex(Difference, "tiku_es_evidence_delete"):
+                    compare(source, dest, names, 500)
+
+    def test_outbox_installation_failure_prevents_sqlite_publication(self):
+        target = Connection("sqlite", str(self.dir / "out.db"))
+        with (
+            connect(self.source) as source,
+            patch("migration.transfer.install_outbox", side_effect=Difference("权限不足")),
+            redirect_stderr(StringIO()),
+            self.assertRaisesRegex(Difference, "权限不足"),
+        ):
+            migrate(source, target, 500)
+        self.assertFalse(Path(target.database).exists())
+        self.assertEqual(list(self.dir.glob("__tiku_*")), [])
+
+    def test_trigger_admin_connection_must_match_target(self):
+        target = Connection.parse("mysql://app:app-secret@target/db?tls=true&loc=UTC")
+        admin = Connection.parse("mariadb://admin:admin-secret@target:3306/db?tls=true")
+        profile = target_trigger_admin(target, admin)
+        self.assertEqual(profile.options["user"], "admin")
+        self.assertEqual(profile.options["clock"], "+00:00")
+        self.assertNotIn("admin-secret", repr(profile))
+        for extra in (
+            "mariadb://admin:admin-secret@target/db",
+            "mariadb://admin:admin-secret@target/other?tls=true",
+            "mariadb://admin:admin-secret@target:13306/db?tls=true",
+            "mariadb://admin:admin-secret@other/db?tls=true",
+            "postgresql://admin:admin-secret@target/db",
+        ):
+            with self.subTest(driver=extra.split(":")[0]), self.assertRaisesRegex(Blocked, "连接位置"):
+                target_trigger_admin(target, Connection.parse(extra))
+
+    def test_mysql_trigger_visibility_respects_table_grants_and_schema_revocation(self):
+        spec = Connection.parse("mysql://reader@target/reader_db")
+        db = Database(spec, None)
+        db.version = "8.4.13"
+        with patch.object(
+            db, "run", side_effect=[
+                (
+                    ("GRANT ALL PRIVILEGES ON *.* TO `reader`@`%`",),
+                    ("REVOKE TRIGGER ON `reader_db`.* FROM `reader`@`%`",),
+                    ("GRANT TRIGGER ON `reader\\_db`.`visible` TO `reader`@`%`",),
+                    ("GRANT TRIGGER ON `reader``_db`.* TO `reader`@`%`",),
+                ),
+                (),
+            ],
+        ):
+            grants = mysql_grants(db)
+        self.assertTrue(mysql_has_privileges(db, grants, {"TRIGGER"}, "visible"))
+        self.assertFalse(mysql_has_privileges(db, grants, {"TRIGGER"}, "hidden"))
+
+    def test_mysql_binlog_preflight_accepts_set_user_id_on_8_0(self):
+        spec = Connection.parse("mysql://installer@target/fixture_db")
+        db = Database(spec, None)
+        db.version = "8.0.46"
+        grants = [("GRANT", ("fixture_db", None), {"ALL PRIVILEGES"}), ("GRANT", (None, None), {"SET_USER_ID"})]
+        with (
+            patch("migration.outbox.mysql_grants", return_value=grants),
+            patch.object(db, "run", return_value=((1, 0),)),
+        ):
+            check_target_permissions(db, None)
+            db.version = "8.4.13"
+            with self.assertRaisesRegex(Blocked, "trigger-admin-env"):
+                check_target_permissions(db, None)
+
+    def test_mariadb_target_needs_direct_trigger_execution_grants(self):
+        db = Database(Connection.parse("mariadb://app@target/fixture_db"), None)
+        db.kind = "mariadb"
+        grants = [("GRANT", ("fixture_db", None), {"ALL PRIVILEGES"})]
+        with (
+            patch("migration.outbox.mysql_grants", side_effect=lambda db, direct=False: [] if direct else grants),
+            self.assertRaisesRegex(Blocked, "TRIGGER、SELECT、INSERT"),
+        ):
+            check_target_permissions(db, None)
+
     def test_sqlite_publication_and_interrupt(self):
         target = Connection("sqlite", str(self.dir / "new.db"))
         with connect(self.source) as source:
@@ -329,11 +469,25 @@ api:
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["text"], "postgres"), "text")
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["truncated"], "mysql"), "tinyint(1)")
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["truncated"], "postgres"), "boolean")
+        progress = run_logs.columns["in_progress"]
+        self.assertTrue(progress.required)
+        for driver, expected in (("mysql", "tinyint(1)"), ("mariadb", "tinyint(1)"), ("postgres", "boolean")):
+            self.assertEqual(storage_type("client_run_logs", progress, driver), expected)
 
         ex_tokens = tables["script_exchange_tokens"]
         self.assertIn("hta_http", ex_tokens.columns)
         self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "mysql"), "tinyint(1)")
         self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "postgres"), "boolean")
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["end_origin_hash"], "mysql"), "char(64)")
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["end_origin_hash"], "postgres"), "varchar(64)")
+
+        user_scripts = tables["user_scripts"]
+        self.assertEqual(storage_type("user_scripts", user_scripts.columns["short_code"], "mysql"), "char(16)")
+        self.assertEqual(storage_type("user_scripts", user_scripts.columns["short_code"], "postgres"), "varchar(16)")
+        self.assertEqual(
+            storage_type("recharge_orders", tables["recharge_orders"].columns["refund_channel_fingerprint"], "postgres"),
+            "varchar(64)",
+        )
 
         captcha_tokens = tables["captcha_tokens"]
         self.assertEqual(captcha_tokens.columns["challenge_id"].sqltype.lower(), "varchar(128)")
@@ -341,6 +495,31 @@ api:
         self.assertEqual(captcha_tokens.indexes["idx_captcha_tokens_challenge_id"], (True, ("challenge_id",)))
         self.assertIn("fail_count", tables["captcha_challenges"].columns)
         self.assertIn("fail_count", tables["sms_verification_codes"].columns)
+
+    def test_legacy_run_logs_are_final_and_target_is_strict(self):
+        with connect(self.source, readonly=False) as db:
+            db.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
+            db.run(
+                "INSERT INTO client_run_logs(user_id,mode,launch_id,device_key,version,text,"
+                "content_hash,byte_count,line_count,truncated,started_at,received_at) "
+                "VALUES(1,'native_browser','legacy','dev-1','1.0','log',?,3,1,0,"
+                "'2026-12-27 00:00:00','2026-12-27 00:00:01')", ("a" * 64,)
+            )
+            db.finish(True)
+        dest = Connection("sqlite", str(self.dir / "legacy-out.db"))
+        names = {name: name for name in manifest()}
+        with connect(self.source) as src:
+            migrate(src, dest, 500)
+            self.assertNotIn("in_progress", catalog(src)["client_run_logs"].columns)
+            with connect(dest, readonly=False) as out:
+                self.assertEqual(out.scalar("SELECT in_progress FROM client_run_logs"), 0)
+                compare(src, out, names, 500)
+                out.run("UPDATE client_run_logs SET in_progress=1")
+                with self.assertRaisesRegex(Difference, "client_run_logs 数据不一致"):
+                    compare(src, out, names, 500)
+                out.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
+                with self.assertRaisesRegex(Difference, "client_run_logs.in_progress 缺列"):
+                    compare(src, out, names, 500)
 
     def test_sqlite_roundtrip_migrates_client_run_logs_and_hta_http(self):
         long_browser_id = "browser-" + ("0123456789abcdef" * 6)  # 104 chars (>64, <=128)
@@ -353,6 +532,8 @@ api:
                 "'2026-12-27 00:00:00','2026-12-27 00:00:01','2026-12-27 00:00:01')",
                 (long_browser_id,),
             )
+            self.assertEqual(db.scalar("SELECT in_progress FROM client_run_logs"), 0)
+            db.run("UPDATE client_run_logs SET in_progress=1")
             db.run(
                 "INSERT INTO script_exchange_tokens(script_id,version_id,purpose,launch_address,"
                 "end_origin_hash,authorization_kind,authorization_generation,hta_http,token_hash,expires_at,created_at) "
@@ -363,9 +544,136 @@ api:
             db.finish(True)
         dest = Connection("sqlite", str(self.dir / "roundtrip.db"))
         with connect(self.source) as src:
+            self.assertEqual(source_plan(src).report()["defaultedColumns"], [])
             migrated = migrate(src, dest, 500)
         self.assertEqual(migrated["client_run_logs"]["rows"], 1)
         self.assertEqual(migrated["script_exchange_tokens"]["rows"], 1)
         with connect(dest) as out:
             self.assertEqual(out.scalar("SELECT browser_id FROM client_run_logs WHERE launch_id='launch-1'"), long_browser_id)
+            self.assertEqual(out.scalar("SELECT in_progress FROM client_run_logs WHERE launch_id='launch-1'"), 1)
             self.assertEqual(out.scalar("SELECT hta_http FROM script_exchange_tokens WHERE script_id=1"), 1)
+
+    def test_analyze_postgres_tables_runs_autocommit_per_table_and_skips_other_drivers(self):
+        executed = []
+
+        class FakePG:
+            def __init__(self):
+                self.committed = 0
+
+            def finish(self, commit=False):
+                if commit:
+                    self.committed += 1
+
+            def quote(self, name):
+                return f'"{name}"'
+
+            def run(self, sql):
+                executed.append(sql)
+                return []
+
+        fake_pg = FakePG()
+        pg_target = Connection.parse("postgresql://app:secret@127.0.0.1:5432/tiku")
+        with (
+            patch("migration.transfer.connect", return_value=nullcontext(fake_pg)) as mock_connect,
+            redirect_stderr(StringIO()) as err,
+        ):
+            count = analyze_postgres_tables(pg_target, ["users", "billing_records", "users", "tiku_index_changes"])
+
+        self.assertEqual(count, 3)
+        self.assertEqual(fake_pg.committed, 1)
+        mock_connect.assert_called_once_with(pg_target, readonly=False)
+        self.assertEqual(
+            executed,
+            ['ANALYZE "billing_records"', 'ANALYZE "tiku_index_changes"', 'ANALYZE "users"'],
+        )
+        self.assertIn("已刷新 PostgreSQL 优化器统计信息（3 张表", err.getvalue())
+
+        for other in (
+            Connection("sqlite", str(self.dir / "noop.db")),
+            Connection.parse("mysql://app:secret@127.0.0.1:3306/tiku"),
+        ):
+            with patch("migration.transfer.connect") as mock_connect:
+                self.assertEqual(analyze_postgres_tables(other, ["users"]), 0)
+                mock_connect.assert_not_called()
+
+    def test_migrate_triggers_postgres_analyze_after_verify_and_tolerates_analyze_error(self):
+        events = []
+        owned_seen = []
+
+        class FakePGDest:
+            kind = "postgres"
+            param = "%s"
+
+            def __init__(self, spec):
+                self.spec = spec
+                self.raw = self
+
+            def quote(self, name):
+                return f'"{name}"'
+
+            def run(self, sql, values=()):
+                events.append(("sql", sql))
+                return []
+
+            def finish(self, commit=False):
+                events.append(("finish", commit))
+
+        pg_target = Connection.parse("postgresql://app:secret@127.0.0.1:5432/tiku")
+        mini_table = manifest()["users"]
+
+        class MiniPlan:
+            tables = {"users": mini_table}
+            defaults = {}
+
+        def fake_connect(spec, readonly=True, install=False):
+            return nullcontext(FakePGDest(spec))
+
+        def fake_write(source, dest, table, physical, size, started, plan, padding):
+            owned_seen.append(physical)
+            owned_seen.append(physical + "_id_seq")
+
+        def fake_compare(source, dest, names, size, **kwargs):
+            events.append(("compare", sorted(names.keys())))
+            return {"users": {"rows": 1, "mode": "full", "reconciled": ["balance", "gift_balance"]}}
+
+        def fake_analyze(target, table_names):
+            events.append(("analyze", target.driver, sorted(table_names)))
+            return len(table_names)
+
+        with (
+            connect(self.source) as src,
+            patch("migration.transfer.connect", side_effect=fake_connect),
+            patch("migration.transfer.empty_destination"),
+            patch("migration.transfer.ddl", return_value=[]),
+            patch("migration.transfer.write_table", side_effect=fake_write),
+            patch("migration.transfer.list_objects", side_effect=lambda dest: set(owned_seen)),
+            patch("migration.transfer.create_queue"),
+            patch("migration.transfer.install_outbox"),
+            patch("migration.transfer.compare", side_effect=fake_compare),
+            patch("migration.transfer.analyze_postgres_tables", side_effect=fake_analyze),
+        ):
+            report = migrate(src, pg_target, 500, plan=MiniPlan())
+
+        self.assertEqual(report["users"]["rows"], 1)
+        milestones = [e[0] for e in events if e[0] in ("compare", "finish", "analyze")]
+        self.assertEqual(milestones, ["compare", "finish", "compare", "analyze"])
+        self.assertEqual(events[-1], ("analyze", "postgres", ["tiku_index_changes", "users"]))
+
+        owned_seen.clear()
+        with (
+            connect(self.source) as src,
+            patch("migration.transfer.connect", side_effect=fake_connect),
+            patch("migration.transfer.empty_destination"),
+            patch("migration.transfer.ddl", return_value=[]),
+            patch("migration.transfer.write_table", side_effect=fake_write),
+            patch("migration.transfer.list_objects", side_effect=lambda dest: set(owned_seen)),
+            patch("migration.transfer.create_queue"),
+            patch("migration.transfer.install_outbox"),
+            patch("migration.transfer.compare", side_effect=fake_compare),
+            patch("migration.transfer.analyze_postgres_tables", side_effect=RuntimeError("boom")),
+            redirect_stderr(StringIO()) as err,
+        ):
+            report_after_warn = migrate(src, pg_target, 500, plan=MiniPlan())
+
+        self.assertEqual(report_after_warn["users"]["rows"], 1)
+        self.assertIn("刷新 PostgreSQL 统计信息失败", err.getvalue())

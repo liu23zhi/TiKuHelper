@@ -186,11 +186,13 @@ func SelectRechargePromotionTierWithDB(db *gorm.DB, paidAmount float64) (Recharg
 
 // RechargePromotionTierRuleList 是管理端列表的返回结构。
 //
-// 同时下发 rows 与 effective/source，区分已有配置、无可用档位与配置不可用。
+// 同时下发 rows、effective/source 与 quickAmounts，便于「等级与充值阶梯」页
+// 一次加载并把快捷金额与赠送档位实时联动展示。
 type RechargePromotionTierRuleList struct {
-	Rows      []entity.RechargePromotionTierRule `json:"rows"`
-	Effective []RechargePromotionTier            `json:"effective"`
-	Source    string                             `json:"source"`
+	Rows         []entity.RechargePromotionTierRule `json:"rows"`
+	Effective    []RechargePromotionTier            `json:"effective"`
+	Source       string                             `json:"source"`
+	QuickAmounts RechargeQuickAmountsConfig         `json:"quickAmounts"`
 }
 
 // ListRechargePromotionTierRulesWithDB 返回管理端列表。
@@ -199,9 +201,10 @@ func ListRechargePromotionTierRulesWithDB(db *gorm.DB) (RechargePromotionTierRul
 		return RechargePromotionTierRuleList{}, ErrRechargePromotionTierSchemaUnavailable
 	}
 	result := RechargePromotionTierRuleList{
-		Rows:      []entity.RechargePromotionTierRule{},
-		Effective: RechargePromotionTiersWithDB(db),
-		Source:    rechargePromotionTiersSourceWithDB(db),
+		Rows:         []entity.RechargePromotionTierRule{},
+		Effective:    RechargePromotionTiersWithDB(db),
+		Source:       rechargePromotionTiersSourceWithDB(db),
+		QuickAmounts: GetRechargeQuickAmountsConfigWithDB(db),
 	}
 	if !rechargePromotionTierSchemaAvailable(db) {
 		return result, nil

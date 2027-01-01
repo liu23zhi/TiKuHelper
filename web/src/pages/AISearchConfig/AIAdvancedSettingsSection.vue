@@ -2,12 +2,13 @@
   <section :id="sectionId" class="console-panel ai-section" :aria-labelledby="`${sectionId}-heading`" tabindex="-1">
         <header class="section-heading ai-section-heading">
           <div>
-            <h2 :id="`${sectionId}-heading`">高级能力</h2>
-            <p class="section-description">设置模型轮次、联网搜索与网页读取预算。</p>
+            <h2 :id="`${sectionId}-heading`">{{ headingTitle }}</h2>
+            <p class="section-description">{{ headingDescription }}</p>
           </div>
-          <a-button @click="$emit('view-capability')" :loading="searchEngineLoading">查看深度思考能力</a-button>
+          <a-button v-if="showExecution" @click="$emit('view-capability')" :loading="searchEngineLoading">查看深度思考能力</a-button>
         </header>
         <div class="console-form-grid execution-grid">
+      <template v-if="showExecution">
       <a-divider orientation="left" class="full-width">AI 搜索预算</a-divider>
       <a-form-item label="模型最大调用次数" :html-for="`${sectionId}-maxAISearchModelCalls`">
         <a-input-number :id="`${sectionId}-maxAISearchModelCalls`"
@@ -50,8 +51,9 @@
         <span class="unit-label">次</span>
         <div class="hint">每轮模型调用最多尝试的机会（包含首次调用），默认 3 次，范围 1～10 次。单次模型调用失败时会在本轮内自动重试，耗尽后才结束本轮。</div>
       </a-form-item>
+      </template>
 
-      <a-form-item label="联网搜索单价（元/次）" :html-for="`${sectionId}-searchPricePerCall`">
+      <a-form-item v-if="showPricing" label="联网搜索单价（元/次）" :html-for="`${sectionId}-searchPricePerCall`">
         <a-input-number :id="`${sectionId}-searchPricePerCall`"
           :value="formValue.searchPricePerCall" @update:value="updateField('searchPricePerCall', $event)"
           :min="0"
@@ -63,11 +65,11 @@
         <div class="hint">默认 0 元。每次成功完成联网搜索 API 调用都会单独记一条账单，单价为 0 时也会保留 0 元明细；命中本次 AI 搜索内的相同查询缓存不会重复计价。</div>
       </a-form-item>
 
-      <a-alert type="info" show-icon class="full-width" message="在「默认账号配置」中分别设置各题库的直接答题和 AI 检索权限、单价及每题调用上限。题库检索不占用联网搜索次数，脚本基价取本地题库直接单价。" />
+      <a-alert v-if="showExecution" type="info" show-icon class="full-width" message="在「默认账号配置」中分别设置各题库的直接答题和 AI 检索权限、单价及每题调用上限。题库检索不占用联网搜索次数，脚本基价取本地题库直接单价。" />
 
-      <a-divider orientation="left" class="full-width">网页读取</a-divider>
+      <a-divider v-if="showExecution" orientation="left" class="full-width">网页读取</a-divider>
 
-      <a-form-item label="网页读取次数" :html-for="`${sectionId}-maxAIWebReads`">
+      <a-form-item v-if="showExecution" label="网页读取次数" :html-for="`${sectionId}-maxAIWebReads`">
         <a-input-number :id="`${sectionId}-maxAIWebReads`"
           :value="formValue.maxAIWebReads" @update:value="updateField('maxAIWebReads', $event)"
           :min="limits.minWebReads"
@@ -81,7 +83,7 @@
         <div class="hint">深度思考模式下，模型每次 AI 搜索最多调用网页读取工具的次数，默认 5 次，范围 1～20 次。普通模式仍保持原先的一次性回复，不会调用网页读取。</div>
       </a-form-item>
 
-      <a-form-item label="网页读取单价（元/次）" :html-for="`${sectionId}-webReadPricePerCall`">
+      <a-form-item v-if="showPricing" label="网页读取单价（元/次）" :html-for="`${sectionId}-webReadPricePerCall`">
         <a-input-number :id="`${sectionId}-webReadPricePerCall`"
           :value="formValue.webReadPricePerCall" @update:value="updateField('webReadPricePerCall', $event)"
           :min="0"
@@ -93,12 +95,19 @@
         <div class="hint">默认 0 元。每次成功完成网页读取都会单独写入一条账单，单价为 0 时也保留 0 元明细；失败调用只进入诊断。</div>
       </a-form-item>
 
-      <a-form-item label="图片 OCR 单价（元/次）" :html-for="`${sectionId}-imageOCRPricePerCall`">
-        <a-input-number :id="`${sectionId}-imageOCRPricePerCall`" :value="formValue.imageOCRPricePerCall" @update:value="updateField('imageOCRPricePerCall', $event)" :min="0" :precision="6" :step="0.01" style="width: 180px" />
-        <span class="unit-label">元 / 次</span>
-        <div class="hint">默认 0 元。配置有效 UAPI 密钥后，服务器下载题图并上传 OCR，原图仍发送给视觉模型。成功 OCR 在单价为 0 时也保留 0 元明细，失败只进入诊断；测试须明确发起。</div>
+      <a-divider v-if="showExecution" orientation="left" class="full-width">图片识别</a-divider>
+      <a-form-item v-if="showExecution" label="答题时辅助 OCR" :html-for="`${sectionId}-imageOCREnabled`">
+        <a-switch :id="`${sectionId}-imageOCREnabled`" :checked="formValue.imageOCREnabled" @update:checked="updateField('imageOCREnabled', $event)" />
+        <div class="hint">默认关闭，题图直接交给多模态模型。开启并配置有效的 UApiPro 密钥后，服务器还会将未命中缓存的题图发给 UApiPro 识别，供模型参考。此开关不影响手动测试和批量识别。</div>
       </a-form-item>
 
+      <a-form-item v-if="showPricing" label="图片 OCR 单价（元/次）" :html-for="`${sectionId}-imageOCRPricePerCall`">
+        <a-input-number :id="`${sectionId}-imageOCRPricePerCall`" :value="formValue.imageOCRPricePerCall" @update:value="updateField('imageOCRPricePerCall', $event)" :min="0" :precision="6" :step="0.01" style="width: 180px" />
+        <span class="unit-label">元 / 次</span>
+        <div class="hint">答题时每张成功识别的图片单独计费，命中缓存也计费。默认 0 元，仍保留账单明细。识别失败仅记录诊断信息。</div>
+      </a-form-item>
+
+      <template v-if="showExecution">
       <a-divider orientation="left" class="full-width">上下文压缩</a-divider>
       <a-form-item label="自动压缩上下文" :html-for="`${sectionId}-contextCompressionEnabled`" class="full-width">
         <a-switch :id="`${sectionId}-contextCompressionEnabled`" :checked="formValue.contextCompressionEnabled" @update:checked="updateField('contextCompressionEnabled', $event)" />
@@ -126,6 +135,7 @@
           <div class="hint">填写正整数，含首次；独立压缩、服务器压缩测试和本地摘要各阶段按此次数尝试，长历史可分块摘要后归并。正常答题的服务器自动压缩与同次模型请求共用每轮重试次数；回退不重复已完成工具，实际模型用量均计入账单。</div>
         </a-form-item>
       </template>
+      </template>
 
         </div>
       </section>
@@ -143,6 +153,25 @@ export default {
     limits: { type: Object, required: true },
     integerParser: { type: Function, required: true },
     searchEngineLoading: { type: Boolean, default: false },
+    mode: { type: String, default: 'all' },
+  },
+  computed: {
+    showExecution() {
+      return this.mode !== 'pricing'
+    },
+    showPricing() {
+      return this.mode !== 'execution'
+    },
+    headingTitle() {
+      if (this.mode === 'execution') return '执行预算与压缩'
+      if (this.mode === 'pricing') return '工具调用单价'
+      return '高级能力'
+    },
+    headingDescription() {
+      if (this.mode === 'execution') return '设置模型轮次、联网搜索、网页读取、辅助 OCR 与上下文压缩。'
+      if (this.mode === 'pricing') return '设置联网搜索、网页读取与图片 OCR 单次调用计费，随顶部「保存配置」一并生效。'
+      return '设置搜索预算、图片识别和上下文压缩。'
+    },
   },
   emits: ['update:form-value', 'view-capability'],
   methods: {

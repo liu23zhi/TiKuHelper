@@ -42,8 +42,18 @@ func activationEntitlementRedeemer(row entity.ScriptActivationEntitlement) int32
 	return row.UserID
 }
 
+// An archived grant has no live script_id. It must never look like a released
+// reservation, even when only part of an older consumption receipt survives.
+func scriptActivationSpent(row entity.ScriptActivationEntitlement) bool {
+	return row.ArchivedScriptID != nil || row.ActivationTicketID != nil || row.RunSessionID != nil || row.RunConsumedAt != nil
+}
+
+func unspentScriptActivation(tx *gorm.DB) *gorm.DB {
+	return tx.Where("archived_script_id IS NULL AND activation_ticket_id IS NULL AND run_session_id IS NULL AND run_consumed_at IS NULL")
+}
+
 func activeScriptActivationFreeze(row entity.ScriptActivationEntitlement, now time.Time) *time.Time {
-	if row.RedeemedAt == nil || row.ScriptID != nil {
+	if row.RedeemedAt == nil || row.ScriptID != nil || scriptActivationSpent(row) {
 		return nil
 	}
 	deadline := row.RedeemedAt.Add(ScriptActivationCodeFreezeDuration)
@@ -59,6 +69,9 @@ func activeScriptActivationFreeze(row entity.ScriptActivationEntitlement, now ti
 // reserveScriptActivationEntitlementInTx expects a locked row. The previous
 // redemption is also included in the update predicate to prevent overwrites.
 func reserveScriptActivationEntitlementInTx(tx *gorm.DB, row *entity.ScriptActivationEntitlement, userID int32, now time.Time) error {
+	if scriptActivationSpent(*row) {
+		return ErrAdminScriptActivationCodeUsed
+	}
 	if row.ScriptID != nil {
 		if activationEntitlementRedeemer(*row) == userID {
 			return nil
@@ -73,7 +86,7 @@ func reserveScriptActivationEntitlementInTx(tx *gorm.DB, row *entity.ScriptActiv
 		return nil
 	}
 	deadline := now.Add(ScriptActivationCodeFreezeDuration)
-	query := tx.Model(&entity.ScriptActivationEntitlement{}).Where("id = ? AND script_id IS NULL", row.ID)
+	query := tx.Model(&entity.ScriptActivationEntitlement{}).Scopes(unspentScriptActivation).Where("id = ? AND script_id IS NULL", row.ID)
 	if row.RedeemedAt == nil {
 		query = query.Where("redeemed_at IS NULL")
 	} else {

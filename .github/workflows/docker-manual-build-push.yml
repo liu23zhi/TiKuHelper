@@ -65,6 +65,8 @@ jobs:
           DOCKER_BUILD_SUMMARY: "false"
         with:
           context: .
+          build-args: |
+            VUE_APP_SOURCE_REVISION=${{ github.sha }}
           file: ${{ env.DOCKER_FILE_PATH }}
           push: true
 
@@ -95,6 +97,11 @@ jobs:
         with:
           name: docker-build-${{ github.run_id }}-${{ github.run_attempt }}.dockerbuild
           path: ${{ runner.temp }}/docker-build-record.dockerbuild
+          retention-days: 2
+
+      - name: 提示 Docker 构建记录上传失败
+        if: ${{ !cancelled() && steps.upload_record.outcome == 'failure' }}
+        run: echo "::warning::Docker 构建记录上传失败，本次没有对应的下载链接。"
 
       - name: 输出中文 Docker 构建摘要
         if: always()

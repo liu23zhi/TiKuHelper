@@ -88,7 +88,7 @@ func TestScriptLeaseLongShortEntriesShareOneClientAndLeaveRejectedTicketUnused(t
 			if _, err := ActivateLeasedScriptRunSessionWithDB(db, other.ShortCode, otherTicket.ActivationToken, strings.Repeat("3", 64), "127.0.0.1", 0); err != nil {
 				t.Fatalf("different script cannot acquire independent lease: %v", err)
 			}
-			stale := time.Now().Add(-5*time.Minute - time.Second)
+			stale := time.Now().Add(-ScriptHeartbeatTimeout - time.Second)
 			if err := db.Model(&entity.ScriptRunSession{}).Where("id = ?", prior.ID).Update("last_heartbeat_at", stale).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -106,13 +106,13 @@ func TestScriptLeaseLongShortEntriesShareOneClientAndLeaveRejectedTicketUnused(t
 	}
 }
 
-func TestScriptLeaseHeartbeatHasLiteralFiveMinuteBoundary(t *testing.T) {
+func TestScriptLeaseHeartbeatHasLiteralOneMinuteBoundary(t *testing.T) {
 	now := time.Now()
 	id := int32(1)
 	for _, test := range []struct {
 		age  time.Duration
 		want bool
-	}{{5*time.Minute - time.Nanosecond, true}, {5 * time.Minute, false}, {5*time.Minute + time.Nanosecond, false}} {
+	}{{1*time.Minute - time.Nanosecond, true}, {1 * time.Minute, false}, {1*time.Minute + time.Nanosecond, false}} {
 		heartbeat := now.Add(-test.age)
 		row := entity.ScriptRunSession{ScriptID: id, LeaseSlot: &id, SourceZoneHash: "fixture", LastHeartbeatAt: &heartbeat, ExpiresAt: now.Add(time.Hour)}
 		if got := ScriptRunSessionUsableAt(row, now); got != test.want {

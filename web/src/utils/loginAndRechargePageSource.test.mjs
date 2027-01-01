@@ -151,14 +151,15 @@ test('UserUsage page removes payment method count and exposes quick recharge amo
   assert.match(headingMatch[1], /@click="handleRefreshAll" :loading="pageRefreshing">刷新/);
   assert.doesNotMatch(content, /<template #extra>[\s\S]*?handleRefreshAll/);
   assert.doesNotMatch(content, /title="可用支付方式"/);
-  assert.match(content, /const rechargeQuickAmounts = \[10, 20, 50, 100, 200, 500\]/);
-  assert.match(content, /v-for="amount in rechargeQuickAmounts"/);
+  assert.match(content, /const rechargeQuickAmounts = ref\(normalizeServerRechargeQuickAmountOptions\(undefined\)\)/);
+  assert.match(content, /v-for="item in rechargeQuickAmounts"/);
   assert.match(content, /class="recharge-quick-amounts"/);
+  assert.match(content, /<RechargeQuickBonusBadge/);
   assert.match(content, /class="payment-method-grid"/);
   assert.match(content, /selectedPaymentMethodId/);
   assert.match(content, /selectPaymentMethod/);
   assert.match(content, /class="recharge-actions"/);
-  assert.match(content, /@click="applyRechargeQuickAmount\(amount\)"/);
+  assert.match(content, /@click="applyRechargeQuickAmount\(item\.amount\)"/);
   assert.doesNotMatch(content, /buildPaymentMethodSwalHtml/);
   assert.doesNotMatch(content, /Swal\.fire\(\{\s*title: '请选择支付方式'/);
   assert.doesNotMatch(headingMatch[1], /handleOpenRechargeDialog/);

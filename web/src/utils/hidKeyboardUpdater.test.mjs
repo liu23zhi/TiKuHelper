@@ -96,7 +96,7 @@ class FakeUpdater {
   }
 }
 
-test('WebHID updater selection uses the CH552 VID/PID filter and the first returned device', async () => {
+test('WebHID updater selection uses the CH552 VID/PID filter and the single returned device', async () => {
   const device = new FakeUpdater()
   const hid = {
     async requestDevice(options) {
@@ -109,6 +109,16 @@ test('WebHID updater selection uses the CH552 VID/PID filter and the first retur
   }
   assert.equal(await requestKeyboardUpdater(hid), device)
   assert.equal(device.opened, true)
+})
+
+test('keyboard setup refuses multiple selections and both v2 diagnostic roles before opening', async () => {
+  const diagnostic = new FakeUpdater()
+  diagnostic.collections = [{ usagePage: 0xff52, usage: 2 }]
+  const other = new FakeUpdater()
+  await assert.rejects(requestKeyboardUpdater({ requestDevice: async () => [diagnostic] }), /维护台/)
+  await assert.rejects(requestKeyboardUpdater({ requestDevice: async () => [other, diagnostic] }), /只选择一台/)
+  assert.equal(diagnostic.opened, false)
+  assert.equal(other.opened, false)
 })
 
 test('WebHID updater selection does not require a top-level vendor collection', async () => {
