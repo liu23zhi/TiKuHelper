@@ -6,8 +6,8 @@
 #
 # The official Python installer is a 32-bit bootstrapper that installs a
 # 64-bit runtime. Debian/Ubuntu's "wine" metapackage is not enough by itself:
-# both wine64 and wine32 must be installed, and wine64 must be invoked via its
-# real loader (/usr/lib/wine/wine64) so WINEARCH=win64 is honored.
+# both wine64 and wine32 must be installed. Pair the real 64-bit loader with
+# its matching wineserver for Ubuntu 26.04 or the older Ubuntu 24.04 layout.
 set -euo pipefail
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -21,8 +21,13 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=}"
 export PYTHONUTF8=1
 export PIP_DISABLE_PIP_VERSION_CHECK=1
 
-WINE64=/usr/lib/wine/wine64
-WINESERVER=/usr/lib/wine/wineserver64
+if [[ -x /usr/lib/x86_64-linux-gnu/wine/wine && -x /usr/lib/x86_64-linux-gnu/wine/wineserver ]]; then
+    WINE64=/usr/lib/x86_64-linux-gnu/wine/wine
+    WINESERVER=/usr/lib/x86_64-linux-gnu/wine/wineserver
+else
+    WINE64=/usr/lib/wine/wine64
+    WINESERVER=/usr/lib/wine/wineserver64
+fi
 PYTHON_VERSION=3.11.9
 PYTHON_HOME='C:\Python311'
 PYTHON_EXE="${PYTHON_HOME}\\python.exe"
