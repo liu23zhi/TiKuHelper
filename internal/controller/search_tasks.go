@@ -352,7 +352,14 @@ func GetSearchTaskHealth(c *gin.Context) {
 	if scriptID := aIFallbackVerifiedScriptSession(c).ScriptID; imageAgreementCurrent(c, userID, scriptID) {
 		response.ImageEvidenceVersion = 2
 		if scriptID > 0 {
-			response.ImageAgreementHash = service.ExamAgreementHash
+			if db := resolveSearchPersistenceDB(); db != nil {
+				response.ImageAgreementHash = service.CurrentImageAgreementHash(
+					db.WithContext(c.Request.Context()), c.GetHeader("X-Client-Mode"), userID, c.GetHeader(middleware.DeviceIDHeader), scriptID,
+				)
+			}
+			if response.ImageAgreementHash == "" {
+				response.ImageAgreementHash = service.ExamAgreementHash
+			}
 		}
 	}
 	if value, ok := c.Get(middleware.DeviceAccessProbeContextKey); ok {

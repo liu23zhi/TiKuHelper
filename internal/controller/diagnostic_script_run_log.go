@@ -70,9 +70,18 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 		return
 	}
 	store := service.AgreementStore{DB: db.WithContext(r.Context())}
+	consentFn := store.WithScriptReadyConsent
+	if input.InProgress == nil || !*input.InProgress {
+		// Final sealed snapshots are allowed for 60s after client_ended so the
+		// exiting EXE can release its exclusive slot first without blocking restarts.
+		consentFn = store.WithScriptReadyConsentAllowClientEnded
+	}
 	err := commitClientRunLog(db, func() error {
-		return store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
-			logs, err := currentClientRunLogs(tx, true)
+		return consentFn(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
+			// When an administrator explicitly enables developer debugMode on
+			// this script, bypass the global log-collection toggle so all debug
+			// logs are persisted for troubleshooting.
+			logs, err := currentClientRunLogs(tx, !grant.DebugMode)
 			if err != nil {
 				return err
 			}

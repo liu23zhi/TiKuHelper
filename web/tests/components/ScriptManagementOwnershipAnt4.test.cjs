@@ -1853,6 +1853,59 @@ for (const [account, view] of [[normal, 'self'], [admin, 'self'], [admin, 'admin
   })
 }
 
+test('editing script command exposes admin-only debug mode toggle and saves without forcing unrelated interaction rewrites', async () => {
+  listFixture = [{
+    ...row('调试测试脚本', normal.id),
+    presetParams: {
+      'common.settings.windows-answer-mode': 'manual',
+      'script.ui.panelMode': 'always',
+      extra: 'keep-me',
+    },
+  }]
+  // Non-admin never sees debug mode card, toggle, or list badge.
+  {
+    const { state, page } = await open(normal, 'self')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+    state.openEdit(state.rows[0])
+    await settle()
+    assert.equal(scriptEditor(page).props('title'), '编辑脚本指令')
+    assert.equal(document.querySelector('[data-script-debug-card]'), null)
+    assert.equal(document.querySelector('[data-script-debug-mode]'), null)
+    state.setDebugMode(true)
+    assert.equal(state.form.debugMode, false)
+  }
+  // Admin sees debug mode in 编辑脚本指令, can toggle it on even if legacy manual key is empty, and sees the badge.
+  {
+    const { state, page } = await open(admin, 'admin')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+    state.openEdit(state.rows[0])
+    await settle()
+    assert.equal(scriptEditor(page).props('title'), '编辑脚本指令')
+    assert.ok(document.querySelector('[data-script-debug-card]'))
+    assert.match(document.body.textContent, /忽略日志白名单过滤/)
+    state.setDebugMode(true)
+    await settle()
+    scriptEditor(page).vm.$emit('ok')
+    await settle()
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].parameters['script.ui.debugMode'], true)
+    assert.equal(updates[0].parameters.extra, 'keep-me')
+  }
+  // List row shows debug mode badge only to administrators.
+  listFixture = [{
+    ...row('调试中脚本', normal.id),
+    presetParams: { 'script.ui.debugMode': true },
+  }]
+  {
+    await open(admin, 'admin')
+    assert.ok(document.querySelector('[data-script-debug-badge]'))
+  }
+  {
+    await open(normal, 'self')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+  }
+})
+
 test('script interaction settings save full admin defaults and apply them to new but not existing scripts', async () => {
   const existingParams = {
     'common.settings.windows-answer-mode': 'auto', 'common.settings.windows-panel-enabled': false,
@@ -2293,6 +2346,20 @@ test('submitDestroy reports explicit non-200 and network errors, and escrow-clos
   await state.handleDestroyClients(state.rows[0])
   await settle()
   assert.match(document.body.textContent, /自毁指令下达结果未确认/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 0, clearedTokens: 1, message: '当前没有在线客户端，已清理 1 个未使用的启动令牌，现在可以重新启动。' } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已清理 1 个未使用的启动令牌/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 1, clearedTokens: 0 } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已有 1 个客户端待处理本次自毁指令/)
 
   Antd.message.destroy()
   await settle()

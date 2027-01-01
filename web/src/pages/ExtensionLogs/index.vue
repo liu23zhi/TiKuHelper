@@ -1,14 +1,14 @@
 <template>
   <div class="console-page extension-logs-page">
-    <ConsolePageHeading title="客户端诊断日志" description="查看每次脚本/考试运行及 EXE 多浏览器会话的完整原生客户端日志。最新接收的运行会自动展开完整正文；客户端不上传页面正文、请求内容或凭据。">
+    <ConsolePageHeading title="客户端诊断日志" description="查看考试模式、EXE 多浏览器与浏览器扩展的脱敏运行日志。支持分段实时上传，最新接收的运行会自动展开正文；客户端不上传页面正文、请求内容或凭据。">
       <template #actions>
         <a-button v-if="authorized" data-action="refresh" :disabled="runLogReading" :loading="runLogReading" :onClick="owned(refreshLogs)">刷新日志</a-button>
       </template>
     </ConsolePageHeading>
     <p v-if="!authorized" role="status">仅当前有效的管理员账号可查看客户端诊断日志。</p>
     <div v-else :key="generation" class="extension-log-panels">
-      <ConsolePanel title="完整版客户端日志" description="每次脚本/考试运行、每个 EXE 多浏览器会话保存一份原生客户端日志，包含从启动到退出的脱敏审计记录。脚本运行期间会周期性更新同一份日志快照，结束时更新为最终版；选择一条运行即可查看当前收到的正文。">
-        <p class="run-log-note">旧客户端没有完整客户端日志。新客户端在脚本运行期间（包括非调试模式）先上传当前进度，结束时再上传最终版；未确认收尾的记录会明确标注。EXE 多浏览器会话在关闭后上传。点击日志可切换到对应运行。</p>
+      <ConsolePanel title="完整版客户端日志" description="考试模式、EXE 多浏览器会话与普通浏览器扩展均按启动 ID 分段上传脱敏运行日志，运行期间持续追加并在退出或封口时标记为完整；选择一条运行即可查看当前已收到的正文。">
+        <p class="run-log-note">新客户端在考试模式、EXE 多浏览器与普通浏览器扩展模式下均支持运行期间分段上传日志，未完成收尾的记录会明确标注为接收中。点击日志可切换到对应运行。</p>
         <form class="extension-log-form filter-form" aria-label="完整日志筛选" @submit.prevent="submitFilters">
           <label for="extension-log-user">用户 ID<input id="extension-log-user" v-model.trim="draft.user" inputmode="numeric" placeholder="全部账号" /></label>
           <label for="extension-log-device">设备 ID<input id="extension-log-device" v-model.trim="draft.device" placeholder="完整设备 ID" /></label>
@@ -30,7 +30,7 @@
         </div>
         <p v-if="runLogError" role="alert">{{ runLogError }}</p>
         <p v-if="runLogReading && !runLogs.length" role="status">正在读取完整客户端日志…</p>
-        <p v-else-if="runLogLoaded && !runLogs.length && !runLogError" role="status">暂无客户端日志。新客户端会在脚本运行期间及结束时自动上传进度，EXE 多浏览器会话在关闭后上传，请稍后刷新。</p>
+        <p v-else-if="runLogLoaded && !runLogs.length && !runLogError" role="status">暂无客户端日志。考试模式、EXE 多浏览器与浏览器扩展会在运行期间分段上传脱敏日志，请稍后刷新。</p>
         <div v-if="runLogs.length" class="extension-log-table" tabindex="0" aria-label="完整客户端日志表格，可横向滚动">
           <table>
             <caption class="sr-only">完整客户端运行日志，最新接收的在前</caption>
@@ -63,7 +63,32 @@
           <template v-else-if="expandedRunLog">
             <p v-if="expandedRunLog.in_progress" role="status">该次运行的最终日志尚未确认完成，当前显示服务器收到的最后一份进度快照；客户端继续运行时会持续更新同一份日志。</p>
             <p v-if="expandedRunLog.truncated" role="alert">本次日志达到客户端内存缓冲上限，只保留了前面的部分。</p>
-            <pre tabindex="0" aria-label="完整客户端运行日志正文" data-run-log-text>{{ expandedRunLog.text }}</pre>
+            <p v-if="runLogAttribution" class="run-log-attribution" :class="{ 'run-log-attribution-danger': runLogStats.crashes > 0 || runLogStats.errors > 0 }" data-run-log-attribution>
+              <strong>退出归因：</strong>{{ runLogAttribution }}
+            </p>
+            <div class="run-log-viewer-bar" aria-label="日志正文筛查工具">
+              <div class="run-log-stats" data-run-log-stats>
+                <span class="stat-chip">共 {{ runLogStats.total }} 行</span>
+                <span class="stat-chip" :class="{ 'stat-chip-danger': runLogStats.errors > 0 }">错误 {{ runLogStats.errors }}</span>
+                <span class="stat-chip" :class="{ 'stat-chip-warn': runLogStats.warnings > 0 }">警告 {{ runLogStats.warnings }}</span>
+                <span v-if="runLogStats.crashes > 0" class="stat-chip stat-chip-crash" data-run-log-crash-badge>检测到崩溃/闪退线索 {{ runLogStats.crashes }} 条</span>
+              </div>
+              <div class="run-log-viewer-controls">
+                <select aria-label="按日志级别筛选" data-log-level-filter v-model="logLevelFilter">
+                  <option value="all">全部日志</option>
+                  <option value="error">仅错误与崩溃</option>
+                  <option value="warn_error">警告与错误</option>
+                  <option value="crash">仅崩溃与退出线索</option>
+                </select>
+                <input type="search" aria-label="按关键词筛选日志" data-log-keyword-filter v-model.trim="logKeyword" placeholder="筛选关键词（如 崩溃、搜题、快捷键）" />
+                <a-button v-if="logViewFiltered" size="small" data-action="reset-log-view" :onClick="resetLogViewFilter">重置视图</a-button>
+                <a-button size="small" data-action="copy-run-log" :onClick="copyRunLogText">复制日志</a-button>
+                <a-button size="small" data-action="download-run-log" :onClick="downloadRunLogText">下载 .log</a-button>
+              </div>
+            </div>
+            <p v-if="logViewFiltered" class="hint" data-run-log-filter-status>当前视图显示 {{ displayedRunLogLineCount }} / {{ runLogStats.total }} 行（筛选仅影响当前页面展示，不修改原始日志）。</p>
+            <p v-if="copyNotice" class="hint" role="status">{{ copyNotice }}</p>
+            <pre tabindex="0" aria-label="完整客户端运行日志正文" data-run-log-text>{{ displayedRunLogText }}</pre>
           </template>
         </section>
       </ConsolePanel>
@@ -124,6 +149,89 @@ const authorized = computed(() => getCurrentUserLogoutEpoch() === logout && Bool
 const runLogs = shallowRef([]), runLogCursor = ref(''), runLogReading = ref(false), runLogLoaded = ref(false), runLogError = ref('')
 const expandedRunLogId = ref(null), expandedRunLog = shallowRef(null), runLogDetailReading = ref(false), runLogDetailError = ref('')
 const runLogDetail = ref(null)
+const logLevelFilter = ref('all'), logKeyword = ref(''), copyNotice = ref('')
+const errorLinePattern = /\[(?:错误|error)\]|\[(?:进程崩溃|crash)\]/i
+const warnLinePattern = /\[(?:警告|warn)\]/i
+const crashLinePattern = /\[(?:进程崩溃|crash|客户端退出|client-exit)\]|未捕获异常|访问违例|targetCrashed|闪退|崩溃|异常退出|异常终止|提前退出/i
+const rawRunLogLines = computed(() => {
+  const text = expandedRunLog.value?.text
+  if (typeof text !== 'string' || !text) return []
+  const lines = text.split(/\r?\n/)
+  if (lines.length && lines[lines.length - 1] === '') lines.pop()
+  return lines
+})
+const runLogStats = computed(() => {
+  let errors = 0, warnings = 0, crashes = 0
+  for (const line of rawRunLogLines.value) {
+    if (errorLinePattern.test(line)) errors += 1
+    else if (warnLinePattern.test(line)) warnings += 1
+    if (crashLinePattern.test(line)) crashes += 1
+  }
+  return { total: rawRunLogLines.value.length, errors, warnings, crashes }
+})
+const runLogAttribution = computed(() => {
+  for (let i = rawRunLogLines.value.length - 1; i >= 0; i -= 1) {
+    const match = /退出归因=([^，）\r\n]+)/.exec(rawRunLogLines.value[i])
+    if (match && match[1]) return match[1].trim()
+  }
+  return ''
+})
+const logViewFiltered = computed(() => logLevelFilter.value !== 'all' || logKeyword.value.length > 0)
+const filteredRunLogLines = computed(() => {
+  const keyword = logKeyword.value.toLowerCase()
+  const level = logLevelFilter.value
+  return rawRunLogLines.value.filter(line => {
+    if (level === 'error' && !errorLinePattern.test(line)) return false
+    if (level === 'warn_error' && !errorLinePattern.test(line) && !warnLinePattern.test(line)) return false
+    if (level === 'crash' && !crashLinePattern.test(line)) return false
+    if (keyword && !line.toLowerCase().includes(keyword)) return false
+    return true
+  })
+})
+const displayedRunLogLineCount = computed(() => logViewFiltered.value ? filteredRunLogLines.value.length : rawRunLogLines.value.length)
+const displayedRunLogText = computed(() => {
+  const raw = expandedRunLog.value?.text || ''
+  if (!logViewFiltered.value) return raw
+  return filteredRunLogLines.value.length
+    ? filteredRunLogLines.value.join('\n')
+    : '（当前筛选条件下没有匹配的日志行）'
+})
+function resetLogViewFilter() {
+  logLevelFilter.value = 'all'
+  logKeyword.value = ''
+  copyNotice.value = ''
+}
+async function copyRunLogText() {
+  const text = displayedRunLogText.value
+  if (!text) return
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      copyNotice.value = '已复制当前显示的日志内容。'
+      return
+    }
+  } catch { /* fallback below */ }
+  copyNotice.value = '当前浏览器不支持剪贴板写入，请点击“下载 .log”或手动全选复制。'
+}
+function downloadRunLogText() {
+  const text = displayedRunLogText.value
+  if (!text || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const meta = expandedSummary.value || expandedRunLog.value || {}
+  const mode = String(meta.mode || 'client').replace(/[^a-z0-9_-]/gi, '')
+  const launch = String(meta.launch_id || 'run').replace(/[^a-z0-9-]/gi, '').slice(0, 8)
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `client-log-${mode}-${launch || 'run'}.log`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
 let runLogRequest = 0, runLogDetailRequest = 0
 const saved = shallowRef(null), enabled = ref(false), days = ref(null), maxSize = ref(null), unit = ref('GB'), saving = ref(false), policyReading = ref(false)
 const blankFilter = () => ({ user: '', device: '', launch: '', mode: '' })
@@ -149,6 +257,7 @@ function clear() {
   runLogDetailRequest++
   runLogs.value = []; runLogCursor.value = ''; runLogReading.value = runLogLoaded.value = false; runLogError.value = ''
   expandedRunLogId.value = null; expandedRunLog.value = null; runLogDetailReading.value = false; runLogDetailError.value = ''
+  resetLogViewFilter()
   Object.assign(draft, blankFilter()); applied.value = {}; enabled.value = false
   saved.value = days.value = maxSize.value = null; unit.value = 'GB'; saving.value = policyReading.value = false; policyError.value = policyNotice.value = ''
 }
@@ -192,10 +301,12 @@ onBeforeUnmount(clear)
 function collapseRunLog() {
   runLogDetailRequest++
   expandedRunLogId.value = null; expandedRunLog.value = null; runLogDetailError.value = ''; runLogDetailReading.value = false
+  resetLogViewFilter()
 }
 async function showRunLog(entry) {
   if (!authorized.value || !entry?.id) return
   const live = capture()
+  resetLogViewFilter()
   expandedRunLogId.value = entry.id; expandedRunLog.value = null; runLogDetailError.value = ''
   const ticket = ++runLogDetailRequest
   runLogDetailReading.value = true
@@ -309,6 +420,17 @@ const submitPolicy = computed(() => owned(async () => {
 .run-log-detail-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem 1rem; margin-bottom: .6rem; }
 .run-log-detail-heading h3 { margin: 0; font-size: 1rem; }
 .run-log-detail-heading .hint { color: var(--console-muted); }
+.run-log-attribution { margin: .4rem 0; padding: .45rem .7rem; border-radius: .45rem; font-size: 13px; background: var(--surface-subtle, #f6f8fa); border: 1px solid var(--console-border, #d9d9d9); color: var(--console-text); }
+.run-log-attribution-danger { background: #fff2f0; border-color: #ffccc7; color: #a8071a; }
+.run-log-viewer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem; margin: .45rem 0; }
+.run-log-stats { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.stat-chip { display: inline-flex; align-items: center; padding: .15rem .55rem; border-radius: 999px; font-size: 12px; background: var(--surface-subtle, #f5f5f5); color: var(--text-muted, #555); border: 1px solid var(--console-border, #d9d9d9); }
+.stat-chip-warn { background: #fffbe6; color: #ad6800; border-color: #ffe58f; }
+.stat-chip-danger { background: #fff2f0; color: #cf1322; border-color: #ffccc7; font-weight: 600; }
+.stat-chip-crash { background: #cf1322; color: #fff; border-color: #cf1322; font-weight: 600; }
+.run-log-viewer-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.run-log-viewer-controls select, .run-log-viewer-controls input { color: var(--text); background: var(--surface); border: 1px solid var(--control-border); border-radius: var(--radius-control); padding: .28rem .5rem; font-size: 12px; }
+.run-log-viewer-controls input { min-width: 14rem; }
 .run-log-detail pre {
   margin: .35rem 0 0; padding: .85rem; max-height: 70vh; overflow: auto; white-space: pre; tab-size: 2;
   color: var(--console-text); background: var(--console-canvas); border: 1px solid var(--console-border, #d9d9d9);

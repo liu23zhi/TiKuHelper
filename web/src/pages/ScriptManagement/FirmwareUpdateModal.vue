@@ -11,8 +11,13 @@
     :wrap-props="{ 'aria-modal': true }"
   >
     <div class="firmware-modal">
+      <aside class="firmware-maintenance" aria-label="独立心跳设备">
+        <a href="/firmware/ch552-webhid/flash.html" target="_blank" rel="noopener noreferrer"
+          aria-label="CH552 WebHID 维护台（新标签页打开）">CH552 WebHID 维护台 <span aria-hidden="true">↗</span></a>
+        <p class="firmware-hint">维护台仅适用于新版独立心跳验证设备，无键盘功能。v1 键盘请继续使用下方配置，两类固件不能混用。</p>
+      </aside>
       <p class="firmware-lead">
-        辅助设备是 CH552 HID 键盘。本页通过 WebHID 写入当前配置；写入后重新插拔设备，设备下次上电时执行所选动作。
+        CH552 HID 键盘通过 WebHID 写入当前配置。写入后重新插拔设备，设备下次上电时执行所选动作。
         默认网页模式会通过 Windows 的 Win+R 打开
         <code>{{ defaultUrl }}</code>。
       </p>
@@ -438,6 +443,8 @@ watch(() => props.scripts, () => {
 
 <style scoped>
 .firmware-modal { display: grid; gap: 12px; min-width: 0; }
+.firmware-maintenance { display: grid; gap: 4px; min-width: 0; padding: 10px 12px; background: var(--surface-subtle); border-radius: var(--radius-control); }
+.firmware-maintenance a { justify-self: start; color: var(--primary); font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
 .firmware-lead, .firmware-hint { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.7; }
 .firmware-field-label { margin-top: 2px; font-size: 13px; font-weight: 600; color: var(--text); }
 .firmware-mode, .firmware-format { display: flex; flex-wrap: wrap; gap: 8px; }

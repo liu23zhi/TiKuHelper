@@ -1,6 +1,7 @@
 package api
 
 import (
+	"embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -38,6 +39,7 @@ func TestScriptRemoteDestructRoutes(t *testing.T) {
 	}
 	router.Use(controller.ScriptHostBoundary(db), controller.AgreementSourcePolicy(nil, false))
 	SetAPIRouter(router)
+	SetWebRouter(embed.FS{}, nil, router)
 
 	password := "pw-" + t.Name()
 	// 电话/微信全局唯一：用纳秒时间戳防其它并行测试占用同号。
@@ -201,6 +203,66 @@ func TestScriptRemoteDestructRoutes(t *testing.T) {
 		}
 		if result.Destroyed != 1 {
 			t.Fatalf("all scope should destroy the remaining foreign client: %+v", result)
+		}
+	})
+
+	t.Run("无在线客户端时销毁可清理滞留兑换令牌并立即放行重启", func(t *testing.T) {
+		item := createScriptWithAuth(t, jwtOwner, "route-destruct-clear-token")
+		if _, err := service.ConfigureScriptShortAuthorizationWithDB(db, owner, item.ID, service.ConfigureScriptShortAuthorizationInput{
+			Enabled: true, Address: "destruct.example/r" + stamp[len(stamp)-6:], DurationMinutes: 10, MaxUses: 3,
+			RequestHost: "destruct.example", RequestHTTPS: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		shortPath := "/r" + stamp[len(stamp)-6:]
+		postStart := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "https://destruct.example"+shortPath, nil)
+			req.Header.Set(service.ScriptStartHeader, service.ScriptStartHeaderValue)
+			req.Header.Set(service.ScriptFormatHeader, service.ScriptFormatHTA)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			return w
+		}
+		first := postStart()
+		if first.Code != http.StatusOK {
+			t.Fatalf("first public start: HTTP %d body=%s", first.Code, first.Body.String())
+		}
+		var exchangeRow entity.ScriptExchangeToken
+		if err := db.Where("script_id = ? AND purpose = ? AND used_at IS NULL", item.ID, "exchange").First(&exchangeRow).Error; err != nil {
+			t.Fatal(err)
+		}
+		if rem := time.Until(exchangeRow.ExpiresAt); rem <= 0 || rem > service.ScriptPublicExchangeTokenTTL+2*time.Second {
+			t.Fatalf("public exchange token TTL must be bounded to %v, got remaining %v", service.ScriptPublicExchangeTokenTTL, rem)
+		}
+		// 模拟第二步未完成时再次启动：被未使用兑换令牌拦截。
+		second := postStart()
+		if second.Code != http.StatusPaymentRequired || !strings.Contains(second.Body.String(), "未使用的兑换令牌") {
+			t.Fatalf("duplicate start while exchange token unused: HTTP %d body=%s", second.Code, second.Body.String())
+		}
+		// 控制台点击「销毁客户端」应清理滞留令牌并明确反馈，而非只提示「当前没有需要销毁的在线客户端」。
+		req := httptest.NewRequest(http.MethodPost, "https://console.example/api/scripts/"+fmt.Sprint(item.ID)+"/destroy-clients", nil)
+		req.Header.Set("Authorization", "Bearer "+jwtOwner)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("destroy to clear token: HTTP %d body=%s", w.Code, w.Body.String())
+		}
+		var cleared struct {
+			Destroyed     int64  `json:"destroyed"`
+			Pending       int64  `json:"pending"`
+			ClearedTokens int64  `json:"clearedTokens"`
+			Message       string `json:"message"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &cleared); err != nil {
+			t.Fatal(err)
+		}
+		if cleared.Destroyed != 0 || cleared.Pending != 0 || cleared.ClearedTokens != 1 || !strings.Contains(cleared.Message, "已清理 1 个未使用的启动令牌") {
+			t.Fatalf("unexpected cleared-token destroy response: %+v", cleared)
+		}
+		// 清理后立即重启应直接成功。
+		third := postStart()
+		if third.Code != http.StatusOK {
+			t.Fatalf("restart right after destroy cleanup failed: HTTP %d body=%s", third.Code, third.Body.String())
 		}
 	})
 }

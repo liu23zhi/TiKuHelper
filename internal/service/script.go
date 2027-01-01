@@ -32,14 +32,77 @@ const (
 	// ScriptExchangeMinimumBalance is the spendable balance that must remain
 	// after a script's reservation before another launcher ticket can be issued.
 	// The reservation itself is returned only when the script is deleted.
-	ScriptExchangeMinimumBalance       = 9.0
-	ScriptExchangeTokenTTL             = 5 * time.Minute
+	ScriptExchangeMinimumBalance = 9.0
+	ScriptExchangeTokenTTL       = 5 * time.Minute
+	// ScriptPublicExchangeTokenTTL bounds the automated public launcher
+	// handshake (POST START_URL -> immediate POST /exchange-script, 15s HTTP
+	// timeout). Keeping this short prevents a weak-network or aborted launch
+	// from locking the script out for 5 minutes while leaving the downstream
+	// activation ticket at ScriptExchangeTokenTTL (5m) for EXE download/start.
+	ScriptPublicExchangeTokenTTL       = 30 * time.Second
 	ScriptRunSessionTTL                = 150 * time.Minute
 	ScriptVersionMaxBytes        int64 = 64 << 20
 	scriptCreateOperation              = "script-create"
 	scriptVersionPublishLockKey        = "script_version_publish_lock_v1"
 	scriptNameMaxCharacters            = 128 // entity.UserScript.Name is varchar(128).
+	ScriptDebugModeParameterKey        = "script.ui.debugMode"
 )
+
+// ScriptParametersDebugMode reports whether a script's persisted parameters
+// JSON has administrator-enabled developer debug mode turned on.
+func ScriptParametersDebugMode(rawJSON string) bool {
+	if strings.TrimSpace(rawJSON) == "" {
+		return false
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &params); err != nil {
+		return false
+	}
+	return params[ScriptDebugModeParameterKey] == true
+}
+
+// sanitizeScriptParametersForOperator enforces that script.ui.debugMode is
+// strictly administrator-controlled:
+//   - Administrators may explicitly enable (true) or disable (false/absent) it.
+//   - Non-administrators can never enable it on create or edit; when editing an
+//     existing script whose debug mode was turned on by an administrator, the
+//     stored debug flag is preserved untouched.
+func sanitizeScriptParametersForOperator(operator entity.User, incoming map[string]any, existingRaw string) map[string]any {
+	cleaned := make(map[string]any, len(incoming)+1)
+	for key, value := range incoming {
+		if key == ScriptDebugModeParameterKey {
+			continue
+		}
+		cleaned[key] = value
+	}
+	if isAdminUser(operator) {
+		if incoming[ScriptDebugModeParameterKey] == true {
+			cleaned[ScriptDebugModeParameterKey] = true
+		}
+		return cleaned
+	}
+	if ScriptParametersDebugMode(existingRaw) {
+		cleaned[ScriptDebugModeParameterKey] = true
+	}
+	return cleaned
+}
+
+func redactAdminOnlyScriptParameters(item *ScriptListItem, operator entity.User) {
+	if item == nil || isAdminUser(operator) || strings.TrimSpace(item.Parameters) == "" {
+		return
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(item.Parameters), &params); err != nil {
+		return
+	}
+	if _, ok := params[ScriptDebugModeParameterKey]; !ok {
+		return
+	}
+	delete(params, ScriptDebugModeParameterKey)
+	if raw, err := json.Marshal(params); err == nil {
+		item.Parameters = string(raw)
+	}
+}
 
 var (
 	ErrScriptForbidden                = errors.New("无权限操作脚本")
@@ -53,7 +116,7 @@ var (
 	ErrScriptVersionInvalid           = errors.New("脚本版本无效")
 	ErrScriptNativeVersionRequired    = errors.New("请先发布已验证支持新版脚本租约的原生 C 客户端")
 	ErrScriptBalanceInsufficient      = errors.New("余额不足，创建脚本需要预扣 ¥10")
-	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用或等待令牌过期")
+	ErrScriptExchangeAlreadyIssued    = errors.New("该脚本已有未使用的兑换令牌，请先使用、等待过期或在控制台点击「销毁客户端」清理")
 	ErrScriptTokenBalanceInsufficient = errors.New("可用余额不足 ¥9，暂不能下发脚本兑换令牌；请充值后重试")
 	ErrScriptTokenInvalid             = errors.New("脚本兑换令牌无效或已过期")
 	ErrScriptTokenRequired            = errors.New("脚本兑换令牌不能为空")
@@ -369,13 +432,11 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 	if multiplier >= 1_000_000_000_000 {
 		return ScriptListItem{}, errors.New("脚本答题倍率超出可存储范围")
 	}
-	parameterValues := input.Parameters
-	if parameterValues == nil {
-		parameterValues = input.PresetParams
+	rawParameterValues := input.Parameters
+	if rawParameterValues == nil {
+		rawParameterValues = input.PresetParams
 	}
-	if parameterValues == nil {
-		parameterValues = map[string]any{}
-	}
+	parameterValues := sanitizeScriptParametersForOperator(operator, rawParameterValues, "")
 	parameters, err := json.Marshal(parameterValues)
 	if err != nil {
 		return ScriptListItem{}, err
@@ -601,6 +662,9 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		}
 		return nil
 	})
+	if err == nil {
+		redactAdminOnlyScriptParameters(&result, operator)
+	}
 	if err == nil && mode == "" {
 		if _, levelErr := ReconcileUserLevelWithDB(db, operator.ID, entity.UserLevelTriggerConsumption); levelErr != nil {
 			logger.SysWarn(fmt.Sprintf("脚本预扣后等级重评失败（不影响创建）userId=%d: %v", operator.ID, levelErr))
@@ -765,6 +829,7 @@ func loadUserScriptListItems(db, query *gorm.DB, operator entity.User) ([]Script
 	settings := scriptDisplaySettings(db)
 	for i := range result {
 		result[i] = decorateScriptItem(result[i], settings)
+		redactAdminOnlyScriptParameters(&result[i], operator)
 		if balance, ok := escrowByID[result[i].ID]; ok && balance.UserID == result[i].UserID {
 			result[i].EscrowAvailableMicros = &balance.AvailableMicros
 			result[i].EscrowBalance = formatScriptEscrowMicros(balance.AvailableMicros)
@@ -909,7 +974,8 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 			parameterValues = input.PresetParams
 		}
 		if parameterValues != nil {
-			raw, err := json.Marshal(parameterValues)
+			sanitized := sanitizeScriptParametersForOperator(operator, parameterValues, script.Parameters)
+			raw, err := json.Marshal(sanitized)
 			if err != nil {
 				return err
 			}
@@ -983,6 +1049,9 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 		item, err = loadScriptListItemWithDB(tx, script.ID, script.UserID)
 		if err == nil && !item.AgreementSigned {
 			item.hideObsoleteLaunchers()
+		}
+		if err == nil {
+			redactAdminOnlyScriptParameters(&item, operator)
 		}
 		return err
 	})
@@ -1591,12 +1660,22 @@ func BuildManagedScriptTextLoader(address, header, credential string) string {
 		return ""
 	}
 	quote := func(value string) string { return strings.ReplaceAll(value, "'", "''") }
-	method := ""
 	if header == "X-Script-Token" {
-		method = "$q.Method='POST';$q.ContentLength=0;"
+		return "try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
+			"$code=0;$body=$null;$errMsg=$null;" +
+			"for($i=0;$i -lt 4;$i++){" +
+			"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');$q.Method='POST';$q.ContentLength=0;" +
+			"$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
+			"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;$errMsg=$null;" +
+			"try{$r=$q.GetResponse()}catch{$e=$_.Exception;$r=$_.Exception.Response;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +
+			"if(!$r){if($errMsg){throw $errMsg};throw 'Script response rejected'};" +
+			"$code=[int]$r.StatusCode;" +
+			"try{$s=New-Object IO.StreamReader($r.GetResponseStream());try{$body=$s.ReadToEnd()}finally{$s.Close()}}finally{$r.Close()};" +
+			"if($code -eq 409 -and $body -match 'SCRIPT_DEVICE_BUSY' -and $i -lt 3){Start-Sleep -Milliseconds 1200;continue};break};" +
+			"if($code -ne 200){if($body -match '\"message\":\"([^\"]+)\"'){throw $Matches[1]};throw 'Script response rejected'};iex $body"
 	}
 	return "try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072}catch{};" +
-		"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');" + method +
+		"$q=[Net.HttpWebRequest]::Create('" + quote(address) + "');" +
 		"$q.AllowAutoRedirect=$false;$q.Timeout=15000;$q.ReadWriteTimeout=15000;" +
 		"$q.Headers.Add('" + header + "','" + quote(credential) + "');$r=$null;$body=$null;$errMsg=$null;" +
 		"try{$r=$q.GetResponse()}catch{$e=$_.Exception;$r=$_.Exception.Response;while($e -and !$r){if($e.Message){$errMsg=$e.Message};if($e.Response){$r=$e.Response};$e=$e.InnerException}};" +

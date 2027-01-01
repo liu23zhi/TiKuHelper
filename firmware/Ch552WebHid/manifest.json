@@ -1,0 +1,21 @@
+{
+  "board": "CH552",
+  "protocol": 33,
+  "layout": "CH552-OnlyA-1780-2E00",
+  "base": 6016,
+  "bytes": 5728,
+  "boot1": 2,
+  "app": 2,
+  "version": 2,
+  "configVersion": 2,
+  "maxConfig": 2544,
+  "defaultName": "ChaoXing-Plus-Tools",
+  "windowMs": 8000,
+  "sha256": "e6afa0c1bf887952d8083daffcc068b4b9ee527b05ed20566c0d59cc0d59fd0e",
+  "authentication": "boot0-pinned-sha256",
+  "imageFile": "system.bin",
+  "vid": 4617,
+  "pid": 50525,
+  "usagePage": 65362,
+  "usage": 2
+}

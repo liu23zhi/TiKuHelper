@@ -429,19 +429,27 @@ func DestroyAllScriptClients(c *gin.Context) {
 // scriptDestructResponse 统一销毁回执文案：
 // 服务端只下发指令，删除发生在客户端下一次心跳 —— 文案不得承诺「已删除」。
 func scriptDestructResponse(result service.ScriptDestructResult) gin.H {
-	if result.Destroyed > 0 {
-		return gin.H{
-			"scope": result.Scope, "destroyed": result.Destroyed, "pending": result.Pending,
-			"message": fmt.Sprintf("已向 %d 个在线客户端发出自毁指令，等待客户端处理；执行结果以客户端实际状态为准。", result.Destroyed),
-		}
+	payload := gin.H{
+		"scope":         result.Scope,
+		"destroyed":     result.Destroyed,
+		"pending":       result.Pending,
+		"clearedTokens": result.ClearedTokens,
 	}
-	if result.Pending > 0 {
-		return gin.H{
-			"scope": result.Scope, "destroyed": 0, "pending": result.Pending,
-			"message": fmt.Sprintf("已有 %d 个客户端待处理本次自毁指令，不重复下达。", result.Pending),
-		}
+	switch {
+	case result.Destroyed > 0 && result.ClearedTokens > 0:
+		payload["message"] = fmt.Sprintf("已向 %d 个在线客户端发出自毁指令，并清理 %d 个未使用的启动令牌，等待客户端处理；执行结果以客户端实际状态为准。", result.Destroyed, result.ClearedTokens)
+	case result.Destroyed > 0:
+		payload["message"] = fmt.Sprintf("已向 %d 个在线客户端发出自毁指令，等待客户端处理；执行结果以客户端实际状态为准。", result.Destroyed)
+	case result.ClearedTokens > 0 && result.Pending > 0:
+		payload["message"] = fmt.Sprintf("已清理 %d 个未使用的启动令牌；另有 %d 个客户端待处理本次自毁指令，不重复下达。", result.ClearedTokens, result.Pending)
+	case result.ClearedTokens > 0:
+		payload["message"] = fmt.Sprintf("当前没有在线客户端，已清理 %d 个未使用的启动令牌，现在可以重新启动。", result.ClearedTokens)
+	case result.Pending > 0:
+		payload["message"] = fmt.Sprintf("已有 %d 个客户端待处理本次自毁指令，不重复下达。", result.Pending)
+	default:
+		payload["message"] = "当前没有需要销毁的在线客户端。"
 	}
-	return gin.H{"scope": result.Scope, "destroyed": 0, "pending": 0, "message": "当前没有需要销毁的在线客户端。"}
+	return payload
 }
 
 func UpdateScript(c *gin.Context) {
@@ -639,7 +647,7 @@ func ScriptBootstrap(c *gin.Context) {
 		writeScriptError(c, service.ErrScriptNotFound, "脚本不存在")
 		return
 	}
-	grant, err := service.IssuePublicScriptExchangeTokenWithDB(db, shortCode, c.GetHeader(service.ScriptLauncherHeader), service.ScriptExchangeTokenTTL)
+	grant, err := service.IssuePublicScriptExchangeTokenWithDB(db, shortCode, c.GetHeader(service.ScriptLauncherHeader), service.ScriptPublicExchangeTokenTTL)
 	if err != nil {
 		writeScriptError(c, err, "生成脚本兑换令牌失败")
 		return
@@ -769,7 +777,32 @@ func applyScriptDeepThinkingDefault(settings map[string]any) {
 	}
 }
 
+// Stored scripts may predate the dangerous-shortcut validation. Never emit a
+// shortcut that the original exam client consumes or treats as its own exit.
+// Removing only that key makes an unsafe answer/panel binding inactive; the
+// client then uses its safe answer default or keeps the held panel hidden.
+func stripManagedScriptReservedShortcuts(settings map[string]any) {
+	if settings == nil {
+		return
+	}
+	for _, key := range []string{
+		"common.settings.windows-answer-key",
+		"script.ui.panelShortcut",
+		"script.ui.exitShortcut",
+	} {
+		raw, ok := settings[key].(string)
+		if !ok || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if service.NormalizeScriptInteractionShortcut(raw) == "" {
+			delete(settings, key)
+			logger.SysWarn("托管脚本交互配置包含客户端保留或无效快捷键，已忽略该绑定: " + key)
+		}
+	}
+}
+
 func buildManagedScriptConfig(settings map[string]any) map[string]any {
+	stripManagedScriptReservedShortcuts(settings)
 	debugMode := settings["script.ui.debugMode"] == true
 	// 面板显示模式为“按住显示”时，客户端仍要先挂上面板（再由按键决定可见性），
 	// 否则显示面板按键永远没有可显示的对象。存量脚本里可能还存着旧的
@@ -802,6 +835,7 @@ func buildManagedScriptConfig(settings map[string]any) map[string]any {
 	if debugMode {
 		config["debugMode"] = true
 		config["quiet"] = false
+		config["captureConsole"] = true
 	}
 	return config
 }
@@ -1030,7 +1064,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 				return false
 			}
 			if err == nil {
-				grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, lookupHost, rawPath, service.ScriptExchangeTokenTTL, htaHTTP)
+				grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, lookupHost, rawPath, service.ScriptPublicExchangeTokenTTL, htaHTTP)
 			}
 		}
 	} else {
@@ -1039,7 +1073,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			return false
 		}
 		if err == nil {
-			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, strings.TrimSpace(script.ShortCode), capability, service.ScriptExchangeTokenTTL)
+			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, strings.TrimSpace(script.ShortCode), capability, service.ScriptPublicExchangeTokenTTL)
 			grant.LaunchOrigin = service.ScriptCommandOrigin(script)
 		}
 	}

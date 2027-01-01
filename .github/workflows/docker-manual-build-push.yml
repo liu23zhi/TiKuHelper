@@ -97,6 +97,7 @@ jobs:
         with:
           name: docker-build-${{ github.run_id }}-${{ github.run_attempt }}.dockerbuild
           path: ${{ runner.temp }}/docker-build-record.dockerbuild
+          retention-days: 2
 
       - name: 提示 Docker 构建记录上传失败
         if: ${{ !cancelled() && steps.upload_record.outcome == 'failure' }}

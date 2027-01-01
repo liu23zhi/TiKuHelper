@@ -36,7 +36,7 @@ func CORS(c *gin.Context) {
 	// Only agreement operations or diagnostics that validate the same installation proof.
 	switch c.Request.URL.Path {
 	case "/api/agreements/current", "/api/agreements/status", "/api/agreements/consents", "/api/agreements/decisions",
-		"/api/extension-logs/receipt-policy", "/api/extension-logs/batches", "/api/user/device-admission":
+		"/api/extension-logs/receipt-policy", "/api/extension-logs/batches", "/api/extension-logs/extension-run-log", "/api/user/device-admission":
 		allowedHeaders += ", X-Agreement-Device"
 	case "/api/extension-logs/switch-state":
 		allowedHeaders = "Authorization, Content-Type, X-Agreement-Device, X-Client-Mode"
