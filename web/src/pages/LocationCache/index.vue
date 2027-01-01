@@ -270,8 +270,15 @@ export default defineComponent({
         if (prompts.get(name) !== prompt) return
         prompts.delete(name); prompt.resolve(Boolean(allow && owns())); prompt.modal?.destroy()
       }
-      prompt.modal = Modal.confirm({ ...options, autoFocusButton: 'cancel', focusTriggerAfterClose: false,
-        onOk: () => settle(true), onCancel: () => settle(false) })
+      prompt.modal = Modal.confirm({
+        ...options, autoFocusButton: null, focusTriggerAfterClose: false,
+        cancelButtonProps: {
+          onVnodeMounted({ el }) {
+            if (prompts.get(name) === prompt && owns()) el.focus({ preventScroll: true })
+          },
+        },
+        onOk: () => settle(true), onCancel: () => settle(false),
+      })
       return prompt.promise
     }
     const actions = new Map()

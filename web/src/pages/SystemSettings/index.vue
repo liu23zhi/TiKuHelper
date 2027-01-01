@@ -864,8 +864,16 @@ export default defineComponent({
           else dialogPrompt = null
           resolve(Boolean(allow && owns())); prompt.modal?.destroy()
         }
-        prompt.modal = Modal.confirm({ title, content, okText, cancelText: okText === '放弃更改' ? '保留编辑' : '取消',
-          autoFocusButton: 'cancel', focusTriggerAfterClose: false, onOk: () => settle(true), onCancel: () => settle(false) })
+        prompt.modal = Modal.confirm({
+          title, content, okText, cancelText: okText === '放弃更改' ? '保留编辑' : '取消',
+          autoFocusButton: null, focusTriggerAfterClose: false,
+          cancelButtonProps: {
+            onVnodeMounted({ el }) {
+              if ((name === 'refresh' ? refreshPrompt : dialogPrompt) === prompt && owns()) el.focus({ preventScroll: true })
+            },
+          },
+          onOk: () => settle(true), onCancel: () => settle(false),
+        })
       })
     }
     // Retire authority and private pixels now. Keep accepted Antd native-input refs

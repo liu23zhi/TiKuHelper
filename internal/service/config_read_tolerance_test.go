@@ -309,8 +309,8 @@ func TestB8ConfigReadToleranceAndStrictWrites(t *testing.T) {
 		db := newConfigToleranceTestDB(t, &entity.SearchAccountConfig{}, &entity.AISearchConfig{}, &entity.Tiku{})
 		on := true
 		good, err := CreateSearchAccountConfigWithDB(db, UpdateSearchAccountConfigInput{
-			ProviderLabel: "有效通道",
-			Template:      &search.API{URL: "http://127.0.0.1:18199/q", Method: "GET", Answer: "data"},
+			ProviderLabel:   "有效通道",
+			Template:        &search.API{URL: "http://127.0.0.1:18199/q", Method: "GET", Answer: "data"},
 			ConfirmedOrigin: "http://127.0.0.1:18199",
 		})
 		if err != nil {

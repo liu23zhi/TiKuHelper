@@ -244,7 +244,12 @@ export default defineComponent({
       }
       prompt.modal = Modal.confirm({
         title: '有未保存的更改，确认刷新？', content: '刷新将放弃当前未保存的默认参数编辑。',
-        okText: '放弃更改', cancelText: '保留编辑', autoFocusButton: 'cancel', focusTriggerAfterClose: false,
+        okText: '放弃更改', cancelText: '保留编辑', autoFocusButton: null, focusTriggerAfterClose: false,
+        cancelButtonProps: {
+          onVnodeMounted({ el }) {
+            if (refreshPrompt === prompt && owns()) el.focus({ preventScroll: true })
+          },
+        },
         onOk: () => settle(true), onCancel: () => settle(false),
       })
       return prompt.promise

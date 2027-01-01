@@ -23,6 +23,13 @@ export function useUnsavedDraft(formState, { focusTriggerAfterClose, isExtraDirt
     owned.modal = Modal.confirm({
       title: '有未保存的更改，确认离开？', content: '离开将放弃当前未保存的编辑。',
       okText: '放弃并离开', cancelText: '保留编辑', focusTriggerAfterClose,
+      // Ant 的延迟聚焦可能在账号切换或离开取消后才执行。只在当前弹窗仍归属本次确认时聚焦安全选项。
+      autoFocusButton: null,
+      cancelButtonProps: {
+        onVnodeMounted({ el }) {
+          if (ticket === owned) el.focus({ preventScroll: true })
+        },
+      },
       onOk: () => settle(owned, true), onCancel: () => settle(owned, false),
     })
     return decision
