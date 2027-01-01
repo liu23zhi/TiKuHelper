@@ -344,6 +344,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	const batchPath, policyPath, decisionPath = "/api/extension-logs/batches", "/api/extension-logs/receipt-policy", "/api/agreements/decisions"
+	const runLogPath = "/api/extension-logs/extension-run-log"
 	const switchPath = "/api/extension-logs/switch-state"
 	type switchSnapshot struct {
 		Device  string `json:"device_id"`
@@ -360,6 +361,11 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		policyPath:                 "GET",
 		batchPath:                  "POST", admissionPath: "POST",
 	}
+	// Segmented run logs have their own consent-protected Gin route and
+	// SQLite storage. They are not page-event batches or admission receipts.
+	if release.Scope == service.ClientKindExtension && release.Version == "v1.0" && releaseHash == service.ExtensionAgreementHash {
+		allow[runLogPath] = "POST"
+	}
 	if withSwitch {
 		allow[switchPath] = "POST"
 	}
@@ -374,6 +380,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 	var mu sync.Mutex
 	var admissions []browserAdmission
 	var admittedProof, switchPolicyProof string
+	runLogPolicies := make(map[string]bool)
 	var deviceReads, boundReads int
 	var logs ordinaryBrowserLogObservation
 	var revoked ordinaryBrowserWithdrawalObservation
@@ -421,12 +428,14 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			}
 			mu.Unlock()
 		}
+		runLogPost := r.Method == http.MethodPost && r.URL.Path == runLogPath
+		policyRead := r.Method == http.MethodGet && r.URL.Path == policyPath
 		switchPost := withSwitch && r.Method == http.MethodPost && r.URL.Path == switchPath
 		admissionOrBatch := r.Method == http.MethodPost && (r.URL.Path == admissionPath || r.URL.Path == batchPath)
 		withdrawalDecision := withdrawal && r.Method == http.MethodPost && r.URL.Path == decisionPath
-		withdrawalPolicy := withdrawal && r.Method == http.MethodGet && r.URL.Path == policyPath
+		withdrawalPolicy := withdrawal && policyRead
 		denialBatch := wantDenial != 0 && r.Method == http.MethodPost && r.URL.Path == batchPath
-		denialPolicy := wantDenial != 0 && r.Method == http.MethodGet && r.URL.Path == policyPath
+		denialPolicy := wantDenial != 0 && policyRead
 		if retry && r.Method == http.MethodPost && r.URL.Path == decisionPath {
 			// The browser still uses the real explicit consent routes. Ensure
 			// visiting them never creates diagnostic storage before approval.
@@ -438,7 +447,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			}
 			mu.Unlock()
 		}
-		if !switchPost && !admissionOrBatch && !withdrawalDecision && !withdrawalPolicy && !denialPolicy {
+		if !switchPost && !admissionOrBatch && !withdrawalDecision && !policyRead && !runLogPost {
 			router.ServeHTTP(w, r)
 			return
 		}
@@ -527,7 +536,30 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		router.ServeHTTP(view, r)
 		mu.Lock()
 		discard := false
+		if policyRead && r.URL.RawQuery == "mode=extension" && r.Header.Get("Authorization") == "Bearer "+primaryToken {
+			runLogPolicies[r.Header.Get("X-Agreement-Device")] = view.Code == http.StatusOK && view.Body.String() == `{"enabled":true,"transport":"receipt-v1"}`
+		}
 		switch {
+		case runLogPost:
+			// An agreement event can precede admission. Until a replacement
+			// succeeds the extension still has its original local device ID.
+			var segment struct {
+				Device string `json:"device_id"`
+				Launch string `json:"launch_id"`
+			}
+			proof := r.Header.Get("X-Agreement-Device")
+			valid := json.Unmarshal(requestBody, &segment) == nil && ordinaryBrowserUUID.MatchString(segment.Launch) &&
+				r.Header.Get("Authorization") == "Bearer "+primaryToken && proof != "" && runLogPolicies[proof] &&
+				view.Code == http.StatusNoContent && view.Body.Len() == 0
+			if len(admissions) > 0 && admissions[len(admissions)-1].Status == http.StatusOK {
+				valid = valid && proof == admittedProof && segment.Device == admissions[len(admissions)-1].Device
+			} else {
+				valid = valid && !freshInstall && segment.Device == legacyDevice
+			}
+			if !valid {
+				unexpected++
+				t.Error("unexpected extension run-log segment, policy, identity or Gin acknowledgement")
+			}
 		case switchPost:
 			var snapshot switchSnapshot
 			d := json.NewDecoder(bytes.NewReader(requestBody))
@@ -562,6 +594,8 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			if denial.attempts == 0 && view.Code == http.StatusOK && view.Body.String() == `{"enabled":true,"transport":"receipt-v1"}` {
 				denial.enabledBefore = true
 			}
+		case policyRead:
+			// Already recorded above. Keep policy reads out of the batch observer.
 		case denialBatch:
 			if firstDenialBatch {
 				wantBody := `{"code":"proof_required"}`
@@ -721,7 +755,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
 			t.Fatal("fresh-install fixture must not create diagnostic files")
 		}
-		t.Log("T07_ORDINARY_CHROME_STAGE unseeded Chromium: no pre-consent first registration; one actual Gin 200 for UUIDv4; cold storage retained ID with a new instance and no POST; one slot, no native session or diagnostics")
+		t.Log("T07_ORDINARY_CHROME_STAGE unseeded Chromium: no pre-consent first registration; one actual Gin 200 for UUIDv4; cold storage retained ID with a new instance and no POST; one slot, no native session or page-event batches")
 		return
 	}
 	if doubleConflict {
@@ -791,7 +825,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		if _, err := os.Stat("logs/client"); !os.IsNotExist(err) {
 			t.Fatal("double-conflict fixture must not create diagnostic files")
 		}
-		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 409; cold registration attempts=0; bindings/slots unchanged (0+2); no diagnostics route or file")
+		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 then 409; cold registration attempts=0; bindings/slots unchanged (0+2); no page-event batch or JSONL file")
 		return
 	}
 	marker := "T07_CHROME_BEFORE_TARGET"
@@ -846,7 +880,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 		if err != nil {
 			t.Fatal("cross-tab admission fixture did not finish successfully")
 		}
-		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 and matching 200; two already-open tabs updated only in extension worlds, no native session or diagnostic routes or files")
+		t.Log("T07_ORDINARY_CHROME_STAGE actual Gin 409 and matching 200; two already-open tabs updated only in extension worlds, no native session, page-event batches or JSONL files")
 		return
 	}
 	if retry {
@@ -1027,7 +1061,7 @@ func runOrdinaryBrowserGinFixture(t *testing.T, scenario ordinaryBrowserScenario
 			t.Fatalf("private retry fixture wanted 429 then 503 before the identical first Gin submit: attempts=%d, delays=%v, failure=%s",
 				initialAttempts, delays, retryError)
 		}
-		t.Logf("T07_ORDINARY_CHROME_STAGE private 429 then 503; unchanged bytes, no storage before actual commit; ingress backoff=%s/%s; two wrapper faults separate from five Gin attempts",
+		t.Logf("T07_ORDINARY_CHROME_STAGE private 429 then 503; unchanged bytes, no JSONL storage before actual commit; ingress backoff=%s/%s; two wrapper faults separate from five Gin attempts",
 			delays[0].Round(time.Millisecond), delays[1].Round(time.Millisecond))
 	}
 	requireOneOrdinarySlot("after same-launch refresh and cold launch receipt")
