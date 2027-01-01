@@ -43,8 +43,8 @@ func TestCreateScriptAllowsAutomaticLocalHTTPLaunchers(t *testing.T) {
 				t.Fatal(err)
 			}
 			if item.Scheme != "http" || !strings.HasPrefix(item.DownloadURL, "http://"+tc.host+"/") ||
-				!strings.HasPrefix(item.Command, `powershell -c "iex(irm http://`+tc.host+`/`) {
-				t.Fatalf("local HTTP create did not return an HTTP automatic launcher: scheme=%q url=%q command=%q", item.Scheme, item.DownloadURL, item.Command)
+				item.Commands == nil || !strings.Contains(item.Command, "--entry 'http://"+tc.host+"/") {
+				t.Fatalf("local HTTP create did not return a v2 HTTP automatic launcher: scheme=%q url=%q command=%q", item.Scheme, item.DownloadURL, item.Command)
 			}
 		})
 	}
@@ -95,17 +95,25 @@ func TestLocalHTTPLauncherPreviewAndStartUseHTTPWithoutCredentials(t *testing.T)
 			c.Status(http.StatusNotFound)
 		}
 	})
+	legacyPreviewReq := httptest.NewRequest(http.MethodGet, item.DownloadURL, nil)
+	legacyPreviewReq.Host = host
+	legacyPreviewRec := httptest.NewRecorder()
+	router.ServeHTTP(legacyPreviewRec, legacyPreviewReq)
+	if legacyPreviewRec.Code != http.StatusGone {
+		t.Fatalf("legacy local HTTP preview returned %d, want 410", legacyPreviewRec.Code)
+	}
 	previewReq := httptest.NewRequest(http.MethodGet, item.DownloadURL, nil)
 	previewReq.Host = host
+	previewReq.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
 	previewRec := httptest.NewRecorder()
 	router.ServeHTTP(previewRec, previewReq)
 	if previewRec.Code != http.StatusOK {
-		t.Fatalf("HTTP preview returned %d: %s", previewRec.Code, previewRec.Body.String())
+		t.Fatalf("HTTP v2 preview returned %d: %s", previewRec.Code, previewRec.Body.String())
 	}
 	preview := previewRec.Body.String()
-	for _, want := range []string{"[Net.HttpWebRequest]::Create('" + item.DownloadURL + "')", "$q.Method='POST'", "Headers.Add('X-Script-Start','" + service.ScriptStartHeaderValue + "')"} {
+	for _, want := range []string{`"protocol":2`, `"entryUrl":"` + item.DownloadURL + `"`, `"startHeader":"` + service.ScriptStartHeader + `"`} {
 		if !strings.Contains(preview, want) {
-			t.Fatalf("HTTP preview missing %q: %s", want, preview)
+			t.Fatalf("HTTP v2 preview missing %q: %s", want, preview)
 		}
 	}
 	if strings.Contains(preview, "X-Script-Launcher") || strings.Contains(preview, "X-Script-Token") || strings.Contains(preview, "X-Script-Activation") {
@@ -114,15 +122,16 @@ func TestLocalHTTPLauncherPreviewAndStartUseHTTPWithoutCredentials(t *testing.T)
 	startReq := httptest.NewRequest(http.MethodPost, item.DownloadURL, strings.NewReader(""))
 	startReq.Host = host
 	startReq.Header.Set(service.ScriptStartHeader, service.ScriptStartHeaderValue)
+	startReq.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
 	startRec := httptest.NewRecorder()
 	router.ServeHTTP(startRec, startReq)
 	if startRec.Code != http.StatusOK {
-		t.Fatalf("HTTP start returned %d: %s", startRec.Code, startRec.Body.String())
+		t.Fatalf("HTTP v2 start returned %d: %s", startRec.Code, startRec.Body.String())
 	}
-	exchangeURL := "http://" + host + "/api/script-command/" + item.ShortCode + "/exchange-script"
+	exchangeURL := "http://" + host + "/api/script-command/" + item.ShortCode + "/exchange-bootstrap-v2"
 	start := startRec.Body.String()
-	if !strings.Contains(start, exchangeURL) || !strings.Contains(start, "[Net.HttpWebRequest]::Create('"+exchangeURL+"')") {
-		t.Fatalf("HTTP start did not return a local HTTP exchange bootstrap: %s", start)
+	if !strings.Contains(start, exchangeURL) || !strings.Contains(start, `"protocol":2`) {
+		t.Fatalf("HTTP v2 start did not return a local HTTP exchange bootstrap: %s", start)
 	}
 	if strings.Contains(start, "X-Script-Launcher") || strings.Contains(start, "X-Script-Activation") {
 		t.Fatal("header-free HTTP bootstrap leaked reusable credentials")

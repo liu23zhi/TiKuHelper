@@ -20,9 +20,12 @@ import (
 // event. The session credentials and the script identity never enter the log.
 type ScriptReadyGrant struct {
 	Owner                        int32
+	ScriptID                     int32
+	SessionID                    int64
 	ContentHash                  string
 	ActivatedAt                  time.Time
 	Device, Launch, Batch, Event string
+	AuxDeviceSN                  string
 	DebugMode                    bool
 }
 
@@ -134,10 +137,12 @@ func (s AgreementStore) withScriptReadyConsent(authorization, identity, ip, auth
 			return ErrAgreementProof
 		}
 		return use(ScriptReadyGrant{
-			Owner: auth.User.ID, ContentHash: digest, ActivatedAt: session.ActivatedAt,
+			Owner: auth.User.ID, ScriptID: script.ID, SessionID: session.ID,
+			ContentHash: digest, ActivatedAt: session.ActivatedAt,
 			Device: scriptReadyID(session.TokenHash, "device"), Launch: scriptReadyID(session.TokenHash, "launch"),
 			Batch: scriptReadyID(session.TokenHash, "batch"), Event: scriptReadyID(session.TokenHash, "event"),
-			DebugMode: ScriptParametersDebugMode(script.Parameters),
+			AuxDeviceSN: session.AuxDeviceSN,
+			DebugMode:   ScriptParametersDebugMode(script.Parameters),
 		}, tx)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrInvalidAccessTokenAuthorization) {

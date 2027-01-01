@@ -93,3 +93,8 @@ run/*.exe
 
 # Instance-only initial administrator credential (may sit beside any SQLite file).
 admin-bootstrap-*.password
+
+# TikuBootstrap Windows native build cache & outputs (source & scripts stay tracked).
+/bootstrap/windows/.cache/
+/bootstrap/windows/build/
+/bootstrap/windows/dist/

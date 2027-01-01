@@ -374,61 +374,16 @@ test('the address column fits the visible script table as its panel resizes', as
   assert.equal(disconnected, true)
 })
 
-test('allowHtaHttp toggle requires confirmation to enable, warns, saves and reloads scripts', async () => {
+test('legacy allowHtaHttp switch is removed and saves always force allowHtaHttp=false', async () => {
   const { page, state } = await open()
-  const toggle = () => page.get('[data-script-allow-hta-http]')
-  assert.equal(toggle().attributes('aria-checked'), 'false')
-  assert.equal(page.find('[data-script-hta-http-warning]').exists(), false)
-
-  // Clicking false -> true must NOT enable immediately before popconfirm confirmation.
-  await toggle().trigger('click')
-  await new Promise(resolve => setTimeout(resolve, 120))
-  await settle()
-  assert.equal(state.allowHtaHttp, false)
-  const confirmBtn = Array.from(document.body.querySelectorAll('.ant-popconfirm button')).find(btn => btn.textContent.replace(/\s/g, '') === '确认开启')
-  assert.ok(confirmBtn, 'enabling HTA HTTP shows a confirmation dialog')
-  confirmBtn.click()
-  await settle()
-  assert.equal(state.allowHtaHttp, true)
-  assert.ok(page.find('[data-script-hta-http-warning]').exists())
-  assert.match(page.get('[data-script-hta-http-warning]').text(), /明文 HTTP/)
-  assert.doesNotMatch(page.text(), /Windows XP|WinXP|\bXP\b/i)
-
-  const beforeReload = listReads
-  const enableReq = await save(page)
-  assert.equal(enableReq.payload.allowHtaHttp, true)
-  saved = enableReq.payload
-  enableReq.resolve(okay(saved))
-  await settle()
-  assert.equal(listReads, beforeReload + 1, 'changing allowHtaHttp refreshes script commands')
-
-  // Disabling true -> false turns off directly without popconfirm.
-  await toggle().trigger('click')
-  await settle()
-  assert.equal(state.allowHtaHttp, false)
-  assert.equal(page.find('[data-script-hta-http-warning]').exists(), false)
-  const disableReq = await save(page)
-  assert.equal(disableReq.payload.allowHtaHttp, false)
-  saved = disableReq.payload
-  disableReq.resolve(okay(saved))
-  await settle()
-  assert.equal(listReads, beforeReload + 2)
-})
-
-test('losing admin role retires allowHtaHttp and ordinary views read allowHtaHttp from domain formats only', async () => {
-  saved.allowHtaHttp = true
-  const { page, state } = await open()
-  assert.equal(state.allowHtaHttp, true)
-  assert.ok(page.find('[data-script-allow-hta-http]').exists())
-  user.setStoredCurrentUser(normal)
-  await settle()
   assert.equal(page.find('[data-script-allow-hta-http]').exists(), false)
-  assert.equal(state.allowHtaHttp, true, 'ordinary account receives allowHtaHttp read-only from domain formats')
-
-  saved.allowHtaHttp = false
-  const { page: selfPage, state: selfState } = await open(normal, 'self')
-  assert.equal(selfPage.find('[data-script-allow-hta-http]').exists(), false)
-  assert.equal(selfState.allowHtaHttp, false)
-  selfState.setAllowHtaHttp(true)
-  assert.equal(selfState.allowHtaHttp, false, 'non-admin cannot flip allowHtaHttp directly')
+  assert.equal(page.find('[data-script-hta-http-warning]').exists(), false)
+  state.setExpiryPolicy('short', true)
+  await settle()
+  const req = await save(page)
+  assert.equal(req.payload.allowHtaHttp, false)
+  saved = req.payload
+  req.resolve(okay(saved))
+  await settle()
+  assert.equal(saveButton(page).element.disabled, true)
 })

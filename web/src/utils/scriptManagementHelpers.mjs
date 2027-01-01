@@ -1,5 +1,31 @@
 const DEFAULT_SCHEME = 'https'
 
+export const SCRIPT_COMMAND_FORMATS = Object.freeze([
+  Object.freeze({
+    key: 'bootstrapHttp',
+    label: '全系统通用（Win7 RTM–Win11 · 默认最高兼容）',
+    shortLabel: '全系统通用',
+    badge: '默认 · 最高兼容',
+    description: '使用 PowerShell 2.0+ 拉取 TikuBootstrap.exe 并执行 SHA-256 校验，后续全程原生 TLS 1.2/1.3 通信',
+  }),
+  Object.freeze({
+    key: 'bootstrapHttps',
+    label: 'TLS 1.2 直连（Win7 SP1 / Win8–Win11）',
+    shortLabel: 'TLS 1.2 直连',
+    badge: 'HTTPS',
+    description: '强制 TLS 1.2 下载 TikuBootstrap.exe 并执行 SHA-256 校验',
+  }),
+  Object.freeze({
+    key: 'bootstrapCurl',
+    label: 'curl.exe 极简（Win10 1803+ / Win11）',
+    shortLabel: 'curl.exe',
+    badge: 'Win10+',
+    description: '使用 Windows 内置 curl.exe --tlsv1.2 下载 TikuBootstrap.exe 并执行 SHA-256 校验',
+  }),
+])
+
+export const DEFAULT_SCRIPT_COMMAND_FORMAT = 'bootstrapHttp'
+
 export function isRedeemableScriptCode(value) {
   const code = String(value ?? '').trim()
   return /^sac_[a-f0-9]{64}$/.test(code) || /^TKA-[a-f0-9]{32}$/.test(code)
@@ -22,7 +48,7 @@ export function normalizeScriptSlug(value, fallback = 'a') {
 }
 
 export function normalizeBaseDomain(value) {
-  let domain = text(value).replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/\.+$/, '')
+  const domain = text(value).replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/\.+$/, '')
   return domain.toLowerCase()
 }
 
@@ -88,7 +114,6 @@ export function normalizeScriptRecord(record = {}) {
     billingUseTikuPrice,
     priceMultiplier: Number.isFinite(multiplierRaw) && multiplierRaw >= 0 ? multiplierRaw : 1,
     answerPriceMultiplier: Number.isFinite(multiplierRaw) && multiplierRaw >= 0 ? multiplierRaw : 1,
-    // Kept for old API responses; new writes use the multiplier fields above.
     answerPrice: Number.isFinite(answerPriceRaw) && answerPriceRaw >= 0 ? answerPriceRaw : 0,
     reservedFee: Number(firstDefined(record, ['reservedFee', 'reserved_fee'], 0)) || 0,
     totalUses: Number(firstDefined(record, ['totalUses', 'useCount'], 0)) || 0,
@@ -140,8 +165,6 @@ function isPrivateIPv6(host) {
   return Number.isInteger(first) && ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80)
 }
 
-// Mirrors the server's literal-only exception. A public DNS name never becomes
-// local merely by resolving to a private address.
 export function isPrivateScriptHost(authority) {
   if (typeof authority !== 'string') return false
   const value = authority.trim().toLowerCase()
@@ -156,28 +179,12 @@ export function isPrivateScriptHost(authority) {
   return host === 'localhost' || host.endsWith('.localhost') || isPrivateIPv4(host)
 }
 
-// Automatic long commands use an HTTP path on a private literal only when the
-// server did not choose the wildcard root form. Short grants stay HTTPS-only.
 export function isLocalHTTPLauncherRecord(record = {}) {
   return record.scheme === 'http' && record.useWildcardDomain !== true && isPrivateScriptHost(record.baseDomain)
 }
 
-// The authenticated API constructs the launcher and controls whether the caller
-// may receive one. Do not reconstruct executable code from a draft, a URL, or
-// the legacy instruction field.
 export function isScriptRunConsumed(record = {}) {
   return record.billingMode === 'activation_code' && Boolean(record.runConsumedAt)
-}
-
-export function buildScriptCommand(record = {}) {
-  if (isScriptRunConsumed(record)) return ''
-  const command = typeof record.command === 'string' ? record.command : ''
-  if (command.length > 16384) return ''
-  if (/^powershell -EncodedCommand [A-Za-z0-9+/]+={0,2}$/.test(command)) return command
-  const plain = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)*(?: -MaximumRedirection 0 -TimeoutSec 15)?\)"$/.exec(command)
-  const withHeader = /^powershell -c "iex\(irm (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)(?:\/[A-Za-z0-9_~.-]+)* -Headers @\{'X-Script-Launcher'='[A-Za-z0-9_-]{43}'\}(?: -MaximumRedirection 0 -TimeoutSec 15)?\)"$/.exec(command)
-  const match = plain || withHeader
-  return match && (match[1] === 'https' || isPrivateScriptHost(match[2])) ? command : ''
 }
 
 export function isScriptGrantUsable(grant, now = Date.now()) {
@@ -186,50 +193,98 @@ export function isScriptGrantUsable(grant, now = Date.now()) {
   return !(Number(grant.maxUses) > 0 && Number(grant.usedCount) >= Number(grant.maxUses))
 }
 
+const FORBIDDEN_LEGACY_COMMAND_PATTERN = /iex\s*\(|invoke-expression|-encodedcommand\b|mshta\b|-windowstyle\s+hidden|\bsw_hide\b/i
+const V2_ENTRY_PATTERN = /& \$e --entry '(https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)((?:\/[A-Za-z0-9_~.-]+)*)'"$/
+
+export function isValidBootstrapV2Command(command, expectedEntryUrl = '') {
+  if (typeof command !== 'string' || !command || command.length > 4096) return false
+  if (!command.startsWith('powershell -NoProfile -ExecutionPolicy Bypass -Command "')) return false
+  if (FORBIDDEN_LEGACY_COMMAND_PATTERN.test(command)) return false
+  if (!command.includes('TikuBootstrap.exe')) return false
+  for (let i = 0; i < command.length; i += 1) {
+    const code = command.charCodeAt(i)
+    if (code < 0x20 || code > 0x7e) return false
+  }
+  const match = V2_ENTRY_PATTERN.exec(command)
+  if (!match) return false
+  const [, scheme, host, path] = match
+  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(path)) return false
+  if (scheme !== 'https' && !isPrivateScriptHost(host)) return false
+  const actualEntry = `${scheme}://${host}${path}`
+  if (expectedEntryUrl) {
+    const normalizedExpected = String(expectedEntryUrl).replace(/\/+$/, '')
+    if (actualEntry !== normalizedExpected) return false
+  }
+  return true
+}
+
+function emptyCommandSet() {
+  return {
+    defaultFormat: DEFAULT_SCRIPT_COMMAND_FORMAT,
+    bootstrapHttp: '',
+    bootstrapHttps: '',
+    bootstrapCurl: '',
+  }
+}
+
+export function getScriptCommandSet(record = {}, now = Date.now()) {
+  const result = emptyCommandSet()
+  if (isScriptRunConsumed(record)) return result
+  if (record.launcherAuthorization && !isScriptGrantUsable(record.launcherAuthorization, now)) return result
+  const src = record.commands || record.launcherAuthorization?.commands || {}
+  for (const { key } of SCRIPT_COMMAND_FORMATS) {
+    const candidate = typeof src[key] === 'string' ? src[key] : ''
+    if (isValidBootstrapV2Command(candidate)) result[key] = candidate
+  }
+  if (!result.bootstrapHttp && typeof record.command === 'string' && isValidBootstrapV2Command(record.command)) {
+    result.bootstrapHttp = record.command
+  }
+  return result
+}
+
+export function getScriptShortCommandSet(record = {}, now = Date.now()) {
+  const result = emptyCommandSet()
+  if (isScriptRunConsumed(record)) return result
+  const grant = record.shortAuthorization
+  if (!isScriptGrantUsable(grant, now)) return result
+  const address = String(grant.address || '').replace(/\/+$/, '')
+  if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:\/[A-Za-z0-9_~.-]+)*$/.test(address)) {
+    return result
+  }
+  const src = grant.commands || {}
+  for (const { key } of SCRIPT_COMMAND_FORMATS) {
+    const candidate = typeof src[key] === 'string' ? src[key] : ''
+    if (isValidBootstrapV2Command(candidate, address)) result[key] = candidate
+  }
+  if (!result.bootstrapHttp && typeof grant.command === 'string' && isValidBootstrapV2Command(grant.command, address)) {
+    result.bootstrapHttp = grant.command
+  }
+  return result
+}
+
+export function hasAnyScriptCommand(commandSet) {
+  return Boolean(commandSet && (commandSet.bootstrapHttp || commandSet.bootstrapHttps || commandSet.bootstrapCurl))
+}
+
+export function buildScriptCommand(record = {}, now = Date.now()) {
+  return getScriptCommandSet(record, now).bootstrapHttp
+}
+
 export function buildScriptShortCommand(record = {}, now = Date.now()) {
-  if (isScriptRunConsumed(record)) return ''
-  const grant = record.shortAuthorization
-  if (!isScriptGrantUsable(grant, now)) return ''
-  const address = String(grant.address || '')
-  if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?(?:\/[A-Za-z0-9_~.-]+)*$/.test(address)) return ''
-  const command = `powershell -c "iex(irm ${address})"`
-  const legacy = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
-  return grant.command === command || grant.command === legacy ? grant.command : ''
+  return getScriptShortCommandSet(record, now).bootstrapHttp
 }
 
-export function isPlaintextHTACommand(command) {
-  return typeof command === 'string' && /^mshta http:\/\//i.test(command)
+// Legacy HTA / plaintext mshta entrypoints are permanently retired (HTTP 410 Gone).
+export function isPlaintextHTACommand() {
+  return false
 }
 
-export function buildScriptHTACommand(record = {}, options = {}) {
-  if (isScriptRunConsumed(record)) return ''
-  const raw = typeof record.htaCommand === 'string'
-    ? record.htaCommand
-    : (typeof record.launcherAuthorization?.htaCommand === 'string' ? record.launcherAuthorization.htaCommand : '')
-  if (!raw || raw.length > 16384) return ''
-  const match = /^mshta (https?):\/\/((?:[a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+\])(?::[0-9]+)?)((?:\/[A-Za-z0-9_~.-]+)*)$/.exec(raw)
-  if (!match) return ''
-  const path = match[3] || ''
-  if (/(?:^|\/)\.{1,2}(?:\/|$)/.test(path)) return ''
-  if (/\.hta$/i.test(path) && !path.endsWith('/payload.hta')) return ''
-  const allowHttp = options?.allowHttp === true
-  return match[1] === 'https' || isPrivateScriptHost(match[2]) || allowHttp ? raw : ''
+export function buildScriptHTACommand() {
+  return ''
 }
 
-export function buildScriptShortHTACommand(record = {}, options = {}) {
-  if (isScriptRunConsumed(record)) return ''
-  const now = typeof options === 'number' ? options : (typeof options?.now === 'number' ? options.now : Date.now())
-  const allowHttp = typeof options === 'object' && options !== null && options.allowHttp === true
-  const grant = record.shortAuthorization
-  if (!isScriptGrantUsable(grant, now)) return ''
-  const address = String(grant.address || '')
-  const match = /^https:\/\/((?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?)((?:\/[A-Za-z0-9_~.-]+)*)$/.exec(address)
-  if (!match) return ''
-  const hta = typeof grant.htaCommand === 'string' ? grant.htaCommand : ''
-  if (!hta) return ''
-  const base = `${match[1]}${match[2]}`
-  if (hta === `mshta https://${base}` || hta === `mshta https://${base}/payload.hta`) return hta
-  return allowHttp && (hta === `mshta http://${base}` || hta === `mshta http://${base}/payload.hta`) ? hta : ''
+export function buildScriptShortHTACommand() {
+  return ''
 }
 
 export function buildScriptSavePayload(form = {}) {

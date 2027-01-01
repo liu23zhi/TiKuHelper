@@ -69,6 +69,24 @@ func TestImageAgreementTemplatesAndGrants(t *testing.T) {
 					t.Fatalf("missing disclosure %q", term)
 				}
 			}
+			if tc.scope == ClientKindExamClient {
+				stackV1 := stackV1AgreementTemplate(tc.scope)
+				if AgreementContentHash(stackV1.Body) != examAgreementStackV1Hash ||
+					!isDiagnosticReceiptAgreement(stackV1.Version, examAgreementStackV1Hash) ||
+					!isAutomaticWindowsAgreement(stackV1.Version, examAgreementStackV1Hash) ||
+					!isStackDiagnosticAgreement(stackV1.Version, examAgreementStackV1Hash) ||
+					isAuxDeviceDiagnosticAgreement(stackV1.Version, examAgreementStackV1Hash) {
+					t.Fatal("preserved 2026-12-31 exam stack notice changed or inherited aux-device rights")
+				}
+				if !strings.Contains(next.Body, "aux_device_sn") || !isAuxDeviceDiagnosticAgreement(next.Version, tc.hash) {
+					t.Fatal("current v1.0 exam agreement must disclose aux_device_sn and authorize it")
+				}
+				for _, forbidden := range []string{"2027-01-02", "2027-01-01", "2026-12-31", "2026-12-28"} {
+					if strings.Contains(next.Body, forbidden) || strings.Contains(next.Summary, forbidden) || strings.Contains(next.Version, forbidden) {
+						t.Fatalf("user-facing exam agreement must not embed revision date %q", forbidden)
+					}
+				}
+			}
 			if tc.scope == ClientKindExtension {
 				stackV1 := stackV1AgreementTemplate(tc.scope)
 				if AgreementContentHash(stackV1.Body) != extensionAgreementStackV1Hash ||
@@ -341,5 +359,30 @@ func TestPreservedExtensionStackV1RetainsRightsWithoutOverwriting(t *testing.T) 
 	}
 	if cur, err := s.Current(); err != nil || cur.ID != old.ID || cur.Body != old.Body {
 		t.Fatal("preserved stack-v1 publication was overwritten")
+	}
+}
+
+func TestPreservedExamStackV1RetainsStackButNotAuxDevicePermission(t *testing.T) {
+	s := newImageAgreementStore(t, ClientKindExamClient)
+	stackV1 := stackV1AgreementTemplate(ClientKindExamClient)
+	old := entity.AgreementRelease{Scope: ClientKindExamClient, DraftID: 104, Revision: 1, Version: stackV1.Version, Summary: stackV1.Summary, Body: stackV1.Body}
+	if err := s.DB.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.Model(&entity.AgreementHead{}).Where("id = ?", AgreementHeadID(ClientKindExamClient)).Update("release_id", old.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	script := entity.UserScript{AgreementReleaseID: &old.ID, UserID: 37, Enabled: true, ShortCode: "exam-stack-v1"}
+	if err := s.DB.Create(&script).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !ImageAgreementCurrent(s.DB, ClientKindExamClient, script.UserID, "", script.ID) {
+		t.Fatal("preserved stack-v1 exam script must keep image rights")
+	}
+	if !StackDiagnosticAgreementCurrent(s.DB, ClientKindExamClient, script.UserID, "", script.ID) {
+		t.Fatal("preserved stack-v1 exam script must keep stack diagnostic rights")
+	}
+	if AuxDeviceDiagnosticAgreementCurrent(s.DB, script.UserID, script.ID) {
+		t.Fatal("preserved stack-v1 exam script must NOT inherit CH552 aux_device_sn permission")
 	}
 }

@@ -1,15 +1,12 @@
 package controller
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
@@ -32,9 +29,9 @@ func TestLongLocatorStartsWithoutHeaderAndLegacyHeaderRemainsCompatible(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	match := regexp.MustCompile(`iex\(irm (https://[^ )]+)\)`).FindStringSubmatch(item.Command)
-	if len(match) != 2 || strings.Contains(item.Command, "-MaximumRedirection") || strings.Contains(item.Command, "-TimeoutSec") {
-		t.Fatalf("expected compact bearer UUID URL without extra flags, got %s", item.Command)
+	match := regexp.MustCompile(`--entry '(https://[^']+)'`).FindStringSubmatch(item.Command)
+	if len(match) != 2 || strings.Contains(item.Command, "iex(irm") || strings.Contains(item.Command, "-WindowStyle Hidden") {
+		t.Fatalf("expected v2 TikuBootstrap bearer UUID URL, got %s", item.Command)
 	}
 	address, err := url.Parse(match[1])
 	if err != nil || address.RawQuery != "" || strings.Contains(item.Command, "X-Script-Launcher") {
@@ -49,57 +46,52 @@ func TestLongLocatorStartsWithoutHeaderAndLegacyHeaderRemainsCompatible(t *testi
 			c.Status(404)
 		}
 	})
-	callAtHost := func(raw, host, header string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, raw, nil)
+	callAtHost := func(method, raw, host, header string, v2 bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, raw, nil)
 		req.Host = host
-		req.Header.Set(service.ScriptLauncherHeader, header)
+		if header != "" {
+			req.Header.Set(service.ScriptLauncherHeader, header)
+		}
+		if v2 {
+			req.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
+		}
+		if method == http.MethodPost {
+			req.Header.Set(service.ScriptStartHeader, service.ScriptStartHeaderValue)
+		}
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, req)
 		return response
 	}
-	call := func(raw, header string) *httptest.ResponseRecorder { return callAtHost(raw, address.Host, header) }
 	public := *address
 	public.RawQuery = ""
-	wrongHost := callAtHost(public.String(), "wrong.fixture.invalid", "")
-	if wrongHost.Code != http.StatusNotFound {
+	if wrongHost := callAtHost(http.MethodGet, public.String(), "wrong.fixture.invalid", "", true); wrongHost.Code != http.StatusNotFound {
 		t.Fatalf("wrong host started locator: %d", wrongHost.Code)
 	}
-	response := call(public.String(), "")
-	if response.Code != 200 || response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("Referrer-Policy") != "no-referrer" {
-		t.Fatalf("UUID bearer locator should start without a credential header: %d", response.Code)
+	if legacyGet := callAtHost(http.MethodGet, public.String(), address.Host, "", false); legacyGet.Code != http.StatusGone {
+		t.Fatalf("legacy GET without v2 protocol must return 410 Gone: %d", legacyGet.Code)
+	}
+	response := callAtHost(http.MethodGet, public.String(), address.Host, "", true)
+	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" || response.Header().Get("Referrer-Policy") != "no-referrer" || !strings.Contains(response.Body.String(), `"protocol":2`) {
+		t.Fatalf("v2 UUID bearer locator GET should return JSON discovery: %d %s", response.Code, response.Body.String())
 	}
 	if strings.Contains(response.Body.String(), item.AccessKey) {
 		t.Fatal("bootstrap response exposed the script access key")
 	}
-	// Retire the issued exchange so the same authorization can test the old header path.
+	postResp := callAtHost(http.MethodPost, public.String(), address.Host, "", true)
+	if postResp.Code != http.StatusOK || !strings.Contains(postResp.Body.String(), "/exchange-bootstrap-v2") {
+		t.Fatalf("v2 UUID bearer locator POST failed: %d %s", postResp.Code, postResp.Body.String())
+	}
 	if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ?", item.ID).Update("used_at", db.NowFunc()).Error; err != nil {
 		t.Fatal(err)
 	}
-	var stored entity.UserScript
-	if err := db.First(&stored, item.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	compatibility := strings.TrimPrefix(service.BuildScriptCompatibilityCommand(stored), "powershell -EncodedCommand ")
-	wire, err := base64.StdEncoding.DecodeString(compatibility)
-	if err != nil || len(wire)%2 != 0 {
-		t.Fatal("legacy compatibility command must be UTF-16LE encoded")
-	}
-	units := make([]uint16, len(wire)/2)
-	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(wire[i*2:])
-	}
-	match = regexp.MustCompile(`Headers.Add\('X-Script-Launcher','([A-Za-z0-9_-]+)'\)`).FindStringSubmatch(string(utf16.Decode(units)))
-	if len(match) != 2 {
-		t.Fatal("legacy compatibility command lost its header capability")
-	}
-	legacyCapability := match[1]
-	if response = call(public.String(), legacyCapability); response.Code != 200 {
-		t.Fatalf("legacy header authorization rejected: %d", response.Code)
+	// Legacy X-Script-Launcher header capability is retired (410 Gone).
+	if legacyHeader := callAtHost(http.MethodPost, public.String(), address.Host, "legacy-capability", true); legacyHeader.Code != http.StatusGone {
+		t.Fatalf("legacy header authorization must be retired with 410 Gone: %d", legacyHeader.Code)
 	}
 	if _, err := service.ConfigureScriptLauncherAuthorizationWithDB(db, owner, item.ID, service.ConfigureScriptShortAuthorizationInput{Enabled: false}); err != nil {
 		t.Fatal(err)
 	}
-	if response = call(public.String(), ""); response.Code != 404 {
+	if response = callAtHost(http.MethodGet, public.String(), address.Host, "", true); response.Code != http.StatusNotFound {
 		t.Fatalf("revoked UUID URL survived: %d", response.Code)
 	}
 }

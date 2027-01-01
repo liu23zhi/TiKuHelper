@@ -17,9 +17,10 @@ const (
 )
 
 type scriptRunLogInput struct {
-	Version   string `json:"version"`
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated"`
+	Version     string `json:"version"`
+	Text        string `json:"text"`
+	Truncated   bool   `json:"truncated"`
+	AuxDeviceSN string `json:"aux_device_sn"`
 	// Nil is the legacy one-shot immutable upload. New streaming clients send
 	// an explicit boolean: true while running, false for the final snapshot.
 	InProgress *bool `json:"in_progress"`
@@ -78,6 +79,18 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 	}
 	err := commitClientRunLog(db, func() error {
 		return consentFn(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
+			// Gate CH552 aux_device_sn persistence on the exact current v1.0
+			// exam agreement disclosing aux_device_sn (or admin debugMode).
+			candidateSN := strings.TrimSpace(input.AuxDeviceSN)
+			if candidateSN == "" {
+				candidateSN = grant.AuxDeviceSN
+			}
+			if normSN, ok := service.NormalizeAuxDeviceSN(candidateSN); ok &&
+				(grant.DebugMode || service.AuxDeviceDiagnosticAgreementCurrent(tx, grant.Owner, grant.ScriptID)) {
+				grant.AuxDeviceSN = normSN
+			} else {
+				grant.AuxDeviceSN = ""
+			}
 			// When an administrator explicitly enables developer debugMode on
 			// this script, bypass the global log-collection toggle so all debug
 			// logs are persisted for troubleshooting.

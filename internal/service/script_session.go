@@ -210,6 +210,12 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 			// Mixing UTC and local timestamps also breaks SQLite ordering.
 			expiresAt = expiresAt.Truncate(time.Second)
 		}
+		effectiveAuxSN := ""
+		if lease != nil && lease.auxDeviceSN != "" {
+			effectiveAuxSN = lease.auxDeviceSN
+		} else if norm, ok := NormalizeAuxDeviceSN(activation.AuxDeviceSN); ok {
+			effectiveAuxSN = norm
+		}
 		session := entity.ScriptRunSession{
 			ScriptID:      script.ID,
 			UserID:        user.ID,
@@ -217,6 +223,7 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 			TokenHash:     hashScriptSecret(plainSessionToken),
 			IdentityHash:  hashScriptSecret(identity),
 			LaunchAddress: activation.LaunchAddress,
+			AuxDeviceSN:   effectiveAuxSN,
 			ActivatedAt:   now,
 			ExpiresAt:     expiresAt,
 		}
@@ -228,6 +235,9 @@ func activateScriptRunSessionWithDB(db *gorm.DB, shortCode, activationToken, ide
 		}
 		if err := tx.Create(&session).Error; err != nil {
 			return err
+		}
+		if effectiveAuxSN != "" && tx.Migrator().HasTable(entity.TableNameAuxDeviceUsageLog) {
+			_ = RecordAuxDeviceUsageWithDB(tx, effectiveAuxSN, user.ID, script.ID, session.ID, nil, "", "script_activate", now)
 		}
 		if script.BillingMode == entity.ScriptBillingModeActivation {
 			if id, err := ConsumeScriptActivationEntitlementRunInTx(tx, user.ID, script.ID, activation.ID, session.ID); err != nil {

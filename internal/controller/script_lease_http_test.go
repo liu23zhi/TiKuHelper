@@ -130,6 +130,7 @@ func TestManagedScriptActivationPreflightDoesNotConsumeAndReportsBusy(t *testing
 	}
 	router.POST("/api/script-command/:shortCode/activate", ActivateScriptRunSession)
 	router.GET("/api/script-command/:shortCode/exchange-script", ScriptExchangeScript)
+	router.POST("/api/script-command/:shortCode/exchange-bootstrap-v2", ScriptExchangeBootstrapV2)
 	post := func(token, identity, suffix string) *httptest.ResponseRecorder {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"activationToken": token, "identity": identity, "durationMinutes": 1})
@@ -163,13 +164,22 @@ func TestManagedScriptActivationPreflightDoesNotConsumeAndReportsBusy(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	exchangeReq := httptest.NewRequest(http.MethodGet, "https://preflight.example/api/script-command/"+item.ShortCode+"/exchange-script", nil)
+	legacyExReq := httptest.NewRequest(http.MethodGet, "https://preflight.example/api/script-command/"+item.ShortCode+"/exchange-script", nil)
+	legacyExReq.Header.Set("X-Script-Token", blockedExchange.Token)
+	legacyExRec := httptest.NewRecorder()
+	router.ServeHTTP(legacyExRec, legacyExReq)
+	if legacyExRec.Code != http.StatusGone {
+		t.Fatalf("retired /exchange-script returned %d, want 410", legacyExRec.Code)
+	}
+	exchangeReq := httptest.NewRequest(http.MethodPost, "https://preflight.example/api/script-command/"+item.ShortCode+"/exchange-bootstrap-v2", strings.NewReader(`{}`))
+	exchangeReq.Header.Set("Content-Type", "application/json")
 	exchangeReq.Header.Set("X-Script-Token", blockedExchange.Token)
+	exchangeReq.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
 	exchangeRec := httptest.NewRecorder()
 	router.ServeHTTP(exchangeRec, exchangeReq)
 	if exchangeRec.Code != http.StatusConflict || !strings.Contains(exchangeRec.Body.String(), `"code":"SCRIPT_DEVICE_BUSY"`) ||
 		!strings.Contains(exchangeRec.Body.String(), "该脚本已有设备在线") {
-		t.Fatalf("busy final payload returned %d: %s", exchangeRec.Code, exchangeRec.Body.String())
+		t.Fatalf("busy v2 exchange returned %d: %s", exchangeRec.Code, exchangeRec.Body.String())
 	}
 	if _, err := service.ExchangeScriptTokenWithDB(db, item.ShortCode, blockedExchange.Token); err != nil {
 		t.Fatalf("busy final payload consumed the exchange token: %v", err)

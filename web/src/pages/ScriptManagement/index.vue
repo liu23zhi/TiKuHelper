@@ -8,7 +8,7 @@
     <ConsolePageHeading class="script-page-heading" :title="isAdmin ? '脚本管理' : '我的脚本'" description="默认生成随机长命令，可自行设置短命令；每条脚本同时只允许一个客户端在线。">
       <template #actions>
         <div class="section-actions">
-          <a-button v-if="!isAdmin" data-script-firmware-update :disabled="loading" :onClick="pageEntry.bind(openFirmwareUpdate)">更新固件到辅助设备</a-button>
+          <a-button data-script-firmware-update :disabled="loading" :onClick="pageEntry.bind(openFirmwareUpdate)">更新固件到辅助设备</a-button>
           <a-button data-script-activation-purchases :onClick="pageEntry.bind(openPurchases)">激活码记录</a-button>
           <a-button :loading="loading" :onClick="pageEntry.bind(refreshScripts)">刷新</a-button>
           <!-- 一键销毁（2026-12-06）：范围严格按入口视图走 —— 「我的脚本」= 本账号
@@ -193,7 +193,7 @@
       </a-space>
     </ConsolePanel>
 
-    <ConsolePanel title="命令授权与兼容设置" description="分别控制长、短命令是否允许永不过期，以及旧版 Windows 的 HTA 明文 HTTP 兼容开关。修改后限制新建或更新授权，已有授权保留原有效期。">
+    <ConsolePanel title="命令授权与兼容设置" description="分别控制长、短命令是否允许永不过期。修改后限制新建或更新授权，已有授权保留原有效期。旧版 HTA 与 PowerShell 入口已永久停用，统一使用 Windows 7–11 原生 TikuBootstrap 启动器协议。">
       <a-form layout="vertical">
         <div class="form-grid">
           <a-form-item label="允许长命令永不过期" :html-for="fieldId('fullForever')">
@@ -202,42 +202,17 @@
           <a-form-item label="允许短命令永不过期" :html-for="fieldId('shortForever')">
             <a-switch :id="fieldId('shortForever')" :checked="allowShortNeverExpire" :disabled="!domainReady || domainSaving" :onUpdate:checked="pageEntry.bind(setExpiryPolicy, 'short')" />
           </a-form-item>
-          <a-form-item label="允许 HTA 使用明文 HTTP（Win7 等旧版系统）" :html-for="fieldId('allowHtaHttp')">
-            <a-popconfirm
-              title="开启 HTA 明文 HTTP 兼容？"
-              description="明文 HTTP 下发易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows。此开关仅影响 HTA 引导与下载。"
-              ok-text="确认开启"
-              cancel-text="取消"
-              :disabled="allowHtaHttp || !domainReady || domainSaving"
-              :onConfirm="pageEntry.bind(setAllowHtaHttp, true)"
-            >
-              <a-switch
-                :id="fieldId('allowHtaHttp')"
-                data-script-allow-hta-http
-                :checked="allowHtaHttp"
-                :disabled="!domainReady || domainSaving"
-                :onUpdate:checked="pageEntry.bind(handleAllowHtaHttpToggle)"
-              />
-            </a-popconfirm>
-            <p class="hint">默认关闭。开启后仅允许标准域名下的 Win7 等旧版系统（HTA）引导与下载使用明文 HTTP，不放宽 PS1 或其他接口的 HTTPS 要求。</p>
-          </a-form-item>
         </div>
-        <a-alert
-          v-if="allowHtaHttp"
-          type="warning"
-          show-icon
-          role="alert"
-          data-script-hta-http-warning
-          class="page-alert"
-          message="已开启 HTA 明文 HTTP 兼容（存在明文传输风险）"
-          description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用。此开关不影响 PS1 或其他接口。"
-        />
         <a-space wrap>
           <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
           <a-button v-if="!domainReady && domainError" :loading="domainLoading" :onClick="pageEntry.bind(loadDomainSettings)">重试读取</a-button>
         </a-space>
       </a-form>
     </ConsolePanel>
+    </div>
+
+    <div v-if="isAdmin && adminTab === 'devices'" role="tabpanel" class="script-admin-tab-stack">
+      <AuxDeviceManagementPanel :can-act="canAct" />
     </div>
 
     <div v-if="isAdmin" v-show="adminTab === 'billing'" role="tabpanel" class="script-admin-tab-stack">
@@ -346,10 +321,10 @@
                           :disabled="replacingLink || !canUseScriptEntry(record) || (record.scheme !== 'https' && !isLocalHTTPLauncherRecord(record))">长命令授权设置</a-button>
                       </div>
                     </div>
-                    <a-alert v-if="record.launcherAuthorization?.status === 'replacement_required'" type="warning" message="旧长命令已暂停，需重新生成" />
+                    <a-alert v-if="record.launcherAuthorization?.status === 'replacement_required'" type="warning" message="旧版长命令已停用，需重新生成新版启动命令" />
                     <ScriptCommandVariants v-else-if="!isScriptRunConsumed(record)" kind="long" :script-name="record.name" :admin="isAdmin"
-                      :ps1="commandFor(record, 'long', 'ps1')" :hta="commandFor(record, 'long', 'hta')"
-                      :busy="replacingLink" :can-regenerate="canReplaceEntry(record, 'launcher') && !record.htaCommand && !record.launcherAuthorization?.htaCommand"
+                      :commands="commandSetFor(record, 'long')"
+                      :busy="replacingLink"
                       :onCopyCommand="pageEntry.bind(copyCommand, record, 'long')" />
                     <span v-if="record.scheme === 'http' && !isLocalHTTPLauncherRecord(record)" class="table-hint">授权指令仅支持 HTTPS</span>
                     <span v-if="record.launcherAuthorization" class="table-hint">长命令 · {{ shortAuthorizationStatus(record.launcherAuthorization.status) }} · {{ authorizationUsesText(record.launcherAuthorization) }}<template v-if="record.launcherAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.launcherAuthorization.expiresAt) }}</template></span>
@@ -365,8 +340,9 @@
                           :disabled="replacingLink || !canUseScriptEntry(record) || record.scheme !== 'https'">{{ shortActionLabel(record) }}</a-button>
                       </div>
                     </div>
-                    <ScriptCommandVariants v-if="record.shortAuthorization?.address && !isScriptRunConsumed(record)" kind="short" :script-name="record.name" :admin="isAdmin"
-                      :ps1="commandFor(record, 'short', 'ps1')" :hta="commandFor(record, 'short', 'hta')"
+                    <a-alert v-if="record.shortAuthorization?.status === 'replacement_required'" type="warning" message="旧版短命令已停用，需重新生成新版短命令" />
+                    <ScriptCommandVariants v-else-if="record.shortAuthorization?.address && !isScriptRunConsumed(record)" kind="short" :script-name="record.name" :admin="isAdmin"
+                      :commands="commandSetFor(record, 'short')"
                       :busy="replacingLink"
                       :onCopyCommand="pageEntry.bind(copyCommand, record, 'short')" />
                     <span v-if="record.shortAuthorization" class="table-hint">短命令 · {{ shortAuthorizationStatus(record.shortAuthorization.status) }} · {{ authorizationUsesText(record.shortAuthorization, true) }}<template v-if="record.shortAuthorization.expiresAt"> · 有效至 {{ formatDateTime(record.shortAuthorization.expiresAt) }}</template></span>
@@ -744,7 +720,7 @@
             <p class="short-address-preview" data-script-short-preview>完整地址：<code>{{ authorizationAddress || '填写后显示完整地址' }}</code></p>
             <p v-if="authorizationReservedError" class="form-error" role="alert">{{ authorizationReservedError }}</p>
           </template>
-          <a-alert v-if="replacingShort" type="warning" show-icon class="replace-short-alert" message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
+          <a-alert v-if="replacingShort" type="warning" show-icon class="replace-short-alert" message="更换后，原短地址的全部启动命令均失效。长地址不变，保留原有效期和剩余次数。" />
           <a-alert v-if="replacingShortNoRemainingUses" type="warning" show-icon class="replace-no-uses-alert" data-script-replace-no-uses-alert
             message="当前短地址已没有剩余使用次数（剩余 0 次）"
             description="重新生成短地址不会增加使用次数，更换后仍无法启动。如需继续使用，请先在「短命令授权设置」中增加剩余可用次数或开启不限次数。">
@@ -825,9 +801,9 @@
         <div v-if="selectedAuthorization" class="short-authorization-result">
           <a-tag :color="selectedAuthorization.status === 'active' ? 'green' : 'default'">{{ shortAuthorizationStatus(selectedAuthorization.status) }}</a-tag>
           <p class="hint">{{ authorizationUsesText(selectedAuthorization, shortAuthorizationMode === 'short') }}<template v-if="selectedAuthorization.windows?.length"> · 已设置 {{ selectedAuthorization.windows.length }} 个时段，共用次数</template><template v-else-if="selectedAuthorization.startsAt"> · 生效于 {{ formatDateTime(selectedAuthorization.startsAt) }}</template><template v-if="selectedAuthorization.expiresAt"> · 有效至 {{ formatDateTime(selectedAuthorization.expiresAt) }}</template><template v-else> · 永久有效</template></p>
-          <ScriptCommandVariants v-if="!replacingShort && (selectedPS1Command || selectedHTACommand)"
+          <ScriptCommandVariants v-if="!replacingShort && hasAnyScriptCommand(selectedCommandSet)"
             modal :admin="isAdmin" :kind="selectedCommandKind" :script-name="shortAuthorizationRecord.name"
-            :ps1="selectedPS1Command" :hta="selectedHTACommand" :busy="authorizationBusy"
+            :commands="selectedCommandSet" :busy="authorizationBusy"
             :onCopyCommand="pageEntry.bind(copyCommand, shortAuthorizationRecord, selectedCommandKind)" />
         </div>
         <a-space wrap class="short-authorization-actions">
@@ -845,6 +821,7 @@
     <FirmwareUpdateModal
       :open="firmwareModalOpen && canUse()"
       :scripts="firmwareScripts"
+      :is-admin="isAdministrator"
       :page="listPage"
       :has-next="listHasNext"
       :list-busy="loading"
@@ -868,7 +845,7 @@ import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { useUnsavedDraft } from '@/utils/useUnsavedDraft'
 import { isWebAgreementRelease } from '@/api/WebAgreementApi'
 import { replaceScriptLink, getScriptCreationAgreement, createScript, deleteScript, destroyScriptClients, destroyAllScriptClients, getCurrentUser, getScripts, getScriptsSummary, getScriptInteractionDefaults, updateScriptInteractionDefaults, getScriptDomainFormats, getScriptDomainSettings, getScriptVersions, deleteScriptUploadRecord, clearScriptUploadHistory, updateScript, updateScriptDomainSettings, uploadScriptVersion, getScriptEscrowPolicy, updateScriptEscrowPolicy, getScriptActivationCodePrice, updateScriptActivationCodePrice, purchaseScriptActivationCode, redeemScriptActivationCode, configureScriptShortAuthorization, configureScriptLauncherAuthorization } from '@/api/TikuComponentApi'
-import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, buildScriptShortCommand, buildScriptHTACommand, buildScriptShortHTACommand, isPlaintextHTACommand, buildScriptListParams, normalizeScriptRecord } from '@/utils/scriptManagementHelpers.mjs'
+import { isRedeemableScriptCode, isScriptGrantUsable, isScriptRunConsumed, isLocalHTTPLauncherRecord, buildScriptBillingText, buildScriptCommand, getScriptCommandSet, getScriptShortCommandSet, hasAnyScriptCommand, SCRIPT_COMMAND_FORMATS, DEFAULT_SCRIPT_COMMAND_FORMAT, buildScriptListParams, normalizeScriptRecord } from '@/utils/scriptManagementHelpers.mjs'
 import { CONSOLE_LIST_PAGE_SIZE, readConsoleListPage } from '@/utils/consoleListPage.mjs'
 import { collectScriptRevokeNotices, filterDismissedScriptNotices, scriptNoticeAlertType, scriptNoticeIdentity } from '@/utils/scriptRevokeNotice.mjs'
 import { shouldShowSkipBindingButton, buildCreateScriptPayload, buildSkipBindingConfirmText } from '@/utils/scriptSkipBinding.mjs'
@@ -881,6 +858,7 @@ import ScriptCommandVariants from './ScriptCommandVariants.vue'
 import OrdinaryNativePreset from './OrdinaryNativePreset.vue'
 import ScriptShortcutInput from './ScriptShortcutInput.vue'
 import FirmwareUpdateModal from './FirmwareUpdateModal.vue'
+import AuxDeviceManagementPanel from './AuxDeviceManagementPanel.vue'
 import ConsolePageControls from '@/components/ConsolePageControls.vue'
 import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import UserEntityLink from '@/components/UserEntityLink.vue'
@@ -892,11 +870,12 @@ defineOptions({ name: 'ScriptManagement' })
 
 const route = useRoute()
 const { activeTab: adminTab, setActiveTab: setAdminTab } = useQuerySyncedTab({
-  validTabs: ['scripts', 'client', 'domains', 'billing'],
+  validTabs: ['scripts', 'devices', 'client', 'domains', 'billing'],
   defaultTab: 'scripts',
 })
 const adminTabs = [
   { key: 'scripts', label: '脚本列表' },
+  { key: 'devices', label: '辅助设备与固件' },
   { key: 'client', label: '客户端与默认交互' },
   { key: 'domains', label: '域名与授权策略' },
   { key: 'billing', label: '计费政策' },
@@ -956,7 +935,7 @@ const emptyAuthorizationWindow = () => ({ key: ++authorizationWindowKey, startsA
 const emptyAuthorizationForm = () => ({ address: '', domainFormat: '', slot: '', durationMode: 'limited', durationMinutes: 5, startMode: 'immediate', startsAt: '', maxUses: 0, remainingUses: 1, unlimited: false, windows: [emptyAuthorizationWindow()] })
 const shortAuthorizationForm = reactive(emptyAuthorizationForm())
 const authorizationError = ref('')
-const DEFAULT_RESERVED_SHORT_PREFIXES = Object.freeze(['api', 'adapter-service', 'sqp', 'health', 'healthz', 'readyz', 'metrics', 'assets', 'static', 'dist', 'css', 'js', 'img', 'fonts', 'adapter', 'firmware', 'favicon.ico', 'index.html', 'theme-init.js'])
+const DEFAULT_RESERVED_SHORT_PREFIXES = Object.freeze(['api', 'adapter-service', 'sqp', 'health', 'healthz', 'readyz', 'metrics', 'assets', 'static', 'dist', 'css', 'js', 'img', 'fonts', 'adapter', 'firmware', 'downloads', 'favicon.ico', 'index.html', 'theme-init.js'])
 const reservedShortPrefixes = ref([...DEFAULT_RESERVED_SHORT_PREFIXES])
 const authorizationAddress = computed(() => {
   if (selectedAuthorizationFormat.value) return normalizeShortAuthorizationAddress(buildScriptDomainFromFormat(selectedAuthorizationFormat.value, shortAuthorizationForm.slot))
@@ -967,13 +946,11 @@ let shortBasis
 const sameShortAddress = computed(() => shortAuthorizationMode.value === 'short' && Boolean(authorizationAddress.value)
   && authorizationAddress.value === normalizeShortAuthorizationAddress(selectedAuthorization.value?.address))
 const preserveShortSchedule = computed(() => sameShortAddress.value && !shortScheduleEdited.value)
-const allowFullNeverExpire = ref(true), allowShortNeverExpire = ref(false), allowHtaHttp = ref(false)
-const savedExpiryPolicy = ref('true:false:false')
-const savedAllowHtaHttp = ref(false)
+const allowFullNeverExpire = ref(true), allowShortNeverExpire = ref(false)
+const savedExpiryPolicy = ref('true:false')
 const authorizationAllowsForever = computed(() => shortAuthorizationMode.value === 'full' ? allowFullNeverExpire.value : allowShortNeverExpire.value)
 const selectedCommandKind = computed(() => shortAuthorizationMode.value === 'full' ? 'long' : 'short')
-const selectedPS1Command = computed(() => commandFor(shortAuthorizationRecord.value, selectedCommandKind.value, 'ps1'))
-const selectedHTACommand = computed(() => commandFor(shortAuthorizationRecord.value, selectedCommandKind.value, 'hta'))
+const selectedCommandSet = computed(() => commandSetFor(shortAuthorizationRecord.value, selectedCommandKind.value))
 let alive = true, mounted = false, epoch = 0, readTicket = 0, domainRevision = 0, retry = null
 let closingPollTimer, formatReadTicket = 0
 const principal = () => {
@@ -1033,9 +1010,11 @@ let listAbort
 const firmwareScripts = computed(() => rows.value.map(record => ({
   id: record.id,
   name: record.name,
-  ps1: commandFor(record, 'long', 'ps1'),
-  hta: commandFor(record, 'long', 'hta'),
-})).filter(record => record.ps1 || record.hta))
+  longCommands: commandSetFor(record, 'long'),
+  longGrant: record.launcherAuthorization || null,
+  shortCommands: commandSetFor(record, 'short'),
+  shortGrant: record.shortAuthorization || null,
+})).filter(record => hasAnyScriptCommand(record.longCommands) || hasAnyScriptCommand(record.shortCommands)))
 function settlementHint(record) {
   if (record.escrowNeedsReconciliation) {
     switch (record.escrowSettlementState) {
@@ -1135,7 +1114,7 @@ const deniedDomainSavedText = ref('')
 const domainDirty = computed(() => normalizedServerAddress.value !== savedServerAddress.value
   || domainText.value.trim() !== domainSavedText.value.trim()
   || deniedDomainText.value.trim() !== deniedDomainSavedText.value.trim()
-  || savedExpiryPolicy.value !== `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}:${allowHtaHttp.value}`)
+  || savedExpiryPolicy.value !== `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}`)
 const canSaveDomainSettings = computed(() => domainReady.value && !domainSaving.value && domainDirty.value && !serverAddressError.value)
 // Only short addresses use the administrator's templates.
 const domainFormats = ref([])
@@ -1436,15 +1415,6 @@ function setExpiryPolicy(kind, value) {
   if (kind === 'full') allowFullNeverExpire.value = Boolean(value)
   else allowShortNeverExpire.value = Boolean(value)
 }
-function setAllowHtaHttp(value) {
-  if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value) return
-  domainRevision++
-  allowHtaHttp.value = Boolean(value)
-  domainError.value = ''
-}
-function handleAllowHtaHttpToggle(checked) {
-  if (!checked) setAllowHtaHttp(false)
-}
 
 const scriptAgreement = shallowRef(null), scriptSigned = ref(false), agreementLoading = ref(false)
 // Older notices also use v1.0 and retain their original diagnostic choices.
@@ -1453,7 +1423,8 @@ const automaticExamDiagnostics = computed(() => {
   return notice?.version === 'v1.0' && notice.summary === '用户协议与必要运行日志告知' &&
     (notice.content_hash === '6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3' ||
       notice.content_hash === '3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0' ||
-      notice.content_hash === '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305')
+      notice.content_hash === '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305' ||
+      notice.content_hash === '9e404caaa8c9a65b0362d0d2dc86e701848d38bcd8c1c26fd28ccc991f5c8a13')
 })
 async function loadScriptAgreement() {
   const owns = editorEntry.value.isCurrent
@@ -2113,7 +2084,7 @@ async function replaceLink(record, kind, manual = false) {
   const owns = captureOwner()
   const shortNoRemainingUses = kind === 'short' && shortAuthorizationNoRemainingUses(record.shortAuthorization)
   if (kind === 'launcher' && record.launcherAuthorization?.status !== 'replacement_required'
-    && !window.confirm('原长地址的 PS1 和 HTA 指令将同时失效。短地址、有效期和剩余次数不变。确认重新生成长地址？')) return
+    && !window.confirm('原长地址的全部启动指令将同时失效。短地址、有效期和剩余次数不变。确认重新生成长地址？')) return
   if (shortNoRemainingUses
     && !window.confirm('当前短地址已没有剩余使用次数，重新生成不会增加使用次数，更换后仍无法启动。是否仍要重新生成短地址？')) return
   if (!owns()) return
@@ -2138,6 +2109,7 @@ async function replaceLink(record, kind, manual = false) {
     if (kind === 'short') record.shortAuthorization = null
     else {
       record.command = record.htaCommand = record.instruction = record.downloadUrl = ''
+      record.commands = null
       record.launcherAuthorization = null
     }
     record.linkRevision = ''
@@ -2188,15 +2160,16 @@ function mayCopyCommand(record, command = buildScriptCommand(record)) {
   return canViewScriptEntry(record) && Boolean(command)
     && (!record.launcherAuthorization || isScriptGrantUsable(record.launcherAuthorization))
 }
-function commandFor(record, kind, format) {
-  if (!record) return ''
-  const options = { allowHttp: savedAllowHtaHttp.value }
-  if (kind === 'short') {
-    if (!canViewScriptEntry(record)) return ''
-    return format === 'hta' ? buildScriptShortHTACommand(record, options) : buildScriptShortCommand(record)
-  }
-  const command = format === 'hta' ? buildScriptHTACommand(record, options) : buildScriptCommand(record)
-  return mayCopyCommand(record, command) ? command : ''
+function commandSetFor(record, kind = 'long') {
+  const empty = { defaultFormat: DEFAULT_SCRIPT_COMMAND_FORMAT, bootstrapHttp: '', bootstrapHttps: '', bootstrapCurl: '' }
+  if (!record || !canViewScriptEntry(record)) return empty
+  if (kind === 'short') return getScriptShortCommandSet(record)
+  const set = getScriptCommandSet(record)
+  return mayCopyCommand(record, set.bootstrapHttp || set.bootstrapHttps || set.bootstrapCurl) ? set : empty
+}
+function commandFor(record, kind, format = DEFAULT_SCRIPT_COMMAND_FORMAT) {
+  const set = commandSetFor(record, kind)
+  return set[format] || ''
 }
 function openFirmwareUpdate() {
   if (!canAct()) return
@@ -2205,11 +2178,12 @@ function openFirmwareUpdate() {
 function closeFirmwareUpdate() {
   firmwareModalOpen.value = false
 }
-function copyCommand(record, kind = 'long', format = 'ps1') {
+function copyCommand(record, kind = 'long', format = DEFAULT_SCRIPT_COMMAND_FORMAT) {
   if (!canAct() || replacingLink.value || shortAuthorizationBusy.value || !rows.value.includes(record)) return
   const command = commandFor(record, kind, format)
   if (!command) return message.warning('当前指令不可用，请刷新或重新授权。')
-  return copyText(command, format === 'hta' ? 'HTA 命令' : 'PS1 命令', isPlaintextHTACommand(command))
+  const meta = SCRIPT_COMMAND_FORMATS.find(item => item.key === format)
+  return copyText(command, meta ? `${meta.shortLabel}命令` : '启动命令')
 }
 function shortAuthorizationStatus(status) { return ({ replacement_required: '已暂停，需更换或重新生成', active: '已启用', scheduled: '待生效', paused: '等待下一时段', consumed: '不可再次启动', used: '已使用', exhausted: '次数已用完', expired: '已过期', disabled: '已撤销' })[status] || '未启用' }
 function remainingUses(grant) { return Math.max(0, Number(grant.maxUses) - (Number(grant.usedCount) || 0)) }
@@ -2389,7 +2363,8 @@ async function saveShortAuthorization(enabled) {
     record[full ? 'launcherAuthorization' : 'shortAuthorization'] = response.data
     if (full) {
       record.command = response.data.command || ''; record.instruction = record.command
-      record.htaCommand = response.data.htaCommand || ''
+      record.commands = response.data.commands || null
+      record.htaCommand = ''
       if (response.data.address) record.downloadUrl = response.data.address
     } else restoreAuthorizationForm(record)
     message.success(!enabled ? '命令授权已撤销' : payload.preserveSchedule ? '剩余次数已更新，原地址和有效期不变。' : '命令授权已更新，请使用新的指令。')
@@ -2432,8 +2407,7 @@ function applySavedDomainSettings(policy, origin) {
   deniedDomainText.value = deniedDomainSavedText.value = (policy.deniedDomains ?? []).join('\n')
   allowFullNeverExpire.value = policy.allowFullNeverExpire !== false
   allowShortNeverExpire.value = policy.allowShortNeverExpire === true
-  allowHtaHttp.value = savedAllowHtaHttp.value = policy.allowHtaHttp === true
-  savedExpiryPolicy.value = `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}:${allowHtaHttp.value}`
+  savedExpiryPolicy.value = `${allowFullNeverExpire.value}:${allowShortNeverExpire.value}`
   domainReady.value = true
 }
 
@@ -2484,7 +2458,6 @@ async function loadDomainFormats() {
     if (!isAdmin.value) {
       allowFullNeverExpire.value = response.data?.allowFullNeverExpire !== false
       allowShortNeverExpire.value = response.data?.allowShortNeverExpire === true
-      allowHtaHttp.value = savedAllowHtaHttp.value = response.data?.allowHtaHttp === true
     }
     reservedShortPrefixes.value = [...new Set([...DEFAULT_RESERVED_SHORT_PREFIXES, ...(Array.isArray(response.data?.reservedPrefixes) ? response.data.reservedPrefixes : [])].map(prefix => String(prefix || '').trim().toLowerCase()).filter(Boolean))]
     fallbackAllowed.value = response.data?.allowCurrentHostFallback === true
@@ -2518,7 +2491,7 @@ async function saveDomainSettings() {
     const requestedOrigin = normalizedServerAddress.value
     const response = await updateScriptDomainSettings({
       serverAddress: requestedOrigin, domains, deniedDomains,
-      allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: allowHtaHttp.value,
+      allowFullNeverExpire: allowFullNeverExpire.value, allowShortNeverExpire: allowShortNeverExpire.value, allowHtaHttp: false,
     })
     if (!owns() || ticket !== domainRevision) return
     const policy = response?.data
@@ -2529,10 +2502,8 @@ async function saveDomainSettings() {
       message.error(detail)
       return
     }
-    const changedHtaHttp = (policy.allowHtaHttp === true) !== savedAllowHtaHttp.value
     applySavedDomainSettings(policy, origin)
     void loadDomainFormats()
-    if (changedHtaHttp) void loadScripts()
     message.success('脚本域名设置已保存')
   } catch (error) {
     if (owns() && ticket === domainRevision) {
@@ -2658,7 +2629,7 @@ function retireScope() {
   readError.value = ''; listReady.value = false; loading.value = false; deleting.value = false; destroying.value = false
   domainSavedText.value = deniedDomainSavedText.value = ''
   serverAddress.value = savedServerAddress.value = ''
-  allowFullNeverExpire.value = true; allowShortNeverExpire.value = false; allowHtaHttp.value = savedAllowHtaHttp.value = false; savedExpiryPolicy.value = 'true:false:false'
+  allowFullNeverExpire.value = true; allowShortNeverExpire.value = false; savedExpiryPolicy.value = 'true:false'
   domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainLoading.value = false; domainSaving.value = false; domainError.value = ''
   domainFormats.value = []; domainFormatsFailed.value = false; domainFormatsLoading.value = false; fallbackAllowed.value = false; reservedSiteHosts.value = []; replacingLink.value = false
   adminInteraction.value = scriptInteractionFromParameters(); adminInteractionSaved.value = null

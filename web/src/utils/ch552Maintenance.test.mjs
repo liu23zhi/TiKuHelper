@@ -4,51 +4,73 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { verifyFirmwareManifest, verifySegmentHeader } from './hidFirmwareImage.mjs'
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const project = resolve(repo, 'firmware/Ch552WebHid')
 const published = resolve(repo, 'web/public/firmware/ch552-webhid')
-const manifest = JSON.parse(readFileSync(resolve(published, 'manifest.json')))
-const image = readFileSync(resolve(published, 'system.bin'))
+const manifest = JSON.parse(readFileSync(resolve(published, 'manifest.json'), 'utf8'))
 
-test('CH552 v2 publishes only a checked system payload and offline pages', () => {
-  const files = ['flash.html', 'manifest.json', 'recover.html', 'recovery.json', 'system.bin']
-  assert.deepEqual(readdirSync(published).sort(), files)
-  for (const name of files) {
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+
+test('CH552 v3 publishes unified Boot0+OnlyA+Boot0Copier outputs and admin-only maintenance pages', () => {
+  verifyFirmwareManifest(manifest)
+  const expectedFiles = [
+    'Boot0.bin',
+    'Boot0Copier.bin',
+    'Ch552WebHid.bin',
+    'Ch552WebHid.hex',
+    'Ch552WebHid.zip',
+    'OnlyA.bin',
+    'flash.html',
+    'manifest.json',
+    'recover.html',
+  ]
+  assert.deepEqual(readdirSync(published).sort(), expectedFiles)
+
+  for (const name of ['Boot0.bin', 'OnlyA.bin', 'Boot0Copier.bin', 'Ch552WebHid.bin', 'Ch552WebHid.hex', 'manifest.json', 'flash.html', 'recover.html']) {
     assert.deepEqual(readFileSync(resolve(published, name)), readFileSync(resolve(project, name)), name)
   }
-  const factory = readFileSync(resolve(project, 'Ch552WebHid.bin'))
-  const hash = createHash('sha256').update(image).digest()
-  assert.equal(factory.length, 0x3800)
-  assert.equal(manifest.base, 0x1780)
-  assert.equal(manifest.maxConfig, 0x3800 - 0x2e00 - 16)
-  assert.equal(manifest.base + image.length, 0x2de0)
-  assert.equal(manifest.bytes, image.length)
-  assert.equal(manifest.sha256, hash.toString('hex'))
-  assert.deepEqual(factory.subarray(manifest.base, 0x2de0), image)
-  assert.deepEqual(factory.subarray(0x2de0, 0x2dfe), hash.subarray(0, 30))
-  assert.equal(factory.readUInt16LE(0x2dfe), 0xa55a)
-  assert.equal(factory.toString('ascii', 0x2e00, 0x2e04), 'TKHW')
-  assert.equal(factory.readUInt16LE(0x2e04), manifest.configVersion)
-  const approvals = readFileSync(resolve(project, 'v2/Approved.h'), 'utf8')
-  const values = approvals.match(/approved_hash\[32\] = \{([^}]+)\}/)[1].match(/0x[\da-f]{2}/g)
-  assert.deepEqual(Buffer.from(values.map(Number)), hash)
-  const header = image.subarray(-16)
-  assert.equal(header.toString('ascii', 0, 4), 'TK21')
-  assert.equal(header.readUInt16LE(6), manifest.base)
-  assert.equal(header.readUInt16LE(8), 0x2de0)
-  assert.deepEqual([...header.subarray(12)], [manifest.version, manifest.boot1, manifest.app, manifest.configVersion])
+
+  const boot0 = new Uint8Array(readFileSync(resolve(published, 'Boot0.bin')))
+  const onlyA = new Uint8Array(readFileSync(resolve(published, 'OnlyA.bin')))
+  const copier = new Uint8Array(readFileSync(resolve(published, 'Boot0Copier.bin')))
+  const full = new Uint8Array(readFileSync(resolve(published, 'Ch552WebHid.bin')))
+
+  assert.equal(boot0.length, 6656)
+  assert.equal(onlyA.length, 5632)
+  assert.equal(copier.length, 1024)
+  assert.equal(full.length, 14336)
+
+  const b0 = verifySegmentHeader(boot0, 'CXB0')
+  const oa = verifySegmentHeader(onlyA, 'CXA1')
+  const cp = verifySegmentHeader(copier, 'CXCP')
+  assert.equal(b0.version, manifest.boot0Version)
+  assert.equal(b0.abi, manifest.boot0Abi)
+  assert.equal(oa.version, manifest.appVersion)
+  assert.equal(cp.version, manifest.copierVersion)
+
+  assert.equal(sha256(boot0), manifest.partitions.boot0.sha256)
+  assert.equal(sha256(onlyA), manifest.partitions.onlyA.sha256)
+  assert.equal(sha256(copier), manifest.partitions.copier.sha256)
+  assert.equal(sha256(full), manifest.fullImage.sha256)
+
+  // Full 14 KiB image embeds Boot0 + OnlyA + default Config v2 ('TKHW', ver=2).
+  assert.deepEqual(full.subarray(0, 6656), boot0)
+  assert.deepEqual(full.subarray(6656, 6656 + 5632), onlyA)
+  assert.equal(Buffer.from(full.subarray(0x3000, 0x3004)).toString('ascii'), 'TKHW')
+  assert.equal(full[0x3004], 2)
 })
 
-test('both WebHID pages contain exactly the approved recovery package, without factory or legacy operations', () => {
-  const pack = JSON.parse(readFileSync(resolve(published, 'recovery.json')))
-  assert.deepEqual(pack.manifest, manifest)
-  assert.deepEqual(Buffer.from(pack.image, 'base64'), image)
-  assert.deepEqual([manifest.protocol, manifest.usagePage, manifest.usage], [0x21, 0xff52, 2])
+test('admin-only WebHID maintenance pages embed v3 package, custom test flash, and WCHISPStudio guidance', () => {
+  assert.equal(manifest.protocol, 0x30)
+  assert.equal(manifest.usagePage, 0xff52)
+  assert.equal(manifest.usage, 2)
   for (const name of ['flash.html', 'recover.html']) {
     const page = readFileSync(resolve(published, name), 'utf8')
-    assert.ok(page.includes(JSON.stringify(pack)))
-    assert.equal(page.includes('data-repair="true"'), name === 'recover.html')
-    assert.doesNotMatch(page, /CH552ISP|WCHISP|sendFeatureReport|HidKeyboard\.bin|Ch552WebHid\.(bin|hex)|<script\s+src=|navigator\.usb/)
+    assert.ok(page.includes(manifest.partitions.boot0.sha256), `${name} embeds Boot0 manifest metadata`)
+    assert.ok(page.includes(manifest.partitions.onlyA.sha256), `${name} embeds OnlyA manifest metadata`)
+    assert.match(page, /WCHISPStudio/, `${name} includes admin WCHISPStudio recovery guide`)
+    assert.doesNotMatch(page, /HidKeyboard\.bin|<script\s+src=|navigator\.usb/)
   }
 })

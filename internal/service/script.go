@@ -221,6 +221,7 @@ type ScriptListItem struct {
 	Version               string                        `json:"version"`
 	VersionSHA256         string                        `json:"versionSha256"`
 	Command               string                        `json:"command"`
+	Commands              *ScriptCommandSet             `gorm:"-" json:"commands,omitempty"`
 	CompatibilityCommand  string                        `gorm:"-" json:"compatibilityCommand,omitempty"`
 	HTACommand            string                        `gorm:"-" json:"htaCommand,omitempty"`
 	DownloadURL           string                        `json:"downloadUrl"`
@@ -690,6 +691,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		}
 		// Store only the locator. The owner view derives the purpose-separated
 		// launcher capability; a one-use exchange must never disclose it.
+		script.LauncherProtocolVersion = 2
 		script.Instruction = BuildScriptCommandURL(script)
 		if scriptLauncherLocalHTTP(script) {
 			if err := authorizationSettings.validateLocalHTTPLauncherAddress(script.Instruction); err != nil {
@@ -751,8 +753,9 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 				return err
 			}
 		}
-		result = decorateScriptItem(ScriptListItem{UserScript: script, Username: user.Username, Version: version.Version, VersionSHA256: version.SHA256}, authorizationSettings)
-		result.LauncherAuthorization = scriptLauncherAuthorizationView(script, authorizationSettings)
+		cat, _ := GetBootstrapReleaseCatalogWithDB(tx)
+		result = decorateScriptItem(ScriptListItem{UserScript: script, Username: user.Username, Version: version.Version, VersionSHA256: version.SHA256}, authorizationSettings, cat)
+		result.LauncherAuthorization = scriptLauncherAuthorizationView(script, authorizationSettings, cat)
 		if mode == entity.ScriptBillingModeEscrow {
 			if err := attachScriptEscrowBalanceWithDB(tx, &result); err != nil {
 				return err
@@ -818,9 +821,10 @@ func loadScriptListItemWithDB(db *gorm.DB, scriptID, userID int32) (ScriptListIt
 		return ScriptListItem{}, err
 	}
 	displaySettings := scriptDisplaySettings(db)
-	item = decorateScriptItem(item, displaySettings)
-	item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript, displaySettings)
-	item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript, displaySettings)
+	cat, _ := GetBootstrapReleaseCatalogWithDB(db)
+	item = decorateScriptItem(item, displaySettings, cat)
+	item.ShortAuthorization = scriptShortAuthorizationView(item.UserScript, displaySettings, cat)
+	item.LauncherAuthorization = scriptLauncherAuthorizationView(item.UserScript, displaySettings, cat)
 	items := []ScriptListItem{item}
 	if err := checkScriptListAgreements(db, items); err != nil {
 		return ScriptListItem{}, err
@@ -928,8 +932,9 @@ func loadUserScriptListItems(db, query *gorm.DB, operator entity.User) ([]Script
 		}
 	}
 	settings := scriptDisplaySettings(db)
+	cat, _ := GetBootstrapReleaseCatalogWithDB(db)
 	for i := range result {
-		result[i] = decorateScriptItem(result[i], settings)
+		result[i] = decorateScriptItem(result[i], settings, cat)
 		redactAdminOnlyScriptParameters(&result[i], operator)
 		if balance, ok := escrowByID[result[i].ID]; ok && balance.UserID == result[i].UserID {
 			result[i].EscrowAvailableMicros = &balance.AvailableMicros
@@ -937,10 +942,11 @@ func loadUserScriptListItems(db, query *gorm.DB, operator entity.User) ([]Script
 		}
 		if result[i].UserID != operator.ID && !isAdminUser(operator) {
 			result[i].Command, result[i].Instruction, result[i].CompatibilityCommand, result[i].HTACommand = "", "", "", ""
+			result[i].Commands = nil
 			result[i].DownloadURL = ""
 		} else {
-			result[i].ShortAuthorization = scriptShortAuthorizationView(result[i].UserScript, settings)
-			result[i].LauncherAuthorization = scriptLauncherAuthorizationView(result[i].UserScript, settings)
+			result[i].ShortAuthorization = scriptShortAuthorizationView(result[i].UserScript, settings, cat)
+			result[i].LauncherAuthorization = scriptLauncherAuthorizationView(result[i].UserScript, settings, cat)
 		}
 	}
 	if err := checkScriptListAgreements(db, result); err != nil {
@@ -1347,15 +1353,34 @@ func ExchangeScriptTokenWithTransportDB(db *gorm.DB, shortCode, token string, pl
 	return exchangeScriptTokenWithDB(db, shortCode, token, plainPublicHTTP, htaFormat, false)
 }
 
+// ExchangeScriptTokenV2WithDB redeems a protocol-v2 exchange token for
+// TikuBootstrap.exe, checks single-device lease availability, binds optional
+// auxDeviceSN to the one-time activation token, and returns the launch manifest.
+func ExchangeScriptTokenV2WithDB(db *gorm.DB, shortCode, token, auxDeviceSN string) (ScriptExchangeResult, error) {
+	return exchangeScriptTokenWithDB(db, shortCode, token, false, false, true, true, auxDeviceSN)
+}
+
 // ExchangeScriptTokenWithLeaseCheckDB atomically verifies single-device lease
 // availability and redeems the one-time exchange token inside one transaction.
 // If another live device already holds the slot, the transaction rolls back
 // without consuming the exchange token or creating an activation ticket.
 func ExchangeScriptTokenWithLeaseCheckDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat bool) (ScriptExchangeResult, error) {
-	return exchangeScriptTokenWithDB(db, shortCode, token, plainPublicHTTP, htaFormat, true)
+	return exchangeScriptTokenWithDB(db, shortCode, token, plainPublicHTTP, htaFormat, true, false, "")
 }
 
-func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat, checkLease bool) (ScriptExchangeResult, error) {
+func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublicHTTP, htaFormat, checkLease bool, v2OnlyAndAux ...any) (ScriptExchangeResult, error) {
+	requireV2 := false
+	auxSN := ""
+	if len(v2OnlyAndAux) >= 1 {
+		requireV2, _ = v2OnlyAndAux[0].(bool)
+	}
+	if len(v2OnlyAndAux) >= 2 {
+		if raw, ok := v2OnlyAndAux[1].(string); ok {
+			if norm, valid := NormalizeAuxDeviceSN(raw); valid {
+				auxSN = norm
+			}
+		}
+	}
 	shortCode, token = strings.TrimSpace(shortCode), strings.TrimSpace(token)
 	if shortCode == "" || token == "" {
 		return ScriptExchangeResult{}, ErrScriptTokenRequired
@@ -1377,6 +1402,9 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 		}
 		if plainPublicHTTP && (!htaFormat || !grant.HTAHTTP || !AllowHTAHTTPWithDB(tx)) {
 			return ErrScriptLauncherHTTPSRequired
+		}
+		if requireV2 && grant.ProtocolVersion < 2 {
+			return ErrScriptTokenInvalid
 		}
 		var script entity.UserScript
 		if err := tx.Where("id = ? AND short_code = ? AND deleted_at IS NULL AND enabled = ?", grant.ScriptID, shortCode, true).First(&script).Error; err != nil {
@@ -1464,7 +1492,11 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 			launchOrigin = origin
 			commandURL = grant.LaunchAddress
 		}
-		if err := tx.Create(&entity.ScriptExchangeToken{ScriptID: script.ID, VersionID: version.ID, Purpose: "activation", EndOriginHash: scriptEndOriginHash(launchOrigin), TokenHash: hashScriptSecret(activationToken), ExpiresAt: activationExpiresAt, LaunchAddress: grant.LaunchAddress, AuthorizationKind: grant.AuthorizationKind, AuthorizationGeneration: grant.AuthorizationGeneration, HTAHTTP: grant.HTAHTTP}).Error; err != nil {
+		protoVer := grant.ProtocolVersion
+		if requireV2 && protoVer < 2 {
+			protoVer = 2
+		}
+		if err := tx.Create(&entity.ScriptExchangeToken{ScriptID: script.ID, VersionID: version.ID, Purpose: "activation", EndOriginHash: scriptEndOriginHash(launchOrigin), TokenHash: hashScriptSecret(activationToken), ExpiresAt: activationExpiresAt, LaunchAddress: grant.LaunchAddress, AuthorizationKind: grant.AuthorizationKind, AuthorizationGeneration: grant.AuthorizationGeneration, ProtocolVersion: protoVer, AuxDeviceSN: auxSN, HTAHTTP: false}).Error; err != nil {
 			return err
 		}
 		cleanShortCode := strings.TrimSpace(script.ShortCode)
@@ -1745,25 +1777,16 @@ func ScriptHTADowngradeAddress(address string, allowHTTP bool) string {
 }
 
 func buildScriptAddressCommand(address string) string {
-	return `powershell -c "iex(irm ` + address + `)"`
+	return BuildScriptCommandSet(address, DefaultBootstrapReleaseCatalog()).BootstrapHTTP
 }
 
-func buildScriptAddressHTACommand(address string, allowHTTP bool) string {
-	effective := ScriptHTADowngradeAddress(address, allowHTTP)
-	if effective == "" || !ScriptHTAAddressAllowed(effective, allowHTTP) || strings.ContainsAny(effective, " '\"`;$`\\\t\r\n?#") {
-		return ""
-	}
-	return "mshta " + strings.TrimRight(effective, "/")
+func buildScriptAddressHTACommand(_ string, _ bool) string {
+	return ""
 }
 
-// BuildScriptHTACommand builds the Win7/legacy Windows mshta command for
-// UUID-bearer long launchers. Legacy header-authenticated scripts return "".
-func BuildScriptHTACommand(script entity.UserScript, settings ...ScriptDomainSettings) string {
-	if script.LauncherNeedsReplacement || script.LauncherDisabled || script.LauncherLocator == nil || !script.LauncherBearerEnabled {
-		return ""
-	}
-	allowHTTP := len(settings) > 0 && settings[0].HTAHTTPAllowed()
-	return buildScriptAddressHTACommand(BuildScriptCommandURL(script), allowHTTP)
+// BuildScriptHTACommand returns "" because legacy mshta launchers are disabled.
+func BuildScriptHTACommand(_ entity.UserScript, _ ...ScriptDomainSettings) string {
+	return ""
 }
 
 // BuildScriptCompatibilityCommand retains PowerShell 2 support, including
@@ -1834,19 +1857,32 @@ func scriptDisplaySettings(db *gorm.DB) ScriptDomainSettings {
 	return settings
 }
 
-func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings) ScriptListItem {
+func decorateScriptItem(item ScriptListItem, settings ScriptDomainSettings, catalogs ...BootstrapReleaseCatalog) ScriptListItem {
+	cat := DefaultBootstrapReleaseCatalog()
+	if len(catalogs) > 0 {
+		cat = catalogs[0]
+	}
 	item.ShortRemainingSupported = true
 	item.LinkRevision = scriptLinkRevision(item.UserScript)
 	// A reserved wildcard root cannot host a launcher. Present the existing
 	// reissue action without disabling unrelated short entries or the API.
-	item.LauncherNeedsReplacement = item.LauncherNeedsReplacement || scriptLauncherRootReserved(item.UserScript)
+	item.LauncherNeedsReplacement = item.LauncherNeedsReplacement || scriptLauncherRootReserved(item.UserScript) || item.LauncherProtocolVersion < 2
+	item.ShortEntryNeedsReplacement = item.ShortEntryNeedsReplacement || (item.ShortEntryAddress != "" && item.ShortEntryProtocolVersion < 2)
 	item.AgreementSigned = scriptAgreementSigned(item.UserScript)
-	item.Command = BuildScriptCommand(item.UserScript)
-	item.CompatibilityCommand = BuildScriptCompatibilityCommand(item.UserScript)
-	item.HTACommand = BuildScriptHTACommand(item.UserScript, settings)
 	item.DownloadURL = BuildScriptCommandURL(item.UserScript)
+	if !item.LauncherNeedsReplacement && !item.LauncherDisabled && item.LauncherProtocolVersion >= 2 && ScriptLauncherAddressAllowed(item.DownloadURL) {
+		cmds := BuildScriptCommandSet(item.DownloadURL, cat)
+		item.Commands = &cmds
+		item.Command = cmds.BootstrapHTTP
+	} else {
+		item.Commands = nil
+		item.Command = ""
+	}
+	item.CompatibilityCommand = ""
+	item.HTACommand = ""
 	if status, _ := storedScriptAuthorizationStatus(item.UserScript, false, time.Now()); status != "active" && status != "scheduled" && status != "paused" {
 		item.DownloadURL, item.Command, item.CompatibilityCommand, item.HTACommand = "", "", "", ""
+		item.Commands = nil
 	}
 	item.Instruction = item.Command
 	return item

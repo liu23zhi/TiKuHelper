@@ -93,6 +93,7 @@ func TestScriptPathAuthorityKeepsAPIOutsideLauncherRouting(t *testing.T) {
 	}
 	call := func(method, authority, path string, start bool) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, "https://"+authority+path, nil)
+		request.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
 		if start {
 			request.Header.Set(service.ScriptStartHeader, service.ScriptStartHeaderValue)
 		}
@@ -115,8 +116,8 @@ func TestScriptPathAuthorityKeepsAPIOutsideLauncherRouting(t *testing.T) {
 			t.Errorf("reserved %s fell into launcher fallback: %d %q", path, out.Code, out.Body.String())
 		}
 	}
-	if out := call(http.MethodGet, shared, "/ordinary-launch", false); out.Code != 200 || !strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
-		t.Errorf("ordinary script path did not return launcher text: %d, %q", out.Code, out.Header().Get("Content-Type"))
+	if out := call(http.MethodGet, shared, "/ordinary-launch", false); out.Code != 200 || !strings.HasPrefix(out.Header().Get("Content-Type"), "application/json") || !strings.Contains(out.Body.String(), `"protocol":2`) {
+		t.Errorf("ordinary script path did not return v2 JSON discovery: %d, %q", out.Code, out.Header().Get("Content-Type"))
 	}
 	if out := call(http.MethodGet, dedicated, "/api", false); out.Code != 404 {
 		t.Errorf("dedicated launcher host gained the ordinary API root: %d", out.Code)
@@ -136,8 +137,8 @@ func TestScriptPathAuthorityKeepsAPIOutsideLauncherRouting(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if out := call(http.MethodGet, shared, legacyPath, false); out.Code != 200 || !strings.HasPrefix(out.Header().Get("Content-Type"), "text/plain") {
-		t.Errorf("historical missing-resource path lost its existing launcher: %d, %q", out.Code, out.Header().Get("Content-Type"))
+	if out := call(http.MethodGet, shared, legacyPath, false); out.Code != 200 || !strings.HasPrefix(out.Header().Get("Content-Type"), "application/json") || !strings.Contains(out.Body.String(), `"protocol":2`) {
+		t.Errorf("historical missing-resource path lost its existing v2 discovery: %d, %q", out.Code, out.Header().Get("Content-Type"))
 	}
 
 	// Use the actual API handler and web-login credential, not a direct

@@ -235,6 +235,7 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 			}
 			updates["short_entry_generation"] = script.ShortEntryGeneration + 1
 			updates["short_entry_needs_replacement"] = false
+			updates["short_entry_protocol_version"] = 2
 		} else {
 			locator, e := rotateScriptLocatorInTx(tx, script)
 			if e != nil {
@@ -248,6 +249,7 @@ func ReplaceScriptLinkWithDB(db *gorm.DB, operator entity.User, id int32, input 
 			updates["instruction"] = BuildScriptCommandURL(script)
 			updates["launcher_generation"] = script.LauncherGeneration + 1
 			updates["launcher_needs_replacement"] = false
+			updates["launcher_protocol_version"] = 2
 		}
 		ticket := tx.Model(&entity.ScriptExchangeToken{}).Where("script_id=? AND used_at IS NULL", id)
 		if short {

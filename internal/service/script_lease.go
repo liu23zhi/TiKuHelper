@@ -24,8 +24,9 @@ var (
 )
 
 type scriptRunLeaseRequest struct {
-	clientIP string
-	ttl      time.Duration
+	clientIP    string
+	ttl         time.Duration
+	auxDeviceSN string
 }
 
 func validScriptLeaseIdentity(identity string) bool {
@@ -37,9 +38,16 @@ func validScriptLeaseIdentity(identity string) bool {
 }
 
 func ActivateLeasedScriptRunSessionWithDB(db *gorm.DB, shortCode, ticket, identity, clientIP string, durationMinutes int) (ScriptRunSessionGrant, error) {
+	return ActivateLeasedScriptRunSessionWithAuxDB(db, shortCode, ticket, identity, clientIP, durationMinutes, "")
+}
+
+func ActivateLeasedScriptRunSessionWithAuxDB(db *gorm.DB, shortCode, ticket, identity, clientIP string, durationMinutes int, auxDeviceSN string) (ScriptRunSessionGrant, error) {
 	lease, err := prepareScriptRunLease(db, shortCode, ticket, identity, clientIP, durationMinutes)
 	if err != nil {
 		return ScriptRunSessionGrant{}, err
+	}
+	if norm, ok := NormalizeAuxDeviceSN(auxDeviceSN); ok {
+		lease.auxDeviceSN = norm
 	}
 	return activateScriptRunSessionWithDB(db, shortCode, ticket, identity, lease)
 }
@@ -56,7 +64,7 @@ func prepareScriptRunLease(db *gorm.DB, shortCode, ticket, identity, clientIP st
 		ttl = time.Duration(durationMinutes) * time.Minute
 	}
 	warmScriptSourceZoneForTicketWithDB(db, shortCode, ticket, clientIP)
-	return &scriptRunLeaseRequest{clientIP, ttl}, nil
+	return &scriptRunLeaseRequest{clientIP: clientIP, ttl: ttl}, nil
 }
 
 // A response-lost retry with the exact same ticket and run identity gets

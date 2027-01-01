@@ -1,7 +1,21 @@
+# CH552 统一固件（Boot0 + OnlyA + Boot0Copier + 维护台）在镜像构建期从源码自动编译并校验。
+# SDCC 上游仅发布 linux/amd64 二进制，因此该阶段固定为 amd64；最终镜像仍保持多架构选择。
+FROM --platform=linux/amd64 ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS firmware-builder
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl bzip2 python3 gcc libc6-dev nodejs \
+ && rm -rf /var/lib/apt/lists/*
+COPY scripts/build-ch552-firmware-docker.sh /build/scripts/
+COPY firmware/Ch552WebHid /build/firmware/Ch552WebHid
+RUN bash /build/scripts/build-ch552-firmware-docker.sh
+
+
 FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder1
 
 WORKDIR /build
 COPY ./web .
+RUN rm -rf ./public/firmware/ch552-webhid
+COPY --from=firmware-builder /build/web/public/firmware/ch552-webhid ./public/firmware/ch552-webhid
 RUN npm ci
 ARG VUE_APP_SOURCE_REVISION
 RUN npm run build
@@ -28,6 +42,10 @@ COPY --from=builder1 /build/dist ./cmd/adapter-service/dist
 # 这里在编译前就把它变成构建失败，避免发布一个前端为空的镜像。
 RUN test -f cmd/adapter-service/dist/index.html \
  && grep -q 'id="app"' cmd/adapter-service/dist/index.html \
+ && test "$(stat -c %s cmd/adapter-service/dist/firmware/ch552-webhid/Ch552WebHid.bin)" -eq 14336 \
+ && test "$(stat -c %s cmd/adapter-service/dist/firmware/ch552-webhid/Boot0Copier.bin)" -eq 1024 \
+ && test -s cmd/adapter-service/dist/firmware/ch552-webhid/manifest.json \
+ && test -s cmd/adapter-service/dist/firmware/ch552-webhid/flash.html \
  && echo "嵌入前端产物：$(find cmd/adapter-service/dist -type f | wc -l) 个文件"
 
 RUN go build -ldflags "-s -w -extldflags '-static'" -o tiku-adapter ./cmd/adapter-service \

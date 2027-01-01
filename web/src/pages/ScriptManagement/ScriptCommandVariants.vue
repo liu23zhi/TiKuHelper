@@ -1,54 +1,66 @@
 <template>
   <div class="command-variants">
-    <div v-for="variant in variants" :key="variant.format" class="command-variant"
+    <div
+      v-for="variant in variants"
+      :key="variant.format"
+      class="command-variant"
       :data-script-command-variant="modal ? undefined : kind + '-' + variant.format"
-      :data-script-auth-variant="modal ? variant.format : undefined">
+      :data-script-auth-variant="modal ? variant.format : undefined"
+    >
       <div class="command-platform">
-        {{ variant.system }}（{{ variant.format.toUpperCase() }}）
-        <span v-if="variant.plaintext" class="hta-http-badge" data-script-hta-http-badge>明文 HTTP</span>
+        <span>{{ variant.label }}</span>
+        <span v-if="variant.isDefault" class="command-default-badge" data-script-default-format-badge>默认 · 最高兼容</span>
+        <span v-else class="command-format-badge">{{ variant.badge }}</span>
       </div>
       <div class="command-line">
         <code v-if="variant.command" :class="{ 'short-command': modal }">{{ variant.command }}</code>
         <span v-else class="unavailable">暂无可用指令</span>
-        <a-button size="small" v-bind="variant.copyAttribute"
-          :aria-label="'复制' + label + '（' + variant.system + ' ' + variant.format.toUpperCase() + '，' + scriptName + '）'"
-          :disabled="busy || !variant.command" @click="emit('copyCommand', variant.format)">
-          复制{{ label }}{{ admin ? '（' + variant.format.toUpperCase() + '）' : '' }}
+        <a-button
+          size="small"
+          v-bind="variant.copyAttribute"
+          :aria-label="'复制' + label + '（' + variant.shortLabel + '，' + scriptName + '）'"
+          :disabled="busy || !variant.command"
+          @click="emit('copyCommand', variant.format)"
+        >
+          复制{{ label }}（{{ variant.shortLabel }}）
         </a-button>
       </div>
-      <a-alert v-if="variant.plaintext && modal" type="warning" show-icon role="alert"
-        class="hta-http-modal-alert" message="当前 HTA 命令使用明文 HTTP，存在网络劫持风险，仅限不支持 TLS 1.2 的旧版 Windows 使用。" />
-      <p v-else-if="variant.plaintext" class="hta-http-hint" role="status">明文 HTTP 存在网络劫持风险，仅限不支持 TLS 1.2 的旧版 Windows 使用。</p>
     </div>
-    <p v-if="!admin && ps1 && !hta && !modal" class="unavailable">
-      Windows 7（HTA）暂不可用。{{ canRegenerate ? '可重新生成' + label + '后获取。' : '服务器未提供可用的 HTA 指令。' }}
-    </p>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { isPlaintextHTACommand } from '@/utils/scriptManagementHelpers.mjs'
+import { DEFAULT_SCRIPT_COMMAND_FORMAT, SCRIPT_COMMAND_FORMATS } from '@/utils/scriptManagementHelpers.mjs'
 
 const props = defineProps({
   kind: { type: String, required: true },
   scriptName: { type: String, required: true },
-  ps1: { type: String, default: '' },
-  hta: { type: String, default: '' },
+  commands: { type: Object, default: () => ({}) },
   admin: Boolean,
   modal: Boolean,
   busy: Boolean,
-  canRegenerate: Boolean,
 })
 const emit = defineEmits(['copyCommand'])
+
 const label = computed(() => (props.kind === 'long' ? '长' : '短') + (props.admin ? '命令' : '地址'))
+
 const variants = computed(() => {
   const prefix = props.modal ? 'data-script-auth-copy-' : 'data-script-copy-' + props.kind + '-'
-  return [
-    { format: 'ps1', system: 'Windows 8 及以上', command: props.ps1, copyAttribute: { [prefix + 'ps1']: '' } },
-    { format: 'hta', system: 'Windows 7', command: props.hta, copyAttribute: { [prefix + 'hta']: '' },
-      plaintext: isPlaintextHTACommand(props.hta) },
-  ].filter(variant => variant.command || (!props.modal && variant.format === 'ps1'))
+  const source = props.commands || {}
+  const defaultKey = source.defaultFormat || DEFAULT_SCRIPT_COMMAND_FORMAT
+  const list = SCRIPT_COMMAND_FORMATS.map((meta) => ({
+    format: meta.key,
+    label: meta.label,
+    shortLabel: meta.shortLabel,
+    badge: meta.badge,
+    isDefault: meta.key === defaultKey,
+    command: typeof source[meta.key] === 'string' ? source[meta.key] : '',
+    copyAttribute: { [prefix + meta.key]: '' },
+  }))
+  const available = list.filter((item) => item.command)
+  if (available.length) return available
+  return props.modal ? [] : [list[0]]
 })
 </script>
 
@@ -65,20 +77,34 @@ const variants = computed(() => {
   border-radius: var(--radius-control);
   background: var(--surface-subtle);
   color: var(--text);
-  font: 13px/1.55 var(--console-mono, monospace);
+  font: 12px/1.55 var(--console-mono, monospace);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: all;
 }
 .command-line button { grid-column: 2; grid-row: 2; }
-.hta-http-hint, .hta-http-modal-alert { grid-column: 1 / -1; }
-@container (max-width: 360px) {
+@container (max-width: 380px) {
   .command-platform { grid-column: 1; }
   .command-line button { grid-row: 1; }
   .command-line code, .command-line .unavailable { grid-column: 1 / -1; }
 }
 .unavailable { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
-.hta-http-badge, .hta-http-hint { border: 1px solid var(--warning-border); border-radius: var(--radius-chip); background: var(--warning-bg); color: var(--warning-fg); }
-.hta-http-badge { padding: 1px 6px; font-size: 11px; font-weight: 600; }
-.hta-http-hint { margin: 0; padding: 6px 8px; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.command-default-badge {
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: var(--radius-chip, 999px);
+  border: 1px solid var(--success-border, #b7eb8f);
+  background: var(--success-bg, #f6ffed);
+  color: var(--success-fg, #389e0d);
+}
+.command-format-badge {
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: var(--radius-chip, 999px);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
 </style>

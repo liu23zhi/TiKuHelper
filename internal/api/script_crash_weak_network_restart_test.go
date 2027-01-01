@@ -93,25 +93,26 @@ func TestScriptCrashWeakNetworkImmediateRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	postEntryHTA := func() *httptest.ResponseRecorder {
+	postEntryV2 := func() *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, entryURL.String(), nil)
 		req.RemoteAddr = "127.0.0.1:4555"
 		req.Header.Set(service.ScriptStartHeader, service.ScriptStartHeaderValue)
-		req.Header.Set(service.ScriptFormatHeader, service.ScriptFormatHTA)
+		req.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		return w
 	}
 	exchangeAndActivate := func(t *testing.T, exchangeURL, exchangeToken, identity string) service.ScriptRunSessionGrant {
 		t.Helper()
-		exReq := httptest.NewRequest(http.MethodPost, exchangeURL, nil)
+		exReq := httptest.NewRequest(http.MethodPost, exchangeURL, strings.NewReader(`{}`))
 		exReq.RemoteAddr = "127.0.0.1:4555"
+		exReq.Header.Set("Content-Type", "application/json")
 		exReq.Header.Set("X-Script-Token", exchangeToken)
-		exReq.Header.Set(service.ScriptFormatHeader, service.ScriptFormatHTA)
+		exReq.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
 		exRec := httptest.NewRecorder()
 		router.ServeHTTP(exRec, exReq)
 		if exRec.Code != http.StatusOK {
-			t.Fatalf("exchange-script HTTP %d: %s", exRec.Code, exRec.Body.String())
+			t.Fatalf("exchange-bootstrap-v2 HTTP %d: %s", exRec.Code, exRec.Body.String())
 		}
 		var manifest struct {
 			ActivationToken string `json:"activationToken"`
@@ -136,7 +137,7 @@ func TestScriptCrashWeakNetworkImmediateRestart(t *testing.T) {
 	}
 	startFreshLease := func(t *testing.T, identity string) service.ScriptRunSessionGrant {
 		t.Helper()
-		w := postEntryHTA()
+		w := postEntryV2()
 		if w.Code != http.StatusOK {
 			t.Fatalf("POST entry HTTP %d: %s", w.Code, w.Body.String())
 		}
@@ -163,21 +164,28 @@ func TestScriptCrashWeakNetworkImmediateRestart(t *testing.T) {
 		return w
 	}
 
-	// 验证生成的 HTA 与 PowerShell 启动脚本都内置了 409 SCRIPT_DEVICE_BUSY 退避重试逻辑
-	t.Run("GeneratedLaunchersContainDeviceBusyRetry", func(t *testing.T) {
+	// 验证旧版 HTA / PowerShell 入口已返回 410 Gone，而 v2 协议入口返回 JSON 发现元数据
+	t.Run("LegacyLaunchersRetiredAndV2EntryDiscovery", func(t *testing.T) {
 		htaReq := httptest.NewRequest(http.MethodGet, entryURL.String(), nil)
 		htaReq.Header.Set("User-Agent", "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 10.0; Trident/7.0)")
 		htaRec := httptest.NewRecorder()
 		router.ServeHTTP(htaRec, htaReq)
-		if htaRec.Code != http.StatusOK || !strings.Contains(htaRec.Body.String(), "SCRIPT_DEVICE_BUSY") || !strings.Contains(htaRec.Body.String(), "setTimeout") {
-			t.Fatalf("HTA launcher missing 409 SCRIPT_DEVICE_BUSY backoff retry: HTTP %d", htaRec.Code)
+		if htaRec.Code != http.StatusGone || !strings.Contains(htaRec.Body.String(), "SCRIPT_LEGACY_PROTOCOL_DISABLED") {
+			t.Fatalf("legacy HTA entry must return 410 Gone, got HTTP %d: %s", htaRec.Code, htaRec.Body.String())
 		}
 		psReq := httptest.NewRequest(http.MethodGet, entryURL.String(), nil)
 		psReq.Header.Set("User-Agent", "WindowsPowerShell/5.1")
 		psRec := httptest.NewRecorder()
 		router.ServeHTTP(psRec, psReq)
-		if psRec.Code != http.StatusOK || !strings.Contains(psRec.Body.String(), "SCRIPT_DEVICE_BUSY") || !strings.Contains(psRec.Body.String(), "Start-Sleep") {
-			t.Fatalf("PowerShell launcher missing 409 SCRIPT_DEVICE_BUSY backoff retry: HTTP %d", psRec.Code)
+		if psRec.Code != http.StatusGone || !strings.Contains(psRec.Body.String(), "SCRIPT_LEGACY_PROTOCOL_DISABLED") {
+			t.Fatalf("legacy PowerShell entry must return 410 Gone, got HTTP %d: %s", psRec.Code, psRec.Body.String())
+		}
+		v2Req := httptest.NewRequest(http.MethodGet, entryURL.String(), nil)
+		v2Req.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
+		v2Rec := httptest.NewRecorder()
+		router.ServeHTTP(v2Rec, v2Req)
+		if v2Rec.Code != http.StatusOK || !strings.Contains(v2Rec.Body.String(), `"protocol":2`) {
+			t.Fatalf("v2 entry discovery failed: HTTP %d: %s", v2Rec.Code, v2Rec.Body.String())
 		}
 	})
 
@@ -273,7 +281,7 @@ func TestScriptCrashWeakNetworkImmediateRestart(t *testing.T) {
 		var startRec *httptest.ResponseRecorder
 		busyHits := 0
 		for attempt := 0; attempt < 4; attempt++ {
-			startRec = postEntryHTA()
+			startRec = postEntryV2()
 			if startRec.Code == http.StatusConflict && strings.Contains(startRec.Body.String(), "SCRIPT_DEVICE_BUSY") {
 				busyHits++
 				// 409 拦截绝不能滞留未使用的兑换令牌
@@ -326,7 +334,7 @@ func TestScriptCrashWeakNetworkImmediateRestart(t *testing.T) {
 			Update("last_heartbeat_at", justBefore).Error; err != nil {
 			t.Fatal(err)
 		}
-		if w := postEntryHTA(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "SCRIPT_DEVICE_BUSY") {
+		if w := postEntryV2(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "SCRIPT_DEVICE_BUSY") {
 			t.Fatalf("at 59s expected 409 SCRIPT_DEVICE_BUSY, got HTTP %d: %s", w.Code, w.Body.String())
 		}
 

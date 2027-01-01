@@ -18,6 +18,7 @@
             </select>
           </label>
           <label for="extension-log-launch">启动 ID<input id="extension-log-launch" v-model.trim="draft.launch" placeholder="完整启动 UUID" /></label>
+          <label for="extension-log-aux-sn">辅助设备 SN<input id="extension-log-aux-sn" v-model.trim="draft.auxSn" maxlength="8" placeholder="8 位十六进制 SN" /></label>
           <div class="filter-actions">
             <a-button html-type="submit" data-action="filter" :disabled="!!filterError">筛选</a-button>
             <a-button data-action="clear-filter" :disabled="!hasFilter" :onClick="owned(clearFilters)">清除筛选</a-button>
@@ -34,7 +35,7 @@
         <div v-if="runLogs.length" class="extension-log-table" tabindex="0" aria-label="完整客户端日志表格，可横向滚动">
           <table>
             <caption class="sr-only">完整客户端运行日志，最新接收的在前</caption>
-            <thead><tr><th scope="col">接收时间</th><th scope="col">开始时间</th><th scope="col">用户</th><th scope="col">设备 ID</th><th scope="col">浏览器 UUID</th><th scope="col">运行方式</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">日志大小</th><th scope="col">完整性</th><th scope="col">操作</th></tr></thead>
+            <thead><tr><th scope="col">接收时间</th><th scope="col">开始时间</th><th scope="col">用户</th><th scope="col">设备 ID</th><th scope="col">浏览器 UUID</th><th scope="col">辅助设备 SN</th><th scope="col">运行方式</th><th scope="col">启动 ID</th><th scope="col">客户端版本</th><th scope="col">日志大小</th><th scope="col">完整性</th><th scope="col">操作</th></tr></thead>
             <tbody>
               <tr v-for="entry in runLogs" :key="entry.id" :data-run-log-id="entry.id" :class="{ 'run-log-selected': expandedRunLogId === entry.id }">
                 <td><time :datetime="entry.received_at">{{ displayTime(entry.received_at) }}</time></td>
@@ -42,6 +43,7 @@
                 <td><UserEntityLink :user-id="entry.user_id" :username="entry.username" /></td>
                 <td><DiagnosticIdentifier label="设备 ID" :value="entry.device_id" /></td>
                 <td><code v-if="entry.browser_id" class="browser-uuid">{{ entry.browser_id }}</code><span v-else>—</span></td>
+                <td><code v-if="entry.aux_device_sn" class="aux-device-sn" data-run-log-aux-sn>{{ entry.aux_device_sn }}</code><span v-else>—</span></td>
                 <td>{{ modeLabel(entry.mode) }}</td>
                 <td><DiagnosticIdentifier label="启动 ID" :value="entry.launch_id" /></td>
                 <td>{{ entry.version }}</td>
@@ -56,7 +58,7 @@
         <section v-if="expandedRunLogId !== null" ref="runLogDetail" class="run-log-detail" aria-label="完整客户端运行日志正文">
           <div class="run-log-detail-heading">
             <h3>本次运行完整日志</h3>
-            <span class="hint" v-if="expandedSummary">{{ formatAdminUserIdentity(expandedSummary.username, expandedSummary.user_id) }} · {{ modeLabel(expandedSummary.mode) }} · {{ expandedSummary.lines }} 行 / {{ expandedSummary.bytes }} 字节 · 客户端 {{ expandedSummary.version }}</span>
+            <span class="hint" v-if="expandedSummary">{{ formatAdminUserIdentity(expandedSummary.username, expandedSummary.user_id) }} · {{ modeLabel(expandedSummary.mode) }}<template v-if="expandedSummary.aux_device_sn"> · 辅助设备 SN {{ expandedSummary.aux_device_sn }}</template> · {{ expandedSummary.lines }} 行 / {{ expandedSummary.bytes }} 字节 · 客户端 {{ expandedSummary.version }}</span>
           </div>
           <p v-if="runLogDetailError" role="alert">{{ runLogDetailError }} <a-button type="link" data-action="retry-run-log" :onClick="owned(retryRunLog)">重试读取</a-button></p>
           <p v-else-if="runLogDetailReading" role="status">正在读取本次完整客户端日志…</p>
@@ -237,15 +239,17 @@ function downloadRunLogText() {
 }
 let runLogRequest = 0, runLogDetailRequest = 0
 const saved = shallowRef(null), policyRecoveryMode = ref(false), enabled = ref(false), days = ref(null), maxSize = ref(null), unit = ref('GB'), saving = ref(false), policyReading = ref(false)
-const blankFilter = () => ({ user: '', device: '', launch: '', mode: '' })
+const blankFilter = () => ({ user: '', device: '', launch: '', mode: '', auxSn: '' })
 const draft = reactive(blankFilter()), applied = shallowRef({})
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const auxSnPattern = /^[0-9a-f]{8}$/i
 const filterError = computed(() => {
   if (draft.user && (!/^[1-9][0-9]*$/.test(draft.user) || Number(draft.user) > 2147483647)) return '用户 ID 必须是有效正整数。'
   if (draft.launch && !uuid.test(draft.launch)) return '启动 ID 必须是完整的 UUID。'
+  if (draft.auxSn && !auxSnPattern.test(draft.auxSn)) return '辅助设备 SN 必须是 8 位十六进制芯片标识。'
   return ''
 })
-const hasFilter = computed(() => draft.user || draft.device || draft.launch || draft.mode || Object.keys(applied.value).length)
+const hasFilter = computed(() => draft.user || draft.device || draft.launch || draft.mode || draft.auxSn || Object.keys(applied.value).length)
 const expandedSummary = computed(() => runLogs.value.find(entry => entry.id === expandedRunLogId.value) || null)
 const policyError = ref(''), policyNotice = ref(''), generation = ref(0)
 const units = { KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }
@@ -278,15 +282,19 @@ function applyRouteQueryFilters() {
   const q = route?.query || {}
   const rawDevice = Array.isArray(q.device) ? q.device[0] : q.device
   const rawUser = Array.isArray(q.userId) ? q.userId[0] : q.userId
+  const rawAuxSn = Array.isArray(q.aux_device_sn) ? q.aux_device_sn[0] : (Array.isArray(q.auxSn) ? q.auxSn[0] : (q.aux_device_sn || q.auxSn))
   const dev = String(rawDevice || '').trim()
   const uid = String(rawUser || '').trim()
+  const auxSn = String(rawAuxSn || '').trim().toUpperCase()
   let changed = false
   if (dev) { draft.device = dev; changed = true }
   if (uid && /^[1-9][0-9]*$/.test(uid)) { draft.user = uid; changed = true }
+  if (auxSn && auxSnPattern.test(auxSn)) { draft.auxSn = auxSn; changed = true }
   if (changed && !filterError.value) {
     applied.value = {
       ...(draft.user && { user_id: Number(draft.user) }),
       ...(draft.device && { device_id: draft.device }),
+      ...(draft.auxSn && { aux_device_sn: draft.auxSn.toUpperCase() }),
     }
   }
 }
@@ -361,8 +369,13 @@ const loadOlderRunLogs = () => loadRunLogs(true)
 function refreshLogs() { loadRunLogs(false); loadPolicy() }
 function applyFilter() {
   if (!authorized.value || filterError.value) return
-  applied.value = { ...(draft.user && { user_id: Number(draft.user) }), ...(draft.device && { device_id: draft.device }),
-    ...(draft.launch && { launch_id: draft.launch }), ...(draft.mode && { mode: draft.mode }) }
+  applied.value = {
+    ...(draft.user && { user_id: Number(draft.user) }),
+    ...(draft.device && { device_id: draft.device }),
+    ...(draft.launch && { launch_id: draft.launch }),
+    ...(draft.mode && { mode: draft.mode }),
+    ...(draft.auxSn && { aux_device_sn: draft.auxSn.toUpperCase() }),
+  }
   runLogRequest++
   runLogs.value = []; runLogCursor.value = ''; runLogLoaded.value = false; runLogError.value = ''
   collapseRunLog()
@@ -459,7 +472,8 @@ const submitPolicy = computed(() => owned(async () => {
 .extension-log-table tr:last-child td { border-bottom: 0; }
 .extension-log-table tr.run-log-selected { background: var(--surface-subtle); box-shadow: inset 3px 0 var(--primary); }
 .extension-log-table time { display: block; width: 11ch; white-space: normal; line-height: 1.45; }
-.browser-uuid { font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.browser-uuid, .aux-device-sn { font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.aux-device-sn { padding: 2px 6px; border-radius: 4px; background: var(--surface-subtle, #f5f5f5); border: 1px solid var(--border); }
 .extension-log-form { display: flex; flex-wrap: wrap; align-items: end; gap: .7rem 1rem; }
 .extension-log-form label { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; gap: .25rem; }
 .extension-log-form input:not([type="checkbox"]), .extension-log-form select { min-width: 0; max-width: 100%; }

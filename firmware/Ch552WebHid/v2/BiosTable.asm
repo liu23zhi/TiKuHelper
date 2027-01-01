@@ -1,0 +1,34 @@
+; Fixed Boot0 ABI 1 LJMP service table at 0x0060..0x008C (45 bytes).
+	.module BiosTable
+	.globl _usb_init
+	.globl _usb_poll
+	.globl _usb_reset_seen
+	.globl _usb_vendor_receive_wire
+	.globl _usb_vendor_send_wire
+	.globl _usb_vendor_idle
+	.globl _usb_kbd_idle
+	.globl _usb_kbd_send_u16
+	.globl _usb_kbd_leds
+	.globl _usb_kbd_has_led
+	.globl _bios_data_read
+	.globl _bios_data_write_u16
+	.globl _bios_cfg_write_stub
+	.globl _bios_df_select
+	.globl _bios_df_commit_u16
+	.area BIOSTBL (ABS,CODE)
+	.org 0x0060
+	ljmp _usb_init
+	ljmp _usb_poll
+	ljmp _usb_reset_seen
+	ljmp _usb_vendor_receive_wire
+	ljmp _usb_vendor_send_wire
+	ljmp _usb_vendor_idle
+	ljmp _usb_kbd_idle
+	ljmp _usb_kbd_send_u16
+	ljmp _usb_kbd_leds
+	ljmp _usb_kbd_has_led
+	ljmp _bios_data_read
+	ljmp _bios_data_write_u16
+	ljmp _bios_cfg_write_stub
+	ljmp _bios_df_select
+	ljmp _bios_df_commit_u16

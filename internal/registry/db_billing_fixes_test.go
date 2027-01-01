@@ -184,12 +184,15 @@ func TestEnsureClientRunLogBrowserIDSchemaWidensAndIsIdempotentOnSQLite(t *testi
 		ContentHash: strings.Repeat("a", 64), ByteCount: 2, LineCount: 1,
 		StartedAt: now, ReceivedAt: now, UpdatedAt: now,
 	}
-	// 旧表还没有流式日志列。单独补列，避免 AutoMigrate 提前扩宽 browser_id。
-	if err := db.Omit("InProgress").Create(&existing).Error; err != nil {
+	// 旧表还没有流式日志与辅助设备列。单独补列，避免 AutoMigrate 提前扩宽 browser_id。
+	if err := db.Omit("InProgress", "AuxDeviceSN").Create(&existing).Error; err != nil {
 		t.Fatalf("seed legacy row: %v", err)
 	}
 	if err := db.Migrator().AddColumn(&entity.ClientRunLog{}, "InProgress"); err != nil {
 		t.Fatalf("add log progress column: %v", err)
+	}
+	if err := db.Migrator().AddColumn(&entity.ClientRunLog{}, "AuxDeviceSN"); err != nil {
+		t.Fatalf("add aux_device_sn column: %v", err)
 	}
 
 	needs, err := clientRunLogBrowserIDNeedsWidening(db, "client_run_logs")

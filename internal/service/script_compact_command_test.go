@@ -16,21 +16,24 @@ func TestLongScriptCommandIsBearerLocatorAndLegacyCompatibilityRemainsAvailable(
 	}
 	script.LauncherBearerEnabled = true
 	command := BuildScriptCommand(script)
-	wantCommand := `powershell -c "iex(irm https://` + locator + `.fixture.invalid)"`
-	if len(command) > 280 || command != wantCommand {
-		t.Fatalf("new launcher should be compact without extra irm flags: got %s, want %s", command, wantCommand)
+	wantEntry := "--entry 'https://" + locator + ".fixture.invalid'"
+	if !strings.HasPrefix(command, `powershell -NoProfile -ExecutionPolicy Bypass -Command "`) || !strings.Contains(command, wantEntry) {
+		t.Fatalf("new launcher must use v2 TikuBootstrap command: got %s", command)
 	}
-	if strings.Contains(command, "-MaximumRedirection") || strings.Contains(command, "-TimeoutSec") {
-		t.Fatalf("compact command should not include -MaximumRedirection or -TimeoutSec: %s", command)
+	if strings.Contains(command, "iex(irm") || strings.Contains(command, "-WindowStyle Hidden") || strings.Contains(command, "-EncodedCommand") {
+		t.Fatalf("v2 launcher must not use retired iex/hidden/encoded patterns: %s", command)
 	}
-	if strings.Contains(command, script.AccessKey) || strings.Contains(command, "$") {
-		t.Fatal("compact command exposed runtime key or needs parent-shell variable expansion")
+	if strings.Contains(command, script.AccessKey) || strings.Contains(command, "X-Script-Launcher") {
+		t.Fatal("v2 launcher exposed runtime key or legacy header capability")
 	}
-	start := strings.Index(command, "https://")
-	end := strings.Index(command[start:], ")")
+	if !strings.Contains(command, "VID_1209&PID_C55D") || !strings.Contains(command, "ShowWindow($h,6)") {
+		t.Fatalf("v2 launcher must capture CH552 SN first and minimize on download start: %s", command)
+	}
+	start := strings.Index(command, "--entry '") + len("--entry '")
+	end := strings.Index(command[start:], "'")
 	parsed, err := url.Parse(command[start : start+end])
-	if err != nil || parsed.RawQuery != "" || strings.Contains(command, "X-Script-Launcher") {
-		t.Fatalf("new long command must rely on the UUID address only: %v", err)
+	if err != nil || parsed.RawQuery != "" || parsed.Scheme != "https" {
+		t.Fatalf("new long command must rely on the UUID HTTPS address only: %v", err)
 	}
 	if strings.Contains(BuildScriptCommandURL(script), "?") {
 		t.Fatal("public locator must not reveal full command authorization")

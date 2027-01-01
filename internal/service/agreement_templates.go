@@ -92,7 +92,8 @@ const nativeBrowserAgreementText = `Windows 多浏览器用户协议与必要运
 六、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const ExamAgreementHash = "87971b0901e36873c4fff36cfa8df2fa04c3104554562a3752a4c2274385c2f1"
+const ExamAgreementHash = "9e404caaa8c9a65b0362d0d2dc86e701848d38bcd8c1c26fd28ccc991f5c8a13"
+const examAgreementStackV1Hash = "87971b0901e36873c4fff36cfa8df2fa04c3104554562a3752a4c2274385c2f1"
 const ExamAgreementImageV1Hash = "97460f1b71be4b5b45c69d735559416a7b8fc3b500331ab02f0f3fd9e8131746"
 const examAgreementV1Hash = "6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3"
 const examAgreementText = `Windows 考试模式用户协议与必要运行日志告知

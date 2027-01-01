@@ -66,7 +66,7 @@ func TestScriptAuthorizationSettingsHTTPAllowsUsersToReadAndAdminsToUpdate(t *te
 	actor = &admin
 	assertPolicy(call(http.MethodGet, settings, "", http.StatusOK), true, false, false)
 	assertPolicy(call(http.MethodPut, settings, `{"allowShortNeverExpire":true}`, http.StatusOK), true, true, false)
-	assertPolicy(call(http.MethodPut, settings, `{"allowFullNeverExpire":false,"allowHtaHttp":true}`, http.StatusOK), false, true, true)
+	assertPolicy(call(http.MethodPut, settings, `{"allowFullNeverExpire":false,"allowHtaHttp":true}`, http.StatusOK), false, true, false)
 	actor = &user
-	assertPolicy(call(http.MethodGet, formats, "", http.StatusOK), false, true, true)
+	assertPolicy(call(http.MethodGet, formats, "", http.StatusOK), false, true, false)
 }

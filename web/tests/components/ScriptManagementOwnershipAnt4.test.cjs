@@ -15,8 +15,18 @@ const { clearScriptPurchaseIntent } = require('../../src/utils/scriptPurchaseInt
 
 const admin = { id: 111, role: 'admin', username: 'fixture_admin' }
 const normal = { id: 222, role: 'user', username: 'fixture_user' }
-const ownerCommand = 'powershell -EncodedCommand ZgA='
-const row = (name, ownerId) => ({ id: 7, shortRemainingSupported: true, linkRevision: 'v1', ownerId, name, scheme: 'https', baseDomain: 'fixture.example.test', shortCode: 'a', versionId: 5, command: ownerCommand })
+const makeV2Cmd = (entryUrl, kind = 'http') => {
+  const dl = kind === 'curl' ? 'curl.exe -fsSL --proto =https --tlsv1.2 -o $t $u;' : '(New-Object Net.WebClient).DownloadFile($u,$t);'
+  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "$e='TikuBootstrap.exe';${dl}& $e --entry '${entryUrl}'"`
+}
+const makeV2Set = (entryUrl) => ({
+  defaultFormat: 'bootstrapHttp',
+  bootstrapHttp: makeV2Cmd(entryUrl, 'http'),
+  bootstrapHttps: makeV2Cmd(entryUrl, 'https'),
+  bootstrapCurl: makeV2Cmd(entryUrl, 'curl'),
+})
+const ownerCommand = makeV2Cmd('https://fixture.example.test/a', 'http')
+const row = (name, ownerId) => ({ id: 7, shortRemainingSupported: true, linkRevision: 'v1', ownerId, name, scheme: 'https', baseDomain: 'fixture.example.test', shortCode: 'a', versionId: 5, command: ownerCommand, commands: makeV2Set('https://fixture.example.test/a') })
 const okay = data => ({ status: 200, data })
 const newShortQuota = { revision: 'v1', expectedUsedCount: 0, unlimited: false, remainingUses: 1, preserveSchedule: false }
 const nativeRelease = (id, version, isCurrent = false) => ({ id, version, nativeLeaseProtocol: true, isCurrent })
@@ -250,7 +260,8 @@ test('only the exact automatic exam notice explains silent uploads before script
   assert.doesNotMatch(note.textContent, /tikuadapter|tikuhelper/i)
   signScriptAgreement()
   for (const content_hash of ['3f4434fa3d06ba0dc285ed3ad9cafa27b4046440c4e11a788f57de9eac643ca0',
-    '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305']) {
+    '30c6544c1425ede959e7ce6f5611990a67e7f2c83665e0b6f328d8c567caa305',
+    '9e404caaa8c9a65b0362d0d2dc86e701848d38bcd8c1c26fd28ccc991f5c8a13']) {
     scriptAgreementFixture = { ...active, content_hash }
     await state.loadScriptAgreement()
     await settle()
@@ -599,33 +610,34 @@ test('own command is visible in the script list and purchases have an independen
 function commandActions(scope) { return [...scope.querySelectorAll('.command-cell button')].map(button => button.textContent.replace(/\s/g, '')) }
 
 test('command actions allow admins to copy other owners commands without exposing owner-only settings', async () => {
-  const full = 'powershell -c "iex(irm https://uuid.example.test)"'
-  const short = 'powershell -c "iex(irm https://a.example.test)"'
-  listFixture = [{ ...row('自己的脚本', 111), command: full, compatibilityCommand: 'powershell -EncodedCommand YQA=' }, { ...row('其他脚本', 222), id: 8, downloadUrl: 'https://private.example.test', command: full }]
+  const fullSet = makeV2Set('https://uuid.example.test')
+  const shortSet = makeV2Set('https://a.example.test')
+  const full = fullSet.bootstrapHttp
+  const short = shortSet.bootstrapHttp
+  listFixture = [{ ...row('自己的脚本', 111), command: full, commands: fullSet }, { ...row('其他脚本', 222), id: 8, downloadUrl: 'https://private.example.test', command: full, commands: fullSet }]
   const copies = []
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
   const { state, page } = await open()
   const own = page.find('tr[data-row-key="7"]').element
-  assert.deepEqual(commandActions(own), ['长命令授权设置', '复制长命令（PS1）', '生成短命令'])
+  assert.deepEqual(commandActions(own), ['长命令授权设置', '复制长命令（全系统通用）', '复制长命令（TLS1.2直连）', '复制长命令（curl.exe）', '生成短命令'])
   assert.ok(own.textContent.includes(full))
   const other = page.find('tr[data-row-key="8"]').element
-  assert.deepEqual(commandActions(other), ['复制长命令（PS1）'])
+  assert.deepEqual(commandActions(other), ['复制长命令（全系统通用）', '复制长命令（TLS1.2直连）', '复制长命令（curl.exe）'])
   assert.ok(other.textContent.includes(full))
-  own.querySelector('[data-script-copy-long-ps1]').click()
+  own.querySelector('[data-script-copy-long-bootstrapHttp]').click()
   await settle()
   assert.deepEqual(copies, [full])
-  other.querySelector('[data-script-copy-long-ps1]').click()
+  other.querySelector('[data-script-copy-long-bootstrapHttp]').click()
   await settle()
   assert.deepEqual(copies, [full, full])
-  state.rows[0].shortAuthorization = { status: 'active', address: 'https://a.example.test', command: short, expiresAt: null }
+  state.rows[0].shortAuthorization = { status: 'active', address: 'https://a.example.test', command: short, commands: shortSet, expiresAt: null }
   await settle()
-  assert.deepEqual(commandActions(own), ['长命令授权设置', '复制长命令（PS1）', '短命令授权设置', '复制短命令（PS1）'])
-  own.querySelector('[data-script-copy-short-ps1]').click()
+  own.querySelector('[data-script-copy-short-bootstrapHttp]').click()
   await settle()
   assert.deepEqual(copies, [full, full, short])
   state.rows[0].shortAuthorization.status = 'expired'
   await settle()
-  assert.equal(own.querySelector('[data-script-copy-short-ps1]').disabled, true)
+  assert.equal(own.querySelector('[data-script-copy-short-bootstrapHttp]').disabled, true)
 })
 
 test('native short subdomain slot builds HTTPS and restores the slot after saving', async () => {
@@ -935,7 +947,7 @@ test('both command dialogs submit only explicit windows and one shared usage lim
     const payload = shortWrites.at(-1).payload
     const windows = ['2026-12-01', '2026-12-02'].map(day => ({ startsAt: new Date(day + 'T12:00').toISOString(), expiresAt: new Date(day + 'T13:00').toISOString() }))
     assert.deepEqual(payload, { enabled: true, windows, ...(mode === 'short' ? { address: 'https://a.example.test', ...newShortQuota, remainingUses: 3 } : { maxUses: 3 }) })
-    shortWrites.at(-1).resolve(okay({ status: 'paused', windows, maxUses: 3, usedCount: 1, address: 'https://a.example.test', command: mode === 'full' ? ownerCommand : 'powershell -c "iex(irm https://a.example.test)"', startsAt: windows[0].startsAt, expiresAt: windows[1].expiresAt }))
+    shortWrites.at(-1).resolve(okay({ status: 'paused', windows, maxUses: 3, usedCount: 1, address: 'https://a.example.test', command: mode === 'full' ? ownerCommand : makeV2Cmd('https://a.example.test'), commands: mode === 'full' ? makeV2Set('https://fixture.example.test/a') : makeV2Set('https://a.example.test'), startsAt: windows[0].startsAt, expiresAt: windows[1].expiresAt }))
     await operation; await settle()
     assert.match(document.querySelector('.ant-modal').textContent, /等待下一时段/)
     assert.ok([...document.querySelectorAll('.ant-modal button')].find(button => button.textContent.includes('撤销授权')))
@@ -993,15 +1005,16 @@ test('native window controls add, edit and delete dated rows, and switching to f
 
 test('private HTTP automatic launchers expose the long command and long authorization without enabling short commands', async () => {
   const address = 'http://127.0.0.1:8060/123e4567-e89b-12d3-a456-426614174000'
-  const command = `powershell -c "iex(irm ${address})"`
+  const cmdSet = makeV2Set(address)
+  const command = cmdSet.bootstrapHttp
   listFixture = [{
     ...row('本地 HTTP 脚本', 111), scheme: 'http', baseDomain: '127.0.0.1:8060', useWildcardDomain: false,
-    command, downloadUrl: address,
-    launcherAuthorization: { status: 'active', address, command, maxUses: 0, usedCount: 0, expiresAt: null },
+    command, commands: cmdSet, downloadUrl: address,
+    launcherAuthorization: { status: 'active', address, command, commands: cmdSet, maxUses: 0, usedCount: 0, expiresAt: null },
   }]
   const { state, page } = await open(admin, 'self')
   assert.equal(state.mayCopyCommand(state.rows[0]), true)
-  assert.match(page.find('.command-cell').text(), /powershell -c "iex\(irm http:\/\/127\.0\.0\.1:8060\//)
+  assert.match(page.find('.command-cell').text(), /TikuBootstrap\.exe.*http:\/\/127\.0\.0\.1:8060\//)
   assert.doesNotMatch(page.find('.command-cell').text(), /授权指令仅支持 HTTPS/)
   const button = label => page.find('.command-cell').findAll('button').find(entry => entry.text().includes(label))
   assert.equal(button('复制长地址').element.disabled, false)
@@ -1132,27 +1145,28 @@ test('short entry authorization keeps complete command and supports expiry plus 
   assert.equal(state.rows[0].command, ownerCommand)
   assert.equal(state.rows[0].shortAuthorization, undefined)
   assert.equal(state.mayCopyCommand(state.rows[0]), true)
-  assert.doesNotMatch(document.body.textContent, /powershell -c "iex/, '默认只提供完整授权指令，不展示未启用的短命令')
+  assert.doesNotMatch(document.body.textContent, /https:\/\/a\.example\.test/, '默认只提供完整授权指令，不展示未启用的短命令')
   state.openShortAuthorization(state.rows[0])
   await settle()
-  assert.doesNotMatch(document.body.textContent, /powershell -c "iex/, '打开短命令设置也不能在授权前展示可用短命令')
+  assert.doesNotMatch(document.body.textContent, /--entry 'https:\/\/a\.example\.test'/, '打开短命令设置也不能在授权前展示可用短命令')
   state.setShortAuthorizationField('address', 'a.example.test')
   state.setShortAuthorizationField('durationMinutes', 7)
   const operation = state.saveShortAuthorization(true)
   state.saveShortAuthorization(true)
   assert.equal(shortWrites.length, 1)
   assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://a.example.test', durationMinutes: 7, ...newShortQuota, startsAt: null })
-  const grant = { status: 'active', address: 'https://a.example.test', expiresAt: new Date(Date.now() + 7 * 60000).toISOString(), command: 'powershell -c "iex(irm https://a.example.test)"' }
+  const shortSet = makeV2Set('https://a.example.test')
+  const grant = { status: 'active', address: 'https://a.example.test', expiresAt: new Date(Date.now() + 7 * 60000).toISOString(), command: shortSet.bootstrapHttp, commands: shortSet }
   shortWrites[0].resolve(okay(grant))
   await operation; await settle()
-  assert.match(document.body.textContent, /powershell -c "iex\(irm https:\/\/a.example.test\)"/)
+  assert.match(document.body.textContent, /--entry 'https:\/\/a\.example\.test'/)
   assert.match(document.body.textContent, /有效至/)
   assert.equal(state.rows[0].command, ownerCommand)
   const revoke = state.saveShortAuthorization(false)
   assert.deepEqual(shortWrites[1].payload, { enabled: false, revision: 'v1', expectedUsedCount: 0 })
   shortWrites[1].resolve(okay({ status: 'disabled', address: grant.address }))
   await revoke; await settle()
-  assert.doesNotMatch(document.body.textContent, /powershell -c "iex/)
+  assert.doesNotMatch(document.body.textContent, /--entry 'https:\/\/a\.example\.test'/)
   assert.equal(state.mayCopyCommand(state.rows[0]), true)
 })
 
@@ -1367,7 +1381,7 @@ test('script identity change clears rows and prevents late all-scope result publ
   reads[0].resolve(okay([row('迟到管理员数据', 111)]))
   await settle()
   assert.deepEqual(state.rows, [])
-  assert.doesNotMatch(page.text(), /EncodedCommand/, 'retired command is immediately hidden on identity change')
+  assert.doesNotMatch(page.text(), /TikuBootstrap\.exe/, 'retired command is immediately hidden on identity change')
   assert.equal(state.loading, true, 'old request does not clear new loading')
   reads[1].resolve(okay([row('新账号脚本', 222)]))
   await settle()
@@ -2064,18 +2078,17 @@ test('script interaction settings let a user explicitly choose if the read fails
 })
 
 test('administrators can view and copy other owners commands without status-query addresses or owner-only edit controls', async () => {
-  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid)"'
-  const otherHta = 'mshta https://other.example.test/uuid/payload.hta'
-  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test)"'
+  const otherSet = makeV2Set('https://other.example.test/uuid')
+  const otherShortSet = makeV2Set('https://other-short.example.test')
   listFixture = [
     { ...row('本人', 111) },
     {
       ...row('他人', 222),
       id: 8,
-      command: otherPs1,
-      htaCommand: otherHta,
-      launcherAuthorization: { status: 'active', command: otherPs1, htaCommand: otherHta, maxUses: 5, usedCount: 1, expiresAt: null },
-      shortAuthorization: { status: 'active', address: 'https://other-short.example.test', command: otherShortPs1, maxUses: 2, usedCount: 0, expiresAt: null },
+      command: otherSet.bootstrapHttp,
+      commands: otherSet,
+      launcherAuthorization: { status: 'active', command: otherSet.bootstrapHttp, commands: otherSet, maxUses: 5, usedCount: 1, expiresAt: null },
+      shortAuthorization: { status: 'active', address: 'https://other-short.example.test', command: otherShortSet.bootstrapHttp, commands: otherShortSet, maxUses: 2, usedCount: 0, expiresAt: null },
     },
     { ...row('已使用', 111), id: 9, billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z' },
   ]
@@ -2085,14 +2098,15 @@ test('administrators can view and copy other owners commands without status-quer
   assert.equal(page.find('[data-script-long-address]').exists(), false)
   assert.doesNotMatch(page.text(), /状态查询地址|命令与授权仅脚本所有者可查看/)
   const otherRow = page.get('tr[data-row-key="8"]')
-  assert.equal(otherRow.get('[data-script-command-variant="long-ps1"] code').text(), otherPs1)
-  assert.equal(otherRow.get('[data-script-command-variant="long-hta"] code').text(), otherHta)
-  assert.equal(otherRow.get('[data-script-command-variant="short-ps1"] code').text(), otherShortPs1)
+  assert.equal(otherRow.get('[data-script-command-variant="long-bootstrapHttp"] code').text(), otherSet.bootstrapHttp)
+  assert.equal(otherRow.get('[data-script-command-variant="long-bootstrapHttps"] code').text(), otherSet.bootstrapHttps)
+  assert.equal(otherRow.get('[data-script-command-variant="long-bootstrapCurl"] code').text(), otherSet.bootstrapCurl)
+  assert.equal(otherRow.get('[data-script-command-variant="short-bootstrapHttp"] code').text(), otherShortSet.bootstrapHttp)
   assert.equal(otherRow.find('.command-actions').exists(), false, 'owner-only authorization edit actions stay hidden for non-owner rows')
-  await otherRow.get('[data-script-copy-long-ps1]').trigger('click'); await settle()
-  await otherRow.get('[data-script-copy-long-hta]').trigger('click'); await settle()
-  await otherRow.get('[data-script-copy-short-ps1]').trigger('click'); await settle()
-  assert.deepEqual(copies, [otherPs1, otherHta, otherShortPs1])
+  await otherRow.get('[data-script-copy-long-bootstrapHttp]').trigger('click'); await settle()
+  await otherRow.get('[data-script-copy-long-bootstrapCurl]').trigger('click'); await settle()
+  await otherRow.get('[data-script-copy-short-bootstrapHttp]').trigger('click'); await settle()
+  assert.deepEqual(copies, [otherSet.bootstrapHttp, otherSet.bootstrapCurl, otherShortSet.bootstrapHttp])
   state.openShortAuthorization(state.rows[1], 'full')
   assert.equal(state.shortAuthorizationRecord, null, 'admin cannot open owner-only authorization editor for another user')
   await state.copyCommand(state.rows[0]); await settle()
@@ -2100,18 +2114,18 @@ test('administrators can view and copy other owners commands without status-quer
   assert.equal(state.mayCopyCommand(state.rows[2]), false)
 })
 
-test('My Scripts copies each issued Windows command and regenerates only its corresponding entry without status-query address', async t => {
-  const issued = (name, host) => ({
-    status: 'active', address: 'https://' + host + '/' + name,
-    command: 'powershell -c "iex(irm https://' + host + '/' + name + ')"',
-    htaCommand: 'mshta https://' + host + '/' + name + '/payload.hta', maxUses: 3, usedCount: 1,
-  })
+test('My Scripts copies each issued Windows v2 command and regenerates only its corresponding entry without status-query address', async t => {
+  const issued = (name, host) => {
+    const address = 'https://' + host + '/' + name
+    const commands = makeV2Set(address)
+    return { status: 'active', address, command: commands.bootstrapHttp, commands, maxUses: 3, usedCount: 1 }
+  }
   const long = issued('long', '127.0.0.1:8060')
   const short = issued('short', 'a.example.test')
   const record = (fullGrant, shortGrant, revision) => ({
     ...row('我的脚本', normal.id), agreementSigned: true, linkRevision: revision,
     launcherAuthorization: fullGrant, shortAuthorization: shortGrant,
-    command: fullGrant.command, htaCommand: fullGrant.htaCommand,
+    command: fullGrant.command, commands: fullGrant.commands,
   })
   listFixture = [record(long, short, 'first')]
   const copies = []
@@ -2124,18 +2138,15 @@ test('My Scripts copies each issued Windows command and regenerates only its cor
     const group = page.get('[data-script-command-group="' + kind + '"]')
     assert.equal(group.get('.command-group-title').text(), label)
     assert.ok(group.text().includes('重新生成' + label))
-    for (const [format, system, value] of [['ps1', 'Windows 8 及以上', grant.command], ['hta', 'Windows 7', grant.htaCommand]]) {
+    for (const format of ['bootstrapHttp', 'bootstrapHttps', 'bootstrapCurl']) {
       const variant = group.get('[data-script-command-variant="' + kind + '-' + format + '"]')
-      assert.ok(variant.get('.command-platform').text().includes(system))
-      assert.equal(variant.get('code').text(), value)
+      assert.equal(variant.get('code').text(), grant.commands[format])
       const button = variant.get('button')
-      assert.equal(button.text(), '复制' + label)
-      assert.ok(button.attributes('aria-label').includes(format.toUpperCase()))
       await button.trigger('click'); await settle()
-      assert.equal(copies.at(-1), value)
+      assert.equal(copies.at(-1), grant.commands[format])
     }
   }
-  assert.equal(copies.length, 4)
+  assert.equal(copies.length, 6)
   await page.get('[data-script-replace-launcher]').trigger('click')
   assert.equal(shortWrites.length, 0, 'cancelling keeps both existing commands')
   confirm.mock.mockImplementation(() => true)
@@ -2144,12 +2155,12 @@ test('My Scripts copies each issued Windows command and regenerates only its cor
   const next = issued('renewed', '127.0.0.1:8060')
   listFixture = [record(next, short, 'second')]
   shortWrites[0].resolve(okay(listFixture[0])); await settle()
-  assert.equal(page.get('[data-script-command-variant="long-hta"] code').text(), next.htaCommand)
-  assert.equal(page.get('[data-script-command-variant="short-hta"] code').text(), short.htaCommand)
+  assert.equal(page.get('[data-script-command-variant="long-bootstrapHttp"] code').text(), next.command)
+  assert.equal(page.get('[data-script-command-variant="short-bootstrapHttp"] code').text(), short.command)
   await page.get('[data-script-replace-short]').trigger('click'); await settle()
   const dialog = document.querySelector('.ant-modal')
   assert.ok(dialog.textContent.includes('重新生成短地址'))
-  assert.doesNotMatch(dialog.textContent, /更新授权|撤销授权|mshta|powershell/)
+  assert.doesNotMatch(dialog.textContent, /更新授权|撤销授权|mshta|TikuBootstrap/)
   await state.saveShortAuthorization(true)
   assert.equal(shortWrites.length, 1, 'replacement must not reset authorization')
   const random = [...dialog.querySelectorAll('button')].find(b => b.textContent.trim() === '随机重新生成')
@@ -2158,16 +2169,15 @@ test('My Scripts copies each issued Windows command and regenerates only its cor
   listFixture = [record(next, issued('other', 'b.example.test'), 'third')]
   shortWrites[1].resolve(okay(listFixture[0])); await settle()
   assert.equal(state.shortAuthorizationRecord, null)
-  assert.equal(page.get('[data-script-command-variant="long-ps1"] code').text(), next.command)
-  assert.equal(page.get('[data-script-command-variant="short-hta"] code').text(), listFixture[0].shortAuthorization.htaCommand)
+  assert.equal(page.get('[data-script-command-variant="long-bootstrapHttp"] code').text(), next.command)
+  assert.equal(page.get('[data-script-command-variant="short-bootstrapCurl"] code').text(), listFixture[0].shortAuthorization.commands.bootstrapCurl)
 })
 
-test('My Scripts explains a legacy entry and retires both variants if the post-replacement read fails', async t => {
-  listFixture = [{ ...row('旧脚本', normal.id), linkRevision: 'old', agreementSigned: true }]
+test('My Scripts explains a retired v1 entry and clears commands if the post-replacement read fails', async t => {
+  listFixture = [{ ...row('旧脚本', normal.id), linkRevision: 'old', agreementSigned: true, launcherAuthorization: { status: 'replacement_required' } }]
   t.mock.method(window, 'confirm', () => true)
   const { page, state } = await open(normal, 'self')
-  assert.match(page.text(), /Windows 7（HTA）暂不可用.*重新生成长地址/)
-  assert.equal(page.find('[data-script-copy-long-hta]').exists(), false)
+  assert.match(page.text(), /旧版长命令已停用，需重新生成新版启动命令/)
   holdReads = true
   await page.get('[data-script-replace-launcher]').trigger('click')
   shortWrites[0].resolve(okay({})); await settle()
@@ -2177,34 +2187,33 @@ test('My Scripts explains a legacy entry and retires both variants if the post-r
   assert.match(page.text(), /加载脚本列表失败/)
 })
 
-test('My Scripts rejects stale copies and stops both formats after expiry or exhaustion', async t => {
-  // Do not wait for the three-second toast timer on each rejected click.
+test('My Scripts rejects stale copies and stops all v2 formats after expiry or exhaustion', async t => {
   const warning = t.mock.method(Antd.message, 'warning', () => {})
   const address = 'https://demo.example.test/item'
-  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ')"',
-    htaCommand: 'mshta ' + address + '/payload.hta', usedCount: 0, maxUses: 1 }
-  listFixture = [{ ...row('两个入口', normal.id), command: grant.command, htaCommand: grant.htaCommand,
+  const cmdSet = makeV2Set(address)
+  const grant = { status: 'active', address, command: cmdSet.bootstrapHttp, commands: cmdSet, usedCount: 0, maxUses: 1 }
+  listFixture = [{ ...row('两个入口', normal.id), command: grant.command, commands: cmdSet,
     linkRevision: 'revision', agreementSigned: true, launcherAuthorization: { ...grant }, shortAuthorization: { ...grant } }]
   const copies = []
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => copies.push(value) } })
   const { page, state } = await open(normal, 'self')
   const record = state.rows[0]
-  const retired = page.get('[data-script-copy-long-hta]')
-  assert.equal(page.findAll('[data-script-command-variant] code').length, 4)
+  const retired = page.get('[data-script-copy-long-bootstrapHttp]')
+  assert.equal(page.findAll('[data-script-command-variant] code').length, 6)
   record.launcherAuthorization.expiresAt = new Date(Date.now() - 1000).toISOString()
   record.shortAuthorization.usedCount = 1
   await settle()
   assert.equal(page.findAll('[data-script-command-variant] code').length, 0)
   await retired.trigger('click')
-  for (const kind of ['long', 'short']) for (const format of ['ps1', 'hta']) {
+  for (const kind of ['long', 'short']) for (const format of ['bootstrapHttp', 'bootstrapHttps', 'bootstrapCurl']) {
     await state.copyCommand(record, kind, format)
   }
   record.launcherAuthorization.expiresAt = null
   record.shortAuthorization.usedCount = 0
   record.agreementSigned = false
   await settle()
-  await state.copyCommand(record, 'long', 'hta')
-  await state.copyCommand(record, 'short', 'ps1')
+  await state.copyCommand(record, 'long', 'bootstrapHttp')
+  await state.copyCommand(record, 'short', 'bootstrapCurl')
   state.openShortAuthorization(record, 'full')
   assert.equal(state.shortAuthorizationRecord, null)
   assert.equal(page.find('[data-script-replace-launcher]').exists(), false)
@@ -2212,24 +2221,16 @@ test('My Scripts rejects stale copies and stops both formats after expiry or exh
   assert.ok(warning.mock.callCount() >= 6)
 })
 
-test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in the table and authorization modal', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
-  const longHta = 'mshta https://uuid.example.test'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
-  const shortHta = 'mshta https://a.example.test'
+test('long and short commands expose all 3 v2 bootstrap formats in the table and authorization modal', async () => {
+  const longSet = makeV2Set('https://uuid.example.test')
+  const shortSet = makeV2Set('https://a.example.test')
   listFixture = [
     {
-      ...row('双版本脚本', 111),
-      command: longPs1,
-      htaCommand: longHta,
-      launcherAuthorization: { status: 'active', command: longPs1, htaCommand: longHta, maxUses: 0, usedCount: 0, expiresAt: null },
-      shortAuthorization: { status: 'active', address: 'https://a.example.test', command: shortPs1, htaCommand: shortHta, maxUses: 1, usedCount: 0, expiresAt: null },
-    },
-    {
-      ...row('他人脚本', 222),
-      id: 8,
-      command: longPs1,
-      htaCommand: longHta,
+      ...row('新版三格式脚本', 111),
+      command: longSet.bootstrapHttp,
+      commands: longSet,
+      launcherAuthorization: { status: 'active', command: longSet.bootstrapHttp, commands: longSet, maxUses: 0, usedCount: 0, expiresAt: null },
+      shortAuthorization: { status: 'active', address: 'https://a.example.test', command: shortSet.bootstrapHttp, commands: shortSet, maxUses: 1, usedCount: 0, expiresAt: null },
     },
   ]
   const copies = []
@@ -2237,96 +2238,45 @@ test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in
   const { page, state } = await open(admin, 'admin')
 
   const own = page.find('tr[data-row-key="7"]').element
-  assert.match(own.textContent, /Windows 8 及以上（PS1）/)
-  assert.match(own.textContent, /Windows 7（HTA）/)
-  assert.doesNotMatch(own.textContent, /Windows XP|WinXP|\bXP\b/i)
-  assert.ok(own.querySelector('[data-script-command-variant="long-ps1"]'))
-  assert.ok(own.querySelector('[data-script-command-variant="long-hta"]'))
-  assert.ok(own.querySelector('[data-script-command-variant="short-ps1"]'))
-  assert.ok(own.querySelector('[data-script-command-variant="short-hta"]'))
-  assert.equal(own.querySelector('[data-script-hta-http-badge]'), null)
+  assert.ok(own.querySelector('[data-script-command-variant="long-bootstrapHttp"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="long-bootstrapHttps"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="long-bootstrapCurl"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="short-bootstrapHttp"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="short-bootstrapHttps"]'))
+  assert.ok(own.querySelector('[data-script-command-variant="short-bootstrapCurl"]'))
+  assert.doesNotMatch(own.textContent, /mshta/)
 
-  const other = page.find('tr[data-row-key="8"]').element
-  assert.ok(other.querySelector('[data-script-command-variant="long-ps1"]'))
-  assert.ok(other.querySelector('[data-script-command-variant="long-hta"]'))
-  assert.match(other.textContent, /mshta/)
-
-  own.querySelector('[data-script-copy-long-ps1]').click()
-  await settle()
-  own.querySelector('[data-script-copy-long-hta]').click()
-  await settle()
-  own.querySelector('[data-script-copy-short-ps1]').click()
-  await settle()
-  own.querySelector('[data-script-copy-short-hta]').click()
-  await settle()
-  assert.deepEqual(copies, [longPs1, longHta, shortPs1, shortHta])
-
-  for (const [mode, expectedPs1, expectedHta] of [['full', longPs1, longHta], ['short', shortPs1, shortHta]]) {
+  for (const [mode, expected] of [['full', longSet], ['short', shortSet]]) {
     state.openShortAuthorization(state.rows[0], mode)
     await settle()
     const modal = [...document.querySelectorAll('.ant-modal')].find(el => el.querySelector('.short-authorization-result'))
     assert.ok(modal, `authorization modal opens for ${mode}`)
-    assert.ok(modal.querySelector('[data-script-auth-variant="ps1"]'))
-    assert.ok(modal.querySelector('[data-script-auth-variant="hta"]'))
-    assert.doesNotMatch(modal.textContent, /Windows XP|WinXP|\bXP\b/i)
+    assert.ok(modal.querySelector('[data-script-auth-variant="bootstrapHttp"]'))
+    assert.ok(modal.querySelector('[data-script-auth-variant="bootstrapHttps"]'))
+    assert.ok(modal.querySelector('[data-script-auth-variant="bootstrapCurl"]'))
     copies.length = 0
-    modal.querySelector('[data-script-auth-copy-ps1]').click()
+    modal.querySelector('[data-script-auth-copy-bootstrapHttp]').click()
     await settle()
-    modal.querySelector('[data-script-auth-copy-hta]').click()
+    modal.querySelector('[data-script-auth-copy-bootstrapHttps]').click()
     await settle()
-    assert.deepEqual(copies, [expectedPs1, expectedHta])
+    modal.querySelector('[data-script-auth-copy-bootstrapCurl]').click()
+    await settle()
+    assert.deepEqual(copies, [expected.bootstrapHttp, expected.bootstrapHttps, expected.bootstrapCurl])
     state.closeShortAuthorization()
     await settle()
   }
 })
 
-test('plaintext HTTP HTA commands stay hidden until allowHtaHttp is enabled and show risk warnings on display and copy', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
-  const longHttpHta = 'mshta http://uuid.example.test/payload.hta'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
-  const shortHttpHta = 'mshta http://a.example.test/payload.hta'
+test('legacy HTA and legacy PowerShell commands are never displayed even if returned on stale rows', async () => {
   listFixture = [{
-    ...row('明文 HTA 脚本', normal.id),
-    command: longPs1,
-    htaCommand: longHttpHta,
-    shortAuthorization: { status: 'active', address: 'https://a.example.test', command: shortPs1, htaCommand: shortHttpHta, expiresAt: null },
+    ...row('遗留脚本', normal.id),
+    command: 'powershell -c "iex(irm https://uuid.example.test)"',
+    commands: null,
+    htaCommand: 'mshta https://uuid.example.test/payload.hta',
+    shortAuthorization: { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test)"', htaCommand: 'mshta https://a.example.test', expiresAt: null },
   }]
-  const copies = []
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
-
-  // allowHtaHttp = false -> public HTTP HTA commands must be hidden
-  allowHtaHttpFixture = false
-  const { page: blockedPage } = await open(normal, 'self')
-  assert.equal(blockedPage.find('[data-script-command-variant="long-hta"]').exists(), false)
-  assert.equal(blockedPage.find('[data-script-command-variant="short-hta"]').exists(), false)
-
-  // allowHtaHttp = true -> displayed with badge, hint, modal alert and warning toast on copy
-  allowHtaHttpFixture = true
-  const { page, state } = await open(normal, 'self')
-  assert.ok(page.find('[data-script-command-variant="long-hta"]').exists())
-  assert.ok(page.find('[data-script-command-variant="short-hta"]').exists())
-  assert.equal(page.findAll('[data-script-hta-http-badge]').length, 2)
-  assert.match(page.find('[data-script-command-variant="long-hta"]').text(), /明文 HTTP 存在网络劫持风险/)
-  page.get('[data-script-copy-long-hta]').element.click()
-  await settle()
-  assert.deepEqual(copies, [longHttpHta])
-  assert.match(document.body.textContent, /HTA 命令已复制（明文 HTTP/)
-
-  state.openShortAuthorization(state.rows[0], 'short')
-  await settle()
-  assert.match(document.querySelector('.ant-modal .hta-http-modal-alert').textContent, /明文 HTTP.*网络劫持风险/)
-})
-
-test('HTA commands stay hidden when agreement is unsigned, activation is consumed or replacement is required', async () => {
-  const hta = 'mshta https://uuid.example.test/payload.hta'
-  listFixture = [
-    { ...row('未签协议', normal.id), id: 11, htaCommand: hta, agreementSigned: false },
-    { ...row('已耗尽', normal.id), id: 12, htaCommand: hta, billingMode: 'activation_code', runConsumedAt: '2026-11-21T09:00:00Z' },
-    { ...row('待重生成', normal.id), id: 13, htaCommand: hta, launcherAuthorization: { status: 'replacement_required' } },
-  ]
   const { page } = await open(normal, 'self')
-  assert.equal(page.find('[data-script-command-variant="long-hta"]').exists(), false)
-  assert.doesNotMatch(page.text(), /mshta/)
+  assert.doesNotMatch(page.text(), /mshta|iex\(irm/)
 })
 
 test('submitDestroy reports explicit non-200 and network errors, and escrow-closing rows disable destroy action', async () => {

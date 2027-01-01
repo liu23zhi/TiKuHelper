@@ -132,16 +132,26 @@ func scriptAuthorizationWindow(db *gorm.DB, input ConfigureScriptShortAuthorizat
 	return starts, expires, nil
 }
 
-func scriptLauncherAuthorizationView(script entity.UserScript, settings ...ScriptDomainSettings) *ScriptShortAuthorizationView {
+func scriptLauncherAuthorizationView(script entity.UserScript, opts ...any) *ScriptShortAuthorizationView {
+	cat := DefaultBootstrapReleaseCatalog()
+	for _, opt := range opts {
+		if c, ok := opt.(BootstrapReleaseCatalog); ok {
+			cat = c
+		}
+	}
 	view := &ScriptShortAuthorizationView{Address: BuildScriptCommandURL(script), StartsAt: script.LauncherStartsAt, ExpiresAt: script.LauncherExpiresAt, MaxUses: script.LauncherMaxUses, UsedCount: script.LauncherUsedCount}
 	view.Status, view.Windows = storedScriptAuthorizationStatus(script, false, time.Now())
-	if script.LauncherNeedsReplacement {
+	if script.LauncherNeedsReplacement || scriptLauncherRootReserved(script) || script.LauncherProtocolVersion < 2 {
 		view.Address = ""
 		return view
 	}
 	if view.Status == "active" || view.Status == "scheduled" || view.Status == "paused" {
-		view.Command = BuildScriptCommand(script)
-		view.HTACommand = BuildScriptHTACommand(script, settings...)
+		if script.LauncherProtocolVersion >= 2 && ScriptLauncherAddressAllowed(view.Address) {
+			cmds := BuildScriptCommandSet(view.Address, cat)
+			view.Commands = &cmds
+			view.Command = cmds.BootstrapHTTP
+		}
+		view.HTACommand = ""
 	}
 	return view
 }
@@ -173,6 +183,8 @@ func ConfigureScriptLauncherAuthorizationWithDB(db *gorm.DB, operator entity.Use
 			}
 			updates["launcher_starts_at"], updates["launcher_expires_at"], updates["launcher_max_uses"], updates["launcher_used_count"] = starts, expires, input.MaxUses, 0
 			updates["launcher_windows"] = windows
+			updates["launcher_protocol_version"] = 2
+			updates["launcher_needs_replacement"] = false
 			if script.LauncherLocator != nil {
 				locator, err := rotateScriptLocatorInTx(tx, script)
 				if err != nil {
@@ -195,7 +207,8 @@ func ConfigureScriptLauncherAuthorizationWithDB(db *gorm.DB, operator entity.Use
 		if err := tx.First(&script, script.ID).Error; err != nil {
 			return err
 		}
-		result = *scriptLauncherAuthorizationView(script, scriptDisplaySettings(tx))
+		cat, _ := GetBootstrapReleaseCatalogWithDB(tx)
+		result = *scriptLauncherAuthorizationView(script, scriptDisplaySettings(tx), cat)
 		result.LinkRevision = scriptLinkRevision(script)
 		return nil
 	})

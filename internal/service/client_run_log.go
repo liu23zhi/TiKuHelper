@@ -40,27 +40,29 @@ func (e *ClientRunLogOffsetMismatchError) Unwrap() error {
 }
 
 type ClientRunLogFilter struct {
-	UserID   int32
-	Mode     string
-	DeviceID string
-	LaunchID string
+	UserID      int32
+	Mode        string
+	DeviceID    string
+	LaunchID    string
+	AuxDeviceSN string
 }
 
 type ClientRunLogSummary struct {
-	ID         int64     `json:"id"`
-	UserID     int32     `json:"user_id"`
-	Username   string    `json:"username,omitempty"`
-	Mode       string    `json:"mode"`
-	DeviceID   string    `json:"device_id"`
-	BrowserID  string    `json:"browser_id,omitempty"`
-	LaunchID   string    `json:"launch_id"`
-	Version    string    `json:"version"`
-	Bytes      int       `json:"bytes"`
-	Lines      int       `json:"lines"`
-	Truncated  bool      `json:"truncated"`
-	InProgress bool      `json:"in_progress"`
-	StartedAt  time.Time `json:"started_at"`
-	ReceivedAt time.Time `json:"received_at"`
+	ID          int64     `json:"id"`
+	UserID      int32     `json:"user_id"`
+	Username    string    `json:"username,omitempty"`
+	Mode        string    `json:"mode"`
+	DeviceID    string    `json:"device_id"`
+	BrowserID   string    `json:"browser_id,omitempty"`
+	AuxDeviceSN string    `json:"aux_device_sn,omitempty"`
+	LaunchID    string    `json:"launch_id"`
+	Version     string    `json:"version"`
+	Bytes       int       `json:"bytes"`
+	Lines       int       `json:"lines"`
+	Truncated   bool      `json:"truncated"`
+	InProgress  bool      `json:"in_progress"`
+	StartedAt   time.Time `json:"started_at"`
+	ReceivedAt  time.Time `json:"received_at"`
 }
 
 type ClientRunLogDetail struct {
@@ -70,7 +72,7 @@ type ClientRunLogDetail struct {
 
 func clientRunLogSummary(log entity.ClientRunLog, username string) ClientRunLogSummary {
 	return ClientRunLogSummary{
-		ID: log.ID, UserID: log.UserID, Username: username, Mode: log.Mode, DeviceID: log.DeviceKey, BrowserID: log.BrowserID, LaunchID: log.LaunchID,
+		ID: log.ID, UserID: log.UserID, Username: username, Mode: log.Mode, DeviceID: log.DeviceKey, BrowserID: log.BrowserID, AuxDeviceSN: log.AuxDeviceSN, LaunchID: log.LaunchID,
 		Version: log.Version, Bytes: log.ByteCount, Lines: log.LineCount, Truncated: log.Truncated, InProgress: log.InProgress,
 		StartedAt: log.StartedAt, ReceivedAt: log.ReceivedAt,
 	}
@@ -109,14 +111,22 @@ func (s ClientRunLogStore) SaveScript(grant ScriptReadyGrant, version, text stri
 		return ErrClientRunLogInvalid
 	}
 	digest := sha256.Sum256([]byte(text))
+	auxSN := ""
+	if norm, ok := NormalizeAuxDeviceSN(grant.AuxDeviceSN); ok {
+		auxSN = norm
+	}
 	entry := entity.ClientRunLog{
 		UserID: grant.Owner, Mode: extensionlogs.ModeExam, LaunchID: grant.Launch,
-		DeviceKey: extensionlogs.ReceiptDeviceID(grant.Device), Version: version, Text: text,
+		DeviceKey: extensionlogs.ReceiptDeviceID(grant.Device), AuxDeviceSN: auxSN, Version: version, Text: text,
 		ContentHash: hex.EncodeToString(digest[:]), ByteCount: len(text),
 		LineCount: lineCount(text), Truncated: truncated,
 		StartedAt: grant.ActivatedAt.UTC(), ReceivedAt: time.Now().UTC(),
 	}
-	return s.save(entry)
+	if err := s.save(entry); err != nil {
+		return err
+	}
+	s.linkAuxUsageForGrant(grant, auxSN)
+	return nil
 }
 
 // SaveScriptSnapshot persists an in-progress cumulative snapshot for a new
@@ -135,20 +145,42 @@ func (s ClientRunLogStore) SaveScriptSnapshot(grant ScriptReadyGrant, version, t
 		return ErrClientRunLogInvalid
 	}
 	digest := sha256.Sum256([]byte(text))
+	auxSN := ""
+	if norm, ok := NormalizeAuxDeviceSN(grant.AuxDeviceSN); ok {
+		auxSN = norm
+	}
 	entry := entity.ClientRunLog{
 		UserID: grant.Owner, Mode: extensionlogs.ModeExam, LaunchID: grant.Launch,
-		DeviceKey: extensionlogs.ReceiptDeviceID(grant.Device), Version: version, Text: text,
+		DeviceKey: extensionlogs.ReceiptDeviceID(grant.Device), AuxDeviceSN: auxSN, Version: version, Text: text,
 		ContentHash: hex.EncodeToString(digest[:]), ByteCount: len(text),
 		LineCount: lineCount(text), Truncated: truncated, InProgress: inProgress,
 		StartedAt: grant.ActivatedAt.UTC(), ReceivedAt: time.Now().UTC(),
 	}
+	var saveErr error
 	if _, active := s.DB.Statement.ConnPool.(gorm.TxCommitter); active {
-		return s.saveSnapshotInTx(entry)
+		saveErr = s.saveSnapshotInTx(entry)
+	} else {
+		saveErr = s.DB.Transaction(func(tx *gorm.DB) error {
+			s.DB = tx
+			return s.saveSnapshotInTx(entry)
+		})
 	}
-	return s.DB.Transaction(func(tx *gorm.DB) error {
-		s.DB = tx
-		return s.saveSnapshotInTx(entry)
-	})
+	if saveErr == nil {
+		s.linkAuxUsageForGrant(grant, auxSN)
+	}
+	return saveErr
+}
+
+func (s ClientRunLogStore) linkAuxUsageForGrant(grant ScriptReadyGrant, auxSN string) {
+	if auxSN == "" || s.DB == nil || !s.DB.Migrator().HasTable(entity.TableNameAuxDeviceUsageLog) {
+		return
+	}
+	var row entity.ClientRunLog
+	if err := s.DB.Select("id").Where("user_id = ? AND mode = ? AND launch_id = ?", grant.Owner, extensionlogs.ModeExam, grant.Launch).First(&row).Error; err != nil {
+		return
+	}
+	id := row.ID
+	_ = RecordAuxDeviceUsageWithDB(s.DB, auxSN, grant.Owner, grant.ScriptID, grant.SessionID, &id, grant.Launch, "script_run_log", grant.ActivatedAt)
 }
 
 func (s ClientRunLogStore) saveSnapshotInTx(entry entity.ClientRunLog) error {
@@ -190,11 +222,15 @@ func (s ClientRunLogStore) saveSnapshotInTx(entry entity.ClientRunLog) error {
 	entry.ID = existing.ID
 	entry.StartedAt = existing.StartedAt
 	entry.ReceivedAt = time.Now().UTC()
-	err = s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", existing.ID).Updates(map[string]any{
+	updates := map[string]any{
 		"version": entry.Version, "text": entry.Text, "content_hash": entry.ContentHash,
 		"byte_count": entry.ByteCount, "line_count": entry.LineCount,
 		"truncated": entry.Truncated, "in_progress": entry.InProgress, "received_at": entry.ReceivedAt,
-	}).Error
+	}
+	if entry.AuxDeviceSN != "" && existing.AuxDeviceSN == "" {
+		updates["aux_device_sn"] = entry.AuxDeviceSN
+	}
+	err = s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", existing.ID).Updates(updates).Error
 	if err != nil {
 		return err
 	}
@@ -366,7 +402,7 @@ func (s ClientRunLogStore) saveSegmentedInTx(entry entity.ClientRunLog, offset i
 	if err := s.DB.Model(&entity.ClientRunLog{}).Where("id = ?", existing.ID).Updates(map[string]any{
 		"version": entry.Version, "text": fullText,
 		"content_hash": hex.EncodeToString(digest[:]),
-		"byte_count": newByteCount, "line_count": lineCount(fullText),
+		"byte_count":   newByteCount, "line_count": lineCount(fullText),
 		"truncated": mergedTruncated, "in_progress": entry.InProgress, "received_at": now,
 	}).Error; err != nil {
 		return err
@@ -474,7 +510,7 @@ func (s ClientRunLogStore) List(filter ClientRunLogFilter, limit int, beforeID i
 	if err != nil {
 		return nil, 0, err
 	}
-	q = q.Select("id, user_id, mode, launch_id, device_key, browser_id, version, byte_count, line_count, truncated, in_progress, started_at, received_at")
+	q = q.Select("id, user_id, mode, launch_id, device_key, browser_id, aux_device_sn, version, byte_count, line_count, truncated, in_progress, started_at, received_at")
 	if filter.UserID > 0 {
 		q = q.Where("user_id = ?", filter.UserID)
 	}
@@ -486,6 +522,9 @@ func (s ClientRunLogStore) List(filter ClientRunLogFilter, limit int, beforeID i
 	}
 	if launch := strings.ToLower(strings.TrimSpace(filter.LaunchID)); launch != "" {
 		q = q.Where("launch_id = ?", launch)
+	}
+	if sn := strings.ToUpper(strings.TrimSpace(filter.AuxDeviceSN)); sn != "" {
+		q = q.Where("aux_device_sn = ?", sn)
 	}
 	if beforeID > 0 {
 		q = q.Where("id < ?", beforeID)

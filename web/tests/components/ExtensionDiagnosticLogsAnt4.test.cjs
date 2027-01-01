@@ -390,3 +390,20 @@ test('日志页顶部突出展示退出归因，清晰区分第三方客户端�
   assert.equal(crashBanner.classes().includes('run-log-attribution-danger'), true)
   assert.equal(logText(w), clientCrashLog)
 })
+
+test('完整日志支持展示并按辅助设备 SN（aux_device_sn）筛选', async () => {
+  defaultPolicy = { enabled: true, retention_days: 7, max_gb: 10 }
+  const auxEntry = { ...entry2, id: 21, aux_device_sn: '1A2B3C4D' }
+  setResponse({
+    list: c => c.params.aux_device_sn === '1A2B3C4D'
+      ? status({ entries: [auxEntry], next_cursor: '' })
+      : status({ entries: [auxEntry, entry1], next_cursor: '' }),
+    detail: () => status({ ...auxEntry, text: full2 }),
+  })
+  const w = await open()
+  assert.equal(w.get('[data-run-log-aux-sn]').text(), '1A2B3C4D')
+  await w.get('#extension-log-aux-sn').setValue('1a2b3c4d')
+  await w.get('form[aria-label="完整日志筛选"]').trigger('submit'); await settle()
+  assert.equal(calls.filter(c => c.path === logsPath).at(-1).params.aux_device_sn, '1A2B3C4D')
+  assert.equal(logRows(w).length, 1)
+})

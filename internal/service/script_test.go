@@ -285,8 +285,8 @@ func TestScriptCommandsAllocateShortestCodesAndResolveBothDomainModes(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.ShortCode != "a" || first.DownloadURL != "https://a.a.com" || !strings.HasPrefix(first.Command, "powershell -EncodedCommand ") || !strings.HasPrefix(first.CompatibilityCommand, "powershell -EncodedCommand ") {
-		t.Fatalf("expected shortest wildcard command, got code=%q command=%q", first.ShortCode, first.Command)
+	if first.ShortCode != "a" || first.DownloadURL != "https://a.a.com" || first.Commands == nil || !strings.Contains(first.Command, "--entry 'https://a.a.com'") || first.CompatibilityCommand != "" || first.HTACommand != "" {
+		t.Fatalf("expected shortest wildcard v2 command, got code=%q command=%q", first.ShortCode, first.Command)
 	}
 
 	nonWildcard := false
@@ -294,8 +294,8 @@ func TestScriptCommandsAllocateShortestCodesAndResolveBothDomainModes(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.ShortCode != "b" || second.DownloadURL != "https://b.a.com/b" || !strings.HasPrefix(second.Command, "powershell -EncodedCommand ") || !strings.HasPrefix(second.CompatibilityCommand, "powershell -EncodedCommand ") {
-		t.Fatalf("expected shortest path command, got code=%q command=%q", second.ShortCode, second.Command)
+	if second.ShortCode != "b" || second.DownloadURL != "https://b.a.com/b" || second.Commands == nil || !strings.Contains(second.Command, "--entry 'https://b.a.com/b'") || second.CompatibilityCommand != "" || second.HTACommand != "" {
+		t.Fatalf("expected shortest path v2 command, got code=%q command=%q", second.ShortCode, second.Command)
 	}
 	if _, err := ResolvePublicScriptWithDB(db, "a.a.com:443", "/"); err != nil {
 		t.Fatalf("wildcard host should resolve: %v", err)

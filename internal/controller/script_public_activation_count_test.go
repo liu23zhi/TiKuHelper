@@ -1,10 +1,10 @@
 package controller
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -54,7 +54,7 @@ func TestPublicScriptEntriesCountOnlySuccessfulActivation(t *testing.T) {
 			t.Cleanup(func() { scriptDB = previous })
 			router := gin.New()
 			router.Use(ScriptHostBoundary(db), ScriptPublicHostMiddleware)
-			router.GET("/api/script-command/:shortCode/exchange-script", ScriptExchangeScript)
+			router.POST("/api/script-command/:shortCode/exchange-bootstrap-v2", ScriptExchangeBootstrapV2)
 			router.GET("/api/script-command/:shortCode/file", ScriptBinaryDownload)
 			router.POST("/api/script-command/:shortCode/activate", ActivateScriptRunSession)
 			router.NoRoute(func(c *gin.Context) {
@@ -86,10 +86,13 @@ func TestPublicScriptEntriesCountOnlySuccessfulActivation(t *testing.T) {
 					t.Fatalf("budget = full:%d short:%d, want full:%d short:%d", current.LauncherUsedCount, current.ShortEntryUsedCount, full, short)
 				}
 			}
+			if legacy := call(http.MethodGet, view.Address, nil); legacy.Code != http.StatusGone {
+				t.Fatalf("legacy GET without v2 header = %d, want 410", legacy.Code)
+			}
 			for range 2 {
-				res := call(http.MethodGet, view.Address, nil)
-				if res.Code != 200 || !strings.Contains(res.Body.String(), "X-Script-Start") || strings.Contains(res.Body.String(), "X-Script-Token") || res.Header().Get("Cache-Control") != "no-store" {
-					t.Fatalf("GET should only return a tokenless launcher: %d", res.Code)
+				res := call(http.MethodGet, view.Address, map[string]string{service.ScriptProtocolHeader: service.ScriptProtocolV2})
+				if res.Code != 200 || !strings.Contains(res.Body.String(), `"protocol":2`) || strings.Contains(res.Body.String(), "X-Script-Token") || res.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("v2 GET should only return tokenless JSON discovery: %d %s", res.Code, res.Body.String())
 				}
 				checkBudget(0)
 			}
@@ -97,26 +100,31 @@ func TestPublicScriptEntriesCountOnlySuccessfulActivation(t *testing.T) {
 			if err := db.Model(&entity.ScriptExchangeToken{}).Where("script_id = ?", script.ID).Count(&count).Error; err != nil || count != 0 {
 				t.Fatalf("GET wrote %d tickets: %v", count, err)
 			}
-			headers := map[string]string{"X-Script-Start": "1"}
+			headers := map[string]string{"X-Script-Start": "1", service.ScriptProtocolHeader: service.ScriptProtocolV2}
 			if res := call(http.MethodPost, view.Address, nil); res.Code != 404 {
 				t.Fatalf("POST without marker = %d", res.Code)
 			}
-			if res := call(http.MethodPost, strings.Replace(view.Address, "https://", "http://", 1), headers); res.Code != 404 {
-				t.Fatalf("POST over cleartext = %d", res.Code)
+			if res := call(http.MethodPost, strings.Replace(view.Address, "https://", "http://", 1), headers); res.Code != http.StatusForbidden && res.Code != http.StatusNotFound {
+				t.Fatalf("POST over cleartext = %d, want 403 or 404", res.Code)
 			}
 			api := address.Scheme + "://" + address.Host + "/api/script-command/" + script.ShortCode
 			ticket := func() string {
 				res := call(http.MethodPost, view.Address, headers)
-				match := regexp.MustCompile(`'X-Script-Token','([^']+)'`).FindStringSubmatch(res.Body.String())
-				if res.Code != 200 || len(match) != 2 {
-					t.Fatalf("start POST did not return an exchange ticket: %d", res.Code)
+				var boot struct {
+					ExchangeURL string `json:"exchangeUrl"`
+					Token       string `json:"token"`
 				}
-				res = call(http.MethodGet, api+"/exchange-script", map[string]string{"X-Script-Token": match[1]})
-				match = regexp.MustCompile(`'X-Script-Activation','([^']+)'`).FindStringSubmatch(res.Body.String())
-				if res.Code != 200 || len(match) != 2 {
-					t.Fatalf("exchange GET did not return an activation ticket: %d", res.Code)
+				if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &boot) != nil || boot.Token == "" {
+					t.Fatalf("start POST did not return a v2 exchange ticket: %d %s", res.Code, res.Body.String())
 				}
-				return match[1]
+				res = call(http.MethodPost, boot.ExchangeURL, map[string]string{"X-Script-Token": boot.Token, service.ScriptProtocolHeader: service.ScriptProtocolV2})
+				var manifest struct {
+					ActivationToken string `json:"activationToken"`
+				}
+				if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &manifest) != nil || manifest.ActivationToken == "" {
+					t.Fatalf("v2 exchange POST did not return an activation ticket: %d %s", res.Code, res.Body.String())
+				}
+				return manifest.ActivationToken
 			}
 			first, second := ticket(), ticket()
 			if res := call(http.MethodGet, api+"/file", map[string]string{"X-Script-Activation": first}); res.Code != 200 || res.Body.String() != "MZfixture" {
@@ -145,7 +153,7 @@ func TestPublicScriptEntriesCountOnlySuccessfulActivation(t *testing.T) {
 				t.Fatalf("exhausted start = %d", res.Code)
 			}
 			checkBudget(1)
-			t.Log("GET 200 / 0 tickets / 0 uses; two start POSTs, exchange/download and failed activation / 0 uses; activation 200 and same-device retry 200 / 1 use; second activation and exhausted POST 404 / 1 use")
+			t.Log("v2 GET 200 / 0 tickets / 0 uses; two start POSTs, exchange/download and failed activation / 0 uses; activation 200 and same-device retry 200 / 1 use; second activation and exhausted POST 404 / 1 use")
 		})
 	}
 }

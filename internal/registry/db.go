@@ -616,9 +616,9 @@ func alterMoneyColumn(db *gorm.DB, item moneyColumn) error {
 const clientRunLogBrowserIDTargetLength = 128
 
 var (
-	sqliteClientRunLogTableNamePattern  = regexp.MustCompile("(?i)(CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[`\"']?)client_run_logs([`\"']?)")
-	sqliteClientRunLogBrowserIDPattern  = regexp.MustCompile("(?i)([`\"']?browser_id[`\"']?\\s+varchar\\s*\\(\\s*)(\\d+)(\\s*\\))")
-	varcharColumnLengthPattern          = regexp.MustCompile(`(?i)(?:var)?char(?:acter\s+varying)?\s*\(\s*(\d+)\s*\)`)
+	sqliteClientRunLogTableNamePattern = regexp.MustCompile("(?i)(CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?[`\"']?)client_run_logs([`\"']?)")
+	sqliteClientRunLogBrowserIDPattern = regexp.MustCompile("(?i)([`\"']?browser_id[`\"']?\\s+varchar\\s*\\(\\s*)(\\d+)(\\s*\\))")
+	varcharColumnLengthPattern         = regexp.MustCompile(`(?i)(?:var)?char(?:acter\s+varying)?\s*\(\s*(\d+)\s*\)`)
 )
 
 // ensureClientRunLogBrowserIDSchema 将存量库中的 client_run_logs.browser_id 从 varchar(64)
@@ -959,6 +959,9 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 		&entity.ScriptActivationRecord{},
 		&entity.ScriptSubsidizedUsage{},
 		&entity.ClientRunLog{},
+		&entity.AuxDevice{},
+		&entity.AuxFirmwareVersion{},
+		&entity.AuxDeviceUsageLog{},
 	}
 	// Keep the historical quota column byte-for-byte when its disabled values
 	// cannot be converted. An additive column still lets ordinary Key queries
@@ -977,6 +980,9 @@ func registerPreparedDB(config configs.Config, plan adminBootstrapPlan) *gorm.DB
 	}
 	if err := service.PauseLegacyScriptLinks(db); err != nil {
 		logger.FatalLog(fmt.Errorf("pause legacy script links: %w", err))
+	}
+	if err := runStartupMigration("ensureAuxDeviceAndBootstrapV2Schema", func() error { return ensureAuxDeviceAndBootstrapV2Schema(db) }); err != nil {
+		logger.FatalLog(fmt.Errorf("prepare aux device and bootstrap v2 schema fail: %w", err))
 	}
 	if err := runStartupMigration("ensureAIOCRCacheIDs", func() error { return ensureAIOCRCacheIDs(db) }); err != nil {
 		logger.SysLog(fmt.Sprintf("OCR 缓存 ID 回填失败（不影响启动，将在下次启动重试）：%v", err))

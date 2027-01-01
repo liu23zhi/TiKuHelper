@@ -50,8 +50,8 @@ func TestLocalHTTPLauncherAutomaticGenerationAndLeaseLifecycle(t *testing.T) {
 			if item.Scheme != "http" || !strings.HasPrefix(item.DownloadURL, "http://"+host+"/") || item.LauncherLocator == nil {
 				t.Fatalf("created local script not HTTP/locator based: scheme=%q url=%q", item.Scheme, item.DownloadURL)
 			}
-			if !strings.HasPrefix(item.Command, `powershell -c "iex(irm http://`+host+`/`) || !strings.HasPrefix(item.CompatibilityCommand, "powershell -EncodedCommand ") {
-				t.Fatalf("local script commands missing HTTP launcher: command=%q compatibility=%q", item.Command, item.CompatibilityCommand)
+			if item.Commands == nil || !strings.Contains(item.Command, "--entry 'http://"+host+"/") || !strings.Contains(item.Command, "TikuBootstrap") || item.CompatibilityCommand != "" || item.HTACommand != "" {
+				t.Fatalf("local script commands missing v2 HTTP launcher: command=%q compatibility=%q", item.Command, item.CompatibilityCommand)
 			}
 		})
 	}
@@ -112,7 +112,7 @@ func TestLocalHTTPLauncherCompletesExchangeLeaseAndEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reconfigure local HTTP launcher: %v", err)
 	}
-	if view.Status != "active" || !strings.HasPrefix(view.Address, "http://"+host+"/") || !strings.HasPrefix(view.Command, `powershell -c "iex(irm http://`+host+`/`) {
+	if view.Status != "active" || !strings.HasPrefix(view.Address, "http://"+host+"/") || view.Commands == nil || !strings.Contains(view.Command, "--entry 'http://"+host+"/") {
 		t.Fatalf("reconfigured local launcher lost HTTP scheme: %+v", view)
 	}
 }

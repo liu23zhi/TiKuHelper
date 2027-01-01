@@ -14,8 +14,8 @@ func TestScriptReissueActiveLegacyLauncherKeepsAuthorization(t *testing.T) {
 	before, err := ConfigureScriptLauncherAuthorizationWithDB(db, owner, seed.ID, ConfigureScriptShortAuthorizationInput{
 		Enabled: true, DurationMinutes: 30, MaxUses: 4,
 	})
-	if err != nil || before.Status != "active" || !strings.HasPrefix(before.Command, "powershell -EncodedCommand ") || before.HTACommand != "" {
-		t.Fatal("expected an active legacy launcher with header authentication", err)
+	if err != nil || before.Status != "active" || before.Commands == nil || !strings.Contains(before.Command, "TikuBootstrap") || before.HTACommand != "" {
+		t.Fatal("expected an active v2 launcher without legacy HTA", err)
 	}
 	if err := db.Model(&entity.UserScript{}).Where("id = ?", seed.ID).UpdateColumn("launcher_used_count", 2).Error; err != nil {
 		t.Fatal(err)
@@ -30,10 +30,11 @@ func TestScriptReissueActiveLegacyLauncherKeepsAuthorization(t *testing.T) {
 		t.Fatal("launcher replacement changed the original usage budget or expiry")
 	}
 	if after.LongAddressID != seed.LongAddressID || grant.Address == before.Address || grant.Address != after.DownloadURL ||
-		!strings.HasPrefix(after.Command, "powershell -c ") || !strings.Contains(after.Command, grant.Address) ||
-		after.HTACommand != "mshta "+grant.Address ||
-		grant.Command != after.Command || grant.HTACommand != after.HTACommand {
-		t.Fatal("replacement must deliver both variants for the new launcher and preserve the read-only status link")
+		after.Commands == nil || after.Commands.DefaultFormat != ScriptCommandFormatBootstrapHTTP ||
+		!strings.Contains(after.Command, "--entry '"+grant.Address+"'") ||
+		after.HTACommand != "" ||
+		grant.Command != after.Command || grant.HTACommand != "" {
+		t.Fatal("replacement must deliver v2 command set for the new launcher and preserve the read-only status link")
 	}
 }
 
@@ -65,13 +66,13 @@ func TestScriptUpdateAfterAgreementChangeKeepsHistoryOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, err := UpdateUserScriptWithDB(db, owner, seed.ID, UpdateUserScriptInput{Name: "current"})
-	if err != nil || !before.AgreementSigned || before.Command == "" || before.HTACommand == "" {
-		t.Fatal("expected both commands before publication", err)
+	if err != nil || !before.AgreementSigned || before.Command == "" || before.Commands == nil || before.HTACommand != "" {
+		t.Fatal("expected v2 command set without retired HTA before publication", err)
 	}
 	original := []*ScriptShortAuthorizationView{before.LauncherAuthorization, before.ShortAuthorization}
 	for _, grant := range original {
-		if grant == nil || grant.Command == "" || grant.HTACommand == "" || grant.Address == "" || grant.ExpiresAt == nil {
-			t.Fatal("valid authorization lost an executable variant")
+		if grant == nil || grant.Command == "" || grant.Commands == nil || grant.HTACommand != "" || grant.Address == "" || grant.ExpiresAt == nil {
+			t.Fatal("valid authorization lost an executable v2 variant")
 		}
 	}
 	next := entity.AgreementRelease{Scope: ClientKindExamClient, DraftID: 2, Version: "v-next", Body: "new fixture terms"}

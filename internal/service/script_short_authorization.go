@@ -51,6 +51,7 @@ type ScriptShortAuthorizationView struct {
 	LinkRevision string                      `json:"linkRevision,omitempty"`
 	Address      string                      `json:"address"`
 	Command      string                      `json:"command"`
+	Commands     *ScriptCommandSet           `json:"commands,omitempty"`
 	HTACommand   string                      `json:"htaCommand,omitempty"`
 	Status       string                      `json:"status"`
 	ExpiresAt    *time.Time                  `json:"expiresAt,omitempty"`
@@ -61,20 +62,27 @@ type ScriptShortAuthorizationView struct {
 	Windows      []ScriptAuthorizationWindow `json:"windows,omitempty"`
 }
 
-func scriptShortAuthorizationView(script entity.UserScript, settings ...ScriptDomainSettings) *ScriptShortAuthorizationView {
+func scriptShortAuthorizationView(script entity.UserScript, opts ...any) *ScriptShortAuthorizationView {
 	if script.ShortEntryAddress == "" {
 		return nil
 	}
+	cat := DefaultBootstrapReleaseCatalog()
+	for _, opt := range opts {
+		if c, ok := opt.(BootstrapReleaseCatalog); ok {
+			cat = c
+		}
+	}
 	view := &ScriptShortAuthorizationView{Address: script.ShortEntryAddress, ExpiresAt: script.ShortEntryExpiresAt, StartsAt: script.ShortEntryStartsAt, UsedAt: script.ShortEntryUsedAt, MaxUses: script.ShortEntryMaxUses, UsedCount: script.ShortEntryUsedCount}
 	view.Status, view.Windows = storedScriptAuthorizationStatus(script, true, time.Now())
-	if script.ShortEntryNeedsReplacement {
+	if script.ShortEntryNeedsReplacement || script.ShortEntryProtocolVersion < 2 {
 		view.Address = ""
 		return view
 	}
 	if view.Status == "active" || view.Status == "scheduled" || view.Status == "paused" {
-		allowHTTP := len(settings) > 0 && settings[0].HTAHTTPAllowed()
-		view.Command = buildScriptAddressCommand(script.ShortEntryAddress)
-		view.HTACommand = buildScriptAddressHTACommand(script.ShortEntryAddress, allowHTTP)
+		cmds := BuildScriptCommandSet(script.ShortEntryAddress, cat)
+		view.Commands = &cmds
+		view.Command = cmds.BootstrapHTTP
+		view.HTACommand = ""
 	}
 	return view
 }
@@ -381,6 +389,8 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 				return err
 			}
 			updates["short_entry_address"], updates["short_entry_address_key"], updates["short_entry_max_uses"] = address, key, maximum
+			updates["short_entry_protocol_version"] = 2
+			updates["short_entry_needs_replacement"] = false
 		}
 		changed := tx.Model(&script).Where("short_entry_generation = ? AND short_entry_used_count = ?", script.ShortEntryGeneration, script.ShortEntryUsedCount).Updates(updates)
 		if changed.Error != nil {
@@ -407,7 +417,8 @@ func ConfigureScriptShortAuthorizationWithDB(db *gorm.DB, operator entity.User, 
 		if err := tx.First(&script, script.ID).Error; err != nil {
 			return err
 		}
-		if view := scriptShortAuthorizationView(script, scriptDisplaySettings(tx)); view != nil {
+		cat, _ := GetBootstrapReleaseCatalogWithDB(tx)
+		if view := scriptShortAuthorizationView(script, scriptDisplaySettings(tx), cat); view != nil {
 			result = *view
 		} else {
 			result.Status = "disabled"
@@ -472,10 +483,9 @@ func resolveScriptShortEntry(db *gorm.DB, requestHost, requestPath string, lock 
 
 // The compact URL is itself the explicitly enabled, limited capability. A
 // ticket only prepares a start; the client's successful activation counts it.
-func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath string, htaHTTP ...bool) (entity.UserScript, ScriptExchangeGrant, error) {
+func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath string, _ ...bool) (entity.UserScript, ScriptExchangeGrant, error) {
 	var script entity.UserScript
 	var grant ScriptExchangeGrant
-	allowHTAHTTP := len(htaHTTP) == 1 && htaHTTP[0]
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		var address, origin string
 		var err error
@@ -491,7 +501,7 @@ func IssueScriptShortExchangeTokenWithDB(db *gorm.DB, requestHost, requestPath s
 		if err != nil {
 			return err
 		}
-		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"launch_address": address, "authorization_kind": scriptAuthorizationShortRun, "authorization_generation": script.ShortEntryGeneration, "hta_http": allowHTAHTTP}).Error; err != nil {
+		if err := tx.Model(&entity.ScriptExchangeToken{}).Where("token_hash = ?", hashScriptSecret(grant.Token)).Updates(map[string]any{"launch_address": address, "authorization_kind": scriptAuthorizationShortRun, "authorization_generation": script.ShortEntryGeneration, "protocol_version": 2, "hta_http": false}).Error; err != nil {
 			return err
 		}
 		grant.LaunchOrigin = origin

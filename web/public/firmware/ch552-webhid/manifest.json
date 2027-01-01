@@ -1,21 +1,66 @@
 {
+  "schemaVersion": 3,
   "board": "CH552",
-  "protocol": 33,
-  "layout": "CH552-OnlyA-1780-2E00",
-  "base": 6016,
-  "bytes": 5728,
-  "boot1": 2,
-  "app": 2,
-  "version": 2,
+  "protocol": 48,
+  "layoutId": 1,
+  "layout": "CH552-Boot0-OnlyA-v3",
+  "version": "3.1.1",
+  "boot0Version": 1,
+  "boot0Abi": 1,
+  "boot1Version": 1,
+  "appVersion": 1,
+  "copierVersion": 1,
   "configVersion": 2,
-  "maxConfig": 2544,
-  "defaultName": "ChaoXing-Plus-Tools",
-  "windowMs": 8000,
-  "sha256": "e6afa0c1bf887952d8083daffcc068b4b9ee527b05ed20566c0d59cc0d59fd0e",
-  "authentication": "boot0-pinned-sha256",
-  "imageFile": "system.bin",
   "vid": 4617,
   "pid": 50525,
+  "bcdDevice": 768,
   "usagePage": 65362,
-  "usage": 2
+  "usage": 2,
+  "defaultName": "ChaoXing-Plus-Tools",
+  "defaultUrl": "https://tiku.zelly.cn",
+  "windowMs": 2500,
+  "trialTimeoutMs": 45000,
+  "flashSize": 14336,
+  "partitions": {
+    "boot0": {
+      "base": 0,
+      "size": 6656,
+      "headerAddr": 64,
+      "file": "Boot0.bin",
+      "sha256": "4ec872b991667b96be50699304125a09868f8611d2c230a9ba1571e689010a3a",
+      "crc16": 52673,
+      "fletcher16": 22515
+    },
+    "onlyA": {
+      "base": 6656,
+      "size": 5632,
+      "trailerAddr": 12256,
+      "file": "OnlyA.bin",
+      "sha256": "e7d2c8515d3e5bda647527b75b618d0468a11eb8454356c7fc44ba4e52ef3f12",
+      "crc16": 63693,
+      "fletcher16": 55680
+    },
+    "config": {
+      "base": 12288,
+      "size": 2048,
+      "headerSize": 16,
+      "maxCommandBytes": 2032
+    },
+    "copier": {
+      "base": 13312,
+      "size": 1024,
+      "trailerAddr": 14304,
+      "file": "Boot0Copier.bin",
+      "sha256": "4b251a42bca566274f56399fafac188bc8d973975194c7fae50ffeb2ea76d73d",
+      "crc16": 33619,
+      "fletcher16": 28186
+    }
+  },
+  "fullImage": {
+    "file": "Ch552WebHid.bin",
+    "hexFile": "Ch552WebHid.hex",
+    "size": 14336,
+    "sha256": "f7d38fb4431fc7cb2b94e65a862984404bf1ff30e988fea909b90cec14815d7a"
+  },
+  "zipFile": "Ch552WebHid.zip"
 }

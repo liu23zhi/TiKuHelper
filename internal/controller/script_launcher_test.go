@@ -1,14 +1,10 @@
 package controller
 
 import (
-	"encoding/base64"
-	"encoding/binary"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/service"
@@ -56,22 +52,8 @@ func TestScriptBootstrapUsesConfiguredHTTPSOriginAndHeaderCapability(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	encoded, ok := strings.CutPrefix(item.CompatibilityCommand, "powershell -EncodedCommand ")
-	if !ok {
-		t.Fatal("owner launcher must be PowerShell encoded")
-	}
-	wire, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || len(wire)%2 != 0 {
-		t.Fatal("launcher is not UTF-16LE Base64")
-	}
-	units := make([]uint16, len(wire)/2)
-	for i := range units {
-		units[i] = binary.LittleEndian.Uint16(wire[i*2:])
-	}
-	command := string(utf16.Decode(units))
-	match := regexp.MustCompile(`Headers.Add\('X-Script-Launcher','([A-Za-z0-9_-]+)'\)`).FindStringSubmatch(command)
-	if len(match) != 2 || strings.Contains(item.DownloadURL, match[1]) || strings.Contains(command, item.AccessKey) {
-		t.Fatal("script command must carry only the purpose-separated capability in a header")
+	if item.CompatibilityCommand != "" || item.Commands == nil || !strings.Contains(item.Command, "TikuBootstrap") {
+		t.Fatalf("legacy compatibility command must be empty and v2 command set present: compat=%q cmd=%q", item.CompatibilityCommand, item.Command)
 	}
 	previousDB := scriptDB
 	scriptDB = func() *gorm.DB { return db }
@@ -79,26 +61,11 @@ func TestScriptBootstrapUsesConfiguredHTTPSOriginAndHeaderCapability(t *testing.
 	router := gin.New()
 	router.GET("/api/script-command/:shortCode/bootstrap", ScriptBootstrap)
 	route := "/api/script-command/" + item.ShortCode + "/bootstrap"
-	call := func(host, capability string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, route, nil)
-		req.Host = host
-		req.Header.Set("X-Forwarded-Proto", "http")
-		req.Header.Set(service.ScriptLauncherHeader, capability)
-		res := httptest.NewRecorder()
-		router.ServeHTTP(res, req)
-		return res
-	}
-	host := item.ShortCode + ".fixture.test"
-	if result := call(host, ""); result.Code != http.StatusNotFound || result.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("the known Host/path must not mint a ticket: HTTP %d", result.Code)
-	}
-	if result := call("spoofed.test", match[1]); result.Code != http.StatusNotFound {
-		t.Fatalf("the wrong Host must not mint a ticket: HTTP %d", result.Code)
-	}
-	result := call(host, match[1])
-	if result.Code != http.StatusOK || result.Header().Get("Cache-Control") != "no-store" ||
-		!strings.Contains(result.Body.String(), "https://"+host+"/api/script-command/") ||
-		strings.Contains(result.Body.String(), "http://") {
-		t.Fatalf("validated launch must use stored HTTPS origin and no-store, HTTP %d", result.Code)
+	req := httptest.NewRequest(http.MethodGet, route, nil)
+	req.Host = item.ShortCode + ".fixture.test"
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	if res.Code != http.StatusGone || res.Header().Get("Cache-Control") != "no-store" || !strings.Contains(res.Body.String(), "SCRIPT_LEGACY_PROTOCOL_DISABLED") {
+		t.Fatalf("retired /bootstrap must return 410 Gone with no-store, got HTTP %d: %s", res.Code, res.Body.String())
 	}
 }

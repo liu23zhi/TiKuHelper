@@ -93,7 +93,7 @@ func isAutomaticWindowsAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case NativeBrowserAgreementHash, ExamAgreementHash,
+	case NativeBrowserAgreementHash, ExamAgreementHash, examAgreementStackV1Hash,
 		nativeBrowserAgreementImageV1Hash, ExamAgreementImageV1Hash,
 		nativeBrowserAgreementV1Hash, examAgreementV1Hash,
 		approvedDiagnosticAgreementHash, legacyAutomaticWindowsHash:
@@ -126,10 +126,16 @@ func isStackDiagnosticAgreement(version, hash string) bool {
 		return false
 	}
 	switch hash {
-	case ExtensionAgreementHash, extensionAgreementStackV1Hash, NativeBrowserAgreementHash, ExamAgreementHash:
+	case ExtensionAgreementHash, extensionAgreementStackV1Hash, NativeBrowserAgreementHash, ExamAgreementHash, examAgreementStackV1Hash:
 		return true
 	}
 	return false
+}
+
+// Only the exact current v1.0 exam release disclosing CH552 aux_device_sn
+// reporting authorizes persisting aux_device_sn in diagnostic run logs.
+func isAuxDeviceDiagnosticAgreement(version, hash string) bool {
+	return version == ApprovedDiagnosticAgreementVersion && hash == ExamAgreementHash
 }
 
 // Status reporting requires a separate exact notice and consent.

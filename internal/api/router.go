@@ -223,12 +223,37 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/script-command/:shortCode/bootstrap", controller.ScriptBootstrap)
 	apiRouter.GET("/script-command/:shortCode/exchange-script", controller.ScriptExchangeScript)
 	apiRouter.POST("/script-command/:shortCode/exchange-script", controller.ScriptExchangeScript)
+	apiRouter.POST("/script-command/:shortCode/exchange-bootstrap-v2", controller.ScriptExchangeBootstrapV2)
 	apiRouter.POST("/script-command/:shortCode/activate", controller.ActivateScriptRunSession)
 	apiRouter.POST("/script-command/:shortCode/heartbeat", controller.HeartbeatScriptRunSession)
 	apiRouter.POST("/script-command/:shortCode/end", controller.EndScriptRunSession)
 	apiRouter.GET("/script-command/:shortCode/file", controller.ScriptBinaryDownload)
 	apiRouter.GET("/scripts/:shortCode/bootstrap", controller.ScriptBootstrap)
 	apiRouter.POST("/scripts/command/:shortCode/exchange", controller.ExchangeScriptToken)
+
+	// CH552 辅助设备管理、固件上传解析、使用记录与烧录授权
+	apiRouter.GET("/admin/aux-devices/policy", controller.Auth, middleware.RequireAdmin, controller.AdminGetAuxDevicePolicy)
+	apiRouter.PUT("/admin/aux-devices/policy", controller.Auth, middleware.RequireAdmin, controller.AdminUpdateAuxDevicePolicy)
+	apiRouter.GET("/admin/aux-devices", controller.Auth, middleware.RequireAdmin, controller.AdminListAuxDevices)
+	apiRouter.POST("/admin/aux-devices", controller.Auth, middleware.RequireAdmin, controller.AdminUpsertAuxDevice)
+	apiRouter.PUT("/admin/aux-devices/:id", controller.Auth, middleware.RequireAdmin, controller.AdminUpdateAuxDevice)
+	apiRouter.DELETE("/admin/aux-devices/:id", controller.Auth, middleware.RequireAdmin, controller.AdminDeleteAuxDevice)
+	apiRouter.GET("/admin/aux-devices/usage-logs", controller.Auth, middleware.RequireAdmin, controller.AdminListAuxDeviceUsageLogs)
+	apiRouter.GET("/admin/aux-firmware", controller.Auth, middleware.RequireAdmin, controller.AdminListAuxFirmwareVersions)
+	apiRouter.POST("/admin/aux-firmware/upload", middleware.BodyLimit(service.AuxFirmwareMaxBytes+65536), controller.Auth, middleware.RequireAdmin, controller.AdminUploadAuxFirmwareVersion)
+	apiRouter.POST("/admin/aux-firmware/:id/publish", controller.Auth, middleware.RequireAdmin, controller.AdminPublishAuxFirmwareVersion)
+	apiRouter.DELETE("/admin/aux-firmware/:id", controller.Auth, middleware.RequireAdmin, controller.AdminDeleteAuxFirmwareVersion)
+	apiRouter.POST("/aux-devices/authorize", controller.Auth, controller.AuthorizeAuxDevice)
+	apiRouter.GET("/aux-firmware/current", controller.Auth, controller.GetCurrentAuxFirmware)
+	apiRouter.GET("/aux-firmware/current/file/:name", controller.Auth, controller.DownloadCurrentAuxFirmwareFile)
+
+	// TikuBootstrap 启动器发布目录管理与公开静态下载（支持 HTTP 与 HTTPS，不做 301 重定向）
+	apiRouter.GET("/admin/script-bootstrap-releases", controller.Auth, middleware.RequireAdmin, controller.AdminGetScriptBootstrapReleases)
+	apiRouter.PUT("/admin/script-bootstrap-releases", controller.Auth, middleware.RequireAdmin, controller.AdminUpdateScriptBootstrapReleases)
+	apiRouter.POST("/admin/script-bootstrap-releases/upload", middleware.BodyLimit(service.MaxBootstrapArtifactBytes+65536), controller.Auth, middleware.RequireAdmin, controller.AdminUploadScriptBootstrapArtifact)
+	router.GET("/downloads/tiku-bootstrap/windows/manifest.json", controller.PublicDownloadTikuBootstrapManifest)
+	router.GET("/downloads/tiku-bootstrap/windows/manifest.json.sig", controller.PublicDownloadTikuBootstrapManifestSig)
+	router.GET("/downloads/tiku-bootstrap/windows/:arch/:version/:filename", controller.PublicDownloadTikuBootstrapArtifact)
 
 	// UApiPro 归属地查询（管理员专用）：用户管理 / 日志列表的归属地展示。
 	// 密钥从系统设置读取，不下发到前端，也不出现在 URL 里。
@@ -1031,6 +1056,11 @@ func (e embedFileSystem) Exists(_ string, p string) bool {
 	if cleaned == "/" || strings.EqualFold(cleaned, "/index.html") {
 		return false
 	}
+	// CH552 WebHID 维护台与完整镜像仅管理员可见，严禁走公开静态中间件直出。
+	lowerCleaned := strings.ToLower(cleaned)
+	if lowerCleaned == "/firmware/ch552-webhid" || strings.HasPrefix(lowerCleaned, "/firmware/ch552-webhid/") {
+		return false
+	}
 	f, err := e.Open(p)
 	if err != nil {
 		return false
@@ -1264,10 +1294,60 @@ code { background: var(--bg); padding: 2px 5px; border-radius: 4px; font-size: 1
 </main></body>
 </html>`
 
+func serveAdminCh552WebHid(buildFS embed.FS) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		rel := strings.TrimPrefix(pathpkg.Clean("/"+c.Param("filepath")), "/")
+		if rel == "" || rel == "." {
+			rel = "flash.html"
+		}
+		if strings.Contains(rel, "/") || strings.Contains(rel, "..") || isHiddenStaticPath("/"+rel) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		content, err := buildFS.ReadFile("dist/firmware/ch552-webhid/" + rel)
+		if err != nil {
+			// Dev fallback when dist/ is empty on disk.
+			diskContent, diskErr := os.ReadFile("web/public/firmware/ch552-webhid/" + rel)
+			if diskErr != nil {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			content = diskContent
+		}
+		contentType := "application/octet-stream"
+		switch strings.ToLower(pathpkg.Ext(rel)) {
+		case ".html":
+			contentType = "text/html; charset=utf-8"
+		case ".json":
+			contentType = "application/json; charset=utf-8"
+		case ".hex":
+			contentType = "text/plain; charset=utf-8"
+		case ".zip":
+			contentType = "application/zip"
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Header("X-Content-Type-Options", "nosniff")
+		if c.Request.Method == http.MethodHead {
+			c.Header("Content-Type", contentType)
+			c.Header("Content-Length", strconv.Itoa(len(content)))
+			c.Status(http.StatusOK)
+			return
+		}
+		c.Data(http.StatusOK, contentType, content)
+	}
+}
+
 // SetWebRouter 设置web路由
 func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
+	if sub, err := fs.Sub(buildFS, "dist/firmware/ch552-webhid"); err == nil {
+		service.RegisterEmbeddedAuxFirmwareFS(sub)
+	}
 	router.Use(controller.ScriptPublicHostMiddleware)
 	files := embedFolder(buildFS, "dist")
+	// CH552 WebHID 维护台仅管理员访问（401 未登录 / 403 非管理员）。
+	adminFw := serveAdminCh552WebHid(buildFS)
+	router.GET("/firmware/ch552-webhid/*filepath", controller.Auth, middleware.RequireAdmin, adminFw)
+	router.HEAD("/firmware/ch552-webhid/*filepath", controller.Auth, middleware.RequireAdmin, adminFw)
 	// favicon 必须先于 static/SPA 注册：否则命中不到 embed 里的图标时会落到下面的
 	// NoRoute 返回 index.html（200 + HTML），浏览器把 HTML 当图标解码失败。
 	router.GET("/favicon.ico", serveFavicon(files))

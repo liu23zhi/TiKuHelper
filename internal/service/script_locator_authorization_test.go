@@ -121,8 +121,8 @@ func TestScriptOldUUIDRequiresHeaderUntilOwnerRotates(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err := ConfigureScriptLauncherAuthorizationWithDB(db, owner, item.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, DurationMinutes: 10})
-	if err != nil || view.Address == item.DownloadURL || !strings.HasPrefix(view.Command, "powershell -c ") {
-		t.Fatalf("owner did not enroll a fresh address: %v", err)
+	if err != nil || view.Address == item.DownloadURL || view.Commands == nil || !strings.Contains(view.Command, "--entry '"+view.Address+"'") {
+		t.Fatalf("owner did not enroll a fresh v2 address: %v", err)
 	}
 	if _, err := IssuePublicScriptExchangeTokenByLocatorWithDB(db, address.Host, address.Path, 0); !errors.Is(err, ErrScriptNotFound) {
 		t.Fatal("old public UUID survived enrollment")

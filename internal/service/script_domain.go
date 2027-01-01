@@ -36,16 +36,12 @@ type ScriptDomainSettings struct {
 }
 
 func (settings ScriptDomainSettings) HTAHTTPAllowed() bool {
-	return settings.AllowHTAHTTP != nil && *settings.AllowHTAHTTP
+	return false
 }
 
-// AllowHTAHTTPWithDB fails closed to false on any DB error.
-func AllowHTAHTTPWithDB(db *gorm.DB) bool {
-	if db == nil {
-		return false
-	}
-	settings, err := GetScriptDomainSettingsWithDB(db)
-	return err == nil && settings.HTAHTTPAllowed()
+// AllowHTAHTTPWithDB always returns false because legacy HTA launchers are disabled.
+func AllowHTAHTTPWithDB(_ *gorm.DB) bool {
+	return false
 }
 
 var (
@@ -347,9 +343,9 @@ func decodeScriptDomainSettings(value string) (ScriptDomainSettings, error) {
 	if stored.AllowShortNeverExpire != nil {
 		settings.AllowShortNeverExpire = stored.AllowShortNeverExpire
 	}
-	if stored.AllowHTAHTTP != nil {
-		settings.AllowHTAHTTP = stored.AllowHTAHTTP
-	}
+	// Legacy HTA HTTP is permanently retired; always read as false.
+	disabledHTAHTTP := false
+	settings.AllowHTAHTTP = &disabledHTAHTTP
 	return settings, nil
 }
 
@@ -433,9 +429,8 @@ func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (
 		if input.AllowShortNeverExpire != nil {
 			current.AllowShortNeverExpire = input.AllowShortNeverExpire
 		}
-		if input.AllowHTAHTTP != nil {
-			current.AllowHTAHTTP = input.AllowHTAHTTP
-		}
+		disabledHTAHTTP := false
+		current.AllowHTAHTTP = &disabledHTAHTTP
 		encoded, err := current.encode()
 		if err != nil {
 			return ScriptDomainSettings{}, err

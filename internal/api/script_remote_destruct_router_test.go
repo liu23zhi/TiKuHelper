@@ -218,7 +218,7 @@ func TestScriptRemoteDestructRoutes(t *testing.T) {
 		postStart := func() *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodPost, "https://destruct.example"+shortPath, nil)
 			req.Header.Set(service.ScriptStartHeader, service.ScriptStartHeaderValue)
-			req.Header.Set(service.ScriptFormatHeader, service.ScriptFormatHTA)
+			req.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
 			return w

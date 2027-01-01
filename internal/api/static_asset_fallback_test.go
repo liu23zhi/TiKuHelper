@@ -32,6 +32,7 @@ func TestEmbedFileSystemExistsRejectsDirectoriesDotfilesAndRootIndex(t *testing.
 		"/firmware/",
 		"/firmware/ch552-webhid",
 		"/firmware/ch552-webhid/",
+		"/firmware/ch552-webhid/fw.bin",
 		"/.gitkeep",
 		"/firmware/.gitkeep",
 		"/missing.js",
@@ -42,7 +43,6 @@ func TestEmbedFileSystemExistsRejectsDirectoriesDotfilesAndRootIndex(t *testing.
 	}
 	for _, allow := range []string{
 		"/js/app.a1b2c3d4.js",
-		"/firmware/ch552-webhid/fw.bin",
 		"/.well-known/acme-challenge/test",
 	} {
 		if !fs.Exists("", allow) {
@@ -75,7 +75,7 @@ func TestWebRouterRootNoStoreMissingFrontend503AndStaticAsset404(t *testing.T) {
 
 		for _, assetPath := range []string{
 			"/js", "/js/", "/css", "/css/", "/img", "/img/", "/fonts/", "/assets/",
-			"/firmware", "/firmware/", "/firmware/ch552-webhid/", "/firmware/ch552-webhid/missing.bin",
+			"/firmware", "/firmware/",
 			"/.gitkeep", "/firmware/.gitkeep",
 			"/js/6262.7b0e412e.js", "/css/route-extension-updates.93b6fadd.css",
 			"/js/app.a1b2c3d4.js.map", "/js/directory.aabbccdd.js",

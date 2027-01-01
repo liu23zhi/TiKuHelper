@@ -100,6 +100,8 @@ type UserScript struct {
 	// Full and short entry budgets are independent; legacy full commands remain
 	// enabled with no time/count limit until the owner explicitly configures them.
 	LongAddressID              string     `gorm:"column:long_address_id;type:varchar(32);not null;default:''" json:"-"`
+	LauncherProtocolVersion    int        `gorm:"column:launcher_protocol_version;not null;default:1" json:"launcherProtocolVersion"`
+	ShortEntryProtocolVersion  int        `gorm:"column:short_entry_protocol_version;not null;default:1" json:"shortEntryProtocolVersion"`
 	ShortEntryNeedsReplacement bool       `gorm:"column:short_entry_needs_replacement;not null;default:false" json:"-"`
 	LauncherNeedsReplacement   bool       `gorm:"column:launcher_needs_replacement;not null;default:false" json:"-"`
 	LauncherDisabled           bool       `gorm:"column:launcher_disabled;not null;default:false" json:"-"`
@@ -141,6 +143,8 @@ type ScriptExchangeToken struct {
 	EndOriginHash           string     `gorm:"column:end_origin_hash;type:char(64);not null;default:''" json:"-"` // Captured with the exact HTTPS origin in the activation-ticket response.
 	AuthorizationKind       string     `gorm:"column:authorization_kind;type:varchar(8);not null;default:''" json:"-"`
 	AuthorizationGeneration int64      `gorm:"column:authorization_generation;not null;default:0" json:"-"`
+	ProtocolVersion         int        `gorm:"column:protocol_version;not null;default:1" json:"-"`
+	AuxDeviceSN             string     `gorm:"column:aux_device_sn;type:varchar(16);not null;default:''" json:"-"`
 	HTAHTTP                 bool       `gorm:"column:hta_http;not null;default:false" json:"-"`
 	TokenHash               string     `gorm:"column:token_hash;type:char(64);not null;uniqueIndex" json:"-"`
 	ExpiresAt               time.Time  `gorm:"column:expires_at;not null;index" json:"expiresAt"`
@@ -163,6 +167,7 @@ type ScriptRunSession struct {
 	// LaunchAddress retains a short entry's origin for immediate domain-policy
 	// rechecks. Historical sessions keep the empty default and use the launcher.
 	LaunchAddress string `gorm:"column:launch_address;type:varchar(512);not null;default:''" json:"-"`
+	AuxDeviceSN   string `gorm:"column:aux_device_sn;type:varchar(16);not null;default:''" json:"auxDeviceSn,omitempty"`
 	// LeaseSlot is unique while a managed run owns the script. NULL preserves
 	// retired and historical sessions without making the old rows exclusive.
 	LeaseSlot       *int32     `gorm:"column:lease_slot;uniqueIndex" json:"-"`

@@ -7,20 +7,15 @@ import { dirname, resolve } from 'node:path'
 const testDir = dirname(fileURLToPath(import.meta.url))
 const read = (relative) => readFile(resolve(testDir, '..', relative), 'utf8')
 
-test('script management is routed for both scopes and exposes admin upload controls', async () => {
+test('script management is routed for both scopes and exposes admin upload and aux-device tabs', async () => {
   const [router, menu, api, page] = await Promise.all([
     read('router/router.js'),
     read('components/SiderMenu/index.vue'),
     read('api/TikuComponentApi.js'),
     read('pages/ScriptManagement/index.vue'),
   ])
-  // 两个入口拆成两个路由、两个 key（2026-11-14 用户实测报出的缺陷驱动）：
-  //   scripts（viewMode='self'）→ 我的脚本
-  //   script-admin（viewMode='admin'）→ 脚本管理
   assert.match(router, /path: 'scripts',[\s\S]*?name: 'scripts',[\s\S]*?component: ScriptManagement,[\s\S]*?meta: \{ viewMode: 'self' \}/)
   assert.match(router, /path: 'script-admin',[\s\S]*?name: 'script-admin',[\s\S]*?component: ScriptManagement,[\s\S]*?meta: \{ viewMode: 'admin' \}/)
-  // `scripts`（我的脚本）对普通用户开放，不能进管理路由名单；
-  // 而 `script-admin`（含上传 EXE 与计费政策）**必须**在里面。
   const adminOnlyBlock = router.match(/const ADMIN_ONLY_ROUTE_NAMES[\s\S]*?\]\)/)?.[0] || ''
   assert.doesNotMatch(adminOnlyBlock, /'scripts'/)
   assert.match(adminOnlyBlock, /'script-admin'/)
@@ -33,36 +28,34 @@ test('script management is routed for both scopes and exposes admin upload contr
   assert.match(page, /预置参数/)
   assert.match(page, /冻结金模式/)
   assert.match(page, /一次性激活码/)
-  assert.doesNotMatch(page, /独立答题倍率（X）/)
-  assert.match(page, /发布为最新版本/)
-  assert.match(page, /默认生成随机长命令/)
-  assert.match(page, /data-script-short-address/)
+  assert.match(page, /辅助设备与固件/)
+  assert.match(page, /import AuxDeviceManagementPanel from '\.\/AuxDeviceManagementPanel\.vue'/)
+  assert.doesNotMatch(page, /data-script-allow-hta-http/)
   assert.doesNotMatch(page, /复制兼容指令/)
 })
 
-test('My Scripts exposes the auxiliary-device firmware update entry and passes long commands', async () => {
+test('both My Scripts and Script Management expose auxiliary-device firmware update with admin-gated console, short+long commands, and finite-use wipe', async () => {
   const page = await read('pages/ScriptManagement/index.vue')
   const modal = await read('pages/ScriptManagement/FirmwareUpdateModal.vue')
-  assert.match(page, /<a-button v-if="!isAdmin" data-script-firmware-update[^>]*>更新固件到辅助设备<\/a-button>/)
-  assert.match(page, /import FirmwareUpdateModal from '\.\/FirmwareUpdateModal\.vue'/)
-  assert.match(page, /<FirmwareUpdateModal[\s\S]*?:scripts="firmwareScripts"[\s\S]*?@close="closeFirmwareUpdate"/)
-  assert.match(page, /const firmwareScripts = computed\(\(\) => rows\.value\.map\(record => \(\{[\s\S]*?ps1: commandFor\(record, 'long', 'ps1'\)[\s\S]*?hta: commandFor\(record, 'long', 'hta'\)/)
-  assert.match(modal, /requestKeyboardUpdater/)
-  assert.match(modal, /writeKeyboardRecord/)
-  assert.match(modal, /encodeFirmwareRecord/)
-  assert.match(modal, /Windows 8 及以上（PS1）/)
-  assert.match(modal, /Windows 7（HTA）/)
+  // Both views expose the firmware update button (no v-if="!isAdmin" restriction).
+  assert.match(page, /<a-button data-script-firmware-update[^>]*>更新固件到辅助设备<\/a-button>/)
+  assert.match(page, /<FirmwareUpdateModal[\s\S]*?:scripts="firmwareScripts"[\s\S]*?:is-admin="isAdministrator"[\s\S]*?@close="closeFirmwareUpdate"/)
+  assert.match(page, /longCommands: commandSetFor\(record, 'long'\)[\s\S]*?shortCommands: commandSetFor\(record, 'short'\)/)
+
+  // Modal gates maintenance console on isAdmin, removes BIN download, supports long+short+url & local maxUses.
+  assert.match(modal, /v-if="isAdmin"[^>]*data-firmware-admin-console/)
+  assert.doesNotMatch(modal, /data-firmware-download|下载镜像（\.bin）|HidKeyboard\.bin/)
+  assert.match(modal, /data-firmware-mode="long"/)
+  assert.match(modal, /data-firmware-mode="short"/)
+  assert.match(modal, /data-firmware-mode="url"/)
+  assert.match(modal, /SCRIPT_COMMAND_FORMATS/)
+  assert.match(modal, /data-firmware-server-uses/)
+  assert.match(modal, /data-firmware-max-uses/)
+  assert.match(modal, /仅保留 BootLoader 分区/)
+  assert.match(modal, /updateCh552Device/)
+  assert.match(modal, /authorizeAuxDeviceSn/)
   assert.match(modal, /CapsLock/)
-  assert.doesNotMatch(modal, /data-firmware-ime|Alt 码/)
-  assert.match(modal, /WebHID/)
-  assert.match(modal, /首次安装或完整固件升级/)
-  assert.match(modal, /WCHISPStudio/)
-  assert.match(modal, /0x0000/)
-  assert.doesNotMatch(modal, /data-firmware-supply/)
-  assert.doesNotMatch(modal, /已确认板卡 CH552 的 VCC 实际为 5V/)
-  assert.doesNotMatch(modal, /WinUSB|Zadig|USBDevice|WebUSB|代码 10|0xC0000001/)
-  assert.doesNotMatch(modal, /data-firmware-manual/)
-  assert.doesNotMatch(modal, /macOS|Linux/)
+  assert.doesNotMatch(modal, /WinUSB|Zadig|USBDevice|WebUSB/)
 })
 
 test('startup debug mode is visible only to administrators and enters the script parameter snapshot', async () => {
@@ -114,7 +107,6 @@ test('script deletion retries only after explicit user action and carries the co
   }
 })
 
-
 test('activation purchase never sends the code or a wallet mutation without its idempotency key', async () => {
   const api = await read('api/TikuComponentApi.js')
   const start = api.indexOf('export function purchaseScriptActivationCode(')
@@ -137,6 +129,7 @@ test('explicit renewal updates have a stable idempotency header and isolate the 
   const api = await read('api/TikuComponentApi.js')
   const start = api.indexOf('export function updateScript(')
   const end = api.indexOf('\n}', start)
+  assert.ok(start >= 0 && end > start)
   const declaration = api.slice(start, end + 2).replace('export ', '')
   const invoke = new Function('request', declaration + '; return updateScript')(config => config)
   const data = { id: 7, name: '脚本' }

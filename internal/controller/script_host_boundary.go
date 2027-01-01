@@ -177,7 +177,14 @@ func scriptHostBoundaryMode(db *gorm.DB, entry func(*gin.Context) bool, bundledG
 				c.Next()
 				return
 			}
-		case "/api/script-command/:shortCode/exchange", "/api/script-command/:shortCode/bootstrap", "/api/script-command/:shortCode/exchange-script", "/api/script-command/:shortCode/activate", "/api/script-command/:shortCode/heartbeat", "/api/script-command/:shortCode/end", "/api/script-command/:shortCode/file", "/api/scripts/:shortCode/bootstrap", "/api/scripts/command/:shortCode/exchange":
+		case service.BootstrapDownloadsPublicRoute + "/manifest.json",
+			service.BootstrapDownloadsPublicRoute + "/manifest.json.sig",
+			service.BootstrapDownloadsPublicRoute + "/:arch/:version/:filename":
+			if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+				c.Next()
+				return
+			}
+		case "/api/script-command/:shortCode/exchange", "/api/script-command/:shortCode/bootstrap", "/api/script-command/:shortCode/exchange-script", "/api/script-command/:shortCode/exchange-bootstrap-v2", "/api/script-command/:shortCode/activate", "/api/script-command/:shortCode/heartbeat", "/api/script-command/:shortCode/end", "/api/script-command/:shortCode/file", "/api/scripts/:shortCode/bootstrap", "/api/scripts/command/:shortCode/exchange":
 			codeHost := c.Request.Host
 			if !scriptRequestIsSecure(c) && !service.IsPrivateScriptHost(codeHost) {
 				codeHost = service.NormalizeScriptHTTPRequestHost(codeHost)

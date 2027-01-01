@@ -95,7 +95,12 @@ func AdminClientRunLogs(c *gin.Context) {
 		clientRunLogReadError(c, errors.New("diagnostic database unavailable"))
 		return
 	}
-	filter := service.ClientRunLogFilter{Mode: strings.TrimSpace(c.Query("mode")), DeviceID: strings.TrimSpace(c.Query("device_id")), LaunchID: strings.TrimSpace(c.Query("launch_id"))}
+	filter := service.ClientRunLogFilter{
+		Mode:        strings.TrimSpace(c.Query("mode")),
+		DeviceID:    strings.TrimSpace(c.Query("device_id")),
+		LaunchID:    strings.TrimSpace(c.Query("launch_id")),
+		AuxDeviceSN: strings.TrimSpace(c.Query("aux_device_sn")),
+	}
 	if filter.Mode != "" && !extensionlogs.KnownMode(filter.Mode) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_filter"})
 		return

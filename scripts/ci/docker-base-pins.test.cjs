@@ -5,6 +5,7 @@ const root=process.env.TIKU_PROJECT_ROOT||path.resolve(__dirname,'../..')
 const source=fs.readFileSync(path.join(root,'Dockerfile'),'utf8')
 const {checksums, packageRun, elasticRun} = require('./docker-runtime-contract.cjs')
 const expected=[
+  {tag:"ubuntu:26.04",digest:"sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",prefix:"--platform=linux/amd64 ",suffix:" AS firmware-builder"},
   {tag:"node:26-alpine",digest:"sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33",prefix:"",suffix:" AS builder1"},
   {tag:"golang:1.27.5",digest:"sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a",prefix:"",suffix:" AS builder2"},
   {tag:"ubuntu:26.04",digest:"sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd",prefix:"--platform=linux/amd64 ",suffix:" AS userexam-builder"},
@@ -16,17 +17,26 @@ for(const [i,base] of expected.entries()) {
   assert.equal(froms.length,expected.length)
   assert.equal(froms[i],'FROM '+base.prefix+base.tag+'@'+base.digest+base.suffix)
   assert.match(base.digest,/^sha256:[0-9a-f]{64}$/)
-  if(i===2) assert.match(froms[i],/^FROM --platform=linux\/amd64 /,'only the Wine Windows-tool builder is fixed to amd64')
+  if(i===0||i===3) assert.match(froms[i],/^FROM --platform=linux\/amd64 /,'only amd64-only cross-tool builders (SDCC firmware and Wine tool) are fixed to amd64')
   else assert.ok(!/--platform/i.test(froms[i]),'preserve platform selection for the main image and Go/Web builders')
  })
 }
 // A pin update must not change any executable instruction. Unlike hashing comments and
 // line wrapping, this diff names the exact changed stage/command. The reviewed contract
-// includes the frontend check before go build, Wine tool compilation and runtime.
+// includes the CH552 firmware build/verify, frontend check before go build, Wine tool compilation and runtime.
 const approvedInstructions = [
+  [
+    "ENV DEBIAN_FRONTEND=noninteractive",
+    "RUN apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl bzip2 python3 gcc libc6-dev nodejs  && rm -rf /var/lib/apt/lists/*",
+    "COPY scripts/build-ch552-firmware-docker.sh /build/scripts/",
+    "COPY firmware/Ch552WebHid /build/firmware/Ch552WebHid",
+    "RUN bash /build/scripts/build-ch552-firmware-docker.sh"
+  ],
   [
     "WORKDIR /build",
     "COPY ./web .",
+    "RUN rm -rf ./public/firmware/ch552-webhid",
+    "COPY --from=firmware-builder /build/web/public/firmware/ch552-webhid ./public/firmware/ch552-webhid",
     "RUN npm ci",
     "ARG VUE_APP_SOURCE_REVISION",
     "RUN npm run build"
@@ -39,7 +49,7 @@ const approvedInstructions = [
     "COPY . .",
     "RUN rm -rf ./cmd/adapter-service/dist",
     "COPY --from=builder1 /build/dist ./cmd/adapter-service/dist",
-    "RUN test -f cmd/adapter-service/dist/index.html  && grep -q 'id=\"app\"' cmd/adapter-service/dist/index.html  && echo \"嵌入前端产物：$(find cmd/adapter-service/dist -type f | wc -l) 个文件\"",
+    "RUN test -f cmd/adapter-service/dist/index.html  && grep -q 'id=\"app\"' cmd/adapter-service/dist/index.html  && test \"$(stat -c %s cmd/adapter-service/dist/firmware/ch552-webhid/Ch552WebHid.bin)\" -eq 14336  && test \"$(stat -c %s cmd/adapter-service/dist/firmware/ch552-webhid/Boot0Copier.bin)\" -eq 1024  && test -s cmd/adapter-service/dist/firmware/ch552-webhid/manifest.json  && test -s cmd/adapter-service/dist/firmware/ch552-webhid/flash.html  && echo \"嵌入前端产物：$(find cmd/adapter-service/dist -type f | wc -l) 个文件\"",
     "RUN go build -ldflags \"-s -w -extldflags '-static'\" -o tiku-adapter ./cmd/adapter-service  && go build -ldflags \"-s -w\" -o container-gateway ./cmd/container-gateway"
   ],
   [
@@ -90,6 +100,15 @@ test('Windows tool is compiled from source inside Docker, not copied from the ho
   assert.match(script, /--selftest/)
   assert.match(pins, /^pyinstaller==6\.22\.3 /m)
   assert.match(pins, /--hash=sha256:[0-9a-f]{64}/)
+})
+
+test('CH552 firmware is compiled and verified from source inside Docker with pinned toolchain digests', () => {
+  const fwScript = fs.readFileSync(path.join(root, 'scripts/build-ch552-firmware-docker.sh'), 'utf8')
+  assert.match(source, /^COPY --from=firmware-builder \/build\/web\/public\/firmware\/ch552-webhid \.\/public\/firmware\/ch552-webhid$/m)
+  assert.match(fwScript, /^SDCC_SHA256="[0-9a-f]{64}"$/m)
+  assert.match(fwScript, /^CORE_SHA256="[0-9a-f]{64}"$/m)
+  assert.match(fwScript, /python3 -B tools\/build\.py/)
+  assert.match(fwScript, /python3 -B tools\/verify\.py/)
 })
 
 test('both bundled ES archives have distinct SHA-512 pins and stay off the exposed port list', () => {

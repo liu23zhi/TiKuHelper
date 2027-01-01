@@ -149,8 +149,8 @@ func TestScriptRenewalPreservesLinksAndOneRunPerNewCode(t *testing.T) {
 	if _, err = ExchangeScriptTokenWithDB(db, item.ShortCode, oldExchange.Token); !errors.Is(err, ErrScriptTokenInvalid) {
 		t.Fatalf("unused exchange survived renewal: %v", err)
 	}
-	if saved.CompatibilityCommand == "" || saved.CompatibilityCommand != item.CompatibilityCommand {
-		t.Fatal("renewal rotated the compatibility command")
+	if saved.CompatibilityCommand != "" || saved.Commands == nil || saved.Command != item.Command {
+		t.Fatal("renewal must preserve v2 command set and keep retired compatibility command empty")
 	}
 	runRenewalFixture(t, db, saved, false)()
 	if _, _, err = IssueScriptShortExchangeTokenWithDB(db, renewalHost, "/short"); !errors.Is(err, ErrScriptActivationRunConsumed) {

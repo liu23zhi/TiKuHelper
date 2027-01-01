@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX Toolset v4 offline enterprise MSI template for TikuBootstrap.exe.
+  Suitable for air-gapped, Win7 RTM without TLS, or Group Policy / SCCM / Intune
+  managed environments where PowerShell download execution is restricted.
+  Build example:
+    wix build msi\TikuBootstrap.wxs -d BinPath=dist\TikuBootstrap-x64.exe -d Version=1.0.0 -o dist\TikuBootstrap-x64.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="TikuBootstrap Launcher"
+    Manufacturer="TiKuHelper"
+    Version="$(var.Version)"
+    UpgradeCode="8A7F4C21-51E2-4B08-9C3D-2E7B1F4A8901"
+    Scope="perUserOrMachine"
+    InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of TikuBootstrap Launcher is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="TikuBootstrap" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="BootstrapFiles" Directory="INSTALLFOLDER">
+      <Component Id="TikuBootstrapExe" Guid="9D2E6B14-7A3F-4C12-8F0A-6C5E2D9B3A11">
+        <File Id="TikuBootstrapBinary" Source="$(var.BinPath)" Name="TikuBootstrap.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="TikuBootstrap Launcher" Level="1">
+      <ComponentGroupRef Id="BootstrapFiles" />
+    </Feature>
+  </Package>
+</Wix>

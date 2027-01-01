@@ -74,8 +74,8 @@ func TestScriptServerAddressExistingSettings(t *testing.T) {
 	settings, err := GetScriptDomainSettingsWithDB(db)
 	if err != nil || settings.ServerAddress == nil || *settings.ServerAddress != "http://192.168.1.8:8680" ||
 		!reflect.DeepEqual(settings.issuerPolicy().Domains, []string{"*.issuer.test"}) ||
-		!reflect.DeepEqual(settings.Domains, []string{"short.test:9443/*"}) || !settings.HTAHTTPAllowed() {
-		t.Fatalf("existing server address or policy not restored: %+v %v", settings, err)
+		!reflect.DeepEqual(settings.Domains, []string{"short.test:9443/*"}) || settings.HTAHTTPAllowed() {
+		t.Fatalf("existing server address or policy not restored (HTA HTTP must remain disabled): %+v %v", settings, err)
 	}
 	updated, err := scriptDeniedSettings(t, db, `{"domains":["next.test/*"]}`)
 	if err != nil {

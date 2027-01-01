@@ -1,44 +1,57 @@
-"""Check generated files, exercise both linked roles and optionally run s51 and Chromium."""
-import argparse
+#!/usr/bin/env python3
+"""Verify CH552 v3 build reproducibility, Composite USB HID, Boot0Copier power-loss,
+OnlyA WDT trial, CapsLock+Shift 95-ASCII keyboard injection, and usage-limit wipe."""
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-root = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(*args):
-    subprocess.run(args, cwd=root, check=True)
+    subprocess.run(args, cwd=ROOT, check=True)
 
 
-def main(work, args):
+def main():
     flags = ['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror']
-    boards = work/'images'
-    run(sys.executable, '-B', 'tools/build.py', '--check', '--keep', boards)
-    roles = []
-    for name, define in (('boot', '-DBOOT0'), ('app','-DRELEASE=2')):
-        obj = work/(name + '.o')
-        roles.append(obj)
-        run(*flags, '-DHOST_TEST', define, '-c', 'tests/v2_role.c', '-o', obj)
-        run(*flags, '-Itests', '-I.', define, 'tests/v2_usb.c', '-o', work/'usb')
-        run(work/'usb')
-    run(*flags, 'tests/v2_digest.c', '-o', work/'digest')
-    run(work/'digest')
-    device = work/'device'
-    run(*flags, '-DHOST_TEST', 'tests/v2_device.c', 'v2/Digest.c', *roles, '-o', device)
-    run(device, 'system.bin', boards/'factory-v1.bin', boards/'factory-v1-record0.bin')
-    if args.s51:
-        for script, extra in (('v2_mcs51.py', ['--build', boards]), ('v2_digest_mcs51.py', [])):
-            run(sys.executable, '-B', 'tests/'+script, '--s51', args.s51, *extra)
-    if args.browser:
-        run('node', 'tests/v2_browser.cjs', device)
-        run('node', 'tests/v2_browser.cjs', device, '--recovery')
+    with tempfile.TemporaryDirectory(prefix='ch552-v3-verify-') as td:
+        work = Path(td)
+        # 1. Reproducibility + RAM/BSEG disjointness check against checked-in artifacts
+        run(sys.executable, '-B', 'tools/build.py', '--check')
+
+        # 2. Build a Boot0 v2 candidate for testing Boot0 self-upgrade via staging + Boot0Copier
+        v2_dir = work / 'v2-out'
+        run(sys.executable, '-B', 'tools/build.py', '--firmware-only', '--boot0-ver', '2', '--out-dir', str(v2_dir))
+
+        # 3. Compile & run unified 2-interface Composite USB HID host tests
+        usb_bin = work / 'v3_usb'
+        run(*flags, '-Itests', '-I.', 'tests/v3_usb.c', '-o', str(usb_bin))
+        run(str(usb_bin))
+
+        # 4. Compile Boot0, OnlyA, Boot0Copier as isolated host roles & run end-to-end tests
+        objs = []
+        for name, define in (('boot0', '-DBUILD_ROLE_BOOT0'), ('onlya', '-DBUILD_ROLE_ONLYA'), ('copier', '-DBUILD_ROLE_COPIER')):
+            obj = work / f'{name}.o'
+            objs.append(str(obj))
+            run(*flags, '-DHOST_TEST', define, '-c', 'tests/v3_roles.c', '-o', str(obj))
+
+        dev_bin = work / 'v3_device'
+        run(*flags, '-DHOST_TEST', 'tests/v3_device.c', *objs, '-o', str(dev_bin))
+        run(str(dev_bin), 'Boot0.bin', 'OnlyA.bin', 'Boot0Copier.bin', 'Ch552WebHid.bin', str(v2_dir / 'Boot0.bin'))
+
+        # 5. Syntax-check embedded JS in flash.html and recover.html via Node
+        run('node', '-e', """
+const fs = require('fs');
+for (const f of ['flash.html', 'recover.html']) {
+  const html = fs.readFileSync(f, 'utf8');
+  const m = html.match(/<script>([\\s\\S]*)<\\/script>/);
+  if (!m) throw new Error('Missing script in ' + f);
+  new Function(m[1]);
+}
+console.log('CH552 v3 flash.html & recover.html embedded JS syntax verified');
+""")
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--s51', nargs='?', const='s51', help='run SDCC output in uCsim')
-    parser.add_argument('--browser', action='store_true', help='run both packaged pages with a virtual HID bus')
-    with tempfile.TemporaryDirectory(prefix='ch552-verify-') as directory:
-        main(Path(directory), parser.parse_args())
+    main()

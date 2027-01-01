@@ -459,10 +459,13 @@ api:
 
     def test_manifest_includes_client_run_logs_hta_and_auth_security_columns(self):
         tables = manifest()
-        self.assertEqual(len(tables), 96)
+        self.assertEqual(len(tables), 99)
         self.assertIn("client_run_logs", tables)
+        for tbl in ("aux_devices", "aux_firmware_versions", "aux_device_usage_logs"):
+            self.assertIn(tbl, tables)
 
         run_logs = tables["client_run_logs"]
+        self.assertIn("aux_device_sn", run_logs.columns)
         self.assertEqual(run_logs.columns["browser_id"].sqltype.lower(), "varchar(128)")
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["user_id"], "mysql"), "int")
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["user_id"], "postgres"), "integer")

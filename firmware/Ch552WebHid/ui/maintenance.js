@@ -2,339 +2,218 @@
   'use strict'
   const client = deviceClient
   const $ = id => document.getElementById(id)
-  function text(id, value) {
-    const node = $(id)
-    if (node.textContent !== String(value)) node.textContent = value
-  }
-  const show = (id, visible) => { $(id).hidden = !visible }
-  const encoder = new TextEncoder()
+  const text = (id, v) => { const el = $(id); if (el && el.textContent !== String(v)) el.textContent = String(v) }
+  const show = (id, v) => { const el = $(id); if (el) el.hidden = !v }
   const supported = window.isSecureContext && typeof navigator.hid?.requestDevice === 'function'
   const release = client.release
-  const pair = item => item.boot1 && item.app ? 'v' + item.boot1 + ' / v' + item.app : '—'
-  const seconds = release.windowMs / 1000
-  const unsupported = window.isSecureContext
-    ? '此浏览器无法使用 WebHID。请用桌面版 Chrome 或 Edge 打开。'
-    : '当前页面不在安全环境中，请用 HTTPS 或 localhost 打开。'
+
   let state = {}
-  let panel = ''
-  let packageRejected = false
-  let pendingChange = null
-  let identity = ''
-  let lastName, lastConfig, lastBeat, pulseTimer
-  let action = ''
-  let localMessage = ''
-  let localError = false
-  let lastLog = ''
+  let localMessage = '', localError = false, lastLog = '', busyLocal = false
 
-  text('board', release.board)
-  text('target', 'v' + release.version)
-  text('targetVersions', pair(release))
-  text('bytes', release.bytes.toLocaleString() + ' B')
-  text('layout', release.layout)
-  text('hash', release.sha256)
-  text('releaseHint', '安装 v' + release.version + ' · Boot1 与心跳应用')
-  text('windowHelp', '如正常模式没有响应，请点「修复设备」，按网页提示重新插拔。上电后约 ' + seconds + ' 秒内选择 CH552 Recovery。若错过窗口，可重新尝试。')
+  text('targetVersion', `v${release.version} (Boot0 v${release.boot0Version} ABI ${release.boot0Abi} / OnlyA v${release.appVersion})`)
+  text('fullSha', release.fullImage.sha256)
+  text('boot0Sha', release.partitions.boot0.sha256)
+  text('onlyASha', release.partitions.onlyA.sha256)
+  text('copierSha', release.partitions.copier.sha256)
 
-  function log(message) {
-    if (!message || message === lastLog) return
-    lastLog = message
-    const list = $('log'), li = document.createElement('li'), time = document.createElement('time')
-    time.className = 'mono'
-    time.textContent = new Date().toTimeString().slice(0, 8)
-    const detail = document.createElement('span')
-    detail.textContent = message
-    li.append(time, detail)
+  function log(msg) {
+    if (!msg || msg === lastLog) return
+    lastLog = msg
+    const list = $('log')
+    const li = document.createElement('li')
+    const t = document.createElement('time')
+    t.className = 'mono'
+    t.textContent = new Date().toTimeString().slice(0, 8)
+    const span = document.createElement('span')
+    span.textContent = msg
+    li.append(t, span)
     list.prepend(li)
-    while (list.children.length > 40) list.lastElementChild.remove()
-    text('logCount', list.children.length)
-    $('clearLog').disabled = false
+    while (list.children.length > 50) list.lastElementChild.remove()
+    text('logCount', `(${list.children.length})`)
+  }
+
+  function feedback(msg, isError = false) {
+    localMessage = msg
+    localError = isError
+    announce()
   }
 
   function announce() {
-    const message = !supported ? unsupported : state.error ? state.message : localMessage || state.message
-    const error = !supported || state.error || (localMessage && localError)
-    const progressing = !error && state.busy && Number.isFinite(state.progress)
-    show('feedback', Boolean(message || progressing))
-    $('feedback').dataset.tone = error ? 'error' : state.pending ? 'warn' : 'info'
-    text('status', message || '')
-    show('progress', progressing)
-    show('percent', progressing)
-    if (progressing) {
-      const value = Math.round(Math.min(100, Math.max(0, state.progress)))
-      $('progress').value = value
-      text('percent', value + '%')
+    const unsupported = window.isSecureContext
+      ? '当前浏览器不支持 WebHID，请使用桌面版 Chrome 或 Edge。'
+      : '请通过 HTTPS 或 localhost 打开维护台以启用 WebHID。'
+    const msg = !supported ? unsupported : state.error ? state.message : localMessage || state.message
+    const err = !supported || state.error || Boolean(localMessage && localError)
+    const prog = !err && state.busy && Number.isFinite(state.progress)
+    show('feedback', Boolean(msg || prog))
+    $('feedback').dataset.tone = err ? 'error' : state.pending ? 'warn' : 'info'
+    text('status', msg || '')
+    show('progress', prog)
+    show('percent', prog)
+    if (prog) {
+      const pct = Math.round(Math.min(100, Math.max(0, state.progress)))
+      $('progress').value = pct
+      text('percent', `${pct}%`)
     }
-    if (error || !state.busy) log(message)
+    if (msg && (err || !state.busy)) log(msg)
   }
 
-  function resetChecks() {
-    $('single').checked = false
-    $('supply').checked = false
-    $('settingsSupply').checked = false
-  }
-
-  function cancelChange() {
-    pendingChange = null
-    $('settingsSupply').checked = false
-    show('savePanel', false)
-  }
-
-  const locked = () => Boolean(state.busy || action)
-  const ready = () => supported && !locked() && !state.pending
-  const canStart = () => state.info?.role === 'recovery' && state.info.valid && state.info.confirmed
-  const canEdit = () => ready() && state.info?.role === 'normal' && state.info.confirmed && state.info.valid && state.info.settingsKnown
-  const canInstall = () => ready() && state.info?.canInstall && state.info.role !== 'trial' && !packageRejected
-
-  function validate(id, error) {
-    $(id).setAttribute('aria-invalid', String(Boolean(error)))
-    text(id + 'Error', error)
-    show(id + 'Error', Boolean(error))
-  }
-
-  function controls() {
-    const info = state.info
-    const busy = locked()
-    const pending = state.pending
-    const online = Boolean(info)
-    const editing = canEdit()
-    show('connect', !online || pending)
-    text('connect', pending ? '重新选择同一设备' : '连接设备')
-    $('connect').disabled = busy || !supported
-    show('start', canStart() && !pending)
-    $('start').disabled = !ready()
-    show('disconnect', online || pending)
-    $('disconnect').disabled = busy && !pending
-    text('disconnect', pending ? '取消等待' : '断开连接')
-    show('refresh', online && !pending)
-    $('refresh').disabled = busy
-    for (const id of ['update', 'repair', 'openPackage', 'savePackage', 'builtIn']) $(id).disabled = busy || pending
-    $('recover').disabled = !ready()
-    show('consent', Boolean(canInstall()))
-    $('install').disabled = !canInstall() || !$('supply').checked || !$('single').checked
-    $('name').disabled = $('config').disabled = !editing
-    const rawName = $('name').value
-    const name = rawName.trim()
-    const config = $('config').value
-    const count = encoder.encode(config).length
-    text('nameMeter', name.length + ' / 32')
-    text('configMeter', count + ' / ' + release.maxConfig + ' B')
-    const nameError = !name ? '请填写名称，或点「恢复默认名称」。'
-      : /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/u.test(rawName) ? '名称含有控制字符或不完整的字符。'
-      : name.length > 32 ? '名称超过 32 个 UTF-16 码元，请缩短。' : ''
-    const configError = count > release.maxConfig ? '超出 ' + (count - release.maxConfig) + ' 字节，请缩短文本。'
-      : /[\ud800-\udfff]/u.test(config) ? '诊断文本中有不完整的字符。' : ''
-    validate('name', nameError)
-    validate('config', configError)
-    $('saveName').disabled = !editing || Boolean(nameError) || name === lastName
-    $('defaultName').disabled = !editing || lastName === release.defaultName
-    $('saveConfig').disabled = !editing || Boolean(configError) || (info.configValid && config === lastConfig)
-    $('commitSettings').disabled = !editing || !pendingChange || !$('settingsSupply').checked
+  async function act(fn) {
+    if (state.busy || busyLocal) return
+    busyLocal = true
+    localMessage = ''
+    localError = false
+    render(state)
+    try {
+      await fn()
+    } catch (e) {
+      feedback(e?.message || '操作未完成，请核对设备状态。', true)
+    } finally {
+      busyLocal = false
+      render(state)
+    }
   }
 
   function render(next) {
     state = next
     const info = state.info
-    const recovery = info?.role === 'recovery'
-    const normal = info?.role === 'normal' && info.confirmed && info.valid
-    const identityKey = info && [info.id, info.role, info.generation, info.version,
-      info.valid, info.confirmed, info.settingsKnown, info.configValid, info.canInstall].join('/')
-    if (identity !== identityKey) {
-      identity = identityKey
-      cancelChange()
-      resetChecks()
-      lastName = lastConfig = lastBeat = undefined
-      $('name').value = $('config').value = ''
-      text('currentName', '')
-      text('currentConfig', '')
-      localMessage = ''
-    }
+    const locked = Boolean(state.busy || busyLocal)
+    const online = Boolean(info)
+    const normal = Boolean(info && info.role === 'normal' && info.confirmed)
+    const recovery = Boolean(info && info.role === 'recovery')
+    const needsBoot0 = Boolean(info && (info.boot0Version < release.boot0Version || info.boot0Abi !== release.boot0Abi))
 
-    document.body.dataset.state = state.pending ? 'pending' : state.busy ? 'busy' : info?.role || 'offline'
-    text('role', state.pending ? '等待重新连接' : !info ? '未连接' : recovery ? 'Boot0 恢复模式' :
-      normal ? (info.configValid ? '正常模式' : '配置待修复') : '试运行待确认')
-    text('device', state.pending ? '请核对原设备' : !info ? '连接你的 CH552' :
-      recovery ? 'CH552 Recovery' : info.name || release.defaultName)
-    text('intro', state.pending ? '模式切换后，请重新授权同一台设备。核对完成前不要重复写入。'
-      : !info ? '用 USB 数据线接入设备，在浏览器弹窗中选择对应的 CH552。连接不会写入固件或配置。'
-      : recovery ? (info.valid ? '已连接固定恢复程序，请先核对设备标识与版本。' : '当前应用不可用，请在此模式安装配套整包。')
-      : !normal ? '完成同机、同版本的通信确认后才能结束试运行。'
-      : '整包 v' + info.version + ' 已确认 · 启动记录 ' + info.generation)
-    show('readings', Boolean(info))
+    document.body.dataset.state = state.pending ? 'pending' : locked ? 'busy' : info?.role || 'offline'
+    text('roleBadge', !info ? '未连接' : recovery ? 'Boot0 恢复模式' : normal ? 'OnlyA 正常模式' : 'OnlyA 试运行')
+    text('deviceTitle', !info ? '连接 CH552 辅助设备' : recovery ? `CH552 Boot0 (${info.id})` : `${info.name || release.defaultName} (${info.id})`)
+    text('deviceSub', !info
+      ? '请插入 CH552 并点击“连接设备”。此维护台仅限管理员，支持自动升级 Boot0、测试自定义固件以及下载 14 KiB 完整镜像。'
+      : recovery
+        ? (info.wiped ? '设备数据区已因次数耗尽或手动清空而擦除，仅保留 BootLoader，可直接重新烧录 OnlyA。'
+          : '已锁定 Boot0 恢复窗口，可直接升级 Boot0 或烧录 OnlyA 固件。')
+        : `Boot0 v${info.boot0Version} (ABI ${info.boot0Abi}) · OnlyA v${info.appVersion} · ${info.maxUses ? `剩余 ${info.remainingUses}/${info.maxUses} 次` : '使用次数不限'}`)
+
+    show('btnConnect', !online)
+    $('btnConnect').disabled = locked || !supported
+    show('btnRefresh', online)
+    $('btnRefresh').disabled = locked
+    show('btnEnterBoot0', online && !recovery)
+    $('btnEnterBoot0').disabled = locked
+    show('btnStartApp', recovery && info.confirmed)
+    $('btnStartApp').disabled = locked
+    show('btnReboot', online)
+    $('btnReboot').disabled = locked
+    show('btnDisconnect', online)
+    $('btnDisconnect').disabled = locked
+
+    show('readings', online)
     if (info) {
-      text('uid', info.id)
-      text('versions', pair(info))
-      text('beat', normal && info.configValid ? info.beats : '—')
-      text('period', normal && info.configValid && info.period ? info.period + ' ms' : '—')
-      if (normal && info.configValid && lastBeat !== undefined && info.beats !== lastBeat) {
-        clearTimeout(pulseTimer)
-        $('pulse').classList.add('live')
-        pulseTimer = setTimeout(() => $('pulse').classList.remove('live'), 180)
+      text('valSn', info.id)
+      text('valBoot0', `v${info.boot0Version} / ABI ${info.boot0Abi}`)
+      text('valOnlyA', info.appValid ? `v${info.appVersion} (${info.confirmed ? '已确认' : '试运行'})` : (info.wiped ? '已清空' : '无有效应用'))
+      text('valUses', info.role === 'recovery' ? '—' : (info.maxUses ? `${info.remainingUses} / ${info.maxUses}` : '无限'))
+      text('valCfg', info.role === 'recovery' ? '—' : (info.configValid ? `${info.configAction === 1 ? '命令模式' : '默认网址'} (${info.configLength} B)` : '未初始化'))
+      text('valName', info.name || release.defaultName)
+    }
+
+    const ok5v = $('confirm5v').checked
+    text('officialPlanHint', !info
+      ? '连接设备后将自动检测是否需要先暂存升级 Boot0，再烧录 OnlyA。'
+      : needsBoot0
+        ? `检测到设备 Boot0 v${info.boot0Version} 低于目标 v${release.boot0Version}，将自动通过临时暂存区 + Boot0Copier 升级 Boot0，再烧录 OnlyA。`
+        : `设备 Boot0 v${info.boot0Version} 已满足要求；可直接更新 OnlyA v${release.appVersion}，也可勾选下方强制刷新 Boot0。`)
+    $('btnInstallOfficial').disabled = !online || locked || !ok5v
+    $('btnWipeData').disabled = !online || locked || !ok5v
+
+    // Custom test firmware panel
+    const c = state.custom
+    show('customMeta', Boolean(c))
+    if (c) {
+      text('customFileName', c.fileName)
+      text('customKind', c.kind === 'full' ? '完整 14 KiB 镜像 (Boot0 + OnlyA)' : c.kind === 'boot0' ? '仅 Boot0 (6656 B)' : '仅 OnlyA (5632 B)')
+      text('customVers', `Boot0 ${c.boot0Version !== null ? 'v' + c.boot0Version : '—'} / ABI ${c.boot0Abi ?? '—'} / OnlyA ${c.appVersion !== null ? 'v' + c.appVersion : '—'}`)
+      text('customSha', c.sha256)
+      show('customIncludeBoot0Wrap', c.kind === 'full')
+    }
+    $('btnFlashCustom').disabled = !online || locked || !ok5v || !c
+
+    // Settings panel (OnlyA normal mode)
+    $('nameInput').disabled = !normal || locked
+    $('cfgAction').disabled = !normal || locked
+    $('cfgCmd').disabled = !normal || locked || $('cfgAction').value === '0'
+    $('cfgMaxUses').disabled = !normal || locked
+    $('btnSaveName').disabled = !normal || locked || !ok5v
+    $('btnResetName').disabled = !normal || locked || !ok5v
+    $('btnSaveCfg').disabled = !normal || locked || !ok5v
+    if (normal && info.settingsKnown) {
+      if (!$('nameInput').dataset.dirty) $('nameInput').value = info.name || ''
+      if (!$('cfgCmd').dataset.dirty) {
+        $('cfgAction').value = String(info.configAction || 0)
+        $('cfgCmd').value = info.configText || ''
+        $('cfgMaxUses').value = String(info.maxUses || 0)
       }
-      lastBeat = info.beats
     }
-
-    const known = normal && info.settingsKnown
-    show('fields', Boolean(known))
-    text('settingsHint', !normal ? '连接已确认的正常设备后，可单独修改显示名称和诊断文本。'
-      : !known ? '暂未读到设置。请刷新或重新连接后再试。'
-      : !info.configValid ? '配置损坏或尚未初始化。请重新写入诊断文本，留空也可以。'
-      : '可单独保存各项设置。完成后会自动读回，也可以通过「刷新」再次核对。')
-    if (known) {
-      const name = info.name || release.defaultName
-      const value = info.configValid ? info.config ?? '' : ''
-      if (name !== lastName) { lastName = name; $('name').value = name; cancelChange() }
-      if (value !== lastConfig) { lastConfig = value; $('config').value = value; cancelChange() }
-      text('currentName', name)
-      text('currentConfig', info.configValid ? (value || '（空）') : '（无有效配置）')
-    }
-
-    text('recover', recovery ? '查看恢复包' : info ? '切换到恢复模式' : '等待修复设备')
-    text('repairHelp', recovery ? '已连接固定恢复程序。请检查设备标识和整包版本，再继续修复。'
-      : info ? '先向当前设备请求切换模式。如果连接无响应，请断开后按提示重新接入。'
-      : '先点下方按钮，再按提示重新插拔目标设备。只连接一台待修复设备，上电后约 ' + seconds + ' 秒内选择 CH552 Recovery。')
-    text('install', recovery ? '确认修复' : '确认更新')
-    text('installHint', packageRejected ? '导入失败。请重新导入配套包，或明确选择使用内置包。'
-      : !info ? '请先连接并识别设备。'
-      : state.pending || info.role === 'trial' ? '请先完成当前设备的重新连接与试运行确认。'
-      : info.canInstall ? '本次将向设备 ' + info.id + ' 安装整包 v' + release.version + '。'
-      : info.valid && info.confirmed && info.version === release.version
-        ? '设备已确认此版本，无需重复写入。' : '当前设备不允许安装此包。请核对设备、版本和恢复状态。')
-    controls()
+    text('cfgBytes', `${$('cfgCmd').value.length} / 2032 B`)
     announce()
   }
 
-  function selectPanel(id) {
-    panel = id
-    show('repairPanel', id === 'repair')
-    show('firmware', id === 'update')
-    $('update').setAttribute('aria-expanded', String(id === 'update'))
-    $('repair').setAttribute('aria-expanded', String(id === 'repair'))
-    cancelChange()
-    resetChecks()
-    controls()
-    if (id) {
-      $(id + 'Title').focus({ preventScroll: true })
-      $(id === 'update' ? 'firmware' : 'repairPanel').scrollIntoView({ block: 'nearest' })
-    }
-  }
+  $('btnConnect').onclick = () => act(() => client.connect())
+  $('btnRefresh').onclick = () => act(() => client.refresh())
+  $('btnEnterBoot0').onclick = () => act(() => client.enterBoot0())
+  $('btnStartApp').onclick = () => act(() => client.startApp())
+  $('btnReboot').onclick = () => act(() => client.reboot())
+  $('btnDisconnect').onclick = () => client.disconnect()
 
-  function feedback(message, isError) {
-    localMessage = message
-    localError = isError
-    announce()
-    if (message) $('feedback').scrollIntoView({ block: 'nearest' })
-  }
+  $('confirm5v').onchange = () => render(state)
+  $('btnInstallOfficial').onclick = () => act(() => client.installOfficial({ forceBoot0: $('forceBoot0').checked }))
+  $('btnWipeData').onclick = () => act(() => client.wipeData())
 
-  async function perform(name, fn) {
-    if (locked()) return
-    action = name
-    resetChecks()
-    cancelChange()
-    feedback('', false)
-    controls()
-    try {
-      await fn()
-    } catch (err) {
-      feedback(err.message || '操作未完成。请重新连接并核对状态。', true)
-    } finally {
-      action = ''
-      render(state)
-      if (name !== 'package' && (state.error || state.pending || state.message)) $('feedback').scrollIntoView({ block: 'nearest' })
-    }
-  }
-
-  $('connect').onclick = () => perform('connect', () => state.pending ? client.resume() : client.connect())
-  $('start').onclick = () => {
-    if (ready() && canStart()) perform('start', () => client.start())
-  }
-  $('disconnect').onclick = async () => {
-    if (!state.pending) return perform('disconnect', () => client.disconnect())
-    try { await client.disconnect() } catch (err) { feedback(err.message, true) }
-  }
-  $('refresh').onclick = () => perform('refresh', () => client.refresh())
-  for (const id of ['update', 'repair']) {
-    $(id).onclick = () => selectPanel(panel === id ? '' : id)
-  }
-  for (const button of document.querySelectorAll('[data-close]')) {
-    button.onclick = () => {
-      const previous = panel
-      selectPanel('')
-      $(previous).focus()
-    }
-  }
-  $('recover').onclick = async () => {
-    if (state.info?.role !== 'recovery') await perform('repair', () => client.repair())
-    if (state.info?.role === 'recovery' && !state.pending) selectPanel('update')
-  }
-  for (const id of ['supply', 'single', 'settingsSupply']) $(id).onchange = controls
-  $('install').onclick = () => {
-    if (!canInstall() || !$('supply').checked || !$('single').checked || panel !== 'update') return
-    selectPanel('')
-    perform('install', () => client.install())
-  }
-
-  $('savePackage').onclick = () => perform('package', async () => {
-    await client.savePackage()
-    feedback('已请求保存离线恢复包，请检查浏览器下载记录。', false)
-  })
-  $('openPackage').onclick = () => { resetChecks(); controls(); $('packageFile').click() }
-  $('packageFile').onchange = () => {
-    const file = $('packageFile').files[0]
-    $('packageFile').value = ''
-    if (!file || locked() || state.pending) return
-    perform('package', async () => {
-      packageRejected = true
-      try {
-        await client.importPackage(file)
-        packageRejected = false
-        feedback('离线包校验通过，请核对目标设备与版本。', false)
-      } finally {
-        show('builtIn', packageRejected)
-      }
+  $('btnPickCustom').onclick = () => $('customFile').click()
+  $('customFile').onchange = () => {
+    const file = $('customFile').files[0]
+    $('customFile').value = ''
+    if (!file) return
+    act(async () => {
+      const meta = await client.inspectCustomFirmware(file)
+      feedback(`自定义固件「${meta.fileName}」头校验与双摘要通过，可开始测试烧录。`)
     })
   }
-  $('builtIn').onclick = () => {
-    client.useBuiltIn()
-    packageRejected = false
-    resetChecks()
-    feedback('已选择当前页面内置的配套恢复包。', false)
-    render(state)
-    show('builtIn', false)
-  }
+  $('btnClearCustom').onclick = () => { client.clearCustomFirmware(); feedback('已清除自定义测试固件。') }
+  $('btnFlashCustom').onclick = () => act(() => client.flashCustomFirmware({ includeBoot0: $('customIncludeBoot0').checked }))
 
-  for (const id of ['name', 'config']) $(id).oninput = () => { cancelChange(); controls() }
-  function planChange(field, value, trigger) {
-    if (!canEdit() || $(trigger).disabled) return
-    selectPanel('')
-    pendingChange = { identity, field, value, trigger }
-    text('change', '设备 ' + state.info.id + ' · ' + (field === 'name' ?
-      value ? '将显示名称改为“' + value + '”' : '将恢复默认显示名称。' :
-      '将替换诊断文本，共 ' + encoder.encode(value).length + ' 字节。'))
-    show('savePanel', true)
-    $('saveTitle').focus({ preventScroll: true })
-    $('savePanel').scrollIntoView({ block: 'nearest' })
+  $('nameInput').oninput = () => { $('nameInput').dataset.dirty = '1' }
+  $('cfgAction').onchange = () => { $('cfgCmd').dataset.dirty = '1'; render(state) }
+  $('cfgCmd').oninput = () => { $('cfgCmd').dataset.dirty = '1'; render(state) }
+  $('cfgMaxUses').oninput = () => { $('cfgCmd').dataset.dirty = '1' }
+
+  $('btnSaveName').onclick = () => act(async () => {
+    await client.saveName($('nameInput').value)
+    delete $('nameInput').dataset.dirty
+  })
+  $('btnResetName').onclick = () => act(async () => {
+    await client.saveName('')
+    delete $('nameInput').dataset.dirty
+  })
+  $('btnSaveCfg').onclick = () => act(async () => {
+    const action = Number($('cfgAction').value)
+    await client.saveConfig({
+      action,
+      format: action === 1 ? 1 : 0,
+      command: $('cfgCmd').value,
+      maxUses: Number($('cfgMaxUses').value) || 0,
+    })
+    delete $('cfgCmd').dataset.dirty
+  })
+
+  $('btnDownloadBin').onclick = () => {
+    client.downloadFullBin()
+    feedback('已导出完整 14 KiB Ch552WebHid.bin（可用于 WCHISPStudio 极端救砖）。')
   }
-  $('saveName').onclick = () => planChange('name', $('name').value.trim(), 'saveName')
-  $('defaultName').onclick = () => planChange('name', '', 'defaultName')
-  $('saveConfig').onclick = () => planChange('config', $('config').value, 'saveConfig')
-  $('cancelSettings').onclick = () => {
-    const trigger = pendingChange?.trigger
-    cancelChange()
-    if (trigger) $(trigger).focus()
+  $('btnDownloadHex').onclick = () => {
+    client.downloadFullHex()
+    feedback('已导出完整 Intel HEX 固件。')
   }
-  $('commitSettings').onclick = () => {
-    const change = pendingChange
-    if (!change || change.identity !== identity || !canEdit() || !$('settingsSupply').checked) return
-    perform('save', () => change.field === 'name' ? client.saveName(change.value) : client.saveConfig(change.value))
-  }
-  $('settings').ontoggle = () => { if (!$('settings').open) cancelChange() }
-  $('clearLog').onclick = () => {
-    lastLog = ''
-    $('log').replaceChildren()
-    text('logCount', '')
-    $('clearLog').disabled = true
-  }
-  $('clearLog').disabled = true
+  $('btnClearLog').onclick = () => { lastLog = ''; $('log').replaceChildren(); text('logCount', '') }
+
   client.subscribe(render)
-  if (document.body.dataset.repair === 'true') selectPanel('repair')
 })()

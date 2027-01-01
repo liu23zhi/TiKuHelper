@@ -46,9 +46,12 @@ func TestScriptShortAuthorizationHTTPUsesExplicitOwnerGrantOnly(t *testing.T) {
 		}
 	})
 	call := func(method, host, path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req := httptest.NewRequest(method, "https://"+host+path, strings.NewReader(body))
 		req.Host = host
 		req.Header.Set("Content-Type", "application/json")
+		if method == http.MethodGet && path == "/" {
+			req.Header.Set(service.ScriptProtocolHeader, service.ScriptProtocolV2)
+		}
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)
 		return res
@@ -73,9 +76,9 @@ func TestScriptShortAuthorizationHTTPUsesExplicitOwnerGrantOnly(t *testing.T) {
 	for range 2 {
 		res = call("GET", "a.muioi.com", "/", "")
 		if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "no-store" ||
-			!strings.Contains(res.Body.String(), service.ScriptStartHeader) || strings.Contains(res.Body.String(), "X-Script-Token") ||
+			!strings.Contains(res.Body.String(), `"protocol":2`) || !strings.Contains(res.Body.String(), service.ScriptStartHeader) || strings.Contains(res.Body.String(), "X-Script-Token") ||
 			strings.Contains(res.Body.String(), script.AccessKey) {
-			t.Fatalf("GET should only return the tokenless launcher: %d", res.Code)
+			t.Fatalf("GET should only return the tokenless v2 discovery JSON: %d %s", res.Code, res.Body.String())
 		}
 	}
 	var tickets int64
