@@ -1719,6 +1719,8 @@ test('script interaction settings apply the admin default and validate the visib
     'common.settings.windows-panel-enabled': true,
     'script.ui.panelMode': 'hold',
     'script.ui.panelShortcut': 'Ctrl+Shift+A',
+    // 当前快照显式记录空的自毁按键，表示不启用快捷键自毁。
+    'script.ui.exitShortcut': '',
     // 托管脚本默认开启深度思考，未改动开关时按开启下发。
     'cx.new.study.deepThinking': true,
   })
@@ -1747,7 +1749,8 @@ test('script interaction settings can clear a historical shortcut without changi
   scriptEditor(page).vm.$emit('ok')
   await settle()
   const result = updates[0].parameters
-  assert.equal(Object.keys(result).some(key => /self[-_]?destruct|exitShortcut/i.test(key)), false)
+  assert.equal(result['script.ui.exitShortcut'], '', 'clearing records an explicit empty value in the current schema')
+  assert.equal(Object.keys(result).some(key => key !== 'script.ui.exitShortcut' && /self[-_]?destruct|exitShortcut/i.test(key)), false)
   assert.equal(result['common.settings.windows-panel-width'], 560)
   assert.deepEqual(result.preserved, { enabled: false, count: 4 })
 })

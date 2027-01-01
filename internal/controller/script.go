@@ -709,7 +709,15 @@ func ScriptExchangeScript(c *gin.Context) {
 		delete(settings, "common.settings.tiku-adapter.key")
 		settings["common.settings.tiku-adapter.script-notify-on-denied"] = result.NotifyOnDenied
 		debugMode = settings["script.ui.debugMode"] == true
-		configValues = buildManagedScriptConfig(settings)
+		plan, planErr := service.PlanManagedScriptConfig(settings, result.OptionsSchema, result.Capabilities, debugMode)
+		if planErr != nil {
+			writeScriptError(c, planErr, "脚本配置与客户端版本不兼容")
+			return
+		}
+		for _, warning := range plan.Warnings {
+			logger.SysWarn(warning)
+		}
+		configValues = plan.Config
 	} else {
 		settings["common.settings.tiku-adapter.key"] = result.ActivationToken
 	}
@@ -802,42 +810,13 @@ func stripManagedScriptReservedShortcuts(settings map[string]any) {
 }
 
 func buildManagedScriptConfig(settings map[string]any) map[string]any {
-	stripManagedScriptReservedShortcuts(settings)
 	debugMode := settings["script.ui.debugMode"] == true
-	// 面板显示模式为“按住显示”时，客户端仍要先挂上面板（再由按键决定可见性），
-	// 否则显示面板按键永远没有可显示的对象。存量脚本里可能还存着旧的
-	// windows-panel-enabled=false，这里按面板模式统一覆盖，避免下层设置把顶层 panel 顶掉。
-	panelEnabled := false
-	if mode, ok := settings["script.ui.panelMode"].(string); ok {
-		panelEnabled = mode == "hold" || mode == "always"
-		settings["common.settings.windows-panel-enabled"] = panelEnabled
+	plan, err := service.PlanManagedScriptConfig(settings, 0, service.ScriptReleaseCapabilities{}, debugMode)
+	if err != nil {
+		// Legacy planning is best-effort and never rejects stored data.
+		return map[string]any{"settings": settings, "silentScenario": true}
 	}
-	config := map[string]any{
-		"settings":            settings,
-		"silentScenario":      true,
-		"scanMode":            "fallback-all",
-		"clientFirst":         true,
-		"executionMode":       "memory",
-		"noDiskWrite":         true,
-		"retainData":          false,
-		"logFileEnabled":      false,
-		"quiet":               true,
-		"panel":               panelEnabled,
-		"selfDestructKeys":    []string{"Ctrl+Alt+Shift+E", "F8"},
-		"selfDestructConfirm": false,
-		"answerMode":          "manual",
-		"answerKey":           "Ctrl+Alt+Shift+S",
-		"answerThreads":       1,
-		"showAnswerDialog":    false,
-		"noDiagnose":          true,
-		"noScanCache":         true,
-	}
-	if debugMode {
-		config["debugMode"] = true
-		config["quiet"] = false
-		config["captureConsole"] = true
-	}
-	return config
+	return plan.Config
 }
 
 // ScriptBinaryDownload serves the executable only after validating the
@@ -1230,6 +1209,15 @@ func serveScriptEXE(c *gin.Context, version entity.ScriptVersion) {
 func writeScriptError(c *gin.Context, err error, fallback string) {
 	status, message := http.StatusInternalServerError, fallback
 	switch {
+	case errors.Is(err, service.ErrScriptParametersIncompatible):
+		c.JSON(http.StatusConflict, gin.H{"code": "SCRIPT_PARAMETERS_INCOMPATIBLE", "message": service.ErrScriptParametersIncompatible.Error()})
+		return
+	case errors.Is(err, service.ErrScriptParameterCapability):
+		c.JSON(http.StatusConflict, gin.H{"code": "SCRIPT_EXE_CAPABILITY_REQUIRED", "message": "当前 EXE 版本不支持所选脚本交互设置，请联系管理员上传新版 EXE。"})
+		return
+	case errors.Is(err, service.ErrScriptManifestInvalid):
+		c.JSON(http.StatusBadRequest, gin.H{"code": "SCRIPT_MANIFEST_INVALID", "message": err.Error()})
+		return
 	case errors.Is(err, service.ErrScriptAgreementRequired):
 		c.JSON(http.StatusForbidden, gin.H{"code": "SCRIPT_AGREEMENT_REQUIRED", "message": "此脚本没有签收记录，请重新创建并签收用户协议。"})
 		return

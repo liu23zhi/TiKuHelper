@@ -144,6 +144,7 @@ type CreateUserScriptInput struct {
 	// fingerprint to replay receipts written for older clients.
 	UseCurrentRelease     bool                  `json:"-"`
 	Parameters            map[string]any        `json:"parameters"`
+	ParametersSchema      int                   `json:"parametersSchema"`
 	Description           string                `json:"description"`
 	BaseDomain            string                `json:"baseDomain"`
 	Scheme                string                `json:"scheme"`
@@ -193,6 +194,7 @@ type UpdateUserScriptInput struct {
 	Instruction           string         `json:"instruction"`
 	Command               string         `json:"command"`
 	Parameters            map[string]any `json:"parameters"`
+	ParametersSchema      int            `json:"parametersSchema"`
 	PresetParams          map[string]any `json:"presetParams"`
 	Description           *string        `json:"description"`
 	BaseDomain            string         `json:"baseDomain"`
@@ -254,22 +256,25 @@ type ScriptExchangeGrant struct {
 }
 
 type ScriptExchangeResult struct {
-	ScriptID            int32          `json:"scriptId"`
-	Name                string         `json:"name"`
-	Instruction         string         `json:"instruction"`
-	Parameters          map[string]any `json:"parameters"`
-	Version             string         `json:"version"`
-	Filename            string         `json:"filename"`
-	DownloadURL         string         `json:"downloadUrl"`
-	ActivationToken     string         `json:"activationToken"`
-	ActivationExpiresAt time.Time      `json:"activationExpiresAt"`
-	CommandURL          string         `json:"commandUrl"`
-	BootstrapURL        string         `json:"bootstrapUrl"`
-	LaunchOrigin        string         `json:"-"`
-	ExecutableSHA256    string         `json:"-"`
-	BillingMode         string         `json:"-"`
-	NotifyOnDenied      bool           `json:"-"`
-	HTAHTTP             bool           `json:"-"`
+	ScriptID            int32                     `json:"scriptId"`
+	Name                string                    `json:"name"`
+	Instruction         string                    `json:"instruction"`
+	Parameters          map[string]any            `json:"parameters"`
+	VersionID           int32                     `json:"-"`
+	OptionsSchema       int                       `json:"-"`
+	Capabilities        ScriptReleaseCapabilities `json:"-"`
+	Version             string                    `json:"version"`
+	Filename            string                    `json:"filename"`
+	DownloadURL         string                    `json:"downloadUrl"`
+	ActivationToken     string                    `json:"activationToken"`
+	ActivationExpiresAt time.Time                 `json:"activationExpiresAt"`
+	CommandURL          string                    `json:"commandUrl"`
+	BootstrapURL        string                    `json:"bootstrapUrl"`
+	LaunchOrigin        string                    `json:"-"`
+	ExecutableSHA256    string                    `json:"-"`
+	BillingMode         string                    `json:"-"`
+	NotifyOnDenied      bool                      `json:"-"`
+	HTAHTTP             bool                      `json:"-"`
 }
 
 const scriptVersionListColumns = "sv.id, sv.version, sv.filename, sv.sha256, sv.size_bytes, sv.is_current, sv.native_lease_protocol, sv.created_by, sv.created_at"
@@ -339,6 +344,14 @@ func lockScriptVersionForCreation(tx *gorm.DB) error {
 }
 
 func UploadScriptVersionWithDB(db *gorm.DB, admin entity.User, version, filename string, data []byte, nativeLease ...bool) (entity.ScriptVersion, error) {
+	native := len(nativeLease) == 1 && nativeLease[0]
+	return UploadScriptVersionWithManifestWithDB(db, admin, version, filename, data, native, nil)
+}
+
+// UploadScriptVersionWithManifestWithDB stores an immutable executable release
+// and, when supplied for a native release, the build-generated parameter
+// capability manifest whose digest must match this exact executable.
+func UploadScriptVersionWithManifestWithDB(db *gorm.DB, admin entity.User, version, filename string, data []byte, native bool, manifestData []byte) (entity.ScriptVersion, error) {
 	if !isAdminUser(admin) {
 		return entity.ScriptVersion{}, ErrScriptForbidden
 	}
@@ -347,13 +360,78 @@ func UploadScriptVersionWithDB(db *gorm.DB, admin entity.User, version, filename
 		return entity.ScriptVersion{}, ErrScriptVersionInvalid
 	}
 	sum := sha256.Sum256(data)
-	native := len(nativeLease) == 1 && nativeLease[0]
-	upload := entity.ScriptVersion{Version: version, Filename: safeScriptFilename(filename), SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(data)), IsCurrent: true, NativeLeaseProtocol: native, CreatedBy: admin.ID}
+	exeSHA := hex.EncodeToString(sum[:])
+	optionsSchema := 0
+	capabilitiesJSON := ""
+	capabilitiesSHA := ""
+	var capabilities ScriptReleaseCapabilities
+	if native && len(manifestData) == 0 {
+		embedded, found, extractErr := extractEmbeddedScriptOptionsManifest(data)
+		if extractErr != nil {
+			return entity.ScriptVersion{}, fmt.Errorf("%w：%v", ErrScriptManifestInvalid, extractErr)
+		}
+		if found {
+			manifestData = embedded
+		}
+	}
+	if native && len(manifestData) > 0 {
+		parsed, digest, err := ParseScriptOptionsManifest(manifestData, exeSHA)
+		if err != nil {
+			return entity.ScriptVersion{}, err
+		}
+		rawCapabilities, err := json.Marshal(parsed)
+		if err != nil {
+			return entity.ScriptVersion{}, err
+		}
+		capabilities = parsed
+		optionsSchema = parsed.SnapshotSchema
+		capabilitiesJSON = string(rawCapabilities)
+		capabilitiesSHA = digest
+	}
+	upload := entity.ScriptVersion{Version: version, Filename: safeScriptFilename(filename), SHA256: exeSHA, SizeBytes: int64(len(data)), IsCurrent: true, NativeLeaseProtocol: native, OptionsSchema: optionsSchema, CapabilitiesJSON: capabilitiesJSON, CapabilitiesSHA256: capabilitiesSHA, CreatedBy: admin.ID}
 	result := upload
 	result.Data = append([]byte(nil), data...)
 	err := db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
 		if err := lockScriptVersionPublication(tx); err != nil {
 			return err
+		}
+		// The release switch is all-or-nothing. Refuse to move scripts whose
+		// schema-1 interaction snapshot the new executable cannot represent;
+		// otherwise a successful publish would silently discard their intent.
+		var affected []struct {
+			ID               int32
+			Parameters       string
+			ParametersSchema int
+		}
+		affectedQuery := tx.Model(&entity.UserScript{}).Select("id, parameters, parameters_schema").Where("deleted_at IS NULL")
+		if native {
+			affectedQuery = affectedQuery.Where("billing_mode IN ?", []string{entity.ScriptBillingModeEscrow, entity.ScriptBillingModeActivation})
+		} else {
+			affectedQuery = affectedQuery.Where("billing_mode = ?", "")
+		}
+		if err := affectedQuery.Find(&affected).Error; err != nil {
+			return err
+		}
+		if native {
+			incompatible := 0
+			for _, item := range affected {
+				if item.ParametersSchema != ScriptParametersSchemaCurrent {
+					continue
+				}
+				var parameters map[string]any
+				if strings.TrimSpace(item.Parameters) != "" {
+					if err := json.Unmarshal([]byte(item.Parameters), &parameters); err != nil {
+						incompatible++
+						continue
+					}
+				}
+				if err := ValidateScriptParametersForRelease(parameters, item.ParametersSchema, capabilities); err != nil {
+					incompatible++
+				}
+			}
+			if incompatible > 0 {
+				return fmt.Errorf("%w：新版 EXE 不支持 %d 个已有脚本的参数配置，发布已取消", ErrScriptParametersIncompatible, incompatible)
+			}
 		}
 		if err := tx.Model(&entity.ScriptVersion{}).
 			Where("is_current = ? AND native_lease_protocol = ?", true, native).
@@ -436,6 +514,18 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 	if rawParameterValues == nil {
 		rawParameterValues = input.PresetParams
 	}
+	parametersSchema := 0
+	if input.ParametersSchema != 0 {
+		if input.ParametersSchema != ScriptParametersSchemaCurrent {
+			return ScriptListItem{}, scriptParameterError("脚本交互设置版本不受支持，请刷新页面后重试。")
+		}
+		normalized, err := NormalizeScriptInteractionParameters(rawParameterValues)
+		if err != nil {
+			return ScriptListItem{}, err
+		}
+		rawParameterValues = normalized
+		parametersSchema = ScriptParametersSchemaCurrent
+	}
 	parameterValues := sanitizeScriptParametersForOperator(operator, rawParameterValues, "")
 	parameters, err := json.Marshal(parameterValues)
 	if err != nil {
@@ -512,6 +602,17 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		if mode != "" && !version.NativeLeaseProtocol {
 			return ErrScriptNativeVersionRequired
 		}
+		if parametersSchema == ScriptParametersSchemaCurrent {
+			var capabilities ScriptReleaseCapabilities
+			if version.OptionsSchema == ScriptParametersSchemaCurrent && strings.TrimSpace(version.CapabilitiesJSON) != "" {
+				if err := json.Unmarshal([]byte(version.CapabilitiesJSON), &capabilities); err != nil {
+					return fmt.Errorf("%w：发布能力清单损坏", ErrScriptParameterCapability)
+				}
+			}
+			if err := ValidateScriptParametersForRelease(parameterValues, parametersSchema, capabilities); err != nil {
+				return err
+			}
+		}
 		var locator *string
 		var useWildcard bool
 		launcherScheme := normalizeScriptScheme(input.Scheme)
@@ -561,7 +662,7 @@ func CreateUserScriptWithDB(db *gorm.DB, operator entity.User, input CreateUserS
 		if err != nil {
 			return err
 		}
-		script := entity.UserScript{LongAddressID: linkID, UserID: user.ID, VersionID: version.ID, Name: name, Parameters: string(parameters), Description: strings.TrimSpace(input.Description), BaseDomain: baseDomain, Scheme: normalizeScriptScheme(input.Scheme), UseWildcardDomain: useWildcard, LauncherLocator: locator, LauncherBearerEnabled: locator != nil, Enabled: true, BillingEnabled: true, UseTikuPrice: true, AnswerPriceMultiplier: util.RoundMoney(multiplier), AnswerPrice: util.RoundMoney(input.AnswerPrice), ShortCode: shortCode, AccessKey: key, ReservedFee: ScriptReservationFee}
+		script := entity.UserScript{LongAddressID: linkID, UserID: user.ID, VersionID: version.ID, Name: name, Parameters: string(parameters), ParametersSchema: parametersSchema, Description: strings.TrimSpace(input.Description), BaseDomain: baseDomain, Scheme: normalizeScriptScheme(input.Scheme), UseWildcardDomain: useWildcard, LauncherLocator: locator, LauncherBearerEnabled: locator != nil, Enabled: true, BillingEnabled: true, UseTikuPrice: true, AnswerPriceMultiplier: util.RoundMoney(multiplier), AnswerPrice: util.RoundMoney(input.AnswerPrice), ShortCode: shortCode, AccessKey: key, ReservedFee: ScriptReservationFee}
 		if !*authorizationSettings.AllowFullNeverExpire {
 			expires := time.Now().Add(24 * time.Hour)
 			script.LauncherExpiresAt = &expires
@@ -974,12 +1075,40 @@ func UpdateUserScriptWithDB(db *gorm.DB, operator entity.User, scriptID int32, i
 			parameterValues = input.PresetParams
 		}
 		if parameterValues != nil {
+			parametersSchema := 0
+			if input.ParametersSchema != 0 {
+				if input.ParametersSchema != ScriptParametersSchemaCurrent {
+					return scriptParameterError("脚本交互设置版本不受支持，请刷新页面后重试。")
+				}
+				normalized, err := NormalizeScriptInteractionParameters(parameterValues)
+				if err != nil {
+					return err
+				}
+				parameterValues = normalized
+				parametersSchema = ScriptParametersSchemaCurrent
+			}
 			sanitized := sanitizeScriptParametersForOperator(operator, parameterValues, script.Parameters)
+			if parametersSchema == ScriptParametersSchemaCurrent {
+				var version entity.ScriptVersion
+				if err := tx.Select("id", "options_schema", "capabilities_json").First(&version, script.VersionID).Error; err != nil {
+					return ErrScriptVersionNotFound
+				}
+				var capabilities ScriptReleaseCapabilities
+				if version.OptionsSchema == ScriptParametersSchemaCurrent && strings.TrimSpace(version.CapabilitiesJSON) != "" {
+					if err := json.Unmarshal([]byte(version.CapabilitiesJSON), &capabilities); err != nil {
+						return fmt.Errorf("%w：发布能力清单损坏", ErrScriptParameterCapability)
+					}
+				}
+				if err := ValidateScriptParametersForRelease(sanitized, parametersSchema, capabilities); err != nil {
+					return err
+				}
+			}
 			raw, err := json.Marshal(sanitized)
 			if err != nil {
 				return err
 			}
 			updates["parameters"] = string(raw)
+			updates["parameters_schema"] = parametersSchema
 		}
 		if input.Enabled != nil {
 			updates["enabled"] = *input.Enabled
@@ -1266,7 +1395,7 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 		var version entity.ScriptVersion
 		// The exchange response only needs release metadata. Avoid loading a
 		// potentially 64 MiB executable into memory before the actual download.
-		if err := tx.Select("id", "version", "filename", "sha256", "native_lease_protocol").First(&version, versionID).Error; err != nil {
+		if err := tx.Select("id", "version", "filename", "sha256", "native_lease_protocol", "options_schema", "capabilities_json").First(&version, versionID).Error; err != nil {
 			return ErrScriptTokenInvalid
 		}
 		if script.BillingMode != "" && !version.NativeLeaseProtocol {
@@ -1293,6 +1422,17 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 		}
 		if parameters == nil {
 			parameters = map[string]any{}
+		}
+		capabilities := ScriptReleaseCapabilities{}
+		if script.BillingMode != "" {
+			if version.OptionsSchema == ScriptParametersSchemaCurrent && strings.TrimSpace(version.CapabilitiesJSON) != "" {
+				if err := json.Unmarshal([]byte(version.CapabilitiesJSON), &capabilities); err != nil {
+					return fmt.Errorf("%w：发布能力清单损坏", ErrScriptParametersIncompatible)
+				}
+			}
+			if err := ValidateScriptParametersForRelease(parameters, script.ParametersSchema, capabilities); err != nil {
+				return fmt.Errorf("%w：%v", ErrScriptParametersIncompatible, err)
+			}
 		}
 		activationToken, err := randomScriptSecret(24)
 		if err != nil {
@@ -1328,7 +1468,7 @@ func exchangeScriptTokenWithDB(db *gorm.DB, shortCode, token string, plainPublic
 			return err
 		}
 		cleanShortCode := strings.TrimSpace(script.ShortCode)
-		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + cleanShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + cleanShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied, HTAHTTP: grant.HTAHTTP}
+		result = ScriptExchangeResult{ScriptID: script.ID, Name: script.Name, Instruction: commandURL, Parameters: parameters, VersionID: version.ID, OptionsSchema: script.ParametersSchema, Capabilities: capabilities, Version: version.Version, Filename: version.Filename, DownloadURL: "/api/script-command/" + cleanShortCode + "/file", ActivationToken: activationToken, ActivationExpiresAt: activationExpiresAt, CommandURL: commandURL, BootstrapURL: "/api/script-command/" + cleanShortCode + "/bootstrap", LaunchOrigin: launchOrigin, ExecutableSHA256: version.SHA256, BillingMode: script.BillingMode, NotifyOnDenied: script.NotifyOnDenied, HTAHTTP: grant.HTAHTTP}
 		return nil
 	})
 	return result, err
