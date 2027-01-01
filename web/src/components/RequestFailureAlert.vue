@@ -2,7 +2,7 @@
   <section v-for="entry in entries" :key="entry.serial" class="request-failure" role="alert" aria-live="polite" :data-failure-kind="entry.view.kind">
     <a-alert type="error" show-icon :message="entry.view.title" :closable="closable" @close="dismiss(entry)">
       <template #description>
-        <p v-if="message && message !== entry.view.title">{{ message }}</p>
+        <p v-if="message && message !== entry.view.title && message !== entry.view.description">{{ message }}</p>
         <p>{{ entry.view.description }}</p>
       </template>
     </a-alert>

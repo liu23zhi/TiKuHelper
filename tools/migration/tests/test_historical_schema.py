@@ -55,6 +55,19 @@ class HistoricalSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "short_entry_disabled"):
             source_plan(self.db)
 
+    def test_only_missing_run_log_progress_is_compatible(self):
+        self.db.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
+        self.assertEqual(source_plan(self.db).report()["defaultedColumns"], ["client_run_logs.in_progress"])
+        for definition in ("text NOT NULL DEFAULT false", "numeric DEFAULT false", "numeric NOT NULL DEFAULT true"):
+            with self.subTest(definition=definition):
+                self.db.run(f"ALTER TABLE client_run_logs ADD COLUMN in_progress {definition}")
+                with self.assertRaisesRegex(Blocked, "client_run_logs.in_progress"):
+                    source_plan(self.db)
+                self.db.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
+        self.db.run("ALTER TABLE client_run_logs DROP COLUMN truncated")
+        with self.assertRaisesRegex(Blocked, "client_run_logs.truncated 缺列"):
+            source_plan(self.db)
+
     def test_target_cannot_drop_source_tables_or_skip_indexes(self):
         from migration.adapters.catalog import OUTBOX_TABLE
         from migration.outbox import create_queue, install_outbox

@@ -410,6 +410,6 @@ watch(selectedIds, ids => {
 @media (max-width: 680px) {
   .task-table th, .task-table td { padding: 8px 7px; }
   .task-time { min-width: 150px; }
-  .task-table { min-width: 720px; }
+  .task-table:has(.task-time) { min-width: 720px; }
 }
 </style>

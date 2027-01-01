@@ -83,6 +83,30 @@ afterEach(async () => {
 test('DF01 actual Antd Enter admits desktop navigation and focuses main after the new leaf renders', async () => {
   const state = await app(); await activate(state, 'user-usage', 'Enter'); await admittedMain(state, '/user-usage'); witness('actual-Antd-Enter', state)
 })
+test('admin group titles are keyboard controls and closed groups retire their links from Tab order', async () => {
+  const state = await app()
+  for (const href of ['/profile', '/component']) {
+    const link = navNode(state).querySelector(`a[href="${href}"]`)
+    const toggle = link.closest('.ant-menu-submenu').querySelector('.ant-menu-submenu-title button')
+    assert.ok(toggle)
+    assert.equal(toggle.tabIndex, 0)
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    toggle.focus()
+    toggle.click()
+    await settle()
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+    assert.equal(link.tabIndex, -1)
+    assert.equal(visible(link), false)
+    assert.equal(document.activeElement, toggle)
+    toggle.click()
+    await settle()
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true')
+    assert.equal(link.tabIndex, 0)
+    assert.equal(visible(link), true)
+  }
+  assert.equal(state.pushes.length, 0)
+  assertHighlight(state)
+})
 test('DF02 native redirected desktop navigation focuses actual destination main, not requested leaf', async () => {
   const state = await app({ redirect: true }); await activate(state, 'user-usage'); await admittedMain(state, '/component'); witness('redirect', state)
 })

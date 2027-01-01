@@ -288,3 +288,43 @@ test('column settings popover adapts placement to viewport space and supports HT
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: prevInnerHeight })
   }
 })
+
+test('open column settings fit a shorter viewport and keyboard users can enter and dismiss the panel', async () => {
+  const previousHeight = window.innerHeight
+  try {
+    window.innerHeight = 840
+    const w = mount(Component, {
+      attachTo: document.body,
+      props: { options: [{ key: 'name', label: '名称' }], contextKey: '708:admin' },
+    })
+    wrappers.push(w)
+    const trigger = w.get('button[aria-label="列设置"]')
+    trigger.element.getBoundingClientRect = () => ({ top: 160, bottom: 196, left: 120, right: 216, width: 96, height: 36 })
+    trigger.element.focus()
+    await trigger.trigger('click')
+    await flushPromises()
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const panel = document.getElementById(trigger.attributes('aria-controls'))
+    assert.ok(panel)
+    assert.equal(w.vm.popoverPlacement, 'bottomRight')
+    assert.ok(parseFloat(panel.style.maxHeight) > 200)
+
+    window.innerHeight = 320
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    assert.equal(w.vm.popoverPlacement, 'topRight')
+    assert.ok(parseFloat(panel.style.maxHeight) > 0 && parseFloat(panel.style.maxHeight) + 48 <= 160)
+
+    await trigger.trigger('keydown', { key: 'Tab' })
+    assert.equal(document.activeElement, panel.querySelector('button:enabled'))
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    assert.equal(trigger.attributes('aria-expanded'), 'false')
+    assert.equal(document.activeElement, trigger.element)
+    window.innerHeight = previousHeight
+    window.dispatchEvent(new Event('resize'))
+    assert.equal(w.vm.popoverPlacement, 'topRight', 'closed panels retire their resize listener')
+  } finally {
+    window.innerHeight = previousHeight
+  }
+})

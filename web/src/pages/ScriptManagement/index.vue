@@ -77,9 +77,11 @@
         </a-form-item>
       </a-form>
       <p v-if="adminInteractionError" role="alert" class="hint">{{ adminInteractionError }}</p>
-      <a-button v-if="adminInteractionError && !adminInteractionSaved" :onClick="pageEntry.bind(loadAdminInteraction)">重试读取</a-button>
-      <a-button data-script-admin-answer-save type="primary" :loading="adminInteractionBusy"
-        :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
+      <div class="section-actions interaction-actions">
+        <a-button v-if="adminInteractionError && !adminInteractionSaved" :onClick="pageEntry.bind(loadAdminInteraction)">重试读取</a-button>
+        <a-button data-script-admin-answer-save type="primary" :loading="adminInteractionBusy"
+          :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
+      </div>
     </ConsolePanel>
 
     <!-- 诉求 ③：管理员的动作是「上传新版本 EXE」，不是「新建脚本」。
@@ -113,6 +115,7 @@
           <a-table
             v-if="versionReadState !== 'error'"
             :columns="uploadRecordColumns"
+            :scroll="{ x: sumTableColumnWidths(uploadRecordColumns) }"
             :data-source="versionReadState === 'ready' ? uploadRecordRows : []"
             :loading="versionReadState === 'loading'"
             :pagination="{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }"
@@ -832,7 +835,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { Collapse as ACollapse, CollapsePanel as ACollapsePanel, message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
@@ -1123,10 +1126,10 @@ const currentNativeVersion = computed(() => nativeVersions.value.find((item) => 
 const visibleUploads = computed(() => nativeVersions.value.filter(item => item.uploadHistoryHidden !== true && !removedUploadIds.has(item.id)))
 const previousNativeVersions = computed(() => visibleUploads.value.filter((item) => item.isCurrent === false).slice(0, 2))
 const uploadRecordColumns = [
-  { title: '版本号', dataIndex: 'version' },
-  { title: '上传时间', dataIndex: 'uploadedAt' },
-  { title: '上传用户', dataIndex: 'uploader' },
-  { title: '操作', key: 'operation' },
+  { title: '版本号', dataIndex: 'version', width: 130 },
+  { title: '上传时间', dataIndex: 'uploadedAt', width: 170 },
+  { title: '上传用户', dataIndex: 'uploader', width: 180 },
+  { title: '操作', key: 'operation', width: 72 },
 ]
 const uploadRecordRows = computed(() => visibleUploads.value.map(release => ({
   id: release.id,
@@ -2713,10 +2716,12 @@ onBeforeUnmount(() => {
 .editor-agreement-consent input[type='checkbox'] { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: var(--console-primary); cursor: pointer; }
 .editor-save-error { margin-top: 4px; }
 .script-page-heading { margin-block-end: 8px; }
+.script-admin-tab-stack { display: flex; flex-direction: column; gap: var(--section-gap); min-width: 0; }
+.script-admin-tab-stack > :is(.page-alert, .hint) { margin: 0; }
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
-.upload-history { margin-block-start: 8px; }
-.exe-upload-records { margin-block-start: 8px; }
+.hint + .interaction-actions, .upload-history, .exe-upload-records,
+.exe-upload-records :deep(.ant-table-wrapper) { margin-block-start: 8px; }
 .exe-upload-records :deep(.ant-table-cell) { overflow-wrap: anywhere; }
 .upload-result { max-width: 100%; overflow-wrap: anywhere; }
 .domain-settings-actions { margin-top: 12px; }
@@ -2761,5 +2766,10 @@ onBeforeUnmount(() => {
 .switch-description { margin-left: 10px; color: var(--console-muted); }
 .billing-panel, .preview-panel { margin-top: 16px; }
 .command-preview { display: flex; align-items: flex-start; gap: 12px; padding: 12px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-surface-muted, #f8faf9); }
-@media (max-width: 700px) { .form-grid, .authorization-window-fields, .editor-hero-row, .editor-choice-grid--2, .editor-choice-grid--3, .editor-field-grid, .editor-mode-cards, .editor-policy-strip, .editor-runtime-row { grid-template-columns: 1fr; } .editor-activation-redeem-row { flex-direction: column; align-items: stretch; } .command-preview { flex-direction: column; } }
+@media (max-width: 700px) {
+  .form-grid, .authorization-window-fields, .editor-hero-row, .editor-choice-grid--2, .editor-choice-grid--3,
+  .editor-field-grid, .editor-mode-cards, .editor-policy-strip, .editor-runtime-row { grid-template-columns: minmax(0, 1fr); }
+  .editor-activation-redeem-row { flex-direction: column; align-items: stretch; }
+  .command-preview { flex-direction: column; }
+}
 </style>

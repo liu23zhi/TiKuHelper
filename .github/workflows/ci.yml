@@ -12,7 +12,7 @@ on:
         type: boolean
         default: true
       upload_docker_archive:
-        description: '导出并上传 Docker 镜像 tar 归档（体积数百 MB，常规 push/PR 默认关闭）'
+        description: '导出并上传 Docker 镜像压缩归档（保留 1 天，常规 push/PR 默认关闭）'
         type: boolean
         default: false
 
@@ -49,20 +49,34 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # 与八个交叉编译目标使用同一次 Node 26 构建。检查源码的作业另行并行。
-      - name: 配置 Node.js 环境
+      # 后端和交叉编译优先复用本次 Node 26 构建，产物不可用时在各自的检出目录重建。
+      - &consumer-node
+        name: 配置 Node.js 环境
         uses: actions/setup-node@v7
         with:
           node-version: '26.x'
           package-manager-cache: false
 
-      - name: 下载本次前端构建产物
+      - &download-frontend
+        name: 下载本次前端构建产物
+        id: download_frontend
+        if: needs.frontend.outputs.artifact-url != ''
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: 前端构建产物-${{ github.sha }}
           path: web/dist
 
-      - name: 同步前端产物到 embed 目录
+      - &ensure-frontend
+        name: 核对前端产物，必要时从源码重建
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download_frontend.outcome }}
+          EXPECTED_HASH: ${{ needs.frontend.outputs.dist-hash }}
+          DOWNLOADED_HASH: ${{ hashFiles('web/dist/**') }}
+        run: bash scripts/ci/ensure-frontend.sh
+
+      - &embed-frontend
+        name: 同步前端产物到 embed 目录
         shell: pwsh
         run: ./scripts/prepare-web-dist.ps1 -SkipBuild -Json
 
@@ -123,13 +137,18 @@ jobs:
 
       - name: 上传后端构建产物
         id: upload
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_binaries }}
+        if: &upload-binaries ${{ github.event_name == 'workflow_dispatch' && inputs.upload_binaries }}
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: 后端构建产物-${{ github.sha }}
           path: dist/tiku-adapter
           if-no-files-found: error
           retention-days: 2
+
+      - name: 提示后端构建产物上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::后端构建产物上传失败，本次没有对应的下载链接。"
 
       - name: 执行 Go 静态检查
         run: go vet ./...
@@ -179,7 +198,9 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       - name: 上传覆盖率产物
+        id: upload_coverage
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: Go覆盖率-${{ github.sha }}
@@ -188,6 +209,10 @@ jobs:
             coverage-test.log
           if-no-files-found: warn
           retention-days: 1
+
+      - name: 提示覆盖率产物上传失败
+        if: ${{ !cancelled() && steps.upload_coverage.outcome == 'failure' }}
+        run: echo "::warning::覆盖率产物上传失败，本次没有对应的下载链接。"
 
   python:
     name: Python 工具测试
@@ -269,17 +294,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # 前端只由 frontend 作业构建一次，这里复用它的 artifact，
-      # 避免 8 个矩阵各自 npm ci + npm run build（那是 8×几分钟）。
-      - name: 下载前端构建产物
-        uses: actions/download-artifact@v8
-        with:
-          name: 前端构建产物-${{ github.sha }}
-          path: web/dist
-
-      - name: 同步前端产物到 embed 目录
-        shell: pwsh
-        run: ./scripts/prepare-web-dist.ps1 -SkipBuild -Json
+      - *consumer-node
+      - *download-frontend
+      - *ensure-frontend
+      - *embed-frontend
 
       # 编译前**自证**产物已就位。这一步是必要的：go:embed 缺文件时
       # go build 依然 exit 0（只是 embed 到空目录），失败会被推迟到运行时。
@@ -315,6 +333,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       artifact-url: ${{ steps.upload.outputs.artifact-url }}
+      dist-hash: ${{ steps.verify_frontend.outputs.dist-hash }}
     defaults: &web-defaults
       run:
         shell: bash
@@ -342,17 +361,27 @@ jobs:
         env:
           VUE_APP_SOURCE_REVISION: ${{ github.sha }}
         run: npm run build
-      - name: 核对前端源码提交号
-        run: grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
+      - name: 核对前端源码提交号并记录产物摘要
+        id: verify_frontend
+        env:
+          DIST_HASH: ${{ hashFiles('web/dist/**') }}
+        run: |
+          grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
+          echo "dist-hash=$DIST_HASH" >> "$GITHUB_OUTPUT"
 
       - name: 上传前端构建产物
         id: upload
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: 前端构建产物-${{ github.sha }}
           path: web/dist
           if-no-files-found: error
           retention-days: 1
+
+      - name: 提示前端构建产物上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::前端构建产物上传失败，本次没有对应的下载链接。"
 
   web-checks:
     name: Vue 前端检查
@@ -437,18 +466,27 @@ jobs:
           node --test test/deployment-nginx.test.mjs
 
       - name: 导出 Docker 镜像归档
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_docker_archive }}
-        run: docker save -o "$RUNNER_TEMP/tiku-adapter-ci.tar" "tiku-adapter:ci-${GITHUB_SHA}"
+        if: &archive-docker ${{ github.event_name == 'workflow_dispatch' && inputs.upload_docker_archive }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker save "tiku-adapter:ci-${GITHUB_SHA}" | gzip -1 > "$RUNNER_TEMP/tiku-adapter-ci.tar.gz"
 
       - name: 上传 Docker 镜像归档
+        if: *archive-docker
         id: upload
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_docker_archive }}
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: Docker 镜像构建产物-${{ github.sha }}
-          path: ${{ runner.temp }}/tiku-adapter-ci.tar
+          path: ${{ runner.temp }}/tiku-adapter-ci.tar.gz
           if-no-files-found: error
+          compression-level: 0
           retention-days: 1
+
+      - name: 提示 Docker 镜像归档上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::Docker 镜像归档上传失败，本次没有对应的下载链接。"
 
       - name: 输出 Docker 镜像构建摘要
         if: always()
@@ -458,6 +496,7 @@ jobs:
           IMAGE_TAG: tiku-adapter:ci-${{ github.sha }}
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
           IMAGE_ID: ${{ steps.build.outputs.imageid }}
+          ARCHIVE_REQUESTED: *archive-docker
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -474,16 +513,16 @@ jobs:
             echo
             echo '| 项目 | 内容 |'
             echo '| --- | --- |'
-            printf '| 构建结果 | %s |\n' "$BUILD_RESULT"
+            printf '| 作业结果 | %s |\n' "$BUILD_RESULT"
             printf '| 镜像标签 | `%s` |\n' "$IMAGE_TAG"
             printf '| 镜像摘要 | `%s` |\n' "${IMAGE_DIGEST:-未生成}"
             printf '| 镜像 ID | `%s` |\n' "${IMAGE_ID:-未生成}"
             printf '| 代码提交 | `%s` |\n' "$COMMIT_SHA"
             echo
-            if [[ -n "$ARTIFACT_URL" ]]; then
-              printf '[下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入，保留 1 天）\n' "$ARTIFACT_URL"
-            elif [[ "$BUILD_STATUS" == success ]]; then
-              echo '常规 CI 已完成镜像构建、脱机工具与网关实测，默认不上传数百 MB 的 Docker tar 归档以节省存储配额（需下载时请在手动触发中勾选 `upload_docker_archive`）。'
+            if [[ "$ARCHIVE_REQUESTED" != true ]]; then
+              echo '本次未请求 Docker 镜像归档。'
+            elif [[ -n "$ARTIFACT_URL" ]]; then
+              printf '[下载 Docker 镜像归档](%s)（解开 ZIP 后运行 `docker load -i tiku-adapter-ci.tar.gz`）\n' "$ARTIFACT_URL"
             else
               echo 'Docker 镜像归档未生成或上传失败。'
             fi
@@ -600,13 +639,19 @@ jobs:
           if ($head[0] -ne 0x4D -or $head[1] -ne 0x5A) { throw "产物不是 PE 文件（期望 MZ 头）" }
 
       - name: 上传 Windows 原生构建的 userexam-crypto.exe
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_binaries }}
+        id: upload
+        if: *upload-binaries
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: userexam-crypto-exe-${{ github.sha }}
           path: tools/userexam-crypto/dist/userexam-crypto.exe
           if-no-files-found: error
           retention-days: 2
+
+      - name: 提示 Windows 产物上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::userexam-crypto.exe 上传失败，本次没有对应的下载链接。"
 
   # SQLite → MariaDB 迁移链路与「真实数据库」迁移测试。
   #
@@ -874,7 +919,9 @@ jobs:
             2>&1 | tee maria-display-width.log
 
       - name: 上传 MariaDB 测试日志
+        id: upload
         if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: MariaDB集成日志-${{ github.sha }}
@@ -887,6 +934,10 @@ jobs:
             maria-display-width.log
           if-no-files-found: warn
           retention-days: 2
+
+      - name: 提示 MariaDB 测试日志上传失败
+        if: ${{ !cancelled() && steps.upload.outcome == 'failure' }}
+        run: echo "::warning::MariaDB 测试日志上传失败，本次没有对应的下载链接。"
 
   database-matrix:
     name: PostgreSQL 启动与四种数据库 12 向迁移
@@ -995,8 +1046,10 @@ jobs:
           RELEASE_BUILD_RESULT: ${{ needs.release-build.result }}
           MATRIX_RESULT: ${{ needs.database-matrix.result }}
           MARIADB_RESULT: ${{ needs.mariadb-integration.result }}
+          BINARIES_REQUESTED: *upload-binaries
           BACKEND_ARTIFACT_URL: ${{ needs.backend.outputs.artifact-url }}
           FRONTEND_ARTIFACT_URL: ${{ needs.frontend.outputs.artifact-url }}
+          DOCKER_ARCHIVE_REQUESTED: *archive-docker
           DOCKER_ARTIFACT_URL: ${{ needs.docker.outputs.artifact-url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           COMMIT_SHA: ${{ github.sha }}
@@ -1032,22 +1085,22 @@ jobs:
             echo
             echo '## 构建产物'
             echo
-            if [[ -n "$BACKEND_ARTIFACT_URL" ]]; then
-              printf -- '- [下载后端构建产物](%s)（保留 2 天）\n' "$BACKEND_ARTIFACT_URL"
-            elif [[ "$BACKEND_RESULT" == success ]]; then
-              echo '- 后端单机二进制产物在常规 push/PR 下默认不上传（需下载请在手动触发中勾选 `upload_binaries`）。'
+            if [[ "$BINARIES_REQUESTED" != true ]]; then
+              echo '- 本次未请求上传后端和 Windows 二进制产物。'
+            elif [[ -n "$BACKEND_ARTIFACT_URL" ]]; then
+              printf -- '- [下载后端构建产物](%s)\n' "$BACKEND_ARTIFACT_URL"
             else
               echo '- 后端构建产物未生成或上传失败。'
             fi
             if [[ -n "$FRONTEND_ARTIFACT_URL" ]]; then
-              printf -- '- [下载前端构建产物](%s)（保留 1 天）\n' "$FRONTEND_ARTIFACT_URL"
+              printf -- '- [下载前端构建产物](%s)\n' "$FRONTEND_ARTIFACT_URL"
             else
               echo '- 前端构建产物未生成或上传失败。'
             fi
-            if [[ -n "$DOCKER_ARTIFACT_URL" ]]; then
-              printf -- '- [下载 Docker 镜像归档](%s)（下载后可使用 docker load 导入，保留 1 天）\n' "$DOCKER_ARTIFACT_URL"
-            elif [[ "$DOCKER_RESULT" == success ]]; then
-              echo '- Docker 镜像已在本次 CI 完成构建、脱机工具与网关实测；常规 push/PR 默认不上传 tar 归档（需下载请在手动触发中勾选 `upload_docker_archive`）。'
+            if [[ "$DOCKER_ARCHIVE_REQUESTED" != true ]]; then
+              echo '- 本次未请求 Docker 镜像归档。'
+            elif [[ -n "$DOCKER_ARTIFACT_URL" ]]; then
+              printf -- '- [下载 Docker 镜像归档](%s)（解开 ZIP 后运行 `docker load -i tiku-adapter-ci.tar.gz`）\n' "$DOCKER_ARTIFACT_URL"
             else
               echo '- Docker 镜像归档未生成或上传失败。'
             fi

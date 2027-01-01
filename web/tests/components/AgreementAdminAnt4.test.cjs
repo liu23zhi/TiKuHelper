@@ -2,8 +2,8 @@ const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
 require('../helpers/vue-dom.cjs')
 const { mount, flushPromises, DOMWrapper, config } = require('@vue/test-utils')
-const { h, nextTick } = require('vue')
-const { RouterView } = require('vue-router')
+const { h, nextTick, reactive } = require('vue')
+const { RouterView, routeLocationKey } = require('vue-router')
 const { message } = require('ant-design-vue')
 const axios = require('axios')
 const { registerConsoleUI } = require('../../src/registerUI.js')
@@ -60,13 +60,14 @@ const modal = () => {
   assert.ok(dialog, 'the real Ant Design dialog was mounted')
   return new DOMWrapper(dialog)
 }
-async function open(actor = admin) {
+async function open(actor = admin, location) {
   user.setStoredCurrentUser(actor)
   const entry = router.resolve(route).matched.at(-1)?.components?.default
   assert.ok(entry, 'the real router should expose the agreement administration component')
   const component = typeof entry === 'function' ? await entry() : entry
   const Page = component.default || component
-  const w = mount(Page, { attachTo: document.body, global: { plugins: [{ install: registerConsoleUI }] } })
+  const provide = location ? { [routeLocationKey]: location } : {}
+  const w = mount(Page, { attachTo: document.body, global: { plugins: [{ install: registerConsoleUI }], provide } })
   mounted.push(w); await settle(); return w
 }
 const mutateCalls = () => calls.filter(({ method }) => method !== 'get')
@@ -110,6 +111,28 @@ test('the contact editor can be collapsed without submitting or losing a private
   assert.equal(w.find('#agreement-contact-email').exists(), false)
   await click(w, 'edit-contacts')
   assert.equal(w.get('#agreement-contact-email').element.value, 'unsaved@example.invalid')
+  assert.equal(calls.filter(call => call.path === base + '/contacts').length, 1)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('a contact deep link opens exactly one panel and switching tabs preserves the draft', async () => {
+  respond = c => c.path === base + '/contacts' && ok({ channels: [] })
+  const location = reactive({ query: { tab: 'contacts' } })
+  const w = await open(admin, location)
+  const visible = () => w.findAll('.agreement-panels > [role="tabpanel"]').filter(panel => panel.isVisible())
+  assert.equal(visible().length, 1)
+  await w.get('#agreement-contact-email').setValue('draft@example.invalid')
+  await w.get('[data-console-tab="records"]').trigger('click')
+  await settle()
+  assert.equal(visible().length, 1)
+  assert.ok(visible()[0].find('.record-filter').exists())
+  assert.equal(action(w, 'edit-contacts').attributes('aria-expanded'), 'false')
+  location.query.tab = 'versions'
+  await settle()
+  location.query.tab = 'contacts'
+  await settle()
+  assert.equal(visible().length, 1)
+  assert.equal(visible()[0].get('#agreement-contact-email').element.value, 'draft@example.invalid')
   assert.equal(calls.filter(call => call.path === base + '/contacts').length, 1)
   assert.deepEqual(mutateCalls(), [])
 })

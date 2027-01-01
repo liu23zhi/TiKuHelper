@@ -41,19 +41,101 @@ test('validation workflows stay read-only and cannot publish images', () => {
   assert.doesNotMatch(JSON.stringify(pr), /docker\/build-push-action|"push":true/)
 })
 
-test('PR jobs and steps have Chinese display names and required jobs cannot ignore errors', () => {
+test('Docker checks always run and only an explicit manual request archives the tested image', t => {
+  const input = ci.on.workflow_dispatch.inputs.upload_docker_archive
+  assert.equal(input.type, 'boolean')
+  assert.equal(input.default, false)
+  const { docker, summary } = ci.jobs
+  assert.equal(docker.if, undefined)
+  const build = requiredStep(docker, s => s.id === 'build', 'build Docker image')
+  assert.equal(build.with.load, true)
+  requiredStep(docker, s => s.env?.TIKU_DOCKER_TEST_IMAGE, 'check embedded tool')
+  const smoke = requiredStep(docker, s => s.env?.TIKU_GATEWAY_TEST_IMAGE, 'test gateway')
+  const archive = docker.steps.find(s => s.run?.includes('docker save'))
+  const upload = docker.steps.find(s => s.id === 'upload')
+  const guard = expression("github.event_name == 'workflow_dispatch' && inputs.upload_docker_archive")
+  assert.ok(docker.steps.indexOf(smoke) < docker.steps.indexOf(archive))
+  assert.ok(docker.steps.indexOf(archive) < docker.steps.indexOf(upload))
+  assert.equal(archive.if, guard)
+  assert.equal(archive['continue-on-error'], undefined)
+  assert.equal(upload.if, guard)
+  assert.equal(upload['continue-on-error'], true)
+  assert.equal(upload.with['retention-days'], 1)
+  // docker save already runs through gzip. Only this archive skips ZIP recompression.
+  assert.equal(upload.with['compression-level'], 0)
+  assert.equal(upload.with.path, expression('runner.temp') + '/tiku-adapter-ci.tar.gz')
+  assert.equal(docker.steps.find(s => s.env?.ARCHIVE_REQUESTED).env.ARCHIVE_REQUESTED, guard)
+  assert.equal(summary.steps.find(s => s.env?.DOCKER_ARCHIVE_REQUESTED).env.DOCKER_ARCHIVE_REQUESTED, guard)
+
+  // Exercise the workflow's actual pipeline without a Docker daemon. A failed
+  // save can still produce a valid gzip stream, so the shell must propagate it.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tiku-ci-archive-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const run = code => spawnSync('bash', ['-c', 'docker() { echo "$@"; return "$EXIT_CODE"; }\n' + archive.run], {
+    env: { PATH: process.env.PATH, RUNNER_TEMP: temp, GITHUB_SHA: 'abcdef', EXIT_CODE: String(code) },
+    cwd: temp, timeout: 5000, encoding: 'utf8',
+  })
+  const success = run(0)
+  assert.equal(success.status, 0, success.stderr)
+  const bytes = fs.readFileSync(path.join(temp, 'tiku-adapter-ci.tar.gz'))
+  assert.equal(require('node:zlib').gunzipSync(bytes).toString(), 'save tiku-adapter:ci-abcdef\n')
+  assert.equal(run(42).status, 42)
+})
+
+test('PR jobs and steps have Chinese display names and retain their required gates', () => {
   const hasChinese = value => /[\u3400-\u9fff]/.test(value || '')
   assert.ok(hasChinese(pr.name))
   for (const job of Object.values(pr.jobs)) {
     assert.ok(hasChinese(job.name))
-    assert.equal(job['continue-on-error'], undefined)
     if (job !== pr.jobs.summary) assert.equal(job.if, undefined)
     for (const step of job.steps) {
       assert.ok(hasChinese(step.name))
-      assert.equal(step['continue-on-error'], undefined)
       assert.doesNotMatch(step.run || '', /\|\|\s*true\b/)
     }
   }
+})
+
+function checkUploadWarning(upload, warning) {
+  assert.ok(upload.id, upload.name)
+  assert.equal(upload['continue-on-error'], true)
+  // continue-on-error changes the conclusion, but preserves the raw outcome.
+  assert.equal(warning?.if, expression(`!cancelled() && steps.${upload.id}.outcome == 'failure'`), upload.name)
+  assert.match(warning.run, /::warning::/, upload.name)
+}
+
+function checkArtifactPolicy(flow) {
+  const uploads = []
+  for (const [id, job] of Object.entries(flow.jobs)) {
+    assert.equal(job['continue-on-error'], undefined, id)
+    for (const [index, step] of (job.steps || []).entries()) {
+      if (step.uses?.startsWith('actions/upload-artifact@')) {
+        uploads.push(id)
+        checkUploadWarning(step, job.steps[index + 1])
+      } else {
+        const download = step.uses?.startsWith('actions/download-artifact@')
+        assert.equal(step['continue-on-error'], download ? true : undefined, id + ': ' + step.name)
+      }
+    }
+  }
+  return uploads.sort()
+}
+
+test('only artifact transfers can fail softly and every failed upload emits a warning', () => {
+  assert.deepEqual(checkArtifactPolicy(ci), ['backend', 'backend', 'docker', 'frontend', 'mariadb-integration', 'probe-windows'])
+  assert.deepEqual(checkArtifactPolicy(pr), ['audit', 'backend', 'backend', 'frontend'])
+  const unsafe = structuredClone(pr)
+  unsafe.jobs.frontend.steps.find(s => s.run === 'npm run build')['continue-on-error'] = true
+  assert.throws(() => checkArtifactPolicy(unsafe), /构建生产环境前端/)
+})
+
+test('manual publishing warns on missing build records and still requires a successful image push', () => {
+  const job = workflow('docker-manual-build-push').jobs['build-and-push']
+  assert.equal(job['continue-on-error'], undefined)
+  requiredStep(job, s => s.uses?.startsWith('docker/build-push-action@') && s.with.push, 'push image')
+  const index = job.steps.findIndex(s => s.id === 'upload_record')
+  assert.ok(job.steps[index]?.uses?.startsWith('actions/upload-artifact@'))
+  checkUploadWarning(job.steps[index], job.steps[index + 1])
+  assert.equal(job.steps[index].with['retention-days'], 2)
 })
 
 test('independent Node 22 jobs use locked installs and retain build, lint, unit and CI checks', () => {
@@ -106,20 +188,38 @@ test('component and race matrices cover the full test sets exactly once', () => 
 function checkEmbeddedBuild(jobs, id, name) {
   const job = jobs[id]
   assert.deepEqual([job.needs].flat(), ['frontend'])
-  const upload = requiredStep(jobs.frontend, s => s.uses?.startsWith('actions/upload-artifact@') && s.with.name === name, name)
+  const { frontend } = jobs
+  const upload = frontend.steps.find(s => s.uses?.startsWith('actions/upload-artifact@') && s.with.name === name)
+  assert.ok(upload && !upload.if)
   assert.equal(upload.with.path, 'web/dist')
   assert.equal(upload.with['if-no-files-found'], 'error')
-  const download = requiredStep(job, s => s.uses?.startsWith('actions/download-artifact@'), 'download frontend')
-  assert.equal(download.with.name, name)
-  assert.equal(download.with.path, upload.with.path)
-  assert.equal(download.with['run-id'], undefined)
+  const verify = requiredStep(frontend, s => s.id === 'verify_frontend', 'frontend hash')
+  assert.equal(verify.env.DIST_HASH, expression("hashFiles('web/dist/**')"))
+  assert.match(verify.run, /echo "dist-hash=\$DIST_HASH" >> "\$GITHUB_OUTPUT"/)
+  assert.equal(frontend.outputs['dist-hash'], expression('steps.verify_frontend.outputs.dist-hash'))
+  assert.equal(frontend.outputs['artifact-url'], expression('steps.' + upload.id + '.outputs.artifact-url'))
+  assert.ok(frontend.steps.indexOf(verify) < frontend.steps.indexOf(upload))
+
+  const node = requiredStep(job, s => s.uses?.startsWith('actions/setup-node@'), 'Node for fallback')
+  const producerNode = frontend.steps.find(s => s.uses?.startsWith('actions/setup-node@'))
+  assert.equal(node.with['node-version'], producerNode.with['node-version'])
+  const download = job.steps.find(s => s.uses?.startsWith('actions/download-artifact@'))
+  assert.equal(download.if, "needs.frontend.outputs.artifact-url != ''")
+  assert.deepEqual(download.with, { name, path: upload.with.path })
+  const ensure = command(job, 'bash scripts/ci/ensure-frontend.sh')
+  assert.deepEqual(ensure.env, {
+    DOWNLOAD_OUTCOME: expression('steps.' + download.id + '.outcome'),
+    EXPECTED_HASH: expression('needs.frontend.outputs.dist-hash'),
+    DOWNLOADED_HASH: verify.env.DIST_HASH,
+  })
   const embed = command(job, './scripts/prepare-web-dist.ps1 -SkipBuild -Json')
   assert.equal(embed.shell, 'pwsh')
   const build = job.steps.findIndex(s => /\bgo (build|test|vet)\b/.test(s.run || ''))
-  assert.ok(job.steps.indexOf(download) < job.steps.indexOf(embed) && job.steps.indexOf(embed) < build)
+  const order = [node, download, ensure, embed].map(step => job.steps.indexOf(step))
+  assert.ok(order.every((index, i) => index < (order[i + 1] ?? build)))
 }
 
-test('Go jobs download, embed and test their own frontend build before compiling', () => {
+test('Go jobs reuse their own frontend build or rebuild before embedding and compiling', () => {
   for (const id of ['backend', 'race']) {
     checkEmbeddedBuild(pr.jobs, id, 'frontend-dist')
     assert.ok(pr.jobs[id].steps.some(s => /^actions\/setup-go@[a-f0-9]{40}$/.test(s.uses)))
@@ -130,6 +230,9 @@ test('Go jobs download, embed and test their own frontend build before compiling
   const jobs = structuredClone(pr.jobs)
   jobs.race.steps.find(s => s.uses?.startsWith('actions/download-artifact@')).with.name = 'different-build'
   assert.throws(() => checkEmbeddedBuild(jobs, 'race', 'frontend-dist'))
+  const install = command(pr.jobs.backend, 'npm ci --prefix web')
+  const ensure = command(pr.jobs.backend, 'bash scripts/ci/ensure-frontend.sh')
+  assert.ok(pr.jobs.backend.steps.indexOf(install) < pr.jobs.backend.steps.indexOf(ensure))
 })
 
 test('main retains Node 26 checks, all eight compile targets and the PostgreSQL flow', () => {
@@ -178,7 +281,7 @@ test('backend creates output directories and retains only HTTP and structured S0
   assert.equal(uploads.find(s => s.with.name === 'http-smoke-evidence').with.path, 'ci-output/http-smoke.json')
   const s04 = steps.find(s => s.run?.includes('scripts/ci/run-s04-main-flow.py'))
   const evidence = uploads.find(s => s.with.name === 's04-main-flow-evidence')
-  assert.ok(evidence.if.includes('steps.' + s04.id + ".outcome == 'failure'"))
+  assert.equal(evidence.if, expression("!cancelled() && steps." + s04.id + ".outcome == 'failure'"))
   assert.deepEqual(evidence.with.path.trim().split(/\r?\n/), [
     'ci-output/s04-main-flow/LATEST.json',
     'ci-output/s04-main-flow/attempt-*/RESULT.json',
@@ -226,7 +329,7 @@ test('both summaries include all required jobs and PR evidence links trace back 
 
 // Exercise the actual shell with isolated, synthetic Actions inputs. A green
 // summary must never hide a failed, cancelled or unexpectedly skipped job.
-function runSummary(t, flow, event, results) {
+function runSummary(t, flow, event, results, artifactUrl = 'fixture') {
   const step = checkSummary(flow)
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tiku-ci-summary-'))
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
@@ -238,7 +341,8 @@ function runSummary(t, flow, event, results) {
   }
   for (const [name, binding] of Object.entries(step.env)) {
     const id = binding.match(/needs\.([\w-]+)\.result/)?.[1]
-    env[name] = id ? (results[id] ?? 'success') : 'fixture'
+    env[name] = name.endsWith('_ARTIFACT_URL') ? artifactUrl : 'fixture'
+    if (id) env[name] = results[id] ?? 'success'
   }
   const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
     env, cwd: temp, timeout: 5000, encoding: 'utf8',
@@ -248,6 +352,13 @@ function runSummary(t, flow, event, results) {
   assert.ok(fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8').trim(), result.stderr)
   return result.status
 }
+
+test('missing artifact URLs do not change whether actual checks pass', t => {
+  for (const flow of [pr, ci]) {
+    assert.equal(runSummary(t, flow, 'pull_request', {}, ''), 0)
+    assert.notEqual(runSummary(t, flow, 'pull_request', { frontend: 'failure' }, ''), 0)
+  }
+})
 
 test('PR and main summaries reject unsuccessful or missing gates, allowing PR omission only outside PRs', t => {
   for (const flow of [pr, ci]) {
@@ -265,41 +376,31 @@ test('PR and main summaries reject unsuccessful or missing gates, allowing PR om
   }
 })
 
-test('routine CI skips heavy Docker/binary uploads while keeping validation mandatory and retention short', () => {
-  const inputs = ci.on.workflow_dispatch?.inputs || {}
-  assert.equal(inputs.upload_docker_archive?.default, false)
-  assert.equal(inputs.upload_binaries?.default, true)
-
-  const dockerBuild = requiredStep(ci.jobs.docker, s => s.uses?.startsWith('docker/build-push-action@'), 'docker build')
-  const dockerTool = requiredStep(ci.jobs.docker, s => s.run?.includes('USEREXAM_TOOL_PATH'), 'docker tool check')
-  const dockerGateway = requiredStep(ci.jobs.docker, s => s.run?.includes('deployment-nginx.test.mjs'), 'docker gateway check')
-  for (const step of [dockerBuild, dockerTool, dockerGateway]) {
-    assert.equal(step.if, undefined, step.name)
-  }
-  const dockerSave = ci.jobs.docker.steps.find(s => s.run?.includes('docker save'))
-  const dockerUpload = ci.jobs.docker.steps.find(s => s.uses?.startsWith('actions/upload-artifact@'))
-  for (const step of [dockerSave, dockerUpload]) {
-    assert.ok(step)
-    assert.match(step.if || '', /github\.event_name == 'workflow_dispatch'/)
-    assert.match(step.if || '', /inputs\.upload_docker_archive/)
-  }
-  assert.equal(dockerUpload.with['compression-level'], undefined)
-
+test('routine CI skips binary uploads while keeping validation mandatory and retention short', () => {
+  const input = ci.on.workflow_dispatch.inputs.upload_binaries
+  assert.equal(input.type, 'boolean')
+  assert.equal(input.default, true)
+  const guard = expression("github.event_name == 'workflow_dispatch' && inputs.upload_binaries")
+  assert.equal(checkSummary(ci).env.BINARIES_REQUESTED, guard)
+  const mariaLog = ci.jobs['mariadb-integration'].steps.find(s => s.id === 'upload')
+  assert.equal(mariaLog.if, 'failure()')
+  requiredStep(ci.jobs.backend, s => s.run?.includes('TestScriptCrashWeakNetworkImmediateRestart'), 'weak network recovery')
+  requiredStep(ci.jobs.docker, s => s.run?.includes('USEREXAM_TOOL_PATH'), 'docker tool check')
+  requiredStep(ci.jobs.docker, s => s.run?.includes('deployment-nginx.test.mjs'), 'docker gateway check')
   requiredStep(ci.jobs.backend, s => s.run?.includes('dist/tiku-adapter'), 'backend binary build')
   requiredStep(ci.jobs['probe-windows'], s => s.run?.includes('.\\build-exe.ps1') && !s.run?.includes('-ProbeOnly'), 'exe build')
   const backendUpload = ci.jobs.backend.steps.find(s => s.with?.name?.startsWith('后端构建产物-'))
   const exeUpload = ci.jobs['probe-windows'].steps.find(s => s.with?.name?.startsWith('userexam-crypto-exe-'))
   for (const step of [backendUpload, exeUpload]) {
     assert.ok(step)
-    assert.match(step.if || '', /github\.event_name == 'workflow_dispatch'/)
-    assert.match(step.if || '', /inputs\.upload_binaries/)
-    assert.equal(step.with['compression-level'], undefined)
+    assert.equal(step.if, guard)
   }
 
   for (const flow of [ci, pr]) {
     for (const [jobId, job] of Object.entries(flow.jobs)) {
       for (const step of job.steps || []) {
         if (!step.uses?.startsWith('actions/upload-artifact@')) continue
+        if (jobId !== 'docker') assert.equal(step.with['compression-level'], undefined)
         const days = Number(step.with?.['retention-days'])
         assert.ok(Number.isInteger(days) && days >= 1 && days <= 2, `${jobId}/${step.with?.name}: retention-days=${days}`)
       }

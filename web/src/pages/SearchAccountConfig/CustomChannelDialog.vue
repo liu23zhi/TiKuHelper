@@ -18,10 +18,11 @@
     </a-form>
     <a-form v-else layout="vertical">
       <a-form-item label="渠道名称" required><a-input v-model:value="label" :maxlength="128" :disabled="busy" /></a-form-item>
-      <a-form-item label="请求地址" required>
+      <a-form-item label="请求地址" :html-for="fieldPrefix + '-url'" required>
+        <label :for="fieldPrefix + '-method'" class="sr-only">请求方法</label>
         <a-input-group compact>
-          <a-select v-model:value="method" :disabled="busy" style="width: 106px" :options="[{ value: 'GET' }, { value: 'POST' }]" />
-          <a-input v-model:value="url" :disabled="busy" style="width: calc(100% - 106px)" placeholder="https://example.com/search" />
+          <a-select :id="fieldPrefix + '-method'" v-model:value="method" :disabled="busy" style="width: 106px" :options="[{ value: 'GET' }, { value: 'POST' }]" />
+          <a-input :id="fieldPrefix + '-url'" v-model:value="url" aria-required="true" :disabled="busy" style="width: calc(100% - 106px)" placeholder="https://example.com/search" />
         </a-input-group>
         <a-checkbox :checked="!!origin && origin === confirmedOrigin" :disabled="!origin || busy"
           @change="confirmedOrigin = $event.target.checked ? origin : ''">我确认允许访问该内网服务 {{ origin }}</a-checkbox>
@@ -48,7 +49,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 
 const props = defineProps({
   mode: { type: String, required: true },
@@ -60,6 +61,7 @@ const titles = { create: '新增自定义渠道', edit: '编辑自定义渠道',
 const variables = '可用变量为 ${question}、${type}、${options}、${courseName}。JSON 中请用双引号包住变量，选项会自动转成数组，题型会转成整数。'
 const template = props.record?.template || {}
 const label = ref(props.record?.providerLabel || '')
+const fieldPrefix = 'custom-channel-' + useId()
 const method = ref(template.method || 'GET')
 const url = ref(template.url || '')
 const headers = ref((template.headers || []).map(item => `${item.key}: ${item.value}`).join('\n'))
@@ -111,5 +113,6 @@ function submit() {
 </script>
 
 <style scoped>
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .hint { color: var(--console-muted); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 </style>

@@ -15,10 +15,10 @@
       />
 
       <a-alert v-if="!canManageSettings()" type="warning" show-icon message="当前身份尚未确认或无系统设置管理权限，请重新登录管理员账号。" />
-      <a-alert v-if="settingsError" type="error" show-icon :message="settingsError" />
       <section v-if="settingsReadFailure" class="page-alert" data-system-settings-read-feedback>
         <RequestFailureAlert :key="settingsReadFailureContextKey" :failure="settingsReadFailure" :message="settingsError" :busy="tabLoading" :context-key="settingsReadFailureContextKey" :is-current="isCurrentSettingsReadFailure" />
       </section>
+      <a-alert v-else-if="settingsError" type="error" show-icon :message="settingsError" />
       <section v-if="settingsSaveFailure" class="page-alert" data-system-settings-save-feedback>
         <RequestFailureAlert :key="settingsSaveFailureContextKey" :failure="settingsSaveFailure" message="保存失败，请重试；未保存的更改仍保留。" :busy="saving" :context-key="settingsSaveFailureContextKey" :is-current="isCurrentSettingsSaveFailure" />
       </section>
@@ -1529,5 +1529,10 @@ export default defineComponent({
 .base-url-controls { width: 100%; }
 .base-url-controls :deep(.ant-space-item) { min-width: 0; max-width: 100%; }
 .base-url-input { width: 320px; min-width: 0; max-width: 100%; }
-@media (max-width: 768px) { .settings-section :deep(.ant-form-item) { display: block; } .settings-section :deep(.ant-form-item-label) { width: 100% !important; text-align: left; padding-bottom: 8px; } .settings-section :deep(.ant-form-item-control) { max-width: 100%; } .base-url-input { width: 100%; } }
+@media (max-width: 768px) {
+  .settings-section :deep(.ant-form-item-row) { display: block; }
+  .settings-section :deep(.ant-form-item-label) { width: 100% !important; text-align: left; padding-bottom: 8px; }
+  .settings-section :deep(.ant-form-item-control) { max-width: 100%; }
+  .base-url-input { width: 100%; }
+}
 </style>

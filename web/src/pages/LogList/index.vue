@@ -1018,6 +1018,8 @@ export default defineComponent({
 .entity-pill-btn:hover { background: var(--console-selected, rgba(22, 119, 255, 0.12)); }
 .log-billing-pills { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .desktop-log-table :deep(.log-row-active > td) { background: var(--console-selected, rgba(22, 119, 255, 0.08)) !important; }
+/* 从手机卡片切回表格时，Ant 首帧的占位行宽度为零，避免空态文案逐字换行。 */
+.desktop-log-table :deep(.ant-table-placeholder .ant-table-expanded-row-fixed) { min-width: 220px; }
 .mobile-log-card__sensitive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 0; color: var(--console-muted); }
 .mobile-log-list, .mobile-log-pagination { display: none; }
 @media (max-width: 640px) {

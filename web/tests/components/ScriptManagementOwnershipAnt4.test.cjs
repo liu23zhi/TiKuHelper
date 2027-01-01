@@ -3,10 +3,13 @@ const assert = require('node:assert/strict')
 const path = require('node:path'), Module = require('node:module')
 const { setDocumentURL } = require('../helpers/vue-dom.cjs')
 for (const name of ['HTMLInputElement', 'HTMLButtonElement', 'HTMLTextAreaElement']) global[name] = window[name]
-const { mount, flushPromises } = require('@vue/test-utils')
+const { config, mount, flushPromises } = require('@vue/test-utils')
 const { h, nextTick } = require('vue')
 const { createMemoryHistory, createRouter, RouterView } = require('vue-router')
 const Antd = require('ant-design-vue')
+const { registerConsoleUI } = require('../../src/registerUI.js')
+// 全量安装 Antd 会掩盖页面漏引入组件，按生产入口注册。
+for (const name of ['ConsolePageHeading', 'ConsolePanel', 'ConsoleSummaryGrid', 'ConsoleTableShell']) delete config.global.components[name]
 const user = require('../../src/utils/currentUser.js')
 const { clearScriptPurchaseIntent } = require('../../src/utils/scriptPurchaseIntent.mjs')
 
@@ -119,7 +122,7 @@ async function open(account = admin, viewMode) {
     { path: '/admin-login', component: { render: () => h('div', 'AdminLogin') } },
   ] })
   await router.push('/adapter/scripts'); await router.isReady()
-  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router, Antd] } })
+  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router, registerConsoleUI] } })
   mounts.push({ wrapper, history })
   await settle()
   return { wrapper, router, page: wrapper.findComponent(PAGE), state: wrapper.findComponent(PAGE).vm.$.setupState }
@@ -364,8 +367,11 @@ test('EXE upload records show version, time, uploader and history controls only 
   const panel = page.find('.exe-upload-records')
   t.diagnostic('上传记录入口：' + (panel.exists() ? '可见' : '未显示'))
   assert.ok(panel.exists(), 'administrator upload records entry is present')
+  assert.equal(panel.get('[role="button"]').text(), '上传记录')
+  assert.equal(panel.get('[role="button"]').attributes('aria-expanded'), 'false')
   await panel.get('[role="button"]').trigger('click')
   await settle()
+  assert.equal(panel.get('[role="button"]').attributes('aria-expanded'), 'true')
   const expectedColumns = ['版本号', '上传时间', '上传用户', '操作']
   const columns = () => panel.findAll('thead th').map(node => node.text())
   const records = () => panel.findAll('tbody tr[data-row-key]').map(tr => tr.findAll('td').map(td => td.text()))

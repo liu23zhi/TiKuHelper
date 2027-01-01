@@ -57,8 +57,7 @@
       </p>
     </section>
 
-    <a-layout class="tiku-layout">
-    <a-layout-content>
+    <div class="tiku-layout">
       <a-card :bordered="false" class="console-card console-panel tiku-table-card" :bodyStyle="style">
           <template #title>
             <div class="section-heading table-heading">
@@ -265,8 +264,7 @@
           </div>
         </a-form>
       </a-modal>
-    </a-layout-content>
-    </a-layout>
+    </div>
     <QuestionTransferPanel v-if="canUseQuestions()" :key="principalKey" :selected-question-ids="selectedRowKeys" @imported="onTransferImportCompleted" />
   </div>
 </template>
@@ -894,8 +892,7 @@ export default defineComponent({
 .filter-form :deep(.empty-answer-filter .ant-form-item-control) { flex: none; width: auto; }
 .filter-form :deep(.search-action) { grid-column: -2; text-align: right; }
 
-.tiku-layout,
-.tiku-layout :deep(.ant-layout-content) {
+.tiku-layout {
   min-width: 0;
   width: 100%;
   background: transparent;
