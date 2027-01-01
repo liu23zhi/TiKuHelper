@@ -15,10 +15,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const ScriptHeartbeatTimeout = 5 * time.Minute
+const ScriptHeartbeatTimeout = 1 * time.Minute
 
 var (
-	ErrScriptDeviceBusy        = errors.New("该脚本已有设备在线")
+	ErrScriptDeviceBusy        = errors.New("该脚本已有设备在线，若原客户端刚退出或闪退请稍候重试")
 	ErrScriptSourceUnavailable = errors.New("无法确认脚本来源归属地")
 	ErrScriptDurationInvalid   = errors.New("脚本会话时长必须在 1 至 150 分钟之间")
 )
@@ -71,6 +71,7 @@ func scriptRunLeaseGrant(session entity.ScriptRunSession, token, shortCode strin
 	return ScriptRunSessionGrant{
 		Token: token, ExpiresAt: session.ExpiresAt, ScriptID: session.ScriptID, AccessTokenID: session.AccessTokenID,
 		HeartbeatURL: "/api/script-command/" + shortCode + "/heartbeat",
+		EndUDPPort:   ScriptLeaseEndUDPPort(),
 	}
 }
 

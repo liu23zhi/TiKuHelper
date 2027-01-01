@@ -591,3 +591,76 @@ test('T12 管理端仅显示已登记分类和本地诊断编号，批量失败�
   assert.match(button, /presentImageDetectionError/);
   assert.match(pageSource, /presentImageDetectionError/);
 });
+
+test('送检通道三态模式（file_only / file_first / url_only）纯函数校验与页面接线', () => {
+  const {
+    SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+    SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST,
+    SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY,
+    SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS,
+    normalizeSensitiveImageChannelConfig,
+    describeSensitiveImageTransferMode,
+    buildSensitiveImageChannelPayload,
+  } = helpersEsm;
+
+  assert.deepEqual(
+    SENSITIVE_IMAGE_TRANSFER_MODE_OPTIONS.map(item => item.value),
+    [
+      SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+      SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST,
+      SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY,
+    ],
+  );
+
+  // 旧响应缺 transferMode 时按 urlMode 兼容回落
+  const legacyURL = normalizeSensitiveImageChannelConfig({ requestBaseUrl: 'http://guangzhou.zelly.cn:10086', urlMode: true, directMaxBytes: 10484736 });
+  assert.equal(legacyURL.transferMode, SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY);
+  assert.equal(legacyURL.urlMode, true);
+
+  const fileOnlyWithSavedDomain = normalizeSensitiveImageChannelConfig({
+    requestBaseUrl: 'http://guangzhou.zelly.cn:10086',
+    transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY,
+    urlMode: false,
+    directMaxBytes: 10484736,
+  });
+  assert.equal(fileOnlyWithSavedDomain.transferMode, SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY);
+  assert.equal(fileOnlyWithSavedDomain.urlMode, false);
+  assert.match(describeSensitiveImageTransferMode(fileOnlyWithSavedDomain, v => `${v}B`), /仅 file 直传/);
+
+  // 缺域名时拒绝切到 file_first / url_only
+  for (const mode of [SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST, SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY]) {
+    const blocked = buildSensitiveImageChannelPayload(
+      { transferMode: mode, requestBaseUrl: '' },
+      { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY, requestBaseUrl: '' },
+    );
+    assert.ok(blocked.error, `${mode} 缺域名必须拦截`);
+  }
+
+  // 有域名时三种模式可自由切换
+  const toFileFirst = buildSensitiveImageChannelPayload(
+    { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST, requestBaseUrl: 'http://guangzhou.zelly.cn:10086' },
+    { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_ONLY, requestBaseUrl: '' },
+  );
+  assert.deepEqual(toFileFirst.payload, {
+    transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_FILE_FIRST,
+    requestBaseUrl: 'http://guangzhou.zelly.cn:10086',
+  });
+  assert.match(describeSensitiveImageTransferMode({ ...toFileFirst.payload, directMaxBytes: 10484736 }, () => '10 MiB'), /file 优先/);
+
+  const toURLOnly = buildSensitiveImageChannelPayload(
+    { transferMode: SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY, requestBaseUrl: 'http://guangzhou.zelly.cn:10086' },
+    toFileFirst.payload,
+  );
+  assert.equal(toURLOnly.payload.transferMode, SENSITIVE_IMAGE_TRANSFER_MODE_URL_ONLY);
+  assert.match(describeSensitiveImageTransferMode(toURLOnly.payload, () => '10 MiB'), /仅 url/);
+
+  // 未修改时拒绝无意义提交
+  const unchanged = buildSensitiveImageChannelPayload(toURLOnly.payload, toURLOnly.payload);
+  assert.ok(unchanged.error);
+
+  // 确认页面与 API 层接线
+  assert.match(pageSource, /transferModeDraft/);
+  assert.match(pageSource, /buildSensitiveImageChannelPayload/);
+  assert.match(pageSource, /describeSensitiveImageTransferMode/);
+  assert.match(apiSource, /transferMode/);
+});

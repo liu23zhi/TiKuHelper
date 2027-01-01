@@ -159,11 +159,14 @@ export default {
 </script>
 <style scoped>
 .admin-transfer { width: 100%; min-width: 0; margin-top: 24px; padding: 20px; border: 1px solid var(--console-border, #ddd); border-radius: 8px; }
-.transfer-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+.transfer-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .transfer-heading h2 { margin: 0; font-size: 18px; }
 .transfer-history-scroll { overflow-x: auto; }
 .transfer-history { width: 100%; border-collapse: collapse; }
-.transfer-history th, .transfer-history td { padding: 10px; text-align: left; border-bottom: 1px solid var(--console-border, #ddd); overflow-wrap: anywhere; }
+.transfer-history:has([data-transfer-task]) { min-width: 480px; }
+.transfer-history th, .transfer-history td { padding: 10px clamp(5px, 1.8vw, 10px); text-align: left; border-bottom: 1px solid var(--console-border, #ddd); overflow-wrap: anywhere; }
+.transfer-history th { white-space: nowrap; }
+.transfer-history [data-transfer-task] td:first-child { min-width: 7em; }
 .transfer-history small { color: var(--console-muted, #666); }
 .transfer-import-description, .transfer-done { margin-top: 20px; }
 </style>

@@ -77,9 +77,11 @@
         </a-form-item>
       </a-form>
       <p v-if="adminInteractionError" role="alert" class="hint">{{ adminInteractionError }}</p>
-      <a-button v-if="adminInteractionError && !adminInteractionSaved" :onClick="pageEntry.bind(loadAdminInteraction)">重试读取</a-button>
-      <a-button data-script-admin-answer-save type="primary" :loading="adminInteractionBusy"
-        :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
+      <div class="section-actions interaction-actions">
+        <a-button v-if="adminInteractionError && !adminInteractionSaved" :onClick="pageEntry.bind(loadAdminInteraction)">重试读取</a-button>
+        <a-button data-script-admin-answer-save type="primary" :loading="adminInteractionBusy"
+          :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
+      </div>
     </ConsolePanel>
 
     <!-- 诉求 ③：管理员的动作是「上传新版本 EXE」，不是「新建脚本」。
@@ -113,6 +115,7 @@
           <a-table
             v-if="versionReadState !== 'error'"
             :columns="uploadRecordColumns"
+            :scroll="{ x: sumTableColumnWidths(uploadRecordColumns) }"
             :data-source="versionReadState === 'ready' ? uploadRecordRows : []"
             :loading="versionReadState === 'loading'"
             :pagination="{ pageSize: 10, hideOnSinglePage: true, showSizeChanger: false }"
@@ -293,7 +296,7 @@
           row-key="id" :show-header="isAdmin" :class="{ 'personal-scripts': !isAdmin }" :scroll="isAdmin ? { x: tableScrollX } : undefined">
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name' || !isAdmin">
-              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag></div>
+              <div class="script-name-cell"><strong>{{ record.name }}</strong><a-tag :color="isEscrowClosing(record) ? 'orange' : record.enabled ? 'green' : 'default'">{{ isEscrowClosing(record) ? (record.escrowNeedsReconciliation ? '待人工核对' : '待结算') : record.enabled ? '启用' : '停用' }}</a-tag><a-tag v-if="isAdministrator && record.parameterSnapshot?.['script.ui.debugMode'] === true" color="volcano" data-script-debug-badge>调试模式</a-tag></div>
               <p v-if="isEscrowClosing(record)" data-escrow-settlement class="table-hint">{{ settlementHint(record) }}</p>
               <p v-if="record.description" class="table-hint">{{ record.description }}</p>
               <div v-if="!isAdmin" class="script-meta">
@@ -473,12 +476,13 @@
                 :disabled="saving || initialInteractionState === 'loading'"
                 :onUpdate:checked="editorEntry.bind(setInteractionField, 'deepThinking')" />
             </div>
-            <div v-if="isAdministrator" class="editor-toggle-card">
+            <div v-if="isAdministrator" class="editor-toggle-card" data-script-debug-card>
               <div class="editor-toggle-card__body">
-                <label :for="fieldId('debugMode')" class="editor-toggle-card__title">调试模式</label>
-                <p class="hint">开启后，原 PowerShell 窗口或 HTA 调试控制台会显示调试输出；HTA 前置异常也会弹窗提示。启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
+                <label :for="fieldId('debugMode')" class="editor-toggle-card__title">调试模式（仅管理员可见）</label>
+                <p class="hint">仅管理员可见。开启后将忽略日志白名单过滤、脱敏省略及日志开关限制，上传客户端与页面的全部运行日志（含完整控制台输出、原始错误信息与完整调用堆栈），用于开发调试；同时在原 PowerShell 窗口或 HTA 调试控制台显示调试输出，启动结束或失败后，交互式终端会暂停，按 Enter 键继续。重定向或非交互运行时不等待输入。</p>
               </div>
               <a-switch :id="fieldId('debugMode')" data-script-debug-mode :checked="form.debugMode"
+                :disabled="saving"
                 :onUpdate:checked="editorEntry.bind(setDebugMode)" />
             </div>
           </div>
@@ -714,7 +718,15 @@
             <p class="short-address-preview" data-script-short-preview>完整地址：<code>{{ authorizationAddress || '填写后显示完整地址' }}</code></p>
             <p v-if="authorizationReservedError" class="form-error" role="alert">{{ authorizationReservedError }}</p>
           </template>
-          <a-alert v-if="replacingShort" type="warning" show-icon message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
+          <a-alert v-if="replacingShort" type="warning" show-icon class="replace-short-alert" message="更换后，原短地址的 PS1 和 HTA 指令均失效。长地址不变，保留原有效期和剩余次数。" />
+          <a-alert v-if="replacingShortNoRemainingUses" type="warning" show-icon class="replace-no-uses-alert" data-script-replace-no-uses-alert
+            message="当前短地址已没有剩余使用次数（剩余 0 次）"
+            description="重新生成短地址不会增加使用次数，更换后仍无法启动。如需继续使用，请先在「短命令授权设置」中增加剩余可用次数或开启不限次数。">
+            <template v-if="selectedAuthorization?.status !== 'replacement_required'" #action>
+              <a-button size="small" type="primary" ghost data-script-switch-short-authorization
+                :disabled="authorizationBusy" :onClick="pageEntry.bind(switchReplaceToShortAuthorization)">去增加次数</a-button>
+            </template>
+          </a-alert>
           <template v-else>
           <p v-if="sameShortAddress" class="hint">
             <template v-if="preserveShortSchedule">
@@ -823,7 +835,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { Collapse as ACollapse, CollapsePanel as ACollapsePanel, message } from 'ant-design-vue'
 import { UploadOutlined } from '@ant-design/icons-vue'
 import { getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
@@ -910,6 +922,9 @@ const replaceActiveShort = ref(false)
 const replacingShort = computed(() => shortAuthorizationMode.value === 'short'
   && (replaceActiveShort.value || shortAuthorizationRecord.value?.shortAuthorization?.status === 'replacement_required'))
 const selectedAuthorization = computed(() => shortAuthorizationRecord.value?.[shortAuthorizationMode.value === 'full' ? 'launcherAuthorization' : 'shortAuthorization'])
+const replacingShortNoRemainingUses = computed(() => replacingShort.value
+  && !isScriptRunConsumed(shortAuthorizationRecord.value)
+  && shortAuthorizationNoRemainingUses(selectedAuthorization.value))
 let authorizationWindowKey = 0
 const emptyAuthorizationWindow = () => ({ key: ++authorizationWindowKey, startsAt: '', expiresAt: '' })
 const emptyAuthorizationForm = () => ({ address: '', domainFormat: '', slot: '', durationMode: 'limited', durationMinutes: 5, startMode: 'immediate', startsAt: '', maxUses: 0, remainingUses: 1, unlimited: false, windows: [emptyAuthorizationWindow()] })
@@ -1111,10 +1126,10 @@ const currentNativeVersion = computed(() => nativeVersions.value.find((item) => 
 const visibleUploads = computed(() => nativeVersions.value.filter(item => item.uploadHistoryHidden !== true && !removedUploadIds.has(item.id)))
 const previousNativeVersions = computed(() => visibleUploads.value.filter((item) => item.isCurrent === false).slice(0, 2))
 const uploadRecordColumns = [
-  { title: '版本号', dataIndex: 'version' },
-  { title: '上传时间', dataIndex: 'uploadedAt' },
-  { title: '上传用户', dataIndex: 'uploader' },
-  { title: '操作', key: 'operation' },
+  { title: '版本号', dataIndex: 'version', width: 130 },
+  { title: '上传时间', dataIndex: 'uploadedAt', width: 170 },
+  { title: '上传用户', dataIndex: 'uploader', width: 180 },
+  { title: '操作', key: 'operation', width: 72 },
 ]
 const uploadRecordRows = computed(() => visibleUploads.value.map(release => ({
   id: release.id,
@@ -1168,10 +1183,11 @@ const panelShortcutHint = '录制组合键时先按修饰键，再按主键。�
 const interactionFields = [...baseInteractionFields, 'manualAnswerCount', 'deepThinking']
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))
-const managedInteraction = computed(() => !editing.value || form.interactionChanged ||
-  (isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true)))
+const interactionDirty = computed(() => !editing.value || form.interactionChanged)
+const debugModeChanged = computed(() => isAdministrator.value && form.debugMode !== (form.parameterSnapshot?.['script.ui.debugMode'] === true))
+const managedInteraction = computed(() => interactionDirty.value || debugModeChanged.value)
 const parameters = computed(() => {
-  const snapshot = managedInteraction.value && form.answerMode
+  const snapshot = interactionDirty.value && form.answerMode
     ? buildScriptInteractionParameters(form.parameterSnapshot, form, {
         preserveLegacyManualAnswerCount: Boolean(editing.value) && !form.manualAnswerCountEdited,
       }) : form.parameterSnapshot
@@ -1818,7 +1834,7 @@ async function handleSubmit() {
   saveError.value = ''
   if (initialInteractionState.value === 'loading') return message.warning('正在读取管理员预置，请稍候。')
   if (!form.answerMode) return message.warning('请先选择答题模式。')
-  if (managedInteraction.value) {
+  if (interactionDirty.value) {
     const error = validateScriptInteraction(form)
     if (error) return message.warning(error)
   }
@@ -1938,12 +1954,22 @@ async function submitDestroy(request, owns) {
         if (response?.status === 200) {
           const count = Number(response?.data?.destroyed) || 0
           const pending = Number(response?.data?.pending) || 0
-          if (count > 0) message.success(`已向 ${count} 个在线客户端发出自毁指令，等待客户端处理；结果以客户端实际状态为准。`)
-          else if (pending > 0) message.info(`已有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`)
-          else message.info('当前没有需要销毁的在线客户端。')
-      await loadScripts()
-      return
-    }
+          const clearedTokens = Number(response?.data?.clearedTokens) || 0
+          const serverMessage = String(response?.data?.message || '').trim()
+          if (count > 0) {
+            message.success(serverMessage || `已向 ${count} 个在线客户端发出自毁指令，等待客户端处理；结果以客户端实际状态为准。`)
+          } else if (clearedTokens > 0) {
+            message.success(serverMessage || (pending > 0
+              ? `已清理 ${clearedTokens} 个未使用的启动令牌；另有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`
+              : `当前没有在线客户端，已清理 ${clearedTokens} 个未使用的启动令牌，现在可以重新启动。`))
+          } else if (pending > 0) {
+            message.info(serverMessage || `已有 ${pending} 个客户端待处理本次自毁指令，不重复下达。`)
+          } else {
+            message.info(serverMessage || '当前没有需要销毁的在线客户端。')
+          }
+          await loadScripts()
+          return
+        }
     const detail = String(response?.data?.message || response?.message || '').trim()
     message.error(detail || '下达自毁指令失败，请刷新列表核对后重试。')
   } catch (error) {
@@ -2038,10 +2064,14 @@ async function replaceLink(record, kind, manual = false) {
   if (kind === 'short' && (shortAuthorizationRecord.value !== record || !replacingShort.value || !selectedAuthorizationFormat.value
     || (manual === true && (!authorizationAddress.value || authorizationReservedError.value || authorizationAddress.value === record.shortAuthorization?.address)))) return
   const owns = captureOwner()
+  const shortNoRemainingUses = kind === 'short' && shortAuthorizationNoRemainingUses(record.shortAuthorization)
   if (kind === 'launcher' && record.launcherAuthorization?.status !== 'replacement_required'
     && !window.confirm('原长地址的 PS1 和 HTA 指令将同时失效。短地址、有效期和剩余次数不变。确认重新生成长地址？')) return
+  if (shortNoRemainingUses
+    && !window.confirm('当前短地址已没有剩余使用次数，重新生成不会增加使用次数，更换后仍无法启动。是否仍要重新生成短地址？')) return
   if (!owns()) return
   replacingLink.value = true
+  if (kind === 'short') authorizationError.value = ''
   try {
     const data = { kind, revision: record.linkRevision }
     if (kind === 'short') {
@@ -2050,7 +2080,12 @@ async function replaceLink(record, kind, manual = false) {
     }
     const res = await replaceScriptLink(record.id, data)
     if (!owns()) return
-    if (res.status !== 200) { message.error(res.message || '更换失败，请刷新后重试'); return }
+    if (res?.status !== 200) {
+      const text = res?.data?.message || res?.message || '更换失败，请刷新后重试'
+      if (kind === 'short' && shortAuthorizationRecord.value === record) authorizationError.value = text
+      message.error(text)
+      return
+    }
     if (kind === 'short') closeShortAuthorization(true)
     // Do not keep a revoked command copyable if the follow-up list read fails.
     if (kind === 'short') record.shortAuthorization = null
@@ -2062,8 +2097,15 @@ async function replaceLink(record, kind, manual = false) {
     await loadScripts()
     if (!owns()) return
     if (readError.value) message.warning('地址已更换，请刷新列表后再复制。')
+    else if (shortNoRemainingUses) message.warning('短地址已更换，但当前剩余使用次数为 0，暂不可用；请在「短命令授权设置」中增加次数后再使用。')
     else message.success('已更换，请重新复制。原有效期和使用次数未改变。')
-  } catch { if (owns()) message.error('无法确认更换结果，请刷新核对') }
+  } catch (error) {
+    if (owns()) {
+      const text = error?.response?.data?.message || '无法确认更换结果，请刷新核对'
+      if (kind === 'short' && shortAuthorizationRecord.value === record) authorizationError.value = text
+      message.error(text)
+    }
+  }
   finally { if (owns()) replacingLink.value = false }
 }
 
@@ -2124,6 +2166,12 @@ function copyCommand(record, kind = 'long', format = 'ps1') {
 }
 function shortAuthorizationStatus(status) { return ({ replacement_required: '已暂停，需更换或重新生成', active: '已启用', scheduled: '待生效', paused: '等待下一时段', consumed: '不可再次启动', used: '已使用', exhausted: '次数已用完', expired: '已过期', disabled: '已撤销' })[status] || '未启用' }
 function remainingUses(grant) { return Math.max(0, Number(grant.maxUses) - (Number(grant.usedCount) || 0)) }
+function shortAuthorizationNoRemainingUses(grant) {
+  if (!grant) return false
+  if (grant.status === 'exhausted' || grant.status === 'used') return true
+  const maxUses = Number(grant.maxUses)
+  return Number.isFinite(maxUses) && maxUses > 0 && remainingUses(grant) <= 0
+}
 function authorizationUsesText(grant, short = false) {
   const used = Number(grant?.usedCount) || 0
   if (!(Number(grant?.maxUses) > 0)) return `入口已计 ${used} 次 · 不限次数`
@@ -2182,6 +2230,12 @@ function restoreAuthorizationForm(record) {
   restoreShortAddress(record.shortAuthorization?.address || '')
   if (replaceActiveShort.value) shortAuthorizationForm.slot = ''
   authorizationError.value = ''
+}
+function switchReplaceToShortAuthorization() {
+  const record = shortAuthorizationRecord.value
+  if (!canAct() || authorizationBusy.value || !record || !replacingShort.value || record.shortAuthorization?.status === 'replacement_required') return
+  replaceActiveShort.value = false
+  restoreAuthorizationForm(record)
 }
 function closeShortAuthorization(force = false) {
   if (authorizationBusy.value && force !== true) return
@@ -2662,10 +2716,12 @@ onBeforeUnmount(() => {
 .editor-agreement-consent input[type='checkbox'] { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: var(--console-primary); cursor: pointer; }
 .editor-save-error { margin-top: 4px; }
 .script-page-heading { margin-block-end: 8px; }
+.script-admin-tab-stack { display: flex; flex-direction: column; gap: var(--section-gap); min-width: 0; }
+.script-admin-tab-stack > :is(.page-alert, .hint) { margin: 0; }
 .page-alert { margin-bottom: 20px; }
 .hint, .table-hint { margin: 8px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
-.upload-history { margin-block-start: 8px; }
-.exe-upload-records { margin-block-start: 8px; }
+.hint + .interaction-actions, .upload-history, .exe-upload-records,
+.exe-upload-records :deep(.ant-table-wrapper) { margin-block-start: 8px; }
 .exe-upload-records :deep(.ant-table-cell) { overflow-wrap: anywhere; }
 .upload-result { max-width: 100%; overflow-wrap: anywhere; }
 .domain-settings-actions { margin-top: 12px; }
@@ -2674,7 +2730,9 @@ onBeforeUnmount(() => {
 .command-cell { text-align: start; }
 .short-authorization-form, .short-authorization-actions { margin-top: 20px; }
 .short-authorization-result { padding: 16px; border: 1px solid var(--console-border); border-radius: 12px; }
-.consumed-authorization-alert { margin-top: 12px; }
+.consumed-authorization-alert, .replace-no-uses-alert { margin-top: 12px; }
+.replace-short-alert + .replace-no-uses-alert { margin-top: 12px; }
+.short-authorization-form .replace-short-alert:last-child, .short-authorization-form .replace-no-uses-alert:last-child { margin-bottom: 16px; }
 .short-address-slot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .short-address-slot :deep(.ant-input) { flex: 1 1 120px; min-width: 0; }
 .short-address-affix { color: var(--console-muted); font-size: 13px; overflow-wrap: anywhere; }
@@ -2708,5 +2766,10 @@ onBeforeUnmount(() => {
 .switch-description { margin-left: 10px; color: var(--console-muted); }
 .billing-panel, .preview-panel { margin-top: 16px; }
 .command-preview { display: flex; align-items: flex-start; gap: 12px; padding: 12px; border: 1px solid var(--console-border); border-radius: 8px; background: var(--console-surface-muted, #f8faf9); }
-@media (max-width: 700px) { .form-grid, .authorization-window-fields, .editor-hero-row, .editor-choice-grid--2, .editor-choice-grid--3, .editor-field-grid, .editor-mode-cards, .editor-policy-strip, .editor-runtime-row { grid-template-columns: 1fr; } .editor-activation-redeem-row { flex-direction: column; align-items: stretch; } .command-preview { flex-direction: column; } }
+@media (max-width: 700px) {
+  .form-grid, .authorization-window-fields, .editor-hero-row, .editor-choice-grid--2, .editor-choice-grid--3,
+  .editor-field-grid, .editor-mode-cards, .editor-policy-strip, .editor-runtime-row { grid-template-columns: minmax(0, 1fr); }
+  .editor-activation-redeem-row { flex-direction: column; align-items: stretch; }
+  .command-preview { flex-direction: column; }
+}
 </style>

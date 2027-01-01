@@ -26,7 +26,7 @@ from migration.adapters.catalog import (
     sqlite_destination,
 )
 from migration.outbox import check_target_permissions, create_queue, install_outbox, target_trigger_admin
-from migration.schema import MANIFEST, manifest, storage_type, validate
+from migration.schema import MANIFEST, manifest, source_plan, storage_type, validate
 from migration.transfer import analyze_postgres_tables, check_table, compare, convert, migrate, next_id, preflight, rows
 
 
@@ -469,11 +469,25 @@ api:
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["text"], "postgres"), "text")
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["truncated"], "mysql"), "tinyint(1)")
         self.assertEqual(storage_type("client_run_logs", run_logs.columns["truncated"], "postgres"), "boolean")
+        progress = run_logs.columns["in_progress"]
+        self.assertTrue(progress.required)
+        for driver, expected in (("mysql", "tinyint(1)"), ("mariadb", "tinyint(1)"), ("postgres", "boolean")):
+            self.assertEqual(storage_type("client_run_logs", progress, driver), expected)
 
         ex_tokens = tables["script_exchange_tokens"]
         self.assertIn("hta_http", ex_tokens.columns)
         self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "mysql"), "tinyint(1)")
         self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["hta_http"], "postgres"), "boolean")
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["end_origin_hash"], "mysql"), "char(64)")
+        self.assertEqual(storage_type("script_exchange_tokens", ex_tokens.columns["end_origin_hash"], "postgres"), "varchar(64)")
+
+        user_scripts = tables["user_scripts"]
+        self.assertEqual(storage_type("user_scripts", user_scripts.columns["short_code"], "mysql"), "char(16)")
+        self.assertEqual(storage_type("user_scripts", user_scripts.columns["short_code"], "postgres"), "varchar(16)")
+        self.assertEqual(
+            storage_type("recharge_orders", tables["recharge_orders"].columns["refund_channel_fingerprint"], "postgres"),
+            "varchar(64)",
+        )
 
         captcha_tokens = tables["captcha_tokens"]
         self.assertEqual(captcha_tokens.columns["challenge_id"].sqltype.lower(), "varchar(128)")
@@ -481,6 +495,31 @@ api:
         self.assertEqual(captcha_tokens.indexes["idx_captcha_tokens_challenge_id"], (True, ("challenge_id",)))
         self.assertIn("fail_count", tables["captcha_challenges"].columns)
         self.assertIn("fail_count", tables["sms_verification_codes"].columns)
+
+    def test_legacy_run_logs_are_final_and_target_is_strict(self):
+        with connect(self.source, readonly=False) as db:
+            db.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
+            db.run(
+                "INSERT INTO client_run_logs(user_id,mode,launch_id,device_key,version,text,"
+                "content_hash,byte_count,line_count,truncated,started_at,received_at) "
+                "VALUES(1,'native_browser','legacy','dev-1','1.0','log',?,3,1,0,"
+                "'2026-12-27 00:00:00','2026-12-27 00:00:01')", ("a" * 64,)
+            )
+            db.finish(True)
+        dest = Connection("sqlite", str(self.dir / "legacy-out.db"))
+        names = {name: name for name in manifest()}
+        with connect(self.source) as src:
+            migrate(src, dest, 500)
+            self.assertNotIn("in_progress", catalog(src)["client_run_logs"].columns)
+            with connect(dest, readonly=False) as out:
+                self.assertEqual(out.scalar("SELECT in_progress FROM client_run_logs"), 0)
+                compare(src, out, names, 500)
+                out.run("UPDATE client_run_logs SET in_progress=1")
+                with self.assertRaisesRegex(Difference, "client_run_logs 数据不一致"):
+                    compare(src, out, names, 500)
+                out.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
+                with self.assertRaisesRegex(Difference, "client_run_logs.in_progress 缺列"):
+                    compare(src, out, names, 500)
 
     def test_sqlite_roundtrip_migrates_client_run_logs_and_hta_http(self):
         long_browser_id = "browser-" + ("0123456789abcdef" * 6)  # 104 chars (>64, <=128)
@@ -493,6 +532,8 @@ api:
                 "'2026-12-27 00:00:00','2026-12-27 00:00:01','2026-12-27 00:00:01')",
                 (long_browser_id,),
             )
+            self.assertEqual(db.scalar("SELECT in_progress FROM client_run_logs"), 0)
+            db.run("UPDATE client_run_logs SET in_progress=1")
             db.run(
                 "INSERT INTO script_exchange_tokens(script_id,version_id,purpose,launch_address,"
                 "end_origin_hash,authorization_kind,authorization_generation,hta_http,token_hash,expires_at,created_at) "
@@ -503,11 +544,13 @@ api:
             db.finish(True)
         dest = Connection("sqlite", str(self.dir / "roundtrip.db"))
         with connect(self.source) as src:
+            self.assertEqual(source_plan(src).report()["defaultedColumns"], [])
             migrated = migrate(src, dest, 500)
         self.assertEqual(migrated["client_run_logs"]["rows"], 1)
         self.assertEqual(migrated["script_exchange_tokens"]["rows"], 1)
         with connect(dest) as out:
             self.assertEqual(out.scalar("SELECT browser_id FROM client_run_logs WHERE launch_id='launch-1'"), long_browser_id)
+            self.assertEqual(out.scalar("SELECT in_progress FROM client_run_logs WHERE launch_id='launch-1'"), 1)
             self.assertEqual(out.scalar("SELECT hta_http FROM script_exchange_tokens WHERE script_id=1"), 1)
 
     def test_analyze_postgres_tables_runs_autocommit_per_table_and_skips_other_drivers(self):

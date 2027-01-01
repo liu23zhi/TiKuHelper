@@ -11,6 +11,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
+	"gorm.io/gorm"
 )
 
 //go:generate pwsh -NoProfile -File ../../scripts/prepare-web-dist.ps1
@@ -265,6 +268,7 @@ func main() {
 	billingRetryContext, cancelBillingRetries := context.WithCancel(context.Background())
 	defer cancelBillingRetries()
 	billingRetryWorkerDone := controller.StartSearchBillingRetryWorker(billingRetryContext)
+	udpLeaseEndDone := startScriptLeaseEndUDP(shutdownContext, mg.GetDB())
 	shutdownDone := shutdownHTTPServerOnCancel(shutdownContext, servers...)
 	logTimeBase()
 	exits := make(chan error, len(servers))
@@ -281,6 +285,7 @@ func main() {
 		stop()
 	}
 	<-shutdownDone
+	<-udpLeaseEndDone
 	cancelBillingRetries()
 	<-extensionDone
 	<-notificationWorkerDone
@@ -292,6 +297,32 @@ func main() {
 		logger.FatalLog(serveErr)
 	}
 	logger.SysLog("Tiku 服务已停止")
+}
+
+func startScriptLeaseEndUDP(ctx context.Context, db *gorm.DB) <-chan struct{} {
+	done := make(chan struct{})
+	addr := strings.TrimSpace(os.Getenv("SCRIPT_LEASE_END_UDP_ADDR"))
+	lower := strings.ToLower(addr)
+	if addr == "" || lower == "off" || lower == "0" || lower == "false" || lower == "disabled" {
+		close(done)
+		return done
+	}
+	advertised := -1
+	if rawPort := strings.TrimSpace(os.Getenv("SCRIPT_LEASE_END_UDP_PORT")); rawPort != "" {
+		if parsed, err := strconv.Atoi(rawPort); err == nil && parsed >= 0 && parsed <= 65535 {
+			advertised = parsed
+		} else {
+			logger.SysWarn("忽略无效的 SCRIPT_LEASE_END_UDP_PORT=" + rawPort)
+		}
+	}
+	listenerDone, port, err := service.StartScriptLeaseEndUDPListener(ctx, db, addr, advertised)
+	if err != nil {
+		logger.SysWarn("启动脚本租约 UDP 快速释放监听失败（将继续使用 HTTPS /end 兜底） addr=" + addr + " err=" + err.Error())
+		close(done)
+		return done
+	}
+	logger.SysLog(fmt.Sprintf("脚本租约 UDP 快速释放监听已启动 listen=%s advertisedPort=%d", addr, port))
+	return listenerDone
 }
 
 func startExtensionUpdates(ctx context.Context, run func(context.Context, func(string, error)), report func(string, error)) <-chan struct{} {

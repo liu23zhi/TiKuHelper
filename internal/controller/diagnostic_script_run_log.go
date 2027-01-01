@@ -20,6 +20,9 @@ type scriptRunLogInput struct {
 	Version   string `json:"version"`
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated"`
+	// Nil is the legacy one-shot immutable upload. New streaming clients send
+	// an explicit boolean: true while running, false for the final snapshot.
+	InProgress *bool `json:"in_progress"`
 }
 
 var clientRunLogPolicy = func() (extensionlogs.Policy, error) {
@@ -67,13 +70,25 @@ func ScriptDiagnosticRunLog(c *gin.Context) {
 		return
 	}
 	store := service.AgreementStore{DB: db.WithContext(r.Context())}
+	consentFn := store.WithScriptReadyConsent
+	if input.InProgress == nil || !*input.InProgress {
+		// Final sealed snapshots are allowed for 60s after client_ended so the
+		// exiting EXE can release its exclusive slot first without blocking restarts.
+		consentFn = store.WithScriptReadyConsentAllowClientEnded
+	}
 	err := commitClientRunLog(db, func() error {
-		return store.WithScriptReadyConsent(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
-			logs, err := currentClientRunLogs(tx, true)
+		return consentFn(r.Header.Get("Authorization"), r.Header.Get("X-Script-Identity"), agreementSource(c), r.Host, func(grant service.ScriptReadyGrant, tx *gorm.DB) error {
+			// When an administrator explicitly enables developer debugMode on
+			// this script, bypass the global log-collection toggle so all debug
+			// logs are persisted for troubleshooting.
+			logs, err := currentClientRunLogs(tx, !grant.DebugMode)
 			if err != nil {
 				return err
 			}
-			return logs.SaveScript(grant, input.Version, input.Text, input.Truncated)
+			if input.InProgress == nil {
+				return logs.SaveScript(grant, input.Version, input.Text, input.Truncated)
+			}
+			return logs.SaveScriptSnapshot(grant, input.Version, input.Text, input.Truncated, *input.InProgress)
 		})
 	})
 	if errors.Is(err, service.ErrClientRunLogConflict) {

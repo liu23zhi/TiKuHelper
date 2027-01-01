@@ -63,6 +63,15 @@ export default defineComponent({
 .console-page-tabs :deep(.ant-tabs-nav) {
   margin-bottom: 0;
 }
+/* 溢出菜单按需挂载。为它留位，避免同一帧内反复改变被观察的标签栏宽度。 */
+@media (hover: hover) {
+  .console-page-tabs :deep(.ant-tabs-nav) { padding-inline-end: var(--control-touch-min); }
+  .console-page-tabs :deep(.ant-tabs-nav-operations) { position: absolute; inset-block: 0; inset-inline-end: 0; }
+  .console-page-tabs :deep(.ant-tabs-nav-more) { width: var(--control-touch-min); padding-inline: 0; }
+}
+@media (max-width: 1024px) {
+  .console-page-tabs :deep(.ant-tabs-tab + .ant-tabs-tab) { margin-inline-start: 16px; }
+}
 .console-page-tabs :deep(.ant-tabs-content-holder) {
   display: none;
 }

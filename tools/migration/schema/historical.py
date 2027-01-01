@@ -95,7 +95,11 @@ def layouts(actual, baseline, archives, wide_ids):
     if all(
         t in actual and not (cols.keys() & actual[t].columns.keys()) for t, cols in SCRIPT_DEFAULTS.items()
     ):
-        plan.defaults = SCRIPT_DEFAULTS
+        plan.defaults.update(SCRIPT_DEFAULTS)
+
+    # 流式上传之前只有一次性提交的完整日志。仅在旧源缺列时投影已定稿状态。
+    if "client_run_logs" in actual and "in_progress" not in actual["client_run_logs"].columns:
+        plan.defaults["client_run_logs"] = {"in_progress": "FALSE"}
 
     expected = tables.copy()
     for t in tables.keys() & actual.keys():

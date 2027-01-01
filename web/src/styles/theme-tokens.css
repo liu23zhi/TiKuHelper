@@ -130,7 +130,7 @@ html[data-theme='dark'] {
   --focus-ring: 0 0 0 2px var(--focus);
   --layout-header-height: 64px;
   --layout-mobile-stack-height: 120px;
-  --layout-sider-width: 240px;
+  --layout-sider-width: 268px;
   --layout-sider-collapsed-width: 76px;
   --layout-content-padding-desktop: 28px clamp(20px, 2.35vw, 44px) 44px;
   --layout-content-padding-mobile: 20px clamp(12px, 4vw, 20px) 32px;
@@ -154,7 +154,7 @@ html[data-theme='dark'] {
   --mobile-navigation-heading-padding: 8px 16px;
   --header-brand-gap: 10px;
   --header-actions-gap: 12px;
-  --sider-menu-padding: 24px 14px 12px;
+  --sider-menu-padding: 20px 12px 12px;
 }
 
 /* Motion preference (45 §0.27.4 / 78 §6.3). One attribute on <html>, three

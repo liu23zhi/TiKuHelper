@@ -169,6 +169,83 @@ func TestScriptRemoteDestructScopesAndPermissions(t *testing.T) {
 	}
 }
 
+func TestScriptRemoteDestructPendingWindowStaleLeaseAndTokenCleanup(t *testing.T) {
+	db, item, owner, _ := newScriptLeaseFixtureForDestruct(t)
+
+	// 1. 超过待处理窗口（ScriptRemoteDestructPendingWindow）的 3 条历史自毁记录，
+	// 即使距 150 分钟硬期限仍很远，也不能继续累计成 pending=3。
+	now := time.Now()
+	staleRequestedAt := now.Add(-ScriptRemoteDestructPendingWindow - 30*time.Second)
+	var latestToken string
+	for i := 1; i <= 3; i++ {
+		ticket := fmt.Sprintf("hist-destruct-ticket-%d", i)
+		insertLeaseTicket(t, db, item, ticket)
+		grant, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, ticket, grantIdentity(int64(30+i)), "127.0.0.1", 0)
+		if err != nil {
+			t.Fatalf("activate history %d: %v", i, err)
+		}
+		latestToken = grant.Token
+		if _, err := RequestScriptClientDestructionWithDB(db, owner, item.ID, entity.ScriptDestructScopeScript); err != nil {
+			t.Fatalf("destroy history %d: %v", i, err)
+		}
+	}
+	if err := db.Model(&entity.ScriptRunSession{}).Where("script_id = ?", item.ID).
+		Update("destroy_requested_at", staleRequestedAt).Error; err != nil {
+		t.Fatal(err)
+	}
+	afterWindow, err := RequestScriptClientDestructionWithDB(db, owner, item.ID, entity.ScriptDestructScopeScript)
+	if err != nil || afterWindow.Destroyed != 0 || afterWindow.Pending != 0 || afterWindow.ClearedTokens != 0 {
+		t.Fatalf("historical remote_destruct sessions past pending window must not accumulate as pending, got %+v err=%v", afterWindow, err)
+	}
+	// 断网后更晚恢复心跳的原客户端依然能拿到 destroy=true 指令。
+	if state, err := HeartbeatScriptRunSessionWithDB(db, item.ShortCode, "Bearer "+latestToken, grantIdentity(33), "127.0.0.1"); err != nil || !state.DestroyRequested {
+		t.Fatalf("late post-window heartbeat must still receive destroy directive: state=%+v err=%v", state, err)
+	}
+
+	// 2. 心跳早已超时的死租约应回收为 heartbeat_timeout，不能误标为远程自毁。
+	insertLeaseTicket(t, db, item, "stale-lease-ticket")
+	if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "stale-lease-ticket", grantIdentity(40), "127.0.0.1", 0); err != nil {
+		t.Fatal(err)
+	}
+	staleHB := now.Add(-ScriptHeartbeatTimeout - 15*time.Second)
+	if err := db.Model(&entity.ScriptRunSession{}).
+		Where("script_id = ? AND lease_slot IS NOT NULL", item.ID).
+		Update("last_heartbeat_at", staleHB).Error; err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := RequestScriptClientDestructionWithDB(db, owner, item.ID, entity.ScriptDestructScopeScript)
+	if err != nil || reclaimed.Destroyed != 0 || reclaimed.Pending != 0 {
+		t.Fatalf("timed-out session must be reclaimed instead of counted as online remote_destruct: %+v err=%v", reclaimed, err)
+	}
+	var latestSession entity.ScriptRunSession
+	if err := db.Where("script_id = ?", item.ID).Order("id DESC").First(&latestSession).Error; err != nil {
+		t.Fatal(err)
+	}
+	if latestSession.LeaseSlot != nil || latestSession.RevokedReason != entity.ScriptRevokeReasonHeartbeatTimeout || latestSession.DestroyRequestedAt != nil {
+		t.Fatalf("timed-out session must be marked heartbeat_timeout without destroy_requested_at: %+v", latestSession)
+	}
+
+	// 3. 存在未使用兑换令牌与在途激活令牌时，点击「销毁客户端」应一并作废并立即解除占位。
+	if _, err := IssueScriptExchangeTokenWithDB(db, owner, item.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IssueScriptExchangeTokenWithDB(db, owner, item.ID, 0); !errors.Is(err, ErrScriptExchangeAlreadyIssued) {
+		t.Fatalf("expected unused exchange token lock before cleanup, got %v", err)
+	}
+	insertLeaseTicket(t, db, item, "inflight-activation-ticket")
+
+	cleared, err := RequestScriptClientDestructionWithDB(db, owner, item.ID, entity.ScriptDestructScopeScript)
+	if err != nil || cleared.Destroyed != 0 || cleared.Pending != 0 || cleared.ClearedTokens != 2 {
+		t.Fatalf("expected cleanup of both exchange and activation tokens, got %+v err=%v", cleared, err)
+	}
+	if _, err := IssueScriptExchangeTokenWithDB(db, owner, item.ID, 0); err != nil {
+		t.Fatalf("expected fresh exchange token right after cleanup, got %v", err)
+	}
+	if _, err := ActivateLeasedScriptRunSessionWithDB(db, item.ShortCode, "inflight-activation-ticket", grantIdentity(41), "127.0.0.1", 0); !errors.Is(err, ErrScriptTokenInvalid) {
+		t.Fatalf("invalidated in-flight activation ticket must be rejected, got %v", err)
+	}
+}
+
 func destructRemaining(t *testing.T, db *gorm.DB, scriptID int32) int64 {
 	t.Helper()
 	var count int64

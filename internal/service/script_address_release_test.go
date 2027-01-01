@@ -91,6 +91,11 @@ func TestShortAuthorizationReclaimsDeletedAddressWithoutRestart(t *testing.T) {
 				if _, err := ConfigureScriptShortAuthorizationWithDB(db, owner, old.ID, ConfigureScriptShortAuthorizationInput{Enabled: true, Address: "https://muioi.com/rotated-short", DurationMinutes: 5}); err != nil {
 					t.Fatal(err)
 				}
+				// Model a pre-fix server that left the historical short reservation
+				// behind after rotation before soft-deleting the row.
+				if err := reserveScriptAddress(db, tc.address, scriptAddressShort, old.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.forgetReservation {
 				_, _, key := parseScriptReservedAddress(tc.address)
@@ -288,4 +293,164 @@ func TestDeleteScriptRepairsAnAlreadyDeletedLegacyRow(t *testing.T) {
 		t.Fatalf("repeat DELETE did not release %s: %v", short, err)
 	}
 	t.Log("repeat DELETE removed the stale long/short reservations without a duplicate refund")
+}
+
+func TestShortAddressReplaceReleasesPreviousAndAllowsSwitchBack(t *testing.T) {
+	t.Run("configure authorization a -> aa -> a", func(t *testing.T) {
+		db, owner, _, script := shortAuthorizationFixture(t)
+		if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"*.muioi.com", "*.example.com"}}); err != nil {
+			t.Fatal(err)
+		}
+		first, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{
+			Enabled: true, Address: "a.example.com", DurationMinutes: 15, MaxUses: 2,
+		})
+		if err != nil || first.Address != "https://a.example.com" {
+			t.Fatalf("initial a.example.com failed: %+v %v", first, err)
+		}
+		_, staleTicket, err := IssueScriptShortExchangeTokenWithDB(db, "a.example.com", "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{
+			Enabled: true, Address: "aa.example.com", DurationMinutes: 15, MaxUses: 2,
+		})
+		if err != nil || second.Address != "https://aa.example.com" {
+			t.Fatalf("switch to aa.example.com failed: %+v %v", second, err)
+		}
+		if _, _, err := IssueScriptShortExchangeTokenWithDB(db, "a.example.com", "/"); !errors.Is(err, ErrScriptNotFound) {
+			t.Fatalf("released a.example.com remained routable: %v", err)
+		}
+		if err := checkScriptAddressAvailable(db, "https://a.example.com", scriptAddressShort, 0); err != nil {
+			t.Fatalf("a.example.com was not released after switching to aa.example.com: %v", err)
+		}
+		back, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{
+			Enabled: true, Address: "a.example.com", DurationMinutes: 15, MaxUses: 2,
+		})
+		if err != nil || back.Address != "https://a.example.com" {
+			t.Fatalf("switch back to a.example.com failed: %+v %v", back, err)
+		}
+		if err := checkScriptAddressAvailable(db, "https://aa.example.com", scriptAddressShort, 0); err != nil {
+			t.Fatalf("aa.example.com was not released after switching back to a.example.com: %v", err)
+		}
+		if _, err := ExchangeScriptTokenWithDB(db, staleTicket.ShortCode, staleTicket.Token); !errors.Is(err, ErrScriptTokenInvalid) {
+			t.Fatalf("old ticket from before switch-back remained valid: %v", err)
+		}
+		resolved, fresh, err := IssueScriptShortExchangeTokenWithDB(db, "a.example.com", "/")
+		if err != nil || resolved.ID != script.ID {
+			t.Fatalf("restored a.example.com did not resolve: %v", err)
+		}
+		if _, err := ExchangeScriptTokenWithDB(db, fresh.ShortCode, fresh.Token); err != nil {
+			t.Fatalf("restored a.example.com ticket exchange failed: %v", err)
+		}
+		var count int64
+		if err := db.Model(&entity.ScriptAddressReservation{}).Where("script_id = ? AND kind = ?", script.ID, scriptAddressShort).Count(&count).Error; err != nil || count != 1 {
+			t.Fatalf("expected exactly 1 short reservation for script, got %d (err=%v)", count, err)
+		}
+	})
+
+	t.Run("replace link a -> aa -> a preserves budget and releases old address", func(t *testing.T) {
+		db, owner, _, script := shortAuthorizationFixture(t)
+		if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"*.muioi.com", "*.example.com"}}); err != nil {
+			t.Fatal(err)
+		}
+		first, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{
+			Enabled: true, Address: "a.example.com", DurationMinutes: 15, MaxUses: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Exhaust the single use so this also exercises exhausted-grant link replacement.
+		_, grant, err := IssueScriptShortExchangeTokenWithDB(db, "a.example.com", "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		exchange, err := ExchangeScriptTokenWithDB(db, grant.ShortCode, grant.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ActivateScriptRunSessionWithDB(db, grant.ShortCode, exchange.ActivationToken, "replace-switch-back"); err != nil {
+			t.Fatal(err)
+		}
+		moved, err := ReplaceScriptLinkWithDB(db, owner, script.ID, ReplaceScriptLinkInput{
+			Kind: "short", Revision: first.LinkRevision, Address: "aa.example.com",
+		})
+		if err != nil || moved.ShortEntryAddress != "https://aa.example.com" || moved.ShortEntryUsedCount != 1 || moved.ShortEntryMaxUses != 1 {
+			t.Fatalf("replace a -> aa failed: %+v %v", moved, err)
+		}
+		if err := checkScriptAddressAvailable(db, "https://a.example.com", scriptAddressShort, 0); err != nil {
+			t.Fatalf("replace-link did not release a.example.com: %v", err)
+		}
+		back, err := ReplaceScriptLinkWithDB(db, owner, script.ID, ReplaceScriptLinkInput{
+			Kind: "short", Revision: moved.LinkRevision, Address: "a.example.com",
+		})
+		if err != nil || back.ShortEntryAddress != "https://a.example.com" || back.ShortEntryUsedCount != 1 || back.ShortEntryMaxUses != 1 {
+			t.Fatalf("replace aa -> a failed: %+v %v", back, err)
+		}
+		if err := checkScriptAddressAvailable(db, "https://aa.example.com", scriptAddressShort, 0); err != nil {
+			t.Fatalf("replace-link did not release aa.example.com: %v", err)
+		}
+		// Same address must still be rejected by replace-link.
+		if _, err := ReplaceScriptLinkWithDB(db, owner, script.ID, ReplaceScriptLinkInput{
+			Kind: "short", Revision: back.LinkRevision, Address: "a.example.com",
+		}); !errors.Is(err, ErrScriptShortAddressInUse) {
+			t.Fatalf("replace-link accepted identical current address: %v", err)
+		}
+	})
+
+	t.Run("reclaims pre-fix stale replaced reservation on demand and via startup backfill", func(t *testing.T) {
+		for _, mode := range []string{"replace-link", "configure", "backfill"} {
+			t.Run(mode, func(t *testing.T) {
+				db, owner, _, script := shortAuthorizationFixture(t)
+				if _, err := UpdateScriptDomainSettingsWithDB(db, ScriptDomainSettings{Domains: []string{"*.muioi.com", "*.example.com"}}); err != nil {
+					t.Fatal(err)
+				}
+				current, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{
+					Enabled: true, Address: "aa.example.com", DurationMinutes: 15, MaxUses: 3,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Simulate a pre-fix DB where switching a -> aa left a.example.com stuck in reservations,
+				// alongside a blocked legacy reservation (owner 0) that must stay blocked.
+				if err := reserveScriptAddress(db, "https://a.example.com", scriptAddressShort, script.ID); err != nil {
+					t.Fatal(err)
+				}
+				if err := reserveScriptAddress(db, "https://blocked.example.com", scriptAddressShort, blockedScriptAddressOwnerID); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&entity.SystemSetting{Key: scriptAddressBackfillKey, Value: "1"}).Error; err != nil {
+					t.Fatal(err)
+				}
+				switch mode {
+				case "replace-link":
+					back, err := ReplaceScriptLinkWithDB(db, owner, script.ID, ReplaceScriptLinkInput{
+						Kind: "short", Revision: current.LinkRevision, Address: "a.example.com",
+					})
+					if err != nil || back.ShortEntryAddress != "https://a.example.com" {
+						t.Fatalf("replace-link failed to reclaim pre-fix stale reservation: %+v %v", back, err)
+					}
+				case "configure":
+					back, err := ConfigureScriptShortAuthorizationWithDB(db, owner, script.ID, ConfigureScriptShortAuthorizationInput{
+						Enabled: true, Address: "a.example.com", DurationMinutes: 15, MaxUses: 3,
+					})
+					if err != nil || back.Address != "https://a.example.com" {
+						t.Fatalf("configure failed to reclaim pre-fix stale reservation: %+v %v", back, err)
+					}
+				case "backfill":
+					if err := BackfillScriptAddressReservationsWithDB(db); err != nil {
+						t.Fatal(err)
+					}
+					if err := checkScriptAddressAvailable(db, "https://a.example.com", scriptAddressShort, 0); err != nil {
+						t.Fatalf("startup backfill did not release stale replaced short reservation: %v", err)
+					}
+					if err := checkScriptAddressAvailable(db, "https://aa.example.com", scriptAddressShort, 0); !errors.Is(err, ErrScriptShortAddressInUse) {
+						t.Fatalf("startup backfill released current active short reservation: %v", err)
+					}
+				}
+				if err := checkScriptAddressAvailable(db, "https://blocked.example.com", scriptAddressShort, 0); !errors.Is(err, ErrScriptShortAddressInUse) {
+					t.Fatalf("blocked owner-0 reservation was released: %v", err)
+				}
+			})
+		}
+	})
 }

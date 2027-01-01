@@ -199,6 +199,7 @@ test('positive: four stage-table controls are outside visible FormItem labels an
   assert.equal(controls.length, 4)
   const observed = controls.map(control => { const cell = control.closest('td'); return { classification: 'outside-visible-FormItem-label-scope', header: headers[cell.cellIndex], value: control.value, ownLabelCount: control.labels.length, ariaLabel: control.getAttribute('aria-label'), labelledby: control.getAttribute('aria-labelledby') } })
   assert.deepEqual(observed.map(({ header, value }) => ({ header, value })), [{ header: '总 token 起点', value: '0' }, { header: '倍率', value: '2.000000' }, { header: '总 token 起点', value: '1000' }, { header: '倍率', value: '1.000000' }])
+  assert.deepEqual(observed.map(cell => cell.ariaLabel), ['第 1 阶段总 token 起点', '第 1 阶段倍率', '第 2 阶段总 token 起点', '第 2 阶段倍率'])
   for (const control of controls) assert.equal(control.closest('.ant-form-item'), null)
   assert.deepEqual(clone(w.vm.formState.stagedTokenMultiplierPoints), [{ tokens: '0', multiplier: 2 }, { tokens: '1000', multiplier: 1 }])
   console.log('AI_STAGE_TABLE_CONTEXT ' + JSON.stringify(observed))

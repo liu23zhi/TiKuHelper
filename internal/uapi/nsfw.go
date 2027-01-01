@@ -66,7 +66,7 @@ type ImageNSFWResponse struct {
 	Suggestion      string   `json:"suggestion,omitempty"`
 	RiskLevel       string   `json:"risk_level,omitempty"`
 	Confidence      *float64 `json:"confidence,omitempty"`
-	InferenceTimeMS int64    `json:"inference_time_ms,omitempty"`
+	InferenceTimeMS float64  `json:"inference_time_ms,omitempty"`
 	RawJSON         string   `json:"-"`
 	HTTPStatus      int      `json:"-"`
 	RequestID       string   `json:"-"` // 不可信上游头部，仅供类型化关联

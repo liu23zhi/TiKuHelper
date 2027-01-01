@@ -132,6 +132,7 @@ test('REGISTER_PROFILE existing registration SMS202 retains six-digit native inp
 test('REGISTER_PROFILE existing optional WeChat staged flow retains coordinator token in registration payload', async () => {
   const w = await open(); click(w, '绑定微信'); await settle(); await resolve('flow', { registrationFlowToken: FLOW, status: 'pending' })
   assert.equal(window.sessionStorage.getItem(flowHelpers.REGISTRATION_FLOW_STORAGE_KEY), FLOW)
+  assert.equal(w.get('input[placeholder="请输入微信验证码"]').element.labels[0]?.textContent, '微信验证码')
   await w.get('input[placeholder="请输入微信验证码"]').setValue('  654321  '); click(w, '确认微信验证码'); await settle()
   assert.deepEqual(calls.flow.at(-1).payload, { registrationFlowToken: FLOW }); await resolve('flow', { status: 'pending' })
   assert.deepEqual(calls.stage[0].payload, { registrationFlowToken: FLOW, code: '654321' }); await resolve('stage', { status: 'staged' })

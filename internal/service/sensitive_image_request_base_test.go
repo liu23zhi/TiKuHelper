@@ -194,3 +194,79 @@ func TestSensitiveImageRelayAddress(t *testing.T) {
 		t.Fatalf("空 token 应返回空地址，实际 %q", got)
 	}
 }
+
+func TestSensitiveImageTransferModeSwitching(t *testing.T) {
+	db := newRequestBaseTestDB(t)
+
+	// 默认仅 file
+	cfg := GetSensitiveImageChannelConfigWithDB(db)
+	if cfg.TransferMode != SensitiveImageTransferModeFileOnly || cfg.URLMode || cfg.RequestBaseURL != "" {
+		t.Fatalf("默认通道配置不符: %+v", cfg)
+	}
+
+	// 无域名时切 file_first / url_only 必须拒绝，不写半截配置
+	for _, mode := range []string{SensitiveImageTransferModeFileFirst, SensitiveImageTransferModeURLOnly} {
+		if _, err := SetSensitiveImageTransferModeWithDB(db, mode); err == nil {
+			t.Fatalf("无域名时切到 %s 必须失败", mode)
+		}
+	}
+	if _, err := SetSensitiveImageTransferModeWithDB(db, "bogus"); err == nil {
+		t.Fatal("非法模式必须失败")
+	}
+
+	// 原子切到 file_first + 合法域名
+	modeFileFirst := SensitiveImageTransferModeFileFirst
+	rawBase := "  http://guangzhou.zelly.cn:10086/ "
+	saved, err := UpdateSensitiveImageChannelConfigWithDB(db, &modeFileFirst, &rawBase)
+	if err != nil {
+		t.Fatalf("切到 file_first 失败: %v", err)
+	}
+	if saved.TransferMode != SensitiveImageTransferModeFileFirst || saved.RequestBaseURL != "http://guangzhou.zelly.cn:10086" || !saved.URLMode {
+		t.Fatalf("file_first 配置异常: %+v", saved)
+	}
+	if got := SensitiveImageDirectLimitWithDB(db); got != 0 {
+		t.Fatalf("file_first 下总体上限应为 0（超限转 url），实际 %d", got)
+	}
+
+	// 仅传 transferMode 切到 url_only，保留域名
+	saved, err = SetSensitiveImageTransferModeWithDB(db, SensitiveImageTransferModeURLOnly)
+	if err != nil {
+		t.Fatalf("切到 url_only 失败: %v", err)
+	}
+	if saved.TransferMode != SensitiveImageTransferModeURLOnly || saved.RequestBaseURL != "http://guangzhou.zelly.cn:10086" || !saved.URLMode {
+		t.Fatalf("url_only 配置异常: %+v", saved)
+	}
+
+	// 切到 file_only：保留已填域名，但立即关闭中转路由与放开上限
+	saved, err = SetSensitiveImageTransferModeWithDB(db, SensitiveImageTransferModeFileOnly)
+	if err != nil {
+		t.Fatalf("切到 file_only 失败: %v", err)
+	}
+	if saved.TransferMode != SensitiveImageTransferModeFileOnly || saved.RequestBaseURL != "http://guangzhou.zelly.cn:10086" || saved.URLMode {
+		t.Fatalf("file_only 应保留域名但关闭 urlMode: %+v", saved)
+	}
+	if SensitiveImageUsesURLModeWithDB(db) {
+		t.Fatal("file_only 时 SensitiveImageUsesURLModeWithDB 必须返回 false")
+	}
+	if got := SensitiveImageDirectLimitWithDB(db); got != SensitiveImageDirectMaxBytes {
+		t.Fatalf("file_only 下上限应恢复直传上限 %d，实际 %d", SensitiveImageDirectMaxBytes, got)
+	}
+
+	// 依靠保留的域名直接切回 file_first
+	saved, err = SetSensitiveImageTransferModeWithDB(db, SensitiveImageTransferModeFileFirst)
+	if err != nil {
+		t.Fatalf("保留域名切回 file_first 失败: %v", err)
+	}
+	if saved.TransferMode != SensitiveImageTransferModeFileFirst || !saved.URLMode {
+		t.Fatalf("切回 file_first 异常: %+v", saved)
+	}
+
+	// 清空域名自动回落 file_only
+	if _, err := SetSensitiveImageRequestBaseURLWithDB(db, ""); err != nil {
+		t.Fatalf("清空域名失败: %v", err)
+	}
+	cfg = GetSensitiveImageChannelConfigWithDB(db)
+	if cfg.TransferMode != SensitiveImageTransferModeFileOnly || cfg.URLMode || cfg.RequestBaseURL != "" {
+		t.Fatalf("清空域名后应回到 file_only: %+v", cfg)
+	}
+}

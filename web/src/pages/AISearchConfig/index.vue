@@ -144,6 +144,8 @@
                   size="small"
                   button-style="solid"
                   :value="billingEditorMode"
+                  :name="`${sectionIds.pricing}-editor-mode`"
+                  role="radiogroup"
                   aria-label="计费配置编辑模式"
                   v-on="{ 'update:value': aiEntry.bind(switchBillingEditorMode) }"
                 >
@@ -157,6 +159,9 @@
             <div class="billing-strategy-panel__selector" role="radiogroup" aria-label="选择计费策略">
               <a-radio-group
                 :value="formState.aiBillingStrategy"
+                :name="`${sectionIds.pricing}-strategy`"
+                :disabled="!canUseAIPage() || billingConfigJsonDirty"
+                button-style="solid"
                 v-on="{ 'update:value': aiEntry.bind(selectBillingStrategy) }"
               >
                 <a-radio-button value="disabled">关闭（价格表原价）</a-radio-button>
@@ -169,7 +174,7 @@
               <div class="billing-json-editor__toolbar">
                 <label :for="`${sectionIds.pricing}-billingConfigJson`" class="billing-json-editor__label">计费策略 JSON（支持粘贴完整策略对象、纯方案 B 配置或阶段倍率节点数组）</label>
                 <a-space wrap>
-                  <a-button size="small" :onClick="aiEntry.bind(syncBillingJsonFromForm)">从表单刷新</a-button>
+                  <a-button size="small" :onClick="aiEntry.bind(syncBillingJsonFromForm)">{{ billingConfigJsonDirty ? '放弃 JSON 修改' : '从表单刷新' }}</a-button>
                   <a-button size="small" type="primary" :onClick="aiEntry.bind(applyBillingConfigJson)">导入并应用 JSON</a-button>
                 </a-space>
               </div>
@@ -183,7 +188,7 @@
                 v-on="{ 'update:value': aiEntry.bind(handleBillingJsonInput) }"
               />
               <div v-if="billingConfigJsonError" class="hint hint-warning" role="alert">{{ billingConfigJsonError }}</div>
-              <div v-else-if="billingConfigJsonDirty" class="hint">JSON 已修改，点击「导入并应用 JSON」、切回可视化表单或保存配置时将自动校验并同步到表单。</div>
+              <div v-else-if="billingConfigJsonDirty" class="hint">JSON 已修改。切换计费策略前，请先「导入并应用 JSON」或切回可视化表单。保存配置时也会自动校验并同步。</div>
               <div v-else class="hint">当前 JSON 与可视化表单保持同步；可直接一键复制备份，或粘贴新配置后导入。</div>
             </div>
 
@@ -212,6 +217,7 @@
                 />
                 <span class="progressive-min-fee-row__hint">仅对有实际 Token 用量且基础费 &gt; 0 的已定价模型响应生效；零用量、未定价模型及非模型工具不收取保底价。</span>
               </div>
+              <div class="billing-scroll-hint">左右滚动表格可查看其余列和操作。</div>
               <ConsoleTableShell label="分段边际递减累进表"><a-table
                 bordered
                 size="small"
@@ -225,6 +231,7 @@
                 <template #bodyCell="{ column, record, index }">
                   <a-input-number
                     v-if="column.key === 'baseAmount'"
+                    :aria-label="`第 ${index + 1} 档起始基础费（元）`"
                     :value="record.baseAmount"
                     :disabled="index === 0"
                     :min="0"
@@ -237,6 +244,7 @@
                   <span v-else-if="column.key === 'equivTokens'" class="progressive-tier-preview">{{ formatEquivInputTokens(record.baseAmount) }}</span>
                   <a-input-number
                     v-else-if="column.key === 'marginalMultiplier'"
+                    :aria-label="`第 ${index + 1} 档边际倍率`"
                     :value="record.marginalMultiplier"
                     :min="0.000001"
                     :max="1000000"
@@ -248,6 +256,7 @@
                   <span v-else-if="column.key === 'startTotal'" class="progressive-tier-preview">¥ {{ formatProgressivePreviewAmount(progressiveTierStartAmounts[index]) }}</span>
                   <a-button
                     v-else-if="column.key === 'action'"
+                    :aria-label="`删除第 ${index + 1} 档`"
                     type="link"
                     danger
                     :disabled="index === 0 || formState.progressiveBillingConfig.tiers.length <= 1"
@@ -260,50 +269,63 @@
             </div>
           </div>
 
-          <a-form class="staged-billing-settings" :label-col="labelCol" :wrapper-col="wrapperCol">
-            <a-form-item label="启用阶段计费" :html-for="`${sectionIds.pricing}-enableAIStagedTokenBilling`">
-              <a-switch :id="`${sectionIds.pricing}-enableAIStagedTokenBilling`" :checked="formState.enableAIStagedTokenBilling" v-on="{ 'update:checked': aiEntry.bind(value => formState.enableAIStagedTokenBilling = value) }" />
-              <div class="hint">按每次实际上游模型响应的总 token 数应用阶段倍率；具体阈值和倍率以你下方配置的阶段表为准。若已切换为「保底分段累进计费（方案 B）」，此开关自动关闭。</div>
-            </a-form-item>
-            <a-form-item label="平滑变化倍率" :html-for="`${sectionIds.pricing}-smoothAIStagedTokenMultiplier`">
-              <a-switch :id="`${sectionIds.pricing}-smoothAIStagedTokenMultiplier`"
-                :checked="formState.smoothAIStagedTokenMultiplier" v-on="{ 'update:checked': aiEntry.bind(value => formState.smoothAIStagedTokenMultiplier = value) }"
-                :disabled="!formState.enableAIStagedTokenBilling"
-              />
-              <div class="hint">开启后在相邻阶段节点之间线性平滑变化；阶段计费关闭时只保存此选项，不影响计费。</div>
-            </a-form-item>
-          </a-form>
-
-          <div v-if="billingEditorMode === 'form' && formState.aiBillingStrategy !== 'progressive'" class="staged-points-editor">
-            <div class="staged-points-editor__header">
+          <template v-if="billingEditorMode === 'form' && formState.aiBillingStrategy !== 'progressive'">
+            <div class="staged-billing-settings">
               <div>
-                <div class="sub-card-title">阶段倍率价格表</div>
-                <div class="sub-card-subtitle">按单次实际上游模型响应的总 token 数匹配倍率；固定模式取所在区间的节点倍率，平滑模式在相邻节点之间线性插值。</div>
+                <a-form-item label="启用阶段计费" :html-for="`${sectionIds.pricing}-enableAIStagedTokenBilling`">
+                  <a-switch :id="`${sectionIds.pricing}-enableAIStagedTokenBilling`"
+                    :aria-describedby="`${sectionIds.pricing}-staged-hint`"
+                    :checked="formState.enableAIStagedTokenBilling" v-on="{ 'update:checked': aiEntry.bind(value => formState.enableAIStagedTokenBilling = value) }" />
+                </a-form-item>
+                <div :id="`${sectionIds.pricing}-staged-hint`" class="hint">按单次模型响应的总 token 数匹配下表倍率。切换到方案 B 时自动关闭。</div>
               </div>
-              <a-space>
-                <a-button size="small" :onClick="aiEntry.bind(resetStagedMultiplierPoints)">恢复默认阶段表</a-button>
-                <a-button size="small" type="primary" :onClick="aiEntry.bind(addStagedMultiplierPoint)">新增阶段</a-button>
-              </a-space>
+              <div>
+                <a-form-item label="平滑变化倍率" :html-for="`${sectionIds.pricing}-smoothAIStagedTokenMultiplier`">
+                  <a-switch :id="`${sectionIds.pricing}-smoothAIStagedTokenMultiplier`"
+                    :aria-describedby="`${sectionIds.pricing}-smooth-hint`"
+                    :checked="formState.smoothAIStagedTokenMultiplier" v-on="{ 'update:checked': aiEntry.bind(value => formState.smoothAIStagedTokenMultiplier = value) }"
+                    :disabled="!formState.enableAIStagedTokenBilling"
+                  />
+                </a-form-item>
+                <div :id="`${sectionIds.pricing}-smooth-hint`" class="hint">开启后，倍率在相邻节点间线性变化。关闭阶段计费时保留此设置，不影响计费。</div>
+              </div>
             </div>
-            <ConsoleTableShell label="阶段倍率价格表"><a-table
-              bordered
-              size="small"
-              :row-key="stagedPointRowKey"
-              :pagination="false"
-              :data-source="formState.stagedTokenMultiplierPoints"
-              :columns="stagedPointColumns"
-              table-layout="fixed"
-              :scroll="{ x: sumTableColumnWidths(stagedPointColumns) }"
-            >
-              <template #bodyCell="{ column, record, index }">
-                <a-input v-if="column.key === 'tokens'" :value="record.tokens" v-on="{ 'update:value': aiEntry.bind(value => record.tokens = value) }" inputmode="numeric" autocomplete="off" style="width: 180px" />
-                <a-input-number v-else-if="column.key === 'multiplier'" :value="record.multiplier" v-on="{ 'update:value': aiEntry.bind(value => record.multiplier = value) }" :precision="6" :step="0.1" style="width: 140px" />
-                <a-button v-else-if="column.key === 'action'" type="link" danger :disabled="index === 0 || formState.stagedTokenMultiplierPoints.length <= 1" :onClick="aiEntry.bind(removeStagedMultiplierPoint, index)">删除</a-button>
-              </template>
-            </a-table></ConsoleTableShell>
-            <div v-if="stagedPointError" class="hint hint-warning">{{ stagedPointError }}；修正后再保存。</div>
-            <div v-else class="hint">至少保留首个 0 token 节点；后续阈值必须严格递增，倍率必须为有限数值且只能保持不变或递减。阈值不设业务上限，倍率推荐使用 0.3x～4x。</div>
-          </div>
+
+            <div class="staged-points-editor">
+              <div class="staged-points-editor__header">
+                <div>
+                  <div class="sub-card-title">阶段倍率价格表</div>
+                  <div class="sub-card-subtitle">固定模式取所在区间起点的倍率，平滑模式在相邻节点之间线性插值。</div>
+                </div>
+                <a-space wrap>
+                  <a-button size="small" :onClick="aiEntry.bind(resetStagedMultiplierPoints)">恢复默认阶段表</a-button>
+                  <a-button size="small" type="primary" :onClick="aiEntry.bind(addStagedMultiplierPoint)">新增阶段</a-button>
+                </a-space>
+              </div>
+              <div class="billing-scroll-hint">左右滚动表格可查看其余列和操作。</div>
+              <ConsoleTableShell label="阶段倍率价格表"><a-table
+                bordered
+                size="small"
+                :row-key="stagedPointRowKey"
+                :pagination="false"
+                :data-source="formState.stagedTokenMultiplierPoints"
+                :columns="stagedPointColumns"
+                table-layout="fixed"
+                :scroll="{ x: sumTableColumnWidths(stagedPointColumns) }"
+              >
+                <template #bodyCell="{ column, record, index }">
+                  <a-input v-if="column.key === 'tokens'" :value="record.tokens" v-on="{ 'update:value': aiEntry.bind(value => record.tokens = value) }" inputmode="numeric"
+                    :aria-label="`第 ${index + 1} 阶段总 token 起点`" autocomplete="off" style="width: 180px" />
+                  <a-input-number v-else-if="column.key === 'multiplier'" :aria-label="`第 ${index + 1} 阶段倍率`"
+                    :value="record.multiplier" v-on="{ 'update:value': aiEntry.bind(value => record.multiplier = value) }" :precision="6" :step="0.1" style="width: 140px" />
+                  <a-button v-else-if="column.key === 'action'" :aria-label="`删除第 ${index + 1} 阶段`"
+                    type="link" danger :disabled="index === 0 || formState.stagedTokenMultiplierPoints.length <= 1" :onClick="aiEntry.bind(removeStagedMultiplierPoint, index)">删除</a-button>
+                </template>
+              </a-table></ConsoleTableShell>
+              <div v-if="stagedPointError" class="hint hint-warning">{{ stagedPointError }}；修正后再保存。</div>
+              <div v-else class="hint">至少保留首个 0 token 节点；后续阈值必须严格递增，倍率必须为有限数值且只能保持不变或递减。阈值不设业务上限，倍率推荐使用 0.3x～4x。</div>
+            </div>
+          </template>
         </ConsolePanel>
       </div>
 
@@ -617,7 +639,10 @@ export default defineComponent({
     }, { flush: 'sync' })
 
     const initialConfigSnapshot = JSON.stringify(formState)
-    const { currentConfigSnapshot, savedConfigSnapshot, hasUnsavedChanges, requestRouteLeave, cancelPendingLeave } = useUnsavedDraft(formState, { focusTriggerAfterClose: false })
+    const { currentConfigSnapshot, savedConfigSnapshot, hasUnsavedChanges, requestRouteLeave, cancelPendingLeave } = useUnsavedDraft(formState, {
+      focusTriggerAfterClose: false,
+      isExtraDirty: () => billingConfigJsonDirty.value,
+    })
     const AI_TAB_KEYS = ['connection', 'execution', 'billing', 'prompt', 'pricing']
     const { activeTab, setActiveTab } = useQuerySyncedTab(AI_TAB_KEYS, 'connection')
     const parsedSavedSnapshot = computed(() => {
@@ -892,7 +917,7 @@ export default defineComponent({
       { title: '操作', dataIndex: 'action', key: 'action', width: 80 },
     ]
 
-    const loadConfig = (expectedSnapshot = currentConfigSnapshot.value) => {
+    const loadConfig = (expectedSnapshot = currentConfigSnapshot.value, discardJson = null) => {
       if (!canReadPrices()) return
       const owns = captureAIPageOwner()
       configReadContext.value += 1
@@ -935,8 +960,9 @@ export default defineComponent({
           savedConfigSnapshot.value = JSON.stringify(nextForm)
           if (currentConfigSnapshot.value === expectedSnapshot) {
             Object.assign(formState, nextForm)
-            if (billingEditorMode.value === 'json' && !billingConfigJsonDirty.value) {
+            if (billingEditorMode.value === 'json' && (!billingConfigJsonDirty.value || billingConfigJsonText.value === discardJson)) {
               billingConfigJsonText.value = serializeAIBillingConfigJson(formState)
+              billingConfigJsonDirty.value = false
               billingConfigJsonError.value = ''
             }
           }
@@ -1103,8 +1129,6 @@ export default defineComponent({
       currentConfigSnapshot, savedConfigSnapshot, hasUnsavedChanges, requestRouteLeave: requestOwnedRouteLeave,
       aiEntry, setPriceModalOpen, priceDialogEntry, priceDialogSession, capabilityEntry, capabilitySession, canUseAIPage, canUseConfigActions, captureAIPageOwner, openAIConfirmation,
       pageNeedsConfigRead, configReadFailure, configReadContext, isCurrentConfigReadFailure, retryConfigRead,
-      labelCol: { style: { width: '140px' } },
-      wrapperCol: { span: 14 },
       modalLabelCol: { style: { width: '110px' } },
       modalWrapperCol: { span: 16 },
       tabLoading,
@@ -1181,17 +1205,18 @@ export default defineComponent({
   beforeRouteLeave(to) { return !this || this.requestRouteLeave(to) },
   methods: {
     sumTableColumnWidths,
-      handleLoad() {
+    handleLoad() {
       if (!this.canUseAIPage()) return
       const owns = this.captureAIPageOwner()
       const snapshot = this.currentConfigSnapshot
+      const discardJson = this.billingConfigJsonDirty ? this.billingConfigJsonText : null
       const refresh = () => {
         if (!owns() || this.currentConfigSnapshot !== snapshot) return
-        this.loadConfig()
+        this.loadConfig(snapshot, discardJson)
         this.loadAIModelPrices()
         this.loadAIOCRCacheStatus()
       }
-      if (!this.hasUnsavedChanges && !this.billingConfigJsonDirty) { refresh(); return }
+      if (!this.hasUnsavedChanges) { refresh(); return }
       this.openAIConfirmation({
         title: '有未保存的更改，确认刷新？', content: '刷新将放弃当前未保存的编辑，并重新加载配置和模型价格。',
         okText: '放弃并刷新', cancelText: '保留编辑', onOk: refresh,
@@ -1373,7 +1398,7 @@ export default defineComponent({
       this.formState.stagedTokenMultiplierPoints = DEFAULT_AI_STAGED_TOKEN_MULTIPLIER_POINTS.map(point => ({ ...point, tokens: String(point.tokens) }))
     },
     selectBillingStrategy(strategy) {
-      if (!this.canUseAIPage()) return
+      if (!this.canUseAIPage() || this.billingConfigJsonDirty) return
       const normalized = resolveAIBillingStrategy({ aiBillingStrategy: strategy })
       this.formState.aiBillingStrategy = normalized
       this.formState.enableAIStagedTokenBilling = normalized === AI_BILLING_STRATEGY_STAGED
@@ -1661,23 +1686,61 @@ export default defineComponent({
 .ocr-cache-stat { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ocr-cache-stat__label { color: var(--console-muted); white-space: nowrap; }
 .ocr-cache-stat > :last-child { overflow-wrap: anywhere; }
-.staged-points-editor { margin: 20px 0 24px; }
-.staged-points-editor__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
-.staged-points-editor__header > div { flex: 1 1 320px; min-width: 0; }
-.staged-points-editor__header :deep(.ant-space) { flex-wrap: wrap; }
-.billing-strategy-panel { margin: 12px 0 20px; padding: 16px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted, #f8faf9); display: grid; gap: 14px; }
-.billing-strategy-panel__header, .progressive-billing-editor__header, .billing-json-editor__toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.billing-strategy-panel__header > div, .progressive-billing-editor__header > div { flex: 1 1 320px; min-width: 0; }
-.billing-strategy-panel__selector :deep(.ant-radio-group) { display: flex; flex-wrap: wrap; gap: 8px 0; }
+.staged-billing-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 16px 32px;
+  margin-top: 20px;
+}
+/* Keep each label and switch together. The description occupies its own full-width row. */
+.staged-billing-settings :deep(.ant-form-item) { margin: 0; }
+.staged-billing-settings :deep(.ant-form-item-row) { flex-flow: row nowrap; align-items: center; gap: 12px; }
+.staged-billing-settings :deep(.ant-form-item-label) { flex: none; padding: 0; }
+.staged-billing-settings :deep(.ant-form-item-control) { flex: none; width: auto; }
+.staged-billing-settings .hint { margin-top: 4px; }
+.staged-points-editor { container-type: inline-size; margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--console-border); }
+.staged-points-editor__header { margin-bottom: 16px; }
+.billing-strategy-panel { padding: 16px; border: 1px solid var(--console-border); border-radius: 10px; background: var(--console-surface-muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.staged-points-editor__header, .billing-strategy-panel__header, .progressive-billing-editor__header, .billing-json-editor__toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.staged-points-editor__header > div:first-child,
+.billing-strategy-panel__header > div:first-child,
+.progressive-billing-editor__header > div:first-child { flex: 1 1 280px; min-width: 0; }
+.billing-strategy-panel__selector { container-type: inline-size; }
+.billing-strategy-panel__selector :deep(.ant-radio-group) { display: flex; flex-wrap: wrap; }
+@container (max-width: 560px) {
+  .billing-strategy-panel__selector :deep(.ant-radio-group) { gap: 8px; }
+  .billing-strategy-panel__selector :deep(.ant-radio-button-wrapper) {
+    width: 100%;
+    height: auto;
+    text-align: center;
+    border-inline-start-width: 1px;
+    border-radius: var(--radius-control);
+  }
+  .billing-strategy-panel__selector :deep(.ant-radio-button-wrapper::before) { display: none; }
+}
 .billing-json-editor { display: grid; gap: 8px; }
 .billing-json-editor__label { color: var(--console-text); font-size: 13px; font-weight: 500; }
 .billing-json-editor__textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; }
-.progressive-billing-editor { display: grid; gap: 12px; }
+.progressive-billing-editor { display: grid; gap: 12px; container-type: inline-size; }
+.billing-scroll-hint { display: none; font-size: 12px; color: var(--console-muted); }
+@container (width < 500px) {
+  .staged-points-editor .billing-scroll-hint { display: block; margin-bottom: 8px; }
+}
+@container (width < 720px) {
+  .progressive-billing-editor .billing-scroll-hint { display: block; }
+}
 .progressive-min-fee-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .progressive-min-fee-row__label { color: var(--console-text); font-size: 13px; font-weight: 500; white-space: nowrap; }
 .progressive-min-fee-row__hint { color: var(--console-muted); font-size: 12px; flex: 1 1 260px; }
 .progressive-tier-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; color: var(--console-muted); font-size: 12px; }
-.sub-card-title { color: var(--console-text); font-size: 15px; font-weight: 600; }
 .sub-card-subtitle { margin-top: 6px; color: var(--console-muted); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-@media (max-width: 768px) { .ocr-cache-grid { grid-template-columns: minmax(0, 1fr); } .staged-billing-settings :deep(.ant-form-item) { display: block; } .staged-billing-settings :deep(.ant-form-item-label) { width: 100% !important; text-align: left; } .staged-billing-settings :deep(.ant-form-item-control) { max-width: 100%; } }
+@media (max-width: 768px) {
+  .ocr-cache-grid { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

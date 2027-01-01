@@ -8,10 +8,10 @@
       </a-space></template>
     </ConsolePageHeading>
     <a-alert v-if="!canManageConfigs()" type="warning" show-icon class="page-alert" message="当前身份尚未确认或无默认账号配置管理权限，请重新登录管理员账号。" />
-    <a-alert v-if="configsError" type="error" show-icon class="page-alert" :message="configsError" />
     <section v-if="readFailure" class="page-alert" data-search-account-read-feedback>
       <RequestFailureAlert :key="readFailureContextKey" :failure="readFailure" :message="configsError" :busy="tabLoading" :context-key="readFailureContextKey" :is-current="isCurrentReadFailure" />
     </section>
+    <a-alert v-else-if="configsError" type="error" show-icon class="page-alert" :message="configsError" />
     <a-alert v-if="hasUnsavedChanges" type="warning" show-icon class="page-alert" message="有未保存的更改，离开或刷新前请先保存。" />
     <section v-if="saveFailure" class="page-alert" data-search-account-save-feedback>
       <RequestFailureAlert :key="saveFailureContextKey" :failure="saveFailure" :message="saveFailureText" :busy="savingAll" :context-key="saveFailureContextKey" :is-current="isCurrentSaveFailure" />

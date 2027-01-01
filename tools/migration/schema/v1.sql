@@ -88,7 +88,7 @@ CREATE INDEX `idx_captcha_tokens_expires_at` ON `captcha_tokens`(`expires_at`);
 CREATE INDEX `idx_captcha_tokens_scene` ON `captcha_tokens`(`scene`);
 CREATE INDEX `idx_captcha_tokens_status` ON `captcha_tokens`(`status`);
 CREATE UNIQUE INDEX `idx_captcha_tokens_token` ON `captcha_tokens`(`token`);
-CREATE TABLE `client_run_logs` (`id` integer PRIMARY KEY AUTOINCREMENT,`user_id` integer NOT NULL,`mode` varchar(24) NOT NULL,`launch_id` varchar(36) NOT NULL,`device_key` varchar(96) NOT NULL,`browser_id` varchar(128),`version` varchar(32) NOT NULL,`text` longtext NOT NULL,`content_hash` char(64) NOT NULL,`byte_count` integer NOT NULL,`line_count` integer NOT NULL,`truncated` numeric NOT NULL,`started_at` datetime NOT NULL,`received_at` datetime NOT NULL,`updated_at` datetime);
+CREATE TABLE `client_run_logs` (`id` integer PRIMARY KEY AUTOINCREMENT,`user_id` integer NOT NULL,`mode` varchar(24) NOT NULL,`launch_id` varchar(36) NOT NULL,`device_key` varchar(96) NOT NULL,`browser_id` varchar(128),`version` varchar(32) NOT NULL,`text` longtext NOT NULL,`content_hash` char(64) NOT NULL,`byte_count` integer NOT NULL,`line_count` integer NOT NULL,`truncated` numeric NOT NULL,`in_progress` numeric NOT NULL DEFAULT false,`started_at` datetime NOT NULL,`received_at` datetime NOT NULL,`updated_at` datetime);
 CREATE INDEX `idx_client_run_log_received` ON `client_run_logs`(`received_at`);
 CREATE UNIQUE INDEX `ux_client_run_log_scope` ON `client_run_logs`(`user_id`,`mode`,`launch_id`);
 CREATE TABLE `d04_diagnostic_device_bindings` (`binding_id` bigint,`agreement_device_id` varchar(36) NOT NULL,`release_id` bigint NOT NULL,`consent_epoch` bigint NOT NULL,`binding_generation` bigint NOT NULL,`token_id` integer NOT NULL,PRIMARY KEY (`binding_id`));

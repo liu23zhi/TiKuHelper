@@ -3,10 +3,13 @@ const assert = require('node:assert/strict')
 const path = require('node:path'), Module = require('node:module')
 const { setDocumentURL } = require('../helpers/vue-dom.cjs')
 for (const name of ['HTMLInputElement', 'HTMLButtonElement', 'HTMLTextAreaElement']) global[name] = window[name]
-const { mount, flushPromises } = require('@vue/test-utils')
+const { config, mount, flushPromises } = require('@vue/test-utils')
 const { h, nextTick } = require('vue')
 const { createMemoryHistory, createRouter, RouterView } = require('vue-router')
 const Antd = require('ant-design-vue')
+const { registerConsoleUI } = require('../../src/registerUI.js')
+// 全量安装 Antd 会掩盖页面漏引入组件，按生产入口注册。
+for (const name of ['ConsolePageHeading', 'ConsolePanel', 'ConsoleSummaryGrid', 'ConsoleTableShell']) delete config.global.components[name]
 const user = require('../../src/utils/currentUser.js')
 const { clearScriptPurchaseIntent } = require('../../src/utils/scriptPurchaseIntent.mjs')
 
@@ -119,7 +122,7 @@ async function open(account = admin, viewMode) {
     { path: '/admin-login', component: { render: () => h('div', 'AdminLogin') } },
   ] })
   await router.push('/adapter/scripts'); await router.isReady()
-  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router, Antd] } })
+  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router, registerConsoleUI] } })
   mounts.push({ wrapper, history })
   await settle()
   return { wrapper, router, page: wrapper.findComponent(PAGE), state: wrapper.findComponent(PAGE).vm.$.setupState }
@@ -364,8 +367,11 @@ test('EXE upload records show version, time, uploader and history controls only 
   const panel = page.find('.exe-upload-records')
   t.diagnostic('上传记录入口：' + (panel.exists() ? '可见' : '未显示'))
   assert.ok(panel.exists(), 'administrator upload records entry is present')
+  assert.equal(panel.get('[role="button"]').text(), '上传记录')
+  assert.equal(panel.get('[role="button"]').attributes('aria-expanded'), 'false')
   await panel.get('[role="button"]').trigger('click')
   await settle()
+  assert.equal(panel.get('[role="button"]').attributes('aria-expanded'), 'true')
   const expectedColumns = ['版本号', '上传时间', '上传用户', '操作']
   const columns = () => panel.findAll('thead th').map(node => node.text())
   const records = () => panel.findAll('tbody tr[data-row-key]').map(tr => tr.findAll('td').map(td => td.text()))
@@ -593,8 +599,8 @@ test('own command is visible in the script list and purchases have an independen
 function commandActions(scope) { return [...scope.querySelectorAll('.command-cell button')].map(button => button.textContent.replace(/\s/g, '')) }
 
 test('command actions allow admins to copy other owners commands without exposing owner-only settings', async () => {
-  const full = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
-  const short = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const full = 'powershell -c "iex(irm https://uuid.example.test)"'
+  const short = 'powershell -c "iex(irm https://a.example.test)"'
   listFixture = [{ ...row('自己的脚本', 111), command: full, compatibilityCommand: 'powershell -EncodedCommand YQA=' }, { ...row('其他脚本', 222), id: 8, downloadUrl: 'https://private.example.test', command: full }]
   const copies = []
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
@@ -633,7 +639,7 @@ test('native short subdomain slot builds HTTPS and restores the slot after savin
   await settle()
   const operation = state.saveShortAuthorization(true)
   assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://a.example.test', durationMinutes: 5, ...newShortQuota, startsAt: null })
-  const grant = { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"', expiresAt: new Date(Date.now() + 300000).toISOString() }
+  const grant = { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test)"', expiresAt: new Date(Date.now() + 300000).toISOString() }
   shortWrites[0].resolve(okay(grant)); await operation
   state.closeShortAuthorization(); await settle(); state.openShortAuthorization(state.rows[0]); await settle()
   assert.equal(document.querySelector('[data-script-short-address]').value, 'a')
@@ -987,7 +993,7 @@ test('native window controls add, edit and delete dated rows, and switching to f
 
 test('private HTTP automatic launchers expose the long command and long authorization without enabling short commands', async () => {
   const address = 'http://127.0.0.1:8060/123e4567-e89b-12d3-a456-426614174000'
-  const command = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
+  const command = `powershell -c "iex(irm ${address})"`
   listFixture = [{
     ...row('本地 HTTP 脚本', 111), scheme: 'http', baseDomain: '127.0.0.1:8060', useWildcardDomain: false,
     command, downloadUrl: address,
@@ -1847,6 +1853,59 @@ for (const [account, view] of [[normal, 'self'], [admin, 'self'], [admin, 'admin
   })
 }
 
+test('editing script command exposes admin-only debug mode toggle and saves without forcing unrelated interaction rewrites', async () => {
+  listFixture = [{
+    ...row('调试测试脚本', normal.id),
+    presetParams: {
+      'common.settings.windows-answer-mode': 'manual',
+      'script.ui.panelMode': 'always',
+      extra: 'keep-me',
+    },
+  }]
+  // Non-admin never sees debug mode card, toggle, or list badge.
+  {
+    const { state, page } = await open(normal, 'self')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+    state.openEdit(state.rows[0])
+    await settle()
+    assert.equal(scriptEditor(page).props('title'), '编辑脚本指令')
+    assert.equal(document.querySelector('[data-script-debug-card]'), null)
+    assert.equal(document.querySelector('[data-script-debug-mode]'), null)
+    state.setDebugMode(true)
+    assert.equal(state.form.debugMode, false)
+  }
+  // Admin sees debug mode in 编辑脚本指令, can toggle it on even if legacy manual key is empty, and sees the badge.
+  {
+    const { state, page } = await open(admin, 'admin')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+    state.openEdit(state.rows[0])
+    await settle()
+    assert.equal(scriptEditor(page).props('title'), '编辑脚本指令')
+    assert.ok(document.querySelector('[data-script-debug-card]'))
+    assert.match(document.body.textContent, /忽略日志白名单过滤/)
+    state.setDebugMode(true)
+    await settle()
+    scriptEditor(page).vm.$emit('ok')
+    await settle()
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].parameters['script.ui.debugMode'], true)
+    assert.equal(updates[0].parameters.extra, 'keep-me')
+  }
+  // List row shows debug mode badge only to administrators.
+  listFixture = [{
+    ...row('调试中脚本', normal.id),
+    presetParams: { 'script.ui.debugMode': true },
+  }]
+  {
+    await open(admin, 'admin')
+    assert.ok(document.querySelector('[data-script-debug-badge]'))
+  }
+  {
+    await open(normal, 'self')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+  }
+})
+
 test('script interaction settings save full admin defaults and apply them to new but not existing scripts', async () => {
   const existingParams = {
     'common.settings.windows-answer-mode': 'auto', 'common.settings.windows-panel-enabled': false,
@@ -2002,9 +2061,9 @@ test('script interaction settings let a user explicitly choose if the read fails
 })
 
 test('administrators can view and copy other owners commands without status-query addresses or owner-only edit controls', async () => {
-  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid -MaximumRedirection 0 -TimeoutSec 15)"'
+  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid)"'
   const otherHta = 'mshta https://other.example.test/uuid/payload.hta'
-  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test)"'
   listFixture = [
     { ...row('本人', 111) },
     {
@@ -2041,7 +2100,7 @@ test('administrators can view and copy other owners commands without status-quer
 test('My Scripts copies each issued Windows command and regenerates only its corresponding entry without status-query address', async t => {
   const issued = (name, host) => ({
     status: 'active', address: 'https://' + host + '/' + name,
-    command: 'powershell -c "iex(irm https://' + host + '/' + name + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+    command: 'powershell -c "iex(irm https://' + host + '/' + name + ')"',
     htaCommand: 'mshta https://' + host + '/' + name + '/payload.hta', maxUses: 3, usedCount: 1,
   })
   const long = issued('long', '127.0.0.1:8060')
@@ -2119,7 +2178,7 @@ test('My Scripts rejects stale copies and stops both formats after expiry or exh
   // Do not wait for the three-second toast timer on each rejected click.
   const warning = t.mock.method(Antd.message, 'warning', () => {})
   const address = 'https://demo.example.test/item'
-  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ')"',
     htaCommand: 'mshta ' + address + '/payload.hta', usedCount: 0, maxUses: 1 }
   listFixture = [{ ...row('两个入口', normal.id), command: grant.command, htaCommand: grant.htaCommand,
     linkRevision: 'revision', agreementSigned: true, launcherAuthorization: { ...grant }, shortAuthorization: { ...grant } }]
@@ -2151,10 +2210,10 @@ test('My Scripts rejects stale copies and stops both formats after expiry or exh
 })
 
 test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in the table and authorization modal', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
-  const longHta = 'mshta https://uuid.example.test/payload.hta'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
-  const shortHta = 'mshta https://a.example.test/payload.hta'
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
+  const longHta = 'mshta https://uuid.example.test'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
+  const shortHta = 'mshta https://a.example.test'
   listFixture = [
     {
       ...row('双版本脚本', 111),
@@ -2219,9 +2278,9 @@ test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in
 })
 
 test('plaintext HTTP HTA commands stay hidden until allowHtaHttp is enabled and show risk warnings on display and copy', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
   const longHttpHta = 'mshta http://uuid.example.test/payload.hta'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
   const shortHttpHta = 'mshta http://a.example.test/payload.hta'
   listFixture = [{
     ...row('明文 HTA 脚本', normal.id),
@@ -2287,6 +2346,20 @@ test('submitDestroy reports explicit non-200 and network errors, and escrow-clos
   await state.handleDestroyClients(state.rows[0])
   await settle()
   assert.match(document.body.textContent, /自毁指令下达结果未确认/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 0, clearedTokens: 1, message: '当前没有在线客户端，已清理 1 个未使用的启动令牌，现在可以重新启动。' } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已清理 1 个未使用的启动令牌/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 1, clearedTokens: 0 } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已有 1 个客户端待处理本次自毁指令/)
 
   Antd.message.destroy()
   await settle()
@@ -2507,4 +2580,84 @@ test('renewal can use purchase history or wallet and clears old credential state
   assert.equal(state.form.renewing, false)
   assert.equal(state.form.confirmReuse, false)
   assert.equal(document.querySelector('[data-script-confirm-reuse]'), null)
+})
+
+test('regenerating a short address with zero remaining uses warns clearly, offers shortcut to add uses, and confirms before replacing', async t => {
+  const warnings = []
+  const errors = []
+  t.mock.method(Antd.message, 'warning', text => warnings.push(text))
+  t.mock.method(Antd.message, 'error', text => errors.push(text))
+  const confirm = t.mock.method(window, 'confirm', () => false)
+  const exhausted = {
+    address: 'https://a.example.test',
+    status: 'exhausted',
+    usedCount: 1,
+    maxUses: 1,
+    expiresAt: new Date(Date.now() + 600000).toISOString(),
+  }
+  listFixture = [{ ...row('零次数短地址', normal.id), linkRevision: 'r1', agreementSigned: true, shortAuthorization: exhausted }]
+  const { page, state } = await open(normal, 'self')
+
+  await page.get('[data-script-replace-short]').trigger('click'); await settle()
+  const alert = document.querySelector('[data-script-replace-no-uses-alert]')
+  assert.ok(alert, 'zero-use warning alert must be displayed in regenerate modal')
+  assert.match(alert.textContent, /没有剩余使用次数（剩余 0 次）/)
+  assert.match(alert.textContent, /不会增加使用次数/)
+
+  // 1-click shortcut switches to short authorization settings to add remaining uses.
+  selectorButton('[data-script-switch-short-authorization]'); await settle()
+  assert.equal(document.querySelector('[data-script-replace-no-uses-alert]'), null)
+  assert.equal(document.querySelector('input[id$="remainingUses"]').value, '0')
+  state.closeShortAuthorization(); await settle()
+
+  // Reopen regenerate modal: cancelling confirm prevents sending any request.
+  await page.get('[data-script-replace-short]').trigger('click'); await settle()
+  state.setShortAuthorizationField('slot', 'aa'); await settle()
+  const manualButton = () => [...document.querySelectorAll('.ant-modal button')].find(b => b.textContent.trim() === '更换为填写的地址')
+  manualButton().click(); await settle()
+  assert.equal(confirm.mock.callCount(), 1)
+  assert.match(confirm.mock.calls[0].arguments[0], /没有剩余使用次数/)
+  assert.equal(shortWrites.length, 0)
+
+  // Confirming proceeds; server error surfaces exact response.data.message inline and via toast.
+  confirm.mock.mockImplementation(() => true)
+  manualButton().click(); await settle()
+  assert.equal(shortWrites.length, 1)
+  assert.deepEqual(shortWrites[0].payload, { kind: 'short', revision: 'r1', domainFormat: '*.example.test', address: 'https://aa.example.test' })
+  shortWrites[0].resolve({ status: 409, data: { message: '此短命令入口已被使用，请更换子域或路径' } }); await settle()
+  assert.match(state.authorizationError, /此短命令入口已被使用/)
+  assert.match(errors.at(-1), /此短命令入口已被使用/)
+
+  // Succeeding with 0 remaining uses warns instead of claiming the command is ready to copy.
+  manualButton().click(); await settle()
+  assert.equal(shortWrites.length, 2)
+  listFixture = [{ ...row('零次数短地址', normal.id), linkRevision: 'r2', agreementSigned: true, shortAuthorization: { ...exhausted, address: 'https://aa.example.test' } }]
+  shortWrites[1].resolve(okay(listFixture[0])); await settle()
+  assert.equal(state.shortAuthorizationRecord, null)
+  assert.match(warnings.at(-1), /剩余使用次数为 0/)
+})
+
+test('replacement_required short address with zero remaining uses warns without exposing settings shortcut, while unlimited does not warn', async t => {
+  const confirm = t.mock.method(window, 'confirm', () => false)
+  listFixture = [
+    { ...row('暂停零次', normal.id), id: 11, linkRevision: 'p1', agreementSigned: true, shortAuthorization: { status: 'replacement_required', address: '', usedCount: 2, maxUses: 2 } },
+    { ...row('不限次数', normal.id), id: 12, linkRevision: 'u1', agreementSigned: true, shortAuthorization: { status: 'active', address: 'https://u.example.test', usedCount: 5, maxUses: 0 } },
+  ]
+  const { state } = await open(normal, 'self')
+
+  state.openShortAuthorization(state.rows[0]); await settle()
+  assert.ok(document.querySelector('[data-script-replace-no-uses-alert]'))
+  assert.equal(document.querySelector('[data-script-switch-short-authorization]'), null)
+  const random = () => [...document.querySelectorAll('.ant-modal button')].find(b => b.textContent.trim() === '随机重新生成')
+  random().click(); await settle()
+  assert.equal(confirm.mock.callCount(), 1)
+  assert.equal(shortWrites.length, 0)
+  state.closeShortAuthorization(); await settle()
+
+  state.openShortAuthorization(state.rows[1], 'short', true); await settle()
+  assert.equal(document.querySelector('[data-script-replace-no-uses-alert]'), null)
+  random().click(); await settle()
+  assert.equal(confirm.mock.callCount(), 1, 'unlimited grant must not show zero-use confirm')
+  assert.equal(shortWrites.length, 1)
+  shortWrites[0].resolve(okay({})); await settle()
 })

@@ -24,6 +24,7 @@
       :key="accountBanned ? 'appeal' : isAdmin ? 'admin' : 'user'"
       :id="navigationId"
       mode="inline"
+      :inline-indent="16"
       :theme="resolvedTheme"
       :inline-collapsed="collapsed"
       :force-sub-menu-render="true"
@@ -45,7 +46,9 @@
             <UserOutlined />
           </template>
           <template #title>
-            <span class="menu-section-title">{{ section.title }}</span>
+            <span v-if="collapsed || menuFilter.trim()" class="menu-section-title">{{ section.title }}</span>
+            <button v-else type="button" class="menu-toggle menu-section-title"
+                    :aria-expanded="isSubmenuOpen('section:' + section.key)">{{ section.title }}</button>
           </template>
           <a-menu-item
             v-for="item in section.items"
@@ -74,7 +77,9 @@
                 <component :is="group.icon" />
               </template>
               <template #title>
-                <span class="menu-group-title">{{ group.title }}</span>
+                <span v-if="collapsed || menuFilter.trim()" class="menu-group-title">{{ group.title }}</span>
+                <button v-else type="button" class="menu-toggle menu-group-title"
+                        :aria-expanded="isSubmenuOpen('group:' + group.key)">{{ group.title }}</button>
               </template>
               <a-menu-item
                 v-for="item in group.items"
@@ -371,6 +376,9 @@ export default defineComponent({
     const selectedKeys = ref([]);
     const menuFilter = ref('');
     const openKeys = ref([...DEFAULT_ADMIN_OPEN_GROUPS]);
+    // Hover popups in the icon rail must not overwrite expanded sidebar preferences.
+    const popupKeys = ref([]);
+    watch(() => props.collapsed, () => { popupKeys.value = []; });
     const themeController = inject(THEME_CONTROLLER_KEY, null);
     const resolvedTheme = ref(themeController?.getState().resolved || 'light');
     const unsubscribeTheme = themeController?.subscribe(state => { resolvedTheme.value = state.resolved; });
@@ -476,6 +484,7 @@ export default defineComponent({
     watch(
       () => [prefScope.value, isAdmin.value, accountBanned.value],
       () => {
+        popupKeys.value = [];
         restoreOpenKeys();
         syncSelectedKeys();
       },
@@ -489,7 +498,8 @@ export default defineComponent({
     );
 
     const effectiveOpenKeys = computed(() => {
-      if (props.collapsed || !isAdmin.value || accountBanned.value) return [];
+      if (!isAdmin.value || accountBanned.value) return [];
+      if (props.collapsed) return popupKeys.value;
       if (menuFilter.value.trim()) {
         const allMatching = [];
         for (const section of filteredMenuSections.value) {
@@ -504,8 +514,9 @@ export default defineComponent({
     const isSubmenuOpen = (submenuKey) => effectiveOpenKeys.value.includes(submenuKey);
 
     const handleOpenChange = (nextKeys) => {
-      if (props.collapsed || menuFilter.value.trim()) return;
       const normalized = Array.isArray(nextKeys) ? nextKeys.filter(k => typeof k === 'string') : [];
+      if (props.collapsed) { popupKeys.value = normalized; return; }
+      if (menuFilter.value.trim()) return;
       openKeys.value = normalized;
       writeSavedOpenKeys(prefScope.value, normalized);
     };
@@ -619,25 +630,74 @@ export default defineComponent({
   color: var(--text);
 }
 .menu.ant-menu :deep(.ant-menu-item) {
-  min-height: 40px;
+  min-height: 38px;
   height: auto;
   line-height: 1.45;
   width: 100%;
   margin: 2px 0;
-  padding-block: 8px;
+  padding-block: 7px;
   border-radius: 9px;
   color: var(--text-muted);
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(> .ant-menu-item),
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-item-group-list > .ant-menu-item) {
+  padding-inline: 12px !important;
 }
 .menu.ant-menu :deep(.ant-menu-submenu-title) {
   min-height: 40px;
   height: auto;
   line-height: 1.45;
-  border-radius: 9px;
+  width: 100%;
+  margin: 2px 0;
+  border-radius: 10px;
   font-weight: 550;
   color: var(--text);
+  transition: background-color 0.16s ease, color 0.16s ease;
 }
-.menu.ant-menu :deep(.ant-menu-item-icon) { font-size: 16px; }
-.menu.ant-menu :deep(.ant-menu-title-content) { white-space: normal; }
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-submenu-title) {
+  padding-inline: 12px 30px !important;
+}
+.menu.ant-menu :deep(.ant-menu-submenu-title:hover) {
+  background: var(--hover);
+  color: var(--text);
+}
+.menu.ant-menu :deep(.ant-menu-submenu-open > .ant-menu-submenu-title) {
+  font-weight: 600;
+  color: var(--text);
+}
+.menu.ant-menu :deep(.ant-menu-submenu-arrow) {
+  inset-inline-end: 12px;
+  color: var(--text-muted);
+}
+/* Collapsible group tray: rounded recessed surface instead of Ant's flat square block. */
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-sub.ant-menu-inline) {
+  margin: 4px 0 8px;
+  padding: 5px 6px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  overflow: hidden;
+}
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-sub.ant-menu-inline .ant-menu-item) {
+  min-height: 36px;
+  margin: 2px 0;
+  padding-block: 6px;
+  padding-inline: 14px 10px !important;
+  border-radius: 8px;
+}
+.menu.ant-menu:not(.ant-menu-inline-collapsed) :deep(.ant-menu-sub.ant-menu-inline .ant-menu-item:not(.ant-menu-item-selected):hover) {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+.menu.ant-menu :deep(.ant-menu-item-icon) { font-size: 16px; flex-shrink: 0; }
+.menu.ant-menu :deep(.ant-menu-title-content) {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .menu.ant-menu :deep(.ant-menu-item:not(.ant-menu-item-selected):hover) {
   background: var(--hover);
   color: var(--text);
@@ -647,7 +707,9 @@ export default defineComponent({
   background: var(--primary);
   font-weight: 600;
 }
-.menu.ant-menu :deep(.ant-menu-item .navigation-link) { color: inherit; text-decoration: none; }
+.menu.ant-menu :deep(.ant-menu-item .navigation-link) { color: inherit; text-decoration: none; white-space: nowrap; }
+.menu-group-title, .menu-section-title, .menu-label { white-space: nowrap; }
+.menu-toggle { border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
 .menu :deep(.ant-menu-item-group-title) {
   padding: 6px 12px;
   font-size: 12px;
@@ -670,6 +732,10 @@ export default defineComponent({
   align-items: center;
   padding-inline: 0;
 }
+.menu.ant-menu-inline-collapsed :deep(.ant-menu-submenu-selected > .ant-menu-submenu-title) {
+  background: var(--primary);
+  color: var(--on-primary);
+}
 /* Keep the real link reachable by keyboard. Ant's group rules set display on
    this span, so remove it from flex sizing instead of relying on display. */
 .menu.ant-menu-inline-collapsed :deep(.ant-menu-title-content) {
@@ -683,9 +749,12 @@ export default defineComponent({
 .menu.ant-menu-inline-collapsed :deep(.ant-menu-item-group-title) { display: none; }
 .menu.ant-menu-inline-collapsed :deep(.ant-menu-item-group:not(:first-child)) { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
 .sider-menu-wrap.is-mobile { min-height: 0; padding-top: 18px; }
-.menu :deep(.ant-menu-item:focus-visible), .menu :deep(.ant-menu-item:has(a:focus-visible)) {
+.menu :deep(.ant-menu-item:focus-visible), .menu :deep(.ant-menu-item:has(a:focus-visible)),
+.menu :deep(.ant-menu-submenu-title:has(.menu-toggle:focus-visible)) {
   outline: var(--focus-outline-width) solid currentColor;
   outline-offset: -3px;
 }
+/* The title's outline replaces the clipped ring inside Ant's ellipsis wrapper. */
+.menu :deep(.ant-menu-submenu-title:has(.menu-toggle:focus-visible) .menu-toggle) { outline: none; }
 @media (prefers-reduced-motion: reduce) { .sider-menu-wrap :deep(*) { transition-duration: 1ms !important; } }
 </style>

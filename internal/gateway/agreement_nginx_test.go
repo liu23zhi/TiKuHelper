@@ -143,6 +143,8 @@ http {
 		{"private package cannot use a rewritten address", "GET", "/api/extension-test/latest", "10.0.0.5:8680", "absent", true, true, map[string]string{"X-Forwarded-For": "10.0.0.7"}},
 		{"private receipt policy", "GET", "/api/extension-logs/receipt-policy?mode=extension", "192.168.88.1:8680", "trusted", true, false, nil},
 		{"loopback receipt", "POST", "/api/extension-logs/batches", "127.0.0.1:8680", "trusted", false, false, nil},
+		{"loopback extension run log", "POST", "/api/extension-logs/extension-run-log", "127.0.0.1:8680", "trusted", false, false, nil},
+		{"private extension run log preflight", "OPTIONS", "/api/extension-logs/extension-run-log", "192.168.88.1:8680", "trusted", true, false, nil},
 		{"private switch", "POST", "/api/extension-logs/switch-state", "172.31.1.2", "trusted", true, false, nil},
 		{"private session", "POST", "/api/user/device-sessions", "10.20.30.40:8680", "trusted", true, false, nil},
 		{"private quota", "GET", "/api/user/device-quota", "10.20.30.40:8680", "trusted", true, false, nil},
