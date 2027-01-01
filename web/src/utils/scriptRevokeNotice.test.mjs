@@ -10,6 +10,8 @@ import {
   normalizeScriptRevokeNotice,
   collectScriptRevokeNotices,
   scriptNoticeAlertType,
+  scriptNoticeIdentity,
+  filterDismissedScriptNotices,
 } from './scriptRevokeNotice.mjs';
 
 test('① 心跳中断：必须可见且是 warning 级别', () => {
@@ -88,4 +90,21 @@ test('⑧ alert 类型映射：只有 warning 用警示色', () => {
   assert.equal(scriptNoticeAlertType('warning'), 'warning');
   assert.equal(scriptNoticeAlertType('info'), 'info');
   assert.equal(scriptNoticeAlertType('none'), 'info');
+});
+
+test('⑨ 远程自毁通知可关闭，同一脚本的新请求仍会重新出现', () => {
+  const first = collectScriptRevokeNotices([
+    { id: 9, name: '考试脚本', revokeNotice: { level: 'info', reason: 'remote_destruct', requestKey: 'session-101' } },
+  ]);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].requestKey, 'session-101');
+  const firstKey = scriptNoticeIdentity(first[0]);
+  assert.equal(firstKey, '9:session-101');
+  assert.equal(filterDismissedScriptNotices(first, [firstKey]).length, 0);
+
+  const next = collectScriptRevokeNotices([
+    { id: 9, name: '考试脚本', revokeNotice: { level: 'info', reason: 'remote_destruct', requestKey: 'session-102' } },
+  ]);
+  assert.equal(filterDismissedScriptNotices(next, [firstKey]).length, 1,
+    'dismissing one request must not hide a later request for the same script');
 });

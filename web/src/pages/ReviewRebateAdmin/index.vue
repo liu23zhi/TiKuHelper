@@ -9,6 +9,14 @@
     <a-alert v-if="!canManage()" type="warning" show-icon class="page-alert" message="当前身份无评价返现管理权限，请使用管理员账号登录。" />
 
     <template v-if="canManage()">
+      <ConsolePageTabs
+        :model-value="activeTab"
+        :tabs="tabs"
+        aria-label="评价返现管理页签"
+        @update:model-value="setActiveTab"
+      />
+
+      <div v-show="activeTab === 'config'" role="tabpanel">
       <section v-if="programFailure" class="page-alert">
         <RequestFailureAlert
           :key="programFailureContextKey"
@@ -33,6 +41,10 @@
           class="status-alert"
           message="尚未创建评价返现活动"
           description="填写下方配置并保存即可创建。活动启用且对应商店的扩展 ID 生效后，用户才能提交申请。"
+        />
+        <a-alert
+          v-if="programAvailabilityNotice" class="status-alert" show-icon
+          :type="programAvailabilityNotice.type" :message="programAvailabilityNotice.message"
         />
         <!-- 「保存被拒」的原因如果是功能缺口（而不是网络/后端故障），
              必须单独说清，否则管理员会反复重试并以为是偶发故障。 -->
@@ -127,9 +139,14 @@
         <a-empty v-else-if="rulesLoaded && !loading" description="还没有配置任何规则；没有规则时所有提交都会判为未达门槛。" />
       </ConsolePanel>
 
-      <!-- ── 待人工通知（TODO.md §16.5）────────────────────────────── -->
-      <ReviewRebateNotificationSettingsPanel />
+      </div>
 
+      <div v-show="activeTab === 'notify'" role="tabpanel">
+        <!-- ── 待人工通知（TODO.md §16.5）────────────────────────────── -->
+        <ReviewRebateNotificationSettingsPanel />
+      </div>
+
+      <div v-show="activeTab === 'claims'" role="tabpanel">
       <!-- ── 待审列表 ────────────────────────────────────────────── -->
       <ConsolePanel title="提交列表" description="置信度低于门槛的行会有标记；批准会按命中规则发放赠金，拒绝必须填写理由。">
         <template #actions>
@@ -139,7 +156,7 @@
         <!-- 筛选。时间控件**追加在末尾**（在状态、用户 ID 之后）：
              位置选择器（querySelector 取第一个同类元素）在新增同级控件时会选错，
              保持既有控件顺序不变可以避免整类误点。 -->
-        <a-form :model="claimFilters" layout="inline" class="claim-filter-form" :onFinish="reloadClaims">
+        <a-form :model="claimFilters" layout="inline" class="claim-filter-form filter-form" :onFinish="reloadClaims">
           <a-form-item label="状态" :html-for="fieldId('claimStatusFilter')">
             <a-select
               :id="fieldId('claimStatusFilter')"
@@ -212,11 +229,30 @@
         <a-alert v-else-if="decisionWarning" type="warning" show-icon :message="decisionWarning" class="status-alert" />
         <a-alert v-if="scoreWarning" type="warning" show-icon :message="scoreWarning" class="status-alert" />
 
+        <ConsoleTableToolbar
+          v-if="claims.length"
+          :density="tableDensity"
+          @update:density="setTableDensity"
+        >
+          <template #columns>
+            <TableColumnSettings
+              :model-value="claimSelectedColumnKeys"
+              :options="claimColumnOptions"
+              :has-custom-order="claimHasCustomOrder"
+              :context-key="claimColumnScopeKey"
+              @update:model-value="setClaimSelectedColumnKeys"
+              @update:order="setClaimOrderedColumnKeys"
+              @reset-order="resetClaimColumnOrder"
+              @reset="resetClaimColumns"
+            />
+          </template>
+        </ConsoleTableToolbar>
+
         <ConsoleTableShell v-if="claims.length" label="评价返现提交列表">
-          <a-table table-layout="fixed" :data-source="claims" :columns="claimColumns" :loading="loadingClaims" :pagination="false" row-key="id" size="small" :scroll="{ x: sumTableColumnWidths(claimColumns) }">
+          <a-table table-layout="fixed" :data-source="claims" :columns="visibleClaimColumns" :loading="loadingClaims" :pagination="false" row-key="id" :size="tableDensity" :scroll="{ x: sumTableColumnWidths(visibleClaimColumns) }">
             <template #bodyCell="{ column, record }">
               <span v-if="column.key === 'id'">{{ record.id ?? '-' }}</span>
-              <span v-else-if="column.key === 'username'">{{ buildUserName(record.username, record.userId) }}</span>
+              <UserEntityLink v-else-if="column.key === 'username'" :user-id="record.userId" :username="record.username" />
               <a-tag v-else-if="column.key === 'status'" :color="claimStatusColor(record.status)">{{ claimStatusLabel(record.status) }}</a-tag>
               <span v-else-if="column.key === 'screenshot'">
                 <a-button v-if="record.screenshotUrl" type="link" size="small" @click="openScreenshot(record)">
@@ -274,17 +310,19 @@
         </ConsoleTableShell>
         <a-empty v-else-if="claimsLoaded && !loadingClaims" description="当前没有待处理的提交" />
         <a-pagination
-          v-if="claimTotal > claimPageSize"
+          v-if="claimTotal > Math.min(claimPageSize, 10)"
           aria-label="评价返现提交分页"
           size="small"
           :current="claimPage"
           :page-size="claimPageSize"
           :total="claimTotal"
-          :show-size-changer="false"
+          :show-size-changer="true"
+          :page-size-options="['10', '20', '50', '100']"
           :disabled="loading || busy"
           @change="changeClaimPage"
         />
       </ConsolePanel>
+      </div>
 
       <a-modal
         v-if="screenshotPreview.open"
@@ -446,11 +484,18 @@
 <script>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { Dropdown, message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
+import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleTableShell from '@/components/ConsoleTableShell.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import {
   getReviewRebatePrograms,
   updateReviewRebateProgram,
@@ -529,9 +574,18 @@ const emptyClaimFilters = () => ({ status: undefined, userId: '', createdFrom: '
 
 export default {
   name: 'ReviewRebateAdminPage',
-  components: { ConsolePageHeading, ConsolePanel, ConsoleTableShell, RequestFailureAlert, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
+  components: { ADropdown: Dropdown, ConsolePageHeading, ConsolePageTabs, ConsolePanel, ConsoleTableShell, ConsoleTableToolbar, TableColumnSettings, RequestFailureAlert, UserEntityLink, ReviewRebateVerificationDialog, ReviewRebateNotificationSettingsPanel },
   setup() {
     const route = useRoute()
+    const { activeTab, setActiveTab } = useQuerySyncedTab({
+      validTabs: ['claims', 'config', 'notify'],
+      defaultTab: 'claims',
+    })
+    const tabs = [
+      { key: 'claims', label: '提交审核' },
+      { key: 'config', label: '活动与规则' },
+      { key: 'notify', label: '待人工通知' },
+    ]
     const prefix = 'review-rebate-admin-' + useId()
     const fieldId = field => `${prefix}-${field}`
     const mountedPath = route.path
@@ -558,6 +612,24 @@ export default {
     const loadedProgram = ref(null)
     const programs = ref([])
     const programSource = ref('edge')
+    const programAvailability = ref(null)
+    const programAvailabilityNotice = computed(() => {
+      const availability = programAvailability.value
+      if (!availability) return null
+      const store = programSource.value === 'chrome' ? 'Chrome' : 'Edge'
+      switch (availability.reason) {
+        case 'schema_unavailable': return { type: 'warning', message: '评价返现的数据表未就绪，暂时无法确认开放状态。' }
+        case 'read_failed': return { type: 'warning', message: '暂时无法确认评价返现是否开放，请刷新重试。' }
+        case 'invalid_store_source': return { type: 'warning', message: '发现已启用但商店来源无法识别的活动，请核对历史数据。' }
+      }
+      const selected = availability.stores?.find(item => item?.source === programSource.value)
+      switch (selected?.reason) {
+        case 'open': return { type: 'success', message: `${store} 活动已向用户开放。` }
+        case 'disabled': return { type: 'info', message: `${store} 活动已关闭。` }
+        case 'store_unconfigured': return { type: 'warning', message: `${store} 活动已启用，对应商店尚无生效的扩展 ID。请检查商店更新设置及环境变量覆盖。` }
+        default: return null
+      }
+    })
     const programForm = reactive(emptyProgramForm())
     const programLoaded = ref(false)
     // programMissing 与 programLoaded 是两个不同的概念，不能合并：
@@ -580,7 +652,7 @@ export default {
     const ruleWarning = ref('')
 
     const claims = ref([])
-    const claimPageSize = 20
+    const claimPageSize = ref(20)
     const claimPage = ref(1)
     const claimTotal = ref(0)
     let claimListQuery = { page: 1, filters: {} }
@@ -724,9 +796,14 @@ export default {
       loadClaims()
     }
 
-    const changeClaimPage = page => {
+    const changeClaimPage = (page, nextPageSize) => {
       if (loading.value || busy.value || !canManage() || !Number.isSafeInteger(page) || page < 1) return
-      claimListQuery = { ...claimListQuery, page }
+      const resolvedSize = Number.isSafeInteger(nextPageSize) && nextPageSize > 0 ? nextPageSize : claimPageSize.value
+      const nextPage = resolvedSize !== claimPageSize.value ? 1 : page
+      if (resolvedSize !== claimPageSize.value) {
+        claimPageSize.value = claimPagePref.setPageSize(resolvedSize)
+      }
+      claimListQuery = { ...claimListQuery, page: nextPage }
       loadClaims()
     }
 
@@ -930,13 +1007,17 @@ export default {
       try {
         const res = await getReviewRebatePrograms()
         if (!ownsFailure()) return false
+        programAvailability.value = res?.data?.availability || null
         if (res?.status !== 200 || !res.data) {
           programFailureOwner = ownsFailure; programFailure.value = ensureRequestFailure(res); return false
         }
         applyProgram(res.data)
         return true
       } catch (error) {
-        if (ownsFailure()) { programFailureOwner = ownsFailure; programFailure.value = ensureRequestFailure(error) }
+        if (ownsFailure()) {
+          programAvailability.value = { reason: 'read_failed' }
+          programFailureOwner = ownsFailure; programFailure.value = ensureRequestFailure(error)
+        }
         return false
       }
     }
@@ -976,7 +1057,8 @@ export default {
       loadingClaims.value = true
       try {
         const { page, filters } = claimListQuery
-        const params = page === 1 ? filters : { ...filters, page, pageSize: claimPageSize }
+        const size = claimPageSize.value
+        const params = page === 1 && size === 20 ? filters : { ...filters, page, pageSize: size }
         const res = await getReviewRebateClaims(params)
         if (!ownsFailure()) return false
         const body = res?.data
@@ -985,7 +1067,7 @@ export default {
           claimsFailureOwner = ownsFailure; claimsFailure.value = ensureRequestFailure(res); return false
         }
         const total = Number.isSafeInteger(body?.total) && body.total >= 0 ? body.total : list.length
-        const lastPage = Math.max(1, Math.ceil(total / claimPageSize))
+        const lastPage = Math.max(1, Math.ceil(total / size))
         if (page > lastPage) {
           claimListQuery = { page: lastPage, filters }
           return loadClaims()
@@ -1046,6 +1128,15 @@ export default {
         applyProgram(res.data)
         programSaved.value = true
         message.success('活动配置已保存')
+        if (programAvailability.value) {
+          programAvailability.value = null
+          try {
+            const latest = await getReviewRebatePrograms()
+            if (ownsFailure()) programAvailability.value = latest?.data?.availability || { reason: 'read_failed' }
+          } catch {
+            if (ownsFailure()) programAvailability.value = { reason: 'read_failed' }
+          }
+        }
       } catch (error) {
         if (ownsFailure()) {
           if (error?.response?.status === 400 && typeof error.response.data?.message === 'string') programWarning.value = error.response.data.message
@@ -1307,6 +1398,7 @@ export default {
     const retire = () => {
       closeScreenshot()
       programVersion += 1; rulesVersion += 1; claimsVersion += 1; writeVersion += 1
+      programAvailability.value = null
       rules.value = []; rulesLoaded.value = false
       claims.value = []; claimsLoaded.value = false; loadingClaims.value = false
       claimPage.value = 1; claimTotal.value = 0
@@ -1350,12 +1442,35 @@ export default {
       retire()
     })
 
+    const claimPrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const claimPagePref = useTablePaginationPreferences({
+      pageKey: 'ReviewRebateAdmin:claims', scope: claimPrefScope, defaultPageSize: 20,
+    })
+    claimPageSize.value = claimPagePref.pageSize.value
+    watch(() => claimPagePref.pageSize.value, size => { claimPageSize.value = size }, { flush: 'sync' })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'ReviewRebateAdmin:claims', scope: claimPrefScope, defaultDensity: 'small',
+    })
+    const {
+      visibleColumns: visibleClaimColumns, selectedKeys: claimSelectedColumnKeys, columnOptions: claimColumnOptions,
+      hasCustomOrder: claimHasCustomOrder, scopeKey: claimColumnScopeKey,
+      setSelectedKeys: setClaimSelectedColumnKeys, setOrderedKeys: setClaimOrderedColumnKeys,
+      resetColumnOrder: resetClaimColumnOrder, resetColumns: resetClaimColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'ReviewRebateAdmin:claims', columns: claimColumns, scope: claimPrefScope,
+      requiredKeys: ['username', 'status', 'action'], pinnedEndKeys: ['action'],
+    })
+
     return {
+      activeTab, setActiveTab, tabs,
+      tableDensity, setTableDensity,
+      visibleClaimColumns, claimSelectedColumnKeys, claimColumnOptions, claimHasCustomOrder, claimColumnScopeKey,
+      setClaimSelectedColumnKeys, setClaimOrderedColumnKeys, resetClaimColumnOrder, resetClaimColumns,
       fieldId, canManage, busy, loading,
       programForm, programLoaded, savingProgram, programSaved, programValidation,
       programSource, selectProgramSource, verificationRecord,
       screenshotPreview, openScreenshot, closeScreenshot, onScreenshotImageError,
-      programMissing, programWarning, programWarningContextKey,
+      programMissing, programWarning, programWarningContextKey, programAvailabilityNotice,
       rules, rulesLoaded, savingRule, ruleWarning, ruleColumns,
       claims, claimsLoaded, loadingClaims, deciding, decisionWarning, claimColumns,
       claimPage, claimPageSize, claimTotal, changeClaimPage,

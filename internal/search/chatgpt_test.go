@@ -728,17 +728,26 @@ func TestDefaultAISearchPromptCoversObjectiveAndTextQuestionTypes(t *testing.T) 
 	}
 }
 
-func TestDefaultAISearchPromptKeepsStudentPersonaAndAbstainsWhenNecessary(t *testing.T) {
+func TestDefaultAISearchPromptKeepsStudentPersonaAndAlwaysAnswers(t *testing.T) {
 	prompt := DefaultAISearchPrompt()
 	for _, expected := range []string{
 		"【作答身份】",
 		"第一人称作答",
-		"无法用已有信息推出完整答案时，才返回 {\"answers\":[]}",
+		"严禁返回空数组 {\"answers\":[]} 或“不确定”等占位词",
+		"如果图片确实是空白、损坏、不可用或与题目无关，也要基于题干文字、选项、课程信息和学科常识给出最可能的明确答案",
 		"遇到“你能不能……”“你是否愿意……”这类表态题或自我要求题",
 		"直接给出正面、具体、可执行的承诺",
 	} {
 		if !strings.Contains(prompt, expected) {
 			t.Fatalf("expected default prompt %q to contain %q", prompt, expected)
+		}
+	}
+	for _, forbidden := range []string{
+		"才返回 {\"answers\":[]}",
+		"不能用无法核验的常识猜测缺失图像",
+	} {
+		if strings.Contains(prompt, forbidden) {
+			t.Fatalf("default prompt must not encourage abstaining: found %q", forbidden)
 		}
 	}
 }
@@ -906,7 +915,7 @@ func TestBuildAISearchPromptNormalizesChaoxingStyleOptionPrefixes(t *testing.T) 
 	}
 }
 
-func TestT26EvidenceInsufficientInCommonFinalPrompts(t *testing.T) {
+func TestCommonFinalPromptsForbidEmptyAnswersAndUncertainFallback(t *testing.T) {
 	for name, prompt := range map[string]string{
 		"single request": DefaultAISearchPrompt() + aiSearchSystemSuffix,
 		"native rules":   DefaultAISearchPrompt() + aiSearchToolsPrompt,
@@ -914,11 +923,16 @@ func TestT26EvidenceInsufficientInCommonFinalPrompts(t *testing.T) {
 		"mcp rules":      DefaultAISearchPrompt() + aiMCPInstructions,
 		"mcp final":      buildAIMCPBudgetPrompt(0, 0, 0, true),
 	} {
-		if !strings.Contains(prompt, `"answers":[]`) {
-			t.Errorf("%s does not permit a structured no-answer response", name)
+		if !strings.Contains(prompt, "严禁返回空") && !strings.Contains(prompt, "不得返回空") {
+			t.Errorf("%s must explicitly forbid empty answers", name)
 		}
-		if strings.Contains(prompt, "无法完整且唯一确认") {
-			t.Errorf("%s still treats lack of certainty as a reason to abstain", name)
+		if !strings.Contains(prompt, "常识") {
+			t.Errorf("%s must instruct using common sense to give the best possible answer", name)
+		}
+		for _, forbidden := range []string{"无法完整且唯一确认", "才返回 {\"answers\":[]}", "确实无法推出完整答案时"} {
+			if strings.Contains(prompt, forbidden) {
+				t.Errorf("%s still instructs returning empty answers: found %q", name, forbidden)
+			}
 		}
 	}
 }

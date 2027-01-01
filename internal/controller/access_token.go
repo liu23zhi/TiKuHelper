@@ -12,6 +12,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"gorm.io/gorm"
 )
 
 var listAccessTokens = func(user entity.User, includeAll bool) ([]service.AccessTokenListItem, error) {
@@ -20,6 +21,8 @@ var listAccessTokens = func(user entity.User, includeAll bool) ([]service.Access
 	}
 	return service.ListAccessTokensWithDB(withDatabasePriority(manager.GetManager().GetDB(), context.Background(), dbqueue.PriorityLow), user)
 }
+
+var accessTokenListDB = func() *gorm.DB { return manager.GetManager().GetDB() }
 
 var createAccessToken = func(user entity.User, input service.CreateAccessTokenInput) (service.CreatedAccessToken, error) {
 	return service.CreateAccessTokenWithDB(manager.GetManager().GetDB(), user, input)
@@ -60,6 +63,22 @@ func AccessTokenList(c *gin.Context) {
 	// && isAdminUser(&operator) 是硬与，且 service.ListAllAccessTokensWithDB
 	// 内部对非管理员会退化成 ListAccessTokensWithDB（双重防线）。
 	includeAll := strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all") && isAdminUser(&operator)
+	page, pageSize, paginated, err := parseConsoleListPage(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": service.ErrConsoleListPage.Error()})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	if paginated {
+		db := withDatabasePriority(accessTokenListDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+		result, err := service.ListAccessTokenPageWithDB(db, operator, includeAll, page, pageSize)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "获取访问令牌失败"})
+			return
+		}
+		c.JSON(http.StatusOK, result)
+		return
+	}
 	tokens, err := listAccessTokens(operator, includeAll)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -69,6 +88,22 @@ func AccessTokenList(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, tokens)
+}
+
+func AccessTokenSummary(c *gin.Context) {
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	includeAll := strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all") && isAdminUser(&operator)
+	db := withDatabasePriority(accessTokenListDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+	summary, err := service.GetAccessTokenListSummaryWithDB(db, operator, includeAll)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取访问令牌统计失败"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, summary)
 }
 
 func CreateAccessToken(c *gin.Context) {

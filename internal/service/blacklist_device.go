@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -517,36 +518,40 @@ func LoadActiveDeviceBansWithDB(db *gorm.DB, deviceIDs []string, now time.Time) 
 			continue
 		}
 		hash := BlacklistPatternHashHex(normalized)
+		if _, exists := normalizedByHash[hash]; exists {
+			continue
+		}
 		hashes = append(hashes, hash)
 		normalizedByHash[hash] = normalized
 	}
-	if len(hashes) == 0 {
-		return bans, nil
-	}
-	var rows []entity.BlacklistEntry
-	if err := deviceAdminSession(db).
-		Where("kind = ? AND value_hash IN ? AND enabled = ?", BlacklistKindDevice, hashes, true).
-		Find(&rows).Error; err != nil {
-		return bans, fmt.Errorf("查询设备封禁规则失败：%w", err)
-	}
-	for _, row := range rows {
-		// 过期判定放在 Go 里（SQLite 与 MySQL 的时间比较语义不一致，放一侧更稳，
-		// 与 LoadBlacklistSnapshot 同一做法）。
-		if row.ExpiresAt != nil && !now.Before(*row.ExpiresAt) {
-			continue
+	// Historical bindings and orphan account blocks can outgrow SQL parameter
+	// budgets. Keep the caller's transaction and as-of time across batches.
+	for batch := range slices.Chunk(hashes, 500) {
+		var rows []entity.BlacklistEntry
+		if err := deviceAdminSession(db).
+			Where("kind = ? AND value_hash IN ? AND enabled = ?", BlacklistKindDevice, batch, true).
+			Find(&rows).Error; err != nil {
+			clear(bans)
+			return bans, fmt.Errorf("查询设备封禁规则失败：%w", err)
 		}
-		deviceID := normalizedByHash[row.ValueHash]
-		if deviceID == "" {
-			deviceID = NormalizeBlacklistDeviceID(row.Pattern)
-		}
-		bans[deviceID] = DeviceBanRecord{
-			EntryID:     row.ID,
-			DeviceID:    deviceID,
-			ValueMasked: row.ValueMasked,
-			Reason:      row.Reason,
-			ExpiresAt:   row.ExpiresAt,
-			CreatedAt:   row.CreatedAt,
-			Revision:    deviceBanRevision(row),
+		for _, row := range rows {
+			// 比较时间沿用 LoadBlacklistSnapshot 的 Go 口径。
+			if row.ExpiresAt != nil && !now.Before(*row.ExpiresAt) {
+				continue
+			}
+			deviceID := normalizedByHash[row.ValueHash]
+			if deviceID == "" {
+				deviceID = NormalizeBlacklistDeviceID(row.Pattern)
+			}
+			bans[deviceID] = DeviceBanRecord{
+				EntryID:     row.ID,
+				DeviceID:    deviceID,
+				ValueMasked: row.ValueMasked,
+				Reason:      row.Reason,
+				ExpiresAt:   row.ExpiresAt,
+				CreatedAt:   row.CreatedAt,
+				Revision:    deviceBanRevision(row),
+			}
 		}
 	}
 	return bans, nil

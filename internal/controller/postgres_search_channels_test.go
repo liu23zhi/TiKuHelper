@@ -29,12 +29,19 @@ import (
 // Use the production PostgreSQL schema and callback verifier. All funds,
 // payment signatures, AI streams and question-bank responses are synthetic.
 func TestPostgresSearchChannelBilling(t *testing.T) {
+	withPostgresController(t, runPGSearchBilling)
+}
+
+func withPostgresController(t *testing.T, run func(*testing.T, *gorm.DB, *url.URL)) {
+	t.Helper()
 	raw := os.Getenv("TIKU_TEST_POSTGRES_DSN")
 	if raw == "" {
 		t.Skip("TIKU_TEST_POSTGRES_DSN is unset")
 	}
 	if schema := os.Getenv("TIKU_PG_SEARCH_SCHEMA"); schema != "" {
-		runPGSearchBilling(t, schema)
+		db, u := postgresControllerDB(t, schema)
+		defer registry.CloseDB()
+		run(t, db, u)
 		return
 	}
 	u, err := url.Parse(raw)
@@ -64,7 +71,7 @@ func TestPostgresSearchChannelBilling(t *testing.T) {
 	q.Set("TimeZone", "UTC")
 	u.RawQuery = q.Encode()
 	// Registry, DAO, model prices and result caches are process globals.
-	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPostgresSearchChannelBilling$", "-test.v", "-test.timeout=90s")
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout=90s")
 	child.Dir = t.TempDir()
 	child.Env = append(os.Environ(), "SQL_DSN="+u.String(), "TIKU_PG_SEARCH_SCHEMA="+schema)
 	out, err := child.CombinedOutput()
@@ -74,11 +81,12 @@ func TestPostgresSearchChannelBilling(t *testing.T) {
 		}
 	}
 	if err != nil {
-		t.Fatal("PostgreSQL channel billing failed", err)
+		t.Fatal("PostgreSQL controller test failed", err)
 	}
 }
 
-func runPGSearchBilling(t *testing.T, schema string) {
+func postgresControllerDB(t *testing.T, schema string) (*gorm.DB, *url.URL) {
+	t.Helper()
 	cfg, err := registry.ConfigWithError()
 	if err != nil || cfg.Database.Driver != "postgres" {
 		t.Fatal("test schema configuration missing")
@@ -94,12 +102,15 @@ func runPGSearchBilling(t *testing.T, schema string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer registry.CloseDB()
 	var current string
 	if err := db.Raw("SELECT current_schema()").Scan(&current).Error; err != nil || current != schema {
 		t.Fatal("not using the private schema")
 	}
 	dao.SetDefault(db)
+	return db, u
+}
+
+func runPGSearchBilling(t *testing.T, db *gorm.DB, u *url.URL) {
 	owner := seedControllerUser(t, db, 0, "pg-channel-user", "user")
 	token := seedControllerTokenForUser(t, db, owner, "channel-owner", 0)
 	signatureKey, err := rsa.GenerateKey(rand.Reader, 2048)

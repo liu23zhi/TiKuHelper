@@ -518,12 +518,13 @@ func failedTicketAttachmentScan(diag SensitiveImageDiagnostic) TicketAttachmentS
 
 // fetchTicketAttachmentScan 只负责一次计费外呼和判定。工单不同入口保留原有超时与处置。
 //
-// 两种送检模式由管理员设置决定（见 sensitive_image_request_base.go）：
+// 三种送检模式由管理员设置决定（见 sensitive_image_request_base.go）：
 //
-//   - **file 直传**（默认）：把字节塞进 multipart。受上游网关 10 MiB 上限约束，
+//   - **file_only（仅 file，默认）**：把字节塞进 multipart。受上游网关 10 MiB 上限约束，
 //     超过即在本地拒绝，给出 SENSITIVE_IMAGE_SIZE_EXCEEDED，不发无效外呼。
-//   - **url 模式**（管理员配置了公网图片域名后启用）：把字节挂到临时中转，
-//     只把地址交给上游。线程/网关都不受请求体上限影响，因此不设本地大小上限。
+//   - **file_first（file 优先）**：≤ 10 MiB − 1 KiB 优先走 file 直传（无公网回调开销），
+//     超限或直传意外被网关 413 拦截时自动切换 url 公网中转。
+//   - **url_only（仅 url）**：全部图片均挂到临时中转，只把地址交给上游，不设本地直传大小上限。
 func fetchTicketAttachmentScan(ctx context.Context, db *gorm.DB, key string, trace *imageDetectionTrace, plain []byte, mimeType string, timeout time.Duration) (TicketAttachmentScanResult, string, string) {
 	if !hasUsableUAPIKey(key) {
 		return TicketAttachmentScanResult{}, "", imageDetectorUnconfigured
@@ -538,7 +539,8 @@ func fetchTicketAttachmentScan(ctx context.Context, db *gorm.DB, key string, tra
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	request, release, code := buildImageNSFWRequestWithDB(db, plain, mimeType)
+	cfg := GetSensitiveImageChannelConfigWithDB(db)
+	request, release, code := buildImageNSFWRequestForConfig(cfg, plain, mimeType)
 	if release != nil {
 		defer release()
 	}
@@ -547,6 +549,20 @@ func fetchTicketAttachmentScan(ctx context.Context, db *gorm.DB, key string, tra
 	}
 
 	result, err := client.ImageNSFW(callCtx, request)
+	// file_first 模式下若直传遭网关 HTTP 413（请求在鉴权/计费前被网关拒收），
+	// 自动回退改走一次 url 公网中转；其余 5xx/超时/限流绝不重复提交计费 POST。
+	if err != nil && request.URL == "" &&
+		cfg.TransferMode == SensitiveImageTransferModeFileFirst && cfg.RequestBaseURL != "" &&
+		isImageNSFWGatewayPayloadTooLarge(err) {
+		fallbackReq, fallbackRelease, fallbackCode := buildImageNSFWURLRelayRequest(cfg.RequestBaseURL, plain, mimeType)
+		if fallbackRelease != nil {
+			defer fallbackRelease()
+		}
+		if fallbackCode != "" {
+			return TicketAttachmentScanResult{}, "", fallbackCode
+		}
+		result, err = client.ImageNSFW(callCtx, fallbackReq)
+	}
 	if err != nil {
 		return TicketAttachmentScanResult{}, "", trace.upstreamFailureCode(err)
 	}
@@ -567,23 +583,48 @@ func fetchTicketAttachmentScan(ctx context.Context, db *gorm.DB, key string, tra
 	return scan, reason, ""
 }
 
+func isImageNSFWGatewayPayloadTooLarge(err error) bool {
+	var apiErr *uapi.APIError
+	return errors.As(err, &apiErr) && apiErr.HTTPStatus == 413
+}
+
 // buildImageNSFWRequestWithDB 按当前配置构造送检请求。
 //
 // 返回 (请求, 清理函数, 诊断码)。诊断码非空表示**本地就拒绝了**，不应外呼。
 // 清理函数在 url 模式下用于立即作废中转 token（不必等 TTL）。
 func buildImageNSFWRequestWithDB(db *gorm.DB, plain []byte, mimeType string) (uapi.ImageNSFWRequest, func(), string) {
-	baseURL := GetSensitiveImageRequestBaseURLWithDB(db)
-	if baseURL == "" {
-		// file 直传：先按实测网关上限本地拦截，避免白花一次必然 413 的计费外呼。
-		if len(plain) > SensitiveImageDirectMaxBytes {
-			return uapi.ImageNSFWRequest{}, nil, imageSizeExceeded
+	return buildImageNSFWRequestForConfig(GetSensitiveImageChannelConfigWithDB(db), plain, mimeType)
+}
+
+func buildImageNSFWRequestForConfig(cfg SensitiveImageChannelConfig, plain []byte, mimeType string) (uapi.ImageNSFWRequest, func(), string) {
+	switch cfg.TransferMode {
+	case SensitiveImageTransferModeURLOnly:
+		if cfg.RequestBaseURL != "" {
+			return buildImageNSFWURLRelayRequest(cfg.RequestBaseURL, plain, mimeType)
 		}
-		return uapi.ImageNSFWRequest{
-			Image:     plain,
-			ImageName: "ticket-attachment" + ticketAttachmentExtension(mimeType),
-		}, nil, ""
+	case SensitiveImageTransferModeFileFirst:
+		if len(plain) <= SensitiveImageDirectMaxBytes {
+			return uapi.ImageNSFWRequest{
+				Image:     plain,
+				ImageName: "ticket-attachment" + ticketAttachmentExtension(mimeType),
+			}, nil, ""
+		}
+		if cfg.RequestBaseURL != "" {
+			return buildImageNSFWURLRelayRequest(cfg.RequestBaseURL, plain, mimeType)
+		}
 	}
 
+	// file_only（或缺少公网域名时的安全兜底）：按实测网关上限本地拦截，避免白花一次必然 413 的外呼。
+	if len(plain) > SensitiveImageDirectMaxBytes {
+		return uapi.ImageNSFWRequest{}, nil, imageSizeExceeded
+	}
+	return uapi.ImageNSFWRequest{
+		Image:     plain,
+		ImageName: "ticket-attachment" + ticketAttachmentExtension(mimeType),
+	}, nil, ""
+}
+
+func buildImageNSFWURLRelayRequest(baseURL string, plain []byte, mimeType string) (uapi.ImageNSFWRequest, func(), string) {
 	token, err := PublishSensitiveImageRelay(plain, mimeType)
 	if err != nil {
 		return uapi.ImageNSFWRequest{}, nil, imageRelayUnavailable

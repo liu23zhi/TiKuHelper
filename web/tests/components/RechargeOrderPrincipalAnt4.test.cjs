@@ -96,7 +96,7 @@ afterEach(async () => {
   wrappers.length = statusWrites.length = 0; Antd.Modal.destroyAll(); Antd.message.destroy()
   for (const call of calls) if (!call.completed) call.resolve({ status: 503, message: PRIVATE })
   await settle(); Antd.Modal.destroyAll(); Antd.message.destroy(); await settle()
-  user.clearStoredCurrentUser(); document.body.replaceChildren(); calls.length = notices.length = leaves.length = 0; activeRoute = undefined
+  user.clearStoredCurrentUser(); window.localStorage.clear(); document.body.replaceChildren(); calls.length = notices.length = leaves.length = 0; activeRoute = undefined
   assert.deepEqual(network.splice(0), [], 'NO_REAL_PAYMENT_ORDER_PROVIDER_WALLET_DATABASE_OR_HTTP')
   assert.deepEqual(errors.splice(0), [], 'NO_HIDDEN_VUE_ANTD_RUNTIME_EXCEPTION')
 })

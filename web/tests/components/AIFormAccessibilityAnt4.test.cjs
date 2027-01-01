@@ -26,11 +26,14 @@ const CONFIG = {
 const PRICES = [{ id: 501, modelName: 'MODEL-ZERO', displayName: 'Zero fixture', contextWindowTokens: 128000, inputPrice: 0, cachedPrice: 0, cacheWritePrice: 0.000062, outputPrice: 1.234567, multiplier: 1.2345, status: 'enabled', remark: 'SYNTHETIC_PRICE_REMARK', isUserModified: true }]
 const LABELS = {
   connection: ['是否启用', '服务地址', 'API Key', '默认模型', '备用模型', '模型列表'],
-  advanced: ['模型最大调用次数', '联网搜索最大次数', '每轮重试次数', '联网搜索单价（元/次）', '网页读取次数', '网页读取单价（元/次）', '图片 OCR 单价（元/次）', '自动压缩上下文', '压缩执行顺序', '压缩触发比例', '压缩目标比例', '压缩最大尝试次数'],
+  advanced: ['模型最大调用次数', '联网搜索最大次数', '每轮重试次数', '网页读取次数', '答题时辅助 OCR', '自动压缩上下文', '压缩执行顺序', '压缩触发比例', '压缩目标比例', '压缩最大尝试次数'],
+  toolPricing: ['联网搜索单价（元/次）', '网页读取单价（元/次）', '图片 OCR 单价（元/次）'],
   prompt: ['Prompt 设置', '温度', 'Top P'],
   stage: ['启用阶段计费', '平滑变化倍率'],
   price: ['模型名称', '显示名称', '上下文窗口', '输入单价', '缓存输入单价', '缓存写入单价', '输出单价', '倍率', '备注'],
 }
+const REGION_TABS = { connection: 'connection', advanced: 'execution', toolPricing: 'billing', stage: 'billing', prompt: 'prompt', pricing: 'pricing' }
+const PAGE_REGIONS = ['connection', 'advanced', 'toolPricing', 'stage', 'prompt']
 const wrappers = [], routers = [], reads = [], mutations = [], network = [], runtimeErrors = []
 const clone = value => JSON.parse(JSON.stringify(value)), compact = value => String(value || '').replace(/\s+/g, ' ').trim()
 function denyIO(kind) { network.push(kind); throw new Error('FORBIDDEN_AI_FORM_IO_' + kind) }
@@ -104,7 +107,15 @@ function associated(root, text) {
   if (label.htmlFor) { assert.equal(label.htmlFor, control.id); assert.equal(document.getElementById(label.htmlFor), control) }
   return result
 }
-function region(w, name) { return name === 'stage' ? w.element.querySelector('.staged-billing-settings') : w.element.querySelector('#' + w.vm.sectionIds[name]) }
+function region(w, name) {
+  if (name === 'stage') return w.element.querySelector('.staged-billing-settings')
+  if (name === 'toolPricing') return w.element.querySelector('#' + w.vm.sectionIds.advanced + '-pricing')
+  return w.element.querySelector('#' + w.vm.sectionIds[name])
+}
+async function activateTab(w, tabKey) {
+  w.vm.setActiveTab(tabKey)
+  await settle()
+}
 function ids(root, name) { return Object.fromEntries(LABELS[name].map(text => [text, associated(root, text).control.id])) }
 function type(control, value) { control.value = value; control.dispatchEvent(new Event('input', { bubbles: true })); control.dispatchEvent(new Event('change', { bubbles: true })) }
 function button(root, text) {
@@ -114,6 +125,7 @@ function button(root, text) {
 }
 function dialogs() { return [...document.querySelectorAll('.ant-modal')].filter(node => visible(node) && compact(node.querySelector('.ant-modal-title')?.textContent) === '编辑模型价格') }
 async function open(w) {
+  await activateTab(w, 'pricing')
   const previous = new Set(dialogs()); button(w.element.querySelector('.price-table-wrap tr[data-row-key="501"]'), '编辑').click(); await settle()
   return until(() => dialogs().find(node => !previous.has(node)), 'native local price editor opens')
 }
@@ -155,34 +167,46 @@ test('positive: original30 plus3 upstream labels values secret masking readonly 
   assert.deepEqual(clone(payload.contextCompressionOrder), clone(canonical.contextCompressionOrder))
   assert.equal(payload.temperature, 0); assert.equal(payload.topP, 0)
   assert.equal(payload.searchPricePerCall, CONFIG.searchPricePerCall); assert.ok(!('tiku_search_price_per_call' in payload)); assert.equal(payload.webReadPricePerCall, CONFIG.webReadPricePerCall)
-  for (const name of ['connection', 'advanced', 'prompt', 'stage']) assert.deepEqual(labels(region(w, name)), LABELS[name])
+  let totalPageLabels = 0
+  for (const name of PAGE_REGIONS) {
+    await activateTab(w, REGION_TABS[name])
+    const found = labels(region(w, name))
+    assert.deepEqual(found, LABELS[name])
+    totalPageLabels += found.length
+  }
+  await activateTab(w, 'connection')
   assert.equal(field(region(w, 'connection'), '服务地址').control.value, CONFIG.baseUrl)
   const key = field(region(w, 'connection'), 'API Key').control
   assert.equal(key.value, CONFIG.apiKey); assert.equal(key.type, 'password'); assert.equal(key.name, 'ai-service-api-key'); assert.equal(key.autocomplete, 'new-password')
   assert.equal(field(region(w, 'connection'), '服务地址').control.name, 'ai-service-endpoint')
   assert.equal(field(region(w, 'connection'), '模型列表').control.value, 'MODEL-ZERO')
   assert.equal(field(region(w, 'connection'), '备用模型').control.value, CONFIG.backupModel)
+  await activateTab(w, 'prompt')
   for (const label of ['温度', 'Top P']) { const c = field(region(w, 'prompt'), label).control; assert.equal(c.value, '0'); assert.equal(c.disabled, true); assert.equal(c.readOnly, true) }
-  for (const [label, value] of [['联网搜索单价（元/次）', '0.000062'], ['网页读取单价（元/次）', '1.234567'], ['图片 OCR 单价（元/次）', '0.000000'], ['模型最大调用次数', '4'], ['联网搜索最大次数', '3'], ['每轮重试次数', '3'], ['网页读取次数', '5'], ['压缩触发比例', '80'], ['压缩目标比例', '50'], ['压缩最大尝试次数', '3']]) assert.equal(field(region(w, 'advanced'), label).control.value, value)
+  await activateTab(w, 'execution')
+  for (const [label, value] of [['模型最大调用次数', '4'], ['联网搜索最大次数', '3'], ['每轮重试次数', '3'], ['网页读取次数', '5'], ['压缩触发比例', '80'], ['压缩目标比例', '50'], ['压缩最大尝试次数', '3']]) assert.equal(field(region(w, 'advanced'), label).control.value, value)
+  await activateTab(w, 'billing')
+  for (const [label, value] of [['联网搜索单价（元/次）', '0.000062'], ['网页读取单价（元/次）', '1.234567'], ['图片 OCR 单价（元/次）', '0.000000']]) assert.equal(field(region(w, 'toolPricing'), label).control.value, value)
   const modal = await open(w); assert.deepEqual(labels(modal), LABELS.price); assert.equal(w.vm.priceForm, canonicalPrice)
   for (const [label, value] of [['模型名称', 'MODEL-ZERO'], ['显示名称', 'Zero fixture'], ['上下文窗口', '128000'], ['输入单价', '0.000000'], ['缓存输入单价', '0.000000'], ['缓存写入单价', '0.000062'], ['输出单价', '1.234567'], ['倍率', '1.2345'], ['备注', 'SYNTHETIC_PRICE_REMARK']]) assert.equal(field(modal, label).control.value, value)
-  assert.equal(labels(w.element).length + labels(modal).length, 32)
+  assert.equal(totalPageLabels + labels(modal).length, 33)
   await cancel(w, modal); assert.equal(w.vm.formState, canonical); assert.deepEqual(clone(canonical), initial); assert.equal(w.vm.hasUnsavedChanges, false); assert.equal(w.vm.priceForm, canonicalPrice); assert.equal(canonicalPrice.id, null)
 })
 
 test('positive: four stage-table controls are outside visible FormItem labels and classified with actual headers, never counted as form-label gaps', async () => {
-  const [w] = await start(), table = w.element.querySelector('.staged-points-editor table')
+  const [w] = await start(); await activateTab(w, 'billing'); const table = w.element.querySelector('.staged-points-editor table')
   const headers = [...table.querySelectorAll('thead th')].map(node => compact(node.textContent)), controls = [...table.querySelectorAll(selector)].filter(visible)
   assert.equal(controls.length, 4)
   const observed = controls.map(control => { const cell = control.closest('td'); return { classification: 'outside-visible-FormItem-label-scope', header: headers[cell.cellIndex], value: control.value, ownLabelCount: control.labels.length, ariaLabel: control.getAttribute('aria-label'), labelledby: control.getAttribute('aria-labelledby') } })
   assert.deepEqual(observed.map(({ header, value }) => ({ header, value })), [{ header: '总 token 起点', value: '0' }, { header: '倍率', value: '2.000000' }, { header: '总 token 起点', value: '1000' }, { header: '倍率', value: '1.000000' }])
+  assert.deepEqual(observed.map(cell => cell.ariaLabel), ['第 1 阶段总 token 起点', '第 1 阶段倍率', '第 2 阶段总 token 起点', '第 2 阶段倍率'])
   for (const control of controls) assert.equal(control.closest('.ant-form-item'), null)
   assert.deepEqual(clone(w.vm.formState.stagedTokenMultiplierPoints), [{ tokens: '0', multiplier: 2 }, { tokens: '1000', multiplier: 1 }])
   console.log('AI_STAGE_TABLE_CONTEXT ' + JSON.stringify(observed))
 })
 
-for (const name of ['connection', 'advanced', 'prompt', 'stage']) test('native ' + name + ': all ' + LABELS[name].length + ' Chinese visible labels target exact own controls', async () => {
-  const [w] = await start(), root = region(w, name), failures = []
+for (const name of PAGE_REGIONS) test('native ' + name + ': all ' + LABELS[name].length + ' Chinese visible labels target exact own controls', async () => {
+  const [w] = await start(); await activateTab(w, REGION_TABS[name]); const root = region(w, name), failures = []
   for (const text of LABELS[name]) try { associated(root, text) } catch (error) { failures.push(error.message) }
   assert.deepEqual(failures, [], 'actual association gaps, not value/payload failures: ' + name)
 })
@@ -196,36 +220,54 @@ test('native price editor: nine labels retain stable IDs across local cancel/reo
 })
 
 test('native labels focus all enabled own controls and activate only own switches; local switch reversion preserves models', async () => {
-  const [w] = await start(), config = clone(w.vm.formState), modal = await open(w)
+  const [w] = await start(), config = clone(w.vm.formState)
   let focused = 0, disabled = 0
-  for (const [root, list] of [...['connection', 'advanced', 'prompt', 'stage'].map(name => [region(w, name), LABELS[name]]), [modal, LABELS.price]]) for (const text of list) {
-    const { label, control } = associated(root, text)
-    if (control.disabled) { assert.ok(['温度', 'Top P'].includes(text)); disabled++; continue }
-    const checked = control.getAttribute('aria-checked')
-    label.click(); await settle(); assert.equal(document.activeElement, control, 'actual label focuses own native control: ' + text); focused++
-    if (control.getAttribute('role') === 'switch') {
-      assert.equal(control.getAttribute('aria-checked'), String(checked !== 'true'), 'label activates its own switch: ' + text)
-      label.click(); await settle(); assert.equal(control.getAttribute('aria-checked'), checked, 'second local label click restores its own switch: ' + text)
+  for (const name of PAGE_REGIONS) {
+    await activateTab(w, REGION_TABS[name])
+    const root = region(w, name)
+    for (const text of LABELS[name]) {
+      const { label, control } = associated(root, text)
+      if (control.disabled) { assert.ok(['温度', 'Top P'].includes(text)); disabled++; continue }
+      const checked = control.getAttribute('aria-checked')
+      label.click(); await settle(); assert.equal(document.activeElement, control, 'actual label focuses own native control: ' + text); focused++
+      if (control.getAttribute('role') === 'switch') {
+        assert.equal(control.getAttribute('aria-checked'), String(checked !== 'true'), 'label activates its own switch: ' + text)
+        label.click(); await settle(); assert.equal(control.getAttribute('aria-checked'), checked, 'second local label click restores its own switch: ' + text)
+      }
     }
   }
-  assert.equal(focused, 30); assert.equal(disabled, 2); assert.deepEqual(clone(w.vm.formState), config); await cancel(w, modal)
+  const modal = await open(w)
+  for (const text of LABELS.price) {
+    const { label, control } = associated(modal, text)
+    label.click(); await settle(); assert.equal(document.activeElement, control, 'actual label focuses own native control: ' + text); focused++
+  }
+  assert.equal(focused, 31); assert.equal(disabled, 2); assert.deepEqual(clone(w.vm.formState), config); await cancel(w, modal)
 })
 
 test('same app: two page instances and simultaneous price editors have unique stable IDs and independent canonical drafts', async () => {
   const [a, b] = await start(2), canonicalA = a.vm.formState, canonicalB = b.vm.formState
-  const aIds = Object.fromEntries(['connection', 'advanced', 'prompt', 'stage'].map(name => [name, ids(region(a, name), name)]))
-  const bIds = Object.fromEntries(['connection', 'advanced', 'prompt', 'stage'].map(name => [name, ids(region(b, name), name)]))
+  const aIds = {}, bIds = {}
+  for (const name of PAGE_REGIONS) {
+    await activateTab(a, REGION_TABS[name]); await activateTab(b, REGION_TABS[name])
+    aIds[name] = ids(region(a, name), name); bIds[name] = ids(region(b, name), name)
+  }
   assert.notEqual(canonicalA, canonicalB); const aModal = await open(a), bModal = await open(b), priceA = ids(aModal, 'price'), priceB = ids(bModal, 'price'); noDuplicateIds()
-  type(associated(region(a, 'connection'), '默认模型').control, 'MODEL-LOCAL-A'); type(associated(region(a, 'prompt'), 'Prompt 设置').control, '仅本实例本地草稿'); type(associated(aModal, '显示名称').control, '价格本地A'); await settle()
+  await activateTab(a, 'connection'); type(associated(region(a, 'connection'), '默认模型').control, 'MODEL-LOCAL-A')
+  await activateTab(a, 'prompt'); type(associated(region(a, 'prompt'), 'Prompt 设置').control, '仅本实例本地草稿')
+  type(associated(aModal, '显示名称').control, '价格本地A'); await settle()
   assert.equal(a.vm.formState, canonicalA); assert.equal(b.vm.formState, canonicalB); assert.equal(canonicalA.model, 'MODEL-LOCAL-A'); assert.equal(canonicalB.model, CONFIG.model); assert.equal(canonicalB.prompt, CONFIG.prompt)
   assert.equal(a.vm.hasUnsavedChanges, true); assert.equal(b.vm.hasUnsavedChanges, false); assert.equal(a.vm.priceForm.displayName, '价格本地A'); assert.equal(b.vm.priceForm.displayName, 'Zero fixture')
-  for (const name of ['connection', 'advanced', 'prompt', 'stage']) { assert.deepEqual(ids(region(a, name), name), aIds[name]); assert.deepEqual(ids(region(b, name), name), bIds[name]) }
+  for (const name of PAGE_REGIONS) {
+    await activateTab(a, REGION_TABS[name]); await activateTab(b, REGION_TABS[name])
+    assert.deepEqual(ids(region(a, name), name), aIds[name]); assert.deepEqual(ids(region(b, name), name), bIds[name])
+  }
   assert.deepEqual(ids(aModal, 'price'), priceA); assert.deepEqual(ids(bModal, 'price'), priceB); noDuplicateIds(); await cancel(a, aModal); await cancel(b, bModal)
 })
 
 
 test('compression order native visible label owns stable group and entry, all nine buttons and keyboard focus across two instances', async () => {
  const [a, b] = await start(2), originalA = clone(a.vm.formState), originalB = clone(b.vm.formState), readCount = reads.length
+ await activateTab(a, 'execution'); await activateTab(b, 'execution')
  function own(w) {
   const root = region(w, 'advanced'), prefix = w.vm.sectionIds.advanced + '-contextCompressionOrder'
   const matches = [...root.querySelectorAll('.ant-form-item-label > label')].filter(n => visible(n) && compact(n.textContent) === '压缩执行顺序')

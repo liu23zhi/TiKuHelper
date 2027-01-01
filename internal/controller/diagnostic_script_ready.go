@@ -93,7 +93,7 @@ func ScriptDiagnosticReady(c *gin.Context) {
 			if err != nil {
 				return err
 			}
-			if !p.Enabled {
+			if !p.Enabled && !grant.DebugMode {
 				return extensionlogs.ErrDisabled
 			}
 			contentHash = grant.ContentHash

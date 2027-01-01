@@ -417,8 +417,21 @@ func ListAdminScriptActivationCodeUsages(db *gorm.DB, code entity.AdminScriptAct
 		}
 	}
 
+	var entitlement entity.ScriptActivationEntitlement
+	if code.UsedEntitlementID != nil {
+		err := db.Session(&gorm.Session{NewDB: true}).
+			Select("script_id", "archived_script_id", "archived_script_name", "script_bound_at", "run_session_id").
+			Where("id = ?", *code.UsedEntitlementID).First(&entitlement).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	boundScriptID := entitlement.ScriptID
 	scriptName := ""
-	if code.UsedScriptID != nil {
+	if entitlement.ArchivedScriptID != nil {
+		boundScriptID = entitlement.ArchivedScriptID
+		scriptName = entitlement.ArchivedScriptName
+	} else if code.UsedScriptID != nil {
 		var script entity.UserScript
 		if err := db.Session(&gorm.Session{NewDB: true}).
 			Select("id", "name").Where("id = ?", *code.UsedScriptID).First(&script).Error; err == nil {
@@ -437,38 +450,33 @@ func ListAdminScriptActivationCodeUsages(db *gorm.DB, code entity.AdminScriptAct
 		Detail:     "领取激活码",
 	})
 
-	// ② 实际运行事件（由 entitlement 串到 run session）。
-	if code.UsedEntitlementID != nil {
-		var entitlement entity.ScriptActivationEntitlement
-		err := db.Session(&gorm.Session{NewDB: true}).
-			Where("id = ?", *code.UsedEntitlementID).First(&entitlement).Error
-		if err == nil && entitlement.ScriptBoundAt != nil && entitlement.ScriptID != nil {
+	// ② 绑定和运行事件始终取这个码对应的资格，脚本续用后仍显示原记录。
+	if entitlement.ScriptBoundAt != nil && boundScriptID != nil {
+		usages = append(usages, AdminScriptActivationCodeUsageRecord{
+			Kind:       "bind",
+			At:         *entitlement.ScriptBoundAt,
+			UserID:     userID,
+			Username:   username,
+			ScriptID:   boundScriptID,
+			ScriptName: scriptName,
+			Detail:     "绑定脚本",
+		})
+	}
+	if entitlement.RunSessionID != nil {
+		var session entity.ScriptRunSession
+		sessionErr := db.Session(&gorm.Session{NewDB: true}).
+			Where("id = ?", *entitlement.RunSessionID).First(&session).Error
+		if sessionErr == nil {
+			sessionScriptID := session.ScriptID
 			usages = append(usages, AdminScriptActivationCodeUsageRecord{
-				Kind:       "bind",
-				At:         *entitlement.ScriptBoundAt,
-				UserID:     userID,
+				Kind:       "run",
+				At:         session.ActivatedAt,
+				UserID:     session.UserID,
 				Username:   username,
-				ScriptID:   entitlement.ScriptID,
+				ScriptID:   &sessionScriptID,
 				ScriptName: scriptName,
-				Detail:     "绑定脚本",
+				Detail:     fmt.Sprintf("脚本运行会话 #%d，到期 %s", session.ID, session.ExpiresAt.Format(time.RFC3339)),
 			})
-		}
-		if err == nil && entitlement.RunSessionID != nil {
-			var session entity.ScriptRunSession
-			sessionErr := db.Session(&gorm.Session{NewDB: true}).
-				Where("id = ?", *entitlement.RunSessionID).First(&session).Error
-			if sessionErr == nil {
-				sessionScriptID := session.ScriptID
-				usages = append(usages, AdminScriptActivationCodeUsageRecord{
-					Kind:       "run",
-					At:         session.ActivatedAt,
-					UserID:     session.UserID,
-					Username:   username,
-					ScriptID:   &sessionScriptID,
-					ScriptName: scriptName,
-					Detail:     fmt.Sprintf("脚本运行会话 #%d，到期 %s", session.ID, session.ExpiresAt.Format(time.RFC3339)),
-				})
-			}
 		}
 	}
 	return usages, nil

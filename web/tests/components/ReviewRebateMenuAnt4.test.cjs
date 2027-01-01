@@ -19,12 +19,16 @@ const calls = []
 const mounts = []
 let readAvailability
 let program
+let readAdminAvailability
 
 axios.defaults.adapter = async config => {
   calls.push({ url: config.url, method: config.method, actor: getStoredCurrentUser()?.id })
   let data
   if (config.url === availabilityUrl) data = await readAvailability()
-  else if (config.url === programUrl && config.method === 'get') data = { data: [program] }
+  else if (config.url === programUrl && config.method === 'get') {
+    assert.equal(config.params?.includeAvailability, true)
+    data = { data: [program], availability: readAdminAvailability?.() }
+  }
   else if (config.url === `${programUrl}/${program?.id}` && config.method === 'put') {
     program = { ...program, ...JSON.parse(config.data) }
     data = program
@@ -80,6 +84,7 @@ afterEach(async () => {
   await settle()
   document.body.replaceChildren()
   calls.length = 0
+  readAdminAvailability = undefined
 })
 
 test('ordinary user entry is hidden until availability is confirmed and on refresh failure', async () => {
@@ -156,10 +161,12 @@ test('late availability cannot reveal the entry after actor change, ban, disable
 test('administrator save refreshes the ordinary entry while retaining the management entry', async () => {
   program = { id: 15, name: '合成活动', enabled: false, maxClaimsPerUser: 1, maxAmountPerUser: 0, minAgentConfidence: 0.8, policyVersion: 'v1' }
   readAvailability = async () => ({ enabled: program.enabled })
+  readAdminAvailability = () => ({ enabled: program.enabled, reason: program.enabled ? 'open' : 'disabled', stores: [{ source: 'edge', reason: program.enabled ? 'open' : 'disabled' }] })
   const wrapper = await open(admin, true)
   assert.equal(selfEntry(wrapper).exists(), false)
   assert.equal(adminEntry(wrapper).text(), '评价返现管理')
   const management = wrapper.findComponent(Review)
+  assert.match(management.text(), /Edge 活动已关闭/)
   const save = management.findAll('button').find(button => button.text().replace(/\s/g, '') === '保存活动配置')
   assert.ok(save)
   const enabledControl = management.find('button[role="switch"]')
@@ -172,6 +179,7 @@ test('administrator save refreshes the ordinary entry while retaining the manage
   await save.trigger('click')
   await settle()
   assert.equal(program.enabled, true)
+  assert.match(management.text(), /Edge 活动已向用户开放/)
   assert.equal(selfEntry(wrapper).text(), '评价返现')
   assert.equal(adminEntry(wrapper).text(), '评价返现管理')
   beforeSave.resolve({ enabled: false })
@@ -182,7 +190,19 @@ test('administrator save refreshes the ordinary entry while retaining the manage
   await save.trigger('click')
   await settle()
   assert.equal(program.enabled, false)
+  assert.match(management.text(), /Edge 活动已关闭/)
   assert.equal(selfEntry(wrapper).exists(), false)
   assert.equal(adminEntry(wrapper).text(), '评价返现管理')
   assert.equal(availabilityCalls().length, 4)
+  assert.equal(calls.filter(call => call.url === programUrl).length, 3)
+})
+
+test('enabled activity with no effective extension ID explains the closed entry to administrators', async () => {
+  program = { id: 16, name: '合成未配置商店', enabled: true, source: 'edge' }
+  readAvailability = async () => ({ enabled: false })
+  readAdminAvailability = () => ({ enabled: false, reason: 'store_unconfigured', stores: [{ source: 'edge', reason: 'store_unconfigured' }] })
+  const wrapper = await open(admin, true)
+  assert.match(wrapper.findComponent(Review).text(), /尚无生效的扩展 ID/)
+  assert.equal(selfEntry(wrapper).exists(), false)
+  assert.equal(adminEntry(wrapper).exists(), true)
 })

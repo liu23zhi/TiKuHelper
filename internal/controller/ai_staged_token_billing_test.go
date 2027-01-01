@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 
 	searchpkg "github.com/itihey/tikuAdapter/internal/search"
@@ -230,5 +231,176 @@ func TestApplyAIStagedBillingToSearchAuditRefreshesRawResponse(t *testing.T) {
 	}
 	if len(payload.AISearchTrace) != 1 || payload.AISearchTrace[0].StageMultiplier != 4 || !payload.AISearchTrace[0].MultiplierApplicable {
 		t.Fatalf("expected final multiplier in refreshed audit response, got %+v", payload.AISearchTrace)
+	}
+}
+
+func TestCalculateAIProgressiveBillingSchemeBCheckpointsAndMonotonicity(t *testing.T) {
+	cfg := service.DefaultAIProgressiveBillingConfig()
+	solPrice := service.ResolvedAIModelTokenPrice{
+		ModelName:           "gpt-6.1-sol",
+		Multiplier:          1,
+		InputPrice:          2,
+		CachedPrice:         2,
+		CacheWritePrice:     2.5,
+		OutputPrice:         10,
+		InputUnitPrice:      2,
+		CachedUnitPrice:     2,
+		CacheWriteUnitPrice: 2.5,
+		OutputUnitPrice:     10,
+	}
+	settings := service.AIStagedTokenBillingSettings{
+		Strategy:    service.AIBillingStrategyProgressive,
+		Progressive: cfg,
+	}
+
+	// Verify exact historical sample checkpoints from the backup analysis.
+	cases := []struct {
+		name     string
+		in, out  int64
+		wantAmt  float64
+		wantMin  float64
+		wantProg float64
+	}{
+		{name: "tiny_138_tok", in: 124, out: 14, wantAmt: 0.022834, wantMin: 0.022, wantProg: 0.0008342},
+		{name: "recent_peak_1470_tok", in: 1451, out: 19, wantAmt: 0.028505, wantMin: 0.022, wantProg: 0.0065052},
+		{name: "classic_peak_5700_tok", in: 5683, out: 17, wantAmt: 0.033572, wantMin: 0.022, wantProg: 0.0115716},
+		{name: "tier3_11730_tok", in: 11720, out: 10, wantAmt: 0.040197, wantMin: 0.022, wantProg: 0.018197},
+		{name: "tier4_23997_tok", in: 23922, out: 75, wantAmt: 0.053047, wantMin: 0.022, wantProg: 0.031047},
+		{name: "tier5_53911_tok", in: 53859, out: 52, wantAmt: 0.078045, wantMin: 0.022, wantProg: 0.0560452},
+		{name: "tier7_147705_tok", in: 147671, out: 34, wantAmt: 0.139455, wantMin: 0.022, wantProg: 0.1174546},
+	}
+
+	prev := 0.0
+	for _, tc := range cases {
+		usage := searchpkg.AISearchUsage{
+			ModelCalls: []searchpkg.AIModelCallUsage{{
+				Index:        1,
+				Model:        "gpt-6.1-sol",
+				InputTokens:  tc.in,
+				OutputTokens: tc.out,
+				TotalTokens:  tc.in + tc.out,
+			}},
+		}
+		got := calculateAIStagedTokenBilling(solPrice, usage, settings, true)
+		if got.RoundedAmount != tc.wantAmt {
+			t.Fatalf("%s: got amount %.6f, want %.6f (detail=%+v)", tc.name, got.RoundedAmount, tc.wantAmt, got.Calls[0])
+		}
+		if got.RoundedAmount < cfg.MinFee {
+			t.Fatalf("%s: amount %.6f dropped below minFee %.6f", tc.name, got.RoundedAmount, cfg.MinFee)
+		}
+		if got.RoundedAmount <= prev {
+			t.Fatalf("%s: expected strictly increasing cost > %.6f, got %.6f", tc.name, prev, got.RoundedAmount)
+		}
+		prev = got.RoundedAmount
+		call := got.Calls[0]
+		if call.BillingMode != service.AIBillingStrategyProgressive || call.MinFee != tc.wantMin || math.Abs(call.ProgressiveAmount-tc.wantProg) > 1e-6 {
+			t.Fatalf("%s: unexpected progressive breakdown: %+v", tc.name, call)
+		}
+	}
+
+	// Verify strict monotonicity & concavity across fine baseAmount grid from 0.0001 to 0.50.
+	prevCost := cfg.MinFee
+	prevSlope := math.Inf(1)
+	step := 0.001
+	for b := step; b <= 0.50; b += step {
+		_, _, cost := calculateAIProgressiveAmount(b, cfg)
+		if cost <= prevCost {
+			t.Fatalf("progressive cost not strictly increasing at base=%.4f: prev=%.8f curr=%.8f", b, prevCost, cost)
+		}
+		slope := (cost - prevCost) / step
+		if slope > prevSlope+1e-9 {
+			t.Fatalf("progressive marginal slope increased at base=%.4f: prev=%.6f curr=%.6f", b, prevSlope, slope)
+		}
+		prevCost = cost
+		prevSlope = slope
+	}
+}
+
+func TestCalculateAIProgressiveBillingMultiRoundRowMultiplierAndZeroGuards(t *testing.T) {
+	cfg := service.DefaultAIProgressiveBillingConfig()
+	settings := service.AIStagedTokenBillingSettings{
+		Strategy:    service.AIBillingStrategyProgressive,
+		Progressive: cfg,
+	}
+
+	// Multi-round deep search with row multiplier 2.0: each call priced independently, rounded once.
+	price := service.ResolvedAIModelTokenPrice{
+		ModelName:       "gpt-6.1-sol",
+		Multiplier:      2,
+		InputPrice:      2,
+		CachedPrice:     2,
+		OutputPrice:     10,
+		InputUnitPrice:  4,
+		CachedUnitPrice: 4,
+		OutputUnitPrice: 20,
+	}
+	usage := searchpkg.AISearchUsage{
+		ModelCalls: []searchpkg.AIModelCallUsage{
+			{Index: 1, Model: "gpt-6.1-sol", Round: 1, InputTokens: 1500, OutputTokens: 10, TotalTokens: 1510},
+			{Index: 2, Model: "gpt-6.1-sol", Round: 2, InputTokens: 3000, OutputTokens: 20, TotalTokens: 3020},
+		},
+		Trace: []searchpkg.AISearchTrace{
+			{Stage: "第 1 轮模型响应", ModelCallIndex: 1, InputTokens: 1500, OutputTokens: 10, TotalTokens: 1510},
+			{Stage: "第 2 轮模型响应", ModelCallIndex: 2, InputTokens: 3000, OutputTokens: 20, TotalTokens: 3020},
+		},
+	}
+	got := calculateAIStagedTokenBilling(price, usage, settings, true)
+	// Call 1 base = (1500*4 + 10*20)/1e6 = 0.0062 -> 0.022 + 0.003*2.15 + 0.0032*0.60 = 0.030370
+	// Call 2 base = (3000*4 + 20*20)/1e6 = 0.0124 -> 0.022 + 0.003*2.15 + 0.009*0.60 + 0.0004*0.55 = 0.034070
+	wantTotal := 0.064440
+	if got.RoundedAmount != wantTotal {
+		t.Fatalf("multi-round progressive total: got %.6f, want %.6f (calls=%+v)", got.RoundedAmount, wantTotal, got.Calls)
+	}
+	// Verify FinalMultiplier reflects row multiplier (2.0) * (amount / baseAmount) = amount / unmultipliedBaseline.
+	wantFinal1 := service.RoundAIStagedTokenMultiplier(2.0 * (0.03037 / 0.0062))
+	if got.Calls[0].FinalMultiplier != wantFinal1 {
+		t.Fatalf("call1 final multiplier: got %.6f, want %.6f", got.Calls[0].FinalMultiplier, wantFinal1)
+	}
+	traces := decorateAIStagedBillingTrace(usage.Trace, got, price, settings, true)
+	if len(traces) != 2 || traces[0].StageBillingMode != service.AIBillingStrategyProgressive || !traces[0].MultiplierApplicable {
+		t.Fatalf("unexpected progressive trace decoration: %+v", traces)
+	}
+
+	// Snapshot includes progressive metadata and per-call breakdown.
+	snapshot := appendAIStagedBillingSnapshot("provider=ai pricing=model_price_table", settings, got, got.BaseAmount, got.RoundedAmount, true)
+	for _, needle := range []string{
+		"aiBillingStrategy=progressive",
+		"stageBillingEnabled=false",
+		"stageBillingMode=progressive",
+		"progressiveMinFee=0.022000",
+		"progressiveTiers=",
+		"billingMode%3Dprogressive",
+		"minFee%3D0.022000",
+		"progressiveAmount%3D",
+	} {
+		if !strings.Contains(snapshot, needle) {
+			t.Fatalf("snapshot missing %q: %s", needle, snapshot)
+		}
+	}
+
+	// Zero-token, unpriced, and zero-price models must stay 0 (never charge minFee).
+	zeroUsage := calculateAIStagedTokenBilling(price, searchpkg.AISearchUsage{ModelCalls: []searchpkg.AIModelCallUsage{{Index: 1, Model: "gpt-6.1-sol", TotalTokens: 0}}}, settings, true)
+	if zeroUsage.RoundedAmount != 0 || zeroUsage.Calls[0].Applicable {
+		t.Fatalf("zero-token call must stay 0 in progressive mode, got %+v", zeroUsage)
+	}
+	unpriced := calculateAIStagedTokenBilling(price, searchpkg.AISearchUsage{ModelCalls: []searchpkg.AIModelCallUsage{{Index: 1, Model: "unpriced", InputTokens: 1000, TotalTokens: 1000}}}, settings, false)
+	if unpriced.RoundedAmount != 0 || unpriced.Calls[0].Applicable {
+		t.Fatalf("unpriced call must stay 0 in progressive mode, got %+v", unpriced)
+	}
+	freeModel := service.ResolvedAIModelTokenPrice{ModelName: "omni-moderation-latest", Multiplier: 1}
+	freeCall := calculateAIStagedTokenBilling(freeModel, searchpkg.AISearchUsage{ModelCalls: []searchpkg.AIModelCallUsage{{Index: 1, Model: "omni-moderation-latest", InputTokens: 1000, TotalTokens: 1000}}}, settings, true)
+	if freeCall.RoundedAmount != 0 || freeCall.Calls[0].Applicable {
+		t.Fatalf("zero-price model must stay 0 in progressive mode, got %+v", freeCall)
+	}
+
+	// Aggregate fallback (legacy callers without ModelCalls).
+	agg := calculateAIStagedTokenBilling(
+		service.ResolvedAIModelTokenPrice{ModelName: "gpt-6.1-sol", Multiplier: 1, InputUnitPrice: 2, CachedUnitPrice: 2, OutputUnitPrice: 10},
+		searchpkg.AISearchUsage{InputTokens: 1451, OutputTokens: 19, TotalTokens: 1470},
+		settings,
+		true,
+	)
+	if agg.RoundedAmount != 0.028505 || len(agg.Calls) != 1 || agg.Calls[0].BillingMode != service.AIBillingStrategyProgressive {
+		t.Fatalf("aggregate fallback progressive billing mismatch: %+v", agg)
 	}
 }

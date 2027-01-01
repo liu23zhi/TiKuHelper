@@ -238,4 +238,8 @@ export default {
 .empty-block { margin-top: 4px; }
 .empty-title { margin: 0 0 4px; color: var(--console-text); font-size: 14px; font-weight: 600; }
 .referral-descriptions { margin-bottom: 20px; }
+@media (max-width: 480px) {
+  .referral-descriptions :deep(.ant-descriptions-item-label) { width: 40%; }
+  .referral-descriptions :deep(.ant-descriptions-view .ant-descriptions-row > :is(th, td)) { padding-inline: 8px; }
+}
 </style>

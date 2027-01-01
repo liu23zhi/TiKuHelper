@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"gorm.io/gorm"
@@ -67,19 +68,46 @@ func (i *index) readProjection(ctx context.Context, name string) (projectionStat
 // and this commit leaves the old checkpoint and the batch in the queue.
 func (i *index) acknowledge(state projectionState, keys []int64) error {
 	err := i.db.Transaction(func(tx *gorm.DB) error {
-		if len(keys) == 0 {
-			// Only a full rebuild can retire the missing-trigger marker.
-			if e := tx.Where(map[string]any{"key": pendingRebuild}).Delete(&entity.SystemSetting{}).Error; e != nil {
-				return e
-			}
-			row := entity.SystemSetting{Key: checkpointKey, Value: state.checkpoint()}
-			return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"})}).Create(&row).Error
-		}
 		if e := tx.Where("id IN ?", keys).Delete(&change{}).Error; e != nil {
 			return e
 		}
 		return tx.Model(&entity.SystemSetting{}).Where(map[string]any{"key": checkpointKey}).Update("value", state.checkpoint()).Error
 	})
+	if err != nil {
+		return errUnavailable
+	}
+	i.count.Store(state.count)
+	return nil
+}
+
+var errRebuildChanged = errors.New("索引重建期间检测到新的重建请求")
+
+func (i *index) acknowledgeRebuild(state projectionState, marker *string) error {
+	err := i.db.Transaction(func(tx *gorm.DB) error {
+		if marker != nil {
+			// Only retire the repair request observed before the full scan.
+			result := tx.Where(map[string]any{"key": pendingRebuild, "value": *marker}).Delete(&entity.SystemSetting{})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return errRebuildChanged
+			}
+		} else {
+			var pending int64
+			if err := tx.Model(&entity.SystemSetting{}).Where(map[string]any{"key": pendingRebuild}).Count(&pending).Error; err != nil {
+				return err
+			}
+			if pending != 0 {
+				return errRebuildChanged
+			}
+		}
+		row := entity.SystemSetting{Key: checkpointKey, Value: state.checkpoint()}
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"})}).Create(&row).Error
+	})
+	if errors.Is(err, errRebuildChanged) {
+		return err
+	}
 	if err != nil {
 		return errUnavailable
 	}
@@ -102,6 +130,20 @@ func (i *index) reconcile(ctx context.Context) (projectionState, error) {
 			return projectionState{}, err
 		}
 	}
+	var marker *string
+	for _, record := range records {
+		if record.Key == pendingRebuild {
+			marker = &record.Value
+			break
+		}
+	}
+	// Read the marker first, then verify capture before scanning. A repair
+	// can commit its marker while some of its trigger DDL is still pending.
+	i.pauseCandidates()
+	if err := requireCapture(quietCaptureDB(i.db)); err != nil {
+		i.nextCaptureCheck = time.Time{}
+		return projectionState{}, err
+	}
 	if err := i.rebuild(ctx); err != nil {
 		return projectionState{}, err
 	}
@@ -112,5 +154,9 @@ func (i *index) reconcile(ctx context.Context) (projectionState, error) {
 	if state.count != i.count.Load() {
 		return projectionState{}, errors.New("重建后索引文档数不一致")
 	}
-	return state, i.acknowledge(state, nil)
+	if err := requireCapture(quietCaptureDB(i.db)); err != nil {
+		i.nextCaptureCheck = time.Time{}
+		return projectionState{}, err
+	}
+	return state, i.acknowledgeRebuild(state, marker)
 }

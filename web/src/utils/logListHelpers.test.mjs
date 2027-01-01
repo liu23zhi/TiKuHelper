@@ -161,7 +161,7 @@ test('LogList puts channel and billing columns right after the summary column', 
   assert.deepEqual(titles, [
     '时间', '模块', '状态', '敏感词', '用户', '来源 IP', '本地题库 ID', '账单 ID',
     '说明', '项目', '命中渠道 / 错误原因', '计费渠道 / 耗时', '详情',
-    '请求 ID', '请求参数', '请求接口', '答案数', '原始请求', '原始响应',
+    '请求 ID', '请求参数', '请求接口', '答案数', '原始请求', '原始响应', '操作',
   ]);
 });
 
@@ -179,8 +179,8 @@ test('LogList uses fixed widths and horizontal scrolling while allowing wraps', 
     return [title, width[1]];
   }));
 
-  // 19 = 既有 17 列 + 「敏感词」（#31） + 「项目」（#36）。
-  assert.equal(Object.keys(widths).length, 19, 'all log columns should be included');
+  // 20 = 既有 19 列 + 右侧固定详情抽屉「操作」列。
+  assert.equal(Object.keys(widths).length, 20, 'all log columns should be included');
   assert.equal(widths['敏感词'], 'logColumnWidths.sensitiveFlag');
   assert.equal(widths['项目'], "expandedColumnWidth('project')");
   assert.equal(widths['详情'], "expandedColumnWidth('detail')");
@@ -206,10 +206,11 @@ test('LogList formats timestamp on one line and IP with its location', async () 
   assert.equal(logHelpers.formatShanghaiLogDate('2026-10-24T18:18:59Z'), '2026-10-25 02:18:59');
   assert.equal(logHelpers.formatShanghaiLogDate('invalid', '\n'), '-');
   const content = await readFile(logListPagePath, 'utf8');
+  const ipCellSource = await readFile(new URL('../components/IpEntityCell.vue', import.meta.url), 'utf8');
   assert.match(content, /class="log-time-cell"[^>]*>\{\{ formatDateForTable\(/);
-  assert.match(content, /class="location-value"/);
+  assert.match(content, /<IpEntityCell\b/);
+  assert.match(ipCellSource, /class="ip-entity-trigger__loc"/);
   assert.match(content, /\.log-time-cell\s*\{\s*white-space:\s*nowrap/);
-  assert.match(content, /\.location-value[\s\S]*?white-space:\s*pre-wrap/);
   assert.match(content, /<ConsoleTableShell/);
   const styles = await readFile(new URL('../styles/console.css', import.meta.url), 'utf8');
   assert.match(styles, /\.console-table-shell \.ant-table-tbody > tr > td\s*\{[^}]*text-align:\s*center;[^}]*vertical-align:\s*middle/);
@@ -772,7 +773,7 @@ test('LogList page renders derived status instead of the raw action column', asy
   assert.match(content, /title: '状态'/);
   assert.match(content, /column.key === 'status'/);
   assert.match(content, /buildStatusLabel\(record\)/);
-  assert.doesNotMatch(content, /title: '操作'/);
+  assert.doesNotMatch(content, /dataIndex:\s*'action'/);
 });
 
 test('LogList separates channel and complete error text with an expandable preview', async () => {
@@ -950,8 +951,8 @@ test('LogList renders the project column with an expandable preview and a mobile
 test('project column stays visible for users who already saved a column selection', async () => {
   const content = await readFile(logListPagePath, 'utf8');
   // requiredKeys 是唯一能穿透已存偏好的通道（不升 scope 版本、不重置用户选择）。
-  assert.match(content, /requiredKeys: \['createTime', 'status', 'summary', 'project', 'hitProvider'\]/);
-  assert.match(content, /const columnPriorityKeys = \['createTime', 'module', 'status', 'sensitiveFlag', 'username', 'summary', 'project', 'hitProvider', 'detail'\]/);
+  assert.match(content, /requiredKeys: \['createTime', 'status', 'summary', 'project', 'hitProvider', 'action'\]/);
+  assert.match(content, /const columnPriorityKeys = \['createTime', 'module', 'status', 'sensitiveFlag', 'username', 'summary', 'project', 'hitProvider', 'clientIp', 'action'\]/);
 
   const columns = [
     { key: 'createTime', title: '时间' },

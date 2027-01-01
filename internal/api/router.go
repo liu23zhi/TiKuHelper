@@ -174,6 +174,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/extension-logs/script-ready", middleware.BodyLimit(512), controller.ScriptDiagnosticReady)
 	apiRouter.POST("/extension-logs/script-run-log", middleware.BodyLimit(16<<20), controller.ScriptDiagnosticRunLog)
 	apiRouter.POST("/extension-logs/native-browser-run-log", middleware.BodyLimit(16<<20), controller.NativeBrowserDiagnosticRunLog)
+	apiRouter.POST("/extension-logs/extension-run-log", middleware.BodyLimit(1<<20), controller.ExtensionDiagnosticRunLog)
 	apiRouter.POST("/extension-logs/switch-state", middleware.BodyLimit(1024), controller.ReportExtensionSwitch)
 	// D04 uses the existing status URL and a separate explicit admission.
 	// Neither entry changes ordinary admission or the receipt transport.
@@ -200,6 +201,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.POST("/script-activation-codes/redeem", controller.Auth, controller.RedeemScriptActivationCode)
 	apiRouter.GET("/script-versions/:id/download", controller.Auth, controller.DownloadScriptVersion)
 	apiRouter.GET("/scripts", controller.Auth, controller.ScriptList)
+	apiRouter.GET("/scripts/summary", controller.Auth, controller.ScriptSummary)
 	apiRouter.POST("/scripts/:id/replace-link", controller.Auth, controller.ReplaceScriptLink)
 	apiRouter.POST("/scripts", controller.Auth, controller.CreateScript)
 	apiRouter.PUT("/scripts/:id", controller.Auth, controller.UpdateScript)
@@ -284,6 +286,8 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/admin/recharge-promotion-tiers", controller.Auth, middleware.RequireAdmin, controller.RechargePromotionTierList)
 	apiRouter.PUT("/admin/recharge-promotion-tiers", controller.Auth, middleware.RequireAdmin, controller.RechargePromotionTierReplace)
 	apiRouter.POST("/admin/recharge-promotion-tiers/preview", controller.Auth, middleware.RequireAdmin, controller.RechargePromotionTierPreview)
+	apiRouter.GET("/admin/recharge-quick-amounts", controller.Auth, middleware.RequireAdmin, controller.RechargeQuickAmountsGet)
+	apiRouter.PUT("/admin/recharge-quick-amounts", controller.Auth, middleware.RequireAdmin, controller.RechargeQuickAmountsSave)
 
 	apiRouter.GET("/uapi/search/engines", controller.Auth, middleware.RequireAdmin, controller.UAPISearchEngines)
 	apiRouter.GET("/uapi/status/usage", controller.Auth, middleware.RequireAdmin, controller.UAPIStatusUsage)
@@ -313,25 +317,29 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/search/health", controller.AuthAccessToken, middleware.DeviceAccessProbe(), controller.GetSearchTaskHealth)
 	apiRouter.GET("/search/status", controller.AuthAccessToken, controller.GetSearchTaskStatus)
 
-	// 旧版本扩展兼容（2026-11-14 路径改名 /adapter-service → /api）。
+	// 旧版本兼容（2026-11-14 路径改名 /adapter-service → /api）。
 	//
-	// # 只保留这 4 条搜索接口，**不是**整组别名
+	// 只保留少量旧路径，不做整组别名：
+	//   1. 已安装的浏览器扩展与原生宿主里写死了 `/adapter-service/search*` 四个路径
+	//      （`chaoxing_plus` 的 `tiku-adapter-config.ts:126/131/136/144`、
+	//      `adapter-account.c:297`），它们升级前无法改 URL；
+	//   2. 支付平台商户侧保存的异步通知地址可能仍是
+	//      `/adapter-service/payment/notify`，已付款订单的重试回调会继续打到旧路径，
+	//      不能要求平台先改址；两方法都进入同一个验签与幂等结算入口。
+	// 其余端点（`ai-fallback` / `tiku/evidence` / `captcha` / `user/login`）没有做
+	// 兼容，扩展侧同步升级到 `/api` 后即可，不做长期双挂。
 	//
-	// 已安装的浏览器扩展与原生宿主里写死了 `/adapter-service/search*` 四个路径
-	// （`chaoxing_plus` 的 `tiku-adapter-config.ts:126/131/136/144`、
-	// `adapter-account.c:297`），它们升级前无法改 URL。其余端点
-	// （`ai-fallback` / `tiku/evidence` / `captcha` / `user/login`）没有做兼容，
-	// 扩展侧同步升级到 `/api` 后即可，不做长期双挂。
-	//
-	legacySearchRouter := router.Group("/adapter-service")
-	legacySearchRouter.Use(
+	legacyCompatRouter := router.Group("/adapter-service")
+	legacyCompatRouter.Use(
 		middleware.BodyLimit((24<<20)+65536),
 		middleware.WhitelistIP(),
 	)
-	legacySearchRouter.POST("/search", middleware.DeviceLimit(), controller.SearchWithIdempotency)
-	legacySearchRouter.POST("/search/tasks", controller.AuthAccessToken, middleware.DeviceLimit(), controller.CreateSearchTask)
-	legacySearchRouter.GET("/search/health", controller.AuthAccessToken, middleware.DeviceAccessProbe(), controller.GetSearchTaskHealth)
-	legacySearchRouter.GET("/search/status", controller.AuthAccessToken, controller.GetSearchTaskStatus)
+	legacyCompatRouter.POST("/search", middleware.DeviceLimit(), controller.SearchWithIdempotency)
+	legacyCompatRouter.POST("/search/tasks", controller.AuthAccessToken, middleware.DeviceLimit(), controller.CreateSearchTask)
+	legacyCompatRouter.GET("/search/health", controller.AuthAccessToken, middleware.DeviceAccessProbe(), controller.GetSearchTaskHealth)
+	legacyCompatRouter.GET("/search/status", controller.AuthAccessToken, controller.GetSearchTaskStatus)
+	legacyCompatRouter.GET("/payment/notify", controller.RechargePaymentNotify)
+	legacyCompatRouter.POST("/payment/notify", controller.RechargePaymentNotify)
 	apiRouter.POST("/ai-fallback", controller.AuthOrAccessToken, middleware.DeviceLimit(), controller.AIFallback)
 	apiRouter.POST("/ai-fallback/tasks", controller.AuthOrAccessToken, middleware.DeviceLimit(), controller.CreateAIFallbackTask)
 	apiRouter.GET("/ai-fallback/status", controller.AuthOrAccessToken, controller.GetAIFallbackTaskStatus)
@@ -340,6 +348,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/courses", controller.Auth, middleware.RequireAdmin, controller.Courses)
 	apiRouter.POST("/questions/search", controller.Auth, middleware.RequireAdmin, controller.GetQuestions)
 	apiRouter.POST("/questions", controller.Auth, middleware.RequireAdmin, controller.CreateQuestion)
+	apiRouter.GET("/questions/:id", controller.Auth, middleware.RequireAdmin, controller.GetQuestionByID)
 	apiRouter.POST("/questions/import", controller.Auth, middleware.RequireAdmin, controller.ImportQuestions)
 	apiRouter.PUT("/questions/:id", controller.Auth, middleware.RequireAdmin, controller.UpdateQuestions)
 	apiRouter.DELETE("/questions/:id", controller.Auth, middleware.RequireAdmin, controller.DeleteQuestion)
@@ -447,8 +456,8 @@ func SetAPIRouter(router *gin.Engine) {
 	// 即使已超额也需接受当前设备的真实会话数，以便关闭后及时恢复名额。
 	apiRouter.POST("/user/device-sessions", controller.AuthOrAccessToken, controller.ReportDeviceSessions)
 
-	apiRouter.GET("/user", controller.Auth, controller.UserList)       // 自己创建的用户列表
-	apiRouter.POST("/user", controller.Auth, controller.CreateUser)    // 创建用户
+	apiRouter.GET("/user", controller.Auth, controller.UserList)                                // 自己创建的用户列表
+	apiRouter.POST("/user", controller.Auth, controller.CreateUser)                             // 创建用户
 	apiRouter.PUT("/user/:id", controller.Auth, middleware.RequireAdmin, controller.UpdateUser) // 更新用户
 	apiRouter.POST("/user/:id/balance", controller.Auth, middleware.RequireAdmin, controller.UpdateUserBalance)
 	apiRouter.GET("/user/:id/script-escrows", controller.Auth, middleware.RequireAdmin, controller.AdminUserScriptEscrows)
@@ -466,6 +475,7 @@ func SetAPIRouter(router *gin.Engine) {
 	// 两个「写」入口是需求 7：作废（state='voided'）与手工补录。
 	// ⚠️ 作废会同时把 active_key 置 NULL —— 只改 state 会让该行继续占唯一索引，
 	// 表现为「别人再绑同值时报唯一约束冲突」，而报错文案与手机号毫无字面关系。
+	apiRouter.GET("/admin/users/:id/summary", controller.Auth, middleware.RequireAdmin, controller.AdminUserSummary)
 	apiRouter.GET("/admin/users/:id/bindings", controller.Auth, middleware.RequireAdmin, controller.GetAdminUserBindings)
 	apiRouter.GET("/admin/bindings", controller.Auth, middleware.RequireAdmin, controller.ListAdminBindings)
 	apiRouter.POST("/admin/bindings", controller.Auth, middleware.RequireAdmin, controller.CreateAdminBindingHistory)
@@ -539,6 +549,7 @@ func SetAPIRouter(router *gin.Engine) {
 	apiRouter.GET("/logs/:id/sensitive-original", controller.Auth, middleware.RequireAdmin, controller.LogSensitiveOriginal)
 	apiRouter.GET("/billing-records", controller.Auth, controller.BillingRecordList)
 	apiRouter.GET("/billing-records/summary", controller.Auth, controller.BillingRecordSummary)
+	apiRouter.GET("/billing-records/:id", controller.Auth, middleware.RequireAdmin, controller.BillingRecordDetail)
 	apiRouter.PUT("/billing-records/:id/statement-visibility", controller.Auth, middleware.RequireAdmin, controller.UpdateBillingStatementVisibility)
 	apiRouter.GET("/recharge-orders", controller.Auth, controller.RechargeOrderList)
 	apiRouter.POST("/recharge-orders", controller.Auth, controller.CreateRechargeOrder)
@@ -601,6 +612,7 @@ func SetAPIRouter(router *gin.Engine) {
 	// 截图回显：截图落在私有目录、没有可直连 URL，管理员复核必须经这个鉴权入口取图。
 	apiRouter.GET("/admin/review-rebate/claims/:id/screenshot", controller.Auth, middleware.RequireAdmin, controller.AdminReviewRebateScreenshot)
 	apiRouter.GET("/access-tokens", controller.Auth, controller.AccessTokenList)
+	apiRouter.GET("/access-tokens/summary", controller.Auth, controller.AccessTokenSummary)
 	apiRouter.POST("/access-tokens", controller.Auth, controller.CreateAccessToken)
 	apiRouter.PUT("/access-tokens/:id", controller.Auth, controller.UpdateAccessToken)
 	apiRouter.DELETE("/access-tokens/:id", controller.Auth, controller.DeleteAccessToken)

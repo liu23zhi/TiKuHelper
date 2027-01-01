@@ -50,6 +50,7 @@ async function start() {
   const root = mount(Host, { attachTo: document.body, global: { plugins: [Antd] } })
   wrappers.push(root); await settle()
   const w = root.findComponent(Page)
+  w.vm.setActiveTab?.('billing'); await settle()
   assert.equal(w.vm.formState.enableAIStagedTokenBilling, false, 'actual readonly configuration loaded with stage billing disabled')
   assert.equal(ocrStatusReads, ocrReadStart + 1, 'one initial readonly OCR status GET per parent')
   return w

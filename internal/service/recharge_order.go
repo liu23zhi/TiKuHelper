@@ -45,6 +45,13 @@ const rechargeOrderStatusPending = "pending"
 const rechargeOrderStatusAwaitingCallback = "awaiting_callback"
 const rechargeOrderStatusPaid = "paid"
 
+const (
+	legacyRechargeNotifyPath  = "/adapter-service/payment/notify"
+	currentRechargeNotifyPath = "/api/payment/notify"
+	legacyRechargeReturnPath  = "/adapter/recharge/result"
+	currentRechargeReturnPath = "/recharge/result"
+)
+
 // rechargeOrderStatusRefunded 是订单被运营改成「已退款」后的状态。
 //
 // 它**不参与**加款幂等判定：status 是可变的运营字段，用它当唯一判据正是
@@ -515,8 +522,8 @@ func prepareRechargeOrderWithDB(db *gorm.DB, user entity.User, input CreateRecha
 		PartnerID:          strings.TrimSpace(settings.EPayPartnerID),
 		PlatformPublicKey:  strings.TrimSpace(settings.EPayPlatformPublicKey),
 		MerchantPrivateKey: strings.TrimSpace(settings.EPayMerchantPrivateKey),
-		NotifyURL:          strings.TrimSpace(settings.EPayNotifyURL),
-		ReturnURL:          strings.TrimSpace(settings.EPayReturnURL),
+		NotifyURL:          normalizeLegacyRechargePaymentURL(settings.EPayNotifyURL, legacyRechargeNotifyPath, currentRechargeNotifyPath),
+		ReturnURL:          normalizeLegacyRechargePaymentURL(settings.EPayReturnURL, legacyRechargeReturnPath, currentRechargeReturnPath),
 	}
 	if !isRechargePaymentConfigComplete(config) {
 		return RechargePaymentConfig{}, entity.RechargeOrder{}, "", ErrRechargePaymentConfigIncomplete
@@ -915,6 +922,26 @@ func isRechargePaymentConfigComplete(config RechargePaymentConfig) bool {
 		strings.TrimSpace(config.MerchantPrivateKey) != "" &&
 		strings.TrimSpace(config.NotifyURL) != "" &&
 		strings.TrimSpace(config.ReturnURL) != ""
+}
+
+// normalizeLegacyRechargePaymentURL 把路径改名前的站内回调/跳转地址迁到当前路由。
+//
+// 路径改名 /adapter-service → /api、/adapter/... → /... 之后，system_settings
+// 里已经保存的旧地址不会自动变化；若直接作为 notify_url 发给支付平台，平台
+// 会持续回调已不存在的旧路径（表现为 404 NOT_FOUND），用户付了款却不到账。
+// 这里只改写精确匹配的旧路径，保留站点 scheme/host/query，避免破坏自定义部署。
+func normalizeLegacyRechargePaymentURL(rawURL, legacyPath, currentPath string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	if strings.TrimSuffix(parsed.Path, "/") != legacyPath {
+		return trimmed
+	}
+	parsed.Path = currentPath
+	parsed.RawPath = ""
+	return parsed.String()
 }
 
 func normalizeRechargeClientIP(value string) string {

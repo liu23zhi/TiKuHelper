@@ -7,7 +7,7 @@ import request from '../utils/request'
 //   POST   /api/user/review-rebate/claims                  multipart 提交截图（字段名 file）
 //   GET    /api/user/review-rebate/claims                  我的提交列表
 //   POST   /api/user/review-rebate/claims/:id/reminder     为本人待审核提交发送站内工单催审
-//   GET    /api/admin/review-rebate/programs               活动列表（{data:[...]}，与规则表一致）
+//   GET    /api/admin/review-rebate/programs               活动列表，可同时读取实际开放状态
 //   PUT    /api/admin/review-rebate/programs/:id           改活动配置
 //   GET    /api/admin/review-rebate/rules[/:id]            规则表读取
 //   POST   /api/admin/review-rebate/rules                  新建规则（201）
@@ -82,7 +82,7 @@ export function clawBackReviewRebate(id, verificationId) {
 }
 
 export function getReviewRebatePrograms() {
-  return request({ errorFeedback: 'local', url: `${adminBase}/programs`, method: 'get' })
+  return request({ errorFeedback: 'local', url: `${adminBase}/programs`, method: 'get', params: { includeAvailability: true } })
 }
 
 export function updateReviewRebateProgram(id, data) {

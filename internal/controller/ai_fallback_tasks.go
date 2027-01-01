@@ -289,6 +289,9 @@ func CreateAIFallbackTask(c *gin.Context) {
 		return
 	}
 
+	if !admitQuestionImages(c, input.QuestionEvidence, billingCtx.UserID, billingCtx.ScriptID) {
+		return
+	}
 	requestID := uuid.NewString()
 	auditIdentity := newAIFallbackAuditIdentity(c)
 	session := aIFallbackVerifiedScriptSession(c)

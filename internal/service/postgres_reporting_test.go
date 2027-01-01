@@ -17,15 +17,24 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+func TestPostgresReports(t *testing.T) {
+	runIsolatedPostgresTest(t, runPostgresReports)
+}
+
+func TestPostgresServiceConflicts(t *testing.T) {
+	runIsolatedPostgresTest(t, service.CheckPostgresServiceConflicts)
+}
+
 // The registry owns process-global services. Start the real bootstrap in a
 // child so repeated runs cannot reuse another test's pool or administrator.
-func TestPostgresReports(t *testing.T) {
+func runIsolatedPostgresTest(t *testing.T, run func(*testing.T, *gorm.DB)) {
+	t.Helper()
 	raw := os.Getenv("TIKU_TEST_POSTGRES_DSN")
 	if raw == "" {
 		t.Skip("TIKU_TEST_POSTGRES_DSN is unset")
 	}
-	if os.Getenv("TIKU_PG_REPORT_CHILD") != "" {
-		runPostgresReports(t)
+	if schema := os.Getenv("TIKU_PG_SERVICE_SCHEMA"); schema != "" {
+		run(t, bootstrapPostgresTest(t, schema))
 		return
 	}
 	u, err := url.Parse(raw)
@@ -41,42 +50,58 @@ func TestPostgresReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	schema := "test_reports_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	schema := "test_service_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	if err := root.Exec("CREATE SCHEMA " + schema).Error; err != nil {
 		t.Fatal(err)
 	}
-	defer root.Exec("DROP SCHEMA " + schema + " CASCADE")
+	defer func() {
+		if err := root.Exec("DROP SCHEMA " + schema + " CASCADE").Error; err != nil {
+			t.Error(err)
+		}
+	}()
 	q := u.Query()
 	q.Set("search_path", schema)
 	q.Set("TimeZone", "UTC")
 	u.RawQuery = q.Encode()
-	child := exec.Command(os.Args[0], "-test.run=^TestPostgresReports$")
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
 	child.Dir = t.TempDir()
-	child.Env = append(os.Environ(), "TIKU_PG_REPORT_CHILD="+schema, "SQL_DSN="+u.String())
+	child.Env = append(os.Environ(), "TIKU_PG_SERVICE_SCHEMA="+schema, "SQL_DSN="+u.String())
 	if output, err := child.CombinedOutput(); err != nil {
 		for _, line := range strings.Split(string(output), "\n") {
-			if strings.Contains(line, "postgres_reporting_test.go:") || strings.Contains(line, "SQLSTATE") {
+			if strings.Contains(line, "_test.go:") || strings.Contains(line, "SQLSTATE") {
 				t.Log(line)
 			}
 		}
-		t.Fatal("PostgreSQL reports failed", err)
+		t.Fatal("PostgreSQL child failed", err)
 	}
 }
 
-func runPostgresReports(t *testing.T) {
+func bootstrapPostgresTest(t *testing.T, schema string) *gorm.DB {
+	t.Helper()
 	config, err := registry.ConfigWithError()
 	if err != nil || config.Database.Driver != "postgres" {
 		t.Fatal("expected temporary PostgreSQL schema")
 	}
 	u, err := url.Parse(config.Database.DSN)
-	if err != nil || u.Query().Get("search_path") != os.Getenv("TIKU_PG_REPORT_CHILD") || !strings.HasPrefix(os.Getenv("TIKU_PG_REPORT_CHILD"), "test_reports_") {
+	if err != nil || u.Query().Get("search_path") != schema || !strings.HasPrefix(schema, "test_service_") {
 		t.Fatal("expected temporary PostgreSQL schema")
+	}
+	if _, err := uuid.Parse(strings.TrimPrefix(schema, "test_service_")); err != nil {
+		t.Fatal("invalid PostgreSQL test schema")
 	}
 	db, err := registry.RegisterDBWithError(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer registry.CloseDB()
+	t.Cleanup(func() { _ = registry.CloseDB() })
+	var current string
+	if err := db.Raw("SELECT current_schema()").Scan(&current).Error; err != nil || current != schema {
+		t.Fatal("expected private PostgreSQL schema")
+	}
+	return db
+}
+
+func runPostgresReports(t *testing.T, db *gorm.DB) {
 	admin := entity.User{ID: 1, Role: "admin"}
 	// UTC evening, next calendar day in Shanghai. Do not rely on process TZ.
 	yesterday := time.Now().UTC().AddDate(0, 0, -2)
@@ -121,6 +146,19 @@ func runPostgresReports(t *testing.T) {
 		result, err := service.ListAdminDeviceBindingsWithDB(db, service.AdminDeviceListQuery{Keyword: "TEST_id"}, 1, 10)
 		if err != nil || result.Total != 1 {
 			t.Fatalf("device total = %d, %v", result.Total, err)
+		}
+	})
+	t.Run("ip-segments", func(t *testing.T) {
+		segment := entity.IPSegment{
+			BeginIP: 0, EndIP: 1<<32 - 1, BeginText: "0.0.0.0", EndText: "255.255.255.255",
+			SampleIP: "192.0.2.1", Source: "standard", ASN: "AS64500", FetchedAt: at,
+		}
+		if err := db.Create(&segment).Error; err != nil {
+			t.Fatal(err)
+		}
+		list, err := service.ListIPSegmentsWithDB(db, service.IPSegmentListQuery{ASN: segment.ASN}, 1, 20)
+		if err != nil || list.Total != 1 || list.Summary.CoveredAddresses != 1<<32 || list.Summary.ASNCount != 1 {
+			t.Fatalf("IPv4 summary = %+v, total = %d, %v", list.Summary, list.Total, err)
 		}
 	})
 	t.Run("risk", func(t *testing.T) {

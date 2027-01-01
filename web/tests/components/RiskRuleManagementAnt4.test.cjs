@@ -80,7 +80,7 @@ async function openPage(otherRules = true, ruleRecords = [builtin(), custom()], 
   const wrapper = mount(RiskAdmin, { attachTo: document.body, global: { plugins: [router, Antd] } })
   wrappers.push(wrapper)
   await settle()
-  if (otherRules) { await wrapper.get('button[data-risk-nav="other"]').trigger('click'); await settle() }
+  if (otherRules) { await wrapper.get('[data-risk-nav="other"]').trigger('click'); await settle() }
   return wrapper
 }
 function button(wrapper, text) {
@@ -107,7 +107,7 @@ test('告警级别参与服务端查询，筛选或翻页失败时保留旧行�
     const data = [{ id: page, severity: severity || 'low', ruleId: 'debt_user', subjectKey: '记录-' + page }]
     return response(config, { data, total: 41, page, pageSize })
   })
-  await wrapper.get('button[data-risk-nav="alerts"]').trigger('click'); await settle()
+  await wrapper.get('[data-risk-nav="alerts"]').trigger('click'); await settle()
   assert.ok(wrapper.find('label[for$="-severity"]').exists())
   const level = wrapper.findAllComponents(Antd.Select).find(select => select.classes().includes('filter-level'))
   level.vm.$emit('update:value', 'high'); await settle()
@@ -169,7 +169,7 @@ test('通知配置清除入口可用，写入前可取消，不回显凭据且�
     return response(config, { data: { enabled: true, configured, webhookUrl: 'hidden-fixture-key',
       preview: configured ? 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=已配置' : '', mentionedList: ['ops'] } })
   })
-  await wrapper.get('button[data-risk-nav="global"]').trigger('click'); await settle()
+  await wrapper.get('[data-risk-nav="global"]').trigger('click'); await settle()
   assert.equal(wrapper.get('input[type="url"]').element.value, '')
   assert.doesNotMatch(wrapper.html(), /hidden-fixture-key/)
   await button(wrapper, '清除风控地址').trigger('click')
@@ -230,11 +230,11 @@ test('首次读取失败与未配置可区分，重新读取后才允许使用�
     }
     return response(config, { data: { enabled: false, configured: true, mentionedList: ['current'] } })
   })
-  await wrapper.get('button[data-risk-nav="alerts"]').trigger('click'); await settle()
+  await wrapper.get('[data-risk-nav="alerts"]').trigger('click'); await settle()
   assert.match(wrapper.get('.risk-summary').text(), /读取失败/)
   assert.doesNotMatch(wrapper.vm.alertError, /上次读取/)
   assert.equal(wrapper.vm.hasLoadedAlerts, false)
-  await wrapper.get('button[data-risk-nav="global"]').trigger('click'); await settle()
+  await wrapper.get('[data-risk-nav="global"]').trigger('click'); await settle()
   assert.equal(button(wrapper, '保存风控通知设置').attributes('disabled'), '')
   await button(wrapper, '重新读取通知配置').trigger('click'); await settle()
   assert.equal(wrapper.vm.config.mentionedList, 'current')
@@ -342,7 +342,7 @@ test('a pending save cannot close or overwrite the next administrator rule edito
   holdSave = new Promise(resolve => { release = resolve })
   const saving = wrapper.vm.saveRule(); await settle()
   currentUser.setStoredCurrentUser({ id: 8, role: 'admin', username: 'next-admin' }); await settle()
-  await wrapper.get('button[data-risk-nav="other"]').trigger('click'); await settle()
+  await wrapper.get('[data-risk-nav="other"]').trigger('click'); await settle()
   assert.equal(wrapper.vm.ruleEditorOpen, false, 'switching administrator clears old draft')
   assert.equal(wrapper.vm.ruleWriting, false)
   await wrapper.vm.openCreateRule(); await settle()
@@ -379,7 +379,7 @@ test('retired threshold completion cannot update the next admin status or start 
   holdThreshold = new Promise(resolve => { release = resolve })
   const saving = wrapper.vm.saveThreshold(wrapper.vm.thresholds[0]); await settle()
   currentUser.setStoredCurrentUser({ id: 8, role: 'admin', username: 'next-admin' }); await settle()
-  await wrapper.get('button[data-risk-nav="other"]').trigger('click'); await settle()
+  await wrapper.get('[data-risk-nav="other"]').trigger('click'); await settle()
   assert.equal(wrapper.vm.thresholdWriting, false)
   const count = calls.length
   release(); await saving; await settle()
@@ -389,10 +389,10 @@ test('retired threshold completion cannot update the next admin status or start 
 
 test('核心保护是默认入口；其他规则保留，新增时继承类型实际的级别与节流', async () => {
   const wrapper = await openPage(false)
-  assert.equal(wrapper.get('button[data-risk-nav="core"]').attributes('aria-pressed'), 'true')
+  assert.equal(wrapper.get('[data-risk-nav="core"]').element.closest('[role="tab"]')?.getAttribute('aria-selected'), 'true')
   assert.ok(!calls.some(call => call.url.includes('/response-policies/')))
   assert.equal(wrapper.findAll('.risk-rule-row').length, 0, '财务规则不混入核心保护')
-  await wrapper.get('button[data-risk-nav="other"]').trigger('click')
+  await wrapper.get('[data-risk-nav="other"]').trigger('click')
   await button(wrapper, '新增规则').trigger('click'); await settle()
   assert.equal(wrapper.vm.ruleDraft.severity, 'high')
   assert.equal(wrapper.vm.ruleDraft.throttleSeconds, 3600)

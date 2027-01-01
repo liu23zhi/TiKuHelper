@@ -21,7 +21,7 @@ axios.defaults.adapter=config=>{
  if(method!=='get')return Promise.reject(deny('nonGET'))
  let data
  if(url==='/api/public/register-status')data={siteName:'Synthetic Billing App'}
- else if(url==='/api/billing-records'){if(JSON.stringify(config.params)!==JSON.stringify({page:1,pageSize:10}))return Promise.reject(deny('unexpected-billing-params'));data={data:[{...ROW}],total:1,page:1,pageSize:10,summary:{totalAmount:0.000062,currentPageAmount:0.000062,currentPageCacheHitRate:null,totalCacheHitRate:null}}}
+ else if(url==='/api/billing-records'){if(JSON.stringify(config.params)!==JSON.stringify({page:1,pageSize:10,includeSummary:false}))return Promise.reject(deny('unexpected-billing-params'));data={data:[{...ROW}],total:1,page:1,pageSize:10,summary:{totalAmount:0.000062,currentPageAmount:0.000062,currentPageCacheHitRate:null,totalCacheHitRate:null}}}
  else return Promise.reject(deny('unknownGET'))
  return Promise.resolve({status:200,data,headers:{},config,request:{memoryOnly:true}})
 }

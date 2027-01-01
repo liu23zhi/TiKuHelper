@@ -12,11 +12,12 @@ const admin = { id: 91, username: 'fixture-admin', role: 'admin', balance: 1.234
 const normal = { id: 92, username: 'fixture-user', role: 'user', balance: 1.234567 }
 const row = (id = 17) => ({ id, name: 'fixture_token', tokenValue: 'SYNTHETIC_ONLY_TOKEN_123456', totalQuotaLimit: 0.000062, status: 'enabled', totalAmountUsed: 1.234567, remark: 'fixture' })
 const ok = data => ({ status: 200, data })
-let deferredReads = false, mutationMode = 'hold'
-const wrappers = [], reads = [], mutations = [], calls = [], dialogs = []
+let deferredReads = false, deferredSummaries = false, mutationMode = 'hold'
+const wrappers = [], reads = [], summaryReads = [], mutations = [], calls = [], dialogs = []
 const apiPath = path.join(web, 'src/api/TikuComponentApi.js'), api = new Module(apiPath); api.loaded = true
 api.exports = {
  getAccessTokens: payload => { calls.push({ name: 'get', payload }); return deferredReads ? new Promise((resolve, reject) => reads.push({ resolve, reject, payload })) : Promise.resolve(ok([row()])) },
+ getAccessTokensSummary: payload => deferredSummaries ? new Promise(resolve => summaryReads.push({ resolve, payload })) : Promise.resolve(ok({ total: 1, enabledCount: 1, disabledCount: 0, totalAmountUsed: 1.234567 })),
  ...Object.fromEntries(['create', 'update', 'delete'].map(name => [name + 'AccessToken', payload => {
    calls.push({ name, payload: JSON.parse(JSON.stringify(payload)) })
    return mutationMode === 'hold' ? new Promise((resolve, reject) => mutations.push({ resolve, reject, name })) : Promise.resolve(ok({ token: 'SYNTHETIC_CREATED_TOKEN' }))
@@ -47,7 +48,7 @@ afterEach(async () => {
  for (const w of wrappers) { if (w.exists()) w.unmount(); w.fixtureRouter?.options.history.destroy() }
  wrappers.length = 0; Swal.close(); await settle(); Antd.message.destroy(); Antd.Modal.destroyAll(); document.body.replaceChildren(); user.clearStoredCurrentUser()
  console.log('TOKEN_CASE_LEDGER ' + JSON.stringify({ calls, dialogs }))
- reads.length = mutations.length = calls.length = dialogs.length = 0; deferredReads = false; mutationMode = 'hold'
+ reads.length = summaryReads.length = mutations.length = calls.length = dialogs.length = 0; deferredReads = deferredSummaries = false; mutationMode = 'hold'
 })
 test('two mounted token pages own independent rows, drafts, busy flags and visibility', async () => {
  const a = await page(); edit(a); a.vm.formState.remark = 'OWNER_A_DRAFT'; a.vm.toggleTokenVisibility(17)
@@ -59,13 +60,32 @@ test('two mounted token pages own independent rows, drafts, busy flags and visib
 })
 test('scope switch clears exposed rows immediately and refuses a late all-token GET and finally', async () => {
  const w = await page(admin, false, true); w.vm.toggleTokenVisibility(17); deferredReads = true
- await w.fixtureRouter.push('/token-admin'); await settle(); const all = reads.shift(); assert.ok(all, 'admin route starts its own read'); assert.deepEqual(all.payload, { scope: 'all' })
+ await w.fixtureRouter.push('/token-admin'); await settle(); const all = reads.shift(); assert.ok(all, 'admin route starts its own read'); assert.deepEqual(all.payload, { scope: 'all', page: 1, pageSize: 20 })
  console.log('TOKEN_SCOPE_CLEAR_OBSERVED ' + JSON.stringify({ rows: w.vm.dataSource.length, revealed: w.vm.isTokenVisible(17) }))
  assert.equal(w.vm.dataSource.length, 0); assert.equal(w.vm.isTokenVisible(17), false)
  await w.fixtureRouter.push('/my-tokens'); await settle(); const mine = reads.shift(); assert.ok(mine, 'self route reloads'); all.resolve(ok([{ ...row(901), username: 'OTHER_OWNER_PRIVATE' }]))
  await settle(); assert.equal(w.vm.tableLoading, true, 'old scope finally cannot release current read')
  assert.equal(w.vm.dataSource.length, 0, 'old all-token rows cannot publish into mine')
  mine.resolve(ok([row(902)])); await settle(); assert.equal(w.vm.dataSource[0].id, 902); assert.equal(w.vm.tableLoading, false); assert.equal(w.vm.isTokenVisible(17), false)
+})
+test('server token pages render while summary is pending, and paging preserves the scoped summary', async () => {
+ deferredReads = deferredSummaries = true
+ const w = await page(normal)
+ const result = (page, id, hasNext) => ok({ page, pageSize: 20, items: [row(id)], hasNext })
+ reads.shift().resolve(result(1, 31, true)); await settle()
+ assert.equal(w.vm.dataSource[0].id, 31); assert.equal(w.vm.tableLoading, false); assert.equal(w.vm.summary, null)
+ assert.deepEqual(summaryReads[0].payload, {})
+ w.vm.toggleTokenVisibility(31)
+ const next = w.get('nav[aria-label="访问令牌分页"]').findAll('button').find(button => /下一页/.test(button.text()))
+ await next.trigger('click'); await settle()
+ assert.equal(w.vm.isTokenVisible(31), false)
+ const second = reads.shift(); assert.deepEqual(second.payload, { page: 2, pageSize: 20 })
+ summaryReads.shift().resolve(ok({ total: 21, enabledCount: 18, disabledCount: 3, totalAmountUsed: 9.123456 }))
+ second.resolve(result(2, 11, false)); await settle()
+ assert.equal(w.vm.dataSource[0].id, 11)
+ assert.equal(w.vm.summary.total, 21)
+ assert.equal(w.vm.summary.totalAmountUsed, 9.123456)
+ assert.equal(summaryReads.length, 0)
 })
 test('My Tokens omits the device summary and its read but the management entry retains both', async t => {
  let levelReads = 0

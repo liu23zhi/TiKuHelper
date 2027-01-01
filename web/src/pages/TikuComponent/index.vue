@@ -8,7 +8,8 @@
       <a-button :disabled="!canUseQuestions()" :onClick="questionEntry.bind(fetchData)" :loading="tabLoading">刷新</a-button>
       <TableColumnSettings :model-value="selectedColumnKeys" :options="columnOptions"
         :context-key="columnScopeKey" :priority-keys="columnPriorityKeys"
-        v-on="{ 'update:modelValue': questionEntry.bind(setSelectedColumnKeys), reset: questionEntry.bind(resetColumns) }" />
+        :has-custom-order="hasCustomColumnOrder"
+        v-on="{ 'update:modelValue': questionEntry.bind(setSelectedColumnKeys), 'update:order': questionEntry.bind(setOrderedColumnKeys), 'reset-order': questionEntry.bind(resetColumnOrder), reset: questionEntry.bind(resetColumns) }" />
       </a-space>
       </template>
     </ConsolePageHeading>
@@ -56,8 +57,7 @@
       </p>
     </section>
 
-    <a-layout class="tiku-layout">
-    <a-layout-content>
+    <div class="tiku-layout">
       <a-card :bordered="false" class="console-card console-panel tiku-table-card" :bodyStyle="style">
           <template #title>
             <div class="section-heading table-heading">
@@ -147,7 +147,6 @@
           </ConsoleTableShell>
           <a-pagination :onChange="questionEntry.bind(onChange)" :current="page.pageNo" :total="page.total" show-size-changer
                         :page-size-options="page.pageSizeOptions" :page-size="page.pageSize"
-                        :onShowSizeChange="questionEntry.bind(onShowSizeChange)"
                         style="margin-top: 20px; text-align: right;"/>
       </a-card>
       <a-drawer v-if="questionDetailOwner" :key="questionDetailKey" :open="questionDetailOpen"
@@ -265,8 +264,7 @@
           </div>
         </a-form>
       </a-modal>
-    </a-layout-content>
-    </a-layout>
+    </div>
     <QuestionTransferPanel v-if="canUseQuestions()" :key="principalKey" :selected-question-ids="selectedRowKeys" @imported="onTransferImportCompleted" />
   </div>
 </template>
@@ -297,6 +295,7 @@ import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import QuestionTransferPanel from './QuestionTransferPanel.vue'
 import TableColumnSettings from '@/components/TableColumnSettings.vue'
 import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import { useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import OverflowTableText from '@/components/OverflowTableText.vue'
 import { useCurrentUserDisplay, isAdminUser } from '@/utils/currentUser'
 import { currentUserIdentity } from '@/utils/currentUserScope'
@@ -419,11 +418,15 @@ export default defineComponent({
       customCell: () => ({ 'data-field': column.key, 'data-label': column.title }),
     })))
     const columnPriorityKeys = ['id', 'type', 'question', 'answer', 'action']
-    const { visibleColumns, selectedKeys: selectedColumnKeys, columnOptions, scopeKey: columnScopeKey,
-      setSelectedKeys: setSelectedColumnKeys, resetColumns } = useTableColumnPreferences({
+    const questionPreferenceScope = () => currentUser.value?.id ? `id:${currentUser.value.id}:role:${currentUser.value.role}:view:questions` : ''
+    const { visibleColumns, selectedKeys: selectedColumnKeys, columnOptions, hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys, resetColumnOrder, resetColumns } = useTableColumnPreferences({
       pageKey: 'TikuComponent', columns,
-      scope: () => currentUser.value?.id ? `id:${currentUser.value.id}:role:${currentUser.value.role}:view:questions` : '',
+      scope: questionPreferenceScope,
       requiredKeys: ['id', 'question', 'answer', 'action'], priorityKeys: columnPriorityKeys,
+    })
+    useTablePaginationPreferences({
+      pageKey: 'TikuComponent', scope: questionPreferenceScope, pagination: page.value, defaultPageSize: 10,
     })
     const tableScrollX = computed(() => sumTableColumnWidths(visibleColumns.value, 48))
     const {
@@ -544,8 +547,8 @@ export default defineComponent({
       answer,
       page,
       data,
-      columns, visibleColumns, selectedColumnKeys, columnOptions, columnScopeKey,
-      columnPriorityKeys, setSelectedColumnKeys, resetColumns,
+      columns, visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      columnPriorityKeys, setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       tableScrollX,
       isExpanded,
       toggleExpanded,
@@ -625,13 +628,21 @@ export default defineComponent({
     },
     onShowSizeChange(current, pageSize) {
       if (!this.questionEntry.isCurrent()) return
-      this.page.pageSize = pageSize
+      const nextSize = Number(pageSize)
+      if (!Number.isInteger(nextSize) || nextSize <= 0) return
+      this.page.pageSize = nextSize
       this.page.pageNo = 1
       this.fetchData()
     },
-    onChange(page) {
+    onChange(page, pageSize) {
       if (!this.questionEntry.isCurrent()) return
-      this.page.pageNo = page
+      const nextSize = Number(pageSize)
+      if (Number.isInteger(nextSize) && nextSize > 0 && nextSize !== this.page.pageSize) {
+        this.page.pageSize = nextSize
+        this.page.pageNo = 1
+      } else {
+        this.page.pageNo = page
+      }
       this.fetchData()
     },
     async deleteQuestion(id) {
@@ -881,8 +892,7 @@ export default defineComponent({
 .filter-form :deep(.empty-answer-filter .ant-form-item-control) { flex: none; width: auto; }
 .filter-form :deep(.search-action) { grid-column: -2; text-align: right; }
 
-.tiku-layout,
-.tiku-layout :deep(.ant-layout-content) {
+.tiku-layout {
   min-width: 0;
   width: 100%;
   background: transparent;

@@ -149,6 +149,9 @@ type BillingRecordListResult struct {
 	Page     int                     `json:"page"`
 	PageSize int                     `json:"pageSize"`
 	Summary  BillingRecordSummary    `json:"summary"`
+	// This marker is set only for reads that defer the all-pages summary.
+	// Current-page totals remain available in Summary.
+	SummaryDeferred bool `json:"summaryDeferred,omitempty"`
 }
 
 // buildBillingSearchModeLabel 把账单里的搜索模式映射成界面标签。
@@ -869,10 +872,17 @@ func buildAIModelFeeDetails(snapshot string, providerLabel string) []BillingReco
 		if parsed, parseErr := strconv.Atoi(fields["feeSequence"]); parseErr == nil && parsed > 0 {
 			sequence = parsed
 		}
-		parts := make([]string, 0, 6)
+		parts := make([]string, 0, 10)
 		for _, key := range []string{"model", "round", "attempt", "totalTokens", "stageMultiplier", "finalMultiplier"} {
 			if value := strings.TrimSpace(fields[key]); value != "" && value != "na" {
 				parts = append(parts, key+"="+value)
+			}
+		}
+		if strings.TrimSpace(fields["billingMode"]) == AIBillingStrategyProgressive {
+			for _, key := range []string{"billingMode", "baseAmount", "minFee", "progressiveAmount"} {
+				if value := strings.TrimSpace(fields[key]); value != "" && value != "na" {
+					parts = append(parts, key+"="+value)
+				}
 			}
 		}
 		var cacheHitRate *float64
@@ -1366,11 +1376,12 @@ func ListBillingRecordsWithDB(db *gorm.DB, operator entity.User, query BillingRe
 	}
 
 	return BillingRecordListResult{
-		Data:     records,
-		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
-		Summary:  summary,
+		Data:            records,
+		Total:           total,
+		Page:            page,
+		PageSize:        pageSize,
+		Summary:         summary,
+		SummaryDeferred: query.SkipSummary,
 	}, nil
 }
 
@@ -1559,7 +1570,7 @@ func findBillingRecordPageWithDB(db *gorm.DB, operator entity.User, query Billin
 	if err := idQuery.
 		Select("billing_records.id").
 		Order("billing_records.id desc").
-		Limit(pageSize).Offset((page - 1) * pageSize).
+		Limit(pageSize).Offset((page-1)*pageSize).
 		Pluck("billing_records.id", &pageIDs).Error; err != nil {
 		return nil, err
 	}
@@ -1575,6 +1586,59 @@ func findBillingRecordPageWithDB(db *gorm.DB, operator entity.User, query Billin
 		return nil, err
 	}
 	return rows, nil
+}
+
+// GetBillingRecordByIDWithDB 按 ID 查询单条账单并返回与列表一致的聚合视图（含同 request_id 渠道拆单）。
+// 未找到时返回 (nil, nil)。
+func GetBillingRecordByIDWithDB(db *gorm.DB, operator entity.User, id int32) (*BillingRecordListItem, error) {
+	if db == nil || id <= 0 {
+		return nil, nil
+	}
+	rows := make([]BillingRecordListItem, 0, 1)
+	if err := buildBillingRecordScopeQueryWithJoins(db.Session(&gorm.Session{NewDB: true}), operator, true).
+		Select("billing_records.id, billing_records.user_id, COALESCE(billing_users.username, '') AS username, billing_records.type, billing_records.provider, billing_records.model_name, billing_records.amount, billing_records.balance_before, billing_records.balance_after, billing_records.operator_id, billing_records.operator_username, billing_records.adjustment_mode, billing_records.hidden_from_statement, billing_records.created_at, billing_records.client_ip, billing_records.unit_price_snapshot, billing_records.question_text, billing_records.request_id, billing_records.search_mode, billing_records.remark, billing_records.input_tokens, billing_records.cached_input_tokens, access_tokens.name AS access_token_name, billing_records.access_token_id, CASE WHEN access_tokens.user_id = billing_records.user_id THEN access_tokens.script_id ELSE 0 END AS access_token_script_id").
+		Where("billing_records.id = ?", id).
+		Limit(1).
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	if err := attachBillingScriptTokenNames(db, rows); err != nil {
+		return nil, err
+	}
+	searchGroups, err := loadBillingSearchGroups(db, rows, isAdminUser(operator))
+	if err != nil {
+		return nil, err
+	}
+	record := decorateBillingRecord(rows[0])
+	if record.Type != normalSearchBillingRecordType || strings.TrimSpace(record.Provider) != "ai" {
+		record.InputTokens, record.CachedInputTokens = 0, 0
+	}
+	if key, grouped := billingRecordExpenseKey(record); grouped && len(searchGroups[key]) > 0 {
+		charges := searchGroups[key]
+		record = mergeBillingSearchGroup(record, charges)
+		var amount float64
+		var inputTotal, cachedTotal int64
+		for _, charge := range charges {
+			amount += charge.Amount
+			if strings.TrimSpace(charge.Provider) == "ai" {
+				input, cached := normalizedBillingInputTokens(charge.InputTokens, charge.CachedInputTokens)
+				inputTotal += input
+				cachedTotal += cached
+			}
+		}
+		record.Amount = util.RoundMoney(amount)
+		record.InputTokens, record.CachedInputTokens = inputTotal, cachedTotal
+	}
+	record.CacheHitRate = billingCacheHitRate(record.InputTokens, record.CachedInputTokens)
+	if !isAdminUser(operator) {
+		record = redactPersonalBillingRecord(record)
+	} else {
+		record.AdminUserID = record.UserID
+	}
+	return &record, nil
 }
 
 func attachBillingScriptTokenNames(db *gorm.DB, rows []BillingRecordListItem) error {

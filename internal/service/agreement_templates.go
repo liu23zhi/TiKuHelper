@@ -23,7 +23,10 @@ const webUIAgreementText = `题库网站用户协议
 四、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const ExtensionAgreementHash = "0762f23028b441737c54785ed58f3a6cbcca27aa92a2d692a03928f3fb42c016"
+const ExtensionAgreementHash = "a6036a4ee6e194bc2a085447417596a6f1f4cb585cb6fe4be3d257567aed2a54"
+const extensionAgreementStackV1Hash = "6870b60240f47a3db880ba7cde2cfcfa5ee19cbfccc48a98ddbfea0a2bbce887"
+const extensionAgreementImageV1Hash = "881bbf7472d15bbb8e1a4e3da809c4efe9bb2c46f9d22b6e5ec91c23874aaf1b"
+const extensionAgreementV1Hash = "0762f23028b441737c54785ed58f3a6cbcca27aa92a2d692a03928f3fb42c016"
 const extensionAgreementText = `浏览器扩展用户协议与必要运行日志告知
 
 版本 v1.0
@@ -59,7 +62,9 @@ const extensionAgreementText = `浏览器扩展用户协议与必要运行日志
 六、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const NativeBrowserAgreementHash = "b09a5964931fc6b8086e8c3f67d5af778bdea668130782f4b74501e642b0bac0"
+const NativeBrowserAgreementHash = "e0bb36c7b810eaf011e86c0b5fb42da833bcc7ae618eddc034990416990542c7"
+const nativeBrowserAgreementImageV1Hash = "3a13741efc8aeef0c0192394b463a64576d7893552e8ae65289a0b0ab890f79c"
+const nativeBrowserAgreementV1Hash = "b09a5964931fc6b8086e8c3f67d5af778bdea668130782f4b74501e642b0bac0"
 const nativeBrowserAgreementText = `Windows 多浏览器用户协议与必要运行日志告知
 
 版本 v1.0
@@ -87,7 +92,9 @@ const nativeBrowserAgreementText = `Windows 多浏览器用户协议与必要运
 六、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-const ExamAgreementHash = "6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3"
+const ExamAgreementHash = "87971b0901e36873c4fff36cfa8df2fa04c3104554562a3752a4c2274385c2f1"
+const ExamAgreementImageV1Hash = "97460f1b71be4b5b45c69d735559416a7b8fc3b500331ab02f0f3fd9e8131746"
+const examAgreementV1Hash = "6a855f29b3c3fcbf05f517d721493baeff46d5251a840de76a1014ab382aa4d3"
 const examAgreementText = `Windows 考试模式用户协议与必要运行日志告知
 
 版本 v1.0
@@ -115,9 +122,9 @@ const examAgreementText = `Windows 考试模式用户协议与必要运行日志
 六、联系和反馈
 登录后可在题库网站的「工单反馈」中报告故障、隐私疑问或误采集。拒绝本协议、无法登录时，可在本服务网站无需登录的 /agreement-support 页查看管理员设置的公开支持联系方式。公开联系方式是您主动联系支持方的入口，不是自动日志接收方。请勿发送密码、验证码或访问凭据。`
 
-// AgreementTemplate is the single source for startup and the draft editor.
-func AgreementTemplate(scope string) entity.AgreementContent {
-	c := entity.AgreementContent{Version: "v1.0", Summary: approvedDiagnosticAgreementSummary}
+// Base texts before the image disclosure. Existing signed releases retain their own bodies.
+func baseAgreementTemplate(scope string) entity.AgreementContent {
+	c := entity.AgreementContent{Version: ApprovedDiagnosticAgreementVersion, Summary: approvedDiagnosticAgreementSummary}
 	switch scope {
 	case AgreementWebUI:
 		c.Body, c.Summary = webUIAgreementText, "题库网站用户协议"

@@ -127,6 +127,34 @@ const scripts = [
 
 afterEach(restoreBrowser)
 
+test('the independent heartbeat maintenance link is available while v1 loads and after a failed read', async () => {
+  let finishRead
+  const requests = []
+  globalThis.fetch = url => {
+    requests.push(url)
+    return new Promise(resolve => { finishRead = resolve })
+  }
+  await openModal(scripts)
+  function checkLink() {
+    const panel = document.querySelector('.firmware-maintenance')
+    const link = panel.querySelector('a')
+    assert.match(link.textContent, /CH552 WebHID 维护台/)
+    assert.equal(link.getAttribute('href'), '/firmware/ch552-webhid/flash.html')
+    assert.equal(link.target, '_blank')
+    assert.ok(link.relList.contains('noopener') && link.relList.contains('noreferrer'))
+    assert.match(panel.textContent, /心跳验证设备.*无键盘功能/)
+    assert.match(panel.textContent, /v1 键盘/)
+    assert.equal(document.querySelector('[data-firmware-primary]').disabled, true)
+  }
+  assert.match(document.body.textContent, /正在读取固件信息/)
+  checkLink()
+  finishRead({ ok: false, status: 503 })
+  await settle()
+  assert.match(document.body.textContent, /读取固件清单失败/)
+  checkLink()
+  assert.deepEqual(requests, ['/firmware/hid-keyboard/manifest.json'])
+})
+
 test('script mode offers both Windows formats and keeps the chosen long command', async () => {
   installBrowserHid()
   installFirmwareFetch()

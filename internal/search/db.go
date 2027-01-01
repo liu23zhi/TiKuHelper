@@ -33,7 +33,7 @@ func (in *dBSearch) SearchAnswer(req model.SearchRequest) (answer [][]string, er
 	// hash 公式集中在 pkg/util.BuildTikuHashCandidates：
 	// 返回「当前公式 + 旧 plat 公式 + 更早的未格式化题面变体」，
 	// 保证公式切换与灰度共存期间已有题库不会失联。
-	hashCandidates := util.BuildTikuHashCandidates(req.Question, req.Options, req.Type)
+	hashCandidates := util.BuildTikuHashCandidates(req.ImageLookupQuestion(req.Question), req.Options, req.Type)
 
 	requestContext := req.RequestContext
 	if requestContext == nil {

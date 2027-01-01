@@ -12,8 +12,42 @@
 //   - `*.a.com` **不匹配** `a.com` 本身（通配只覆盖子域）
 //   - `a.com/*` 匹配**多段**路径（`a.com/x/y` 命中），但**不匹配**根路径
 
+import { isPrivateScriptHost } from './scriptManagementHelpers.mjs'
+
 const FORMAT_WILDCARD = 'wildcard'
 const FORMAT_PATH = 'path'
+
+// The long address server origin defaults to HTTPS and is independent of short templates.
+// Validate the raw authority first. URL() alone would normalize some paths,
+// alternate IPv4 notations and empty credentials into another valid URL.
+export function normalizeScriptServerAddress(value) {
+  if (typeof value !== 'string') return null
+  const raw = value.trim()
+  if (!raw) return ''
+  const match = /^(?:(https?):\/\/)?(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]+))?\/?$/i.exec(raw)
+  if (!match) return null
+  const scheme = match[1]?.toLowerCase() || 'https'
+  const host = match[2].toLowerCase().replace(/\.$/, '')
+  if (!host.startsWith('[') && (host.length > 253 || !host.split('.').every(
+    label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label),
+  ))) return null
+  const defaultPort = scheme === 'http' ? 80 : 443
+  const port = match[3] === undefined ? defaultPort : Number(match[3])
+  if (port < 1 || port > 65535) return null
+
+  let name
+  try { name = new URL(scheme + '://' + host).hostname } catch { return null }
+  if (!host.startsWith('[') && name !== host) return null
+  // Match the API's decimal representation of IPv4-mapped IPv6 literals.
+  const mapped = /^\[::ffff:([0-9a-f]+):([0-9a-f]+)\]$/.exec(name)
+  if (mapped) {
+    const [high, low] = mapped.slice(1).map(group => Number.parseInt(group, 16))
+    name = [high >> 8, high & 255, low >> 8, low & 255].join('.')
+  }
+  if (name === '0.0.0.0' || name === '[::]') return null
+  if (scheme === 'http' && !isPrivateScriptHost(name)) return null
+  return scheme + '://' + name + (port === defaultPort ? '' : ':' + port)
+}
 
 // Public hints only: deployment aliases and the administrator's private deny
 // list are checked by the server. Local authorities stay reserved from

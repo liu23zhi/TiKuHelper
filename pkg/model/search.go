@@ -31,14 +31,22 @@ type SearchRequest struct {
 // QuestionEvidence is optional structured image context from newer clients.
 // Slice order follows the question DOM; alt is auxiliary evidence, not truth.
 type QuestionEvidence struct {
-	StemImages   []QuestionImageEvidence `json:"stemImages,omitempty"`
-	OptionImages []QuestionImageEvidence `json:"optionImages,omitempty"`
+	Version            int                     `json:"version,omitempty"`
+	QuestionScreenshot *QuestionImageEvidence  `json:"questionScreenshot,omitempty"`
+	StemImages         []QuestionImageEvidence `json:"stemImages,omitempty"`
+	OptionImages       []QuestionImageEvidence `json:"optionImages,omitempty"`
 }
 
 type QuestionImageEvidence struct {
-	URL   string `json:"url"`
-	Alt   string `json:"alt"`
-	Index int    `json:"index"`
+	URL         string `json:"url"`
+	Alt         string `json:"alt"`
+	Index       int    `json:"index"`
+	OptionIndex *int   `json:"optionIndex,omitempty"`
+	Base64      string `json:"base64,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	// Ephemeral. Excluded from transport and stripped from cache/audit copies.
+	prepared *preparedQuestionImage
 }
 
 // SearchResponse 搜题响应体

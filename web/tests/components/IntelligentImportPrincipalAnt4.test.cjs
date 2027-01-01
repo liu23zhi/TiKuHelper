@@ -410,8 +410,13 @@ test('SMART_IMPORT owned clear and reupload prompts preserve cancel and do not d
   assert.match(first?.title || '', /未保存|清空|放弃/); assert.equal(first.focusTriggerAfterClose, false); first.onCancel(); await settle(); assert.ok(w.get('.compileContent').text().includes('SYNTHETIC_CANCEL_CLEAR_DRAFT'))
   const native = uploadCallbacks(w), item = file('REUPLOAD'); const accepted = Promise.resolve(native.before(item, [item])); await settle(); const second = confirms.at(-1)
   assert.notEqual(second, first); assert.equal(second.focusTriggerAfterClose, false); second.onCancel(); assert.equal(await accepted, false); assert.equal(w.vm.loading, false); assert.equal(calls.parse.length, 1)
-  click(w, '清空题目'); await settle(); const retired = confirms.at(-1), focus = document.createElement('input'); document.body.appendChild(focus); focus.focus()
+  click(w, '清空题目'); await settle()
+  const retired = confirms.at(-1)
+  assert.equal(document.activeElement?.textContent, '保留编辑', 'the safe choice receives initial focus')
+  const focus = document.createElement('input'); document.body.appendChild(focus); focus.focus()
   user.setStoredCurrentUser(B); await settle(); const before = state(w); retired.onOk(); retired.onCancel(); await settle(); assert.equal(state(w), before)
+  // Also observe the next timer turn, when Ant's default autofocus would fire.
+  await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(document.body.textContent.includes('SYNTHETIC_UNRELATED_IMPORT_DIALOG'), true, 'NO_GLOBAL_MODAL_DESTRUCTION'); assert.equal(document.activeElement, focus, 'NO_FOCUS_RETURN_TO_RETIRED_TRIGGER'); unrelated.destroy()
 })
 

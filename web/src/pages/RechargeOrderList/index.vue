@@ -95,19 +95,40 @@
         </a-form-item>
       </a-form>
 
+      <ConsoleTableToolbar
+        :density="tableDensity"
+        @update:density="setTableDensity"
+      >
+        <template #columns>
+          <TableColumnSettings
+            :model-value="selectedColumnKeys"
+            :options="columnOptions"
+            :has-custom-order="hasCustomColumnOrder"
+            :context-key="columnScopeKey"
+            @update:model-value="setSelectedColumnKeys"
+            @update:order="setOrderedColumnKeys"
+            @reset-order="resetColumnOrder"
+            @reset="resetColumns"
+          />
+        </template>
+      </ConsoleTableToolbar>
+
       <ConsoleTableShell label="充值记录"><a-table
         bordered
+        :size="tableDensity"
         :data-source="dataSource"
-        :columns="columns"
+        :columns="visibleColumns"
         :loading="tableLoading"
         :pagination="pagination"
         row-key="id"
         table-layout="fixed"
-        :scroll="{ x: sumTableColumnWidths(columns) }"
+        :scroll="{ x: sumTableColumnWidths(visibleColumns) }"
         @change="renderHandlers.handleTableChange"
       >
         <template #bodyCell="{ column, record }">
-            <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
+          <CopyableIdentifier v-if="column.key === 'orderNo'" :value="record.orderNo" label="订单号" :clickable="isAdmin" :max-length="0" @inspect="openOrderInspector" />
+          <UserEntityLink v-else-if="column.key === 'username'" :user-id="record.userId" :username="record.username" :clickable="isAdmin" />
+          <CopyableIdentifier v-else-if="column.key === 'thirdPartyOrderNo'" :value="record.thirdPartyOrderNo" label="第三方单号" :max-length="0" />
           <span v-else-if="column.key === 'amount'" class="money-cell">¥ {{ formatAmount(record.amount) }}</span>
           <div v-else-if="column.key === 'status'">
             <a-tag :color="record.settlementNeedsReview ? 'orange' : buildStatusColor(record.status)">{{ record.settlementNeedsReview ? '历史入账待核对' : buildStatusLabel(record.status) }}</a-tag>
@@ -170,12 +191,19 @@
 
 <script>
 import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
 import { computed, defineComponent, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import { getRechargeOrders, updateRechargeOrderStatus } from '@/api/TikuComponentApi'
 import { message } from 'ant-design-vue'
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import { openOrderInspector } from '@/composables/useAdminEntityInspector.mjs'
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
@@ -192,7 +220,7 @@ const orderFields = ['id', 'userId', 'username', 'orderNo', 'paymentProvider', '
 
 export default defineComponent({
   name: 'RechargeOrderList',
-  components: { AdminDataTransfer, RequestFailureAlert },
+  components: { AdminDataTransfer, RequestFailureAlert, ConsoleTableToolbar, TableColumnSettings, UserEntityLink, CopyableIdentifier },
   setup() {
     const filterIdPrefix = 'recharge-orders-' + useId()
     const filterFieldId = field => filterIdPrefix + '-' + field
@@ -217,6 +245,13 @@ export default defineComponent({
     })
     const { currentUser } = useCurrentUserDisplay()
     const isAdmin = computed(() => isAdminUser(currentUser.value))
+    const rechargePagePref = useTablePaginationPreferences({
+      pageKey: 'RechargeOrderList',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      defaultPageSize: 10,
+    })
+    pagination.pageSize = rechargePagePref.pageSize.value
+    watch(() => rechargePagePref.pageSize.value, size => { pagination.pageSize = size }, { flush: 'sync' })
 
     const STATUS_OPTIONS = [
       { label: '待支付', value: 'pending' },
@@ -353,7 +388,13 @@ export default defineComponent({
     }
     const onFilterChange = () => { pagination.current = 1; return handleLoad() }
     const resetFilters = () => { resetInputs(); return handleLoad() }
-    const handleTableChange = value => { pagination.current = value.current; pagination.pageSize = value.pageSize; return handleLoad() }
+    const handleTableChange = value => {
+      const nextSize = Number(value?.pageSize) || pagination.pageSize
+      pagination.current = Number(value?.current) || 1
+      pagination.pageSize = nextSize
+      rechargePagePref.setPageSize(nextSize)
+      return handleLoad()
+    }
     const renderHandlers = computed(() => {
       const epoch = renderKey.value, query = queryEpoch.value
       const actor = principal(currentUser.value), location = routeKey(), logout = getCurrentUserLogoutEpoch()
@@ -377,15 +418,58 @@ export default defineComponent({
         isCurrentFailure: (failure, context) => current() && failure === loadFailure.value && context === queryEpoch.value,
       }
     })
+    const applyRouteQueryFilters = () => {
+      const q = route()?.query || {}
+      if (isAdmin.value && q.userId !== undefined) {
+        const parsed = Number(Array.isArray(q.userId) ? q.userId[0] : q.userId)
+        if (Number.isInteger(parsed) && parsed > 0) filters.userId = parsed
+      }
+      if (q.keyword !== undefined) {
+        const kw = normalizeSearchKeyword(Array.isArray(q.keyword) ? q.keyword[0] : q.keyword)
+        if (kw) {
+          filters.keyword = kw
+          keywordInput.value = kw
+        }
+      }
+    }
+    const columns = computed(() => [
+      { title: '订单号', dataIndex: 'orderNo', key: 'orderNo', width: 240 },
+      { title: '用户', dataIndex: 'username', key: 'username', width: 230 },
+      { title: '金额', dataIndex: 'amount', key: 'amount', width: 120 },
+      { title: '支付方式', dataIndex: 'paymentMethodNameSnapshot', key: 'paymentMethodNameSnapshot', width: 150 },
+      { title: '状态', dataIndex: 'status', key: 'status', width: 120 },
+      { title: '第三方单号', dataIndex: 'thirdPartyOrderNo', key: 'thirdPartyOrderNo', width: 220 },
+      { title: '支付时间', dataIndex: 'paidAt', key: 'paidAt', width: 122 },
+      { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 122 },
+      ...(canEditStatus.value ? [{ title: '运营核对', key: 'review', width: 120 }] : []),
+    ])
+    const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'RechargeOrderList', scope: tablePrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'RechargeOrderList', columns, scope: tablePrefScope,
+      requiredKeys: ['orderNo', 'amount', 'status'], pinnedEndKeys: ['review'],
+    })
+
     watch(() => [currentUser.value, getCurrentUserLogoutEpoch()], ([user], [previous]) => {
       const logout = getCurrentUserLogoutEpoch()
       const changed = principal(user) !== principal(previous) || logout !== observedLogoutEpoch
       observedLogoutEpoch = logout
       if (changed) retireView()
     }, { flush: 'sync' })
-    watch(routeKey, retireView, { flush: 'sync' })
+    watch(routeKey, () => {
+      retireView()
+      applyRouteQueryFilters()
+    }, { flush: 'sync' })
   onMounted(() => {
     mounted = true
+    applyRouteQueryFilters()
     void handleLoad()
   })
   onBeforeUnmount(() => { alive = false; mounted = false; retireView() })
@@ -399,6 +483,10 @@ export default defineComponent({
     return {
       filterFieldId,
       formatAdminUserIdentity,
+      openOrderInspector,
+      tableDensity, setTableDensity,
+      columns, visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       canLoadForCurrentUser, pageRoot, renderKey, queryEpoch, renderHandlers, hasLoaded, loadFailure,
       handleLoad, applyKeyword, onFilterChange, resetFilters, handleTableChange,
       loadFailureMessage: computed(() => summaryIncomplete.value
@@ -414,57 +502,6 @@ export default defineComponent({
       statusSubmitting, statusTarget, statusError, reviewOptions,
       activeFilterCount: computed(() => countActiveFilters({ keyword: filters.keyword, status: filters.status, paymentProvider: filters.paymentProvider, userId: filters.userId, createdFrom: filters.createdFrom, createdTo: filters.createdTo, paidFrom: filters.paidFrom, paidTo: filters.paidTo, amountMin: filters.amountMin, amountMax: filters.amountMax })),
       statusOptions: STATUS_OPTIONS,
-      columns: computed(() => [
-        {
-          title: '订单号',
-          dataIndex: 'orderNo',
-          key: 'orderNo',
-          width: 240,
-        },
-        {
-          title: '用户',
-          dataIndex: 'username',
-          key: 'username',
-          width: 230,
-        },
-        {
-          title: '金额',
-          dataIndex: 'amount',
-          key: 'amount',
-          width: 120,
-        },
-        {
-          title: '支付方式',
-          dataIndex: 'paymentMethodNameSnapshot',
-          key: 'paymentMethodNameSnapshot',
-          width: 150,
-        },
-        {
-          title: '状态',
-          dataIndex: 'status',
-          key: 'status',
-          width: 120,
-        },
-        {
-          title: '第三方单号',
-          dataIndex: 'thirdPartyOrderNo',
-          key: 'thirdPartyOrderNo',
-          width: 220,
-        },
-        {
-          title: '支付时间',
-          dataIndex: 'paidAt',
-          key: 'paidAt',
-          width: 122,
-        },
-        {
-          title: '创建时间',
-          dataIndex: 'createdAt',
-          key: 'createdAt',
-          width: 122,
-        },
-        ...(canEditStatus.value ? [{ title: '运营核对', key: 'review', width: 120 }] : []),
-      ]),
     }
   },
   methods: {

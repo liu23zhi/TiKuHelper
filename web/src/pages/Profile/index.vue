@@ -197,6 +197,9 @@
                 @update:value="wechatHandlers.setMode"
                 button-style="solid"
                 class="wechat-mode-switch"
+                :name="fieldId('wechat-mode')"
+                role="radiogroup"
+                aria-label="微信绑定方式"
               >
                 <a-radio-button value="scan">微信扫描</a-radio-button>
                 <a-radio-button value="code">微信验证码</a-radio-button>
@@ -317,6 +320,7 @@ import BalanceSummaryCard from '@/components/BalanceSummaryCard.vue'
 import { buildProfileBalanceDisplay } from '@/utils/profileBalance.mjs'
 import { captureCurrentUserLease, getCurrentUserLogoutEpoch, getStoredCurrentUser, setStoredCurrentUser, useCurrentUserDisplay, refreshedUserDisplay } from '@/utils/currentUser.js'
 import { currentUserIdentity } from '@/utils/currentUserScope'
+import { useAuthModeFocus } from '@/utils/useAuthModeFocus.js'
 import { useSmsCooldown } from '@/utils/smsCooldown.js'
 import { createWechatQrStatusController } from '@/utils/wechatQrStatus.mjs'
 import { extractLocationAddresses, normalizeLocationKey, formatValueWithLocation } from '@/utils/locationHelpers.mjs'
@@ -379,6 +383,7 @@ export default defineComponent({
     const { currentUser: displayCurrentUser } = useCurrentUserDisplay()
     const profileRoot = ref(null)
     const renderEpoch = ref(0), formKey = ref(0), wechatModeEpoch = ref(0), wechatModeKey = ref(0)
+    useAuthModeFocus(profileRoot, wechatModeKey)
     const profileUser = shallowRef(null)
     const currentUser = computed(() => profileUser.value || {})
     const profileReady = ref(false), profileError = ref('')

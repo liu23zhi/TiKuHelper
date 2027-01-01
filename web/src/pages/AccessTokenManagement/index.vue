@@ -14,16 +14,16 @@
     </ConsolePageHeading>
     <ConsoleSummaryGrid>
         <a-card :bordered="false" class="summary-card">
-          <a-statistic title="令牌总数" :value="summary.total" />
+          <a-statistic title="令牌总数" :value="summary?.total ?? '—'" />
         </a-card>
         <a-card :bordered="false" class="summary-card">
-          <a-statistic title="启用令牌" :value="summary.enabledCount" />
+          <a-statistic title="启用令牌" :value="summary?.enabledCount ?? '—'" />
         </a-card>
         <a-card :bordered="false" class="summary-card">
-          <a-statistic title="已禁用令牌" :value="summary.disabledCount" />
+          <a-statistic title="已禁用令牌" :value="summary?.disabledCount ?? '—'" />
         </a-card>
         <a-card :bordered="false" class="summary-card">
-          <a-statistic title="累计已消费" prefix="¥" :value="summary.totalAmountUsed" :precision="6" />
+          <a-statistic title="累计已消费" :prefix="summary ? '¥' : undefined" :value="summary?.totalAmountUsed ?? '—'" :precision="6" />
         </a-card>
         <!-- 仅「令牌管理」保留可用设备数量（123 号 T-24）。
              ⚠️ 只显示**上限**，没有「已用设备数」—— 后者数据当前不存在：
@@ -37,6 +37,7 @@
           <p class="device-limit-hint">{{ deviceLimitHint }}</p>
         </a-card>
     </ConsoleSummaryGrid>
+    <p v-if="summaryError" class="hint" role="status">访问令牌统计暂时不可用。<a-button type="link" size="small" @click="loadTokenSummary">重试统计</a-button></p>
 
     <a-card :bordered="false" class="page-card">
       <section v-if="deleteFailure" data-token-write-feedback="delete" class="page-alert">
@@ -88,7 +89,10 @@
           :options="columnOptions"
           :context-key="columnContextKey"
           :priority-keys="priorityColumnKeys"
+          :has-custom-order="hasCustomColumnOrder"
           @update:model-value="setSelectedColumnKeys"
+          @update:order="setOrderedColumnKeys"
+          @reset-order="resetColumnOrder"
           @reset="resetColumns"
         />
       </div>
@@ -151,6 +155,7 @@
         </template>
       </a-table>
       </ConsoleTableShell>
+      <ConsolePageControls label="访问令牌分页" :page="listPage" :has-next="listHasNext" :busy="tableLoading" @change="turnTokenPage" />
     </a-card>
 
     <a-modal
@@ -211,6 +216,7 @@ import { message, TypographyParagraph } from 'ant-design-vue';
 import Swal from 'sweetalert2';
 import {
   getAccessTokens,
+  getAccessTokensSummary,
   createAccessToken,
   updateAccessToken,
   deleteAccessToken,
@@ -224,6 +230,7 @@ import {
   limitAccessTokenNameInput,
 } from '@/utils/accessTokenManagementHelpers.mjs';
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
+import { CONSOLE_LIST_PAGE_SIZE, readConsoleListPage } from '@/utils/consoleListPage.mjs'
 import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { buildDeviceLimitHint, buildDeviceLimitText } from '@/utils/userLevelHelpers.mjs'
 import { getMyUserLevel } from '@/api/UserLevelApi'
@@ -232,6 +239,7 @@ import { sumTableColumnWidths } from '@/utils/tableLayout.mjs';
 import OverflowTableText from '@/components/OverflowTableText.vue';
 import TableColumnSettings from '@/components/TableColumnSettings.vue';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue';
+import ConsolePageControls from '@/components/ConsolePageControls.vue'
 import { buildRequestFailureView, ensureRequestFailure } from '@/utils/requestFailureView.mjs';
 import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs';
 import { useTableExpansion } from '@/composables/useTableExpansion.mjs';
@@ -264,7 +272,7 @@ function tokenWriteFailureMessage(failure, operation) {
 
 export default defineComponent({
   name: 'AccessTokenManagement',
-  components: { OverflowTableText, TableColumnSettings, RequestFailureAlert, ATypographyParagraph: TypographyParagraph },
+  components: { OverflowTableText, TableColumnSettings, RequestFailureAlert, ConsolePageControls, ATypographyParagraph: TypographyParagraph },
   setup() {
     const route = useRoute()
     const fieldIdPrefix = 'access-token-' + useId()
@@ -274,6 +282,10 @@ export default defineComponent({
     const clearNameError = () => { nameError.value = '' }
 const dataSource = ref([])
 const tableLoading = ref(true)
+const listPage = ref(1)
+const listHasNext = ref(false)
+const summary = shallowRef(null)
+const summaryError = ref(false)
 // Do not proxy/clone failures: transport diagnostics are keyed by the original object.
 const listFailure = shallowRef(null)
 const listFailureContextKey = ref(0)
@@ -317,6 +329,25 @@ const formState = ref({
     let editorLease = {}
     let draftLease = {}
     let listReadLease = {}
+    let summaryReadLease = {}
+    let summaryAbort
+    let pageLease = new AbortController()
+    const setListPage = (page) => {
+      pageLease.abort()
+      pageLease = new AbortController()
+      listPage.value = page
+      listHasNext.value = false
+      dataSource.value = []
+      visibleTokenIds.value = []
+    }
+    const resetListScope = () => {
+      setListPage(1)
+      summaryAbort?.abort()
+      summaryReadLease = {}
+      summary.value = null
+      summaryError.value = false
+      tableLoading.value = false
+    }
     let createdTokenDialog = null
     const retireCreatedTokenDialog = () => {
       const dialog = createdTokenDialog
@@ -347,33 +378,10 @@ const formState = ref({
       clearListFailure()
       clearDeleteFailure()
       retireCreatedTokenDialog()
-      dataSource.value = []; visibleTokenIds.value = []; tableLoading.value = false
+      resetListScope()
       visible.value = false; retireEditor()
     }, { flush: 'sync' })
     const remarkExpansion = useTableExpansion(dataSource)
-    const summary = computed(() => {
-      const rows = Array.isArray(dataSource.value) ? dataSource.value : []
-      return rows.reduce((acc, item) => {
-        const status = String(item?.status || '').toLowerCase()
-        const amountUsed = Number(item?.totalAmountUsed || 0)
-        acc.total += 1
-        if (status === 'disabled') {
-          acc.disabledCount += 1
-        } else {
-          acc.enabledCount += 1
-        }
-        if (Number.isFinite(amountUsed)) {
-          acc.totalAmountUsed += amountUsed
-        }
-        return acc
-      }, {
-        total: 0,
-        enabledCount: 0,
-        disabledCount: 0,
-        totalAmountUsed: 0,
-      })
-    })
-
     const modalTitle = computed(() => isEditing.value ? '编辑令牌' : '新增令牌')
     // 等级摘要 → 可用设备数量上限（123 号 T-24）。
     //
@@ -390,7 +398,7 @@ const formState = ref({
       clear() {
         clearListFailure()
         clearDeleteFailure()
-        dataSource.value = []; tableLoading.value = false; visibleTokenIds.value = []
+        resetListScope()
         visible.value = false; viewLease = {}; retireEditor(); retireCreatedTokenDialog()
         showAllTokens.value = route?.meta?.viewMode === 'admin' && isAdminUser(currentUser.value)
         // 设备上限是账号私有数据，账号上下文变化必须清空回「—」。
@@ -553,7 +561,7 @@ const formState = ref({
       return identity ? `${identity}:${isAdmin.value ? 'admin:all' : 'user:mine'}` : ''
     })
     const priorityColumnKeys = ['username', 'name', 'status', 'totalQuotaLimit', 'totalAmountUsed', 'operation']
-    const { visibleColumns: columns, selectedKeys, columnOptions, scopeKey: columnContextKey, setSelectedKeys, resetColumns } = useTableColumnPreferences({
+    const { visibleColumns: columns, selectedKeys, columnOptions, hasCustomOrder: hasCustomColumnOrder, scopeKey: columnContextKey, setSelectedKeys, setOrderedKeys: setOrderedColumnKeys, resetColumnOrder, resetColumns } = useTableColumnPreferences({
       pageKey: 'access-token-management', columns: allColumns, scope: columnScope, requiredKeys: ['name', 'username', 'operation'], priorityKeys: priorityColumnKeys,
     })
     const tableScrollX = computed(() => sumTableColumnWidths(columns.value))
@@ -572,6 +580,15 @@ const formState = ref({
         const owns = captureDataOwner(), view = viewLease, lease = {}
         listReadLease = lease
         return () => owns() && view === viewLease && lease === listReadLease
+      },
+      setListPage,
+      listPageSignal() { return pageLease.signal },
+      captureSummaryReadOwner() {
+        const owns = captureDataOwner(), view = viewLease, lease = {}
+        summaryAbort?.abort()
+        summaryAbort = new AbortController()
+        summaryReadLease = lease
+        return { owns: () => owns() && view === viewLease && lease === summaryReadLease, signal: summaryAbort.signal }
       },
       captureEditorOwner() {
         const owns = captureDataOwner(), lease = editorLease
@@ -618,6 +635,9 @@ const formState = ref({
       showAllTokens,
       formState,
       summary,
+      summaryError,
+      listPage,
+      listHasNext,
       // 可用设备数量（T-24）：上限文案 + 说明文案，数据来自 GET /api/user/level。
       userLevelSummary,
       deviceLimitText,
@@ -635,9 +655,12 @@ const formState = ref({
       columns,
       selectedColumnKeys: selectedKeys,
       columnOptions,
+      hasCustomColumnOrder,
       columnContextKey,
       priorityColumnKeys,
       setSelectedColumnKeys: setSelectedKeys,
+      setOrderedColumnKeys,
+      resetColumnOrder,
       resetColumns,
       tableScrollX,
       remarkExpansion,
@@ -837,20 +860,33 @@ const formState = ref({
       return date.toLocaleString()
     },
     handleLoad(isReconciliationCurrent) {
+      const reconcile = typeof isReconciliationCurrent === 'function' ? isReconciliationCurrent : null
+      return this.loadTokenPage({ reconcile, refreshSummary: !reconcile })
+    },
+    turnTokenPage(page) {
+      if (!this.canLoadForCurrentUser() || this.tableLoading || page < 1 || (page > this.listPage && !this.listHasNext)) return
+      this.setListPage(page)
+      return this.loadTokenPage()
+    },
+    loadTokenPage({ reconcile, refreshSummary = false, retreatOnEmpty = false } = {}) {
       if (!this.canLoadForCurrentUser()) return
       const ownsView = this.captureViewOwner()
       const ownsRead = this.captureListReadOwner()
-      const owns = () => ownsView() && (typeof isReconciliationCurrent !== 'function' || (ownsRead() && isReconciliationCurrent()))
+      const page = this.listPage, signal = this.listPageSignal()
+      const owns = () => ownsView() && !signal.aborted && (!reconcile || (ownsRead() && reconcile()))
       this.clearListFailure()
       this.tableLoading = true
-      return getAccessTokens(buildAccessTokenListParams(this.isAdmin)).then(res => {
+      return getAccessTokens({ ...buildAccessTokenListParams(this.isAdmin), page, pageSize: CONSOLE_LIST_PAGE_SIZE }, signal).then(res => {
         if (!owns()) return
-        if (res?.status === 200) {
+        const result = res?.status === 200 ? readConsoleListPage(res.data, page, CONSOLE_LIST_PAGE_SIZE) : null
+        if (result) {
           this.clearListFailure()
-          this.dataSource = Array.isArray(res?.data) ? res.data : []
-          // 仅在「令牌管理」读等级上限（T-24）；个人入口没有该卡片。
-          // 单独一条请求、单独吞错：设备上限读失败绝不能影响令牌列表本身。
-          if (this.isAdmin && ownsRead()) void this.loadDeviceLimit(() => ownsRead() && this.isAdmin)
+          if (retreatOnEmpty && !result.items.length && page > 1 && ownsRead()) {
+            this.setListPage(page - 1)
+            return this.loadTokenPage({ refreshSummary })
+          }
+          this.dataSource = result.items
+          this.listHasNext = result.hasNext
         } else {
           this.clearListFailure()
           this.listFailure = ensureRequestFailure(res)
@@ -860,9 +896,30 @@ const formState = ref({
         this.clearListFailure()
         this.listFailure = ensureRequestFailure(error)
       }).finally(() => {
-        if (!ownsRead()) return
+        if (!ownsRead() || signal.aborted) return
         this.tableLoading = false
+        if (refreshSummary) {
+          void this.loadTokenSummary()
+          if (this.isAdmin) void this.loadDeviceLimit(() => ownsView() && this.isAdmin)
+        }
       })
+    },
+    async loadTokenSummary() {
+      if (!this.canLoadForCurrentUser()) return
+      const { owns, signal } = this.captureSummaryReadOwner()
+      this.summaryError = false
+      try {
+        const res = await getAccessTokensSummary(buildAccessTokenListParams(this.isAdmin), signal)
+        if (!owns()) return
+        const summary = res?.status === 200 ? res.data : null
+        if (!summary || !['total', 'enabledCount', 'disabledCount', 'totalAmountUsed'].every(key => Number.isFinite(summary[key]))) {
+          this.summaryError = true
+          return
+        }
+        this.summary = summary
+      } catch {
+        if (owns()) this.summaryError = true
+      }
     },
     // loadDeviceLimit 读取当前用户的等级摘要，只取 deviceLimit 用于展示。
     //
@@ -956,6 +1013,7 @@ const formState = ref({
               this.showCreatedTokenDialog(plainToken)
             }
           }
+          if (!editing && this.listPage > 1) this.setListPage(1)
           this.handleLoad()
           if (JSON.stringify(this.formState) === submittedDraft) this.visible = false
         } else {
@@ -982,7 +1040,7 @@ const formState = ref({
         if (!owns()) return
         if (res?.status === 200) {
           message.success('删除令牌成功')
-          this.handleLoad()
+          this.loadTokenPage({ refreshSummary: true, retreatOnEmpty: true })
         } else {
           if (ownsFeedback()) {
             this.deleteFailureLogoutEpoch = getCurrentUserLogoutEpoch()

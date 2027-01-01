@@ -38,7 +38,8 @@
           <p v-if="adminSettingsFailed">管理员登录设置暂时不可用。<a-button type="link" @click="readLoginSettings">重试</a-button></p>
           <p v-else>正在读取管理员登录设置…</p>
         </div>
-        <a-radio-group v-if="!adminEntry" :value="loginMode" @update:value="renderHandlers.setMode" button-style="solid" class="login-mode-switch" aria-label="登录方式">
+        <a-radio-group v-if="!adminEntry" :value="loginMode" @update:value="renderHandlers.setMode" button-style="solid"
+          class="login-mode-switch" :name="formPrefix + '-mode'" role="radiogroup" aria-label="登录方式">
           <a-radio-button value="password">账号密码登录</a-radio-button>
           <a-radio-button v-if="publicAuthSettings.smsLoginEnabled" value="sms">短信验证码登录</a-radio-button>
           <a-radio-button v-if="publicAuthSettings.wechatLoginEnabled" value="wechat">微信登录</a-radio-button>
@@ -123,6 +124,8 @@
                 :value="wechatLoginSubMode" @update:value="renderHandlers.setWechatMode"
                 button-style="solid"
                 class="wechat-mode-switch"
+                :name="formPrefix + '-wechat-mode'"
+                role="radiogroup"
                 aria-label="微信登录方式"
               >
                 <a-radio-button value="scan">微信扫描</a-radio-button>
@@ -230,6 +233,7 @@ import {
 } from '../../utils/captchaHelpers.mjs'
 import MainlandPhoneInput from '../../components/MainlandPhoneInput.vue'
 import AuthPageIntro from '../../components/AuthPageIntro.vue'
+import { useAuthModeFocus } from '../../utils/useAuthModeFocus.js'
 import { ensureAuthCaptchaToken } from '../../utils/captchaDialog.mjs'
 import { captureCurrentUserLease, getCurrentUserLogoutEpoch, getStoredCurrentUser, setStoredCurrentUser, useCurrentUserDisplay, resolveHomePath } from '../../utils/currentUser.js'
 import { useSmsCooldown } from '../../utils/smsCooldown.js'
@@ -269,6 +273,7 @@ export default defineComponent({
     const authRoot = ref(null)
     const renderEpoch = ref(0)
     const formKey = ref(0)
+    useAuthModeFocus(authRoot, formKey)
     const formName = computed(() => formPrefix + '-' + renderEpoch.value)
     const mountedPath = route.path
     const adminEntry = route.name === 'admin-login'
@@ -1045,7 +1050,7 @@ export default defineComponent({
 
     return {
       adminEntry, networkRestricted, adminSettingsReady, adminSettingsFailed, readLoginSettings,
-      authRoot, renderEpoch, formKey, renderHandlers, formName, fieldAttrs, fieldHelp, handleFieldValidation,
+      authRoot, renderEpoch, formKey, renderHandlers, formPrefix, formName, fieldAttrs, fieldHelp, handleFieldValidation,
       submitting,
       sendingLoginCode,
       smsCooldownText: smsCooldown.buttonText,

@@ -32,6 +32,7 @@
         <router-view v-if="canAccessRoute"></router-view>
       </main>
     </div>
+    <AdminEntityInspectorHost v-if="isAdmin && !accountBanned" />
     <a-drawer v-if="isMobile && drawerRendered" :key="mobileDrawerEntry" :open="drawerVisible" placement="left"
       width="min(88vw, 340px)" :closable="false" :destroy-on-close="true"
       :body-style="{ padding: 0 }" root-class-name="mobile-navigation-drawer"
@@ -59,6 +60,7 @@ import InitialAdminPassword from '../components/InitialAdminPassword.vue'
 import PageHeader from '../components/PageHeader'
 import SiderMenu from '../components/SiderMenu'
 import StorageWarning from '../components/StorageWarning'
+import AdminEntityInspectorHost from '../components/AdminEntityInspectorHost.vue'
 import { getStorageStatus } from '../api/SystemStatusApi'
 import { useRouter } from 'vue-router'
 import { useCurrentUserDisplay, setStoredCurrentUser, clearStoredCurrentUser, isAdminUser, resolveHomePath, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '../utils/currentUser'
@@ -67,7 +69,7 @@ import { checkUserSession } from '../api/TikuComponentApi'
 
 export default {
   name: 'AdapterLayout',
-  components: { InitialAdminPassword, PageHeader, SiderMenu, StorageWarning, ADrawer: Drawer, MenuOutlined, CloseOutlined },
+  components: { InitialAdminPassword, PageHeader, SiderMenu, StorageWarning, AdminEntityInspectorHost, ADrawer: Drawer, MenuOutlined, CloseOutlined },
   setup() {
     const router = useRouter()
     const phoneQuery = window.matchMedia('(max-width: 767px)')

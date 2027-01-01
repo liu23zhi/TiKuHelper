@@ -11,6 +11,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/tikuindex"
 	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -57,6 +58,39 @@ type importQuestionsResponse struct {
 	Created     int     `json:"created"`
 	Updated     int     `json:"updated"`
 	Skipped     int     `json:"skipped"`
+}
+
+// PostgreSQL 不会因显式主键推进序列。仅对带正 ID 的新增题串行化写入，
+// 防止校准时并发的普通 INSERT 先拿到同一个 ID。旧表没有自有序列时保留显式插入。
+func createQuestionRow(item *entity.Tiku) error {
+	db := dao.Tiku.UnderlyingDB()
+	if item.ID <= 0 || db.Dialector.Name() != "postgres" {
+		return dao.Tiku.Create(item)
+	}
+	return db.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("LOCK TABLE tiku IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
+		}
+		if err := tx.Create(item).Error; err != nil {
+			return err
+		}
+		// 迁移时 setval(nextID, false) 预留的编号可能高于当前最大 ID。
+		return tx.Exec(`DO $import$
+DECLARE
+    seq regclass := pg_get_serial_sequence('tiku', 'id');
+    stored bigint;
+    called boolean;
+    largest bigint;
+BEGIN
+    IF seq IS NULL THEN RETURN; END IF;
+    SELECT MAX(id) INTO largest FROM tiku;
+    EXECUTE format('SELECT last_value, is_called FROM %s', seq) INTO stored, called;
+    IF stored < largest OR (stored = largest AND NOT called) THEN
+        PERFORM setval(seq, largest, true);
+    END IF;
+END;
+$import$`).Error
+	})
 }
 
 func importQuestionsWithOverwrite(items []*entity.Tiku, overwrite bool, dryRun bool) (importQuestionsResponse, error) {
@@ -150,7 +184,7 @@ func importQuestionsWithOverwrite(items []*entity.Tiku, overwrite bool, dryRun b
 			continue
 		}
 
-		if err := dao.Tiku.Create(item); err != nil {
+		if err := createQuestionRow(item); err != nil {
 			return result, err
 		}
 		result.Created++
@@ -195,6 +229,10 @@ func GetQuestions(c *gin.Context) {
 		})
 		return
 	}
+	if searchValue.PageSize < 1 || searchValue.PageSize > 100 || searchValue.PageNo < 0 || searchValue.PageNo > math.MaxInt/searchValue.PageSize {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "分页参数无效"})
+		return
+	}
 	user, _ := c.Get("user")
 	if searchValue.PageSize > 10 {
 		currentUser := user.(*entity.User)
@@ -208,13 +246,6 @@ func GetQuestions(c *gin.Context) {
 			OldAnswer:  string(r),
 		}
 		dao.Log.Create(&l)
-	}
-
-	if searchValue.PageSize > 100 {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"message": "服务器错误",
-		})
-		return
 	}
 
 	tx := dao.Tiku.WithContext(dbqueue.WithPriority(databaseRequestContext(c), dbqueue.PriorityLow)).Order(dao.Tiku.ID.Desc())
@@ -266,9 +297,6 @@ func GetQuestions(c *gin.Context) {
 
 	// 延迟关联分页：tiku 含 LONGTEXT 题干/选项/答案，先仅查当前页主键 id，再按 id IN 回表。
 	offset := searchValue.PageNo * searchValue.PageSize
-	if offset < 0 {
-		offset = 0
-	}
 	idRows, err := tx.Select(dao.Tiku.ID).Offset(offset).Limit(searchValue.PageSize).Find()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -464,7 +492,7 @@ func CreateQuestion(c *gin.Context) {
 		t := tiku
 		t.SourceName = normalizeQuestionSourceName(t.SourceName)
 		middleware.FillHash(t)
-		err := dao.Tiku.Create(t)
+		err := createQuestionRow(t)
 		if err == nil {
 			marshal, _ := json.Marshal(t)
 			user, _ := c.Get("user")

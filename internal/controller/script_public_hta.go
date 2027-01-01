@@ -143,7 +143,7 @@ func buildPublicScriptHTA(startAddress string, allowHTTP bool) string {
 
   function httpSend(method, url, headers, recvTimeoutMs) {
     var req = new ActiveXObject("WinHttp.WinHttpRequest.5.1");
-    req.SetTimeouts(15000, 15000, 15000, recvTimeoutMs);
+    req.SetTimeouts(30000, 30000, 30000, recvTimeoutMs);
     req.Option(6) = false;
     try { req.Option(9) = 0x0A80; } catch (e) {}
     req.Open(method, url, false);
@@ -294,28 +294,41 @@ func buildPublicScriptHTA(startAddress string, allowHTTP bool) string {
     return sha256Fallback(exePath);
   }
 
-  function run() {
+  function isDeviceBusy(req) {
+    return req && req.Status === 409 && String(req.ResponseText || "").indexOf("SCRIPT_DEVICE_BUSY") >= 0;
+  }
+
+  function exchangeAndLaunch(boot, busyAttempt, netAttempt) {
     var shell = new ActiveXObject("WScript.Shell");
     var fso = new ActiveXObject("Scripting.FileSystemObject");
     var procEnv = shell.Environment("PROCESS");
     var exePath = "";
     var keepExe = false;
+    var retrying = false;
     try {
-      var startHeaders = { "Content-Length": "0", "Accept": "application/json" };
-      startHeaders[START_HEADER] = START_VALUE;
-      startHeaders[FORMAT_HEADER] = FORMAT_HTA;
-      var startReq = httpSend("POST", START_URL, startHeaders, 15000);
-      if (startReq.Status !== 200) {
-        throw new Error(extractErrorMessage(startReq.ResponseText, "\u811a\u672c\u542f\u52a8\u88ab\u62d2\u7edd (" + startReq.Status + ")"));
-      }
-      var boot = parseJSON(startReq.ResponseText);
-      if (!boot || typeof boot.exchangeUrl !== "string" || typeof boot.token !== "string" || !/^https?:\/\//i.test(boot.exchangeUrl) || boot.token.length === 0) {
-        throw new Error("\u542f\u52a8\u51ed\u636e\u683c\u5f0f\u65e0\u6548");
-      }
-
       var exHeaders = { "Content-Length": "0", "X-Script-Token": boot.token, "Accept": "application/json" };
       exHeaders[FORMAT_HEADER] = FORMAT_HTA;
-      var exReq = httpSend("POST", boot.exchangeUrl, exHeaders, 15000);
+      var exReq;
+      try {
+        exReq = httpSend("POST", boot.exchangeUrl, exHeaders, 15000);
+      } catch (netErr) {
+        if (netAttempt < 1) {
+          retrying = true;
+          window.setTimeout(function () { exchangeAndLaunch(boot, busyAttempt, netAttempt + 1); }, 1200);
+          return;
+        }
+        throw netErr;
+      }
+      if (isDeviceBusy(exReq) && busyAttempt < 3) {
+        retrying = true;
+        window.setTimeout(function () { exchangeAndLaunch(boot, busyAttempt + 1, netAttempt); }, 1200);
+        return;
+      }
+      if (exReq.Status >= 500 && netAttempt < 1) {
+        retrying = true;
+        window.setTimeout(function () { exchangeAndLaunch(boot, busyAttempt, netAttempt + 1); }, 1200);
+        return;
+      }
       if (exReq.Status !== 200) {
         throw new Error(extractErrorMessage(exReq.ResponseText, "\u811a\u672c\u5151\u6362\u5931\u8d25 (" + exReq.Status + ")"));
       }
@@ -383,11 +396,46 @@ func buildPublicScriptHTA(startAddress string, allowHTTP bool) string {
       if (!keepExe && exePath) {
         try { if (fso.FileExists(exePath)) { fso.DeleteFile(exePath, true); } } catch (e) {}
       }
-      try { window.close(); } catch (e) {}
+      if (!retrying) {
+        try { window.close(); } catch (e) {}
+      }
     }
   }
 
-  window.onload = run;
+  function run(attempt) {
+    attempt = attempt || 0;
+    var shell = new ActiveXObject("WScript.Shell");
+    var retrying = false;
+    try {
+      var startHeaders = { "Content-Length": "0", "Accept": "application/json" };
+      startHeaders[START_HEADER] = START_VALUE;
+      startHeaders[FORMAT_HEADER] = FORMAT_HTA;
+      var startReq = httpSend("POST", START_URL, startHeaders, 15000);
+      if (isDeviceBusy(startReq) && attempt < 3) {
+        retrying = true;
+        window.setTimeout(function () { run(attempt + 1); }, 1200);
+        return;
+      }
+      if (startReq.Status !== 200) {
+        throw new Error(extractErrorMessage(startReq.ResponseText, "\u811a\u672c\u542f\u52a8\u88ab\u62d2\u7edd (" + startReq.Status + ")"));
+      }
+      var boot = parseJSON(startReq.ResponseText);
+      if (!boot || typeof boot.exchangeUrl !== "string" || typeof boot.token !== "string" || !/^https?:\/\//i.test(boot.exchangeUrl) || boot.token.length === 0) {
+        throw new Error("\u542f\u52a8\u51ed\u636e\u683c\u5f0f\u65e0\u6548");
+      }
+      retrying = true;
+      exchangeAndLaunch(boot, 0, 0);
+    } catch (err) {
+      var msg = (err && err.message) ? String(err.message) : "\u811a\u672c\u542f\u52a8\u5931\u8d25";
+      try { shell.Popup(msg, 0, "TiKuHelper", 16); } catch (e) {}
+    } finally {
+      if (!retrying) {
+        try { window.close(); } catch (e) {}
+      }
+    }
+  }
+
+  window.onload = function () { run(0); };
 })();
 </script>
 </head>

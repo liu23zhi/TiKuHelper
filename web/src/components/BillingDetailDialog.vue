@@ -17,8 +17,21 @@
           <a-space wrap>
             <a-tag :color="detail.direction === 'income' ? 'green' : 'blue'">{{ detail.directionLabel }}</a-tag>
             <span>{{ detail.typeLabel }}</span>
+            <UserEntityLink
+              v-if="viewerScope === 'admin' && (record.userId || record.adminUserId)"
+              :user-id="record.userId || record.adminUserId"
+              :username="record.username"
+              :clickable="true"
+            />
           </a-space>
-          <span v-if="detail.mode !== '-'" class="billing-detail__mode">{{ detail.mode }}</span>
+          <a-space wrap size="small">
+            <span v-if="detail.mode !== '-'" class="billing-detail__mode">{{ detail.mode }}</span>
+            <a-button
+              v-if="viewerScope === 'admin' && record.referenceNo"
+              size="small"
+              @click="openRequestTrace"
+            >查看关联请求链路</a-button>
+          </a-space>
         </div>
         <p class="billing-detail__subject">{{ detail.subject }}</p>
       </section>
@@ -73,7 +86,15 @@
           :context-key="statementFailureContext" :is-current="isCurrentStatementReconcileFailure" />
       </section>
     </div>
-    <template #footer><a-button @click="$emit('update:open', false)">关闭</a-button></template>
+    <template #footer>
+      <div class="billing-detail__footer">
+        <a-space v-if="hasPrev || hasNext" size="small">
+          <a-button :disabled="!hasPrev" @click="$emit('prev')">上一条</a-button>
+          <a-button :disabled="!hasNext" @click="$emit('next')">下一条</a-button>
+        </a-space>
+        <a-button @click="$emit('update:open', false)">关闭</a-button>
+      </div>
+    </template>
   </a-modal>
 </template>
 
@@ -81,14 +102,18 @@
 import { computed, defineComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { buildBillingDetailViewModel } from '@/utils/userPortalHelpers.mjs'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
+import UserEntityLink from '@/components/UserEntityLink.vue'
+import { openRequestTraceInspector } from '@/composables/useAdminEntityInspector.mjs'
 
 export default defineComponent({
   name: 'BillingDetailDialog',
-  components: { RequestFailureAlert },
+  components: { RequestFailureAlert, UserEntityLink },
   props: {
     open: { type: Boolean, default: false },
     record: { type: Object, default: null },
     viewerScope: { type: String, default: 'self' },
+    hasPrev: { type: Boolean, default: false },
+    hasNext: { type: Boolean, default: false },
     canEditStatement: { type: Boolean, default: false },
     statementSaving: { type: Boolean, default: false },
     statementFailure: { default: null },
@@ -100,7 +125,7 @@ export default defineComponent({
     isCurrentStatementReconcileFailure: { type: Function, default: null },
     statementReconcileHint: { type: String, default: '' },
   },
-  emits: ['update:open', 'statement-visibility-change', 'statement-visibility-reconcile'],
+  emits: ['update:open', 'statement-visibility-change', 'statement-visibility-reconcile', 'prev', 'next'],
   setup(props, { emit }) {
     const detailRoot = ref(null)
     let alive = true
@@ -154,7 +179,12 @@ export default defineComponent({
       if (props.isCurrentStatementFailure && !props.isCurrentStatementFailure(props.statementFailure, props.statementFailureContext)) return
       emit('statement-visibility-reconcile', props.statementFailure, props.statementFailureContext)
     }
-    return { detailRoot, restoreOwnedFocus, detail, amountClass, requestStatementChange, requestStatementReconciliation }
+    function openRequestTrace() {
+      if (!props.record?.referenceNo) return
+      emit('update:open', false)
+      openRequestTraceInspector(props.record.referenceNo)
+    }
+    return { detailRoot, restoreOwnedFocus, detail, amountClass, requestStatementChange, requestStatementReconciliation, openRequestTrace }
   },
 })
 </script>
@@ -184,6 +214,7 @@ export default defineComponent({
 .billing-detail__total { padding: 16px; border-top: 1px solid var(--console-border); }
 .billing-detail__total strong:last-child { font-size: 20px; }
 .billing-detail__statement { display: flex; align-items: center; gap: 12px; padding: 16px; border: 1px solid var(--console-border); border-radius: 8px; }
+.billing-detail__footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 @media (max-width: 480px) {
   .billing-detail { gap: 16px; }
   .billing-detail__overview, .billing-detail__fee-item { padding: 14px; }

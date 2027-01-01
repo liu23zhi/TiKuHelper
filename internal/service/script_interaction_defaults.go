@@ -145,9 +145,9 @@ func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, bool
 			}
 			continue
 		}
-		key := normalizeScriptInteractionShortcut(*shortcut.key)
+		key := NormalizeScriptInteractionShortcut(*shortcut.key)
 		if key == "" {
-			return defaults, false, fmt.Errorf("%w：%s不受支持", ErrInvalidScriptInteractionDefaults, shortcut.label)
+			return defaults, false, fmt.Errorf("%w：%s不受支持，或会触发/干扰考试客户端，请换一个组合", ErrInvalidScriptInteractionDefaults, shortcut.label)
 		}
 		*shortcut.key = key
 		if shortcut.active {
@@ -185,7 +185,9 @@ func setScriptInteractionDefaultField(dst, value any) bool {
 
 // Keep the accepted keys and modifier order aligned with the web recorder
 // (web/src/utils/scriptInteraction.mjs). OS-reserved combinations stay invalid.
-func normalizeScriptInteractionShortcut(value string) string {
+// NormalizeScriptInteractionShortcut canonicalizes a script hotkey, returning
+// empty for malformed values or combinations reserved by the exam client.
+func NormalizeScriptInteractionShortcut(value string) string {
 	modifiers := [...]string{"Ctrl", "Alt", "Shift"}
 	var used [3]bool
 	base := ""
@@ -229,7 +231,10 @@ func normalizeScriptInteractionShortcut(value string) string {
 			return ""
 		}
 	}
-	if base == "" || (used[0] && base == "W") || (used[1] && (base == "Space" || (len(base) > 1 && base[0] == 'F'))) {
+	if base == "" || (used[0] && (base == "W" || base == "Q" || base == "R" || base == "F4")) ||
+		(used[0] && used[2] && (base == "I" || base == "J")) ||
+		base == "F5" || base == "F11" || base == "F12" ||
+		(used[1] && (base == "Space" || base == "ArrowLeft" || base == "ArrowRight" || (len(base) > 1 && base[0] == 'F'))) {
 		return ""
 	}
 	keys := make([]string, 0, 4)

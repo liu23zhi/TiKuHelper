@@ -271,6 +271,8 @@ func agreementRecordAccounts(db *gorm.DB, r entity.AgreementRelease) *gorm.DB {
 		Where("u.release_id = ? AND verified.client_kind = ? AND verified.action = 'accept'", r.ID, r.Scope).
 		Where("NOT EXISTS (SELECT 1 FROM agreement_decisions newer WHERE newer.device_id = "+device+" AND newer.release_id = u.release_id AND newer.epoch > u.epoch)").
 		Where("account_device_bindings.owner_kind = ? AND account_device_bindings.token_id > 0", entity.DeviceBindingOwnerKindToken).
+		Where("EXISTS (SELECT 1 FROM access_tokens token WHERE token.id = account_device_bindings.token_id AND "+
+			"token.user_id = account_device_bindings.user_id AND (token.script_id = 0 OR token.script_id IS NULL))").
 		Where("EXISTS (SELECT 1 FROM users WHERE users.id = account_device_bindings.user_id AND users.deleted_at IS NULL)")
 	return ActiveOrdinaryDeviceBindings(db, q)
 }

@@ -91,10 +91,10 @@ async function open(actor = A) {
   if (actor) user.setStoredCurrentUser(actor); else user.clearStoredCurrentUser()
   const Host = defineComponent({ render: () => h(Antd.ConfigProvider, { locale: zhCN, autoInsertSpaceInButton: false }, () => h(Page)) })
   const host = mount(Host, { attachTo: document.body, global: { plugins: [Antd], config: { errorHandler: error => runtimeErrors.push(String(error.stack || error)), warnHandler: warning => warnings.push(String(warning)) } } })
-  wrappers.push(host); await settle(); assert.equal(ocrStatusReads, ocrReadStart + 1, 'one initial readonly OCR status GET per parent'); return host.findComponent(Page)
+  wrappers.push(host); await settle(); assert.equal(ocrStatusReads, ocrReadStart + 1, 'one initial readonly OCR status GET per parent'); const w = host.findComponent(Page); w.vm.setActiveTab?.('pricing'); await settle(); return w
 }
 async function finish(call, value) { assert.ok(call, 'ISSUED_PRICE_GET'); call.resolve(value); await settle() }
-async function clickRead(w, label = '刷新') { const count = reads().length; button(panel(w), label).click(); await settle(); assert.equal(reads().length, count + 1, 'ONE_GET_NATIVE_' + label); assert.deepEqual(reads().at(-1).payload, []); return reads().at(-1) }
+async function clickRead(w, label = '刷新') { w.vm.setActiveTab?.('pricing'); await settle(); const count = reads().length; button(panel(w), label).click(); await settle(); assert.equal(reads().length, count + 1, 'ONE_GET_NATIVE_' + label); assert.deepEqual(reads().at(-1).payload, []); return reads().at(-1) }
 function http503() { return buildResponsePayload({ status: 503, headers: { 'X-Request-ID': DIAGNOSTIC }, data: { message: PRIVATE, config: { key: PRIVATE, url: PRIVATE } } }) }
 function rejected() { return captureTransportRequestError(Object.assign(new Error(PRIVATE), { code: 'ERR_NETWORK', config: { key: PRIVATE } })) }
 function snapshot(w, result, label) {
@@ -175,9 +175,11 @@ function visibleText(node) {
   for (let text = walker.nextNode(); text; text = walker.nextNode()) if (visible(text.parentElement)) parts.push(text.nodeValue)
   return compact(parts.join(' '))
 }
-function pricingView(w, result, label) {
+async function pricingView(w, result, label) {
+  w.vm.setActiveTab?.('connection'); await settle()
   const connection = w.element.querySelector('section[id="' + w.vm.sectionIds.connection + '"]'), tags = [...connection.querySelectorAll('.model-tags .ant-tag')].filter(visible)
   const state = { label, pricingKnown: w.vm.pricingKnown ?? null, topWarnings: [...w.element.querySelectorAll('.ant-alert')].filter(node => visible(node) && /当前默认模型还没有配置价格|模型列表中有模型还没有配置价格/.test(node.textContent)).map(node => compact(node.textContent)), text: visibleText(w.element), tags: tags.map(node => ({ text: compact(node.textContent), class: node.className })) }
+  w.vm.setActiveTab?.('pricing'); await settle()
   result.states.push(state); return state
 }
 function uncertainPrices(result, state, label) {
@@ -190,21 +192,21 @@ async function nativeManualModels(w, value) {
 scenario('price-dependent initial pending and 503 are neutral; confirmed empty restores original unpriced warnings', async result => {
   const w = await open(), read = reads().at(-1)
   await nativeManualModels(w, 'SYNTHETIC_MODEL,SYNTHETIC_MANUAL_UNPRICED')
-  uncertainPrices(result, pricingView(w, result, 'initial configured and manual model while price GET pending'), 'INITIAL_PENDING')
-  await finish(read, http503()); uncertainPrices(result, pricingView(w, result, 'configured and manual model after price GET503'), 'INITIAL503')
-  await finish(await clickRead(w, '重试读取'), ok([])); const known = pricingView(w, result, 'HTTP200 empty restores original configured model and tags')
+  uncertainPrices(result, await pricingView(w, result, 'initial configured and manual model while price GET pending'), 'INITIAL_PENDING')
+  await finish(read, http503()); uncertainPrices(result, await pricingView(w, result, 'configured and manual model after price GET503'), 'INITIAL503')
+  await finish(await clickRead(w, '重试读取'), ok([])); const known = await pricingView(w, result, 'HTTP200 empty restores original configured model and tags')
   expect(result, known.topWarnings.length === 1 && known.topWarnings[0].includes('当前默认模型还没有配置价格') && known.text.includes('按 0 元计费') && known.tags.every(tag => tag.text.includes('未定价') && tag.class.includes('ant-tag-orange')), 'CONFIRMED_EMPTY_RESTORES_ORIGINAL_CONFIGURED_UNPRICED_AND_TAGS')
-  const model = w.element.querySelector('input[id$="-model"]'); model.value = ''; model.dispatchEvent(new Event('input', { bubbles: true })); await settle(); const manual = pricingView(w, result, 'confirmed empty manual-only warning')
+  const model = w.element.querySelector('input[id$="-model"]'); model.value = ''; model.dispatchEvent(new Event('input', { bubbles: true })); await settle(); const manual = await pricingView(w, result, 'confirmed empty manual-only warning')
   expect(result, manual.topWarnings.length === 1 && manual.topWarnings[0].includes('模型列表中有模型还没有配置价格'), 'CONFIRMED_MANUAL_ONLY_ORIGINAL_UNPRICED_WARNING')
 })
 scenario('price-dependent stale rows remain visible after refresh503 but never certify current pricing gaps', async result => {
   const w = await open(); await finish(reads().at(-1), ok([row('SYNTHETIC_EXISTING_PRICED_ROW')]))
-  await nativeManualModels(w, 'SYNTHETIC_MODEL,SYNTHETIC_MANUAL_UNPRICED'); const known = pricingView(w, result, 'confirmed old rows with actual manual gap'), original = snapshot(w, result, 'confirmed old price row')
+  await nativeManualModels(w, 'SYNTHETIC_MODEL,SYNTHETIC_MANUAL_UNPRICED'); const known = await pricingView(w, result, 'confirmed old rows with actual manual gap'), original = snapshot(w, result, 'confirmed old price row')
   expect(result, known.topWarnings.length === 1 && known.topWarnings[0].includes('模型列表中有模型还没有配置价格') && known.tags[0].class.includes('ant-tag-blue') && known.tags[1].class.includes('ant-tag-orange'), 'CONFIRMED_ROWS_ORIGINAL_MATCHED_AND_UNPRICED_POSITIVE')
-  const refresh = await clickRead(w); uncertainPrices(result, pricingView(w, result, 'stale old rows refresh pending'), 'OLD_ROWS_PENDING'); await finish(refresh, http503()); uncertainPrices(result, pricingView(w, result, 'stale old rows after503'), 'OLD_ROWS503'); const failed = snapshot(w, result, 'old row retained without current pricing assertion')
+  const refresh = await clickRead(w); uncertainPrices(result, await pricingView(w, result, 'stale old rows refresh pending'), 'OLD_ROWS_PENDING'); await finish(refresh, http503()); uncertainPrices(result, await pricingView(w, result, 'stale old rows after503'), 'OLD_ROWS503'); const failed = snapshot(w, result, 'old row retained without current pricing assertion')
   expect(result, failed.rows[0] === original.rows[0] && failed.failure.length === 1, 'OLD_ROW_BYTES_PRESERVED_WITH_SAFE_FAILURE')
   const currentRows = [row('SYNTHETIC_RECOVERED_PRICED_ROW'), { ...row('SYNTHETIC_RECOVERED_MANUAL_ROW'), id: 502, modelName: 'SYNTHETIC_MANUAL_UNPRICED' }]
-  await finish(await clickRead(w, '重试读取'), ok(currentRows)); const recovered = pricingView(w, result, 'confirmed rows restore original matched tags')
+  await finish(await clickRead(w, '重试读取'), ok(currentRows)); const recovered = await pricingView(w, result, 'confirmed rows restore original matched tags')
   expect(result, recovered.topWarnings.length === 0 && recovered.tags.every(tag => !tag.text.includes('价格待确认') && !tag.text.includes('未定价') && tag.class.includes('ant-tag-blue')), 'CONFIRMED_RECOVERY_RESTORES_ORIGINAL_PRICED_MATCHING')
 })
 
@@ -213,9 +215,9 @@ scenario('price-dependent malformed HTTP200 null and object never certify empty 
   const original = snapshot(w, result, 'valid array row before malformed responses')
   for (const [index, malformed] of [null, {}].entries()) {
     const read = await clickRead(w, index === 0 ? '刷新' : '重试读取'), response = ok(malformed); await finish(read, response)
-    const state = snapshot(w, result, 'malformed HTTP200 ' + (malformed === null ? 'null' : 'object')); uncertainPrices(result, pricingView(w, result, 'malformed response pricing must stay unknown'), 'MALFORMED200_' + index)
+    const state = snapshot(w, result, 'malformed HTTP200 ' + (malformed === null ? 'null' : 'object')); uncertainPrices(result, await pricingView(w, result, 'malformed response pricing must stay unknown'), 'MALFORMED200_' + index)
     expect(result, state.rows[0] === original.rows[0] && state.failure.length === 1 && state.failureKind === 'unknown' && state.diagnostic.length === 0 && !state.confirmed && !state.loading && w.vm.priceReadFailure === response, 'MALFORMED200_PRESERVES_ROWS_SAFE_UNKNOWN_FAILURE_WITHOUT_FABRICATED_HTTP')
   }
-  await finish(await clickRead(w, '重试读取'), ok([])); empty(result, snapshot(w, result, 'legal HTTP200 empty array recovery')); const recovered = pricingView(w, result, 'legal array confirms original unpriced warnings')
+  await finish(await clickRead(w, '重试读取'), ok([])); empty(result, snapshot(w, result, 'legal HTTP200 empty array recovery')); const recovered = await pricingView(w, result, 'legal array confirms original unpriced warnings')
   expect(result, recovered.pricingKnown === true && recovered.topWarnings.length === 1 && recovered.topWarnings[0].includes('当前默认模型还没有配置价格') && recovered.tags.every(tag => tag.text.includes('未定价')), 'ONLY_LEGAL_ARRAY_RECOVERY_RESTORES_UNPRICED_HINTS')
 })

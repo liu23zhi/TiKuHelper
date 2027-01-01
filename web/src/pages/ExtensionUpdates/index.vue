@@ -69,6 +69,7 @@ import ExtensionSourceStatus from './ExtensionSourceStatus.vue'
 import ExtensionTestPanel from './ExtensionTestPanel.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
+import { notifyReviewRebateAvailabilityChanged } from '@/utils/reviewRebateAvailability'
 
 defineOptions({ name: 'ExtensionUpdates' })
 const validationIdPrefix = `extension-validation-${useId()}`
@@ -211,7 +212,9 @@ async function save() {
     const response = await saveExtensionUpdateConfig(extensionDatabasePayload(payload.value, databaseConfig.value, environmentOverrides.value))
     if (!owns()) return
     if (response.status !== 200) throw response
+    const previous = savedConfig.value
     apply(response.data, true); errorMessage.value = ''; message.success('扩展更新配置已保存')
+    if (previous?.edgeId !== savedConfig.value.edgeId || previous?.chromeId !== savedConfig.value.chromeId) notifyReviewRebateAvailabilityChanged()
   } catch (error) {
     if (owns()) {
       showSaveFailure(error, ownsDraft)

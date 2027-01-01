@@ -143,7 +143,7 @@ func SearchAIFallbackWithContext(ctx context.Context, db *gorm.DB, req model.Sea
 		MaxAIWebReads:         resolved.Config.MaxAIWebReads,
 		SearchTool:            BuildUAPISearchToolWithDB(db),
 		TikuSearchTool:        BuildAITikuSearchToolWithDB(db),
-		OCRCacheProvider:      BuildCachedUAPIImageOCRProviderWithDB(db),
+		OCRCacheProvider:      resolved.Config.BuildAnswerOCRProvider(db),
 		OCRAPI:                "https://uapis.cn/api/v1/image/ocr",
 		ContextCompression:    BuildAIContextCompressionConfigWithDB(db, resolved.Config),
 		RequestID:             req.RequestID,

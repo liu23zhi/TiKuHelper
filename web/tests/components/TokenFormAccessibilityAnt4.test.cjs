@@ -1,5 +1,5 @@
 /* Actual Vue + Antd + router + current-user/token owner and input helpers.
- * Only getAccessTokens reads are synthetic; CRUD/delete/copy/provider IO deny.
+ * Token page and summary reads are synthetic. CRUD/delete/copy/provider IO deny.
  * TIKU_WEB_SOURCE/UI_TEST_HELPER keep the fixture unchanged for B/M/R.
  * jsdom visible-label association/focus is not reader/contrast/layout certification.
  */
@@ -34,6 +34,10 @@ api.exports = {
   getAccessTokens: params => {
     reads.push({ name: 'getAccessTokens', params: clone(params), actor: user.getStoredCurrentUser()?.id })
     return Promise.resolve({ status: 200, data: [clone(ROW)] })
+  },
+  getAccessTokensSummary: params => {
+    assert.deepEqual(params, {})
+    return Promise.resolve({ status: 200, data: { total: 1, enabledCount: 1, disabledCount: 0, totalAmountUsed: ROW.totalAmountUsed } })
   },
   ...Object.fromEntries(['createAccessToken', 'updateAccessToken', 'deleteAccessToken'].map(name => [name, () => denyMutation(name)])),
 }
@@ -138,7 +142,7 @@ async function page(count = 1) {
   assert.equal(pages.length, count)
   await until(() => pages.every(w => !w.vm.tableLoading && w.vm.dataSource.length === 1), 'ordinary-user read-only own token rows render')
   assert.equal(reads.length, count)
-  for (const read of reads) assert.deepEqual(read, { name: 'getAccessTokens', params: {}, actor: ORDINARY.id })
+  for (const read of reads) assert.deepEqual(read, { name: 'getAccessTokens', params: { page: 1, pageSize: 20 }, actor: ORDINARY.id })
   for (const w of pages) preserved(w)
   return pages
 }

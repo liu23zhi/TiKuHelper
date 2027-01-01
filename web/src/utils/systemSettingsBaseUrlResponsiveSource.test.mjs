@@ -15,12 +15,16 @@ test('SystemSettings website Base control has bounded responsive CSS/DOM source 
   assert.match(row, /:onClick="settingsEntry\.bind\(fillBaseUrlFromBrowser\)"/, 'retain original browser-fill action');
   const css = source.match(/<style\s+scoped>([\s\S]*?)<\/style>/)?.[1];
   assert.ok(css, 'responsive rules stay scoped');
-  const rule = selector => {
+  const rule = (selector, styles = css) => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const body = css.match(new RegExp(escaped + '\\s*\\{([^}]+)\\}'))?.[1];
+    const body = styles.match(new RegExp(escaped + '\\s*\\{([^}]+)\\}'))?.[1];
     assert.ok(body, 'missing scoped rule: ' + selector);
     return body;
   };
+  // From 576 to 768px a full-width label squeezes the control to zero unless Ant's inner row stacks.
+  const compact = css.split(/@media\s*\(max-width:\s*768px\)/)[1];
+  assert.ok(compact, 'settings retain the narrow-screen breakpoint');
+  assert.match(rule('.settings-section :deep(.ant-form-item-row)', compact), /\bdisplay:\s*block\b/);
   assert.match(rule('.base-url-controls'), /\bwidth:\s*100%\s*;/);
   const item = rule('.base-url-controls :deep(.ant-space-item)');
   assert.match(item, /\bmin-width:\s*0\s*;/, 'remove automatic flex-item minimum');

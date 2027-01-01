@@ -15,6 +15,14 @@ var errScriptSaveInputInvalid = errors.New("invalid script save input")
 func writeScriptSaveError(c *gin.Context, err error) {
 	status, code, message := http.StatusInternalServerError, "SCRIPT_SAVE_FAILED", "暂时无法保存脚本，请刷新列表核对后重试。"
 	switch {
+	case errors.Is(err, service.ErrScriptRenewalBusy):
+		status, code, message = http.StatusConflict, "SCRIPT_RENEWAL_BUSY", service.ErrScriptRenewalBusy.Error()
+	case errors.Is(err, service.ErrScriptRenewalStale):
+		status, code, message = http.StatusConflict, "SCRIPT_RENEWAL_STALE", service.ErrScriptRenewalStale.Error()
+	case errors.Is(err, service.ErrScriptRenewalPolicyChanged):
+		status, code, message = http.StatusConflict, "SCRIPT_RENEWAL_POLICY_CHANGED", service.ErrScriptRenewalPolicyChanged.Error()
+	case errors.Is(err, service.ErrScriptRenewalConfirmRequired):
+		status, code, message = http.StatusBadRequest, "SCRIPT_RENEWAL_CONFIRM_REQUIRED", service.ErrScriptRenewalConfirmRequired.Error()
 	case errors.Is(err, service.ErrScriptAgreementRequired):
 		status, code, message = http.StatusConflict, "SCRIPT_AGREEMENT_REQUIRED", "请阅读并签收当前用户协议后重新创建。"
 	case errors.Is(err, service.ErrScriptBindingsRequired):

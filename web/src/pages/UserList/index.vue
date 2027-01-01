@@ -98,7 +98,10 @@
           :options="columnOptions"
           :context-key="columnContextKey"
           :priority-keys="priorityColumnKeys"
+          :has-custom-order="hasCustomColumnOrder"
           @update:model-value="setSelectedColumnKeys"
+          @update:order="setOrderedColumnKeys"
+          @reset-order="resetColumnOrder"
           @reset="resetColumns"
         />
       </div>
@@ -674,6 +677,7 @@ import TableColumnSettings from '@/components/TableColumnSettings.vue';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue';
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs';
 import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs';
+import { useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs';
 import { useScopedSessionPreferences } from '@/composables/useScopedSessionPreferences.mjs';
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch } from '@/utils/currentUser';
 import { normalizeRestrictedName, USERNAME_MAX_LENGTH } from '@/utils/restrictedName.mjs';
@@ -1844,11 +1848,14 @@ export default defineComponent({
       return identity ? `${identity}:${isAdminUser(currentUser.value) ? 'admin' : 'user'}` : ''
     })
     const priorityColumnKeys = ['id', 'username', 'nickname', 'role', 'status', 'balance', 'operation']
-    const { visibleColumns, selectedKeys, columnOptions, scopeKey: columnContextKey, setSelectedKeys, resetColumns } = useTableColumnPreferences({
+    const { visibleColumns, selectedKeys, columnOptions, hasCustomOrder: hasCustomColumnOrder, scopeKey: columnContextKey, setSelectedKeys, setOrderedKeys: setOrderedColumnKeys, resetColumnOrder, resetColumns } = useTableColumnPreferences({
       pageKey: 'user-list', columns: allColumns, scope: columnScope, requiredKeys: ['id', 'username', 'operation'], priorityKeys: priorityColumnKeys,
     })
-    // Only enum/number facets enter sessionStorage; applied keyword restoration
-    // uses the separate bounded principal-scoped memory above.
+    useTablePaginationPreferences({
+      pageKey: 'user-list', scope: columnScope, pagination, defaultPageSize: 10,
+    })
+    // Only sensitive/session-only query facets enter sessionStorage (cleared on logout);
+    // non-sensitive UI layout (columns + pageSize) lives in localStorage under id:role.
     useScopedSessionPreferences({
       pageKey: 'user-list', scope: columnScope,
       fields: {
@@ -1856,13 +1863,14 @@ export default defineComponent({
         // 筛选值白名单。必须与 statusOptions 的取值集合一致 ——
         // 少一项会导致「选了该状态但刷新后被静默丢掉」，筛选看起来没生效。
         status: { get: () => filters.status, set: value => { filters.status = value }, validate: value => ['enabled', 'disabled', 'banned'].includes(value) },
-        pageSize: { get: () => pagination.pageSize, set: value => { pagination.pageSize = value }, validate: value => [10, 20, 50, 100].includes(value) },
       },
     })
     watch(principalScope, next => {
       keywordScope = next
       if (!next) userListKeywordSessions.clear()
-      const keyword = next ? userListKeywordSessions.get(next) || '' : ''
+      const rawQueryKeyword = instance.proxy?.$route?.query?.keyword
+      const queryKeyword = normalizeSearchKeyword(Array.isArray(rawQueryKeyword) ? rawQueryKeyword[0] : rawQueryKeyword)
+      const keyword = queryKeyword || (next ? userListKeywordSessions.get(next) || '' : '')
       filters.keyword = keyword; keywordInput.value = keyword; pagination.current = 1
     }, { immediate: true, flush: 'sync' })
     watch(() => filters.keyword, keyword => {
@@ -2042,9 +2050,12 @@ export default defineComponent({
       columns: visibleColumns,
       selectedColumnKeys: selectedKeys,
       columnOptions,
+      hasCustomColumnOrder,
       columnContextKey,
       priorityColumnKeys,
       setSelectedColumnKeys: setSelectedKeys,
+      setOrderedColumnKeys,
+      resetColumnOrder,
       resetColumns,
     };
   },
@@ -2809,16 +2820,20 @@ export default defineComponent({
       const owner = this.userListContext.owner.capture()
       if (!owner.isAlive()) return
 
-      this.userListContext.pagination.current = paginationData.current
-      this.userListContext.pagination.pageSize = paginationData.pageSize
+      const nextSize = Number(paginationData?.pageSize) || this.userListContext.pagination.pageSize
+      this.userListContext.pagination.current = nextSize !== this.userListContext.pagination.pageSize
+        ? 1
+        : (Number(paginationData?.current) || 1)
+      this.userListContext.pagination.pageSize = nextSize
       this.handleUserList()
     },
     handleMobilePageChange(current, pageSize) {
       const owner = this.userListContext.owner.capture()
       if (!owner.isAlive()) return
 
-      this.userListContext.pagination.current = current
-      this.userListContext.pagination.pageSize = pageSize
+      const nextSize = Number(pageSize) || this.userListContext.pagination.pageSize
+      this.userListContext.pagination.current = nextSize !== this.userListContext.pagination.pageSize ? 1 : (Number(current) || 1)
+      this.userListContext.pagination.pageSize = nextSize
       this.handleUserList()
     },
     handleUserList() {
@@ -2843,7 +2858,10 @@ export default defineComponent({
           this.userListContext.dataSource.value = Array.isArray(payload.data) ? payload.data : []
           this.userListContext.pagination.total = Number(payload.total || 0)
           this.userListContext.pagination.current = Number(payload.page || 1)
-          this.userListContext.pagination.pageSize = Number(payload.pageSize || 10)
+          const responseSize = Number(payload.pageSize)
+          if (Number.isInteger(responseSize) && responseSize > 0) {
+            this.userListContext.pagination.pageSize = responseSize
+          }
           // 归属地单独批量拉取（失败静默）：列表接口本身不依赖它。
           this.userListContext.clearLocations()
           this.userListContext.enrichColumns(this.userListContext.dataSource.value, isCurrent)

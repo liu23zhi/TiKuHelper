@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/internal/registry/dbqueue"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
 	"github.com/itihey/tikuAdapter/pkg/logger"
@@ -239,7 +240,23 @@ func ScriptList(c *gin.Context) {
 		return
 	}
 	all := strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all")
-	items, err := service.ListUserScriptsWithDB(scriptDB(), operator, all)
+	page, pageSize, paginated, err := parseConsoleListPage(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": service.ErrConsoleListPage.Error()})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	db := withDatabasePriority(scriptDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+	if paginated {
+		result, err := service.ListUserScriptPageWithDB(db, operator, all, page, pageSize)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本失败"})
+			return
+		}
+		c.JSON(http.StatusOK, result)
+		return
+	}
+	items, err := service.ListUserScriptsWithDB(db, operator, all)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本失败"})
 		return
@@ -248,6 +265,22 @@ func ScriptList(c *gin.Context) {
 		items = []service.ScriptListItem{}
 	}
 	c.JSON(http.StatusOK, items)
+}
+
+func ScriptSummary(c *gin.Context) {
+	operator, ok := currentOperator(c)
+	if !ok {
+		return
+	}
+	all := strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all")
+	db := withDatabasePriority(scriptDB(), databaseRequestContext(c), dbqueue.PriorityLow)
+	summary, err := service.GetUserScriptListSummaryWithDB(db, operator, all)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "获取脚本统计失败"})
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, summary)
 }
 
 func CreateScript(c *gin.Context) {
@@ -396,13 +429,27 @@ func DestroyAllScriptClients(c *gin.Context) {
 // scriptDestructResponse 统一销毁回执文案：
 // 服务端只下发指令，删除发生在客户端下一次心跳 —— 文案不得承诺「已删除」。
 func scriptDestructResponse(result service.ScriptDestructResult) gin.H {
-	if result.Destroyed > 0 {
-		return gin.H{
-			"scope": result.Scope, "destroyed": result.Destroyed,
-			"message": fmt.Sprintf("已向 %d 个在线客户端下达自毁指令；客户端将在下一次心跳时删除自身痕迹并退出。", result.Destroyed),
-		}
+	payload := gin.H{
+		"scope":         result.Scope,
+		"destroyed":     result.Destroyed,
+		"pending":       result.Pending,
+		"clearedTokens": result.ClearedTokens,
 	}
-	return gin.H{"scope": result.Scope, "destroyed": 0, "message": "当前没有需要销毁的在线客户端。"}
+	switch {
+	case result.Destroyed > 0 && result.ClearedTokens > 0:
+		payload["message"] = fmt.Sprintf("已向 %d 个在线客户端发出自毁指令，并清理 %d 个未使用的启动令牌，等待客户端处理；执行结果以客户端实际状态为准。", result.Destroyed, result.ClearedTokens)
+	case result.Destroyed > 0:
+		payload["message"] = fmt.Sprintf("已向 %d 个在线客户端发出自毁指令，等待客户端处理；执行结果以客户端实际状态为准。", result.Destroyed)
+	case result.ClearedTokens > 0 && result.Pending > 0:
+		payload["message"] = fmt.Sprintf("已清理 %d 个未使用的启动令牌；另有 %d 个客户端待处理本次自毁指令，不重复下达。", result.ClearedTokens, result.Pending)
+	case result.ClearedTokens > 0:
+		payload["message"] = fmt.Sprintf("当前没有在线客户端，已清理 %d 个未使用的启动令牌，现在可以重新启动。", result.ClearedTokens)
+	case result.Pending > 0:
+		payload["message"] = fmt.Sprintf("已有 %d 个客户端待处理本次自毁指令，不重复下达。", result.Pending)
+	default:
+		payload["message"] = "当前没有需要销毁的在线客户端。"
+	}
+	return payload
 }
 
 func UpdateScript(c *gin.Context) {
@@ -419,6 +466,10 @@ func UpdateScript(c *gin.Context) {
 	if err := c.ShouldBindJSON(&input); err != nil {
 		writeScriptSaveError(c, errScriptSaveInputInvalid)
 		return
+	}
+	if input.Renewal != nil {
+		input.IdempotencyKey = c.GetHeader("Idempotency-Key")
+		input.SkipOwnerBindingCheck = isAdminUser(&operator) && (input.RequestSkipBindingCheck || strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all"))
 	}
 	item, err := service.UpdateUserScriptWithDB(scriptDB(), operator, int32(id), input)
 	if err != nil {
@@ -479,6 +530,10 @@ func configureScriptAuthorization(c *gin.Context, full bool) {
 	}
 	var result service.ScriptShortAuthorizationView
 	if full {
+		if input.RemainingUses != nil || input.Unlimited != nil || input.PreserveSchedule || input.ExpectedUsedCount != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "剩余次数仅用于短命令授权"})
+			return
+		}
 		result, err = service.ConfigureScriptLauncherAuthorizationWithDB(scriptDB(), operator, int32(id), input)
 	} else {
 		input.RequestHost = c.Request.Host
@@ -588,11 +643,11 @@ func ScriptBootstrap(c *gin.Context) {
 	// user's script. Non-wildcard deployments use the root NoRoute path and do
 	// not pass through this compatibility route.
 	script, err := service.ResolvePublicScriptWithDB(db, c.Request.Host, "/")
-	if err != nil || script.ShortCode != shortCode {
+	if err != nil || strings.TrimSpace(script.ShortCode) != shortCode {
 		writeScriptError(c, service.ErrScriptNotFound, "脚本不存在")
 		return
 	}
-	grant, err := service.IssuePublicScriptExchangeTokenWithDB(db, shortCode, c.GetHeader(service.ScriptLauncherHeader), service.ScriptExchangeTokenTTL)
+	grant, err := service.IssuePublicScriptExchangeTokenWithDB(db, shortCode, c.GetHeader(service.ScriptLauncherHeader), service.ScriptPublicExchangeTokenTTL)
 	if err != nil {
 		writeScriptError(c, err, "生成脚本兑换令牌失败")
 		return
@@ -722,7 +777,32 @@ func applyScriptDeepThinkingDefault(settings map[string]any) {
 	}
 }
 
+// Stored scripts may predate the dangerous-shortcut validation. Never emit a
+// shortcut that the original exam client consumes or treats as its own exit.
+// Removing only that key makes an unsafe answer/panel binding inactive; the
+// client then uses its safe answer default or keeps the held panel hidden.
+func stripManagedScriptReservedShortcuts(settings map[string]any) {
+	if settings == nil {
+		return
+	}
+	for _, key := range []string{
+		"common.settings.windows-answer-key",
+		"script.ui.panelShortcut",
+		"script.ui.exitShortcut",
+	} {
+		raw, ok := settings[key].(string)
+		if !ok || strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if service.NormalizeScriptInteractionShortcut(raw) == "" {
+			delete(settings, key)
+			logger.SysWarn("托管脚本交互配置包含客户端保留或无效快捷键，已忽略该绑定: " + key)
+		}
+	}
+}
+
 func buildManagedScriptConfig(settings map[string]any) map[string]any {
+	stripManagedScriptReservedShortcuts(settings)
 	debugMode := settings["script.ui.debugMode"] == true
 	// 面板显示模式为“按住显示”时，客户端仍要先挂上面板（再由按键决定可见性），
 	// 否则显示面板按键永远没有可显示的对象。存量脚本里可能还存着旧的
@@ -755,6 +835,7 @@ func buildManagedScriptConfig(settings map[string]any) map[string]any {
 	if debugMode {
 		config["debugMode"] = true
 		config["quiet"] = false
+		config["captureConsole"] = true
 	}
 	return config
 }
@@ -882,12 +963,25 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 	}
 	capability := strings.TrimSpace(c.GetHeader(service.ScriptLauncherHeader))
 	if c.Request.Method == http.MethodGet {
-		if isHTAPath {
+		isHTAByUA := !isHTAPath && capability == "" && service.IsMSHTAUserAgent(c.GetHeader("User-Agent"))
+		if isHTAPath || isHTAByUA {
 			if capability != "" || c.Request.URL.RawPath != "" || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery || service.IsReservedScriptEntryPath(basePath) {
 				return false
 			}
 			allowHTAHTTP := service.AllowHTAHTTPWithDB(db)
 			if plainPublicHTTP && !allowHTAHTTP {
+				if isHTAPath {
+					return false
+				}
+				// Reject matching bare-URL script entries over disallowed plaintext
+				// HTTP with 404 (never leak SPA fallback), while letting unrelated
+				// SPA routes fall through for ordinary IE browsers.
+				if _, err := service.PublicScriptStartAddressWithDB(db, lookupHost, basePath, ""); err != service.ErrScriptNotFound {
+					c.Header("Cache-Control", "no-store")
+					c.Header("Vary", "User-Agent")
+					c.Status(http.StatusNotFound)
+					return true
+				}
 				return false
 			}
 			address, err := service.PublicScriptStartAddressWithDB(db, lookupHost, basePath, "")
@@ -896,6 +990,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 					return false
 				}
 				c.Header("Cache-Control", "no-store")
+				c.Header("Vary", "User-Agent")
 				writeScriptError(c, err, "脚本入口暂不可用")
 				return true
 			}
@@ -912,6 +1007,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			}
 			c.Set(logger.ScriptEntryLogKey, true)
 			c.Header("Cache-Control", "private, no-cache")
+			c.Header("Vary", "User-Agent")
 			c.Header("Referrer-Policy", "no-referrer")
 			c.Header("X-Content-Type-Options", "nosniff")
 			c.Data(http.StatusOK, "application/hta; charset=utf-8", []byte(hta))
@@ -923,11 +1019,13 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 				return false
 			}
 			c.Header("Cache-Control", "no-store")
+			c.Header("Vary", "User-Agent")
 			writeScriptError(c, err, "脚本入口暂不可用")
 			return true
 		}
 		c.Set(logger.ScriptEntryLogKey, true)
 		c.Header("Cache-Control", "no-store")
+		c.Header("Vary", "User-Agent")
 		c.Header("Referrer-Policy", "no-referrer")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildPublicScriptStart(address, capability)))
@@ -966,7 +1064,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 				return false
 			}
 			if err == nil {
-				grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, lookupHost, rawPath, service.ScriptExchangeTokenTTL, htaHTTP)
+				grant, err = service.IssuePublicScriptExchangeTokenByLocatorWithDB(db, lookupHost, rawPath, service.ScriptPublicExchangeTokenTTL, htaHTTP)
 			}
 		}
 	} else {
@@ -975,7 +1073,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			return false
 		}
 		if err == nil {
-			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, script.ShortCode, capability, service.ScriptExchangeTokenTTL)
+			grant, err = service.IssuePublicScriptExchangeTokenWithDB(db, strings.TrimSpace(script.ShortCode), capability, service.ScriptPublicExchangeTokenTTL)
 			grant.LaunchOrigin = service.ScriptCommandOrigin(script)
 		}
 	}
@@ -987,6 +1085,7 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 		writeScriptError(c, err, "生成脚本兑换令牌失败")
 		return true
 	}
+	cleanShortCode := strings.TrimSpace(grant.ShortCode)
 	if isHTAFormat {
 		exchangeOrigin := grant.LaunchOrigin
 		if htaHTTP {
@@ -997,12 +1096,12 @@ func servePublicScriptBootstrap(c *gin.Context) bool {
 			}
 		}
 		c.JSON(http.StatusOK, gin.H{
-			"exchangeUrl": strings.TrimRight(exchangeOrigin, "/") + "/api/script-command/" + grant.ShortCode + "/exchange-script",
+			"exchangeUrl": strings.TrimRight(exchangeOrigin, "/") + "/api/script-command/" + cleanShortCode + "/exchange-script",
 			"token":       grant.Token,
 		})
 		return true
 	}
-	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, grant.ShortCode, grant.Token, script.BillingMode != "")))
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(buildScriptBootstrap(grant.LaunchOrigin, cleanShortCode, grant.Token, script.BillingMode != "")))
 	return true
 }
 
@@ -1016,7 +1115,7 @@ func scriptRunActorScope(c *gin.Context) string {
 }
 
 func buildScriptBootstrap(baseURL, shortCode, token string, managed ...bool) string {
-	exchangeURL := strings.TrimRight(baseURL, "/") + "/api/script-command/" + shortCode + "/exchange-script"
+	exchangeURL := strings.TrimRight(baseURL, "/") + "/api/script-command/" + strings.TrimSpace(shortCode) + "/exchange-script"
 	if len(managed) == 1 && managed[0] {
 		return service.BuildManagedScriptTextLoader(exchangeURL, "X-Script-Token", token)
 	}
@@ -1136,6 +1235,11 @@ func writeScriptError(c *gin.Context, err error, fallback string) {
 		} else {
 			status, message = http.StatusNotFound, service.ErrScriptNotFound.Error()
 		}
+	case errors.Is(err, service.ErrScriptAuthorizationConflict):
+		c.JSON(http.StatusConflict, gin.H{"code": "SCRIPT_AUTHORIZATION_CONFLICT", "message": service.ErrScriptAuthorizationConflict.Error()})
+		return
+	case errors.Is(err, service.ErrScriptRemainingUsesInvalid), errors.Is(err, service.ErrScriptAuthorizationExpired):
+		status, message = http.StatusBadRequest, err.Error()
 	case errors.Is(err, service.ErrLinkReplacementRequired), errors.Is(err, service.ErrScriptShortAddressInUse):
 		status, message = http.StatusConflict, err.Error()
 	case errors.Is(err, service.ErrScriptShortDurationInvalid), errors.Is(err, service.ErrScriptFullNeverExpireDisabled), errors.Is(err, service.ErrScriptShortAddressInvalid), errors.Is(err, service.ErrScriptReservedPrefix), errors.Is(err, service.ErrScriptAuthorizationLimitInvalid), errors.Is(err, service.ErrScriptAuthorizationWindowInvalid):

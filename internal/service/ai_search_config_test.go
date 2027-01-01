@@ -2,11 +2,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -240,6 +242,133 @@ func TestAISearchConfigRejectsInvalidStagedBillingPoints(t *testing.T) {
 	for index, points := range invalid {
 		if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{StagedTokenMultiplierPoints: &points}); err == nil {
 			t.Fatalf("case %d: expected invalid staged points to fail", index)
+		}
+	}
+}
+
+func TestAISearchConfigProgressiveBillingRoundTripAndLegacyCompat(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+
+	// Empty DB defaults to disabled strategy and Scheme B 7-tier progressive defaults.
+	initial, err := GetAISearchConfigWithDB(db)
+	if err != nil {
+		t.Fatalf("get initial config: %v", err)
+	}
+	if initial.AIBillingStrategy != AIBillingStrategyDisabled || initial.EnableAIStagedTokenBilling {
+		t.Fatalf("unexpected initial strategy: %+v", initial)
+	}
+	wantDefault := DefaultAIProgressiveBillingConfig()
+	if !reflect.DeepEqual(initial.ProgressiveBillingConfig, wantDefault) {
+		t.Fatalf("expected default progressive config %+v, got %+v", wantDefault, initial.ProgressiveBillingConfig)
+	}
+
+	// Legacy DB with only enable_ai_staged_token_billing=true resolves to staged strategy.
+	enableStaged := true
+	if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{EnableAIStagedTokenBilling: &enableStaged}); err != nil {
+		t.Fatalf("enable legacy staged: %v", err)
+	}
+	stagedView, err := GetAISearchConfigWithDB(db)
+	if err != nil {
+		t.Fatalf("get staged config: %v", err)
+	}
+	if stagedView.AIBillingStrategy != AIBillingStrategyStaged || !stagedView.EnableAIStagedTokenBilling {
+		t.Fatalf("expected staged strategy, got strategy=%q enabled=%t", stagedView.AIBillingStrategy, stagedView.EnableAIStagedTokenBilling)
+	}
+
+	// Switch explicitly to progressive with custom tiers.
+	progressiveStrategy := AIBillingStrategyProgressive
+	customProgressive := AIProgressiveBillingConfig{
+		MinFee: 0.022,
+		Tiers: []AIProgressiveBillingTier{
+			{BaseAmount: 0, MarginalMultiplier: 2.15},
+			{BaseAmount: 0.003, MarginalMultiplier: 0.60},
+			{BaseAmount: 0.012, MarginalMultiplier: 0.55},
+			{BaseAmount: 0.03, MarginalMultiplier: 0.50},
+			{BaseAmount: 0.06, MarginalMultiplier: 0.40},
+			{BaseAmount: 0.12, MarginalMultiplier: 0.35},
+			{BaseAmount: 0.20, MarginalMultiplier: 0.30},
+		},
+	}
+	updated, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{
+		AIBillingStrategy:        &progressiveStrategy,
+		ProgressiveBillingConfig: &customProgressive,
+	})
+	if err != nil {
+		t.Fatalf("save progressive config: %v", err)
+	}
+	if updated.AIBillingStrategy != AIBillingStrategyProgressive || updated.EnableAIStagedTokenBilling {
+		t.Fatalf("expected progressive strategy with staged bool false, got %+v", updated)
+	}
+	if !reflect.DeepEqual(updated.ProgressiveBillingConfig, customProgressive) {
+		t.Fatalf("expected progressive config %+v, got %+v", customProgressive, updated.ProgressiveBillingConfig)
+	}
+
+	// Legacy client editing unrelated field sends enableAIStagedTokenBilling=false and nil aiBillingStrategy:
+	// must NOT overwrite active progressive strategy!
+	disableStaged := false
+	afterLegacyEdit, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{
+		Remark:                     "legacy-client-edit",
+		EnableAIStagedTokenBilling: &disableStaged,
+	})
+	if err != nil {
+		t.Fatalf("legacy client edit: %v", err)
+	}
+	if afterLegacyEdit.AIBillingStrategy != AIBillingStrategyProgressive {
+		t.Fatalf("legacy client edit with enable=false must preserve progressive strategy, got %q", afterLegacyEdit.AIBillingStrategy)
+	}
+
+	// Explicit switch back to disabled works.
+	disabledStrategy := AIBillingStrategyDisabled
+	afterDisable, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{
+		AIBillingStrategy: &disabledStrategy,
+	})
+	if err != nil {
+		t.Fatalf("switch to disabled: %v", err)
+	}
+	if afterDisable.AIBillingStrategy != AIBillingStrategyDisabled || afterDisable.EnableAIStagedTokenBilling {
+		t.Fatalf("expected disabled strategy, got %+v", afterDisable)
+	}
+}
+
+func TestAISearchConfigRejectsInvalidProgressiveBillingWithoutPartialMutation(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	initialWebRead := 0.01
+	if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{WebReadPricePerCall: &initialWebRead}); err != nil {
+		t.Fatalf("seed web read price: %v", err)
+	}
+
+	badStrategy := "unknown_mode"
+	attemptedWebRead := 0.99
+	if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{
+		AIBillingStrategy:   &badStrategy,
+		WebReadPricePerCall: &attemptedWebRead,
+	}); !errors.Is(err, ErrAIBillingSettingsInvalid) {
+		t.Fatalf("expected ErrAIBillingSettingsInvalid for unknown strategy, got %v", err)
+	}
+	if got := GetWebReadPricePerCallWithDB(db); got != initialWebRead {
+		t.Fatalf("invalid billing strategy must not partially mutate webReadPricePerCall: got %v, want %v", got, initialWebRead)
+	}
+
+	invalidConfigs := []AIProgressiveBillingConfig{
+		{MinFee: -0.001, Tiers: []AIProgressiveBillingTier{{BaseAmount: 0, MarginalMultiplier: 1}}},
+		{MinFee: math.NaN(), Tiers: []AIProgressiveBillingTier{{BaseAmount: 0, MarginalMultiplier: 1}}},
+		{MinFee: 0.022, Tiers: nil},
+		{MinFee: 0.022, Tiers: []AIProgressiveBillingTier{{BaseAmount: 0.003, MarginalMultiplier: 1}}},
+		{MinFee: 0.022, Tiers: []AIProgressiveBillingTier{{BaseAmount: 0, MarginalMultiplier: 1}, {BaseAmount: 0.003, MarginalMultiplier: 0.6}, {BaseAmount: 0.003, MarginalMultiplier: 0.5}}},
+		{MinFee: 0.022, Tiers: []AIProgressiveBillingTier{{BaseAmount: 0, MarginalMultiplier: 0}}},
+		{MinFee: 0.022, Tiers: []AIProgressiveBillingTier{{BaseAmount: 0, MarginalMultiplier: 1}, {BaseAmount: 0.003, MarginalMultiplier: 1.2}}},
+		{MinFee: 0.022, Tiers: []AIProgressiveBillingTier{{BaseAmount: 0, MarginalMultiplier: math.Inf(1)}}},
+	}
+	for index, cfg := range invalidConfigs {
+		copyCfg := cfg
+		if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{
+			ProgressiveBillingConfig: &copyCfg,
+			WebReadPricePerCall:      &attemptedWebRead,
+		}); !errors.Is(err, ErrAIBillingSettingsInvalid) {
+			t.Fatalf("case %d: expected ErrAIBillingSettingsInvalid, got %v", index, err)
+		}
+		if got := GetWebReadPricePerCallWithDB(db); got != initialWebRead {
+			t.Fatalf("case %d: invalid progressive config mutated webReadPricePerCall to %v", index, got)
 		}
 	}
 }
@@ -748,6 +877,59 @@ func TestAISearchConfigReadsUnifiedLocalTikuSearchPrice(t *testing.T) {
 	resolved, err := BuildAISearchRequestConfigWithDB(db, url.Values{}, true)
 	if err != nil || resolved.Config.TikuSearchPricePerCall != 0.125 {
 		t.Fatalf("resolved=%+v err=%v", resolved.Config, err)
+	}
+}
+
+func TestAISearchImageOCROptIn(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	cfg := AISearchRequestConfig{ImageOCREnabled: true}
+	if cfg.BuildAnswerOCRProvider(db) != nil {
+		t.Fatal("OCR requires a configured UAPI key")
+	}
+	if err := saveSystemSettingValue(db, UAPIAPIKeySettingKey, "uapi-test-only", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetImageOCRPricePerCallWithDB(db, 0.01); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an existing installation with a valid UAPI key and a paid
+	// OCR tariff but no new setting. Old clients never submit the switch.
+	for _, step := range []struct {
+		payload string
+		want    bool
+	}{
+		{`{}`, false},
+		{`{"imageOCREnabled":true}`, true},
+		{`{"imageOCRPricePerCall":0}`, true},
+		{`{"imageOCREnabled":false}`, false},
+	} {
+		var input UpdateAISearchConfigInput
+		if err := json.Unmarshal([]byte(step.payload), &input); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := UpdateAISearchConfigWithDB(db, input)
+		if err != nil || saved.ImageOCREnabled != step.want {
+			t.Fatalf("save %s: enabled=%t err=%v", step.payload, saved.ImageOCREnabled, err)
+		}
+		view, err := GetAISearchConfigWithDB(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(view)
+		if err != nil || !strings.Contains(string(data), `"imageOCREnabled":`+strconv.FormatBool(step.want)) {
+			t.Fatalf("missing or incorrect OCR flag after %s", step.payload)
+		}
+
+		// A public search request cannot override the admin's decision.
+		query := url.Values{"imageOCREnabled": {strconv.FormatBool(!step.want)}}
+		resolved, err := BuildAISearchRequestConfigWithDB(db, query, true)
+		if err != nil || (resolved.Config.BuildAnswerOCRProvider(db) != nil) != step.want {
+			t.Fatalf("answer OCR after %s: enabled=%t err=%v", step.payload, resolved.Config.ImageOCREnabled, err)
+		}
+		if BuildCachedUAPIImageOCRProviderWithDB(db) == nil || BuildUAPISearchToolWithDB(db) == nil {
+			t.Fatal("manual OCR and web search must remain available")
+		}
 	}
 }
 

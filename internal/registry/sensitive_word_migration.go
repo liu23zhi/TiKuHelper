@@ -66,19 +66,14 @@ func ensureSensitiveWordSchema(db *gorm.DB) (err error) {
 	return setSystemSettingFlag(db, sensitiveWordSchemaMigrationKey)
 }
 
-// sensitiveWordCacheSchemaMigrationKey 是缓存表迁移的一次性标记。
+// The legacy marker records a successful pass. It never substitutes for
+// checking the table because an imported database can carry a stale marker.
 const sensitiveWordCacheSchemaMigrationKey = "sensitive_word_cache_schema_ready"
+const sensitiveWordCacheLookupIndex = "idx_sensitive_word_cache_checked_hash"
 
-// ensureSensitiveWordCacheSchema 建出「按文本哈希缓存检测结论」的表。
-//
-// 纪律与 ensureSensitiveWordSchema 一致：
-//   - 结构性建表失败返回错误，让启动 FATAL 看见；
-//   - 用 system_settings 标记保证只跑一次，失败不写标记，下次启动自动重试；
-//   - 外层 recover 兜底，脏数据不能让服务反复崩溃；
-//   - **不做 DROP TABLE**：缓存是纯加速结构，表有问题就停用（调用方 fail-open
-//     直接外呼），删表既无必要也会丢掉已付费买来的结论。
-//
-// 无回填 ⇒ 无大表扫描，不存在「逐行扫大表」的性能风险。
+// ensureSensitiveWordCacheSchema adds only missing objects. Cached outcomes
+// are preserved. If they cannot be interpreted faithfully, startup can keep
+// serving answers and report the optional cache failure separately.
 func ensureSensitiveWordCacheSchema(db *gorm.DB) (err error) {
 	if db == nil {
 		return nil
@@ -88,42 +83,107 @@ func ensureSensitiveWordCacheSchema(db *gorm.DB) (err error) {
 			err = fmt.Errorf("敏感词缓存表迁移异常: %v", recovered)
 		}
 	}()
-	if systemSettingFlagIsSet(db, sensitiveWordCacheSchemaMigrationKey) {
-		return nil
+	cache := &entity.SensitiveWordCache{}
+	migrator := db.Migrator()
+	if !migrator.HasTable(cache) {
+		if err := db.AutoMigrate(cache); err != nil {
+			return fmt.Errorf("建敏感词缓存表失败: %w", err)
+		}
+	} else if err := addMissingSensitiveWordCacheColumns(db, cache); err != nil {
+		return err
 	}
-	// ⚠️ 判定与写入用**同一条**语句：HasTable 与 AutoMigrate 走的是不同代码路径，
-	// 用「HasTable 为真」推断「AutoMigrate 不会发 DDL」并不可靠。而 AutoMigrate 每发一条
-	// ALTER TABLE，MySQL 就会隐式提交一次（DDL 不可回滚），高频插入的缓存表可能撞 1205
-	// 死锁；撞了就会写不进去 → 永远读不到缓存 → 反复外呼，正是本功能要消灭的浪费。
-	//
-	// SQLite 的缓存表是 AutoMigrate 自动建的，标记缺失时**不看标记**（有行就等于建好了）；
-	// MySQL 明确要求标记（见 sensitiveWordCacheSchemaReady），这样标记被误删时会重跑一次
-	// AutoMigrate 把列补齐，而不是跳过。
-	if sensitiveWordCacheSchemaReady(db) {
+	if !migrator.HasIndex(cache, sensitiveWordCacheLookupIndex) {
+		if err := db.Exec("CREATE INDEX " + sensitiveWordCacheLookupIndex + " ON " + entity.TableNameSensitiveWordCache + " (checked_at DESC, text_hash ASC)").Error; err != nil {
+			return fmt.Errorf("建敏感词缓存分页索引失败: %w", err)
+		}
+	}
+	if !systemSettingFlagIsSet(db, sensitiveWordCacheSchemaMigrationKey) {
 		return setSystemSettingFlag(db, sensitiveWordCacheSchemaMigrationKey)
 	}
-	if err := db.AutoMigrate(&entity.SensitiveWordCache{}); err != nil {
-		// 不写标记：下次启动重跑，幂等。
-		return fmt.Errorf("建敏感词缓存表失败: %w", err)
-	}
-	return setSystemSettingFlag(db, sensitiveWordCacheSchemaMigrationKey)
+	return nil
 }
 
-// sensitiveWordCacheSchemaReady 判断缓存表是否已经建好，决定要不要跑 AutoMigrate。
-//
-// 两个驱动为什么判据不同：
-//   - SQLite：表由 AutoMigrate 自动建，测试库也可能另建。表在、标记丢，跳过即可
-//     （SQLite 的 AutoMigrate 对已存在的同构表本就无操作，判断只是为了省一趟反射）。
-//   - MySQL：用 system_settings 标记表达「这张表已经是我们建的了」。标记缺失时
-//     必须重跑 AutoMigrate 把列补齐（上面那段注释里的 1205 死锁理由）。
-func sensitiveWordCacheSchemaReady(db *gorm.DB) bool {
-	if db == nil {
-		return false
+func addMissingSensitiveWordCacheColumns(db *gorm.DB, cache *entity.SensitiveWordCache) error {
+	migrator := db.Migrator()
+	columns, err := readSensitiveWordCacheColumns(db)
+	if err != nil {
+		return fmt.Errorf("读取敏感词缓存结构失败: %w", err)
 	}
-	if strings.EqualFold(db.Dialector.Name(), "sqlite") {
-		return db.Migrator().HasTable(entity.TableNameSensitiveWordCache)
+	present := make(map[string]bool, len(columns))
+	primaryColumns := 0
+	for _, column := range columns {
+		if column.PrimaryKey {
+			primaryColumns++
+		}
+		present[column.Name] = column.PrimaryKey
 	}
-	return false
+	if !present["text_hash"] || primaryColumns != 1 {
+		return fmt.Errorf("敏感词缓存表缺少独立的 text_hash 主键")
+	}
+	fields := []struct {
+		column, field    string
+		neededForOutcome bool
+	}{
+		{"sensitive", "Sensitive", true},
+		{"error", "Error", true},
+		{"attempt_count", "AttemptCount", true},
+		{"words", "Words", true},
+		{"api_status", "APIStatus", true},
+		{"masked_text", "MaskedText", false},
+		{"checked_at", "CheckedAt", false},
+	}
+	for _, field := range fields {
+		if _, exists := present[field.column]; exists || !field.neededForOutcome {
+			continue
+		}
+		var key []string
+		if err := db.Model(cache).Limit(1).Pluck("text_hash", &key).Error; err != nil {
+			return fmt.Errorf("检查旧敏感词缓存记录失败: %w", err)
+		}
+		if len(key) > 0 {
+			return fmt.Errorf("旧敏感词缓存缺少结论字段 %s，已有记录保持原样", field.column)
+		}
+		break
+	}
+	for _, field := range fields {
+		if _, exists := present[field.column]; exists {
+			continue
+		}
+		if err := migrator.AddColumn(cache, field.field); err != nil {
+			return fmt.Errorf("补充敏感词缓存字段 %s 失败: %w", field.column, err)
+		}
+	}
+	return nil
+}
+
+type sensitiveWordCacheColumn struct {
+	Name       string
+	PrimaryKey bool
+}
+
+// Read a stable projection of database metadata. A PostgreSQL prepared
+// SELECT * may retain the old result shape after additive ALTER TABLE.
+func readSensitiveWordCacheColumns(db *gorm.DB) ([]sensitiveWordCacheColumn, error) {
+	var query string
+	switch db.Dialector.Name() {
+	case "sqlite":
+		query = `SELECT name, pk > 0 AS primary_key FROM pragma_table_info(?)`
+	case "mysql":
+		query = `SELECT c.column_name AS name, EXISTS (
+			SELECT 1 FROM information_schema.key_column_usage k
+			WHERE k.table_schema = c.table_schema AND k.table_name = c.table_name
+			  AND k.column_name = c.column_name AND k.constraint_name = 'PRIMARY'
+		) AS primary_key FROM information_schema.columns c WHERE c.table_schema = DATABASE() AND c.table_name = ?`
+	case "postgres":
+		query = `SELECT a.attname AS name, EXISTS (
+			SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)
+		) AS primary_key FROM pg_attribute a WHERE a.attrelid = to_regclass(?) AND a.attnum > 0 AND NOT a.attisdropped`
+	default:
+		return nil, fmt.Errorf("敏感词缓存不支持此数据库类型")
+	}
+	var columns []sensitiveWordCacheColumn
+	err := db.Raw(query, entity.TableNameSensitiveWordCache).Scan(&columns).Error
+	return columns, err
 }
 
 // addSensitiveWordColumn 按驱动选择建列语句。

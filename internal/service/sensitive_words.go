@@ -302,6 +302,7 @@ func loadSensitiveWordCacheWithDB(ctx context.Context, db *gorm.DB, textHash str
 	}
 	var row entity.SensitiveWordCache
 	result := session.Model(&entity.SensitiveWordCache{}).
+		Select("sensitive", "words", "api_status", "error", "attempt_count").
 		Where("text_hash = ?", textHash).
 		Limit(1).
 		Find(&row)
@@ -486,7 +487,7 @@ func resolveSensitiveWordPayloadWithDB(ctx context.Context,
 		TextHash:     textHash,
 		Sensitive:    forbidden,
 		Words:        encodedWords,
-		MaskedText:   response.MaskedText,
+		MaskedText:   cacheDisplayMaskedText(textHash, response.MaskedText),
 		APIStatus:    truncateSensitiveWordCacheStatus(status),
 		Error:        cacheError,
 		AttemptCount: 0,

@@ -16,7 +16,7 @@
       <input type="checkbox" :checked="skipMissingAnswers" :disabled="!canImport() || loading || submitLoading" :onChange="pageEntry.bind(setSkipMissingAnswers)" />
       <span>仅导入有答案字段的题目，未导入题目保留</span>
     </label>
-    <main class="import-workspace">
+    <div class="import-workspace">
     <ConsolePanel class="compileBox" title="题目编辑" description="上传 .docx / .txt，或粘贴文本，识别后可继续校对。">
       <template #actions>
           <a-upload name="file" action="/sqp/api/upload" :onChange="pageEntry.bind(handleChange)" :showUploadList="false"
@@ -108,7 +108,7 @@
       </a-spin>
 
     </ConsolePanel>
-  </main>
+    </div>
 
   </div>
 </template>
@@ -194,7 +194,14 @@ export default defineComponent({
       };
       prompt.modal = Modal.confirm({
         title: '有未保存的更改，确认' + action + '？', content: '此操作将放弃当前题目及未重新识别的校对编辑。',
-        okText: '放弃更改', cancelText: '保留编辑', autoFocusButton: 'cancel', focusTriggerAfterClose: false,
+        okText: '放弃更改', cancelText: '保留编辑', focusTriggerAfterClose: false,
+        // Ant 的延迟聚焦可能在账号切换后才执行。只在当前弹窗挂载时聚焦安全选项。
+        autoFocusButton: null,
+        cancelButtonProps: {
+          onVnodeMounted({ el }) {
+            if (discardPrompt === prompt && owns()) el.focus({ preventScroll: true });
+          },
+        },
         onOk: () => settle(true), onCancel: () => settle(false),
       });
       return prompt.promise;

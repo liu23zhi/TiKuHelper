@@ -50,12 +50,12 @@
         </a-form-item>
         <a-form-item v-else-if="testType === 'direct'" :label="toolTargetLabel" required>
           <a-input v-model:value="form.url" :disabled="submitting" type="url" :placeholder="toolTargetPlaceholder" />
-          <div v-if="includesOCR" class="hint">请提供可直接访问的图片地址。测试会下载图片并使用当前 OCR 配置和缓存。</div>
+          <div v-if="includesOCR" class="hint">请提供可直接访问的图片地址。测试会使用 OCR 和缓存，不受答题时辅助 OCR 开关影响。</div>
         </a-form-item>
         <a-form-item v-else-if="form.tool !== 'none'" :label="toolTargetLabel" required>
           <a-input v-model:value="form.target" :disabled="submitting" :type="form.tool === 'web_read' || includesOCR ? 'url' : 'text'" :placeholder="toolTargetPlaceholder" />
           <div v-if="form.tool === 'web_read'" class="hint">单独测试网页读取时，请提供完整网页地址。</div>
-          <div v-if="includesOCR" class="hint">请提供可直接访问的图片地址。先执行 OCR，再将实际识别内容交给 AI；联合测试还会执行搜索和网页读取。</div>
+          <div v-if="includesOCR" class="hint">请提供可直接访问的图片地址。模型会同时收到图片和 OCR 辅助文本，测试不受答题时辅助 OCR 开关影响。</div>
         </a-form-item>
         <a-form-item v-if="testType === 'ai' || testType === 'ai_compression'" label="生成的测试提示词">
           <a-textarea v-if="promptPreview.text" :value="promptPreview.text" readonly :auto-size="{ minRows: 3, maxRows: 6 }" aria-label="生成的测试提示词" />
@@ -186,7 +186,7 @@ export default defineComponent({
     const toolTestDescription = computed(() => `${includesWebRead.value ? '网页读取会先提交异步任务，再轮询获取正文。' : ''}${includesOCR.value ? 'OCR 缓存命中仍按成功调用计费。' : ''}测试会产生真实模型或工具调用费用，并按当前已保存的价格配置写入当前管理员的账单。`)
     const testModeDescription = computed(() => ({
       direct: '直接调用所选工具，检查工具是否返回结果。',
-      ai: includesOCR.value ? '先识别图片，再根据实际 OCR 文本发起 AI 请求；联合测试会继续检查搜索与网页读取结果。' : '根据输入生成提示词，发起真实 AI 请求，检查模型是否实际调用所选工具并返回结果。',
+      ai: includesOCR.value ? '将图片和 OCR 辅助文本一同交给 AI，联合测试还会检查搜索与网页读取结果。' : '根据输入生成提示词，发起真实 AI 请求，检查模型是否实际调用所选工具并返回结果。',
       compression: '独立执行上下文压缩，不发起答题或联网工具调用；压缩模型用量正常计入管理员账单。',
       ai_compression: form.tool === 'none' ? '先压缩给定历史，再通过 AI 回读标记、字段和待办状态，不发起联网请求。' : '先压缩给定历史，再发起所选工具调用，检查压缩后的上下文能否继续完成请求。',
     }[testType.value]))

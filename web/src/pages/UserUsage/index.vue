@@ -67,17 +67,30 @@
                 @keydown="handleRechargeAmountKeydown"
               />
               <div :id="rechargeAmountId + '-hint'" class="hint">最低充值金额：¥ {{ formatMoneyValue(minRechargeAmount) }}；金额最多支持两位小数。</div>
+              <div v-if="currentRechargeBonusPreview.matched" class="recharge-bonus-preview">
+                预计赠送 ¥{{ formatCompactNumber(currentRechargeBonusPreview.gift, 2) }}（命中满 ¥{{ formatCompactNumber(currentRechargeBonusPreview.threshold, 2) }} 赠送 {{ formatCompactNumber(currentRechargeBonusPreview.rate * 100, 4) }}% 档位）
+              </div>
             </a-form-item>
 
-            <a-form-item label="快捷金额">
+            <a-form-item v-if="rechargeQuickAmounts.length" label="快捷金额">
               <div class="recharge-quick-amounts">
                 <a-button
-                  v-for="amount in rechargeQuickAmounts"
-                  :key="amount"
+                  v-for="item in rechargeQuickAmounts"
+                  :key="item.amount"
                   class="recharge-quick-amount"
-                  @click="applyRechargeQuickAmount(amount)"
+                  :class="{
+                    'recharge-quick-amount--active': Number(rechargeAmount) === Number(item.amount),
+                    'recharge-quick-amount--has-badge': item.showBonusBadge && item.badgeText,
+                  }"
+                  :aria-pressed="Number(rechargeAmount) === Number(item.amount)"
+                  :title="buildQuickAmountTooltip(item)"
+                  @click="applyRechargeQuickAmount(item.amount)"
                 >
-                  {{ amount }}
+                  <span class="recharge-quick-amount__value">¥{{ formatCompactNumber(item.amount, 2) }}</span>
+                  <RechargeQuickBonusBadge
+                    v-if="item.showBonusBadge && item.badgeText"
+                    :text="item.badgeText"
+                  />
                 </a-button>
               </div>
             </a-form-item>
@@ -193,12 +206,30 @@
       <a-alert v-if="billingLoadError" class="billing-load-error" type="error" show-icon :message="billingLoadError">
         <template #action><a-button size="small" :loading="tableLoading" @click="handleLoadBillingRecords">重试账单加载</a-button></template>
       </a-alert>
+      <ConsoleTableToolbar
+        :density="tableDensity"
+        @update:density="setTableDensity"
+      >
+        <template #columns>
+          <TableColumnSettings
+            :model-value="selectedColumnKeys"
+            :options="columnOptions"
+            :has-custom-order="hasCustomColumnOrder"
+            :context-key="columnScopeKey"
+            @update:model-value="setSelectedColumnKeys"
+            @update:order="setOrderedColumnKeys"
+            @reset-order="resetColumnOrder"
+            @reset="resetColumns"
+          />
+        </template>
+      </ConsoleTableToolbar>
       <ConsoleTableShell label="个人账单流水">
         <a-table
           class="personal-billing-table"
           bordered
+          :size="tableDensity"
           :data-source="dataSource"
-          :columns="columns"
+          :columns="visibleColumns"
           :loading="tableLoading"
           :pagination="pagination"
           @change="handleTableChange"
@@ -227,7 +258,7 @@
               <span>{{ buildBillingRecordModeText(record) }}</span>
             </template>
             <template v-else-if="column.key === 'referenceNo'">
-              <span class="reference-cell">{{ buildBillingRecordReferenceText(record) }}</span>
+              <CopyableIdentifier :value="buildBillingRecordReferenceText(record)" label="请求 ID" :max-length="24" />
             </template>
             <template v-else-if="column.key === 'accessTokenName'">
               <span>{{ record.accessTokenName || '-' }}</span>
@@ -464,6 +495,11 @@ import {
   formatBillingRecordTime,
 } from '@/utils/userPortalHelpers.mjs'
 import { useCurrentUserDisplay, setStoredCurrentUser, isAdminUser, refreshedUserDisplay } from '@/utils/currentUser'
+import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
+import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
+import ConsoleTableToolbar from '@/components/ConsoleTableToolbar.vue'
+import TableColumnSettings from '@/components/TableColumnSettings.vue'
+import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
 import { useCurrentUserRequestScope } from '@/utils/currentUserScope'
 import { formatMoneyValue } from '@/utils/moneyFormat.mjs'
 import {
@@ -488,7 +524,14 @@ import {
   resetBillingFilters,
 } from '@/utils/billingFilters.mjs'
 import BalanceSummaryCard from '@/components/BalanceSummaryCard.vue'
+import RechargeQuickBonusBadge from '@/components/RechargeQuickBonusBadge.vue'
 import { buildProfileBalanceDisplay } from '@/utils/profileBalance.mjs'
+import {
+  buildQuickAmountTooltip,
+  formatCompactNumber,
+  normalizeServerRechargeQuickAmountOptions,
+  selectMatchedPromotionTier,
+} from '@/utils/rechargeQuickAmountsHelpers.mjs'
 import { getMyUserLevel, getUserLevels } from '@/api/UserLevelApi'
 
 
@@ -501,7 +544,7 @@ function normalizeMinRechargeAmount(value) {
 
 export default defineComponent({
   name: 'UserUsagePage',
-  components: { BalanceSummaryCard, OverflowTableText, BillingDetailDialog, SafePaymentIcon, RequestFailureAlert },
+  components: { BalanceSummaryCard, RechargeQuickBonusBadge, OverflowTableText, BillingDetailDialog, SafePaymentIcon, RequestFailureAlert, ConsoleTableToolbar, TableColumnSettings, CopyableIdentifier },
   setup() {
     const rechargeAmountId = 'user-usage-' + useId() + '-recharge-amount'
     // ── 等级提升 Tab（123 号 T-26）───────────────────────────────
@@ -595,7 +638,9 @@ export default defineComponent({
     const paymentQRCodeDataUrl = ref('')
     const paymentJumpUrl = ref('')
     const minRechargeAmount = ref(1)
-    const rechargeQuickAmounts = [10, 20, 50, 100, 200, 500]
+    const rechargePromotionTiers = ref([])
+    const rechargeQuickAmounts = ref(normalizeServerRechargeQuickAmountOptions(undefined))
+    const currentRechargeBonusPreview = computed(() => selectMatchedPromotionTier(rechargePromotionTiers.value, rechargeAmount.value))
     const pagination = reactive({
       current: 1,
       pageSize: 10,
@@ -610,6 +655,12 @@ export default defineComponent({
     const selectedBillingRecord = ref(null)
     const billingDetailOpen = ref(false)
     const { currentUser, captureUpdateGuard } = useCurrentUserDisplay()
+    useTablePaginationPreferences({
+      pageKey: 'UserUsageBilling',
+      scope: () => buildTablePreferenceScope(currentUser.value),
+      pagination,
+      defaultPageSize: 10,
+    })
     const instance = getCurrentInstance()
     const tableLoading = ref(false)
     const paymentMethodLoading = ref(false)
@@ -704,6 +755,8 @@ export default defineComponent({
         dataSource.value = []; pagination.total = 0; tableLoading.value = false
         subjectExpansion.clear()
         paymentMethods.value = []; selectedPaymentMethodId.value = null
+        rechargePromotionTiers.value = []
+        rechargeQuickAmounts.value = normalizeServerRechargeQuickAmountOptions(undefined)
         rechargeSubmitting.value = false
         paymentResultVisible.value = false; paymentQRCodeDataUrl.value = ''; paymentJumpUrl.value = ''
       },
@@ -743,6 +796,22 @@ export default defineComponent({
           if (Object.prototype.hasOwnProperty.call(res.data, 'minRechargeAmount')) {
             minRechargeAmount.value = normalizeMinRechargeAmount(res.data.minRechargeAmount)
             if (Number(rechargeAmount.value) < minRechargeAmount.value) rechargeAmount.value = minRechargeAmount.value
+          }
+          if (Object.prototype.hasOwnProperty.call(res.data, 'rechargePromotionTiers')) {
+            rechargePromotionTiers.value = Array.isArray(res.data.rechargePromotionTiers)
+              ? res.data.rechargePromotionTiers
+              : []
+          }
+          if (Object.prototype.hasOwnProperty.call(res.data, 'rechargeQuickAmounts')) {
+            rechargeQuickAmounts.value = normalizeServerRechargeQuickAmountOptions(
+              res.data.rechargeQuickAmounts,
+              rechargePromotionTiers.value,
+            )
+          } else if (Object.prototype.hasOwnProperty.call(res.data, 'rechargePromotionTiers')) {
+            rechargeQuickAmounts.value = normalizeServerRechargeQuickAmountOptions(
+              undefined,
+              rechargePromotionTiers.value,
+            )
           }
           setStoredCurrentUser(refreshedUserDisplay(currentUser.value, res.data))
         } else {
@@ -850,10 +919,26 @@ export default defineComponent({
           width: billingTableColumnWidths.feeDetail,
         },
       ])
-    const tableScrollX = computed(() => sumTableColumnWidths(columns.value))
+    const billingPrefScope = () => buildTablePreferenceScope(currentUser.value, { view: 'self-billing' })
+    const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
+      pageKey: 'UserUsage:billing', scope: billingPrefScope, defaultDensity: 'middle',
+    })
+    const {
+      visibleColumns, selectedKeys: selectedColumnKeys, columnOptions,
+      hasCustomOrder: hasCustomColumnOrder, scopeKey: columnScopeKey,
+      setSelectedKeys: setSelectedColumnKeys, setOrderedKeys: setOrderedColumnKeys,
+      resetColumnOrder, resetColumns,
+    } = useTableColumnPreferences({
+      pageKey: 'UserUsage:billing', columns, scope: billingPrefScope,
+      requiredKeys: ['subject', 'amount', 'feeDetail'], pinnedEndKeys: ['feeDetail'],
+    })
+    const tableScrollX = computed(() => sumTableColumnWidths(visibleColumns.value))
 
     return {
       rechargeAmountId,
+      tableDensity, setTableDensity,
+      visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
+      setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       balanceFailure, balanceFailureContextKey, isCurrentBalanceFailure,
       orderFailure, orderFailureContextKey, isCurrentOrderFailure, clearOrderFailure, showOrderFailure, captureOrderFailureOwner,
       captureDataOwner, canLoadForCurrentUser, handleRefreshCurrentUser, currentUserLoading,
@@ -873,7 +958,11 @@ export default defineComponent({
       paymentResultVisible,
       paymentQRCodeDataUrl,
       paymentJumpUrl,
+      rechargePromotionTiers,
       rechargeQuickAmounts,
+      currentRechargeBonusPreview,
+      buildQuickAmountTooltip,
+      formatCompactNumber,
       pagination,
       tableScrollX,
       selectedBillingRecord,
@@ -968,7 +1057,10 @@ export default defineComponent({
           this.dataSource = Array.isArray(res?.data?.data) ? res.data.data : []
           this.pagination.total = Number(res?.data?.total || 0)
           this.pagination.current = Number(res?.data?.page || 1)
-          this.pagination.pageSize = Number(res?.data?.pageSize || 10)
+          const responseSize = Number(res?.data?.pageSize)
+          if (Number.isInteger(responseSize) && responseSize > 0) {
+            this.pagination.pageSize = responseSize
+          }
           // 追缴、冲回也会扣减钱包，但不计消费。仅采用服务端对本页的消费汇总。
           const amount = res.data?.summary?.currentPageAmount
           this.billingCurrentPageAmount = Number.isFinite(amount) && amount >= 0 ? amount : '--'
@@ -1022,8 +1114,9 @@ export default defineComponent({
       })
     },
     handleTableChange(paginationData) {
-      this.pagination.current = paginationData.current
-      this.pagination.pageSize = paginationData.pageSize
+      const nextSize = Number(paginationData?.pageSize) || this.pagination.pageSize
+      this.pagination.current = nextSize !== this.pagination.pageSize ? 1 : (Number(paginationData?.current) || 1)
+      this.pagination.pageSize = nextSize
       this.handleLoadBillingRecords()
     },
     formatDateTime(value) {
@@ -1121,8 +1214,12 @@ export default defineComponent({
 .balance-value { margin: 12px 0; color: var(--console-primary); font-size: clamp(26px, 3vw, 38px); font-weight: 650; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .balance-meta, .hint { color: var(--console-muted); font-size: 12px; line-height: 1.6; }
 .hint { margin-top: 8px; }
-.recharge-quick-amounts { display: flex; flex-wrap: wrap; gap: 8px; }
-.recharge-quick-amount { min-width: 60px; }
+.recharge-bonus-preview { margin-top: 6px; color: var(--console-success, #176B3A); font-size: 12px; font-weight: 500; line-height: 1.6; }
+.recharge-quick-amounts { display: flex; flex-wrap: wrap; gap: 18px 18px; padding-top: 12px; }
+.recharge-quick-amount { position: relative; overflow: visible; min-width: 98px; height: 42px; padding: 0 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.recharge-quick-amount--has-badge { padding-inline: 20px; }
+.recharge-quick-amount--active { border-color: var(--console-primary); color: var(--console-primary); background: var(--console-selected, #eaeaea); }
+.recharge-quick-amount__value { position: relative; z-index: 1; }
 .recharge-actions { display: flex; justify-content: flex-end; }
 .payment-method-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .payment-method-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px; background: var(--console-surface); border: 1px solid var(--console-border); border-radius: 8px; color: var(--console-text); text-align: left; cursor: pointer; transition: border-color .15s, background .15s; }

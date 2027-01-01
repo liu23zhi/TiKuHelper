@@ -433,17 +433,26 @@ func UserInfo(c *gin.Context) {
 		return
 	}
 
-	// 普通用户也需要知道当前生效的充值下限，避免管理员调整后页面仍按旧默认值提交。
-	// 读取失败时使用服务层默认值，不影响用户信息接口本身。
+	// 普通用户也需要知道当前生效的充值下限、快捷金额与充值赠送档位，
+	// 避免管理员在「等级与充值阶梯」调整后充值页仍停留在旧配置。
+	// 读取失败时自动回退至服务层默认值，不影响用户信息接口本身。
 	db := withDatabasePriority(dao.User.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow)
 	minimum := service.GetMinRechargeAmountWithDB(db)
+	quickAmounts, promotionTiers := service.GetRechargeQuickAmountOptionsWithDB(db)
 	response := struct {
 		*entity.User
-		MinRechargeAmount   float64    `json:"minRechargeAmount"`
-		ScriptEscrowBalance string     `json:"scriptEscrowBalance,omitempty"`
-		BanReason           string     `json:"banReason,omitempty"`
-		BanExpiresAt        *time.Time `json:"banExpiresAt,omitempty"`
-	}{User: user, MinRechargeAmount: minimum}
+		MinRechargeAmount      float64                             `json:"minRechargeAmount"`
+		RechargeQuickAmounts   []service.RechargeQuickAmountOption `json:"rechargeQuickAmounts"`
+		RechargePromotionTiers []service.RechargePromotionTier     `json:"rechargePromotionTiers"`
+		ScriptEscrowBalance    string                              `json:"scriptEscrowBalance,omitempty"`
+		BanReason              string                              `json:"banReason,omitempty"`
+		BanExpiresAt           *time.Time                          `json:"banExpiresAt,omitempty"`
+	}{
+		User:                   user,
+		MinRechargeAmount:      minimum,
+		RechargeQuickAmounts:   quickAmounts,
+		RechargePromotionTiers: promotionTiers,
+	}
 	// An unavailable escrow read is not a confirmed zero and must not block
 	// the rest of the user's profile.
 	response.ScriptEscrowBalance, _ = service.GetUserScriptEscrowBalanceWithDB(db, user.ID)
@@ -513,6 +522,9 @@ func UserLogin(c *gin.Context) {
 
 	captchaToken := strings.TrimSpace(payload.CaptchaToken)
 	if err := consumeCaptchaTokenWithDB(captchaToken, service.CaptchaSceneLoginPassword, strings.TrimSpace(c.ClientIP())); err != nil {
+		if respondCaptchaUnavailable(c, err) {
+			return
+		}
 		loginGate.failAccount(payload.Username, err.Error())
 		return
 	}
@@ -718,6 +730,9 @@ func UserRegister(c *gin.Context) {
 			})
 		})
 		if err != nil {
+			if respondCaptchaUnavailable(c, err) {
+				return
+			}
 			service.SyncSMSVerificationFailureWithDB(db, phone, service.SMSSceneRegister)
 			// 微信黑名单命中：403（只回 reason），并释放注册流程。
 			// 必须先于通用 400 分支判断，否则被拦的人看到的是 400 + reason，
@@ -817,6 +832,9 @@ func UserRegister(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
+		if respondCaptchaUnavailable(c, err) {
+			return
+		}
 		service.SyncSMSVerificationFailureWithDB(dao.User.UnderlyingDB(), phone, service.SMSSceneRegister)
 		c.JSON(http.StatusBadRequest, gin.H{"message": failureMessage})
 		return
@@ -1010,7 +1028,7 @@ func sendSMSWithIdempotency(c *gin.Context, scope, operation string, payload any
 	key := c.GetHeader("Idempotency-Key")
 	if key == "" {
 		if err := consumeCaptcha(); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+			respondCaptchaFailure(c, err)
 			return
 		}
 		if err := send(); err != nil {
@@ -1050,7 +1068,7 @@ func sendSMSWithIdempotency(c *gin.Context, scope, operation string, payload any
 	}
 	if err := consumeCaptcha(); err != nil {
 		_ = service.ReleaseIdempotencyWithDB(db, record.ID)
-		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		respondCaptchaFailure(c, err)
 		return
 	}
 	if err := send(); err != nil {
@@ -1460,6 +1478,9 @@ func UserSMSLogin(c *gin.Context) {
 		return
 	}
 	if err := consumeCaptchaTokenWithDB(strings.TrimSpace(payload.CaptchaToken), service.CaptchaSceneLoginSMS, strings.TrimSpace(c.ClientIP())); err != nil {
+		if respondCaptchaUnavailable(c, err) {
+			return
+		}
 		loginGate.failAccount(phone, err.Error())
 		return
 	}
@@ -1571,12 +1592,26 @@ func UserList(c *gin.Context) {
 		for i := range users {
 			ownerIDs[i] = users[i].ID
 		}
+		if len(ownerIDs) == 0 {
+			return nil
+		}
 		// An unavailable escrow read must not turn into a confirmed zero or
 		// prevent the administrator from reading the rest of the account row.
-		if balances, err := service.GetUserScriptEscrowBalancesWithDB(tx, ownerIDs); err == nil {
+		readEscrow := func(db *gorm.DB) error {
+			balances, err := service.GetUserScriptEscrowBalancesWithDB(db, ownerIDs)
+			if err != nil {
+				return err
+			}
 			for i := range users {
 				users[i].ScriptEscrowBalance = balances[users[i].ID]
 			}
+			return nil
+		}
+		if tx.Dialector.Name() == "postgres" {
+			// Roll back a failed optional query to a savepoint, keeping the wallet snapshot usable.
+			_ = tx.Transaction(readEscrow)
+		} else {
+			_ = readEscrow(tx)
 		}
 		return nil
 	}

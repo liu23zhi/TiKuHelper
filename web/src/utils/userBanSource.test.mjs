@@ -231,7 +231,7 @@ test('SiderMenu 只加 ADMIN_MENU_ITEMS，绝不加 USER_MENU_ITEMS', () => {
 
   const adminItems = sliceConstArray(source, 'ADMIN_MENU_ITEMS')
   assert.ok(adminItems, '必须能定位 ADMIN_MENU_ITEMS 数组')
-  assert.match(adminItems, /\{ key: 'user-bans', label: '账号封禁', icon: StopOutlined \}/,
+  assert.match(adminItems, /\{ key: 'user-bans', label: '账号封禁', icon: StopOutlined\b[^}]*\}/,
     'ADMIN_MENU_ITEMS 必须有 { key: user-bans, label: 账号封禁, icon: StopOutlined }')
 
   // 关键判据：普通用户的菜单里不能出现封禁入口。

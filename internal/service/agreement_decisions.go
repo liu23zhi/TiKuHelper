@@ -162,7 +162,7 @@ func (s AgreementStore) ApplyDecision(c AgreementCredentials, in AgreementDecisi
 		if e != nil {
 			return e
 		}
-		device, owner, kind, _, e := agreementPrincipal(tx, c, "UPDATE")
+		device, owner, kind, tokenID, e := agreementPrincipal(tx, c, "UPDATE")
 		if e != nil {
 			return e
 		}
@@ -251,6 +251,19 @@ func (s AgreementStore) ApplyDecision(c AgreementCredentials, in AgreementDecisi
 			return e
 		}
 		out = agreementDecisionReceipt(current.state, event)
+		// The extension can re-sign a new release on a device which is
+		// already admitted. Capture that verified link in the same transaction
+		// instead of relying on a later status request reaching this server.
+		if accept && owner != nil && tokenID > 0 && (release.Scope == ClientKindExtension || release.Scope == AgreementNativeBrowser) &&
+			validDeviceHostIdentifier(c.BusinessDevice) && NormalizeDevicePoolDeviceID(c.BusinessDevice) == c.BusinessDevice {
+			active, err := agreementAccountBinding(tx, *owner, tokenID, c.BusinessDevice)
+			if err != nil {
+				return err
+			}
+			if active.ID > 0 {
+				return storeAgreementUse(tx, release, *owner, c.BusinessDevice, out, active)
+			}
+		}
 		return nil
 	})
 	return

@@ -1156,12 +1156,6 @@ func ListTicketImageCacheWithDB(db *gorm.DB, filter TicketImageCacheListQuery, p
 		return result, nil
 	}
 
-	base := db.Session(&gorm.Session{NewDB: true}).Model(&entity.TicketAttachmentBlob{})
-	base = applyTicketImageCacheFilters(base, filter)
-	if err := base.Count(&result.Total).Error; err != nil {
-		return result, err
-	}
-
 	// 列表只 SELECT 展示列，**不碰 nonce / ciphertext / check_error**。
 	rows := make([]TicketImageCacheItem, 0, pageSize)
 	if err := applyTicketImageCacheFilters(
@@ -1178,48 +1172,29 @@ func ListTicketImageCacheWithDB(db *gorm.DB, filter TicketImageCacheListQuery, p
 	}
 	result.Items = rows
 
-	// 汇总独立算一次：只统计当前页会让「总占用」随翻页跳动。
-	if err := buildTicketImageCacheSummary(db, filter, &result.Summary); err != nil {
-		// 汇总失败不影响列表可用性（与 IPSegmentList 同口径）：页面仍能删单条。
+	// 分页总数和同范围汇总只扫一次；汇总失败时保留列表和可用的分页总数。
+	base := applyTicketImageCacheFilters(db.Session(&gorm.Session{NewDB: true}).Model(&entity.TicketAttachmentBlob{}), filter)
+	var totals struct {
+		TotalCount   int64
+		TotalBytes   int64
+		ZeroRefCount int64
+	}
+	if err := base.Session(&gorm.Session{}).Select(`COUNT(*) AS total_count,
+		COALESCE(SUM(byte_size),0) AS total_bytes,
+		COALESCE(SUM(CASE WHEN ref_count <= 0 THEN 1 ELSE 0 END),0) AS zero_ref_count`).Scan(&totals).Error; err != nil {
+		if err := base.Count(&result.Total).Error; err != nil {
+			return result, err
+		}
+		result.Summary.TotalCount = result.Total
 		return result, nil
 	}
+	result.Total = totals.TotalCount
+	result.Summary.TotalCount, result.Summary.TotalBytes, result.Summary.ZeroRefCount = totals.TotalCount, totals.TotalBytes, totals.ZeroRefCount
+	_ = buildTicketImageCacheScanCounts(db, filter, &result.Summary)
 	return result, nil
 }
 
-// buildTicketImageCacheSummary 在**整个筛选范围**上算四组数字。
-func buildTicketImageCacheSummary(db *gorm.DB, filter TicketImageCacheListQuery, summary *TicketImageCacheSummary) error {
-	summarize := func() *gorm.DB {
-		return applyTicketImageCacheFilters(
-			db.Session(&gorm.Session{NewDB: true}).Model(&entity.TicketAttachmentBlob{}), filter)
-	}
-
-	if err := summarize().Count(&summary.TotalCount).Error; err != nil {
-		return err
-	}
-
-	var bytesRow struct {
-		Total *int64 `gorm:"column:total"`
-	}
-	if err := summarize().
-		Select("COALESCE(SUM(byte_size), 0) AS total").
-		Scan(&bytesRow).Error; err != nil {
-		return err
-	}
-	if bytesRow.Total != nil {
-		summary.TotalBytes = *bytesRow.Total
-	}
-
-	var zeroRow struct {
-		Total int64 `gorm:"column:total"`
-	}
-	if err := summarize().
-		Where("ref_count <= 0").
-		Select("COUNT(*) AS total").
-		Scan(&zeroRow).Error; err != nil {
-		return err
-	}
-	summary.ZeroRefCount = zeroRow.Total
-
+func buildTicketImageCacheScanCounts(db *gorm.DB, filter TicketImageCacheListQuery, summary *TicketImageCacheSummary) error {
 	// 分组统计必须在**未加 scan_state 过滤**的同一筛选范围上算，否则选了
 	// 「只看 approved」时分项就只剩 approved 一项，页面等于什么都没说。
 	// 因此这里刻意用「除 scan_state 之外的条件」重建查询。

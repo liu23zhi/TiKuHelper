@@ -106,6 +106,11 @@ func LogList(c *gin.Context) {
 		return
 	}
 	clientIP := strings.TrimSpace(c.Query("clientIp"))
+	requestID := strings.TrimSpace(c.Query("requestId"))
+	if len(requestID) > 192 {
+		c.JSON(400, gin.H{"message": "筛选参数格式无效"})
+		return
+	}
 
 	readDB := withDatabasePriority(dao.Log.UnderlyingDB(), databaseRequestContext(c), dbqueue.PriorityLow)
 
@@ -121,7 +126,7 @@ func LogList(c *gin.Context) {
 	// 延迟关联分页：logs 含大段 old_answer / new_answer LONGTEXT，深翻页时先仅扫描 id，
 	// 再按当前页 id IN (...) 回表拉取完整行，避免 OFFSET 阶段拖拽大行。
 	filterSpec := logListFilter{
-		Module: module, Action: actionValue, Keyword: keyword, ClientIP: clientIP,
+		Module: module, Action: actionValue, Keyword: keyword, ClientIP: clientIP, RequestID: requestID,
 		UserID: userID, QID: qid, CreatedFrom: createdFrom, CreatedTo: createdTo,
 	}
 	runCount := func() {
@@ -449,6 +454,7 @@ type logListFilter struct {
 	Action      string
 	Keyword     string
 	ClientIP    string
+	RequestID   string
 	UserID      int32
 	QID         int32
 	CreatedFrom *time.Time
@@ -475,6 +481,19 @@ func buildLogListQueryWithFilter(query *gorm.DB, currentUser *entity.User, filte
 	}
 	if filter.ClientIP != "" {
 		query = query.Where("client_ip = ?", filter.ClientIP)
+	}
+	if reqID := strings.TrimSpace(filter.RequestID); reqID != "" {
+		instrCond, instrArgs := util.BuildInstrConditionForDB(query, reqID,
+			"COALESCE(description, '')",
+			"COALESCE(new_answer, '')",
+			"COALESCE(old_answer, '')",
+		)
+		if instrCond != "" {
+			args := append([]any{reqID}, instrArgs...)
+			query = query.Where("(correlation_id = ? OR ("+instrCond+"))", args...)
+		} else {
+			query = query.Where("correlation_id = ?", reqID)
+		}
 	}
 	if filter.CreatedFrom != nil {
 		query = query.Where("create_time >= ?", filter.CreatedFrom)

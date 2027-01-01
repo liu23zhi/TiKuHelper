@@ -101,6 +101,9 @@
                 v-if="publicAuthSettings.wechatScanLoginEnabled && publicAuthSettings.wechatCodeLoginEnabled"
                 :value="wechatRegisterMode" @update:value="renderHandlers.setWechatMode"
                 button-style="solid"
+                :name="formPrefix + '-wechat-mode'"
+                role="radiogroup"
+                aria-label="微信绑定方式"
               >
                 <a-radio-button value="scan">微信扫描</a-radio-button>
                 <a-radio-button value="code">微信验证码</a-radio-button>
@@ -120,7 +123,10 @@
                   <div v-else class="wechat-qrcode-empty">请联系管理员配置验证码二维码</div>
                 </div>
                 <div class="wechat-status">扫码关注后发送“验证码”，再输入收到的验证码</div>
-                <a-input :value="wechatRegisterCode" @update:value="renderHandlers.setWechatCode" placeholder="请输入微信验证码" size="large" :maxlength="12" />
+                <div class="wechat-code-field">
+                  <label :for="fieldId('wechatCode')">微信验证码</label>
+                  <a-input :id="fieldId('wechatCode')" :value="wechatRegisterCode" @update:value="renderHandlers.setWechatCode" placeholder="请输入微信验证码" size="large" :maxlength="12" />
+                </div>
                 <a-button
                   type="primary"
                   block
@@ -192,6 +198,7 @@ import {
 } from '../../utils/captchaHelpers.mjs'
 import MainlandPhoneInput from '../../components/MainlandPhoneInput.vue'
 import AuthPageIntro from '../../components/AuthPageIntro.vue'
+import { useAuthModeFocus } from '../../utils/useAuthModeFocus.js'
 import { ensureAuthCaptchaToken } from '../../utils/captchaDialog.mjs'
 import { useSmsCooldown } from '../../utils/smsCooldown.js'
 import { applySiteName } from '../../utils/siteName.js'
@@ -215,6 +222,7 @@ export default defineComponent({
     const authRoot = ref(null)
     const renderEpoch = ref(0)
     const formKey = ref(0)
+    useAuthModeFocus(authRoot, formKey)
     const formPrefix = 'register-form-' + getCurrentInstance().uid
     const formName = computed(() => formPrefix + '-' + renderEpoch.value)
     const { currentUser } = useCurrentUserDisplay()
@@ -853,7 +861,7 @@ export default defineComponent({
       if (typeof document !== 'undefined' && visibilityHandler) document.removeEventListener('visibilitychange', visibilityHandler)
     })
     return {
-      authRoot, renderEpoch, formKey, formName, renderHandlers, fieldAttrs, fieldHelp,
+      authRoot, renderEpoch, formKey, formPrefix, formName, renderHandlers, fieldId, fieldAttrs, fieldHelp,
       submitting, sendingCode, smsCooldownText: smsCooldown.buttonText, smsCooldownActive: smsCooldown.active,
       startSmsCooldown: smsCooldown.start, registerDisabledNotice, registrationClosed, publicAuthSettings,
       wechatBindingActive, wechatRegisterStaged, wechatRegisterMode, wechatQrLoading, wechatQrCodeImageData,
@@ -882,6 +890,13 @@ export default defineComponent({
   border: 1px solid var(--console-border, #dce5e1);
   border-radius: 12px;
   background: var(--console-surface-secondary, #f8faf9);
+}
+
+.wechat-code-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
 }
 
 .register-alert {

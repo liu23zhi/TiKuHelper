@@ -30,8 +30,10 @@ func TestAgreementAnonymousSignatureThenVerifiedDeviceAccounts(t *testing.T) {
 	const first, other = 1942, 1943
 	const key = "tk_fixture_receipt_link"
 	const otherKey = "tk_fixture_secondary_link"
+	const alternateKey = "tk_fixture_same_account_alternate"
 	seedHostAccount(t, db, first, key, 8)
 	seedHostAccount(t, db, other, otherKey, 8)
+	seedHostToken(t, db, first, alternateKey, 0)
 	for _, scope := range []string{service.AgreementNativeBrowser, service.ClientKindExtension} {
 		t.Run(scope, func(t *testing.T) {
 			store := service.AgreementStore{DB: db, Scope: scope}
@@ -117,6 +119,28 @@ func TestAgreementAnonymousSignatureThenVerifiedDeviceAccounts(t *testing.T) {
 			check(true) // A token and a claimed ID do not establish a binding.
 			admit(key, business)
 			check(true, first)
+			// Public extension 7.0.1 sends the current bearer, private proof
+			// and business ID on GET status, including after a key change.
+			call("GET", "/api/agreements/status", alternateKey, proof, business, "", 200)
+			check(true, first) // A read with another token cannot erase a proven binding on the same account.
+			if scope == service.ClientKindExtension {
+				// A separate registration path can change the binding's token.
+				// A switch back by itself must not recover the first proof.
+				for _, token := range []string{alternateKey, key} {
+					actor, err := service.ResolveDeviceHostAccessToken(db, "Bearer "+token)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, result, err := service.AdmitDeviceHost(db, actor, business, "receipt-link", "192.0.2.6"); err != nil || !result.Allowed {
+						t.Fatalf("credential change: %+v %v", result, err)
+					}
+					check(true)
+				}
+				admit(alternateKey, business)
+				check(true, first) // Admission with the public extension's proof refreshes the binding lifetime.
+				admit(key, business)
+				check(true, first)
+			}
 			verify(otherKey, business)
 			check(true, first) // There is no such binding on the second account.
 			call("GET", decisions, "", proof, "", "", 200)
@@ -164,5 +188,74 @@ func TestAgreementAnonymousSignatureThenVerifiedDeviceAccounts(t *testing.T) {
 			}
 			check(false)
 		})
+	}
+}
+
+// A signed-in installation can already own an admitted device at the time
+// it signs a new notice. The receipt must remain accurate even if the HTTP
+// acknowledgement is lost and the extension never sends its follow-up GET.
+func TestPublicExtensionFirstSignerAndCurrentBinding(t *testing.T) {
+	if !hostAdmissionChild(t) {
+		return
+	}
+	router, db := newHostAdmissionRouter(t)
+	const uid = 1953
+	const key = "tk_fixture_named_extension_owner"
+	const alternate = "tk_fixture_named_extension_alternate"
+	const business = "verified-business-device"
+	tokenID := seedHostAccount(t, db, uid, key, 8)
+	seedHostToken(t, db, uid, alternate, 0)
+	store := service.AgreementStore{DB: db, Scope: service.ClientKindExtension}
+	release := requireBuiltInAgreementRelease(t, db, store.Scope)
+	actor, err := service.ResolveDeviceHostAccessToken(db, "Bearer "+key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, result, err := service.AdmitDeviceHost(db, actor, business, "verified-instance", "192.0.2.6"); err != nil || !result.Allowed {
+		t.Fatalf("pre-existing admission: %+v %v", result, err)
+	}
+	for _, businessID := range []string{business, "not-an-admitted-device"} {
+		device, proof, err := store.Enroll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		call := func(method, path, bearer, payload string) {
+			t.Helper()
+			req := httptest.NewRequest(method, "https://127.0.0.1/api/agreements/"+path, strings.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Client-Mode", store.Scope)
+			req.Header.Set("X-Device-Id", businessID)
+			req.Header.Set("X-Agreement-Device", proof)
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s %s returned status %d", method, path, w.Code)
+			}
+		}
+		check := func(bound bool) {
+			t.Helper()
+			rows, err := store.Records(service.AgreementFilter{DeviceID: device.ID, Limit: 1})
+			if err != nil || len(rows) != 1 || rows[0].UserID == nil || *rows[0].UserID != uid || !rows[0].Accepted {
+				t.Fatalf("lost first signer: %v %v", rows, err)
+			}
+			if (bound && !reflect.DeepEqual(rows[0].BoundUserIDs, []int32{uid})) || (!bound && len(rows[0].BoundUserIDs) != 0) {
+				t.Fatalf("unexpected current user, want bound=%t: %v", bound, rows[0].BoundUserIDs)
+			}
+		}
+		call("POST", "decisions", key, extensionAcceptance(release))
+		check(businessID == business)
+		call("GET", "status", alternate, "")
+		check(businessID == business)
+		if businessID == business {
+			if err := db.Delete(&entity.AccessToken{}, tokenID).Error; err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+			keyRecord := seedHostToken(t, db, uid, key, 0)
+			if keyRecord == tokenID {
+				t.Fatal("fixture must allocate a distinct token after deletion")
+			}
+		}
 	}
 }

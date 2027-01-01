@@ -39,11 +39,11 @@ test('both billing tables use shared centered, wrapping columns and conditional 
     assert.match(source, /title: '请求 ID'/)
     assert.match(source, /title: '时间'/)
     assert.match(source, /<ConsoleTableShell/)
-    const renderedColumns = page === pages[0] ? 'visibleColumns' : 'columns'
+    const renderedColumns = 'visibleColumns'
     assert.match(source, new RegExp(`:columns="${renderedColumns}"`))
     assert.match(source, new RegExp(`sumTableColumnWidths\\(${renderedColumns}\\.value\\)`))
+    assert.ok(registered.includes('TableColumnSettings'))
     if (page === pages[0]) {
-      assert.ok(registered.includes('TableColumnSettings'))
       assert.match(source, /useTableColumnPreferences\(\{\s*pageKey: 'BillingRecordList', columns,/, 'preferences derive from the complete original role-scoped columns')
     }
     assert.match(source, /useTableExpansion\(dataSource\)/)
@@ -71,6 +71,6 @@ test('personal billing table has details action without a multiplier column or s
   assert.match(source, /@click="handleShowFeeDetail\(record\)">查看详情<\/a-button>/)
   assert.match(source, /title: '操作'/)
   assert.match(source, /width: billingTableColumnWidths\.feeDetail/)
-  assert.match(source, /sumTableColumnWidths\(columns\.value\)/)
+  assert.match(source, /sumTableColumnWidths\(visibleColumns\.value\)/)
   assert.match(source, /<BillingDetailDialog[^>]*viewer-scope="self"/)
 })

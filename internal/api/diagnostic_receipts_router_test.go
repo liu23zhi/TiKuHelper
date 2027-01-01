@@ -154,7 +154,7 @@ func TestDiagnosticReceiptRoutesApprovedAgreementAndReplay(t *testing.T) {
 		"bf373d707b4ed613a435174bcb5839029380e932aa19d367835bb66509124eed",
 		"93a4c6d73427092e5b2f0154549bf40b70dfcae81f65a41128e3abdc9739b1c2",
 	} {
-		check("POST", "/api/agreements/decisions", auth, proof, `{"version":"v1.0","content_hash":"`+previous+`","action":"accept","epoch":0,"request_id":"64ef81d0-bda3-4208-bd95-295886c0f819"}`, 409)
+		check("POST", "/api/agreements/decisions", auth, proof, `{"version":"`+current.Version+`","content_hash":"`+previous+`","action":"accept","epoch":0,"request_id":"64ef81d0-bda3-4208-bd95-295886c0f819"}`, 409)
 	}
 	policy(`{"enabled":false,"transport":"receipt-v1"}`)
 	check("POST", "/api/agreements/consents", auth, proof, `{"version":"`+current.Version+`"}`, 409)

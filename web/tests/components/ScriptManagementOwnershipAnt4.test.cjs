@@ -3,17 +3,22 @@ const assert = require('node:assert/strict')
 const path = require('node:path'), Module = require('node:module')
 const { setDocumentURL } = require('../helpers/vue-dom.cjs')
 for (const name of ['HTMLInputElement', 'HTMLButtonElement', 'HTMLTextAreaElement']) global[name] = window[name]
-const { mount, flushPromises } = require('@vue/test-utils')
+const { config, mount, flushPromises } = require('@vue/test-utils')
 const { h, nextTick } = require('vue')
 const { createMemoryHistory, createRouter, RouterView } = require('vue-router')
 const Antd = require('ant-design-vue')
+const { registerConsoleUI } = require('../../src/registerUI.js')
+// 全量安装 Antd 会掩盖页面漏引入组件，按生产入口注册。
+for (const name of ['ConsolePageHeading', 'ConsolePanel', 'ConsoleSummaryGrid', 'ConsoleTableShell']) delete config.global.components[name]
 const user = require('../../src/utils/currentUser.js')
+const { clearScriptPurchaseIntent } = require('../../src/utils/scriptPurchaseIntent.mjs')
 
 const admin = { id: 111, role: 'admin', username: 'fixture_admin' }
 const normal = { id: 222, role: 'user', username: 'fixture_user' }
 const ownerCommand = 'powershell -EncodedCommand ZgA='
-const row = (name, ownerId) => ({ id: 7, ownerId, name, scheme: 'https', baseDomain: 'fixture.example.test', shortCode: 'a', versionId: 5, command: ownerCommand })
+const row = (name, ownerId) => ({ id: 7, shortRemainingSupported: true, linkRevision: 'v1', ownerId, name, scheme: 'https', baseDomain: 'fixture.example.test', shortCode: 'a', versionId: 5, command: ownerCommand })
 const okay = data => ({ status: 200, data })
+const newShortQuota = { revision: 'v1', expectedUsedCount: 0, unlimited: false, remainingUses: 1, preserveSchedule: false }
 const nativeRelease = (id, version, isCurrent = false) => ({ id, version, nativeLeaseProtocol: true, isCurrent })
 const answerModeWrites = []
 const reads = [], writes = [], purchases = [], redemptions = [], updates = [], policyWrites = [], deletes = [], shortWrites = [], mounts = []
@@ -42,6 +47,7 @@ api.exports = {
     if (!holdReads) return Promise.resolve(okay(listFixture))
     return new Promise(resolve => reads.push({ params, resolve }))
   },
+  getScriptsSummary: async () => okay({ total: listFixture.length, enabled: listFixture.filter(item => item.enabled !== false).length, reserved: listFixture.reduce((sum, item) => sum + (item.reservedFee || 0), 0) }),
   getScriptCreationAgreement: async () => okay({ userId: user.getStoredCurrentUser().id, accepted: true,
     agreement: scriptAgreementFixture || { version: 'v-test', summary: '示例条款', content_hash: 'a'.repeat(64), body: '协议测试正文' } }),
   async getScriptVersions() {
@@ -116,7 +122,7 @@ async function open(account = admin, viewMode) {
     { path: '/admin-login', component: { render: () => h('div', 'AdminLogin') } },
   ] })
   await router.push('/adapter/scripts'); await router.isReady()
-  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router, Antd] } })
+  const wrapper = mount(RouterView, { attachTo: document.body, global: { plugins: [router, registerConsoleUI] } })
   mounts.push({ wrapper, history })
   await settle()
   return { wrapper, router, page: wrapper.findComponent(PAGE), state: wrapper.findComponent(PAGE).vm.$.setupState }
@@ -127,6 +133,8 @@ afterEach(async () => {
   Antd.Modal.destroyAll(); Antd.message.destroy()
   await settle()
   user.clearStoredCurrentUser()
+  clearScriptPurchaseIntent(admin.id)
+  clearScriptPurchaseIntent(normal.id)
   document.body.replaceChildren()
   reads.length = writes.length = purchases.length = redemptions.length = updates.length = policyWrites.length = deletes.length = shortWrites.length = 0; holdReads = holdWrites = false; activationPriceFixture = 12.345678
   accountReads.length = 0; holdAccountReads = false; escrowBalanceFixture = undefined
@@ -359,8 +367,11 @@ test('EXE upload records show version, time, uploader and history controls only 
   const panel = page.find('.exe-upload-records')
   t.diagnostic('上传记录入口：' + (panel.exists() ? '可见' : '未显示'))
   assert.ok(panel.exists(), 'administrator upload records entry is present')
+  assert.equal(panel.get('[role="button"]').text(), '上传记录')
+  assert.equal(panel.get('[role="button"]').attributes('aria-expanded'), 'false')
   await panel.get('[role="button"]').trigger('click')
   await settle()
+  assert.equal(panel.get('[role="button"]').attributes('aria-expanded'), 'true')
   const expectedColumns = ['版本号', '上传时间', '上传用户', '操作']
   const columns = () => panel.findAll('thead th').map(node => node.text())
   const records = () => panel.findAll('tbody tr[data-row-key]').map(tr => tr.findAll('td').map(td => td.text()))
@@ -509,7 +520,7 @@ test('a background read denied after clearing hides the prior version informatio
 test('admin script management always reads all scripts and has no scope switch', async () => {
   holdReads = holdAccountReads = true
   const { page } = await open()
-  assert.deepEqual(reads[0].params, { scope: 'all' })
+  assert.deepEqual(reads[0].params, { scope: 'all', page: 1, pageSize: 20 })
   assert.doesNotMatch(page.text(), /只看我的脚本|显示全部脚本/)
   reads[0].resolve(okay(listFixture))
   await settle()
@@ -520,10 +531,27 @@ test('admin script management always reads all scripts and has no scope switch',
 test('administrator using the ordinary script view still reads only own scripts', async () => {
   holdReads = true
   const { page } = await open(admin, 'self')
-  assert.deepEqual(reads[0].params, { scope: 'self' })
+  assert.deepEqual(reads[0].params, { scope: 'self', page: 1, pageSize: 20 })
   assert.doesNotMatch(page.text(), /管理员上传 EXE|脚本计费政策/)
   reads[0].resolve(okay(listFixture))
   await settle()
+})
+
+test('script page navigation keeps the page scoped and shares it with the firmware picker', async () => {
+  holdReads = true
+  const { page } = await open(normal, 'self')
+  reads.shift().resolve(okay({ page: 1, pageSize: 20, hasNext: true, items: [row('第一页脚本', normal.id)] }))
+  await settle()
+  const pager = page.get('[aria-label="脚本指令分页"]')
+  await pager.findAll('button').find(button => /下一页/.test(button.text())).trigger('click')
+  await settle()
+  const next = reads.shift()
+  assert.deepEqual(next.params, { scope: 'self', page: 2, pageSize: 20 })
+  next.resolve(okay({ page: 2, pageSize: 20, hasNext: false, items: [{ ...row('第二页脚本', normal.id), id: 12 }] }))
+  await settle()
+  assert.match(page.text(), /第二页脚本/)
+  assert.doesNotMatch(page.text(), /第一页脚本/)
+  assert.equal(page.findComponent({ name: 'FirmwareUpdateModal' }).props('page'), 2)
 })
 
 test('My Scripts shows the exact current frozen amount instead of legacy precharge', async t => {
@@ -571,8 +599,8 @@ test('own command is visible in the script list and purchases have an independen
 function commandActions(scope) { return [...scope.querySelectorAll('.command-cell button')].map(button => button.textContent.replace(/\s/g, '')) }
 
 test('command actions allow admins to copy other owners commands without exposing owner-only settings', async () => {
-  const full = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
-  const short = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const full = 'powershell -c "iex(irm https://uuid.example.test)"'
+  const short = 'powershell -c "iex(irm https://a.example.test)"'
   listFixture = [{ ...row('自己的脚本', 111), command: full, compatibilityCommand: 'powershell -EncodedCommand YQA=' }, { ...row('其他脚本', 222), id: 8, downloadUrl: 'https://private.example.test', command: full }]
   const copies = []
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { copies.push(text) } } })
@@ -610,8 +638,8 @@ test('native short subdomain slot builds HTTPS and restores the slot after savin
   input.dispatchEvent(new Event('input', { bubbles: true }))
   await settle()
   const operation = state.saveShortAuthorization(true)
-  assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://a.example.test', durationMinutes: 5, maxUses: 1, startsAt: null })
-  const grant = { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"', expiresAt: new Date(Date.now() + 300000).toISOString() }
+  assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://a.example.test', durationMinutes: 5, ...newShortQuota, startsAt: null })
+  const grant = { status: 'active', address: 'https://a.example.test', command: 'powershell -c "iex(irm https://a.example.test)"', expiresAt: new Date(Date.now() + 300000).toISOString() }
   shortWrites[0].resolve(okay(grant)); await operation
   state.closeShortAuthorization(); await settle(); state.openShortAuthorization(state.rows[0]); await settle()
   assert.equal(document.querySelector('[data-script-short-address]').value, 'a')
@@ -772,7 +800,7 @@ test('empty allowed formats retain the same-site custom path fallback and reject
   const operation = state.saveShortAuthorization(true)
   assert.equal(shortWrites.length, 1)
   assert.equal(shortWrites[0].id, 7)
-  assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://console.example.test/team/run', durationMinutes: 5, startsAt: null, maxUses: 1 })
+  assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://console.example.test/team/run', durationMinutes: 5, startsAt: null, ...newShortQuota })
   shortWrites[0].resolve(okay({ status: 'active', address: 'https://console.example.test/team/run', linkRevision: 'new-revision' })); await operation
   assert.equal(state.rows[0].linkRevision, 'new-revision')
   assert.equal(state.rows[0].shortAuthorization.address, 'https://console.example.test/team/run')
@@ -902,11 +930,11 @@ test('both command dialogs submit only explicit windows and one shared usage lim
     state.addAuthorizationWindow(); await settle()
     state.setAuthorizationWindowField(1, 'startsAt', '2026-12-02T12:00')
     state.setAuthorizationWindowField(1, 'expiresAt', '2026-12-02T13:00')
-    state.setShortAuthorizationField('maxUses', 3)
+    state.setShortAuthorizationField(mode === 'full' ? 'maxUses' : 'remainingUses', 3)
     const operation = state.saveShortAuthorization(true)
     const payload = shortWrites.at(-1).payload
     const windows = ['2026-12-01', '2026-12-02'].map(day => ({ startsAt: new Date(day + 'T12:00').toISOString(), expiresAt: new Date(day + 'T13:00').toISOString() }))
-    assert.deepEqual(payload, { enabled: true, ...(mode === 'short' ? { address: 'https://a.example.test' } : {}), windows, maxUses: 3 })
+    assert.deepEqual(payload, { enabled: true, windows, ...(mode === 'short' ? { address: 'https://a.example.test', ...newShortQuota, remainingUses: 3 } : { maxUses: 3 }) })
     shortWrites.at(-1).resolve(okay({ status: 'paused', windows, maxUses: 3, usedCount: 1, address: 'https://a.example.test', command: mode === 'full' ? ownerCommand : 'powershell -c "iex(irm https://a.example.test)"', startsAt: windows[0].startsAt, expiresAt: windows[1].expiresAt }))
     await operation; await settle()
     assert.match(document.querySelector('.ant-modal').textContent, /等待下一时段/)
@@ -916,7 +944,8 @@ test('both command dialogs submit only explicit windows and one shared usage lim
     assert.equal(state.shortAuthorizationForm.durationMode, 'windows')
     assert.equal(document.querySelectorAll('[data-script-authorization-window]').length, 2)
     assert.equal(state.shortAuthorizationForm.windows[1].expiresAt, '2026-12-02T13:00')
-    assert.equal(state.shortAuthorizationForm.maxUses, 3)
+    if (mode === 'short') assert.equal(state.shortAuthorizationForm.remainingUses, 2)
+    else assert.equal(state.shortAuthorizationForm.maxUses, 3)
     state.closeShortAuthorization(); await settle()
   }
 })
@@ -964,7 +993,7 @@ test('native window controls add, edit and delete dated rows, and switching to f
 
 test('private HTTP automatic launchers expose the long command and long authorization without enabling short commands', async () => {
   const address = 'http://127.0.0.1:8060/123e4567-e89b-12d3-a456-426614174000'
-  const command = `powershell -c "iex(irm ${address} -MaximumRedirection 0 -TimeoutSec 15)"`
+  const command = `powershell -c "iex(irm ${address})"`
   listFixture = [{
     ...row('本地 HTTP 脚本', 111), scheme: 'http', baseDomain: '127.0.0.1:8060', useWildcardDomain: false,
     command, downloadUrl: address,
@@ -1046,10 +1075,14 @@ test('reopening a dated authorization and editing only its use count preserves e
     assert.equal(inputs[0].step, 'any')
     assert.match(inputs[0].value, /:31\.123$/)
     assert.match(inputs[1].value, /:59\.987$/)
-    state.setShortAuthorizationField('maxUses', 2)
+    state.setShortAuthorizationField(mode === 'full' ? 'maxUses' : 'remainingUses', 2)
     const operation = state.saveShortAuthorization(true)
-    assert.deepEqual(shortWrites.at(-1).payload.windows, windows)
-    assert.equal(shortWrites.at(-1).payload.maxUses, 2)
+    if (mode === 'full') {
+      assert.deepEqual(shortWrites.at(-1).payload.windows, windows)
+      assert.equal(shortWrites.at(-1).payload.maxUses, 2)
+    } else {
+      assert.deepEqual(shortWrites.at(-1).payload, { enabled: true, address: grant.address, ...newShortQuota, remainingUses: 2, preserveSchedule: true })
+    }
     shortWrites.at(-1).resolve(okay({ ...grant, maxUses: 2 })); await operation
     state.closeShortAuthorization(); await settle()
   }
@@ -1108,7 +1141,7 @@ test('short entry authorization keeps complete command and supports expiry plus 
   const operation = state.saveShortAuthorization(true)
   state.saveShortAuthorization(true)
   assert.equal(shortWrites.length, 1)
-  assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://a.example.test', durationMinutes: 7, maxUses: 1, startsAt: null })
+  assert.deepEqual(shortWrites[0].payload, { enabled: true, address: 'https://a.example.test', durationMinutes: 7, ...newShortQuota, startsAt: null })
   const grant = { status: 'active', address: 'https://a.example.test', expiresAt: new Date(Date.now() + 7 * 60000).toISOString(), command: 'powershell -c "iex(irm https://a.example.test)"' }
   shortWrites[0].resolve(okay(grant))
   await operation; await settle()
@@ -1116,7 +1149,7 @@ test('short entry authorization keeps complete command and supports expiry plus 
   assert.match(document.body.textContent, /有效至/)
   assert.equal(state.rows[0].command, ownerCommand)
   const revoke = state.saveShortAuthorization(false)
-  assert.deepEqual(shortWrites[1].payload, { enabled: false })
+  assert.deepEqual(shortWrites[1].payload, { enabled: false, revision: 'v1', expectedUsedCount: 0 })
   shortWrites[1].resolve(okay({ status: 'disabled', address: grant.address }))
   await revoke; await settle()
   assert.doesNotMatch(document.body.textContent, /powershell -c "iex/)
@@ -1297,7 +1330,7 @@ test('a quiet settlement poll ignores malformed success and never crosses accoun
   holdReads = true
   t.mock.timers.tick(5000)
   await settle()
-  assert.deepEqual(reads[0].params, { scope: 'all' })
+  assert.deepEqual(reads[0].params, { scope: 'all', page: 1, pageSize: 20 })
   reads[0].resolve(okay({ message: 'unexpected fixture response' }))
   await settle()
   assert.equal(state.rows[0].name, '冻结金脚本', 'invalid response must not imply completion')
@@ -1306,7 +1339,7 @@ test('a quiet settlement poll ignores malformed success and never crosses accoun
   assert.equal(reads.length, 2)
   user.setStoredCurrentUser(normal)
   await settle()
-  assert.deepEqual(reads[2].params, { scope: 'self' })
+  assert.deepEqual(reads[2].params, { scope: 'self', page: 1, pageSize: 20 })
   reads[2].resolve(okay([row('自己的脚本', normal.id)]))
   await settle()
   reads[1].resolve(okay([]))
@@ -1326,11 +1359,11 @@ test('script identity change clears rows and prevents late all-scope result publ
   assert.equal(state.mayCopyCommand(row('其他账号', 222)), true, 'admin view allows viewing and copying other accounts commands')
   holdReads = true
   state.refreshScripts()
-  assert.deepEqual(reads[0].params, { scope: 'all' })
+  assert.deepEqual(reads[0].params, { scope: 'all', page: 1, pageSize: 20 })
   user.setStoredCurrentUser(normal)
   await settle()
   assert.equal(state.mayCopyCommand(row('其他账号', 111)), false, 'non-admin user cannot copy another accounts command')
-  assert.deepEqual(reads[1].params, { scope: 'self' })
+  assert.deepEqual(reads[1].params, { scope: 'self', page: 1, pageSize: 20 })
   reads[0].resolve(okay([row('迟到管理员数据', 111)]))
   await settle()
   assert.deepEqual(state.rows, [])
@@ -1820,6 +1853,59 @@ for (const [account, view] of [[normal, 'self'], [admin, 'self'], [admin, 'admin
   })
 }
 
+test('editing script command exposes admin-only debug mode toggle and saves without forcing unrelated interaction rewrites', async () => {
+  listFixture = [{
+    ...row('调试测试脚本', normal.id),
+    presetParams: {
+      'common.settings.windows-answer-mode': 'manual',
+      'script.ui.panelMode': 'always',
+      extra: 'keep-me',
+    },
+  }]
+  // Non-admin never sees debug mode card, toggle, or list badge.
+  {
+    const { state, page } = await open(normal, 'self')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+    state.openEdit(state.rows[0])
+    await settle()
+    assert.equal(scriptEditor(page).props('title'), '编辑脚本指令')
+    assert.equal(document.querySelector('[data-script-debug-card]'), null)
+    assert.equal(document.querySelector('[data-script-debug-mode]'), null)
+    state.setDebugMode(true)
+    assert.equal(state.form.debugMode, false)
+  }
+  // Admin sees debug mode in 编辑脚本指令, can toggle it on even if legacy manual key is empty, and sees the badge.
+  {
+    const { state, page } = await open(admin, 'admin')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+    state.openEdit(state.rows[0])
+    await settle()
+    assert.equal(scriptEditor(page).props('title'), '编辑脚本指令')
+    assert.ok(document.querySelector('[data-script-debug-card]'))
+    assert.match(document.body.textContent, /忽略日志白名单过滤/)
+    state.setDebugMode(true)
+    await settle()
+    scriptEditor(page).vm.$emit('ok')
+    await settle()
+    assert.equal(updates.length, 1)
+    assert.equal(updates[0].parameters['script.ui.debugMode'], true)
+    assert.equal(updates[0].parameters.extra, 'keep-me')
+  }
+  // List row shows debug mode badge only to administrators.
+  listFixture = [{
+    ...row('调试中脚本', normal.id),
+    presetParams: { 'script.ui.debugMode': true },
+  }]
+  {
+    await open(admin, 'admin')
+    assert.ok(document.querySelector('[data-script-debug-badge]'))
+  }
+  {
+    await open(normal, 'self')
+    assert.equal(document.querySelector('[data-script-debug-badge]'), null)
+  }
+})
+
 test('script interaction settings save full admin defaults and apply them to new but not existing scripts', async () => {
   const existingParams = {
     'common.settings.windows-answer-mode': 'auto', 'common.settings.windows-panel-enabled': false,
@@ -1975,9 +2061,9 @@ test('script interaction settings let a user explicitly choose if the read fails
 })
 
 test('administrators can view and copy other owners commands without status-query addresses or owner-only edit controls', async () => {
-  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid -MaximumRedirection 0 -TimeoutSec 15)"'
+  const otherPs1 = 'powershell -c "iex(irm https://other.example.test/uuid)"'
   const otherHta = 'mshta https://other.example.test/uuid/payload.hta'
-  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const otherShortPs1 = 'powershell -c "iex(irm https://other-short.example.test)"'
   listFixture = [
     { ...row('本人', 111) },
     {
@@ -2014,7 +2100,7 @@ test('administrators can view and copy other owners commands without status-quer
 test('My Scripts copies each issued Windows command and regenerates only its corresponding entry without status-query address', async t => {
   const issued = (name, host) => ({
     status: 'active', address: 'https://' + host + '/' + name,
-    command: 'powershell -c "iex(irm https://' + host + '/' + name + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+    command: 'powershell -c "iex(irm https://' + host + '/' + name + ')"',
     htaCommand: 'mshta https://' + host + '/' + name + '/payload.hta', maxUses: 3, usedCount: 1,
   })
   const long = issued('long', '127.0.0.1:8060')
@@ -2092,7 +2178,7 @@ test('My Scripts rejects stale copies and stops both formats after expiry or exh
   // Do not wait for the three-second toast timer on each rejected click.
   const warning = t.mock.method(Antd.message, 'warning', () => {})
   const address = 'https://demo.example.test/item'
-  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ' -MaximumRedirection 0 -TimeoutSec 15)"',
+  const grant = { status: 'active', address, command: 'powershell -c "iex(irm ' + address + ')"',
     htaCommand: 'mshta ' + address + '/payload.hta', usedCount: 0, maxUses: 1 }
   listFixture = [{ ...row('两个入口', normal.id), command: grant.command, htaCommand: grant.htaCommand,
     linkRevision: 'revision', agreementSigned: true, launcherAuthorization: { ...grant }, shortAuthorization: { ...grant } }]
@@ -2124,10 +2210,10 @@ test('My Scripts rejects stale copies and stops both formats after expiry or exh
 })
 
 test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in the table and authorization modal', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
-  const longHta = 'mshta https://uuid.example.test/payload.hta'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
-  const shortHta = 'mshta https://a.example.test/payload.hta'
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
+  const longHta = 'mshta https://uuid.example.test'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
+  const shortHta = 'mshta https://a.example.test'
   listFixture = [
     {
       ...row('双版本脚本', 111),
@@ -2192,9 +2278,9 @@ test('long and short commands subdivide into Windows 8+ PS1 and Windows 7 HTA in
 })
 
 test('plaintext HTTP HTA commands stay hidden until allowHtaHttp is enabled and show risk warnings on display and copy', async () => {
-  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const longPs1 = 'powershell -c "iex(irm https://uuid.example.test)"'
   const longHttpHta = 'mshta http://uuid.example.test/payload.hta'
-  const shortPs1 = 'powershell -c "iex(irm https://a.example.test -MaximumRedirection 0 -TimeoutSec 15)"'
+  const shortPs1 = 'powershell -c "iex(irm https://a.example.test)"'
   const shortHttpHta = 'mshta http://a.example.test/payload.hta'
   listFixture = [{
     ...row('明文 HTA 脚本', normal.id),
@@ -2263,6 +2349,20 @@ test('submitDestroy reports explicit non-200 and network errors, and escrow-clos
 
   Antd.message.destroy()
   await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 0, clearedTokens: 1, message: '当前没有在线客户端，已清理 1 个未使用的启动令牌，现在可以重新启动。' } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已清理 1 个未使用的启动令牌/)
+
+  Antd.message.destroy()
+  await settle()
+  destroyClientsFixture = async () => ({ status: 200, data: { destroyed: 0, pending: 1, clearedTokens: 0 } })
+  await state.handleDestroyClients(state.rows[0])
+  await settle()
+  assert.match(document.body.textContent, /已有 1 个客户端待处理本次自毁指令/)
+
+  Antd.message.destroy()
+  await settle()
   destroyClientsFixture = async () => { throw new Error('网络中断') }
   await state.handleDestroyClients(state.rows[0])
   await settle()
@@ -2276,4 +2376,288 @@ test('leaving the script page with an open dirty draft never traps redirect to /
   await router.push('/admin-login')
   await settle()
   assert.equal(router.currentRoute.value.path, '/admin-login')
+})
+
+const spentScript = (ownerId = normal.id) => ({
+  ...row('续用脚本', ownerId), billingMode: 'activation_code', runConsumedAt: '2026-12-28T03:00:00Z', agreementSigned: true,
+})
+const selectorButton = selector => {
+  const button = document.querySelector(selector)
+  assert.ok(button, selector)
+  button.click()
+}
+const confirmUse = () => selectorButton('[data-script-confirm-reuse]')
+
+test('the remaining short quota changes 1/1 to 1/4 at the same URL without extending expiry or resetting usage', async () => {
+  const grant = { address: 'https://a.example.test', status: 'exhausted', usedCount: 1, maxUses: 1, expiresAt: new Date(Date.now() + 253000).toISOString() }
+  listFixture = [{ ...row('短地址', normal.id), shortAuthorization: grant }]
+  const { state, page } = await open(normal, 'self')
+  const script = state.rows[0]
+  state.openShortAuthorization(script); await settle()
+  assert.match(page.text(), /入口已计 1 \/ 1 次 · 剩余 0 次/)
+  const count = document.querySelector('input[id$="remainingUses"]')
+  assert.equal(count.value, '0')
+  assert.equal(document.querySelector('[data-script-unlimited-uses]').getAttribute('aria-checked'), 'false')
+  count.value = '3'; count.dispatchEvent(new Event('input', { bubbles: true })); await settle()
+  const operation = state.saveShortAuthorization(true)
+  assert.deepEqual(shortWrites[0].payload, { ...newShortQuota, enabled: true, address: grant.address, remainingUses: 3, expectedUsedCount: 1, preserveSchedule: true })
+  shortWrites[0].resolve(okay({ ...grant, status: 'active', maxUses: 4, linkRevision: 'v2' }))
+  await operation; await settle()
+  assert.equal(count.value, '3')
+  assert.match(page.text(), /入口已计 1 \/ 4 次 · 剩余 3 次/)
+  selectorButton('[data-script-unlimited-uses]'); await settle()
+  assert.equal(count.disabled, true)
+  const second = state.saveShortAuthorization(true)
+  assert.deepEqual(shortWrites[1].payload, { ...shortWrites[0].payload, remainingUses: 0, unlimited: true, revision: 'v2' })
+  shortWrites[1].resolve(okay({ ...grant, status: 'active', maxUses: 0, linkRevision: 'v3' }))
+  await second; await settle()
+  assert.match(page.text(), /入口已计 1 次 · 不限次数/)
+  selectorButton('[data-script-unlimited-uses]'); await settle()
+  state.setShortAuthorizationField('remainingUses', 0)
+  const third = state.saveShortAuthorization(true)
+  assert.deepEqual(shortWrites[2].payload, { ...shortWrites[0].payload, remainingUses: 0, unlimited: false, revision: 'v3' })
+  shortWrites[2].resolve(okay({ ...grant, linkRevision: 'v4' }))
+  await third; await settle()
+  assert.equal(count.value, '0')
+})
+
+test('expired short commands require an explicit time change and preserve drafts on a stale count', async () => {
+  const grant = { address: 'https://a.example.test', status: 'expired', usedCount: 1, maxUses: 3, expiresAt: new Date(Date.now() - 60000).toISOString() }
+  listFixture = [{ ...row('过期短地址', normal.id), shortAuthorization: grant }]
+  const { state } = await open(normal, 'self')
+  state.openShortAuthorization(state.rows[0]); await settle()
+  assert.equal(document.querySelector('input[id$="remainingUses"]').value, '2')
+  state.setShortAuthorizationField('remainingUses', 3)
+  await state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 0)
+  assert.match(state.authorizationError, /重新设置有效期/)
+  state.setShortAuthorizationField('durationMinutes', 15)
+  const request = state.saveShortAuthorization(true)
+  assert.deepEqual(shortWrites[0].payload, { ...newShortQuota, enabled: true, address: grant.address, remainingUses: 3, expectedUsedCount: 1, durationMinutes: 15, startsAt: null })
+  shortWrites[0].resolve({ status: 409, data: { message: '短命令授权或已用次数已变化，请刷新后重试' } })
+  await request; await settle()
+  assert.match(state.authorizationError, /刷新/)
+  assert.equal(state.shortAuthorizationForm.remainingUses, 3)
+  assert.equal(state.shortAuthorizationForm.durationMinutes, 15)
+  assert.equal(state.rows[0].shortAuthorization.maxUses, 3)
+})
+
+test('new finite short grant requires at least one use, old servers cannot silently grant unlimited uses or a renewal', async () => {
+  const { state } = await open(admin, 'self')
+  state.openShortAuthorization(state.rows[0])
+  state.setShortAuthorizationField('slot', 'a')
+  state.setShortAuthorizationField('remainingUses', 0)
+  await state.saveShortAuthorization(true)
+  assert.match(state.authorizationError, /至少设置 1 次/)
+  delete state.rows[0].shortRemainingSupported
+  state.setShortAuthorizationField('remainingUses', 3)
+  await state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 0)
+  assert.match(state.authorizationError, /更新服务端/)
+  state.closeShortAuthorization()
+  Object.assign(state.rows[0], spentScript(admin.id), { shortRemainingSupported: undefined })
+  state.openEdit(state.rows[0]); await settle()
+  assert.match(document.querySelector('.script-editor-modal').textContent, /更新服务端/)
+  assert.equal(document.querySelector('[data-script-renewal]'), null)
+})
+
+test('renewal is explicit, accepts a fresh code and retries the same confirmed request without exposing the code', async t => {
+  listFixture = [spentScript()]
+  const saves = []
+  t.mock.method(api.exports, 'updateScript', (payload, key, all) => new Promise(resolve => saves.push({ payload, key, all, resolve })))
+  const { state } = await open(normal, 'self')
+  state.openEdit(state.rows[0]); await settle()
+  assert.equal(document.querySelector('[data-script-confirm-reuse]'), null)
+  selectorButton('[data-script-renewal="activation_code"]'); await settle()
+  assert.match(document.querySelector('.script-editor-modal').textContent, /持有原命令的人.*新激活码/)
+  assert.equal(document.querySelector('button[id$=skipBinding]'), null)
+  const code = 'TKA-' + 'c'.repeat(32)
+  state.setActivationCode(code)
+  await state.redeemActivationCode(); await settle()
+  assert.deepEqual(redemptions, [{ code }])
+  assert.equal(state.form.entitlementId, 555)
+  await state.handleSubmit()
+  assert.equal(saves.length, 0)
+  confirmUse(); await settle()
+  const first = state.handleSubmit()
+  await state.handleSubmit()
+  assert.equal(saves.length, 1)
+  assert.equal(saves[0].all, false)
+  assert.match(saves[0].key, /^script-renew-[a-f0-9]{32}$/)
+  assert.deepEqual(saves[0].payload.renewal, { billingMode: 'activation_code', entitlementId: 555, confirmReuse: true, revision: 'v1' })
+  assert.equal(JSON.stringify(saves[0].payload).includes(code), false)
+  assert.equal(Object.hasOwn(saves[0].payload, 'skipBindingCheck'), false)
+  saves[0].resolve({ status: 409, data: { code: 'SCRIPT_RENEWAL_BUSY', message: 'SECRET' } })
+  await first; await settle()
+  assert.match(state.saveError, /退出客户端/)
+  assert.doesNotMatch(document.body.textContent, /SECRET/)
+  assert.equal(state.form.entitlementId, 555)
+  const retry = state.handleSubmit()
+  assert.equal(saves[1].key, saves[0].key)
+  saves[1].resolve(okay({ id: 7, billingMode: 'activation_code', linkRevision: 'v2' }))
+  await retry; await settle()
+  assert.equal(state.modalOpen, false)
+  assert.equal(state.form.entitlementId, undefined)
+  assert.equal(state.form.confirmReuse, false)
+})
+
+test('escrow conversion confirms the current quote and preserves the draft on policy or balance failures', async t => {
+  listFixture = [spentScript(admin.id)]
+  const saves = []
+  t.mock.method(api.exports, 'updateScript', (payload, key, all) => new Promise(resolve => saves.push({ payload, key, all, resolve })))
+  const { state } = await open(admin, 'admin')
+  state.openEdit(state.rows[0]); await settle()
+  selectorButton('[data-script-renewal="escrow"]'); await settle()
+  assert.match(document.querySelector('.script-editor-modal').textContent, /消耗我的冻结金/)
+  state.setFormField('name', '换冻结金')
+  state.setFormField('autoTopUp', true)
+  confirmUse(); await settle()
+  const first = state.handleSubmit()
+  assert.equal(saves[0].all, true)
+  assert.equal(saves[0].payload.autoTopUp, true)
+  assert.deepEqual(saves[0].payload.renewal, { billingMode: 'escrow', confirmReuse: true, revision: 'v1', targetMicros: 80000000, minimumMicros: 60000000, multiplierMicros: 1000000 })
+  t.mock.method(api.exports, 'getScriptEscrowPolicy', async () => okay({ targetMicros: 90000000, minimumMicros: 60000000, multiplierMicros: 1000000 }))
+  saves[0].resolve({ status: 409, data: { code: 'SCRIPT_RENEWAL_POLICY_CHANGED' } })
+  await first; await settle()
+  assert.equal(state.form.name, '换冻结金')
+  assert.equal(state.form.confirmReuse, false)
+  assert.equal(state.escrowPolicy.targetMicros, 90000000)
+  await state.handleSubmit()
+  assert.equal(saves.length, 1)
+  confirmUse(); await settle()
+  const second = state.handleSubmit()
+  assert.notEqual(saves[1].key, saves[0].key)
+  assert.equal(saves[1].payload.renewal.targetMicros, 90000000)
+  saves[1].resolve({ status: 402, data: { code: 'SCRIPT_ESCROW_INSUFFICIENT' } })
+  await second; await settle()
+  assert.match(state.saveError, /余额不足/)
+  assert.equal(state.form.autoTopUp, true)
+  const third = state.handleSubmit()
+  saves[2].resolve(okay({ id: 7, billingMode: 'escrow', linkRevision: 'v2' }))
+  await third; await settle()
+  assert.equal(state.modalOpen, false)
+})
+
+test('admin acting on a different owner cannot renew, ordinary edits and cancelled renewals do not spend', async () => {
+  listFixture = [spentScript(normal.id), { ...spentScript(admin.id), id: 8 }]
+  const { state } = await open(admin, 'admin')
+  state.openEdit(state.rows[0]); await settle()
+  assert.equal(document.querySelector('[data-script-renewal]'), null)
+  state.setFormField('billingMode', 'escrow')
+  assert.equal(state.form.billingMode, 'activation_code')
+  await state.handleSubmit(); await settle()
+  state.openEdit(state.rows[1]); await settle()
+  state.setFormField('billingMode', 'escrow')
+  state.cancelRenewal()
+  await state.handleSubmit(); await settle()
+  assert.equal(updates.length, 2)
+  for (const data of updates) {
+    for (const key of ['renewal', 'entitlementId', 'billingMode', 'skipBindingCheck', 'autoTopUp']) assert.equal(Object.hasOwn(data, key), false)
+  }
+})
+
+test('renewal can use purchase history or wallet and clears old credential state on identity change', async () => {
+  listFixture = [spentScript(admin.id)]
+  const { state } = await open(admin, 'self')
+  state.openEdit(state.rows[0]); await settle()
+  selectorButton('[data-script-renewal="activation_code"]'); await settle()
+  assert.ok(document.querySelector('[id$=skipBinding]'))
+  const pending = state.buyActivationCode()
+  const code = 'sac_' + 'a'.repeat(64)
+  purchases[0].resolve(okay({ code, price: 12.345678 }))
+  await pending; await settle()
+  assert.equal(state.activationCode, code)
+  state.clearActivationSelection()
+  const selected = 'sac_' + 'b'.repeat(64)
+  state.usePurchasedCode(selected)
+  await state.redeemActivationCode(); await settle()
+  assert.deepEqual(redemptions, [{ code: selected }])
+  confirmUse(); await settle()
+  user.setStoredCurrentUser(normal); await settle()
+  assert.equal(state.modalOpen, false)
+  assert.equal(state.activationCode, '')
+  assert.equal(state.form.entitlementId, undefined)
+  assert.equal(state.form.renewing, false)
+  assert.equal(state.form.confirmReuse, false)
+  assert.equal(document.querySelector('[data-script-confirm-reuse]'), null)
+})
+
+test('regenerating a short address with zero remaining uses warns clearly, offers shortcut to add uses, and confirms before replacing', async t => {
+  const warnings = []
+  const errors = []
+  t.mock.method(Antd.message, 'warning', text => warnings.push(text))
+  t.mock.method(Antd.message, 'error', text => errors.push(text))
+  const confirm = t.mock.method(window, 'confirm', () => false)
+  const exhausted = {
+    address: 'https://a.example.test',
+    status: 'exhausted',
+    usedCount: 1,
+    maxUses: 1,
+    expiresAt: new Date(Date.now() + 600000).toISOString(),
+  }
+  listFixture = [{ ...row('零次数短地址', normal.id), linkRevision: 'r1', agreementSigned: true, shortAuthorization: exhausted }]
+  const { page, state } = await open(normal, 'self')
+
+  await page.get('[data-script-replace-short]').trigger('click'); await settle()
+  const alert = document.querySelector('[data-script-replace-no-uses-alert]')
+  assert.ok(alert, 'zero-use warning alert must be displayed in regenerate modal')
+  assert.match(alert.textContent, /没有剩余使用次数（剩余 0 次）/)
+  assert.match(alert.textContent, /不会增加使用次数/)
+
+  // 1-click shortcut switches to short authorization settings to add remaining uses.
+  selectorButton('[data-script-switch-short-authorization]'); await settle()
+  assert.equal(document.querySelector('[data-script-replace-no-uses-alert]'), null)
+  assert.equal(document.querySelector('input[id$="remainingUses"]').value, '0')
+  state.closeShortAuthorization(); await settle()
+
+  // Reopen regenerate modal: cancelling confirm prevents sending any request.
+  await page.get('[data-script-replace-short]').trigger('click'); await settle()
+  state.setShortAuthorizationField('slot', 'aa'); await settle()
+  const manualButton = () => [...document.querySelectorAll('.ant-modal button')].find(b => b.textContent.trim() === '更换为填写的地址')
+  manualButton().click(); await settle()
+  assert.equal(confirm.mock.callCount(), 1)
+  assert.match(confirm.mock.calls[0].arguments[0], /没有剩余使用次数/)
+  assert.equal(shortWrites.length, 0)
+
+  // Confirming proceeds; server error surfaces exact response.data.message inline and via toast.
+  confirm.mock.mockImplementation(() => true)
+  manualButton().click(); await settle()
+  assert.equal(shortWrites.length, 1)
+  assert.deepEqual(shortWrites[0].payload, { kind: 'short', revision: 'r1', domainFormat: '*.example.test', address: 'https://aa.example.test' })
+  shortWrites[0].resolve({ status: 409, data: { message: '此短命令入口已被使用，请更换子域或路径' } }); await settle()
+  assert.match(state.authorizationError, /此短命令入口已被使用/)
+  assert.match(errors.at(-1), /此短命令入口已被使用/)
+
+  // Succeeding with 0 remaining uses warns instead of claiming the command is ready to copy.
+  manualButton().click(); await settle()
+  assert.equal(shortWrites.length, 2)
+  listFixture = [{ ...row('零次数短地址', normal.id), linkRevision: 'r2', agreementSigned: true, shortAuthorization: { ...exhausted, address: 'https://aa.example.test' } }]
+  shortWrites[1].resolve(okay(listFixture[0])); await settle()
+  assert.equal(state.shortAuthorizationRecord, null)
+  assert.match(warnings.at(-1), /剩余使用次数为 0/)
+})
+
+test('replacement_required short address with zero remaining uses warns without exposing settings shortcut, while unlimited does not warn', async t => {
+  const confirm = t.mock.method(window, 'confirm', () => false)
+  listFixture = [
+    { ...row('暂停零次', normal.id), id: 11, linkRevision: 'p1', agreementSigned: true, shortAuthorization: { status: 'replacement_required', address: '', usedCount: 2, maxUses: 2 } },
+    { ...row('不限次数', normal.id), id: 12, linkRevision: 'u1', agreementSigned: true, shortAuthorization: { status: 'active', address: 'https://u.example.test', usedCount: 5, maxUses: 0 } },
+  ]
+  const { state } = await open(normal, 'self')
+
+  state.openShortAuthorization(state.rows[0]); await settle()
+  assert.ok(document.querySelector('[data-script-replace-no-uses-alert]'))
+  assert.equal(document.querySelector('[data-script-switch-short-authorization]'), null)
+  const random = () => [...document.querySelectorAll('.ant-modal button')].find(b => b.textContent.trim() === '随机重新生成')
+  random().click(); await settle()
+  assert.equal(confirm.mock.callCount(), 1)
+  assert.equal(shortWrites.length, 0)
+  state.closeShortAuthorization(); await settle()
+
+  state.openShortAuthorization(state.rows[1], 'short', true); await settle()
+  assert.equal(document.querySelector('[data-script-replace-no-uses-alert]'), null)
+  random().click(); await settle()
+  assert.equal(confirm.mock.callCount(), 1, 'unlimited grant must not show zero-use confirm')
+  assert.equal(shortWrites.length, 1)
+  shortWrites[0].resolve(okay({})); await settle()
 })

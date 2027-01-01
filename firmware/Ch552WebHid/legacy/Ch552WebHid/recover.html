@@ -1,0 +1,2486 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CH552 固件恢复与验证</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e4547'/%3E%3Cpath d='M5 18h6l3-9 5 15 3-9h5' stroke='%2394efcf' stroke-width='2.5' fill='none' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f5f0;
+      --ink: #142f32;
+      --muted: #5e6d6d;
+      --edge: #dce1dc;
+      --teal: #006c62;
+      --mint: #98eed0;
+      --mono: "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+      --gap: 18px;
+      --pad: 26px;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+      font-size: 15px;
+      line-height: 1.55;
+      color: var(--ink);
+      background: var(--paper);
+      -webkit-font-smoothing: antialiased;
+    }
+    * { box-sizing: border-box; }
+    body, h1, h2, p, dl, dd, ol { margin: 0; }
+    h1, h2 { line-height: 1.3; font-weight: 650; }
+    h2 { font-size: 19px; }
+    button, input { margin: 0; color: inherit; font: inherit; }
+    button, summary, label, input { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    button { padding: 0; background: none; border: 0; }
+    button:disabled, input:disabled, label:has(input:disabled) { cursor: not-allowed; }
+    :focus-visible { outline: 3px solid #168cce; outline-offset: 4px; }
+    [hidden] { display: none !important; }
+    svg { display: block; flex: none; }
+    .icon {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .shell { width: min(1112px, 100% - 64px); margin-inline: auto; }
+    header { position: relative; padding-block: 25px 22px; }
+    .brand, .local, summary, .head, .badge, .reading, .label-row, .status-line, .clear, footer {
+      display: flex;
+      align-items: center;
+    }
+    .brand { gap: 13px; }
+    .mark { width: 40px; height: 40px; }
+    h1 { font-size: 24px; letter-spacing: -.025em; }
+    .protocol {
+      font: 600 14px/1.15 var(--mono);
+      border-left: 1px solid #c8d0cb;
+      padding-left: 14px;
+      color: var(--muted);
+    }
+    .local {
+      gap: 6px;
+      color: var(--muted);
+      font-size: 13px;
+      margin-left: auto;
+      margin-right: 160px;
+    }
+    .local .icon { color: var(--teal); width: 17px; }
+    summary {
+      position: absolute;
+      top: 26px;
+      right: 0;
+      min-height: 38px;
+      gap: 9px;
+      padding: 0 12px;
+      border: 1px solid #cdd5d0;
+      border-radius: 10px;
+      list-style: none;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary .chevron { width: 15px; }
+    summary:hover, details[open] summary { background: white; border-color: #95b2a7; }
+    details[open] .chevron { transform: rotate(180deg); }
+    .guide {
+      background: #fff;
+      border: 1px solid var(--edge);
+      border-radius: 14px;
+      padding: 19px var(--pad);
+      margin-top: 22px;
+      font-size: 14px;
+      line-height: 1.8;
+      overflow-wrap: anywhere;
+    }
+    .guide ol { margin-top: 6px; padding-left: 1.5em; }
+    .guide li::marker { color: var(--teal); font-weight: 650; }
+    .guide p { color: #854e14; font-weight: 600; }
+    code { font: 600 .98em var(--mono); color: var(--teal); }
+    main { display: grid; grid-template-columns: 39fr 61fr; gap: var(--gap); }
+    .panel {
+      min-width: 0;
+      border: 1px solid var(--edge);
+      border-radius: 18px;
+      background: white;
+      box-shadow: 0 2px 3px rgb(34 56 50 / 3%);
+    }
+    .device, .writer {
+      display: flex;
+      flex-direction: column;
+      padding: 24px var(--pad) var(--pad);
+    }
+    .head, .status-line { justify-content: space-between; gap: 12px; }
+    .device {
+      color: white;
+      background: linear-gradient(133deg, #103f43, #0b3035 75%);
+      border-color: #10393d;
+      isolation: isolate;
+      overflow: hidden;
+    }
+    .device :focus-visible { outline-color: #ffdc99; }
+    .badge {
+      font-size: 13px;
+      line-height: 1.45;
+      gap: 7px;
+      color: #cfdfdf;
+      background: rgb(255 255 255 / 8%);
+      padding: 5px 11px;
+      border-radius: 20px;
+    }
+    .badge::before, #pulse {
+      content: "";
+      flex: none;
+      width: 7px;
+      height: 7px;
+      background: #9cb6b7;
+      border-radius: 50%;
+    }
+    [data-state="online"] .badge { color: var(--mint); background: #164f4c; }
+    [data-state="online"] .badge::before { background: currentColor; }
+    [data-state="connecting"] .badge, [data-state="busy"] .badge { color: #ffe3a5; }
+    [data-state="error"] .badge { color: #ffc4b8; background: #593e3b; }
+    [data-state="connecting"] .badge::before, [data-state="busy"] .badge::before,
+    [data-state="error"] .badge::before { background: currentColor; }
+    .board {
+      flex: 1;
+      position: relative;
+      min-height: 138px;
+      margin-inline: calc(-1 * var(--pad));
+      background: radial-gradient(ellipse at center, #27635f 0, transparent 68%);
+    }
+    .board svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .traces { color: #66b5a9; }
+    [data-state="online"] .traces, [data-state="busy"] .traces { color: #9ff8cf; }
+    dl {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      row-gap: 17px;
+      margin: 4px 0 24px;
+    }
+    dl > div { min-width: 0; }
+    dl > div:nth-child(odd) { padding-right: 12px; }
+    dl > div:nth-child(even) { padding-left: 24px; border-left: 1px solid #34595d; }
+    dt { color: #b4cecd; font-size: 13px; }
+    .reading { gap: 9px; }
+    #pulse { display: inline-block; background-color: #577875; transition: background .09s, box-shadow .09s; }
+    #pulse.tick { background: var(--mint); box-shadow: 0 0 0 4px #74f7d031, 0 0 10px #74f7d03b; }
+    dd {
+      margin-top: 4px;
+      font: 600 21px/1.25 var(--mono);
+      color: #f5fcfa;
+      overflow-wrap: anywhere;
+    }
+    .action {
+      width: 100%;
+      min-height: 46px;
+      padding: 10px 16px;
+      background: var(--teal);
+      border-radius: 10px;
+      color: white;
+      font-weight: 650;
+    }
+    .action:enabled:hover { background: #00544e; }
+    .action:enabled:active { transform: translateY(1px); }
+    #connect { color: #0c3939; background: var(--mint); }
+    #connect:enabled:hover { background: #b2f7e0; }
+    [data-state="online"] #connect, [data-state="busy"] #connect {
+      color: #d9f9ed;
+      background: transparent;
+      box-shadow: inset 0 0 0 1px #608787;
+    }
+    [data-state="online"] #connect:enabled:hover { background: #215154; }
+    #connect:disabled { opacity: .65; }
+    #flash:disabled { color: #5a6e6b; background: #e4ebe8; }
+    .description { margin-top: 6px; color: var(--muted); font-size: 14px; }
+    .targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+    .option { position: relative; }
+    .option input, #supply {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--teal);
+      flex: none;
+    }
+    .option input { position: absolute; right: 16px; top: 17px; }
+    .option-body {
+      display: block;
+      background-color: #fff;
+      border: 1px solid #ced7d2;
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .option:hover input:enabled + .option-body { border-color: #4b9d8c; }
+    .option input:checked + .option-body {
+      border-color: #008577;
+      box-shadow: inset 0 0 0 1px #008577;
+      background: #effaf6;
+    }
+    .option input:focus-visible { outline: none; }
+    .option input:focus-visible + .option-body { outline: 3px solid #168cce; outline-offset: 3px; }
+    .option input:disabled + .option-body { opacity: .73; }
+    .label-row { gap: 10px; padding-right: 24px; font-size: 14px; font-weight: 600; }
+    .release {
+      padding: 3px 6px;
+      font: 700 14px/1.1 var(--mono);
+      color: #485d5b;
+      background: #edf0ed;
+      border-radius: 5px;
+    }
+    :checked + .option-body .release { color: var(--teal); background: #d0f0e3; }
+    .signal { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 16px; }
+    .interval { white-space: nowrap; font: 600 25px/1.1 var(--mono); }
+    .interval small { margin-left: 5px; color: var(--muted); font-size: 15px; font-weight: 500; }
+    .signal svg { width: min(48%, 116px); height: 27px; stroke: #879d98; fill: none; stroke-width: 2; }
+    .signal path { vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+    :checked + .option-body .signal svg { stroke: #008577; }
+    .supply {
+      display: flex;
+      gap: 11px;
+      align-items: flex-start;
+      padding: 13px 15px;
+      background: #fbf7ec;
+      color: #563f25;
+      border-radius: 10px;
+    }
+    #supply { margin-top: 2px; }
+    .supply strong { display: block; font-size: 14px; font-weight: 650; }
+    .supply small { display: block; margin-top: 2px; color: #775a36; font-size: 13px; }
+    .supply small, .supply strong, .description, footer { text-wrap: balance; }
+    .supply small span { display: inline-block; }
+    .progress-area { margin-top: auto; padding: 19px 0 20px; }
+    .status-line { font-size: 14px; }
+    #status { overflow-wrap: anywhere; }
+    [data-state="error"] #status { color: #a1281d; }
+    #percent { flex: none; font: 600 14px var(--mono); color: var(--teal); font-variant-numeric: tabular-nums; }
+    progress {
+      appearance: none;
+      display: block;
+      width: 100%;
+      height: 7px;
+      background: #e8edea;
+      overflow: hidden;
+      border: 0;
+      border-radius: 7px;
+      margin-top: 10px;
+      color: var(--teal);
+    }
+    progress::-webkit-progress-bar { background-color: #e8edea; }
+    progress::-webkit-progress-value { background: #008577; border-radius: 7px; }
+    progress::-moz-progress-bar { background: #008577; border-radius: 7px; }
+    .history { grid-column: 1 / -1; padding: 0 var(--pad); }
+    .history .head { padding-block: 10px; border-bottom: 1px solid #e6ebe7; }
+    .history h2 { font-size: 16px; }
+    .clear { gap: 6px; min-height: 32px; font-size: 13px; color: var(--muted); }
+    .clear:not(:disabled):hover { color: var(--teal); }
+    .clear .icon { width: 16px; }
+    #log {
+      margin: 12px 0;
+      padding: 0;
+      list-style: none;
+      font: 13px/25px var(--mono), "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+      height: 100px;
+      overflow: auto;
+      overflow-wrap: anywhere;
+      scroll-padding-block: 12px;
+      scrollbar-color: #b8c9c2 transparent;
+    }
+    #log:empty { display: grid; place-content: center; }
+    #log:empty::before { content: "连接设备后，这里会显示操作记录"; color: var(--muted); }
+    #log li::before { content: "›"; margin-right: 10px; font-weight: 700; color: var(--teal); }
+    footer { justify-content: center; margin: 18px auto 24px; font-size: 13px; line-height: 1.7; color: var(--muted); }
+    @media (min-width: 951px) and (min-height: 830px) {
+      :root { --gap: 22px; --pad: 30px; }
+      header { padding-block: 40px 28px; }
+      summary { top: 41px; }
+      .device, .writer { padding-top: 28px; }
+      .targets { margin: 22px 0; }
+      .option-body { padding-block: 18px; }
+      .option input { top: 21px; }
+      .supply { padding-block: 16px; }
+      .progress-area { padding-block: 25px; }
+      #log { height: 125px; }
+    }
+    @media (max-width: 950px) {
+      :root { --gap: 14px; --pad: 20px; }
+      .shell { width: calc(100% - 40px); }
+      .targets { gap: 10px; }
+      .option-body { padding-inline: 12px; }
+      .option input { right: 12px; }
+      .signal { gap: 6px; }
+      .signal svg { width: 42%; }
+      .label-row { gap: 6px; }
+      dl > div:nth-child(even) { padding-left: 16px; }
+    }
+    @media (max-width: 760px) {
+      .shell { width: min(560px, 100% - 28px); }
+      header { padding-block: 19px 16px; }
+      summary { top: 18px; min-height: 36px; gap: 5px; font-size: 13px; padding-inline: 10px; }
+      .local { display: none; }
+      .brand { gap: 10px; }
+      .mark { width: 34px; height: 34px; }
+      h1 { font-size: 21px; }
+      h2 { font-size: 17px; }
+      main { grid-template-columns: minmax(0, 1fr); }
+      .panel { border-radius: 15px; }
+      .device, .writer { padding-top: 18px; }
+      .board { min-height: 94px; }
+      dl { margin: 0 0 16px; row-gap: 11px; }
+      dd { margin-top: 1px; font-size: 18px; }
+      .supply { padding: 11px 12px; }
+      .progress-area { padding-block: 15px 17px; }
+      .targets { margin: 15px 0; }
+      .action { min-height: 45px; }
+      .guide { margin-top: 16px; font-size: 13px; }
+      footer { margin: 14px 6px 22px; }
+    }
+    @media (max-width: 480px) {
+      :root { --pad: 16px; }
+      .protocol { display: none; }
+      .description, .status-line { font-size: 13px; }
+      .label-row { font-size: 13px; padding-right: 18px; }
+      .option-body { padding: 12px 10px; }
+      .option input { top: 15px; right: 10px; width: 16px; height: 16px; }
+      .interval { font-size: 21px; }
+      .interval small { font-size: 13px; margin-left: 2px; }
+      .signal svg { width: 39%; height: 21px; }
+      .release { font-size: 13px; }
+    }
+    @media (max-width: 380px) {
+      .label-row { flex-direction: column; align-items: flex-start; }
+      .signal svg, summary > svg:first-child { display: none; }
+      .signal { margin-top: 6px; }
+      .mark { width: 28px; }
+      h1 { font-size: 18px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #pulse { transition: none; }
+    }
+    @media (forced-colors: active) {
+      .action, .badge { border: 1px solid ButtonText; }
+      .option input:checked + .option-body { outline: 2px solid Highlight; }
+      #pulse.tick { background: Highlight; }
+    }
+  </style>
+<style>
+.rc-nav {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: #fff;
+  border-bottom: 1px solid var(--edge);
+}
+.rc-bar, #recovery { width: min(1112px, 100% - 64px); margin-inline: auto; }
+.rc-bar, .rc-tabs, .rc-tabs button, .rc-local, #recovery .rc-heading,
+#recovery h2, #recovery .rc-device, #recovery .rc-identity, #recovery .rc-actions,
+#recovery .rc-cautions, #recovery .rc-cautions > div, #recovery .rc-status,
+#recovery button { display: flex; align-items: center; }
+.rc-bar { justify-content: space-between; }
+.rc-tabs { gap: 30px; }
+.rc-tabs button {
+  gap: 8px;
+  padding: 0 4px;
+  min-height: 52px;
+  position: relative;
+  font-weight: 600;
+  color: var(--muted);
+  outline-offset: -3px;
+}
+.rc-tabs [aria-selected="true"], .rc-tabs button:enabled:hover { color: var(--teal); }
+.rc-tabs [aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: currentColor;
+}
+.rc-tabs button:disabled { opacity: .65; }
+.rc-icon {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+.rc-local { color: var(--muted); font-size: 13px; gap: 7px; }
+.rc-local .rc-icon { width: 17px; color: var(--teal); }
+#recovery { --rc-gap: 16px; scroll-margin-top: 55px; }
+#recovery :focus { scroll-margin-top: 65px; }
+#recovery .rc-heading { margin: 23px 0 18px; gap: 13px; }
+#recovery .rc-heading p {
+  padding-left: 16px;
+  margin-left: 4px;
+  font-size: 14px;
+  color: var(--muted);
+  border-left: 1px solid #c7cecb;
+}
+#recovery .rc-cautions {
+  gap: 18px;
+  justify-content: space-evenly;
+  color: #714719;
+  background: #fff7e6;
+  border: 1px solid #eedfc0;
+  padding: 14px 18px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+#recovery .rc-cautions > div { gap: 9px; }
+#recovery .rc-heading p, #recovery .rc-cautions p, #recovery .rc-copy { text-wrap: balance; }
+#recovery .rc-cautions > div + div { border-left: 1px solid #e8d3ac; padding-left: 22px; }
+#recovery .rc-cautions .rc-icon { color: #9c5d14; }
+#recovery .rc-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 35fr) minmax(0, 65fr);
+  gap: var(--gap);
+  margin: var(--rc-gap) 0;
+}
+#recovery .rc-file, #recovery .rc-steps, #recovery .rc-feedback {
+  background: #fff;
+  border: 1px solid var(--edge);
+  box-shadow: 0 2px 3px rgb(34 56 50 / 3%);
+  border-radius: 18px;
+  padding: 22px var(--pad);
+}
+#recovery h2 { gap: 10px; }
+#recovery .rc-number {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 30px;
+  height: 26px;
+  font: 600 14px/1 var(--mono);
+  border-radius: 7px;
+  background: #e5f4ee;
+  color: var(--teal);
+}
+#recovery .rc-file {
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(133deg, #103f43, #0b3035 75%);
+  color: #fff;
+  border-color: #10393d;
+}
+#recovery .rc-file .rc-number { background: #255755; color: var(--mint); }
+#recovery .rc-image {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  margin: 13px 0 9px;
+  background: radial-gradient(ellipse at center, #26675f 0, transparent 72%);
+}
+#recovery .rc-image svg { width: 100%; height: auto; max-width: 342px; }
+#recovery .rc-filename { text-align: center; font: 600 17px/1.5 var(--mono); }
+#recovery button {
+  gap: 8px;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 600;
+  min-height: 39px;
+  padding: 7px 14px;
+  line-height: 1.5;
+  border: 1px solid #afc4bd;
+  border-radius: 9px;
+  color: var(--teal);
+}
+#recovery button:enabled:hover { background: #ebf7f3; border-color: var(--teal); }
+#recovery #saveHex {
+  min-height: 44px;
+  margin-top: 14px;
+  font-size: 15px;
+  background: var(--mint);
+  color: #0c3939;
+  border-color: transparent;
+}
+#recovery #saveHex:enabled:hover { background: #b2f7e0; }
+#recovery #saveHex:focus-visible { outline-color: #ffdc99; }
+#recovery #saveHex:disabled { opacity: .65; }
+#recovery .rc-digest { margin: 16px 0; font: 12px/1.5 var(--mono); color: #bcd5d0; }
+#recovery .rc-digest span { color: #99bcb9; }
+#recovery #hexDigest {
+  display: block;
+  margin-top: 4px;
+  font: inherit;
+  color: inherit;
+  max-width: 32ch;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+#recovery .rc-prepare {
+  padding-top: 14px;
+  border-top: 1px solid #34595d;
+  font-size: 14px;
+  color: #d6e7e4;
+  line-height: 1.7;
+}
+#recovery .rc-prepare strong { font-weight: 600; color: white; }
+#recovery .rc-steps { display: flex; flex-direction: column; justify-content: space-between; }
+#recovery .rc-copy, #recovery .rc-hint {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin-top: 9px;
+}
+#recovery .rc-copy + .rc-device { margin-top: 14px; }
+#recovery .rc-device {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: #f4f7f5;
+}
+#recovery .rc-device + .rc-device { margin-top: 8px; }
+#recovery .rc-device > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+#recovery .rc-identity { flex-wrap: wrap; gap: 3px 10px; font-size: 14px; font-weight: 600; }
+#recovery .rc-identity code { color: #4e6864; font: 13px/1.5 var(--mono); }
+#recovery #oldState, #recovery #ispState { font-size: 13px; color: var(--muted); }
+#recovery .rc-actions { gap: 9px; flex: none; }
+#recovery .rc-actions button { background: #fff; }
+#recovery #enterIsp:enabled, #recovery #goVerify:enabled {
+  background: var(--teal);
+  border-color: transparent;
+  color: white;
+}
+#recovery #enterIsp:enabled:hover, #recovery #goVerify:enabled:hover { background: #00544e; }
+#recovery button:disabled { background: #e3ebe7; border-color: transparent; color: #5b726f; }
+#recovery .rc-hint { margin-top: 11px; font-size: 13px; }
+#recovery .rc-last {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0 22px;
+  border-top: 1px solid var(--edge);
+  padding-top: 18px;
+  margin-top: 18px;
+}
+#recovery #goVerify { align-self: center; grid-area: 1 / 2 / 3; min-height: 43px; }
+#recovery .rc-feedback { position: relative; padding: 0; border-radius: 12px; }
+#recovery .rc-status {
+  min-height: 58px;
+  gap: 10px;
+  padding: 13px 146px 13px var(--pad);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+#recovery .rc-status .rc-icon { color: var(--teal); }
+#recovery .rc-status:has([data-tone="warn"]) .rc-icon,
+#recovery #rescueStatus[data-tone="warn"] { color: #a0381d; }
+#recovery #rescueStatus[data-tone="ok"] { color: #006455; }
+#recovery .rc-feedback:has([data-tone="warn"]) { border-color: #e1b896; background: #fff8ef; }
+#recovery .rc-feedback:has([data-tone="ok"]) { border-color: #acd8ca; background: #f0faf5; }
+#recovery .rc-history summary {
+  top: 10px;
+  right: 16px;
+  color: var(--teal);
+  font-size: 13px;
+  border-color: transparent;
+}
+#recovery .rc-history summary:hover { background: #ebf7f3; }
+#recovery .rc-history .rc-icon { width: 16px; }
+#recovery .rc-history[open] .rc-icon { transform: rotate(180deg); }
+#recovery #rescueLog {
+  list-style: none;
+  border-top: 1px solid var(--edge);
+  margin: 0 var(--pad);
+  padding: 12px 0;
+  max-height: 188px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font: 13px/1.9 var(--mono), "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+}
+#recovery #rescueLog li::before { content: "›"; font-weight: 700; color: var(--teal); margin-right: 10px; }
+#recovery #rescueLog:empty::before { content: "暂无操作记录"; color: var(--muted); }
+#recovery .rc-note {
+  margin: 16px 0 22px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--muted);
+  text-wrap: balance;
+}
+@media (min-width: 901px) and (max-height: 800px) {
+  #recovery { --rc-gap: 14px; }
+  #recovery .rc-heading { margin: 17px 0 14px; }
+  #recovery .rc-file, #recovery .rc-steps { padding-block: 19px; }
+  #recovery .rc-image svg { max-width: 278px; }
+  #recovery .rc-note { margin-block: 12px 16px; }
+}
+@media (min-width: 951px) and (min-height: 860px) {
+  #recovery { --rc-gap: 22px; }
+  #recovery .rc-heading { margin: 32px 0 24px; }
+  #recovery .rc-file, #recovery .rc-steps { padding-block: 27px; }
+  #recovery .rc-device { padding: 15px 18px; }
+  #recovery .rc-last { padding-top: 22px; margin-top: 22px; }
+  #recovery .rc-prepare { padding-top: 17px; }
+}
+@media (max-width: 1050px) {
+  .rc-bar, #recovery { width: calc(100% - 40px); }
+  #recovery .rc-cautions { font-size: 13px; }
+  #recovery .rc-device { padding: 11px; }
+  #recovery button { padding-inline: 10px; }
+  #recovery .rc-last { column-gap: 16px; }
+}
+@media (max-width: 900px) {
+  #recovery .rc-cautions { display: grid; grid-template-columns: 1fr 1.25fr; }
+  #recovery .rc-cautions > div { align-items: flex-start; }
+  #recovery .rc-heading p { max-width: 50%; }
+  #recovery .rc-device { flex-wrap: wrap; gap: 6px; }
+  #recovery .rc-device > div:first-child { width: 100%; }
+  #recovery .rc-actions { width: 100%; }
+  #recovery .rc-actions button { flex: 1; }
+  #recovery .rc-last { display: block; }
+  #recovery #goVerify { width: 100%; margin-top: 12px; }
+  #recovery .rc-layout { grid-template-columns: minmax(0, 38fr) minmax(0, 62fr); }
+  #recovery .rc-image { margin-block: 24px 20px; }
+  #recovery .rc-digest { font-size: 11.5px; }
+}
+@media (max-width: 760px) {
+  .rc-bar, #recovery { width: min(560px, 100% - 28px); }
+  .rc-tabs { width: 100%; gap: 12px; }
+  .rc-tabs button { flex: 1; justify-content: center; gap: 6px; min-height: 48px; font-size: 14px; }
+  .rc-local { display: none; }
+  #recovery { --rc-gap: 14px; }
+  #recovery .rc-heading { display: grid; grid-template-columns: auto 1fr; gap: 8px 10px; margin: 18px 0 13px; }
+  #recovery .rc-heading svg { width: 34px; height: 34px; }
+  #recovery .rc-heading p { grid-column: 1 / -1; max-width: none; font-size: 13px; padding: 0; margin: 0; border: 0; }
+  #recovery .rc-cautions { grid-template-columns: 1fr; gap: 8px; padding: 12px 14px; }
+  #recovery .rc-cautions > div + div { padding: 0; border: 0; }
+  #recovery .rc-layout { grid-template-columns: minmax(0, 1fr); }
+  #recovery .rc-file, #recovery .rc-steps { padding-block: 18px; border-radius: 15px; }
+  #recovery .rc-image { flex: none; margin: 8px 0; }
+  #recovery .rc-image svg { max-width: 235px; }
+  #recovery .rc-filename { font-size: 16px; }
+  #recovery .rc-digest { font-size: 12px; margin: 13px 0; }
+  #recovery .rc-prepare { padding-top: 11px; }
+  #recovery .rc-device { gap: 10px; }
+  #recovery .rc-identity { gap: 2px 8px; }
+  #recovery .rc-feedback { padding-inline: var(--pad); }
+  #recovery .rc-status { padding: 12px 0; align-items: flex-start; }
+  #recovery .rc-history { border-top: 1px solid var(--edge); }
+  #recovery .rc-history summary {
+    position: static;
+    justify-content: space-between;
+    padding: 0;
+    min-height: 44px;
+  }
+  #recovery #rescueLog { margin: 0; }
+  #recovery .rc-note { margin: 14px 5px 20px; text-align: left; }
+}
+@media (max-width: 360px) {
+  #recovery .rc-actions button { padding-inline: 5px; font-size: 13px; }
+  #recovery .rc-cautions { padding-inline: 10px; }
+  #recovery .rc-device { padding: 10px; }
+}
+@media (forced-colors: active) {
+  .rc-tabs [aria-selected="true"]::after { background: Highlight; }
+  #recovery button { border: 1px solid ButtonText; }
+}
+</style>
+</head>
+<body data-state="offline">
+  <nav class="rc-nav" aria-label="CH552 工具">
+    <div class="rc-bar">
+      <div class="rc-tabs" role="tablist" aria-label="设备操作">
+        <button type="button" id="tabRecover" role="tab" aria-controls="recovery" data-selected="true" aria-selected="true">
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 5v6h6M3 11a9 9 0 1 1 2 7M9 14h2l1.5-5 2 7 1-3H18"/>
+          </svg>
+          恢复旧设备
+        </button>
+        <button type="button" id="tabVerify" role="tab" aria-controls="workbench" data-selected="false" aria-selected="false">
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="5" width="14" height="14" rx="3"/>
+            <path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 12l2 2 4-4"/>
+          </svg>
+          验证新固件
+        </button>
+      </div>
+      <span class="rc-local">
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="13" rx="2"/>
+          <path d="M8 21h8m-4-4v4m-3-11 2 2 4-4"/>
+        </svg>
+        离线使用 · 桌面版 Chrome / Edge
+      </span>
+    </div>
+  </nav>
+  <div id="recovery" role="tabpanel" aria-labelledby="tabRecover">
+    <div class="rc-heading">
+      <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="11" fill="#0e4547"/>
+        <path d="M7 22h7l4-12 5 19 4-11h6" stroke="#98eed0" fill="none" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+      </svg>
+      <h1>CH552 设备恢复</h1>
+      <p>适配 <code>51d82fa6</code> 版旧设备。心跳固件会替换键盘应用，设备不再自动输入。</p>
+    </div>
+    <aside class="rc-cautions" aria-label="操作前确认">
+      <div>
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14 2 4 14h7l-1 8 10-12h-7Z"/>
+        </svg>
+        <p>请先核对芯片 <strong>VCC 实际为 5&nbsp;V</strong>。固定 3.3&nbsp;V 板严禁试写。</p>
+      </div>
+      <div>
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="2" y="5" width="20" height="14" rx="3"/>
+          <path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6"/>
+        </svg>
+        <p>旧固件插入时可能自动输入。<strong>优先按板卡说明用 BOOT 进入引导</strong>，避免反复插拔。</p>
+      </div>
+    </aside>
+    <div class="rc-layout">
+      <section class="rc-file" aria-labelledby="rc-file-title">
+        <h2 id="rc-file-title"><span class="rc-number">01</span>准备恢复固件</h2>
+        <div class="rc-image" aria-hidden="true">
+          <svg viewBox="0 0 308 96" width="308" height="96" xmlns="http://www.w3.org/2000/svg">
+            <g fill="none" stroke="#538a82" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">
+              <path d="M32 21h17l12 12h52M17 47h92M40 78h16l13-13h45M86 80h15l15-15h8"/>
+              <path d="M40 15h16l10 10h42M31 62h18l7-7h46M5 38h37l3 3h27" opacity=".65"/>
+              <circle cx="29" cy="21" r="2.8"/><circle cx="37" cy="78" r="2.8"/><circle cx="83" cy="80" r="2.8"/>
+              <circle cx="14" cy="47" r="2.8"/><circle cx="28" cy="62" r="2.8"/>
+              <path d="M189 39h25l17-17h37M193 66h31l14 14h40M200 57h41l11 11h12M257 37h30l9-9"/>
+              <circle cx="271" cy="22" r="2.8"/><circle cx="281" cy="80" r="2.8"/><circle cx="267" cy="68" r="2.8"/>
+              <path d="M218 49h14l9-17 10 30 7-13h34" stroke="#8decc9" stroke-width="2.25"/>
+              <circle cx="296" cy="49" r="3" stroke="#8decc9"/>
+            </g>
+            <rect x="104" y="20" width="98" height="58" rx="6" fill="#0b292e" stroke="#669a91"/>
+            <path d="M113 16h82M113 82h82" stroke="#90bead" stroke-width="7" stroke-dasharray="6 5"/>
+            <path d="M132 6h31l17 17v60a5 5 0 0 1-5 5h-43a5 5 0 0 1-5-5V11a5 5 0 0 1 5-5Z" fill="#d2f9ea" stroke="#fff" stroke-width="1.5"/>
+            <path d="M163 6v13q0 4 4 4h13" fill="#70bfa5" stroke="#4e9b88"/>
+            <path d="M137 69h33m-33 7h18" fill="none" stroke="#64a894" stroke-linecap="round" stroke-width="2"/>
+            <rect x="119" y="34" width="69" height="25" rx="5" fill="#087266" stroke="#83e2c3"/>
+            <text x="154" y="52" fill="white" font-family="Consolas, 'Liberation Mono', monospace" font-size="16" font-weight="700" text-anchor="middle" letter-spacing="2">HEX</text>
+          </svg>
+        </div>
+        <div class="rc-filename">Ch552WebHid.hex</div>
+        <button type="button" id="saveHex" disabled>
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+          保存 HEX 固件
+        </button>
+        <div class="rc-digest">
+          <span>SHA-256</span>
+          <code id="hexDigest">—</code>
+        </div>
+        <p class="rc-prepare">请先保留原固件。打开 <strong>WCHISPStudio</strong>，选择 CH552，将保存的 HEX 载入用户程序。保留原厂 ISP 和原有引导脚配置。</p>
+      </section>
+      <div class="rc-steps">
+        <section aria-labelledby="rc-boot-title">
+          <h2 id="rc-boot-title"><span class="rc-number">02</span>进入原厂 ISP</h2>
+          <p class="rc-copy">已用 BOOT 进入引导可跳到第 3 步。旧键盘已连接时，选择「CH55xduino」先只读检查再切换。</p>
+          <div class="rc-device">
+            <div>
+              <div class="rc-identity">旧设备 <code>HID 1209:C55D</code></div>
+              <span id="oldState">未检查</span>
+            </div>
+            <div class="rc-actions">
+              <button type="button" id="probeOld">选择并检查</button>
+              <button type="button" id="enterIsp" disabled>请求进入 ISP</button>
+            </div>
+          </div>
+          <div class="rc-device">
+            <div>
+              <div class="rc-identity">原厂引导 <code>4348:55E0 / 1A86:55E0</code></div>
+              <span id="ispState">未查看</span>
+            </div>
+            <div class="rc-actions">
+              <button type="button" id="checkIsp">仅查看引导设备（可选）</button>
+            </div>
+          </div>
+          <p class="rc-hint">查看时只读取设备标识，不打开 USB 连接。WinUSB 报代码 10 时，仅为引导设备恢复 WCH 官方驱动，保留应用模式的系统 HID 驱动。</p>
+        </section>
+        <section class="rc-last" aria-labelledby="rc-verify-title">
+          <h2 id="rc-verify-title"><span class="rc-number">03</span>写入并验证</h2>
+          <p class="rc-copy">用 WCHISPStudio 写入并校验，完成后关闭工具。让设备正常启动，回到本页连接新固件，首次应显示「维护模式」。</p>
+          <button type="button" id="goVerify">验证新固件
+            <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>
+          </button>
+        </section>
+      </div>
+    </div>
+    <div class="rc-feedback">
+      <div class="rc-status">
+        <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3h.01"/></svg>
+        <p id="rescueStatus" role="status" aria-live="polite" aria-atomic="true">请先保存 HEX 并准备好 WCHISPStudio，再进入引导模式，以免设备等候超时。</p>
+      </div>
+      <details class="rc-history">
+        <summary>
+          操作日志
+          <svg class="rc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <ol id="rescueLog" role="log" aria-label="恢复操作日志" tabindex="0"></ol>
+      </details>
+    </div>
+    <p class="rc-note">恢复后日常更新仅用 WebHID，设备不模拟按键或执行脚本。以后如需进入原厂 ISP，请按板卡说明使用 BOOT。</p>
+  </div>
+<div id="workbench" role="tabpanel" aria-labelledby="tabVerify" hidden>
+
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#0e4547"/>
+          <path d="M7 22h7l4-12 5 19 4-11h6" stroke="#98eed0" fill="none" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+        </svg>
+        <h1>CH552 烧录台</h1>
+        <span class="protocol">WebHID</span>
+        <span class="local">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3 4 6v6c0 4 4 7.5 8 9 4-1.5 8-5 8-9V6Z"/><path d="m8.5 12 2.5 2.5 5-5"/>
+          </svg>
+          烧录全程在本机完成
+        </span>
+      </div>
+      <details>
+        <summary>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 6C8.6 4 5.3 4 2 5v14c3.3-1 6.6-1 10 1 3.4-2 6.7-2 10-1V5c-3.3-1-6.6-1-10 1Zm0 0v14"/>
+          </svg>
+          首刷指南
+          <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="guide">
+          <p>仅适用于支持 5 V 且按 5 V 供电的 CH552 板卡。固定 3.3 V 的板卡请勿试写，切勿将 5 V 接入 3.3 V 电源轨。</p>
+          <ol>
+            <li>按板卡说明进入原厂 ISP。若引导设备 <code>4348:55E0</code> 或 <code>1A86:55E0</code> 使用 WinUSB 后出现代码 10，请为该引导设备恢复 WCH 原厂驱动，再用 WCHISPStudio 识别芯片。</li>
+            <li>确认所选芯片为 CH552，保留原厂 ISP。首刷会覆盖原应用，请先确认可恢复，再写入同目录的 <code>Ch552WebHid.hex</code> 并校验。</li>
+            <li>退出原厂工具，重新插拔并正常启动。应用设备 <code>1209:C55D</code> 使用 Windows 系统 HID 驱动，勿替换为 WinUSB。点击「连接设备」，选择 CH552 WebHID。</li>
+            <li>首次连接会显示「维护模式」。先烧录 v1，确认每秒增加一次心跳，再烧录 v2，确认每秒增加四次。重新插拔并连接，可检查版本是否保留。</li>
+            <li>芯片手册给出的程序区编程次数约为 200 次。即使复用已有代码，切换版本也需要更新提交记录，请避免频繁切换。</li>
+          </ol>
+        </div>
+      </details>
+    </header>
+    <main>
+      <section class="panel device" aria-labelledby="device-title">
+        <div class="head">
+          <h2 id="device-title">当前设备</h2>
+          <span class="badge" id="connection">未连接</span>
+        </div>
+        <div class="board" aria-hidden="true">
+          <svg viewBox="0 0 430 156" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="ceramic" x1="0" y1="0" x2=".85" y2="1">
+                <stop stop-color="#325356"/><stop offset=".5" stop-color="#203e42"/><stop offset="1" stop-color="#102f35"/>
+              </linearGradient>
+              <linearGradient id="pin-metal" x1="0" x2="0" y1="0" y2="1">
+                <stop stop-color="#618e8d"/><stop offset=".25" stop-color="#ecffed"/><stop offset=".5" stop-color="#85aaa8"/><stop offset=".75" stop-color="#4e7277"/><stop offset="1" stop-color="#b0ddcd"/>
+              </linearGradient>
+              <linearGradient id="mask-gradient">
+                <stop stop-color="black"/><stop offset=".23" stop-color="white"/><stop offset=".77" stop-color="white"/><stop offset="1" stop-color="black"/>
+              </linearGradient>
+              <mask id="mask-traces"><rect width="430" height="156" fill="url(#mask-gradient)"/></mask>
+              <pattern id="dots" width="15" height="15" patternUnits="userSpaceOnUse">
+                <circle cx="5" cy="3" r=".8" fill="#8ae1cc" opacity=".36"/>
+              </pattern>
+              <g id="branch" stroke="currentColor" fill="none" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round">
+                <path opacity=".6" d="M155 33v-7h-28l-20 20H-2M172 33v-8l-11-11h-47L89 39H42M189 33v-7L175 12h-7M206 33V9"/>
+                <path opacity=".45" d="M135 52h-19l-21 21H12M133 62h-12l-25 25H72m-7 0H48L22 113H-2M134 78h-10l-24 24H52m81-12-22 22H80l-33 33H15"/>
+                <path stroke-width="2" d="M155 123v7h-27l-10-10H92l-14 14H61M172 123v8l-13 13h-24M189 123v10l-11 11M206 123v20" opacity=".7"/>
+                <circle cx="206" cy="7" r="2.4"/><circle cx="42" cy="39" r="2.5"/><circle cx="68.5" cy="87" r="3" stroke-width="1.8"/>
+                <circle cx="58" cy="134" r="3"/><circle cx="178" cy="144" r="2.5"/><circle cx="206" cy="146" r="2.5"/>
+                <path d="M138 104h-8l-9 9H85l-12 12H42" stroke-width="2" opacity=".9"/>
+                <circle cx="42" cy="125" r="2.5" fill="currentColor"/>
+              </g>
+              <g id="pins" fill="url(#pin-metal)" stroke="#bdd9cc" stroke-width=".5">
+                <rect width="9" height="18" x="151" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="168" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="185" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="202" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="219" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="236" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="253" y="31" rx="1.5"/>
+                <rect width="9" height="18" x="270" y="31" rx="1.5"/>
+              </g>
+            </defs>
+            <g mask="url(#mask-traces)">
+              <rect x="0" y="12" width="430" height="130" fill="url(#dots)"/>
+              <g class="traces">
+                <use href="#branch"/>
+                <use href="#branch" transform="rotate(180 215 78)"/>
+              </g>
+            </g>
+            <rect x="137" y="47" width="156" height="73" rx="9" fill="#041d22" opacity=".5"/>
+            <use href="#pins"/><use href="#pins" transform="rotate(180 215 78)"/>
+            <rect x="138" y="43" width="154" height="71" rx="7" fill="#071f24" stroke="#60887f" stroke-width="1"/>
+            <rect x="140" y="42" width="150" height="67" rx="6" fill="url(#ceramic)" stroke="#75a699"/>
+            <path d="M145 45h140" stroke="#b2e3cf" stroke-linecap="round" opacity=".32"/>
+            <circle cx="151" cy="53" r="3" fill="#0c292d" stroke="#769d94" stroke-width=".7"/>
+            <g fill="none" stroke="#83cdb7" stroke-width="1" opacity=".75">
+              <path d="M131 48v-8a5 5 0 0 1 5-5h7m144 0h7a5 5 0 0 1 5 5v8M131 108v8a5 5 0 0 0 5 5h7m144 0h7a5 5 0 0 0 5-5v-8"/>
+            </g>
+            <text x="215" y="84" fill="#d7eee6" font-family="Consolas, 'Liberation Mono', monospace" font-weight="bold" font-size="25" text-anchor="middle" letter-spacing="2">CH552</text>
+          </svg>
+        </div>
+        <dl>
+          <div><dt>应用版本</dt><dd id="version">—</dd></div>
+          <div><dt>当前分区</dt><dd id="slot">—</dd></div>
+          <div><dt class="reading">心跳计数<span id="pulse" aria-hidden="true"></span></dt><dd id="beat">—</dd></div>
+          <div><dt>心跳周期</dt><dd id="period">—</dd></div>
+        </dl>
+        <button class="action" type="button" id="connect">连接设备</button>
+      </section>
+      <section class="panel writer" aria-labelledby="writer-title">
+        <h2 id="writer-title">选择心跳应用</h2>
+        <p class="description">先烧录 v1，再切换到 v2。设备会返回版本和心跳。</p>
+        <div class="targets" role="radiogroup" aria-labelledby="writer-title">
+          <label class="option">
+            <input id="v1" type="radio" name="target" value="1" checked>
+            <span class="option-body">
+              <span class="label-row"><span class="release">v1</span>标准心跳</span>
+              <span class="signal">
+                <span class="interval">1<small> s</small></span>
+                <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M2 22h27V6h31v16h58"/>
+                </svg>
+              </span>
+            </span>
+          </label>
+          <label class="option">
+            <input id="v2" type="radio" name="target" value="2">
+            <span class="option-body">
+              <span class="label-row"><span class="release">v2</span>快速心跳</span>
+              <span class="signal">
+                <span class="interval">250<small> ms</small></span>
+                <svg viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M2 22h10V6h9v16h20V6h9v16h20V6h9v16h20V6h9v16h10"/>
+                </svg>
+              </span>
+            </span>
+          </label>
+        </div>
+        <label class="supply">
+          <input type="checkbox" id="supply" aria-describedby="power-note">
+          <span>
+            <strong>我已确认 CH552 的 VCC 正在使用 5&nbsp;V 供电</strong>
+            <small id="power-note"><span>固定 3.3&nbsp;V 的板卡请勿写入。</span><span>切勿将 5&nbsp;V 接入 3.3&nbsp;V 电源轨。</span></small>
+          </span>
+        </label>
+        <div class="progress-area">
+          <div class="status-line">
+            <p id="status" role="status" aria-live="polite" aria-atomic="true">请先连接设备。新板请看首刷指南。</p>
+            <span id="percent" aria-hidden="true">0%</span>
+          </div>
+          <progress id="progress" aria-label="烧录进度" max="100" value="0"></progress>
+        </div>
+        <button class="action" type="button" id="flash" disabled>开始烧录</button>
+      </section>
+      <section class="panel history" aria-labelledby="log-title">
+        <div class="head">
+          <h2 id="log-title">操作日志</h2>
+          <button id="clear" type="button" class="clear" aria-label="清空操作日志">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 6h18M9 6V3h6v3M5.5 6l1 15h11l1-15M10 10v7m4-7v7"/>
+            </svg>
+            清空
+          </button>
+        </div>
+        <ol id="log" role="log" aria-labelledby="log-title" tabindex="0"></ol>
+      </section>
+    </main>
+    <footer>请使用桌面版 Chrome 或 Edge。若直接打开文件无法连接，请通过 HTTPS 或 localhost 打开本页。</footer>
+  </div>
+</div>
+  <script>'use strict'
+;(() => {
+  const images = {"1":{"data":[174,130,175,131,190,255,7,191,255,4,144,0,1,34,190,254,7,191,255,4,144,3,232,34,195,238,148,232,239,148,3,64,4,144,0,1,34,144,0,0,34,255],"crc":32481},"2":{"data":[174,130,175,131,190,255,7,191,255,4,144,0,2,34,190,254,7,191,255,4,144,0,250,34,195,238,148,250,239,148,0,64,4,144,0,1,34,144,0,0,34,255],"crc":3330}}
+  const [INFO, BEGIN, DATA, COMMIT, CANCEL] = [1, 2, 3, 4, 5]
+  const filter = { vendorId: 0x1209, productId: 0xc55d, usagePage: 0xff52, usage: 1 }
+  const messages = [
+    '', '设备拒绝了损坏的报告', '不支持该应用版本', '另一个写入会话尚未结束，请等待 10 秒',
+    '传输顺序错误或会话已超时', '应用内容与固件不匹配', '芯片写入或读回校验失败',
+    '尚未确认芯片使用 5 V 供电', '芯片型号不符', '当前已运行此版本'
+  ]
+  const $ = id => document.getElementById(id)
+  const target = () => $('v1').checked ? 1 : 2
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const random16 = () => crypto.getRandomValues(new Uint16Array(1))[0] || 1
+  let current = null
+  let sequence = random16()
+  let pulseTimer
+
+  function log(text) {
+    const li = document.createElement('li')
+    li.textContent = new Date().toTimeString().slice(0, 8) + '  ' + text
+    const list = $('log')
+    list.append(li)
+    if (list.children.length > 60) list.firstElementChild.remove()
+    list.scrollTop = list.scrollHeight
+  }
+
+  function progress(value, text) {
+    $('status').textContent = text
+    $('progress').value = value
+    $('percent').textContent = value + '%'
+  }
+
+  function controls() {
+    const state = document.body.dataset.state
+    const busy = state === 'busy'
+    const ready = state === 'online'
+    const same = current?.info?.version === target()
+    $('connect').disabled = busy || state === 'connecting'
+    $('connect').textContent = ready || busy ? '断开连接' : state === 'connecting' ? '正在连接…' :
+      state === 'error' ? '重新连接' : '连接设备'
+    $('supply').disabled = !ready
+    $('v1').disabled = $('v2').disabled = busy
+    $('flash').disabled = !ready || same || Boolean(current?.info?.target) || !$('supply').checked
+    $('flash').textContent = busy ? '正在烧录…' : same ? '已是当前版本' : '烧录 v' + target()
+  }
+
+  function state(value) {
+    document.body.dataset.state = value
+    $('connection').textContent = {
+      offline: '未连接', connecting: '连接中', online: '已连接', busy: '烧录中', error: '连接已关闭'
+    }[value]
+    controls()
+  }
+
+  function readings(session, info) {
+    if (current !== session) return
+    const last = session.info
+    session.info = info
+    $('version').textContent = info.version ? 'v' + info.version : '维护模式'
+    $('slot').textContent = ['—', 'A', 'B'][info.slot]
+    $('beat').textContent = info.version ? String(info.beats) : '—'
+    $('period').textContent = info.version ? info.period + ' ms' : '—'
+    if (last?.version === info.version && last.beats !== info.beats) {
+      clearTimeout(pulseTimer)
+      $('pulse').classList.add('tick')
+      pulseTimer = setTimeout(() => $('pulse').classList.remove('tick'), 125)
+    }
+    controls()
+  }
+
+  function close(session, reason, failed = true) {
+    if (session !== current) return
+    current = null
+    clearTimeout(session.timer)
+    session.cancel?.(new Error(reason))
+    const device = session.device
+    if (device?.opened) device.close().catch(() => {})
+    $('supply').checked = false
+    for (const key of ['version', 'slot', 'beat', 'period']) $(key).textContent = '—'
+    $('pulse').classList.remove('tick')
+    state(failed ? 'error' : 'offline')
+    progress(0, reason)
+    log(reason)
+  }
+
+  function crc16(bytes) {
+    let crc = 0xffff
+    for (const byte of bytes) {
+      crc ^= byte << 8
+      for (let i = 0; i < 8; ++i)
+        crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 0xffff
+    }
+    return crc
+  }
+
+  function decode(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const word = offset => view.getUint16(offset, true)
+    if (bytes[0] !== 85 || bytes[1] !== 82 || bytes[2] !== 1 ||
+        word(30) !== crc16(bytes.subarray(0, 30))) throw new Error('应答格式或校验错误')
+    if (bytes[6]) throw new Error(messages[bytes[6]] || '设备拒绝了请求')
+    if (bytes[23] !== 0x52 || word(26) !== images[1].crc || word(28) !== images[2].crc)
+      throw new Error('设备或应用目录不匹配，请使用同一套 HEX 和 HTML')
+    const version = bytes[7]
+    const slot = bytes[8]
+    const period = word(18)
+    if (version > 2 || slot > 2 || bytes[9] > 2 || Boolean(version) !== Boolean(slot) ||
+        period !== [0, 1000, 250][version] || word(20) !== (images[version]?.crc || 0) ||
+        word(24) !== (images[version]?.data.length || 0)) throw new Error('设备运行信息与镜像不符')
+    return { version, slot, period, target: bytes[9], received: word(10),
+      generation: word(12), beats: view.getUint32(14, true), words: bytes[22] }
+  }
+
+  // One in-flight command per device. Install the listener before sending to catch fast replies.
+  function exchange(session, op, version = 0, token = 0, offset = 0, data = []) {
+    if (current !== session || !session.device.opened) return Promise.reject(new Error('设备已断开'))
+    if (session.cancel) return Promise.reject(new Error('设备正忙'))
+    const device = session.device
+    const frame = new Uint8Array(32)
+    const view = new DataView(frame.buffer)
+    const put = (at, value) => view.setUint16(at, value, true)
+    frame.set([85, 82, 1, op])
+    put(4, ++sequence)
+    frame[6] = version
+    frame[7] = op === BEGIN ? 5 : data.length
+    put(8, offset)
+    put(10, token)
+    frame.set(data, 12)
+    if (op === BEGIN) put(28, images[version].crc)
+    put(30, crc16(frame.subarray(0, 30)))
+    return new Promise((resolve, reject) => {
+      function finish(err, value) {
+        if (session.cancel !== finish) return
+        clearTimeout(timeout)
+        session.cancel = null
+        device.removeEventListener('inputreport', receive)
+        if (err) reject(err)
+        else resolve(value)
+      }
+      function receive(e) {
+        if (e.reportId !== 0 || e.data.byteLength !== 32) return
+        const bytes = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength)
+        if (bytes[3] !== (op | 128) || bytes[4] !== frame[4] || bytes[5] !== frame[5]) return
+        try { finish(null, decode(bytes)) } catch (err) { finish(err) }
+      }
+      session.cancel = finish
+      const timeout = setTimeout(() => finish(new Error('应答超时，请重新连接并核对设备版本')),
+        op === COMMIT ? 8000 : 2000)
+      device.addEventListener('inputreport', receive)
+      device.sendReport(0, frame).catch(() => finish(new Error('HID 发送失败，请检查连接和设备占用')))
+    })
+  }
+
+  function poll(session) {
+    if (current !== session || session.busy) return
+    session.timer = setTimeout(async () => {
+      if (current !== session || session.busy) return
+      try {
+        session.poll = exchange(session, INFO)
+        const info = await session.poll
+        if (current !== session) return
+        if (!session.busy && session.info.target !== info.target) {
+          progress(0, info.target ? '设备有其他传输，请等待会话结束。' : '设备已就绪。')
+        }
+        readings(session, info)
+        poll(session)
+      } catch (err) { close(session, err.message) }
+      finally { session.poll = null }
+    }, 160)
+  }
+
+  async function connect() {
+    if (current) return close(current, '已断开连接。', false)
+    const session = {}
+    current = session
+    state('connecting')
+    progress(0, '请选择 CH552 WebHID 设备。')
+    try {
+      const devices = await navigator.hid.requestDevice({ filters: [filter] })
+      if (current !== session) return
+      if (!devices.length) return close(session, '未选择设备。', false)
+      const [device] = devices
+      if (devices.length !== 1 || device.vendorId !== filter.vendorId ||
+          device.productId !== filter.productId || !device.collections.some(
+            c => c.usagePage === filter.usagePage && c.usage === filter.usage))
+        throw new Error('请选择一个已安装配套固件的 CH552 WebHID 设备')
+      session.device = device
+      if (!device.opened) await device.open()
+      if (current !== session) return device.close().catch(() => {})
+      const info = await exchange(session, INFO)
+      if (current !== session) return
+      readings(session, info)
+      state('online')
+      const label = info.target ? '设备有其他传输，闲置 10 秒后可重试' :
+        info.version ? '设备正在运行 v' + info.version : '已进入维护模式，可以安装首个应用'
+      progress(0, label + '。')
+      log('已连接 CH552 WebHID。' + label + '。')
+      poll(session)
+    } catch (err) {
+      if (err.name === 'NotFoundError') close(session, '未选择设备。', false)
+      else close(session, err.name === 'Error' ? err.message : '无法打开 HID，请关闭占用设备的程序并检查首刷固件。')
+    }
+  }
+
+  async function flash() {
+    const session = current
+    const id = target()
+    if (!session?.info || session.info.target || session.busy ||
+        !$('supply').checked || session.info.version === id) return
+    session.busy = true
+    clearTimeout(session.timer)
+    state('busy')
+    const token = random16()
+    const image = images[id]
+    let started = false
+    let committing = false
+    try {
+      await session.poll
+      const before = await exchange(session, INFO)
+      if (before.version === id) throw new Error('该版本已经在运行，请重新连接')
+      if (crc16(image.data) !== image.crc) throw new Error('内置镜像已损坏')
+      if (session !== current) return
+      progress(5, '正在准备 v' + id + '…')
+      log('准备安装 v' + id + '，镜像 ' + image.data.length + ' 字节。')
+      await exchange(session, BEGIN, id, token, image.data.length)
+      started = true
+      for (let i = 0; i < image.data.length; i += 16) {
+        const part = image.data.slice(i, i + 16)
+        const ack = await exchange(session, DATA, id, token, i, part)
+        if (ack.target !== id || ack.received !== i + part.length) throw new Error('设备接收长度异常')
+        progress(10 + Math.round(50 * ack.received / image.data.length), '正在传输应用…')
+      }
+      progress(65, '正在写入并读回校验，请勿拔出设备。')
+      committing = true
+      const installed = await exchange(session, COMMIT, id, token)
+      if (installed.version !== id || installed.slot === before.slot ||
+          installed.generation !== ((before.generation + 1) & 65535)) throw new Error('提交信息与预期不一致')
+      readings(session, installed)
+      progress(90, '已读回校验，正在确认新版本心跳…')
+      log(installed.words ? '程序区已写入 ' + installed.words * 2 + ' 字节并校验。' :
+        '备用分区已有相同代码，已校验并切换，未重写应用代码。')
+      const deadline = Date.now() + installed.period + 2500
+      while (Date.now() < deadline) {
+        await wait(150)
+        const info = await exchange(session, INFO)
+        if (info.version !== id || info.generation !== installed.generation ||
+            info.slot !== installed.slot) throw new Error('运行版本发生变化')
+        readings(session, info)
+        if (info.beats === installed.beats) continue
+        if (current !== session) return
+        const message = 'v' + id + ' 已运行，设备心跳已确认。'
+        progress(100, message)
+        log(message)
+        return
+      }
+      throw new Error('未检测到新版本心跳')
+    } catch (err) {
+      if (started && !committing && current === session)
+        await exchange(session, CANCEL, id, token).catch(() => {})
+      const hint = committing && !err.message.includes('重新连接') ? '。请重新连接核对实际版本。' : ''
+      close(session, err.message + hint)
+    } finally {
+      if (current === session) {
+        session.busy = false
+        $('supply').checked = false
+        state('online')
+        poll(session)
+      }
+    }
+  }
+
+  $('connect').addEventListener('click', connect)
+  $('flash').addEventListener('click', flash)
+  $('clear').addEventListener('click', () => $('log').replaceChildren())
+  $('supply').addEventListener('change', controls)
+  for (const id of ['v1', 'v2']) $(id).addEventListener('change', () => {
+    controls()
+    if (current?.info && !current.info.target && !current.busy) progress(0, current.info.version === target()
+      ? '当前版本相同，无需重复写入。' : '请确认芯片供电后开始烧录。')
+  })
+  addEventListener('pagehide', () => {
+    if (current) close(current, '连接已关闭。', false)
+  })
+  $('supply').checked = false
+  state('offline')
+  if (!window.isSecureContext || !navigator.hid?.requestDevice) {
+    const reason = !window.isSecureContext ? '请使用 HTTPS 或 localhost 打开本页。' :
+      '此浏览器不支持 WebHID，请使用桌面版 Chrome 或 Edge。'
+    progress(0, reason)
+    $('connect').disabled = true
+    log(reason)
+  } else {
+    navigator.hid.addEventListener('disconnect', e => {
+      if (current?.device === e.device)
+        close(current, '设备已断开，请重新连接核对实际版本。')
+    })
+  }
+})()
+</script>
+<script type="text/plain" id="embeddedHex" data-sha256="875858634c933d9b9aab8693f001541d02a93d15d689655cda13de47e3211fae">:1000000002006B02172FFFFFFFFFFF021838FFFFF0
+:10001000FFFFFF021782FFFFFFFFFF32FFFFFFFF1F
+:10002000FFFFFF021697FFFFFFFFFF021A18FFFFF7
+:10003000FFFFFF32FFFFFFFFFFFFFF0217D5FFFFAC
+:10004000FFFFFF021658FFFFFFFFFF32FFFFFFFF1A
+:10005000FFFFFF0216E3FFFFFFFFFF32FFFFFFFF7F
+:10006000FFFFFF021A16021829E47375812D121B77
+:10007000AEE58260030200667910E94400601B7AF5
+:1000800001901D65780F75A002E493F2A308B800F3
+:100090000205A0D9F4DAF275A0FFE478FFF6D8FDE6
+:1000A0007800E84400600A799475A000E4F309D868
+:1000B000FC787BE84401600C7902900094E4F0A3A2
+:1000C000D8FCD9FA7808E4F608F608F608F6780CB1
+:1000D0007600C204C205020066FF1218B81204E9D5
+:1000E0000215191218B8AC82AD83C005C0041215F0
+:1000F00053E582D004D0056010900094E4F0C00570
+:10010000C0041204D9D004D0058C828D83C005C0F0
+:10011000041205A712154CE582D004D00570012207
+:10012000900094E0701F900095C005C004121568FF
+:10013000E582D004D005600D8C828D83120C9690E0
+:1001400000947401F0900094E0600F9000951215F7
+:10015000D8E5826005900094E4F022FFD310AF014F
+:10016000C3C0D0AF83E58290014AF0EFA3F075A140
+:100170005575A1AA43B10875A10090014AE0FEA3FC
+:10018000E0FF8E848F85900148E0FEA3E0FF8E8E15
+:100190008F8F90014CE586F0E030E60975869A90E5
+:1001A000014CE586F075A15575A1AA53B1F375A16F
+:1001B0000090014CE05442FFE4BF400104F582D0BE
+:1001C000D092AF22AF83E58290014DF0EFA3F09083
+:1001D0000138E0FEA3E0FFBE0012BF300F90014DDA
+:1001E000E0FEA3E0FF8E828F8302300090014DE09D
+:1001F000FEA3E0FF8E828F83023400AF83E58290FE
+:10020000014FF0EFA3F090014FE0FEA3E0FF8E82DC
+:100210008F83E493FD0EBE00010F8E828F83E493E3
+:10022000FEE4FFFCED4207EC42068F828E832275CE
+:10023000822A22E582900151F0E0FFBF01067EE1B3
+:100240007F7E80047E027F0D8E828F8322E58290E6
+:100250000153F0E0FFBF010B900152E0901C9F930F
+:10026000FF800A900152E0FE901CC993FF8F82220A
+:10027000AF83E582900154F0EFA3F0900154E0FECB
+:10028000A3E0FF74FE2EFC74033FFD8C828D83C0BF
+:1002900007C0061201FBAC82AD83D006D007BCA517
+:1002A0004FBD514C74F82EFC74033FFD8C828D833E
+:1002B000C007C0061201FBAC82AD83D006D0077424
+:1002C000FA2EFA74033FFB8A828B83C007C006C0F4
+:1002D00005C0041201FBAA82AB83D004D005D0066E
+:1002E000D007EA6204EB6205BCFF05BDFF02800493
+:1002F0007582002274FC2EFE74033FFF8E828F8372
+:10030000E493FFBF01028003BF0223900154E0FD8C
+:10031000A3E0FE8D038E0474FD2BFB74033CFC8B69
+:10032000828C83E493FCEF6204BCFF02800475823C
+:1003300000227C008F82C007C006C005C0041202E4
+:100340002FAB82D004D005D006D007C3EC9B50421F
+:100350008C027B008D008E01EA28F8EB39F9888247
+:100360008983E493FB900152ECF08F82C007C006B2
+:10037000C005C004C00312024DAA82D003D004D02D
+:1003800005D006D007EBB502028004758200220C6E
+:1003900080A28F8222AF83E58290015AF0EFA3F012
+:1003A00090015AE0FEA3E0FFBE0005BF30028006C8
+:1003B000BE0039BF343690015AE0FEA3E0FF900141
+:1003C00038E0FCA3E0FDEEB50406EFB50502801CA5
+:1003D000900156E0FCA3E0FD8C028D0374FC2B40E1
+:1003E0000BEC20E0077452B5A10280047582002254
+:1003F000EC2EFEED3FFF8E828F83C007C0061201F8
+:10040000FBAC82AD83D006D007900158E0FAA3E0A0
+:10041000FBECB50208EDB50304758201229001489A
+:10042000EAF0EBA3F08E828F83C007C006C003C042
+:100430000212015CE582D002D003D006D00770031F
+:10044000F582228E828F83C003C0021201FBAE822E
+:10045000AF83D002D003EEB50208EFB503047401F8
+:100460008001E4F58222AF83E58290015EF0EFA384
+:10047000F090015EE0FEA3E0FF900138EEF0EFA304
+:10048000F074F82EFE74033FFF8E828F831201FBFF
+:10049000E5828583F090013AF0E5F0A3F090FFFF4C
+:1004A0001201C4AE82900135EEF090FFFE1201C43D
+:1004B000E5828583F090013CF0E5F0A3F090015CCB
+:1004C000E0FEA3E0FF90013EEEF0EFA3F0900144C8
+:1004D000E4F0A3F0A3F0A3F022900136E4F0900141
+:1004E00037F0900140F0A3F022AF83E582900160E5
+:1004F000F0EFA3F01204D9900135E4F090013CF044
+:10050000A3F090013AF0A3F0900138F0A3F090012D
+:1005100060E0FEA3E0FF90013EEEF0EFA3F090015B
+:1005200044E4F0A3F0A3F0A3F07452B5A10280015B
+:1005300022903000120270AF82903400C007120285
+:1005400070E582D0076046EF602D9037F8C0071243
+:1005500001FBAD82AE839033F8C006C0051201FBEB
+:10056000AB82AC83D005D006D007EDC39BFDEE9CDB
+:10057000FEBD0119BE0016900160E0FDA3E0FE90F3
+:10058000015CEDF0EEA3F0903400020466EF60161B
+:10059000900160E0FEA3E0FF90015CEEF0EFA3F0BD
+:1005A00090300002046622AF83E582900162F0EF92
+:1005B000A3F090013EE0FEA3E0FF900162E0FCA307
+:1005C000E0FD900164ECC39EF0ED9FA3F090013636
+:1005D000E0601B900142E0FEA3E0FFECC39EFCED57
+:1005E0009FFDC3EC9410ED942740031204D99001B1
+:1005F00038E0F5F0A3E045F06048900164E0FEA328
+:10060000E0FF8E828F831201C4E5828583F045F07E
+:100610006030900144E02401F0A3E03400F0A3E056
+:100620003400F0A3E03400F090013CE0FEA3E0FFD2
+:1006300090013EE0FCA3E0FD90013EEE2CF0EF3D8A
+:10064000A3F022AF83E582900167F0EFA3F0900161
+:1006500038E0FEA3E0FFBE0009BF30067E007F3415
+:1006600080047E007F3090013AE0FCA3E0FD0CBCEA
+:1006700000010D900169ECF0EDA3F0900136E0F57A
+:1006800082C007C00612022FAD82D006D0079001AB
+:1006900037E0FCB505028004758204227D009001DC
+:1006A00037E0FCC3ED9C503AED24B5F582E434000C
+:1006B000F583E0FC900136E0FB900152EDF08B8277
+:1006C000C007C006C005C00412024DAB82D004D0E2
+:1006D00005D006D007ECB503028004758205220D13
+:1006E00080BC90015674FEF07403A3F0900158E4AE
+:1006F000F0A3F08E828F83C007C006120395E582B7
+:10070000D006D00770047582062290016BE4F09049
+:10071000016BE0FD900137E0FCC3ED9C4003020754
+:10072000B8ED24B5F582E43400F583E0FC8D027B5E
+:100730000074012AF8E43BF9E824B5F582E93400B5
+:10074000F583E0F97800C0057D00E84CF510E94D2F
+:10075000F5118E048F05EA2CFCEB3DFD8C828D8318
+:10076000C007C0061201FBAC82AD83D006D007ECF7
+:10077000B51008EDB51104D0058032D005900156B2
+:10078000EDF0E4A3F0900158E510F0E511A3F08E30
+:10079000828F83C007C006120395E582D006D0077A
+:1007A000700475820622900166E02401F090016BCE
+:1007B000E0FD2402F002070F900169E0FCA3E0FDD8
+:1007C00090015674F8F07403A3F0900158ECF0ED2A
+:1007D000A3F08E828F83C007C006C005C004120339
+:1007E00095E582D004D005D006D0076061ECF4FC1A
+:1007F000EDF4FD90015674FAF07403A3F0900158E3
+:10080000ECF0EDA3F08E828F83C007C00612039533
+:10081000E582D006D0076036900136E0FD74FF6DAA
+:10082000FBE4FCFAED4204EA420390015674FCF04A
+:10083000F4A3F0900158ECF0EBA3F08E828F83C00C
+:1008400007C006120395E582D006D00770047582B2
+:1008500006227D00900137E0FCC3ED9C50438D03E0
+:100860007C008E018F02EB29F9EC3AFA89828A83A7
+:10087000E493FC900136E0FB900152EDF08B82C0D6
+:1008800007C006C005C00412024DAB82D004D005DB
+:10089000D006D007ECB503028004758206220D80D5
+:1008A000B390015674FEF07403A3F090015874A540
+:1008B000F07451A3F08E828F83C007C00612039597
+:1008C000E582D006D007601C8E828F83C007C006E9
+:1008D000120270AD82D006D007900136E0FCEDB573
+:1008E0000402800475820622900167E0FCA3E0FD0B
+:1008F00090015CECF0EDA3F08E828F83120466759C
+:10090000820022E58290016CF0E0FF2495F582E4FC
+:100910003400F583E0FE0FEF3395E0FDEF2495F50D
+:1009200082ED3400F583E0FDE4FFFCEE4207EC428B
+:10093000058F828D8322E58290016FF0E0FF249580
+:10094000FDE43400FE90016DE0FBA3E0FC8B028D22
+:10095000828E83EAF00FEF3395E0FEEF2495F58267
+:10096000EE3400F5838C03EBF02290017074FFF0FD
+:10097000A3F07F00EF2495F582E43400F583E0FDD9
+:100980007E00900170E06EF0A3E06DF07E089001B3
+:1009900070E0FCA3E0FDEC2CFAED33FBED30E70654
+:1009A0007C217D1080047C007D00EA6204EB6205FE
+:1009B000900170ECF0EDA3F0DED40FBF1E0040B448
+:1009C0008C828D8322AF83E582900172F0EFA3F0D9
+:1009D00090009BE0FF90009CE0FE75820AC007C07B
+:1009E00006120903AC82AD83758208C005C00412EB
+:1009F0000903AA82AB83D004D005D006D0079000AB
+:100A000095E0F9B95557900096E0F9B9524F90002A
+:100A100097E0F9B90147C002C00375821EC007C044
+:100A200006C005C004C003C002120903A882A9833E
+:100A3000D002D003C001C00012096AAA82AB83D0E1
+:100A400000D001D004D005D006D007E8B5020AE9ED
+:100A5000B50306D003D0028008D003D0027582010E
+:100A6000227452B5A102800475820822900098E099
+:100A7000F9B9010475820022BF01028009BF020298
+:100A8000800475820222EC4D700475820422B90242
+:100A9000028003020B54BE05028004758207229077
+:100AA0000136E0600475820322900135E0F8EFB56D
+:100AB000000475820922C004C0058F82C007C005EA
+:100AC000C004C003C00212022FA882D002D003D0FB
+:100AD00004D005D0077D00EAB50006EBB50502801D
+:100AE00006D005D004803FD005D004C004C00575F1
+:100AF000821CC007C005C0041209038582128583C9
+:100B000013D004D005D0078F82C007120233AC8205
+:100B1000AD83D007ECB5120AEDB51306D005D004AD
+:100B20008008D005D00475820522900140ECF0EDDC
+:100B3000A3F0900136EFF0900137E4F0900172E0FD
+:100B4000F512A3E0F513900142E512F0E513A3F0CE
+:100B500075820022900136E0B5071EC002C00390E6
+:100B60000140E0F8A3E0FBECB5000AEDB50306D0C8
+:100B700003D0028008D003D00275820422B9050791
+:100B80001204D975820022B9041B900172E0FCA303
+:100B9000E0FD8C828D83120643AD82C0051204D91C
+:100BA000D0058D8222B90349EE6046EE24EF404124
+:100BB000900137E0FD7C00EAB50536EBB504328FD5
+:100BC00082C007C00612022FAD82D006D0077C007B
+:100BD000900137E0FB7A00EDC39BFDEC9AFC8E029E
+:100BE0007B00C3ED9AEC64808BF063F08095F0504D
+:100BF00004758204227D00C3ED9E4003020C7C8DAF
+:100C000004740C2CFB3395E0FAEB2495F582EA345E
+:100C100000F583E0FB900137E09001522DF08F82C8
+:100C2000C007C006C005C004C00312024DAA82D08E
+:100C300003D004D005D006D007EBB502028007121E
+:100C400004D975820522900137E0FB7A008D007986
+:100C500000E82BFBE93AFAEB24B5FBEA3400FA741E
+:100C60000C2CF93395E0FCE92495F582EC3400F581
+:100C700083E0FC8B828A83F00D020BF7900137E052
+:100C80002EF0900172E0FEA3E0FF900142EEF0EF43
+:100C9000A3F075820022AF83E582900174F0EFA388
+:100CA000F0900166E4F0900174E0FEA3E0FF8E8214
+:100CB0008F831209C5AF829000957455F09000960D
+:100CC0007452F09000977401F0900098E04480F026
+:100CD00090009BEFF0900135E090009CF09001387F
+:100CE000E0FEA3E0FF4E7004FCFD8014BE0009BFCF
+:100CF00030067E017F0080047E027F008E048F0517
+:100D000090009DECF0900136E090009EF09001374D
+:100D1000E090016DF0E4A3F075820A1209369001AB
+:100D20003AE0FEA3E0FF90016DEEF0EFA3F07582D4
+:100D30000C120936900144E0FCA3E0FDA3E0A3E01F
+:100D400090016DECF0EDA3F075820E120936900162
+:100D500044E0A3E0A3E0FEA3E0FF8E048F05900132
+:100D60006DECF0EDA3F075821012093690013CE0B5
+:100D7000FEA3E0FF90016DEEF0EFA3F0758212127A
+:100D80000936900135E0FFE0600B8F82120233AE2E
+:100D900082AF8380047E007F0090016DEEF0EFA3B0
+:100DA000F0758214120936900166E09000ABF09065
+:100DB00000ACE5A1F0900135E0FFE0600B8F8212FE
+:100DC000022FAE827F0080047E007F0090016DEED6
+:100DD000F0EFA3F075821812093690016D74E1F0FE
+:100DE000747EA3F075821A12093690016D7402F0B8
+:100DF000740DA3F075821C12093612096AAE82AF17
+:100E00008390016DEEF0EFA3F075821E020936FFAC
+:100E100074C055D2FF9001C3F09001BBE06009900F
+:100E200001C3740C4FF080259001B6E0601890016A
+:100E3000B8E070129001BCE0FEBE04028008900190
+:100E4000BCE0FEBE05079001C374084FF09001BAE4
+:100E5000E0600A9001C3E043E003F080149001B623
+:100E6000E060069001B9E070089001C3E043E00241
+:100E7000F09001C3E0F5D222E5829001C4F0E09049
+:100E800001B6F09001B77401F09001BBE4F090015D
+:100E9000BAF09001B9F09001B8F0F5D375D20A7F9D
+:100EA00000BF20005026EF2476F582E43401F5835C
+:100EB000E4F08F057E0074402DFDE43EFEED24102D
+:100EC000F582EE3400F583E4F00F80D5020E109029
+:100ED00001BCE4F0F5DD75DC02229001BCE4F075A4
+:100EE000DCCF020E109001BFE0FF24F750067D0812
+:100EF0007E0080048F057E00ED70059001C0E4F057
+:100F00007F00C3EF9D50498F047E009001C1E0FA3D
+:100F1000A3E0FB9001C1E0F5F0A3E045F060119083
+:100F200001BEE0F92AF582E43BF583E493FB8010EF
+:100F30009001BEE0FA2496F582E43401F583E0FBEB
+:100F40008C828E83EBF00F9001BEE02401F080B222
+:100F50009001BFE0C39DF08DDD22900002E0FF9084
+:100F60000000E0FEBE80028003020FDA900003E082
+:100F7000FEBE0327EF24FE500475820022EF6006B8
+:100F80007D4B7E1D80047D477E1D9001C1EDF0EEFE
+:100F9000A3F08D828E83E493F58222EF700C900093
+:100FA00004E07006900005E0600475820022900065
+:100FB00003E0FEBE010E9001C174F3F0741CA3F0B7
+:100FC00075821222900003E0FEBE02549001C174AB
+:100FD0001EF0741DA3F075822922900000E0FEBE71
+:100FE000813EEF703B900004E07035900005E070AA
+:100FF0002F900003E0FFBF21119001C17412241E45
+:10100000F0E4341DA3F075820922900003E0FFBFD5
+:10101000220E9001C17405F0741DA3F0758219228F
+:1010200075820022900000E0FF900001E0FE900039
+:1010300002E0FD900003E0FC900004E0FB9000075C
+:10104000E0F97A0089158A14900006E07A004514C8
+:10105000F51BEA4515F51C9001C5E4F09001BCF0C4
+:10106000C007C006C005C004C003120E10D003D0D4
+:1010700004D005D006D0079001C1E4F0A3F09001A0
+:10108000BEF07408B5DB028003020EDABE0618BF9C
+:1010900080028003BF8110C007120F5AE582D0077B
+:1010A0009001C5F0021337900005E06003020EDAEC
+:1010B000E4BF800104F8601EBE081BEC7018ED70E0
+:1010C00015EB70129001B6E0FA900196F09001C510
+:1010D0007401F0021337E4BF810104F514601FBEF0
+:1010E0000A1C9001B6E06016EC7013ED7010EB7006
+:1010F0000D900196E4F09001C504F0021337EE70F4
+:1011000070EC706DED706AE86003EB6026E51460CA
+:1011100009EB70069001B6E07019BF8254EB6013C2
+:10112000BB8002800E9001B6E06046BB01028003E6
+:10113000BB813EBB810C9001BAE0F88814751500A4
+:10114000801ABB010C9001BBE0F88816751700806F
+:1011500005E4F516F517851614851715A8149001E2
+:1011600096E8F0900197E4F09001C57402F0021344
+:1011700037EF7022E51B451C701CEB7019EC7016E4
+:10118000BE0513BD8000500E9001BC7402F09001AA
+:10119000BDEDF0021337E51B451C703FEB703CECD6
+:1011A0007039EF7008BE0905ED24FE500FBF012B0A
+:1011B000BE0B289001B6E06022ED701F9001BC7458
+:1011C00003F0EF600875160175170080058D167520
+:1011D00017009001BDE516F0021337BF02509001D1
+:1011E000B6E0604AE51B451C7044EC7041ED703E72
+:1011F000BE030104F87003BE0134BB0103EB8001A0
+:10120000E4F5167003BB8126E516600D9001BBE87E
+:10121000F0E0701053D27F800B9001BAE8F0E070DC
+:101220000353D2BFC007120E10D007021337E4BF1A
+:10123000A10104F860739001B6E0606DEB706AED97
+:101240007067BE0164BC0103EC8001E4F516700315
+:10125000BC025675140074E025144044E51424962D
+:10126000F518E43401F519E516601AA9147A00742A
+:101270004029F9E43AFAE92410F582EA3400F583CA
+:10128000E0F51A800EE5142476F582E43401F58346
+:10129000E0F51A851882851983E51AF0051480B6E1
+:1012A0009001C57420F0021337E4BF210104F51A40
+:1012B00060459001B6E0603FEB703CED7039BE09CF
+:1012C00036BC0233C000A81BAA1CB82005BA000215
+:1012D0008004D0008021D0009001BC7404F0120E74
+:1012E000109001B8E0600679087A00800479007AED
+:1012F0000074C249F5DC22E8601E9001B6E0601877
+:10130000EB7015ED7012EC700FBE020C900196E4BC
+:10131000F09001C504F0801FE51A60189001B6E056
+:101320006012EB700FED700CEC7009BE0A06E51B45
+:10133000451C6003020EDAEF30E75B9001C5E0FF69
+:101340006006E51B451C7003020EDA9001BC7401B7
+:10135000F08F057E00C3E51B9DE51C9E5004A91B74
+:1013600080028F019001BFE9F09001C5E0FFFD7E92
+:1013700000C3ED951BEE951C500974075FFF7E00BE
+:101380004E6004C2008002D2009001C0A200E4338B
+:10139000F0120EE5800375DD0075DCC0229001BC03
+:1013A000E0FFBF011B9001BFE070069001C0E0604C
+:1013B00008120EE563DC40800675DD0075DC8222D4
+:1013C0009001BCE0FFBF02069001BDE0F5E3900193
+:1013D000BCE0FFBF03099001BDE0F582120E7890DA
+:1013E00001BCE0FFBF05297F00BF2000501CEF2497
+:1013F00076FDE43401FEEF2496F582E43401F583B2
+:10140000E0FC8D828E83F00F80DF9001B87401F0D4
+:10141000020ECF9001BCE0FFBF040280159001BC1A
+:10142000E0FFBF0109E5DB7005120ECF8003020E5D
+:10143000DA227408B5DB028003020EDA7F00BF08EF
+:1014400000501E9001BEE0FE04F0EE2496FEE4344F
+:1014500001FD8F82758300E0FC8E828D83F00F800A
+:10146000DD63DC809001BEE0FFBF200C9001BC7406
+:1014700005F075DD0075DCC02230D81375E300126D
+:101480000ECF758200120E78C2D9C2D80215142070
+:10149000D903021514743F55D9FF601E8F06BE0193
+:1014A00002801FBF2002800DBF2102805ABF306220
+:1014B000121024805D12139D805830DE55121413D3
+:1014C000805030DE4D63D2807420B5DB359001B89A
+:1014D000E0702F9001B6E060297F00BF2000501C13
+:1014E000EF2476FDE43401FEEF2410F582E43400AD
+:1014F000F583E0FC8D828E83F00F80DF9001B8745D
+:1015000001F0120E10800B63D2409001B9E4F0128A
+:101510000E10C2D910DA012222C2EA75E20075D19A
+:1015200080E4F5E3F5ECF5ED75EE10F5EF75EAC046
+:10153000F5EB120ECF758200120E7875D81F75E18B
+:101540000775E22975D181D2EAD2AF229001B6E0C7
+:10155000F58222D20110AF02C2019001B7E0FFE490
+:10156000F0A20192AF8F8222AF83E5829001C6F094
+:10157000EFA3F09001C8E4F0D20210AF02C20290D3
+:1015800001B7E070489001B8E060429001C6E0FE0B
+:10159000A3E0FF7D00BD2000501AED2EFBE43FFCD0
+:1015A000ED2476F582E43401F583E0FA8B828C83B6
+:1015B000F00D80E19001B8E4F09001BCE0FFBF04C1
+:1015C0000353DCF3120E109001C87401F0A20292D2
+:1015D000AF9001C8E0F58222AF83E5829001C9F0A7
+:1015E000EFA3F09001CBE4F0D20310AF02C203905E
+:1015F00001B7E070589001B6E060529001B9E07018
+:101600004C9001BAE070469001C9E0FEA3E0FF7D76
+:1016100000BD200050258D037C0074402BFBE43C72
+:10162000FCEB2410FBEC3400FCED2EF582E43FF5DE
+:1016300083E0FA8B828C83F00D80D675D3209001E5
+:10164000B97401F0120E109001CB7401F0A2039254
+:10165000AF9001CBE0F58222C021C0E0C0F0C08293
+:10166000C083C007C006C005C004C003C002C001DB
+:10167000C000C0D075D000121479D0D0D000D001F5
+:10168000D002D003D004D005D006D007D083D082BA
+:10169000D0F0D0E0D02132C021C0E0C0F0C082C084
+:1016A00083C007C006C005C004C003C002C001C09B
+:1016B00000C0D075D000309805121A92C2983099A7
+:1016C00005121AD2C299D0D0D000D001D002D003D6
+:1016D000D004D005D006D007D083D082D0F0D0E09F
+:1016E000D02132C021C0E0C0F0C082C083C007C09A
+:1016F00006C005C004C003C002C001C000C0D07550
+:10170000D00030C005121B20C2C030C105121B60C2
+:10171000C2C1D0D0D000D001D002D003D004D005B7
+:10172000D006D007D083D082D0F0D0E0D02132C014
+:1017300021C0E0C0F0C082C083C007C006C005C0A1
+:1017400004C003C002C001C000C0D075D000900228
+:1017500013E0FEA3E0FFC007C0068E828F83120055
+:1017600069D006D007D0D0D000D001D002D003D0AD
+:1017700004D005D006D007D083D082D0F0D0E0D0FE
+:101780002132C021C0E0C0F0C082C083C007C006C3
+:10179000C005C004C003C002C001C000C0D075D0E5
+:1017A00000900215E0FEA3E0FFC007C0068E828F06
+:1017B00083120069D006D007D0D0D000D001D0026B
+:1017C000D003D004D005D006D007D083D082D0F08B
+:1017D000D0E0D02132C021C0E0C0F0C082C083C0C0
+:1017E00007C006C005C004C003C002C001C000C0DD
+:1017F000D075D000900211E0FEA3E04E600E900282
+:1018000011E0F8A3E0F5838882120069D0D0D000FF
+:10181000D001D002D003D004D005D006D007D083A9
+:10182000D082D0F0D0E0D021321219E11200DA12C9
+:1018300000E380FB75820022C0D075D00808B80094
+:101840000D09B900090ABA00050BBB00010CD0D084
+:1018500032A2AFC2AFA808A909AA0AAB0BAC8A850D
+:1018600088F092AF30F51274012C600D08B80009B1
+:1018700009B900050ABA00010BC3EC9406FCECC3DD
+:1018800013FC75F07DE8A4F8ADF075F07DE9A42DAA
+:10189000F9E435F0FD75F07DEAA42DFAE435F0FDAC
+:1018A00075F07DEBA42DFB7D00EC28F582E93DF57C
+:1018B00083EA3DF5F0EB3D22A2AFC2AFA808A9092B
+:1018C000AA0AAB0BAC0C92AF75F020E8A4A8F07597
+:1018D000F020E9A428F582A8F075F020EAA428F504
+:1018E00083A8F075F020EBA428F9A8F075F020EC9F
+:1018F000A42889F02285822285832385F024F5257A
+:1019000012185185822685832785F028F529E5223E
+:10191000452345244525700122A822A923AA24ABEA
+:101920002585262A85272B85282C85292DE8494AB7
+:101930004B60DBC003C002C001C000121851AC8272
+:10194000AD83AEF0FFD000D001D002D003ECC39540
+:101950002AFCED952BFDEE952CFEEF952DFFC3ECAB
+:1019600094E8ED9403EE9400EF940040A118B8FFC2
+:101970000919B9FF051ABAFF011B882289238A2495
+:101980008B2574E8252AF52A7403352BF52BE435CD
+:101990002CF52CE4352DF52D852A26852B27852C35
+:1019A00028852D298087AE82AF83C374019EE49F72
+:1019B00040022200C374029EFE74009FFF00BE001E
+:1019C00005BF00020022000000000000000000002F
+:1019D000000000000000000EBE00EB0FBF00ED0095
+:1019E0002275A15575A1AA74F855B94406F5B975C3
+:1019F000A1009013881219A6759E5D759D0074F064
+:101A000055894402F58953C9EF758C06C28DD2A958
+:101A1000D28CD2AF22FF32FF32FF22AF82BF020050
+:101A2000503EEF75F002A42413FD740235F0FE90D1
+:101A300001CCE0FBA3E0FC8D828E83EBF0ECA3F005
+:101A4000BF00028005BF0118800B9001CEE024FF8B
+:101A50009288D2A8229001CEE0FF24FF928AD2AAD7
+:101A600022AF82BF02005028BF00028005BF0108DC
+:101A70008004C2A88002C2AAEF75F002A42413FE5B
+:101A8000740235F0FF8E828F83741AF0741AA3F0FB
+:101A900022FF900217E0FF7E000FBF00010E7410BE
+:101AA000C0E0E4C0E08F828E83121BB2AE8215814B
+:101AB0001581900218E0FFEEB5070122900217E0B1
+:101AC00024CFF582E43401F583E599F0900217EE16
+:101AD000F02230044A900219E0FF90021AE0FEEF73
+:101AE000B50605A204C2042290021AE024DFF582A2
+:101AF000E43401F583E0F59990021AE0FF7E000FCF
+:101B0000BF00010E7410C0E0E4C0E08F828E83122B
+:101B10001BB2AE82AF831581158190021AEEF022BE
+:101B200090021BE0FF7E000FBF00010E7410C0E0AA
+:101B3000E4C0E08F828E83121BB2AE8215811581C4
+:101B400090021CE0FFEEB507012290021BE024EF9B
+:101B5000F582E43401F583E5C1F090021BEEF0223A
+:101B600030054A90021DE0FF90021EE0FEEFB50630
+:101B700005A205C2052290021EE024FFF582E4348E
+:101B800001F583E0F5C190021EE0FF7E000FBF006B
+:101B9000010E7410C0E0E4C0E08F828E83121BB28D
+:101BA000AE82AF831581158190021EEEF022758200
+:101BB0000022C01D85811DAE82E583FF33E433FD25
+:101BC0006009C3E49EFBE49FFC80048E038F04E560
+:101BD0001D24FCF808E630E70FE51D24FCF8C3E4FB
+:101BE00096FE08E496FF800AE51D24FCF8860608A8
+:101BF0008607C005C006C0078B828C83121C20AEEE
+:101C000082AF8315811581D005ED600DC3E49EFC84
+:101C1000E49FFD8C828D8380048E828F83D01D2271
+:101C2000C01D85811DAE82AF837D007C00E51D2433
+:101C3000FCF808E6235401FB702FE51D24FCF8E6B0
+:101C400026F608E633F6E51D24FCF8C3EE96EF0809
+:101C5000965011E51D24FCF808E618C313C613C6F8
+:101C600008F680050C8C0580C4E51D24FCF8C3EE45
+:101C700096EF0896400DE51D24FCF8EEC396FEEFA6
+:101C80000896FFE51D24FCF808E618C313C613C622
+:101C900008F68D041DEC70D18E828F83D01D22AE8C
+:101CA00082AF83BEFF07BFFF0490000122BEFE0784
+:101CB000BFFF049003E822C3EE94E8EF94034004CE
+:101CC0009000012290000022FFAE82AF83BEFF078A
+:101CD000BFFF0490000222BEFE07BFFF049000FA7F
+:101CE00022C3EE94FAEF9400400490000122900089
+:101CF0000022FF120110010000000809125DC5005A
+:101D000002000100010652FF0901A101150026FF92
+:101D100000750895200902810209039102C0090299
+:101D200029000101008032090400000203000000C4
+:101D3000092111010001221900070581032000017A
+:101D400007050103200001040309041A03430048A6
+:101D50000035003500320020005700650062004861
+:101D60000049004400291800001A1A1A1A0000003D
+:101D70000000000000FFFFFFFFFFFFFFFFFFFFFF6E
+:101D8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF63
+:101D9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF53
+:101DA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF43
+:101DB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF33
+:101DC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF23
+:101DD000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF13
+:101DE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF03
+:101DF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3
+:101E0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE2
+:101E1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD2
+:101E2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC2
+:101E3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB2
+:101E4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA2
+:101E5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF92
+:101E6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF82
+:101E7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF72
+:101E8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF62
+:101E9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF52
+:101EA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF42
+:101EB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF32
+:101EC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF22
+:101ED000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF12
+:101EE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF02
+:101EF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2
+:101F0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE1
+:101F1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD1
+:101F2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC1
+:101F3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB1
+:101F4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA1
+:101F5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF91
+:101F6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF81
+:101F7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF71
+:101F8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF61
+:101F9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF51
+:101FA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF41
+:101FB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF31
+:101FC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF21
+:101FD000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF11
+:101FE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF01
+:101FF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1
+:10200000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE0
+:10201000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD0
+:10202000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC0
+:10203000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB0
+:10204000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA0
+:10205000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF90
+:10206000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF80
+:10207000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF70
+:10208000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF60
+:10209000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF50
+:1020A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF40
+:1020B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF30
+:1020C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF20
+:1020D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF10
+:1020E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00
+:1020F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0
+:10210000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDF
+:10211000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCF
+:10212000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBF
+:10213000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAF
+:10214000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9F
+:10215000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8F
+:10216000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7F
+:10217000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6F
+:10218000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5F
+:10219000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4F
+:1021A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3F
+:1021B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2F
+:1021C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1F
+:1021D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0F
+:1021E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+:1021F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEF
+:10220000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDE
+:10221000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCE
+:10222000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBE
+:10223000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAE
+:10224000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9E
+:10225000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8E
+:10226000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7E
+:10227000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6E
+:10228000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5E
+:10229000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4E
+:1022A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3E
+:1022B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2E
+:1022C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1E
+:1022D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0E
+:1022E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE
+:1022F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEE
+:10230000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDD
+:10231000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCD
+:10232000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBD
+:10233000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAD
+:10234000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9D
+:10235000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8D
+:10236000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7D
+:10237000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6D
+:10238000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D
+:10239000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4D
+:1023A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3D
+:1023B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2D
+:1023C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1D
+:1023D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0D
+:1023E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD
+:1023F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFED
+:10240000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDC
+:10241000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCC
+:10242000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBC
+:10243000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAC
+:10244000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9C
+:10245000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8C
+:10246000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7C
+:10247000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6C
+:10248000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5C
+:10249000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4C
+:1024A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3C
+:1024B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2C
+:1024C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1C
+:1024D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0C
+:1024E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC
+:1024F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEC
+:10250000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDB
+:10251000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCB
+:10252000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBB
+:10253000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAB
+:10254000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9B
+:10255000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8B
+:10256000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7B
+:10257000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6B
+:10258000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5B
+:10259000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4B
+:1025A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3B
+:1025B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2B
+:1025C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1B
+:1025D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0B
+:1025E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB
+:1025F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEB
+:10260000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDA
+:10261000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCA
+:10262000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBA
+:10263000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAA
+:10264000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9A
+:10265000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8A
+:10266000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7A
+:10267000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6A
+:10268000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5A
+:10269000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4A
+:1026A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3A
+:1026B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2A
+:1026C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1A
+:1026D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0A
+:1026E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA
+:1026F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEA
+:10270000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD9
+:10271000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC9
+:10272000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB9
+:10273000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA9
+:10274000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF99
+:10275000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF89
+:10276000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF79
+:10277000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF69
+:10278000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF59
+:10279000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF49
+:1027A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF39
+:1027B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF29
+:1027C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF19
+:1027D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF09
+:1027E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9
+:1027F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE9
+:10280000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD8
+:10281000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC8
+:10282000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB8
+:10283000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA8
+:10284000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF98
+:10285000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF88
+:10286000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF78
+:10287000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF68
+:10288000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF58
+:10289000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF48
+:1028A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF38
+:1028B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF28
+:1028C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF18
+:1028D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF08
+:1028E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8
+:1028F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE8
+:10290000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD7
+:10291000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7
+:10292000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB7
+:10293000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA7
+:10294000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF97
+:10295000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF87
+:10296000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF77
+:10297000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF67
+:10298000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF57
+:10299000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF47
+:1029A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF37
+:1029B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF27
+:1029C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF17
+:1029D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF07
+:1029E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7
+:1029F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE7
+:102A0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD6
+:102A1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC6
+:102A2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB6
+:102A3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA6
+:102A4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF96
+:102A5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF86
+:102A6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF76
+:102A7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF66
+:102A8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF56
+:102A9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF46
+:102AA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF36
+:102AB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF26
+:102AC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF16
+:102AD000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF06
+:102AE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6
+:102AF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE6
+:102B0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD5
+:102B1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC5
+:102B2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB5
+:102B3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA5
+:102B4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF95
+:102B5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF85
+:102B6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF75
+:102B7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF65
+:102B8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF55
+:102B9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF45
+:102BA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF35
+:102BB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF25
+:102BC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF15
+:102BD000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF05
+:102BE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5
+:102BF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE5
+:102C0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD4
+:102C1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC4
+:102C2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB4
+:102C3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA4
+:102C4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF94
+:102C5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF84
+:102C6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF74
+:102C7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF64
+:102C8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF54
+:102C9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF44
+:102CA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF34
+:102CB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF24
+:102CC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF14
+:102CD000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF04
+:102CE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4
+:102CF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE4
+:102D0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD3
+:102D1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC3
+:102D2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB3
+:102D3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA3
+:102D4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF93
+:102D5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF83
+:102D6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF73
+:102D7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF63
+:102D8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF53
+:102D9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF43
+:102DA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF33
+:102DB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF23
+:102DC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF13
+:102DD000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF03
+:102DE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3
+:102DF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE3
+:102E0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD2
+:102E1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC2
+:102E2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB2
+:102E3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA2
+:102E4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF92
+:102E5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF82
+:102E6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF72
+:102E7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF62
+:102E8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF52
+:102E9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF42
+:102EA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF32
+:102EB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF22
+:102EC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF12
+:102ED000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF02
+:102EE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2
+:102EF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE2
+:102F0000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD1
+:102F1000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC1
+:102F2000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB1
+:102F3000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA1
+:102F4000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF91
+:102F5000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF81
+:102F6000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF71
+:102F7000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF61
+:102F8000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF51
+:102F9000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF41
+:102FA000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF31
+:102FB000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF21
+:102FC000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF11
+:102FD000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF01
+:102FE000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1
+:102FF000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE1
+:10300000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD0
+:10301000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC0
+:10302000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB0
+:10303000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA0
+:10304000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF90
+:10305000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF80
+:10306000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF70
+:10307000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF60
+:10308000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF50
+:10309000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF40
+:1030A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF30
+:1030B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF20
+:1030C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF10
+:1030D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00
+:1030E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0
+:1030F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE0
+:10310000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCF
+:10311000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBF
+:10312000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAF
+:10313000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9F
+:10314000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8F
+:10315000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7F
+:10316000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6F
+:10317000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5F
+:10318000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4F
+:10319000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3F
+:1031A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2F
+:1031B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1F
+:1031C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0F
+:1031D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+:1031E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEF
+:1031F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDF
+:10320000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCE
+:10321000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBE
+:10322000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAE
+:10323000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9E
+:10324000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8E
+:10325000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7E
+:10326000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6E
+:10327000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5E
+:10328000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4E
+:10329000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3E
+:1032A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2E
+:1032B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1E
+:1032C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0E
+:1032D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE
+:1032E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEE
+:1032F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDE
+:10330000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCD
+:10331000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBD
+:10332000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAD
+:10333000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9D
+:10334000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8D
+:10335000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7D
+:10336000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6D
+:10337000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D
+:10338000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4D
+:10339000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3D
+:1033A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2D
+:1033B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1D
+:1033C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0D
+:1033D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD
+:1033E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFED
+:1033F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDD
+:10340000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCC
+:10341000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBC
+:10342000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAC
+:10343000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9C
+:10344000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8C
+:10345000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7C
+:10346000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6C
+:10347000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5C
+:10348000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4C
+:10349000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3C
+:1034A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2C
+:1034B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1C
+:1034C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0C
+:1034D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC
+:1034E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEC
+:1034F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDC
+:10350000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCB
+:10351000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBB
+:10352000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAB
+:10353000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9B
+:10354000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8B
+:10355000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7B
+:10356000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6B
+:10357000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5B
+:10358000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4B
+:10359000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3B
+:1035A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2B
+:1035B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1B
+:1035C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0B
+:1035D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB
+:1035E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEB
+:1035F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDB
+:10360000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFCA
+:10361000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFBA
+:10362000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFAA
+:10363000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9A
+:10364000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8A
+:10365000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7A
+:10366000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF6A
+:10367000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5A
+:10368000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF4A
+:10369000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF3A
+:1036A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2A
+:1036B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF1A
+:1036C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0A
+:1036D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA
+:1036E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEA
+:1036F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFDA
+:10370000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC9
+:10371000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFB9
+:10372000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA9
+:10373000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF99
+:10374000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF89
+:10375000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF79
+:10376000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF69
+:10377000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF59
+:10378000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF49
+:10379000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF39
+:1037A000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF29
+:1037B000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF19
+:1037C000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF09
+:1037D000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9
+:1037E000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE9
+:1037F000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFD9
+:00000001FF
+</script>
+<script>
+'use strict'
+;(() => {
+  const $ = id => document.getElementById(id)
+  function browserAPI(name) {
+    try { return window.isSecureContext ? navigator[name] : null }
+    catch { return null }
+  }
+  const hid = browserAPI('hid')
+  // Optional enumeration only. Never open, claim or write an ISP device.
+  const usb = browserAPI('usb')
+  const old = { vendorId: 0x1209, productId: 0xc55d }
+  const isp = [0x4348, 0x1a86].map(vendorId => ({ vendorId, productId: 0x55e0 }))
+  const matches = (d, f) => d.vendorId === f.vendorId && d.productId === f.productId
+  const isIsp = device => device && isp.some(f => matches(device, f))
+  const signature = new TextEncoder().encode('CH552ISP')
+  const fallback = '请按板卡说明用 BOOT 进入原厂 ISP。'
+  let selected = null
+  let busy = false
+  let watch = null
+  let observed = null
+
+  function report(text, tone = 'info') {
+    $('rescueStatus').textContent = text
+    $('rescueStatus').dataset.tone = tone
+    const item = document.createElement('li')
+    item.textContent = new Date().toTimeString().slice(0, 8) + '  ' + text
+    const log = $('rescueLog')
+    log.append(item)
+    if (log.children.length > 40) log.firstElementChild.remove()
+    log.scrollTop = log.scrollHeight
+  }
+
+  function lock(value) {
+    busy = value
+    $('probeOld').disabled = busy || !hid?.requestDevice
+    $('enterIsp').disabled = busy || !selected
+    $('checkIsp').disabled = busy || !usb?.requestDevice
+    $('tabVerify').disabled = $('goVerify').disabled = busy
+  }
+
+  function stopWatching() {
+    clearTimeout(watch?.timer)
+    watch = null
+  }
+
+  function showVerify(verify) {
+    if (busy || verify === $('recovery').hidden) return
+    // Do not leave a connection alive behind the other panel.
+    if (['busy', 'connecting'].includes(document.body.dataset.state)) return
+    if (document.body.dataset.state === 'online') $('connect').click()
+    stopWatching()
+    selected = observed = null
+    $('oldState').textContent = '未检查'
+    $('ispState').textContent = '未查看'
+    $('workbench').hidden = !verify
+    $('recovery').hidden = verify
+    for (const tab of [$('tabRecover'), $('tabVerify')]) {
+      const active = (tab.id === 'tabVerify') === verify
+      tab.setAttribute('aria-selected', String(active))
+      tab.dataset.selected = String(active)
+      tab.tabIndex = active ? 0 : -1
+    }
+    if (!verify) report('请先准备好恢复固件和 WCHISPStudio，再检查旧设备。')
+    lock(false)
+    $(verify ? 'tabVerify' : 'tabRecover').focus({ preventScroll: true })
+    window.scrollTo(0, 0)
+  }
+
+  $('tabRecover').onclick = () => showVerify(false)
+  $('tabVerify').onclick = $('goVerify').onclick = () => showVerify(true)
+  for (const tab of [$('tabRecover'), $('tabVerify')]) {
+    tab.onkeydown = e => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+      e.preventDefault()
+      showVerify(e.key === 'End' || (e.key !== 'Home' && tab === $('tabRecover')))
+    }
+  }
+  new MutationObserver(() => {
+    $('tabRecover').disabled = ['busy', 'connecting'].includes(document.body.dataset.state)
+  }).observe(document.body, { attributes: true, attributeFilter: ['data-state'] })
+
+  async function bounded(action, ms, message) {
+    let timer
+    try {
+      return await Promise.race([
+        action, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms) })
+      ])
+    } finally { clearTimeout(timer) }
+  }
+
+  async function release(device) {
+    if (device?.opened) await bounded(device.close(), 1000, '关闭超时').catch(() => {})
+  }
+
+  async function identify(device) {
+    if (selected !== device) throw new Error('设备已断开，请重新检查。')
+    if (!matches(device, old)) throw new Error('所选 HID 的设备标识不符。')
+    const collections = device.collections || []
+    if (collections.some(c => c.usagePage === 0xff52 && c.usage === 1))
+      throw new Error('发现新版 WebHID 接口。请直接进入「验证新固件」连接并确认版本。')
+    // The old vendor feature lives INSIDE a Generic Desktop / Keyboard collection.
+    if (!collections.some(c => c.usagePage === 1 && c.usage === 6 &&
+        c.featureReports?.some(f => f.reportId === 0)))
+      throw new Error('未找到旧版键盘的无编号 Feature 报告。' + fallback)
+    if (!device.opened) {
+      const opening = device.open()
+      try { await bounded(opening, 3000, '打开 HID 超时。' + fallback) }
+      catch (e) {
+        opening.then(() => release(device), () => {})
+        throw e
+      }
+    }
+    const raw = await bounded(device.receiveFeatureReport(0), 2500, '读取特征超时。' + fallback)
+    const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+    // Some Windows builds include the leading zero for an unnumbered report.
+    const payload = bytes.length === 9 && !bytes[0] ? bytes.subarray(1) : bytes
+    if (payload.length !== signature.length || !signature.every((v, i) => payload[i] === v))
+      throw new Error('设备未返回完整的 CH552ISP 签名，已停止。' + fallback)
+    if (selected !== device || !device.opened) throw new Error('设备已断开，请重新检查。')
+  }
+
+  function describe(error) {
+    if (error.name === 'NotFoundError' || error.name === 'AbortError') return '未选择设备。'
+    if (error.name === 'SecurityError') return '浏览器或系统策略限制访问。请用桌面 Chrome 或 Edge 打开本地文件或 HTTPS 页面。'
+    if (error.name === 'Error') return error.message
+    return '无法打开 HID 或读取特征，请关闭占用设备的程序。' + fallback
+  }
+
+  $('probeOld').onclick = async () => {
+    if (busy) return
+    stopWatching()
+    selected = observed = null
+    lock(true)
+    $('oldState').textContent = '检查中'
+    $('ispState').textContent = '未查看'
+    let device
+    try {
+      const devices = await hid.requestDevice({ filters: [old] })
+      if (!devices.length) throw new Error('未选择旧设备。若已在引导模式，可直接用 WCHISPStudio 识别。')
+      if (devices.length !== 1) throw new Error('请只选择一个目标设备。')
+      device = selected = devices[0]
+      await identify(device)
+      $('oldState').textContent = '签名匹配'
+      report('已读到 CH552ISP。请准备好 WCHISPStudio，再点击进入 ISP。', 'ok')
+    } catch (error) {
+      selected = null
+      $('oldState').textContent = '未确认'
+      report(describe(error), 'warn')
+    } finally {
+      await release(device)
+      lock(false)
+    }
+  }
+
+  function found(device) {
+    if (!isIsp(device)) return
+    stopWatching()
+    observed = device
+    const id = device.vendorId === 0x4348 ? '4348:55E0' : '1A86:55E0'
+    $('ispState').textContent = id
+    report('已看到 ' + id + ' 引导设备。请立即用 WCHISPStudio 核对型号并写入 HEX。枚举结果不能证明已烧录。', 'ok')
+  }
+
+  async function pairedIsp() {
+    if (!usb?.getDevices) return []
+    try {
+      const devices = await bounded(usb.getDevices(), 450, '枚举超时')
+      return devices.filter(isIsp)
+    } catch { return [] }
+  }
+
+  // Only paired USB devices may be visible. A missing event is inconclusive.
+  async function observe(attempt) {
+    const devices = await pairedIsp()
+    if (watch !== attempt) return
+    if (devices.length === 1) return found(devices[0])
+    if (devices.length > 1) {
+      stopWatching()
+      $('ispState').textContent = '多台设备'
+      report('发现多个引导设备，无法确认目标。请只保留一块待修复板。', 'warn')
+    } else if (Date.now() < attempt.deadline && usb?.getDevices) {
+      attempt.timer = setTimeout(() => observe(attempt), 250)
+    } else {
+      stopWatching()
+      $('ispState').textContent = '待确认'
+      report('网页未确认引导设备。请以 WCHISPStudio 的识别结果为准。若原厂工具也找不到，' + fallback, 'warn')
+    }
+  }
+
+  $('enterIsp').onclick = async () => {
+    if (busy || !selected) return
+    lock(true)
+    const device = selected
+    let attempt
+    try {
+      // The user may have changed boards while preparing the HEX. Read again
+      // on the very same HID handle immediately before the single trigger.
+      if ((await pairedIsp()).length) throw new Error('已有引导设备在线，请核对目标板并只保留一台。')
+      await identify(device)
+      selected = null
+      observed = null
+      attempt = watch = { device, deadline: Date.now() + 5000 }
+      $('ispState').textContent = '等待枚举'
+      $('oldState').textContent = '请求中'
+      await bounded(device.sendFeatureReport(0, signature), 2000, '请求超时')
+      if (!attempt.disconnected) $('oldState').textContent = '已发请求'
+      if (watch === attempt) report('引导请求已发送，请立即查看 WCHISPStudio。无需等待网页确认。')
+    } catch (error) {
+      selected = null
+      if (!attempt) {
+        $('oldState').textContent = '未确认'
+        report(describe(error), 'warn')
+      } else {
+        if (!attempt.disconnected) $('oldState').textContent = '结果未知'
+        if (watch === attempt)
+          report('请求期间连接中断或未收到应答，设备可能已切换。先查看 WCHISPStudio，不要重复发送。', 'warn')
+      }
+    } finally {
+      if (attempt && watch === attempt) void observe(attempt)
+      await release(device)
+      lock(false)
+    }
+  }
+
+  hid?.addEventListener?.('disconnect', ({ device }) => {
+    if (selected === device) {
+      selected = null
+      $('oldState').textContent = '已断开'
+      report('刚才选择的 HID 已断开，原选择已失效。', 'warn')
+      lock(busy)
+    } else if (watch?.device === device) {
+      watch.disconnected = true
+      $('oldState').textContent = '已断开'
+      report('旧 HID 已断开，请查看原厂工具是否出现 CH552。')
+    }
+  })
+
+  usb?.addEventListener?.('connect', ({ device }) => {
+    if (watch && isIsp(device)) found(device)
+  })
+  usb?.addEventListener?.('disconnect', ({ device }) => {
+    if (observed !== device) return
+    observed = null
+    $('ispState').textContent = '已离线'
+    report('引导设备已离线。请查看原厂工具的校验结果，正常启动后可验证新固件。')
+  })
+
+  $('checkIsp').onclick = async () => {
+    if (busy) return
+    lock(true)
+    stopWatching()
+    observed = null
+    $('ispState').textContent = '待选择'
+    try {
+      const device = await usb.requestDevice({ filters: isp })
+      if (!isIsp(device)) throw new Error('设备标识不符，无法确认引导设备。')
+      selected = null
+      found(device)
+    } catch {
+      $('ispState').textContent = '未确认'
+      report('未选到引导设备。网页只查看 USB 枚举，可直接在 WCHISPStudio 中检查。', 'warn')
+    } finally { lock(false) }
+  }
+
+  async function prepareHex() {
+    const embedded = $('embeddedHex')
+    const bytes = new TextEncoder().encode(embedded.textContent)
+    $('saveHex').disabled = true
+    try {
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+      const actual = Array.from(hash, b => b.toString(16).padStart(2, '0')).join('')
+      if (actual !== embedded.dataset.sha256) throw new Error()
+      $('hexDigest').textContent = actual
+      $('saveHex').onclick = () => {
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }))
+        a.download = 'Ch552WebHid.hex'
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+        report('已请求保存 Ch552WebHid.hex。请在原厂工具中选择下载的文件。')
+      }
+      $('saveHex').disabled = false
+    } catch {
+      $('hexDigest').textContent = '无法校验'
+      report('无法校验内置 HEX，已禁用下载。请用桌面 Chrome 或 Edge 重新打开完整的本地 HTML。', 'warn')
+    }
+  }
+
+  window.addEventListener('pagehide', () => {
+    stopWatching()
+    selected = observed = null
+    lock(false)
+  })
+  $('tabVerify').tabIndex = -1
+  lock(false)
+  if (!hid?.requestDevice)
+    report('此环境缺少 WebHID。请用桌面 Chrome 或 Edge，或通过 BOOT 进入原厂 ISP。', 'warn')
+  void prepareHex()
+})()
+</script>
+</body>
+</html>

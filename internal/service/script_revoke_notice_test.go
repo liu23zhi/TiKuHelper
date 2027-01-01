@@ -176,6 +176,26 @@ func TestScriptRevokeNoticeHeartbeatMessageMentionsClient(t *testing.T) {
 	}
 }
 
+func TestRemoteDestructNoticeIsPendingAndCarriesRequestKey(t *testing.T) {
+	revokedAt := time.Now().Add(-time.Minute)
+	notice := BuildScriptRevokeNotice(ScriptRevokeNoticeInput{
+		RevokedAt:     &revokedAt,
+		RevokedReason: entity.ScriptRevokeReasonRemoteDestruct,
+		ExpiresAt:     time.Now().Add(time.Hour),
+		Now:           time.Now(),
+		RequestKey:    "run-41",
+	})
+	if notice.Level != ScriptNoticeInfo || notice.RequestKey != "run-41" {
+		t.Fatalf("remote destruct notice must keep its request identity, got %+v", notice)
+	}
+	if !containsAny(notice.Message, "已发出") || !containsAny(notice.Message, "尚未确认") {
+		t.Fatalf("notice must say the directive was sent but is not yet confirmed, got %q", notice.Message)
+	}
+	if containsAny(notice.Message, "将在下一次心跳时删除") {
+		t.Fatalf("notice must not promise a future deletion it cannot prove, got %q", notice.Message)
+	}
+}
+
 func containsAny(haystack, needle string) bool {
 	return len(needle) > 0 && len(haystack) >= len(needle) &&
 		func() bool {

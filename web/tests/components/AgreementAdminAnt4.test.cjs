@@ -2,8 +2,8 @@ const { test, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
 require('../helpers/vue-dom.cjs')
 const { mount, flushPromises, DOMWrapper, config } = require('@vue/test-utils')
-const { h, nextTick } = require('vue')
-const { RouterView } = require('vue-router')
+const { h, nextTick, reactive } = require('vue')
+const { RouterView, routeLocationKey } = require('vue-router')
 const { message } = require('ant-design-vue')
 const axios = require('axios')
 const { registerConsoleUI } = require('../../src/registerUI.js')
@@ -24,6 +24,8 @@ const forbidden = { status: 403, data: { message: '无权限执行该操作' } }
 const info = '/api/user/info'
 const consent = { deviceId: 'fixture-private-device', userId: 38, username: 'audit-user', version: 'demo-1', clientKind: 'exam_client',
   accepted: true, acceptedAt: '2026-11-27T02:03:04Z', ip: '192.0.2.42' }
+const examRecord = (scriptId, fields = {}) => ({ scriptId, userId: consent.userId, username: consent.username, version: consent.version,
+  acceptedAt: consent.acceptedAt, state: 'available', longEntry: { state: 'active', remainingUses: 2 }, ...fields })
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 const mounted = []
 let calls = [], respond = null
@@ -39,7 +41,7 @@ axios.defaults.adapter = async config => {
     if (c.path === base + '/drafts/11') return ok(preview(doc, c.params.scope))
     if (c.path === base + '/releases') return ok([listing(release)])
     if (c.path === base + '/releases/281') return ok(release)
-    if (c.path === base + '/records') return ok([])
+    if (c.path === base + '/records') return ok(c.params.scriptState ? { items: [] } : [])
     throw new Error('unhandled route')
   })()
   return { ...r, headers: {}, config, request: { memoryOnly: true } }
@@ -58,13 +60,14 @@ const modal = () => {
   assert.ok(dialog, 'the real Ant Design dialog was mounted')
   return new DOMWrapper(dialog)
 }
-async function open(actor = admin) {
+async function open(actor = admin, location) {
   user.setStoredCurrentUser(actor)
   const entry = router.resolve(route).matched.at(-1)?.components?.default
   assert.ok(entry, 'the real router should expose the agreement administration component')
   const component = typeof entry === 'function' ? await entry() : entry
   const Page = component.default || component
-  const w = mount(Page, { attachTo: document.body, global: { plugins: [{ install: registerConsoleUI }] } })
+  const provide = location ? { [routeLocationKey]: location } : {}
+  const w = mount(Page, { attachTo: document.body, global: { plugins: [{ install: registerConsoleUI }], provide } })
   mounted.push(w); await settle(); return w
 }
 const mutateCalls = () => calls.filter(({ method }) => method !== 'get')
@@ -108,6 +111,28 @@ test('the contact editor can be collapsed without submitting or losing a private
   assert.equal(w.find('#agreement-contact-email').exists(), false)
   await click(w, 'edit-contacts')
   assert.equal(w.get('#agreement-contact-email').element.value, 'unsaved@example.invalid')
+  assert.equal(calls.filter(call => call.path === base + '/contacts').length, 1)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('a contact deep link opens exactly one panel and switching tabs preserves the draft', async () => {
+  respond = c => c.path === base + '/contacts' && ok({ channels: [] })
+  const location = reactive({ query: { tab: 'contacts' } })
+  const w = await open(admin, location)
+  const visible = () => w.findAll('.agreement-panels > [role="tabpanel"]').filter(panel => panel.isVisible())
+  assert.equal(visible().length, 1)
+  await w.get('#agreement-contact-email').setValue('draft@example.invalid')
+  await w.get('[data-console-tab="records"]').trigger('click')
+  await settle()
+  assert.equal(visible().length, 1)
+  assert.ok(visible()[0].find('.record-filter').exists())
+  assert.equal(action(w, 'edit-contacts').attributes('aria-expanded'), 'false')
+  location.query.tab = 'versions'
+  await settle()
+  location.query.tab = 'contacts'
+  await settle()
+  assert.equal(visible().length, 1)
+  assert.equal(visible()[0].get('#agreement-contact-email').element.value, 'draft@example.invalid')
   assert.equal(calls.filter(call => call.path === base + '/contacts').length, 1)
   assert.deepEqual(mutateCalls(), [])
 })
@@ -160,7 +185,7 @@ test('only four scopes can be read or edited, switching retires stale reads and 
   assert.deepEqual(mutateCalls(), [])
 })
 
-test('all four scopes independently read, save and publish v1.0 with only WebUI prompting a web recheck', async t => {
+test('all four scopes independently read, save and publish v1.0 built-ins with only WebUI prompting a web recheck', async t => {
   const { onWebAgreementRequired } = require('../../src/utils/webAgreementRecheck.mjs')
   let checks = 0
   t.after(onWebAgreementRequired(() => { ++checks; return false }))
@@ -177,6 +202,7 @@ test('all four scopes independently read, save and publish v1.0 with only WebUI 
   for (const scope of ['extension', 'native_browser', 'exam_client', 'webui']) {
     if (scope !== 'extension') await selectScope(w, scope)
     await click(w, 'diagnostics-template')
+    assert.equal(modal().get('#agreement-version').element.value, 'v1.0')
     assert.equal(modal().get('#agreement-body').element.value, '正文 ' + scope)
     await submit(modal(), '协议草稿编辑')
     await click(w, 'publish')
@@ -202,17 +228,88 @@ test('a mismatched scope cannot be reviewed and new script instructions fetch th
 })
 
 test('exam records keep separate instructions for the same account without fabricating device IDs', async () => {
-  respond = c => c.path === base + '/records' && c.params.scope === 'exam_client' && ok(
-    [71, 72].map(scriptId => ({ ...consent, scriptId, deviceId: '', ip: null })))
+  respond = c => c.path === base + '/records' && c.params.scope === 'exam_client' && ok({ items: [72, 71].map(id => examRecord(id)) })
   const w = await open()
   await selectScope(w, 'exam_client')
   const table = w.get('[aria-label="协议同意记录列表"]')
   assert.equal(table.get('th').text(), '脚本 ID')
-  assert.deepEqual(table.findAll('tbody tr').map(row => row.get('td').text()), ['71', '72'])
+  assert.deepEqual(table.findAll('tbody tr').map(row => row.get('td').text()), ['72', '71'])
   assert.match(table.text(), /EXE 考试模式/)
+  assert.match(table.text(), /已同意.*可用.*剩余 2 次/)
   assert.equal(w.find('#agreement-filter-device').exists(), false)
   assert.equal(w.find('#agreement-filter-ip').exists(), false)
   assert.match(w.text(), /新建脚本指令并重新签收/)
+})
+
+test('exam records page by cursor and distinguish spent, paused, expired and actually deleted scripts', async () => {
+  const deletedAt = '2026-11-28T02:03:04Z'
+  const recordsPath = base + '/records'
+  const examCalls = () => calls.filter(c => c.path === recordsPath && c.params.scope === 'exam_client').map(c => c.params)
+  respond = c => {
+    if (c.path !== recordsPath || c.params.scope !== 'exam_client') return null
+    if (c.params.scriptState === 'available') return ok(c.params.cursor
+      ? { items: [examRecord(60)] }
+      : { items: [examRecord(72)], nextCursor: '19.61' })
+    const deleted = examRecord(32, { state: 'unavailable', reason: 'deleted', deletedAt, longEntry: undefined })
+    if (c.params.scriptReason === 'deleted') return ok({ items: [deleted] })
+    return ok({ items: [
+      examRecord(44, { state: 'unavailable', reason: 'entries_unavailable', longEntry: { state: 'exhausted', remainingUses: 0 },
+        shortEntry: { state: 'paused', unlimited: true } }),
+      examRecord(43, { state: 'unavailable', reason: 'entries_unavailable', longEntry: { state: 'expired', remainingUses: 5 } }),
+      examRecord(42, { state: 'unavailable', reason: 'activation_consumed', longEntry: undefined }), deleted,
+    ] })
+  }
+  const w = await open()
+  const rows = () => w.get('[aria-label="协议同意记录列表"]').findAll('tbody tr')
+  const available = { scope: 'exam_client', limit: 25, scriptState: 'available' }
+  await selectScope(w, 'exam_client')
+  assert.deepEqual(examCalls(), [available])
+  assert.equal(rows()[0].get('code').text(), '72')
+  await click(w, 'next-records')
+  assert.deepEqual(examCalls().at(-1), { ...available, cursor: '19.61' })
+  assert.equal(rows()[0].get('code').text(), '60')
+  await click(w, 'previous-records')
+  assert.deepEqual(examCalls().at(-1), available)
+  const unavailable = w.get('[data-exam-script-state="unavailable"]')
+  await unavailable.trigger('click'); await settle()
+  assert.equal(unavailable.attributes('aria-pressed'), 'true')
+  const inactive = { ...available, scriptState: 'unavailable' }
+  assert.deepEqual(examCalls().at(-1), inactive)
+  assert.match(rows()[0].text(), /已同意.*不可用.*次数已用完.*等待下一时段/)
+  assert.doesNotMatch(rows()[0].text(), /已删除/)
+  assert.match(rows()[1].text(), /已过期.*剩余 5 次/)
+  assert.match(rows()[2].text(), /一次运行资格已使用/)
+  assert.match(rows()[3].text(), /不可用.*已删除/)
+  assert.deepEqual(rows()[3].findAll('time').map(time => time.attributes('datetime')), [consent.acceptedAt, deletedAt])
+  await fill(w, 'filter-script-reason', 'deleted'); await submit(w, '同意记录筛选')
+  assert.deepEqual(examCalls().at(-1), { ...inactive, scriptReason: 'deleted' })
+  assert.deepEqual(rows().map(row => row.get('code').text()), ['32'])
+  await w.get('[data-exam-script-state="available"]').trigger('click'); await settle()
+  assert.deepEqual(examCalls().at(-1), available)
+  assert.equal(w.find('#agreement-filter-script-reason').exists(), false)
+  assert.deepEqual(mutateCalls(), [])
+})
+
+test('an empty examined batch can continue and late results cannot replace the selected exam state', async () => {
+  const pending = deferred()
+  respond = c => {
+    if (c.path !== base + '/records' || c.params.scope !== 'exam_client') return null
+    if (c.params.scriptState === 'unavailable') return pending.promise
+    if (c.params.cursor) return ok({ items: [examRecord(10)] })
+    return ok({ items: [], nextCursor: '31.12' })
+  }
+  const w = await open()
+  await selectScope(w, 'exam_client')
+  assert.match(w.text(), /继续查看下一页/)
+  await click(w, 'next-records')
+  assert.equal(w.get('tbody tr td code').text(), '10')
+  await w.get('[data-exam-script-state="unavailable"]').trigger('click')
+  await w.get('[data-exam-script-state="available"]').trigger('click')
+  await settle()
+  pending.resolve(ok({ items: [examRecord(98765, { state: 'unavailable', reason: 'deleted' })] }))
+  await settle()
+  assert.match(w.text(), /继续查看下一页/)
+  assert.doesNotMatch(w.text(), /98765/)
 })
 
 test('restricted navigation hides the page from members and direct route is guarded before any API read', async () => {
@@ -240,9 +337,7 @@ test('admin consent records allow withdrawing a matching diagnostic consent of a
   let withdrawn = false
   respond = c => {
     if (c.path === diagnostics) return ok({ items: withdrawn ? [] : [active], more: false })
-    if (c.path === base + '/records') return ok([withdrawn
-      ? { ...auditRow, accepted: false, decisionState: 'withdrawn', withdrawnAt: active.acceptedAt }
-      : auditRow])
+    if (c.path === base + '/records') return ok(c.params.scriptState ? { items: [examRecord(71)] } : [auditRow])
     if (c.path === diagnostics + '/withdraw') {
       withdrawn = true
       return { status: 204, data: null }
@@ -265,11 +360,12 @@ test('admin consent records allow withdrawing a matching diagnostic consent of a
   assert.match(activeList.text(), /diagnostic-user（用户id：38）.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc.*协议.*demo-1/s)
   assert.equal(records.html().includes(ref), false, 'opaque identifier does not appear in DOM')
   await records.get('[data-exam-consent-choose]').trigger('click'); await settle()
-  assert.match(records.get('[role="group"]').text(), /diagnostic-user（用户id：38）.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
+  assert.match(records.get('[aria-label="确认撤回考试诊断同意"]').text(), /diagnostic-user（用户id：38）.*设备 ID.*11111111-aaaa-4aaa-8aaa-123456789abc/s)
   await records.get('[data-exam-consent-confirm]').trigger('click'); await settle()
   assert.match(records.text(), /已撤回这一条考试诊断同意/)
   assert.match(records.text(), /暂无可撤回/)
-  assert.match(auditTable().text(), /已撤回/)
+  assert.match(auditTable().text(), /已同意/)
+  assert.doesNotMatch(auditTable().text(), /已撤回/)
   assert.equal(calls.filter(c => c.path === base + '/records' && c.params.scope === 'exam_client').length, 2, 'confirmed withdrawal refreshes the audit table')
   assert.deepEqual(calls.filter(c => c.path.startsWith(diagnostics)), [
     { path: diagnostics, method: 'get', params: { limit: 25, offset: 0, userId: 38 }, data: null },
