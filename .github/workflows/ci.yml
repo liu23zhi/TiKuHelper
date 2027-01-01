@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
       upload_binaries:
@@ -23,12 +22,11 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-jobs:
-  pr-checks:
-    name: PR 补充检查
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/pr-checks.yml
+env:
+  NODE_PATH: ${{ github.workspace }}/web/node_modules
+  PYTHONDONTWRITEBYTECODE: '1'
 
+jobs:
   backend:
     name: Go 后端检查
     needs: frontend
@@ -328,7 +326,7 @@ jobs:
             go build -o "$output" ./cmd/adapter-service
 
   frontend:
-    name: Vue 前端构建
+    name: Vue 前端构建与体积检查
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -369,6 +367,9 @@ jobs:
           grep -Fq "name=\"source-revision\" content=\"$GITHUB_SHA\"" dist/index.html
           echo "dist-hash=$DIST_HASH" >> "$GITHUB_OUTPUT"
 
+      - name: 检查前端资源体积预算
+        run: npm run check:bundle
+
       - name: 上传前端构建产物
         id: upload
         continue-on-error: true
@@ -384,7 +385,7 @@ jobs:
         run: echo "::warning::前端构建产物上传失败，本次没有对应的下载链接。"
 
   web-checks:
-    name: Vue 前端检查
+    name: Vue 前端与工作流静态检查
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults: *web-defaults
@@ -392,14 +393,207 @@ jobs:
       - *web-checkout
       - *web-node
       - *web-install
+      - name: 测试 CI 配置与审计报告解析
+        run: node --test ../scripts/ci/*.test.cjs
+
+      - name: 验证前端嵌入脚本处理产物存在与缺失的情况
+        run: node --test ../scripts/prepare-web-dist.test.mjs
+
+      - name: 执行前端代码规范检查
+        run: npm run lint -- --no-fix
+
+      - name: 测试前端依赖使用兼容性
+        run: npm run test:security
+
       - name: 运行前端与仓库脚本测试
         run: node --test "src/utils/*.test.mjs" "../test/*.test.mjs"
 
       - name: 检查全部 Vue 单文件组件
-        run: node scripts/check-sfc.cjs
+        run: npm run check:sfc
 
-      - name: 执行前端代码规范检查
-        run: npm run lint -- --no-fix
+  web-components:
+    name: Vue 前端组件回归（${{ matrix.shard }}）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults: *web-defaults
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/2', '2/2']
+    steps:
+      - *web-checkout
+      - *web-node
+      - *web-install
+      # 与 npm run test:components 使用同一文件集合，两台机器按相同顺序展开。
+      - name: 按文件分组执行全量组件回归
+        env:
+          SHARD: ${{ matrix.shard }}
+          LC_ALL: C
+        run: node --test --test-shard="$SHARD" tests/components/*.test.cjs
+
+  go-race:
+    name: Go 竞态检测（${{ matrix.name }}）
+    needs: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - name: api
+            packages: ./internal/api
+          - name: controller
+            packages: ./internal/controller
+          - name: service-search
+            packages: ./internal/service ./internal/search
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 配置 Go 环境
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - *consumer-node
+      - *download-frontend
+      - *ensure-frontend
+      - *embed-frontend
+      - name: 按包执行竞态测试，组内串行避免数据库争用
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        # 每个包独立计时，整组（含编译和依赖准备）仍受 25 分钟作业上限约束。
+        run: go test -short -race -p 1 -count=1 -timeout=20m $PACKAGES
+
+  service-integration:
+    name: 服务端集成与启动冒烟
+    needs: frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      smoke-artifact-url: ${{ steps.upload_smoke.outputs.artifact-url }}
+      s04-artifact-url: ${{ steps.upload_s04.outputs.artifact-url }}
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 配置 Go 环境
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - *consumer-node
+      - name: 安装集成测试所需的锁定依赖
+        run: npm ci --prefix web
+
+      - *download-frontend
+      - *ensure-frontend
+      - *embed-frontend
+      - name: 测试 CI 验证脚本（含模拟失败场景）
+        run: python3 -B -m unittest discover -s scripts/ci -p '*_test.py'
+
+      # S02/S03/指标/S04 的 Go 子进程禁用网络，不能依赖另一台机器的构建缓存。
+      - name: 准备离线集成测试所需的 Go 模块
+        run: go mod download
+
+      - name: 验证 SVG 持久化读写与原生界面集成
+        run: npm run --prefix web test:integration:s02
+
+      - name: 验证解析代理 HTTP 接口与原生导入页集成
+        run: npm run --prefix web test:integration:s03
+
+      - name: 验证实际指标接口的 JSON 响应与原生 API 面板集成
+        run: npm run --prefix web test:integration:metrics
+
+      - name: 用实际服务二进制验证 API 鉴权和嵌入式前端
+        run: |
+          mkdir -p ci-output
+          CGO_ENABLED=0 go build -o ci-output/tiku-ci ./cmd/adapter-service
+          python3 -B scripts/ci/http-smoke.py --binary ci-output/tiku-ci --dist web/dist --log-dir ci-output/http-smoke > ci-output/http-smoke.json
+
+      - name: 验证服务启动的安全默认值与合成数据库场景（S04）
+        id: s04
+        run: python3 -B scripts/ci/run-s04-main-flow.py --binary ci-output/tiku-ci --evidence ci-output/s04-main-flow
+
+      - name: 上传 HTTP 冒烟测试报告
+        id: upload_smoke
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: http-smoke-evidence-${{ github.sha }}
+          path: ci-output/http-smoke.json
+          if-no-files-found: warn
+          retention-days: 1
+
+      - name: 提示 HTTP 冒烟测试报告上传失败
+        if: ${{ !cancelled() && steps.upload_smoke.outcome == 'failure' }}
+        run: echo "::warning::HTTP 冒烟测试报告上传失败，本次没有对应的下载链接。"
+
+      # 仅归档结构化结果。命令记录可能包含合成凭据，运行目录还包含数据库和二进制。
+      - name: 上传 S04 启动集成测试结果
+        id: upload_s04
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.s04.outcome == 'failure' }}
+        with:
+          name: s04-main-flow-evidence-${{ github.sha }}
+          path: |
+            ci-output/s04-main-flow/LATEST.json
+            ci-output/s04-main-flow/attempt-*/RESULT.json
+            ci-output/s04-main-flow/attempt-*/*/RESULT.json
+          if-no-files-found: warn
+          retention-days: 2
+
+      - name: 提示 S04 启动集成测试结果上传失败
+        if: ${{ !cancelled() && steps.upload_s04.outcome == 'failure' }}
+        run: echo "::warning::S04 启动集成测试结果上传失败，本次没有对应的下载链接。"
+
+  dependency-audit:
+    name: 前端依赖安全审计
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact-url: ${{ steps.upload_audit.outputs.artifact-url }}
+    defaults: *web-defaults
+    steps:
+      - *web-checkout
+      - *web-node
+      - name: 审计生产依赖并报告开发依赖风险
+        run: |
+          mkdir -p ../ci-output
+          prod_status=0
+          full_status=0
+          npm audit --json --omit=dev --registry https://registry.npmjs.org > ../ci-output/npm-audit-production.json || prod_status=$?
+          npm audit --json --include=dev --registry https://registry.npmjs.org > ../ci-output/npm-audit.json || full_status=$?
+          node ../scripts/ci/check-audit.cjs \
+            --production ../ci-output/npm-audit-production.json "$prod_status" \
+            --full ../ci-output/npm-audit.json "$full_status" \
+            --policy ../scripts/ci/audit-policy.json
+
+      - name: 上传依赖审计报告
+        id: upload_audit
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dependency-audit-${{ github.sha }}
+          path: |
+            ci-output/npm-audit.json
+            ci-output/npm-audit-production.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: 提示依赖审计报告上传失败
+        if: ${{ !cancelled() && steps.upload_audit.outcome == 'failure' }}
+        run: echo "::warning::依赖审计报告上传失败，本次没有对应的下载链接。"
 
   docker:
     name: Docker 镜像构建
@@ -1031,7 +1225,7 @@ jobs:
   summary:
     name: 持续集成摘要
     runs-on: ubuntu-24.04
-    needs: [backend, frontend, web-checks, docker, python, release-build, probe-windows, mariadb-integration, database-matrix, pr-checks]
+    needs: [backend, frontend, web-checks, web-components, go-race, service-integration, dependency-audit, docker, python, release-build, probe-windows, mariadb-integration, database-matrix]
     if: always()
     steps:
       - name: 输出构建结果与产物链接
@@ -1039,7 +1233,10 @@ jobs:
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           WEB_CHECKS_RESULT: ${{ needs.web-checks.result }}
-          PR_CHECKS_RESULT: ${{ needs.pr-checks.result }}
+          WEB_COMPONENTS_RESULT: ${{ needs.web-components.result }}
+          GO_RACE_RESULT: ${{ needs.go-race.result }}
+          SERVICE_INTEGRATION_RESULT: ${{ needs.service-integration.result }}
+          DEPENDENCY_AUDIT_RESULT: ${{ needs.dependency-audit.result }}
           DOCKER_RESULT: ${{ needs.docker.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
           PROBE_WINDOWS_RESULT: ${{ needs.probe-windows.result }}
@@ -1049,6 +1246,9 @@ jobs:
           BINARIES_REQUESTED: *upload-binaries
           BACKEND_ARTIFACT_URL: ${{ needs.backend.outputs.artifact-url }}
           FRONTEND_ARTIFACT_URL: ${{ needs.frontend.outputs.artifact-url }}
+          SMOKE_ARTIFACT_URL: ${{ needs.service-integration.outputs.smoke-artifact-url }}
+          S04_ARTIFACT_URL: ${{ needs.service-integration.outputs.s04-artifact-url }}
+          AUDIT_ARTIFACT_URL: ${{ needs.dependency-audit.outputs.artifact-url }}
           DOCKER_ARCHIVE_REQUESTED: *archive-docker
           DOCKER_ARTIFACT_URL: ${{ needs.docker.outputs.artifact-url }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -1071,19 +1271,20 @@ jobs:
             echo '| 检查项目 | 结果 |'
             echo '| --- | --- |'
             printf '| Go 后端检查 | %s |\n' "$(result_label "$BACKEND_RESULT")"
+            printf '| Go 竞态检测 | %s |\n' "$(result_label "$GO_RACE_RESULT")"
+            printf '| 服务端集成与启动冒烟 | %s |\n' "$(result_label "$SERVICE_INTEGRATION_RESULT")"
             printf '| Python 工具测试 | %s |\n' "$(result_label "$PYTHON_RESULT")"
             printf '| build-exe.ps1 探测回归（PowerShell 5.1） | %s |\n' "$(result_label "$PROBE_WINDOWS_RESULT")"
             printf '| 跨平台发布构建 | %s |\n' "$(result_label "$RELEASE_BUILD_RESULT")"
-            printf '| Vue 前端构建 | %s |\n' "$(result_label "$FRONTEND_RESULT")"
-            printf '| Vue 前端检查 | %s |\n' "$(result_label "$WEB_CHECKS_RESULT")"
-            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-              printf '| PR 补充检查 | %s |\n' "$(result_label "$PR_CHECKS_RESULT")"
-            fi
+            printf '| Vue 前端构建与体积检查 | %s |\n' "$(result_label "$FRONTEND_RESULT")"
+            printf '| Vue 前端与工作流静态检查 | %s |\n' "$(result_label "$WEB_CHECKS_RESULT")"
+            printf '| Vue 前端组件回归 | %s |\n' "$(result_label "$WEB_COMPONENTS_RESULT")"
+            printf '| 前端依赖安全审计 | %s |\n' "$(result_label "$DEPENDENCY_AUDIT_RESULT")"
             printf '| Docker 镜像构建 | %s |\n' "$(result_label "$DOCKER_RESULT")"
             printf '| MariaDB 集成与 SQLite 迁移 | %s |\n' "$(result_label "$MARIADB_RESULT")"
             printf '| PostgreSQL 与四库迁移 | %s |\n' "$(result_label "$MATRIX_RESULT")"
             echo
-            echo '## 构建产物'
+            echo '## 构建产物与诊断报告'
             echo
             if [[ "$BINARIES_REQUESTED" != true ]]; then
               echo '- 本次未请求上传后端和 Windows 二进制产物。'
@@ -1097,6 +1298,21 @@ jobs:
             else
               echo '- 前端构建产物未生成或上传失败。'
             fi
+            if [[ -n "$SMOKE_ARTIFACT_URL" ]]; then
+              printf -- '- [下载 HTTP 冒烟测试报告](%s)\n' "$SMOKE_ARTIFACT_URL"
+            else
+              echo '- HTTP 冒烟测试报告无下载链接。'
+            fi
+            if [[ -n "$S04_ARTIFACT_URL" ]]; then
+              printf -- '- [下载 S04 启动集成测试结果](%s)\n' "$S04_ARTIFACT_URL"
+            else
+              echo '- S04 启动集成测试结果（仅失败时上传）。'
+            fi
+            if [[ -n "$AUDIT_ARTIFACT_URL" ]]; then
+              printf -- '- [下载 npm 依赖审计报告](%s)\n' "$AUDIT_ARTIFACT_URL"
+            else
+              echo '- npm 依赖审计报告无下载链接。'
+            fi
             if [[ "$DOCKER_ARCHIVE_REQUESTED" != true ]]; then
               echo '- 本次未请求 Docker 镜像归档。'
             elif [[ -n "$DOCKER_ARTIFACT_URL" ]]; then
@@ -1108,11 +1324,9 @@ jobs:
             printf '[查看完整运行日志](%s)\n' "$RUN_URL"
             printf '\n代码提交：`%s`\n' "$COMMIT_SHA"
           } >> "$GITHUB_STEP_SUMMARY"
-          # push 与手动运行不触发 PR 补充检查。其余依赖失败、取消或跳过均不可报成功。
-          for result in "$BACKEND_RESULT" "$FRONTEND_RESULT" "$WEB_CHECKS_RESULT" "$DOCKER_RESULT" \
+          # 所有日常持续集成作业在 push、PR 与手动运行下均强制通过；任一失败、取消或跳过均不可报成功。
+          for result in "$BACKEND_RESULT" "$FRONTEND_RESULT" "$WEB_CHECKS_RESULT" "$WEB_COMPONENTS_RESULT" \
+            "$GO_RACE_RESULT" "$SERVICE_INTEGRATION_RESULT" "$DEPENDENCY_AUDIT_RESULT" "$DOCKER_RESULT" \
             "$PYTHON_RESULT" "$PROBE_WINDOWS_RESULT" "$RELEASE_BUILD_RESULT" "$MATRIX_RESULT" "$MARIADB_RESULT"; do
             [[ "$result" == success ]] || exit 1
           done
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            [[ "$PR_CHECKS_RESULT" == success ]] || exit 1
-          fi

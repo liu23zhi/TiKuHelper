@@ -6,39 +6,33 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { root, workflow, requiredStep, command } = require('./workflow-contract.cjs')
 
-const pr = workflow()
 const ci = workflow('ci')
-const fallback = "github.event_name != 'pull_request' || github.base_ref != 'main'"
 const commands = job => job.steps.map(step => step.run || '').join('\n')
 const expression = value => '$' + '{{ ' + value + ' }}'
 
-test('main PRs call the local PR workflow exactly once, other PRs and manual runs retain checks', () => {
-  assert.deepEqual(Object.keys(pr.on).sort(), ['pull_request', 'workflow_call', 'workflow_dispatch'])
-  assert.deepEqual(pr.on.pull_request, { 'branches-ignore': ['main'] })
-  assert.deepEqual(ci.on.pull_request, { branches: ['main'] })
+test('all former PR checks are merged unconditionally into daily CI with no separate pr-checks workflow', () => {
+  assert.equal(fs.existsSync(path.join(root, '.github/workflows/pr-checks.yml')), false)
+  assert.equal(ci.jobs['pr-checks'], undefined)
+  assert.deepEqual(Object.keys(ci.on).sort(), ['pull_request', 'push', 'workflow_dispatch'])
   assert.deepEqual(ci.on.push, { branches: ['main'] })
-  assert.ok(Object.hasOwn(ci.on, 'workflow_dispatch'))
-  const call = ci.jobs['pr-checks']
-  assert.equal(call.uses, './.github/workflows/pr-checks.yml')
-  assert.equal(call.if, "github.event_name == 'pull_request'")
-  assert.equal(call.needs, undefined)
-  assert.equal(call.secrets, undefined)
-  assert.notEqual(ci.concurrency.group, pr.concurrency.group)
+  assert.equal(ci.on.pull_request, null)
+  for (const [id, job] of Object.entries(ci.jobs)) {
+    if (id !== 'summary') assert.equal(job.if, undefined, `${id} must run unconditionally on push, PR and manual dispatch`)
+  }
+  assert.equal(ci.env.NODE_PATH, expression('github.workspace') + '/web/node_modules')
+  assert.equal(ci.env.PYTHONDONTWRITEBYTECODE, '1')
 })
 
-test('validation workflows stay read-only and cannot publish images', () => {
-  for (const flow of [pr, ci]) {
-    assert.equal(flow.permissions.contents, 'read')
-    for (const entry of [flow, ...Object.values(flow.jobs)]) {
-      assert.ok(Object.values(entry.permissions || {}).every(v => v === 'read' || v === 'none'))
-    }
-    const source = JSON.stringify(flow)
-    for (const forbidden of ['secrets.', 'pull_request_target', 'docker/login-action', 'docker push', 'docker login']) {
-      assert.ok(!source.includes(forbidden), forbidden)
-    }
-    assert.doesNotMatch(source, /docker\s+(?:push|login)\b/)
+test('validation workflow stays read-only and cannot publish images', () => {
+  assert.equal(ci.permissions.contents, 'read')
+  for (const entry of [ci, ...Object.values(ci.jobs)]) {
+    assert.ok(Object.values(entry.permissions || {}).every(v => v === 'read' || v === 'none'))
   }
-  assert.doesNotMatch(JSON.stringify(pr), /docker\/build-push-action|"push":true/)
+  const source = JSON.stringify(ci)
+  for (const forbidden of ['secrets.', 'pull_request_target', 'docker/login-action', 'docker push', 'docker login']) {
+    assert.ok(!source.includes(forbidden), forbidden)
+  }
+  assert.doesNotMatch(source, /docker\s+(?:push|login)\b/)
 })
 
 test('Docker checks always run and only an explicit manual request archives the tested image', t => {
@@ -82,14 +76,16 @@ test('Docker checks always run and only an explicit manual request archives the 
   assert.equal(run(42).status, 42)
 })
 
-test('PR jobs and steps have Chinese display names and retain their required gates', () => {
+test('merged jobs and steps have Chinese display names and retain their required gates', () => {
   const hasChinese = value => /[\u3400-\u9fff]/.test(value || '')
-  assert.ok(hasChinese(pr.name))
-  for (const job of Object.values(pr.jobs)) {
-    assert.ok(hasChinese(job.name))
-    if (job !== pr.jobs.summary) assert.equal(job.if, undefined)
+  assert.ok(hasChinese(ci.name))
+  for (const id of ['frontend', 'web-checks', 'web-components', 'go-race', 'service-integration', 'dependency-audit', 'summary']) {
+    const job = ci.jobs[id]
+    assert.ok(job, id)
+    assert.ok(hasChinese(job.name), id)
+    if (id !== 'summary') assert.equal(job.if, undefined, id)
     for (const step of job.steps) {
-      assert.ok(hasChinese(step.name))
+      assert.ok(hasChinese(step.name), `${id}: ${step.name || step.uses}`)
       assert.doesNotMatch(step.run || '', /\|\|\s*true\b/)
     }
   }
@@ -121,9 +117,11 @@ function checkArtifactPolicy(flow) {
 }
 
 test('only artifact transfers can fail softly and every failed upload emits a warning', () => {
-  assert.deepEqual(checkArtifactPolicy(ci), ['backend', 'backend', 'docker', 'frontend', 'mariadb-integration', 'probe-windows'])
-  assert.deepEqual(checkArtifactPolicy(pr), ['audit', 'backend', 'backend', 'frontend'])
-  const unsafe = structuredClone(pr)
+  assert.deepEqual(checkArtifactPolicy(ci), [
+    'backend', 'backend', 'dependency-audit', 'docker', 'frontend',
+    'mariadb-integration', 'probe-windows', 'service-integration', 'service-integration',
+  ])
+  const unsafe = structuredClone(ci)
   unsafe.jobs.frontend.steps.find(s => s.run === 'npm run build')['continue-on-error'] = true
   assert.throws(() => checkArtifactPolicy(unsafe), /构建生产环境前端/)
 })
@@ -138,18 +136,24 @@ test('manual publishing warns on missing build records and still requires a succ
   assert.equal(job.steps[index].with['retention-days'], 2)
 })
 
-test('independent Node 22 jobs use locked installs and retain build, lint, unit and CI checks', () => {
-  for (const id of ['frontend', 'web-checks', 'components']) {
-    const job = pr.jobs[id]
-    assert.equal(job.needs, undefined)
-    assert.equal(job.defaults.run['working-directory'], 'web')
-    assert.ok(job.steps.some(s => s.with?.['node-version'] === '22.23.1'))
+test('independent Node 26 frontend jobs use locked installs and retain build, bundle, lint, security, unit and CI checks', () => {
+  for (const id of ['frontend', 'web-checks', 'web-components']) {
+    const job = ci.jobs[id]
+    assert.equal(job.needs, undefined, id)
+    assert.equal(job.defaults.run['working-directory'], 'web', id)
+    assert.ok(job.steps.some(s => s.with?.['node-version'] === '26.x'), id)
     command(job, 'npm ci')
   }
-  const { frontend, 'web-checks': checks } = pr.jobs
+  const { frontend, 'web-checks': checks } = ci.jobs
   for (const text of ['npm run build', 'npm run check:bundle']) command(frontend, text)
-  for (const text of ['node --test ../scripts/ci/*.test.cjs', 'node --test ../scripts/prepare-web-dist.test.mjs',
-    'npm run lint -- --no-fix', 'npm run test:security', 'npm run test:unit', 'npm run check:sfc']) command(checks, text)
+  for (const text of [
+    'node --test ../scripts/ci/*.test.cjs',
+    'node --test ../scripts/prepare-web-dist.test.mjs',
+    'npm run lint -- --no-fix',
+    'npm run test:security',
+    'node --test "src/utils/*.test.mjs" "../test/*.test.mjs"',
+    'npm run check:sfc',
+  ]) command(checks, text)
 })
 
 function checkComponents(job) {
@@ -175,12 +179,12 @@ function checkRace(job) {
 }
 
 test('component and race matrices cover the full test sets exactly once', () => {
-  checkComponents(pr.jobs.components)
-  checkRace(pr.jobs.race)
-  const components = structuredClone(pr.jobs.components)
+  checkComponents(ci.jobs['web-components'])
+  checkRace(ci.jobs['go-race'])
+  const components = structuredClone(ci.jobs['web-components'])
   components.strategy.matrix.shard[1] = '1/2'
   assert.throws(() => checkComponents(components))
-  const race = structuredClone(pr.jobs.race)
+  const race = structuredClone(ci.jobs['go-race'])
   race.strategy.matrix.include[0].packages = ''
   assert.throws(() => checkRace(race))
 })
@@ -219,37 +223,32 @@ function checkEmbeddedBuild(jobs, id, name) {
   assert.ok(order.every((index, i) => index < (order[i + 1] ?? build)))
 }
 
-test('Go jobs reuse their own frontend build or rebuild before embedding and compiling', () => {
-  for (const id of ['backend', 'race']) {
-    checkEmbeddedBuild(pr.jobs, id, 'frontend-dist')
-    assert.ok(pr.jobs[id].steps.some(s => /^actions\/setup-go@[a-f0-9]{40}$/.test(s.uses)))
+test('all Go consumer jobs reuse the single frontend build or rebuild before embedding and compiling', () => {
+  const artifactName = '前端构建产物-' + expression('github.sha')
+  for (const id of ['backend', 'release-build', 'go-race', 'service-integration']) {
+    checkEmbeddedBuild(ci.jobs, id, artifactName)
   }
-  for (const id of ['backend', 'release-build']) {
-    checkEmbeddedBuild(ci.jobs, id, '前端构建产物-' + expression('github.sha'))
-  }
-  const jobs = structuredClone(pr.jobs)
-  jobs.race.steps.find(s => s.uses?.startsWith('actions/download-artifact@')).with.name = 'different-build'
-  assert.throws(() => checkEmbeddedBuild(jobs, 'race', 'frontend-dist'))
-  const install = command(pr.jobs.backend, 'npm ci --prefix web')
-  const ensure = command(pr.jobs.backend, 'bash scripts/ci/ensure-frontend.sh')
-  assert.ok(pr.jobs.backend.steps.indexOf(install) < pr.jobs.backend.steps.indexOf(ensure))
+  const jobs = structuredClone(ci.jobs)
+  jobs['go-race'].steps.find(s => s.uses?.startsWith('actions/download-artifact@')).with.name = 'different-build'
+  assert.throws(() => checkEmbeddedBuild(jobs, 'go-race', artifactName))
+  const install = command(ci.jobs['service-integration'], 'npm ci --prefix web')
+  const ensure = command(ci.jobs['service-integration'], 'bash scripts/ci/ensure-frontend.sh')
+  assert.ok(ci.jobs['service-integration'].steps.indexOf(install) < ci.jobs['service-integration'].steps.indexOf(ensure))
 })
 
-test('main retains Node 26 checks, all eight compile targets and the PostgreSQL flow', () => {
-  const { frontend, 'web-checks': checks, 'release-build': release, 'database-matrix': databases } = ci.jobs
-  for (const job of [frontend, checks]) {
-    assert.equal(job.needs, undefined)
-    assert.equal(job.defaults.run['working-directory'], 'web')
-    assert.ok(job.steps.some(s => s.with?.['node-version'] === '26.x'))
-    command(job, 'npm ci')
+test('daily CI retains all eight compile targets, ordinary Go checks and the PostgreSQL flow', () => {
+  const { backend, 'service-integration': integration, 'release-build': release, 'database-matrix': databases } = ci.jobs
+  for (const check of ['go build ./...', 'go vet ./...', 'go test -short -p 1 ./... -count=1']) {
+    requiredStep(backend, s => s.run?.includes(check), check)
   }
-  command(frontend, 'npm run build')
-  command(checks, 'node --test "src/utils/*.test.mjs" "../test/*.test.mjs"')
-  command(checks, 'node scripts/check-sfc.cjs')
-  command(checks, 'npm run lint -- --no-fix')
+  assert.ok(commands(backend).includes('-covermode=atomic -coverprofile=coverage.out'))
+  command(integration, "python3 -B -m unittest discover -s scripts/ci -p '*_test.py'")
+
   const targets = release.strategy.matrix.include.map(({ goos, goarch }) => goos + '/' + goarch)
-  assert.deepEqual(targets.sort(), ['darwin/amd64', 'darwin/arm64', 'linux/386', 'linux/amd64',
-    'linux/arm', 'linux/arm64', 'windows/amd64', 'windows/arm64'])
+  assert.deepEqual(targets.sort(), [
+    'darwin/amd64', 'darwin/arm64', 'linux/386', 'linux/amd64',
+    'linux/arm', 'linux/arm64', 'windows/amd64', 'windows/arm64',
+  ])
   const db = requiredStep(databases, step => step.run?.includes('TestPostgresHTTPAuthFlow'), 'PostgreSQL HTTP flow')
   assert.ok(db.run.includes('export TIKU_TEST_POSTGRES_DSN="$MATRIX_POSTGRES_DSN"'))
   assert.ok(db.run.includes("go test -count=1 -v ./internal/service -run '^TestPostgres'"))
@@ -258,30 +257,15 @@ test('main retains Node 26 checks, all eight compile targets and the PostgreSQL 
   }
 })
 
-test('ordinary Go checks run in the caller for main PRs and in the standalone job otherwise', () => {
-  const { backend } = pr.jobs
-  const ordinary = ['go build ./...', 'go vet ./...', 'go test -short -p 1 ./... -count=1']
-  const fallbackStep = backend.steps.find(s => s.if === fallback)
-  assert.ok(fallbackStep)
-  assert.equal(ci.jobs.backend.if, undefined)
-  for (const check of ordinary) {
-    assert.ok(fallbackStep.run.split('\n').some(line => line.trim() === check), check)
-    requiredStep(ci.jobs.backend, s => s.run?.includes(check), check)
-  }
-  assert.ok(commands(ci.jobs.backend).includes('-covermode=atomic -coverprofile=coverage.out'))
-  command(backend, "python3 -B -m unittest discover -s scripts/ci -p '*_test.py'")
-  assert.ok(backend.steps.some(s => s.uses === 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1' && s.with['node-version'] === '22.23.1'))
-})
-
-test('backend creates output directories and retains only HTTP and structured S04 evidence', () => {
-  const { steps } = pr.jobs.backend
+test('service-integration creates output directories and retains only HTTP and structured S04 evidence', () => {
+  const { steps } = ci.jobs['service-integration']
   const smoke = steps.find(s => s.run?.includes('scripts/ci/http-smoke.py'))
   assert.match(smoke.run, /mkdir -p ci-output\n[^]*> ci-output\/http-smoke\.json/)
   const uploads = steps.filter(s => s.uses?.startsWith('actions/upload-artifact@'))
-  assert.equal(uploads.find(s => s.with.name === 'http-smoke-evidence').with.path, 'ci-output/http-smoke.json')
+  assert.equal(uploads.find(s => s.with.name.startsWith('http-smoke-evidence-')).with.path, 'ci-output/http-smoke.json')
   const s04 = steps.find(s => s.run?.includes('scripts/ci/run-s04-main-flow.py'))
-  const evidence = uploads.find(s => s.with.name === 's04-main-flow-evidence')
-  assert.equal(evidence.if, expression("!cancelled() && steps." + s04.id + ".outcome == 'failure'"))
+  const evidence = uploads.find(s => s.with.name.startsWith('s04-main-flow-evidence-'))
+  assert.equal(evidence.if, expression('!cancelled() && steps.' + s04.id + ".outcome == 'failure'"))
   assert.deepEqual(evidence.with.path.trim().split(/\r?\n/), [
     'ci-output/s04-main-flow/LATEST.json',
     'ci-output/s04-main-flow/attempt-*/RESULT.json',
@@ -290,14 +274,14 @@ test('backend creates output directories and retains only HTTP and structured S0
 })
 
 test('dependency audit checks both npm statuses and keeps both reports', () => {
-  const job = pr.jobs.audit, cmd = commands(job)
+  const job = ci.jobs['dependency-audit'], cmd = commands(job)
   assert.match(cmd, /npm audit --json --omit=dev .*npm-audit-production\.json \|\| prod_status=\$\?/)
   assert.match(cmd, /npm audit --json --include=dev .*npm-audit\.json \|\| full_status=\$\?/)
   assert.ok(cmd.includes('node ../scripts/ci/check-audit.cjs'))
   assert.ok(cmd.includes('--production ../ci-output/npm-audit-production.json "$prod_status"'))
   assert.ok(cmd.includes('--full ../ci-output/npm-audit.json "$full_status"'))
   assert.ok(cmd.includes('--policy ../scripts/ci/audit-policy.json'))
-  const upload = job.steps.find(s => s.with?.name === 'dependency-audit')
+  const upload = job.steps.find(s => s.with?.name?.startsWith('dependency-audit-'))
   assert.equal(upload.if, 'always()')
   assert.deepEqual(upload.with.path.trim().split(/\r?\n/).sort(), ['ci-output/npm-audit-production.json', 'ci-output/npm-audit.json'])
 })
@@ -313,17 +297,22 @@ function checkSummary(flow) {
   return step
 }
 
-test('both summaries include all required jobs and PR evidence links trace back to the uploads', () => {
-  checkSummary(ci)
-  const step = checkSummary(pr)
-  for (const [jobId, artifact] of [['frontend', 'frontend-dist'], ['backend', 'http-smoke-evidence'],
-    ['backend', 's04-main-flow-evidence'], ['audit', 'dependency-audit']]) {
-    const job = pr.jobs[jobId]
-    const upload = job.steps.find(s => s.uses?.startsWith('actions/upload-artifact@') && s.with.name === artifact)
-    assert.ok(upload?.id, artifact)
+test('summary includes all required jobs and traces every report link back to its upload', () => {
+  const step = checkSummary(ci)
+  for (const [jobId, prefix] of [
+    ['frontend', '前端构建产物-'],
+    ['backend', '后端构建产物-'],
+    ['docker', 'Docker 镜像构建产物-'],
+    ['service-integration', 'http-smoke-evidence-'],
+    ['service-integration', 's04-main-flow-evidence-'],
+    ['dependency-audit', 'dependency-audit-'],
+  ]) {
+    const job = ci.jobs[jobId]
+    const upload = job.steps.find(s => s.uses?.startsWith('actions/upload-artifact@') && s.with.name.startsWith(prefix))
+    assert.ok(upload?.id, prefix)
     const output = Object.keys(job.outputs).find(key => job.outputs[key] === expression('steps.' + upload.id + '.outputs.artifact-url'))
-    assert.ok(output, artifact)
-    assert.ok(Object.values(step.env).includes(expression('needs.' + jobId + '.outputs.' + output)), artifact)
+    assert.ok(output, prefix)
+    assert.ok(Object.values(step.env).includes(expression('needs.' + jobId + '.outputs.' + output)), prefix)
   }
 })
 
@@ -354,25 +343,22 @@ function runSummary(t, flow, event, results, artifactUrl = 'fixture') {
 }
 
 test('missing artifact URLs do not change whether actual checks pass', t => {
-  for (const flow of [pr, ci]) {
-    assert.equal(runSummary(t, flow, 'pull_request', {}, ''), 0)
-    assert.notEqual(runSummary(t, flow, 'pull_request', { frontend: 'failure' }, ''), 0)
+  for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+    assert.equal(runSummary(t, ci, event, {}, ''), 0, event)
+    assert.notEqual(runSummary(t, ci, event, { frontend: 'failure' }, ''), 0, event)
   }
 })
 
-test('PR and main summaries reject unsuccessful or missing gates, allowing PR omission only outside PRs', t => {
-  for (const flow of [pr, ci]) {
-    assert.equal(runSummary(t, flow, 'pull_request', {}), 0)
-    for (const id of flow.jobs.summary.needs) {
-      assert.notEqual(runSummary(t, flow, 'pull_request', { [id]: 'failure' }), 0, id)
+test('summary rejects any unsuccessful, cancelled or skipped job across push, pull_request and workflow_dispatch', t => {
+  for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+    assert.equal(runSummary(t, ci, event, {}), 0, event)
+    for (const id of ci.jobs.summary.needs) {
+      assert.notEqual(runSummary(t, ci, event, { [id]: 'failure' }), 0, `${event}/${id}`)
+      assert.notEqual(runSummary(t, ci, event, { [id]: 'skipped' }), 0, `${event}/${id}`)
     }
     for (const status of ['cancelled', 'skipped', '']) {
-      assert.notEqual(runSummary(t, flow, 'pull_request', { backend: status }), 0, status)
+      assert.notEqual(runSummary(t, ci, event, { backend: status }), 0, `${event}/${status}`)
     }
-  }
-  assert.notEqual(runSummary(t, ci, 'pull_request', { 'pr-checks': 'skipped' }), 0)
-  for (const event of ['push', 'workflow_dispatch']) {
-    assert.equal(runSummary(t, ci, event, { 'pr-checks': 'skipped' }), 0)
   }
 })
 
@@ -396,14 +382,12 @@ test('routine CI skips binary uploads while keeping validation mandatory and ret
     assert.equal(step.if, guard)
   }
 
-  for (const flow of [ci, pr]) {
-    for (const [jobId, job] of Object.entries(flow.jobs)) {
-      for (const step of job.steps || []) {
-        if (!step.uses?.startsWith('actions/upload-artifact@')) continue
-        if (jobId !== 'docker') assert.equal(step.with['compression-level'], undefined)
-        const days = Number(step.with?.['retention-days'])
-        assert.ok(Number.isInteger(days) && days >= 1 && days <= 2, `${jobId}/${step.with?.name}: retention-days=${days}`)
-      }
+  for (const [jobId, job] of Object.entries(ci.jobs)) {
+    for (const step of job.steps || []) {
+      if (!step.uses?.startsWith('actions/upload-artifact@')) continue
+      if (jobId !== 'docker') assert.equal(step.with['compression-level'], undefined)
+      const days = Number(step.with?.['retention-days'])
+      assert.ok(Number.isInteger(days) && days >= 1 && days <= 2, `${jobId}/${step.with?.name}: retention-days=${days}`)
     }
   }
 })

@@ -4,11 +4,11 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const { spawnSync } = require('node:child_process')
 const { root, workflow, requiredStep, command } = require('./workflow-contract.cjs')
 test('S04 reuses the service binary after the HTTP smoke test', () => {
-  const { backend } = workflow().jobs
-  const smoke = requiredStep(backend, step => step.run?.includes('scripts/ci/http-smoke.py'), 'HTTP smoke')
+  const { 'service-integration': integrationJob } = workflow('ci').jobs
+  const smoke = requiredStep(integrationJob, step => step.run?.includes('scripts/ci/http-smoke.py'), 'HTTP smoke')
   assert.match(smoke.run, /CGO_ENABLED=0 go build -o ci-output\/tiku-ci \.\/cmd\/adapter-service\s+python3 -B scripts\/ci\/http-smoke\.py --binary ci-output\/tiku-ci --dist web\/dist /)
-  const s04 = command(backend, 'python3 -B scripts/ci/run-s04-main-flow.py --binary ci-output/tiku-ci --evidence ci-output/s04-main-flow')
-  assert.ok(backend.steps.indexOf(smoke) < backend.steps.indexOf(s04))
+  const s04 = command(integrationJob, 'python3 -B scripts/ci/run-s04-main-flow.py --binary ci-output/tiku-ci --evidence ci-output/s04-main-flow')
+  assert.ok(integrationJob.steps.indexOf(smoke) < integrationJob.steps.indexOf(s04))
 })
 test('real main startup wrapper propagates probe compiler failure without invoking Docker or a fake service', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tikuhelper-s04-runner-contract-'))

@@ -18,19 +18,18 @@ test('local web builds use this checkout and archive builds accept only a full c
   for (const len of [40, 64]) assert.equal(revision(archive, 'f'.repeat(len)), 'f'.repeat(len))
 })
 
-test('both web builders and both image builders carry the exact Actions revision', () => {
+test('unified CI web builder and both image builders carry the exact Actions revision', () => {
   const sha = '$' + '{{ github.sha }}'
-  for (const name of ['ci', 'pr-checks']) {
-    const { frontend } = workflow(name).jobs
-    const build = command(frontend, 'npm run build')
-    assert.equal(build.env.VUE_APP_SOURCE_REVISION, sha)
-    const verify = requiredStep(frontend, s => s.run?.includes('source-revision') && s.run.includes('$GITHUB_SHA'), 'built revision')
-    assert.ok(frontend.steps.indexOf(verify) > frontend.steps.indexOf(build))
-  }
+  assert.equal(fs.existsSync(path.join(root, '.github/workflows/pr-checks.yml')), false)
+  const { frontend } = workflow('ci').jobs
+  const build = command(frontend, 'npm run build')
+  assert.equal(build.env.VUE_APP_SOURCE_REVISION, sha)
+  const verify = requiredStep(frontend, s => s.run?.includes('source-revision') && s.run.includes('$GITHUB_SHA'), 'built revision')
+  assert.ok(frontend.steps.indexOf(verify) > frontend.steps.indexOf(build))
   for (const name of ['ci', 'docker-manual-build-push']) {
     const steps = Object.values(workflow(name).jobs).flatMap(job => job.steps || [])
-    const build = requiredStep({ steps }, s => s.uses?.startsWith('docker/build-push-action@'), 'image build')
-    assert.ok(build.with['build-args'].trim().split('\n').includes('VUE_APP_SOURCE_REVISION=' + sha))
+    const imageBuild = requiredStep({ steps }, s => s.uses?.startsWith('docker/build-push-action@'), 'image build')
+    assert.ok(imageBuild.with['build-args'].trim().split('\n').includes('VUE_APP_SOURCE_REVISION=' + sha))
   }
   const smoke = requiredStep(workflow('ci').jobs.docker, s => s.env?.TIKU_GATEWAY_TEST_IMAGE, 'gateway test')
   assert.equal(smoke.env.TIKU_GATEWAY_TEST_REVISION, sha)
