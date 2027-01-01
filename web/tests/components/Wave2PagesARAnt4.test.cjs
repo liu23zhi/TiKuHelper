@@ -2,7 +2,7 @@
  * Uses real Vue 3 + Ant Design Vue 4 + currentUser helpers under jsdom;
  * only API modules, Swal, axios adapter, and global fetch are synthetic.
  */
-const { test, afterEach } = require('node:test')
+const { test, after, afterEach } = require('node:test')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const Module = require('node:module')
@@ -160,7 +160,7 @@ const tikuApi = installMock('src/api/TikuComponentApi.js', {
   loginWechatByCode: () => Promise.resolve(ok({})),
 })
 
-const userLevelApi = installMock('src/api/UserLevelApi.js', {
+installMock('src/api/UserLevelApi.js', {
   getMyUserLevel: () => Promise.resolve(ok({ data: { deviceLimit: 3 } })),
 })
 
@@ -174,12 +174,12 @@ const extUpdateApi = installMock('src/api/ExtensionUpdateApi.js', {
   deleteExtensionTest: () => Promise.resolve(ok({ enabled: false, release: null })),
 })
 
-const parserApi = installMock('src/api/api.js', {
+installMock('src/api/api.js', {
   parseFile: () => Promise.resolve({ status: 200, paper: [] }),
   reParseFile: () => Promise.resolve({ status: 200, paper: [] }),
 })
 
-const captchaMock = installMock('src/utils/captchaDialog.mjs', {
+installMock('src/utils/captchaDialog.mjs', {
   ensureAuthCaptchaToken: ({ targetForm }) => {
     if (targetForm) targetForm.captchaToken = 'tok1'
     return Promise.resolve('tok1')
@@ -264,6 +264,9 @@ const extLogApi = installMock('src/api/ExtensionLogApi.js', {
 const origAdapter = axios.defaults.adapter
 let axiosHandler = async config => ({ status: 200, data: { data: {} }, config, headers: {} })
 axios.defaults.adapter = config => axiosHandler(config)
+after(() => {
+  axios.defaults.adapter = origAdapter
+})
 
 // Load Vue pages after mocks are installed.
 const loadVue = rel => { const mod = require(path.join(root, rel)); return mod?.default || mod }

@@ -262,8 +262,8 @@ export default defineComponent({
       status: null,
       password: "",
       acknowledge: false,
-      _alive: true,
-      _statusVersion: 0,
+      isAlive: true,
+      statusVersion: 0,
     };
   },
   computed: {
@@ -307,8 +307,8 @@ export default defineComponent({
       this.acknowledge = Boolean(event?.target?.checked);
     },
     async loadStatus() {
-      const version = ++this._statusVersion;
-      const owns = () => this._alive && version === this._statusVersion;
+      const version = ++this.statusVersion;
+      const owns = () => this.isAlive && version === this.statusVersion;
       this.loading = true;
       this.loadError = "";
       try {
@@ -336,7 +336,7 @@ export default defineComponent({
           // 组件状态，避免用户取消勾选后又因为状态竞态把 true 传上去。
           acknowledge: true,
         });
-        if (!this._alive) return;
+        if (!this.isAlive) return;
         assertClosureResponse(response, "注销申请提交失败");
         const view = normalizeClosureStatus(response);
         if (!view) throw new Error("注销申请响应格式无效");
@@ -346,9 +346,9 @@ export default defineComponent({
         message.success("已提交注销申请，等待期内可随时撤销");
         this.$emit("requested", this.status);
       } catch (error) {
-        if (this._alive) message.error(responseMessage(error, "注销申请提交失败"));
+        if (this.isAlive) message.error(responseMessage(error, "注销申请提交失败"));
       } finally {
-        if (this._alive) this.busy = false;
+        if (this.isAlive) this.busy = false;
       }
     },
     async cancelClosure() {
@@ -356,29 +356,29 @@ export default defineComponent({
       this.busy = true;
       try {
         const response = await cancelAccountClosure();
-        if (!this._alive) return;
+        if (!this.isAlive) return;
         assertClosureResponse(response, "撤销注销申请失败");
         const view = normalizeClosureStatus(response);
         if (view) this.status = view;
         else await this.loadStatus();
-        if (!this._alive) return;
+        if (!this.isAlive) return;
         message.success("已撤销注销申请");
         this.$emit("cancelled", this.status);
       } catch (error) {
-        if (this._alive) message.error(responseMessage(error, "撤销注销申请失败"));
+        if (this.isAlive) message.error(responseMessage(error, "撤销注销申请失败"));
       } finally {
-        if (this._alive) this.busy = false;
+        if (this.isAlive) this.busy = false;
       }
     },
   },
   mounted() {
-    this._alive = true;
+    this.isAlive = true;
     // 两个入口都先读取权威状态：工单引导要避免推荐当前账号无法使用的自助注销。
     this.loadStatus();
   },
   beforeUnmount() {
-    this._alive = false;
-    this._statusVersion += 1;
+    this.isAlive = false;
+    this.statusVersion += 1;
   },
 });
 

@@ -41,7 +41,7 @@ export async function loadFirmwareBundle(fetchImpl = globalThis.fetch, options =
     if (await sha256Hex(image) !== manifest.imageSha256) throw new Error('固件镜像摘要校验失败')
     return { manifest, image }
   } catch (error) {
-    if (timedOut) throw new Error('读取固件超时，请检查网络后重试')
+    if (timedOut) throw new Error('读取固件超时，请检查网络后重试', { cause: error })
     throw error
   } finally {
     if (timeoutId !== null) clearTimeout(timeoutId)

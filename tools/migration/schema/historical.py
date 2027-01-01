@@ -46,6 +46,16 @@ SCRIPT_DEFAULTS = {
     "script_activation_entitlements": {"archived_script_id": "NULL", "archived_script_name": "''"},
 }
 
+# T24 脚本参数契约与内嵌能力清单上线前，这四个字段均不存在。拒绝不完整的升级。
+SCRIPT_CONTRACT_DEFAULTS = {
+    "script_versions": {
+        "options_schema": "0",
+        "capabilities_json": "NULL",
+        "capabilities_sha256": "''",
+    },
+    "user_scripts": {"parameters_schema": "0"},
+}
+
 # 仅允许源缺少这些已知的普通索引，目标必须完整。同名错误定义仍由 mismatches 拒绝。
 READ_INDEXES = {
     "idx_billing_records_user_request_type_id",
@@ -95,11 +105,19 @@ def layouts(actual, baseline, archives, wide_ids):
     if all(
         t in actual and not (cols.keys() & actual[t].columns.keys()) for t, cols in SCRIPT_DEFAULTS.items()
     ):
-        plan.defaults.update(SCRIPT_DEFAULTS)
+        for t, cols in SCRIPT_DEFAULTS.items():
+            plan.defaults[t] = {**plan.defaults.get(t, {}), **cols}
+
+    if all(
+        t in actual and not (cols.keys() & actual[t].columns.keys())
+        for t, cols in SCRIPT_CONTRACT_DEFAULTS.items()
+    ):
+        for t, cols in SCRIPT_CONTRACT_DEFAULTS.items():
+            plan.defaults[t] = {**plan.defaults.get(t, {}), **cols}
 
     # 流式上传之前只有一次性提交的完整日志。仅在旧源缺列时投影已定稿状态。
     if "client_run_logs" in actual and "in_progress" not in actual["client_run_logs"].columns:
-        plan.defaults["client_run_logs"] = {"in_progress": "FALSE"}
+        plan.defaults["client_run_logs"] = {**plan.defaults.get("client_run_logs", {}), "in_progress": "FALSE"}
 
     expected = tables.copy()
     for t in tables.keys() & actual.keys():

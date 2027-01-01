@@ -55,6 +55,25 @@ class HistoricalSchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(Blocked, "short_entry_disabled"):
             source_plan(self.db)
 
+    def test_only_missing_script_contract_columns_are_compatible(self):
+        self.db.run("ALTER TABLE user_scripts DROP COLUMN parameters_schema")
+        with self.assertRaisesRegex(Blocked, "parameters_schema"):
+            source_plan(self.db)
+        for col in ("options_schema", "capabilities_json", "capabilities_sha256"):
+            self.db.run(f"ALTER TABLE script_versions DROP COLUMN {col}")
+        self.assertEqual(
+            set(source_plan(self.db).report()["defaultedColumns"]),
+            {
+                "script_versions.options_schema",
+                "script_versions.capabilities_json",
+                "script_versions.capabilities_sha256",
+                "user_scripts.parameters_schema",
+            },
+        )
+        self.db.run("ALTER TABLE script_versions ADD COLUMN options_schema text NOT NULL DEFAULT '0'")
+        with self.assertRaisesRegex(Blocked, "script_versions.options_schema"):
+            source_plan(self.db)
+
     def test_only_missing_run_log_progress_is_compatible(self):
         self.db.run("ALTER TABLE client_run_logs DROP COLUMN in_progress")
         self.assertEqual(source_plan(self.db).report()["defaultedColumns"], ["client_run_logs.in_progress"])

@@ -614,7 +614,6 @@ export default {
       const owns = () => canManage() && ticket === writeVersion
       cleaning.value = true
       actionWarning.value = ''
-      let shouldReload = false
       try {
         const res = await cleanTicketImageCacheNow()
         if (!owns()) return false
@@ -628,14 +627,13 @@ export default {
         }
         cleanResult.value = res?.data && typeof res.data === 'object' ? { ...res.data } : null
         message.success(describeCleanResult(cleanResult.value))
-        shouldReload = true
       } catch {
         if (owns()) actionWarning.value = '清理失败，请稍后重试。'
         return false
       } finally {
         if (owns()) cleaning.value = false
       }
-      if (shouldReload && owns()) return load()
+      if (owns()) return load()
       return false
     }
 
