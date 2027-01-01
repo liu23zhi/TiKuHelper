@@ -1,4 +1,8 @@
 const prefix = 'common.settings.windows-'
+// Canonical snapshot contract written together with the form. The server uses
+// it to distinguish an explicit empty exit shortcut from a legacy snapshot
+// that never stored the field and therefore keeps the historical defaults.
+export const SCRIPT_PARAMETERS_SCHEMA = 1
 const keys = {
   mode: prefix + 'answer-mode',
   answer: prefix + 'answer-key',
@@ -148,7 +152,9 @@ export function buildScriptInteractionParameters(parameters, fields, { preserveL
       (!preserveLegacyManualAnswerCount || isManualAnswerCount(parameters[keys.manualAnswerCount]))) {
     result[keys.manualAnswerCount] = fields.manualAnswerCount
   }
-  if (fields.exitKey) result[keys.exitKey] = normalizeInteractionShortcut(fields.exitKey)
+  // Always write the canonical field in the current schema, including an
+  // explicit empty string when the user cleared the self-destruct shortcut.
+  result[keys.exitKey] = fields.exitKey ? normalizeInteractionShortcut(fields.exitKey) : ''
   if (fields.panelMode === 'hold' && fields.panelKey) result[keys.panelKey] = normalizeInteractionShortcut(fields.panelKey)
   return result
 }

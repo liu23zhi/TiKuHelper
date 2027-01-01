@@ -14,7 +14,16 @@ var errScriptSaveInputInvalid = errors.New("invalid script save input")
 // without serializing any of it (including wrapped domain policy details).
 func writeScriptSaveError(c *gin.Context, err error) {
 	status, code, message := http.StatusInternalServerError, "SCRIPT_SAVE_FAILED", "暂时无法保存脚本，请刷新列表核对后重试。"
+	var parameterErr *service.ScriptParameterError
 	switch {
+	case errors.As(err, &parameterErr):
+		status, code, message = http.StatusBadRequest, "SCRIPT_PARAMETERS_INVALID", parameterErr.Message
+	case errors.Is(err, service.ErrScriptParameterCapability):
+		status, code, message = http.StatusConflict, "SCRIPT_EXE_CAPABILITY_REQUIRED", "当前 EXE 版本不支持所选脚本交互设置，请联系管理员上传新版 EXE。"
+	case errors.Is(err, service.ErrScriptParametersIncompatible):
+		status, code, message = http.StatusConflict, "SCRIPT_EXE_CAPABILITY_REQUIRED", "脚本配置与当前 EXE 版本不兼容，请刷新后重试或联系管理员。"
+	case errors.Is(err, service.ErrScriptManifestInvalid):
+		status, code, message = http.StatusBadRequest, "SCRIPT_MANIFEST_INVALID", "脚本 EXE 能力清单无效，请使用本次构建生成的清单文件。"
 	case errors.Is(err, service.ErrScriptRenewalBusy):
 		status, code, message = http.StatusConflict, "SCRIPT_RENEWAL_BUSY", service.ErrScriptRenewalBusy.Error()
 	case errors.Is(err, service.ErrScriptRenewalStale):

@@ -104,6 +104,7 @@
         <p v-else class="hint">{{ versionReadState === 'error' ? 'EXE 版本读取失败，请刷新重试。' : '正在读取 EXE 版本…' }}</p>
       </div>
       <p class="hint">版本号仅作标记，可留空或重复使用。脚本使用最后一次成功上传的 EXE，不按版本号排序。</p>
+      <p class="hint">能力清单已内嵌在 EXE 中，只需上传 EXE；缺少内嵌清单的历史发布按旧行为使用。</p>
       <p v-if="uploadGate.message" class="hint upload-gate" role="status" aria-live="polite">{{ uploadGate.message }}</p>
       <p v-if="uploadError" class="form-error" role="alert" data-script-upload-error>{{ uploadError }}</p>
       <p class="hint">{{ scriptAdminAction.hint }}</p>
@@ -859,7 +860,7 @@ import ConsolePageControls from '@/components/ConsolePageControls.vue'
 import ConsolePageTabs from '@/components/ConsolePageTabs.vue'
 import UserEntityLink from '@/components/UserEntityLink.vue'
 import { useQuerySyncedTab } from '@/composables/useQuerySyncedTab.mjs'
-import { buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
+import { SCRIPT_PARAMETERS_SCHEMA, buildScriptDebugParameters, buildScriptInteractionParameters, isManualAnswerCount, scriptInteractionFromParameters, validateScriptInteraction } from '@/utils/scriptInteraction.mjs'
 import { scriptPurchaseIntent, clearScriptPurchaseIntent } from '@/utils/scriptPurchaseIntent.mjs'
 
 defineOptions({ name: 'ScriptManagement' })
@@ -1375,6 +1376,7 @@ function setUploadVersion(value) {
     uploadError.value = ''
   }
 }
+
 function setServerAddress(value) {
   if (!canAct() || !isAdmin.value || !domainReady.value || domainSaving.value) return
   domainRevision++
@@ -1849,7 +1851,7 @@ async function handleSubmit() {
   const payload = buildCreateScriptPayload({
     name: form.name.trim(),
     enabled: form.enabled,
-    ...(managedInteraction.value ? { parameters: parameters.value } : {}),
+    ...(managedInteraction.value ? { parameters: parameters.value, parametersSchema: SCRIPT_PARAMETERS_SCHEMA } : {}),
   }, requestSkipBinding)
   if (!payload.name) return message.warning('请输入脚本名称')
   const isEditing = editing.value, sentSnapshot = draft.currentConfigSnapshot.value

@@ -89,3 +89,22 @@ test('exam-client exit and reserved shortcuts are rejected for answer, panel and
   }
   assert.equal(validateScriptInteraction({ ...base, panelMode: 'hold', panelKey: 'Ctrl+Shift+A' }), '')
 })
+
+test('current schema always records the exit shortcut, including an explicit empty value', () => {
+  const fields = { answerMode: 'auto', answerKey: '', exitKey: '', panelMode: 'never', panelKey: '', manualAnswerCount: 1, deepThinking: true }
+  const cleared = buildScriptInteractionParameters({
+    'script.ui.exitShortcut': 'F8',
+    selfDestructKeys: ['Ctrl+Alt+Shift+E', 'F8'],
+    'destroy-key': 'F9',
+    'common.settings.windows-panel-width': 560,
+  }, fields)
+  assert.equal(Object.hasOwn(cleared, 'script.ui.exitShortcut'), true)
+  assert.equal(cleared['script.ui.exitShortcut'], '')
+  assert.equal(Object.hasOwn(cleared, 'selfDestructKeys'), false)
+  assert.equal(Object.hasOwn(cleared, 'destroy-key'), false)
+  assert.equal(cleared['common.settings.windows-panel-width'], 560)
+
+  const custom = buildScriptInteractionParameters({}, { ...fields, exitKey: 'alt+ctrl+x' })
+  assert.equal(custom['script.ui.exitShortcut'], 'Ctrl+Alt+X')
+  assert.equal(Object.hasOwn(custom, 'selfDestructKeys'), false)
+})

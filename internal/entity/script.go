@@ -41,14 +41,19 @@ const (
 
 // ScriptVersion is an immutable executable release identified by ID, not its label.
 type ScriptVersion struct {
-	ID                    int32      `gorm:"primaryKey;autoIncrement" json:"id"`
-	Version               string     `gorm:"column:version;type:longtext;not null" json:"version"`
-	Filename              string     `gorm:"column:filename;type:varchar(255);not null" json:"filename"`
-	SHA256                string     `gorm:"column:sha256;type:char(64);not null;index" json:"sha256"`
-	SizeBytes             int64      `gorm:"column:size_bytes;not null" json:"sizeBytes"`
-	Data                  []byte     `gorm:"column:data;type:longblob;not null" json:"-"`
-	IsCurrent             bool       `gorm:"column:is_current;not null;default:false;index" json:"isCurrent"`
-	NativeLeaseProtocol   bool       `gorm:"column:native_lease_protocol;not null;default:false;index" json:"nativeLeaseProtocol"`
+	ID                  int32  `gorm:"primaryKey;autoIncrement" json:"id"`
+	Version             string `gorm:"column:version;type:longtext;not null" json:"version"`
+	Filename            string `gorm:"column:filename;type:varchar(255);not null" json:"filename"`
+	SHA256              string `gorm:"column:sha256;type:char(64);not null;index" json:"sha256"`
+	SizeBytes           int64  `gorm:"column:size_bytes;not null" json:"sizeBytes"`
+	Data                []byte `gorm:"column:data;type:longblob;not null" json:"-"`
+	IsCurrent           bool   `gorm:"column:is_current;not null;default:false;index" json:"isCurrent"`
+	NativeLeaseProtocol bool   `gorm:"column:native_lease_protocol;not null;default:false;index" json:"nativeLeaseProtocol"`
+	// OptionsSchema 是构建产物声明并由上传清单校验过的脚本参数契约版本。
+	// 历史发布没有清单，保持 0 并按 legacy 行为读取；版本标签不参与能力判断。
+	OptionsSchema         int        `gorm:"column:options_schema;not null;default:0" json:"optionsSchema"`
+	CapabilitiesJSON      string     `gorm:"column:capabilities_json;type:text" json:"-"`
+	CapabilitiesSHA256    string     `gorm:"column:capabilities_sha256;type:varchar(64);not null;default:''" json:"-"`
 	CreatedBy             int32      `gorm:"column:created_by;not null;index" json:"createdBy"`
 	CreatedAt             time.Time  `gorm:"column:created_at;autoCreateTime" json:"createdAt"`
 	UploadHistoryHiddenAt *time.Time `gorm:"column:upload_history_hidden_at" json:"-"`
@@ -59,13 +64,15 @@ func (*ScriptVersion) TableName() string { return TableNameScriptVersion }
 // UserScript is a user's instruction bound to a specific executable version.
 type UserScript struct {
 	// The creator and signing time are UserID and CreatedAt. Older scripts have no receipt.
-	AgreementReleaseID    *int64  `gorm:"column:agreement_release_id" json:"-"`
-	ID                    int32   `gorm:"primaryKey;autoIncrement" json:"id"`
-	UserID                int32   `gorm:"column:user_id;not null;index" json:"userId"`
-	VersionID             int32   `gorm:"column:version_id;not null;index" json:"versionId"`
-	Name                  string  `gorm:"column:name;type:varchar(128);not null" json:"name"`
-	Instruction           string  `gorm:"column:instruction;type:text;not null" json:"instruction"`
-	Parameters            string  `gorm:"column:parameters;type:text;not null" json:"parameters"`
+	AgreementReleaseID *int64 `gorm:"column:agreement_release_id" json:"-"`
+	ID                 int32  `gorm:"primaryKey;autoIncrement" json:"id"`
+	UserID             int32  `gorm:"column:user_id;not null;index" json:"userId"`
+	VersionID          int32  `gorm:"column:version_id;not null;index" json:"versionId"`
+	Name               string `gorm:"column:name;type:varchar(128);not null" json:"name"`
+	Instruction        string `gorm:"column:instruction;type:text;not null" json:"instruction"`
+	Parameters         string `gorm:"column:parameters;type:text;not null" json:"parameters"`
+	// ParametersSchema 区分历史自由格式快照（0）与当前规范快照（1）。
+	ParametersSchema      int     `gorm:"column:parameters_schema;not null;default:0" json:"parametersSchema"`
 	Description           string  `gorm:"column:description;type:varchar(255);not null;default:''" json:"description"`
 	BaseDomain            string  `gorm:"column:base_domain;type:varchar(255);not null;default:''" json:"baseDomain"`
 	Scheme                string  `gorm:"column:scheme;type:varchar(16);not null;default:https" json:"scheme"`
