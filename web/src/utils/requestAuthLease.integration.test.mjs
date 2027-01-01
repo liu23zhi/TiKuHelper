@@ -297,6 +297,24 @@ test('same-owner real keyed retry retains one Idempotency-Key and the original o
   assertRetired(host, A, 'same-owner-keyed-retry')
 })
 
+test('anonymous 401 without stored session and /api/user/register 401 do not force logout or hard reload', async () => {
+  const host = newHost()
+  // No stored user in localStorage (e.g. Login page post-login getCurrentUser/checkUserSession).
+  const anon = await pending({ url: '/api/user/info', errorFeedback: 'local' })
+  const anonData = { message: 'session cookie not established' }
+  anon.respond(401, anonData)
+  assertPayload(await anon.promise, 401, anonData)
+  assert.deepEqual(observed(host), { id: null, toasts: 0, href: '/fixture', listeners: 0 })
+
+  // Even when a stored user exists, /api/user/register returning 401 stays exempt.
+  user.setStoredCurrentUser(A)
+  const reg = await pending({ url: '/api/user/register', method: 'post' })
+  const regData = { message: 'wechat register flow invalid' }
+  reg.respond(401, regData)
+  assertPayload(await reg.promise, 401, regData)
+  assertRetired(host, A, 'register-401-exempt')
+})
+
 test('initial unreadable ownership never authorizes a 401 logout even after reads recover without helper writes', async () => {
   const host = newHost(); user.setStoredCurrentUser(A)
   host.localStorage.blockedRead = true

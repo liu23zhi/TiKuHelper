@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -58,9 +59,11 @@ func GetRiskResponsePolicy(db *gorm.DB, detector string) (RiskResponsePolicy, er
 		return p, err
 	}
 	if found {
-		p, err = decodeLegacyRiskResponsePolicy(setting.Value)
-		if err != nil {
-			return p, err
+		decoded, decodeErr := decodeLegacyRiskResponsePolicy(setting.Value)
+		if decodeErr != nil {
+			logger.SysWarn(fmt.Sprintf("系统设置 risk_response_%s 配置损坏，已回退默认提醒策略：%v", detector, decodeErr))
+		} else {
+			p = decoded
 		}
 	}
 	p.BlacklistEnabled = GetBlacklistEnabledWithDB(db)

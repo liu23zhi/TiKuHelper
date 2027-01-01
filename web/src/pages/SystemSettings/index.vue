@@ -16,7 +16,7 @@
 
       <a-alert v-if="!canManageSettings()" type="warning" show-icon message="当前身份尚未确认或无系统设置管理权限，请重新登录管理员账号。" />
       <section v-if="settingsReadFailure" class="page-alert" data-system-settings-read-feedback>
-        <RequestFailureAlert :key="settingsReadFailureContextKey" :failure="settingsReadFailure" :message="settingsError" :busy="tabLoading" :context-key="settingsReadFailureContextKey" :is-current="isCurrentSettingsReadFailure" />
+        <RequestFailureAlert :key="settingsReadFailureContextKey" :failure="settingsReadFailure" :message="settingsError" :busy="tabLoading" :retryable="true" :context-key="settingsReadFailureContextKey" :is-current="isCurrentSettingsReadFailure" @retry="loadSettings" />
       </section>
       <a-alert v-else-if="settingsError" type="error" show-icon :message="settingsError" />
       <section v-if="settingsSaveFailure" class="page-alert" data-system-settings-save-feedback>
@@ -339,7 +339,7 @@
     <div v-show="activeTab === 'payment'" class="independent-panel-stack">
       <div class="independent-save-badge">以下区块为独立保存，修改后点击卡片内按钮或弹窗确定即时生效</div>
       <section v-if="paymentListFailure" class="page-alert" data-payment-method-list-feedback>
-        <RequestFailureAlert :key="paymentListFailureContextKey" :failure="paymentListFailure" :message="paymentMethodsError" :busy="paymentMethodLoading" :context-key="paymentListFailureContextKey" :is-current="isCurrentPaymentListFailure" />
+        <RequestFailureAlert :key="paymentListFailureContextKey" :failure="paymentListFailure" :message="paymentMethodsError" :busy="paymentMethodLoading" :retryable="true" :context-key="paymentListFailureContextKey" :is-current="isCurrentPaymentListFailure" @retry="loadPaymentMethods" />
       </section>
       <a-alert v-else-if="paymentMethodsError" type="error" show-icon :message="paymentMethodsError" />
       <section v-if="paymentDeleteFailure" class="page-alert" data-payment-method-delete-feedback>
@@ -349,6 +349,7 @@
         :key="settingsFormKey"
         :entry="paymentPanelEntry"
         :disabled="!canManageSettings() || settingsDraining || !paymentMethodsLoaded || paymentMethodLoading || paymentMethodDeleting !== null"
+        :refresh-disabled="!canManageSettings() || settingsDraining || paymentMethodLoading || paymentMethodDeleting !== null"
         :rows="paymentMethods"
         :columns="paymentMethodColumns"
         :loading="paymentMethodLoading"
@@ -953,31 +954,63 @@ export default defineComponent({
       const session = getCurrentSessionRevision()
       const controller = new AbortController()
       const current = () => !controller.signal.aborted && owns() && session === getCurrentSessionRevision()
-      let timer
-      stopProxyPolling = () => {
+      let timer = null
+      let pendingDelay = 3000
+      let polling = false
+      let done = false
+      const isHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      const schedule = delay => {
+        pendingDelay = delay
         window.clearTimeout(timer)
+        timer = null
+        if (done || !current() || isHidden()) return
+        timer = window.setTimeout(poll, delay)
+      }
+      const onVisibilityChange = () => {
+        if (done || !current()) return
+        if (isHidden()) {
+          window.clearTimeout(timer)
+          timer = null
+          return
+        }
+        if (!polling && timer === null) schedule(pendingDelay)
+      }
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisibilityChange)
+      }
+      stopProxyPolling = () => {
+        done = true
+        window.clearTimeout(timer)
+        timer = null
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', onVisibilityChange)
+        }
         controller.abort()
         stopProxyPolling = () => {}
       }
       const poll = async () => {
-        if (!current()) return
+        timer = null
+        if (done || !current() || isHidden()) return
+        polling = true
         let res
         try { res = await getTrustedProxiesStatus(controller.signal) } catch { /* retry a transient read below */ }
-        if (!current()) return
+        finally { polling = false }
+        if (done || !current()) return
         const next = res?.data?.trustedProxiesStatus
         if (res?.status !== 200 || !Array.isArray(res.data?.trustedProxies) || !['active', 'saved', 'failed'].includes(next)) {
           proxyStatus.value = 'unknown'
-          if (res?.status === 401 || res?.status === 403) return
+          if (res?.status === 401 || res?.status === 403) { stopProxyPolling(); return }
         } else if (JSON.stringify(res.data.trustedProxies) !== expected) {
           proxyStatus.value = 'changed'
+          stopProxyPolling()
           return
         } else {
           proxyStatus.value = next
-          if (next === 'active') return
+          if (next === 'active') { stopProxyPolling(); return }
         }
-        timer = window.setTimeout(poll, proxyStatus.value === 'saved' ? 3000 : 10000)
+        schedule(proxyStatus.value === 'saved' ? 3000 : 10000)
       }
-      timer = window.setTimeout(poll, 3000)
+      schedule(3000)
     }
     const searchIndex = ref({})
     const indexLabel = computed(() => ({ ready: 'Elasticsearch 正常', disabled: '数据库检索', fallback: '已回退数据库', building: '正在构建', syncing: '正在同步' })[searchIndex.value.state] || '数据库检索')

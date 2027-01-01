@@ -14,6 +14,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/extensionlogs"
 	"github.com/itihey/tikuAdapter/internal/registry/manager"
 	"github.com/itihey/tikuAdapter/internal/service"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -209,8 +210,12 @@ func AdminExtensionLogs(c *gin.Context) {
 func GetExtensionLogPolicy(c *gin.Context) {
 	policy, err := extensionLogFiles.EffectivePolicy()
 	if err != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"message": "暂时无法读取诊断日志策略"})
-		return
+		if !errors.Is(err, extensionlogs.ErrPolicy) {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"message": "暂时无法读取诊断日志策略"})
+			return
+		}
+		logger.SysWarn("诊断日志策略文件格式无效，管理端已回退为默认关闭策略，请重新保存覆盖")
+		policy = extensionlogs.Policy{Enabled: false, RetentionDays: 7, MaxSize: 10}
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, policy)

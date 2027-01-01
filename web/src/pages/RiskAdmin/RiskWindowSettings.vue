@@ -11,7 +11,11 @@
       <div class="form-row"><a-button type="primary" :loading="busy" :disabled="!valid" @click="save">保存整个时段</a-button>
         <a-button :disabled="busy" @click="reset">恢复默认时段</a-button></div>
     </template>
-    <p v-if="error" role="alert">{{ error }} <a-button v-if="!saved" size="small" @click="reload">重试</a-button></p>
+    <p v-if="error" role="alert">
+      {{ error }}
+      <a-button v-if="!saved" size="small" :disabled="busy" @click="reload">重试</a-button>
+      <a-button v-if="!saved" size="small" danger :loading="busy" :disabled="busy" @click="reset">恢复默认时段</a-button>
+    </p>
     <p v-if="notice" role="status">{{ notice }}</p>
   </section>
 </template>

@@ -131,10 +131,12 @@ function decodeList(data, userId) {
       || !Number.isFinite(Date.parse(acceptedAt)) || !Number.isSafeInteger(epoch) || epoch < 0
       || !Number.isInteger(itemUserId) || itemUserId <= 0 || itemUserId > MAX_USER_ID || (userId != null && itemUserId !== userId)
       || typeof deviceId !== 'string' || !DEVICE_ID.test(deviceId)
-      || (username !== undefined && typeof username !== 'string')) return null
+      || (username !== undefined && typeof username !== 'string')) continue
     refs.add(consentRef)
     current.push({ consentRef, version, acceptedAt, epoch, userId: itemUserId, username: username || '', deviceId })
   }
+  // Never disguise a non-empty payload of entirely malformed rows as an empty list.
+  if (data.items.length > 0 && current.length === 0) return null
   return current
 }
 

@@ -194,6 +194,7 @@ import { isAdminUser } from '../../utils/currentUser';
 import { buildTablePreferenceScope } from '../../composables/useTablePreferences.mjs';
 import { useReviewRebateAvailability } from '../../utils/reviewRebateAvailability';
 import { THEME_CONTROLLER_KEY } from '../../utils/themeMode.mjs';
+import { isChunkLoadError } from '../../utils/chunkLoadRecovery';
 
 const SIDEBAR_OPEN_KEYS_PREFIX = 'tikuhelper:sidebar-open:v1:';
 const DEFAULT_ADMIN_OPEN_GROUPS = ['group:tiku', 'group:users'];
@@ -535,6 +536,7 @@ export default defineComponent({
         failure = await router.push('/' + realKey);
         fulfilled = true;
       } catch (error) {
+        if (isChunkLoadError(error)) return;
         if (isCurrent()) message.error('页面暂时无法打开，请稍后重试。');
         throw error;
       } finally {

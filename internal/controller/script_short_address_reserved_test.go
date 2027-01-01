@@ -66,7 +66,7 @@ func TestScriptShortAddressHTTPRejectsReservedPaths(t *testing.T) {
 	for _, path := range []string{
 		"/api", "/api/scripts", "/ApI/scripts", "/adapter-service/scripts",
 		"/healthz", "/readyz", "/css/app.css", "/js/app.js", "/img/logo.png",
-		"/fonts/site.woff2", "/adapter/chaoxing", "/index.html", "/theme-init.js",
+		"/fonts/site.woff2", "/firmware/ch552.bin", "/adapter/chaoxing", "/index.html", "/theme-init.js",
 	} {
 		address := "zelly.cn" + path
 		input := service.ConfigureScriptShortAuthorizationInput{Enabled: true, Address: address, DurationMinutes: 10}

@@ -27,6 +27,7 @@ function readPositiveId(id) {
 export function getUserLevels() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/user-levels',
     method: 'get',
   })
@@ -90,6 +91,7 @@ function normalizeLevelPayload(payload) {
 export function getRechargePromotionTiers() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/recharge-promotion-tiers',
     method: 'get',
   })
@@ -116,6 +118,7 @@ export function previewRechargePromotionTier(paidAmount, rows) {
 export function getRechargeQuickAmounts() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/recharge-quick-amounts',
     method: 'get',
   })
@@ -160,6 +163,7 @@ function normalizeTierRows(rows) {
 export function getMyUserLevel() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/user/level',
     method: 'get',
   })

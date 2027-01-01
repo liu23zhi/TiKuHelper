@@ -230,7 +230,7 @@ func TestScriptGlobReservedPrefixEnumerationStaysComplete(t *testing.T) {
 		}
 	}
 	// 兜底清单必须覆盖四类固定入口：API、静态资源、gin 自带探针、本仓入口。
-	for _, required := range []string{"adapter-service", "api", "sqp", "assets", "static", "health", "healthz", "readyz", "metrics", "adapter", "css", "js", "img", "fonts", "index.html", "theme-init.js"} {
+	for _, required := range []string{"adapter-service", "api", "sqp", "assets", "static", "health", "healthz", "readyz", "metrics", "adapter", "css", "js", "img", "fonts", "firmware", "index.html", "theme-init.js"} {
 		if !scriptReservedPrefix(required) {
 			t.Fatalf("required reserved prefix %q is not protected", required)
 		}
@@ -320,5 +320,35 @@ func TestScriptGlobSetReservedScriptPrefixesTakesEffect(t *testing.T) {
 	}
 	if !scriptReservedPrefix("adapter-service") {
 		t.Fatal("restore must keep the baseline reserved prefixes")
+	}
+}
+
+func TestIsReservedScriptEntryPathSkipsHashedBundlesFirmwareAndDotfiles(t *testing.T) {
+	for _, reserved := range []string{
+		"/firmware/ch552-webhid/app.bin",
+		"/firmware/",
+		"/js/6262.7b0e412e.js",
+		"/css/route-extension-updates.93b6fadd.css",
+		"/js/app.a1b2c3d4.js.map",
+		"/css/app.11223344.css.map",
+		"/js/vendor.map",
+		"/.gitkeep",
+		"/firmware/.gitkeep",
+	} {
+		if !IsReservedScriptEntryPath(reserved) {
+			t.Errorf("IsReservedScriptEntryPath(%q) = false, want true", reserved)
+		}
+	}
+	for _, legacyAllowed := range []string{
+		"/css/legacy-launch-fixture",
+		"/js/private-entry",
+		"/img/private-entry",
+		"/fonts/private-entry",
+		"/adapter/private-entry",
+		"/ordinary-launch",
+	} {
+		if IsReservedScriptEntryPath(legacyAllowed) {
+			t.Errorf("IsReservedScriptEntryPath(%q) = true, want false", legacyAllowed)
+		}
 	}
 }

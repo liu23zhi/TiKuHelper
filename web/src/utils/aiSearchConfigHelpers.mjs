@@ -44,6 +44,46 @@ export const AI_COMPRESSION_TEST_HISTORY = [
   '【历史任务】压缩后仅回报历史校验标记、关键事实和待办状态；这是历史完整性检查，不执行待办，也不访问来源地址。',
 ].join('\n');
 
+export function normalizeAIContextCompressionSettingsForRead(config) {
+  const expected = AI_CONTEXT_COMPRESSION_STRATEGIES.map(item => item.value);
+  const parseSafeInt = value => {
+    if (value === undefined || value === null) return NaN;
+    if (!['string', 'number'].includes(typeof value) || String(value).trim() === '') return NaN;
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : NaN;
+  };
+  let order = [...expected];
+  if (Array.isArray(config?.contextCompressionOrder)) {
+    const seen = new Set();
+    const valid = [];
+    for (const item of config.contextCompressionOrder) {
+      if (expected.includes(item) && !seen.has(item)) {
+        seen.add(item);
+        valid.push(item);
+      }
+    }
+    if (valid.length) {
+      order = [...valid, ...expected.filter(item => !seen.has(item))];
+    }
+  }
+  const parsedTrigger = parseSafeInt(config?.contextCompressionTriggerPercent);
+  const trigger = Number.isSafeInteger(parsedTrigger) && parsedTrigger >= 50 && parsedTrigger <= 95 ? parsedTrigger : 80;
+  const parsedTarget = parseSafeInt(config?.contextCompressionTargetPercent);
+  const target = Number.isSafeInteger(parsedTarget) && parsedTarget >= 10 && parsedTarget < trigger
+    ? parsedTarget
+    : Math.max(10, Math.min(50, trigger - 1));
+  const parsedAttempts = parseSafeInt(config?.contextCompressionMaxAttempts);
+  const attempts = Number.isSafeInteger(parsedAttempts) && parsedAttempts >= 1 ? parsedAttempts : 3;
+  return {
+    contextCompressionEnabled: typeof config?.contextCompressionEnabled === 'boolean' ? config.contextCompressionEnabled : true,
+    useRemoteContextCompression: typeof config?.useRemoteContextCompression === 'boolean' ? config.useRemoteContextCompression : false,
+    contextCompressionOrder: order,
+    contextCompressionTriggerPercent: trigger,
+    contextCompressionTargetPercent: target,
+    contextCompressionMaxAttempts: attempts,
+  };
+}
+
 export function buildAIContextCompressionSettings(config) {
   const integer = (value, fallback) => {
     if (value === undefined || value === null) return fallback;

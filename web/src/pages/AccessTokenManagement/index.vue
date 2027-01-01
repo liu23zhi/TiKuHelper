@@ -912,11 +912,27 @@ const formState = ref({
         const res = await getAccessTokensSummary(buildAccessTokenListParams(this.isAdmin), signal)
         if (!owns()) return
         const summary = res?.status === 200 ? res.data : null
-        if (!summary || !['total', 'enabledCount', 'disabledCount', 'totalAmountUsed'].every(key => Number.isFinite(summary[key]))) {
+        const parseNonNegativeFinite = value => {
+          if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : NaN
+          if (typeof value === 'string' && value.trim() !== '') {
+            const parsed = Number(value.trim())
+            return Number.isFinite(parsed) && parsed >= 0 ? parsed : NaN
+          }
+          return NaN
+        }
+        const normalized = summary && typeof summary === 'object' && !Array.isArray(summary)
+          ? {
+            total: parseNonNegativeFinite(summary.total),
+            enabledCount: parseNonNegativeFinite(summary.enabledCount),
+            disabledCount: parseNonNegativeFinite(summary.disabledCount),
+            totalAmountUsed: parseNonNegativeFinite(summary.totalAmountUsed),
+          }
+          : null
+        if (!normalized || !['total', 'enabledCount', 'disabledCount', 'totalAmountUsed'].every(key => Number.isFinite(normalized[key]))) {
           this.summaryError = true
           return
         }
-        this.summary = summary
+        this.summary = { ...summary, ...normalized }
       } catch {
         if (owns()) this.summaryError = true
       }

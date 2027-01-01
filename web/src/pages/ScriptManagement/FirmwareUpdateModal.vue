@@ -174,7 +174,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { HID_FIRMWARE_LAYOUT, encodeFirmwareRecord, patchFirmwareImage } from '@/utils/hidFirmwareImage.mjs'
 import { loadFirmwareBundle } from '@/utils/hidFirmwareBundle.mjs'
 import { requestKeyboardUpdater, writeKeyboardRecord } from '@/utils/hidKeyboardUpdater.mjs'
@@ -212,6 +212,14 @@ const progressPercent = ref(0)
 const progressText = ref('')
 let loadToken = 0
 let operationToken = 0
+let bundleAbort = null
+
+function abortBundleLoad() {
+  if (bundleAbort) {
+    bundleAbort.abort()
+    bundleAbort = null
+  }
+}
 
 const busy = computed(() => ['connecting', 'flashing'].includes(phase.value))
 const eligibleScripts = computed(() => (props.scripts || []).filter(script => script && (script.ps1 || script.hta)))
@@ -289,18 +297,25 @@ function syncMenu() {
 }
 
 async function loadBundle() {
+  abortBundleLoad()
   const token = ++loadToken
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  bundleAbort = controller
   bundleError.value = ''
   bundleLoading.value = true
   try {
-    const loaded = await loadFirmwareBundle()
+    const loaded = await loadFirmwareBundle(globalThis.fetch, {
+      signal: controller?.signal,
+      timeoutMs: 15000,
+    })
     if (token !== loadToken) return
     bundle.value = loaded
   } catch (error) {
-    if (token !== loadToken) return
+    if (token !== loadToken || controller?.signal?.aborted) return
     bundle.value = null
     bundleError.value = errorMessage(error)
   } finally {
+    if (bundleAbort === controller) bundleAbort = null
     if (token === loadToken) bundleLoading.value = false
   }
 }
@@ -415,6 +430,7 @@ function handleCancel() {
 
 async function resetForOpen() {
   await nextTick()
+  abortBundleLoad()
   loadToken += 1
   operationToken += 1
   bundle.value = null
@@ -430,15 +446,25 @@ watch(() => props.open, (open) => {
   if (open) {
     resetForOpen()
   } else {
+    abortBundleLoad()
+    loadToken += 1
     stopOperation()
   }
 }, { immediate: true })
 
 watch(() => props.scripts, () => {
   if (!props.open || busy.value) return
+  const prevTargetKey = `${mode.value}:${selectedScriptId.value}:${selectedFormat.value}:${currentCommand.value}`
   syncMenu()
-  resetOutcome()
+  const nextTargetKey = `${mode.value}:${selectedScriptId.value}:${selectedFormat.value}:${currentCommand.value}`
+  if (nextTargetKey !== prevTargetKey) resetOutcome()
 }, { deep: true })
+
+onBeforeUnmount(() => {
+  abortBundleLoad()
+  loadToken += 1
+  stopOperation()
+})
 </script>
 
 <style scoped>

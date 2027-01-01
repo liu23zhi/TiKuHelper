@@ -37,6 +37,7 @@ import { isWebAgreementRelease, readWebAgreementAccountConsent, requestWebAgreem
 import { onWebAgreementRequired } from '../utils/webAgreementRecheck.mjs'
 import { clearStoredCurrentUser, useCurrentUserDisplay, useCurrentSessionRevision, getCurrentSessionRevision } from '../utils/currentUser'
 import { currentUserIdentity } from '../utils/currentUserScope'
+import { isChunkLoadError } from '../utils/chunkLoadRecovery'
 
 const props = defineProps({ routeScope: { type: String, default: '' } })
 const router = useRouter()
@@ -178,7 +179,9 @@ function returnToLogin() {
   leaving = true
   clearStoredCurrentUser()
   leaving = false
-  void router.replace(destination)
+  Promise.resolve(router.replace(destination)).catch((error) => {
+    if (isChunkLoadError(error)) window.location.replace(destination)
+  })
 }
 
 function trapTab(event) {

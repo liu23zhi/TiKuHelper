@@ -124,6 +124,87 @@ func TestFaviconReturns404WhenNeitherExists(t *testing.T) {
 	}
 }
 
+func headFavicon(router *gin.Engine) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodHead, "/favicon.ico", nil)
+	router.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// ⑤ HEAD /favicon.ico 必须与 GET 三态一致：响应头正确、无 body、缺失时 404 不落入 SPA。
+func TestFaviconHeadMatchesGetSemantics(t *testing.T) {
+	t.Run("embedded", func(t *testing.T) {
+		withFaviconOverride(t, "")
+		router := newFaviconTestRouter(t)
+		get := getFavicon(router)
+		head := headFavicon(router)
+		if head.Code != http.StatusOK {
+			t.Fatalf("HEAD 内嵌 favicon 应返回 200，实际 %d", head.Code)
+		}
+		if head.Body.Len() != 0 {
+			t.Fatalf("HEAD 响应体应为空，实际 %d 字节", head.Body.Len())
+		}
+		if head.Header().Get("Content-Type") != "image/x-icon" {
+			t.Fatalf("HEAD Content-Type 应为 image/x-icon，实际 %q", head.Header().Get("Content-Type"))
+		}
+		if head.Header().Get("Cache-Control") != "no-cache" {
+			t.Fatalf("HEAD Cache-Control 应为 no-cache，实际 %q", head.Header().Get("Cache-Control"))
+		}
+		if gotLen, wantLen := head.Header().Get("Content-Length"), len(get.Body.Bytes()); gotLen != "" && gotLen != string([]byte{}) {
+			if gotLen != fmtInt(wantLen) {
+				t.Fatalf("HEAD Content-Length=%q want %d", gotLen, wantLen)
+			}
+		} else {
+			t.Fatalf("HEAD 应设置 Content-Length=%d，实际为空", wantLen)
+		}
+	})
+
+	t.Run("disk_override", func(t *testing.T) {
+		diskContent := []byte("\x00\x00\x01\x00HEAD-DISK-OVERRIDE-FAVICON")
+		diskPath := filepath.Join(t.TempDir(), "head-favicon.ico")
+		if err := os.WriteFile(diskPath, diskContent, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		withFaviconOverride(t, diskPath)
+		head := headFavicon(newFaviconTestRouter(t))
+		if head.Code != http.StatusOK || head.Body.Len() != 0 {
+			t.Fatalf("HEAD 磁盘覆盖返回 %d body=%d", head.Code, head.Body.Len())
+		}
+		if head.Header().Get("Content-Length") != fmtInt(len(diskContent)) {
+			t.Fatalf("HEAD 磁盘覆盖 Content-Length=%q want %d", head.Header().Get("Content-Length"), len(diskContent))
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		emptyFS, err := faviconWithoutIconFS()
+		if err != nil {
+			t.Fatal(err)
+		}
+		withFaviconOverride(t, "")
+		router := gin.New()
+		SetWebRouter(emptyFS, []byte(faviconTestIndex), router)
+		head := headFavicon(router)
+		if head.Code != http.StatusNotFound || head.Body.Len() != 0 {
+			t.Fatalf("HEAD 缺失 favicon 应返回空 body 404，实际 %d body=%d", head.Code, head.Body.Len())
+		}
+	})
+}
+
+func fmtInt(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits [20]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(digits[i:])
+}
+
 func minInt(a, b int) int {
 	if a < b {
 		return a

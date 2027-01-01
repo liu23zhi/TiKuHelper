@@ -3,10 +3,12 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/proxysource"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -44,11 +46,41 @@ func SiteHostsWithDB(db *gorm.DB) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	values := []string{}
-	if exists && (json.Unmarshal([]byte(row.Value), &values) != nil || values == nil) {
-		return nil, ErrRuntimeSettings
+	if !exists {
+		return []string{}, nil
 	}
-	return normalizeSiteHosts(values)
+	if strings.TrimSpace(row.Value) == "" {
+		logger.SysWarn("系统设置 site_hosts 为空字符串，已按空列表处理")
+		return []string{}, nil
+	}
+	var values []string
+	if err := json.Unmarshal([]byte(row.Value), &values); err != nil || values == nil {
+		logger.SysWarn("系统设置 site_hosts JSON 无法解析，已按空列表处理")
+		return []string{}, nil
+	}
+	result := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			continue
+		}
+		candidate := trimmed
+		if ip := net.ParseIP(candidate); ip != nil && strings.Contains(candidate, ":") {
+			candidate = "[" + ip.String() + "]"
+		}
+		host := normalizeScriptLauncherHost(candidate)
+		if host == "" {
+			logger.SysWarn(fmt.Sprintf("系统设置 site_hosts 包含无效主机名 %q，读取时已忽略", trimmed))
+			continue
+		}
+		host = normalizePublicScriptHost(host)
+		if !seen[host] {
+			seen[host] = true
+			result = append(result, host)
+		}
+	}
+	return result, nil
 }
 
 func LoadSiteHosts(db *gorm.DB) error {
@@ -76,7 +108,15 @@ func runtimeSettings(db *gorm.DB, detail *SystemSettingDetail) error {
 	}
 	proxies, err := proxysource.Load(db)
 	if err != nil {
-		return err
+		if !errors.Is(err, proxysource.ErrInvalidPolicy) {
+			return err
+		}
+		logger.SysWarn("系统设置 trusted_proxies 配置无效，管理页将显示空列表与失败状态（运行期保持严格拒绝转发头），请重新保存：" + err.Error())
+		detail.SiteHosts = hosts
+		detail.TrustedProxies = []string{}
+		detail.TrustedProxiesStatus = "failed"
+		detail.RecordEmptyAnswer = GetRecordEmptyAnswerWithDB(db)
+		return nil
 	}
 	detail.SiteHosts = hosts
 	detail.TrustedProxies = proxies

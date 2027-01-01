@@ -30,7 +30,15 @@
             @click="openSignaturePad"
           >签署</a-button>
           <div v-else class="refund-agreement__signed" data-refund-agreement-signed>
-            <div class="refund-agreement__applicant"><span>申请人（以电子签名方式确认）：</span><img v-if="signaturePreviewUrl" :src="signaturePreviewUrl" alt="本次退款申请的签名" class="refund-agreement__signature" /><span v-else>正在读取签名图片…</span></div>
+            <div class="refund-agreement__applicant">
+              <span>申请人（以电子签名方式确认）：</span>
+              <img v-if="signaturePreviewUrl" :src="signaturePreviewUrl" alt="本次退款申请的签名" class="refund-agreement__signature" />
+              <template v-else-if="signaturePreviewError">
+                <span role="alert">{{ signaturePreviewError }}</span>
+                <a-button size="small" data-refund-signature-preview-retry @click="loadSignaturePreview(props.signedAttachmentId)">重试读取签名</a-button>
+              </template>
+              <span v-else>正在读取签名图片…</span>
+            </div>
             <p>签署日期：{{ formatTicketTime(signedAt || localSignedAt) }}</p>
           </div>
         </div>
@@ -112,6 +120,7 @@ const padCanvas = ref(null)
 const hasStroke = ref(false)
 const uploading = ref(false)
 const signaturePreviewUrl = ref('')
+const signaturePreviewError = ref('')
 const localSignedAt = ref('')
 let drawing = false
 let lastPoint = null
@@ -156,6 +165,7 @@ function onScroll() {
 function clearPreview() {
   if (signaturePreviewUrl.value) URL.revokeObjectURL(signaturePreviewUrl.value)
   signaturePreviewUrl.value = ''
+  signaturePreviewError.value = ''
   previewAttachmentId = 0
 }
 
@@ -189,12 +199,23 @@ async function loadSignaturePreview(id) {
   try {
     const response = await getTicketAttachment(id)
     if (current !== previewRequest || id !== props.signedAttachmentId) return
+    if (response?.status !== 200) {
+      signaturePreviewError.value = response?.message || response?.data?.message || '签名图片读取失败'
+      return
+    }
     const blob = response?.data
     if (blob instanceof Blob && blob.type.startsWith('image/')) {
       signaturePreviewUrl.value = URL.createObjectURL(blob)
       previewAttachmentId = id
+    } else {
+      signaturePreviewError.value = '签名图片数据无效'
     }
-  } catch { /* 已签状态仍保留；附件预览不能替代签署记录。 */ }
+  } catch (error) {
+    /* 已签状态仍保留；附件预览不能替代签署记录。 */
+    if (current === previewRequest && id === props.signedAttachmentId) {
+      signaturePreviewError.value = error?.response?.data?.message || error?.data?.message || error?.message || '签名图片读取失败'
+    }
+  }
 }
 
 async function openSignaturePad() {
@@ -270,6 +291,10 @@ async function confirmSignature() {
     if (!(blob instanceof Blob)) throw new Error('签名导出失败')
     const response = await uploadTicketAttachment(new File([blob], 'refund-signature.png', { type: 'image/png' }))
     if (!owned()) return
+    const status = Number(response?.status)
+    if (!Number.isFinite(status) || status < 200 || status >= 300) {
+      throw new Error(response?.message || response?.data?.message || '签名上传失败')
+    }
     const id = Number(response?.data?.data?.id)
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error('签名上传返回格式异常')
     ++previewRequest
@@ -281,7 +306,7 @@ async function confirmSignature() {
     emit('signed', id, localSignedAt.value)
     emit('close')
   } catch (error) {
-    if (owned()) message.error(error?.message || '签名上传失败')
+    if (owned()) message.error(error?.response?.data?.message || error?.data?.message || error?.message || '签名上传失败')
   } finally {
     if (current === signatureSession) uploading.value = false
   }

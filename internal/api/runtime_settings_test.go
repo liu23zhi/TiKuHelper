@@ -72,6 +72,10 @@ func TestRuntimeSettingsAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	call("GET", proxyURL, nil, 503)
+	var degraded service.SystemSettingDetail
+	if err := json.Unmarshal([]byte(call("GET", "/api/system-settings", nil, 200)), &degraded); err != nil || len(degraded.TrustedProxies) != 0 || degraded.TrustedProxiesStatus != "failed" {
+		t.Fatalf("GET /api/system-settings should stay accessible on corrupt trusted_proxies: %+v err=%v", degraded, err)
+	}
 	if err := d.Model(&entity.SystemSetting{}).Where(map[string]any{"key": proxysource.SettingKey}).Update("value", "[]").Error; err != nil {
 		t.Fatal(err)
 	}

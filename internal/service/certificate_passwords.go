@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -55,6 +56,26 @@ func NormalizeGatewayCertificatePasswords(passwords []string) ([]string, error) 
 	return result, nil
 }
 
+func salvageGatewayCertificatePasswords(passwords []string) []string {
+	result := make([]string, 0, min(len(passwords), MaxGatewayCertificatePasswordCandidates))
+	seen := make(map[string]struct{}, len(passwords))
+	for _, raw := range passwords {
+		password := strings.TrimSuffix(raw, "\r")
+		if strings.TrimSpace(password) == "" || len([]byte(password)) > MaxGatewayCertificatePasswordBytes {
+			continue
+		}
+		if _, exists := seen[password]; exists {
+			continue
+		}
+		seen[password] = struct{}{}
+		result = append(result, password)
+		if len(result) >= MaxGatewayCertificatePasswordCandidates {
+			break
+		}
+	}
+	return result
+}
+
 func GetGatewayCertificatePasswordStateWithDB(db *gorm.DB) (GatewayCertificatePasswordState, error) {
 	if db == nil {
 		return GatewayCertificatePasswordState{}, errors.New("数据库未初始化")
@@ -66,19 +87,22 @@ func GetGatewayCertificatePasswordStateWithDB(db *gorm.DB) (GatewayCertificatePa
 	if !exists || strings.TrimSpace(setting.Value) == "" {
 		return GatewayCertificatePasswordState{}, nil
 	}
-	var passwords []string
-	if err := json.Unmarshal([]byte(setting.Value), &passwords); err != nil {
-		return GatewayCertificatePasswordState{}, fmt.Errorf("证书密码候选配置损坏: %w", err)
-	}
-	normalized, err := NormalizeGatewayCertificatePasswords(passwords)
-	if err != nil {
-		return GatewayCertificatePasswordState{}, fmt.Errorf("证书密码候选配置损坏: %w", err)
-	}
-	state := GatewayCertificatePasswordState{Count: len(normalized)}
+	state := GatewayCertificatePasswordState{}
 	if !setting.UpdatedAt.IsZero() {
 		updated := setting.UpdatedAt
 		state.UpdatedAt = &updated
 	}
+	var passwords []string
+	if err := json.Unmarshal([]byte(setting.Value), &passwords); err != nil {
+		logger.SysWarn("系统设置 gateway_certificate_passwords JSON 损坏，已按空候选列表显示：" + err.Error())
+		return state, nil
+	}
+	normalized, err := NormalizeGatewayCertificatePasswords(passwords)
+	if err != nil {
+		logger.SysWarn("系统设置 gateway_certificate_passwords 包含超限条目，读取时已保留有效候选：" + err.Error())
+		normalized = salvageGatewayCertificatePasswords(passwords)
+	}
+	state.Count = len(normalized)
 	return state, nil
 }
 

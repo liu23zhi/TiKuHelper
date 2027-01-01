@@ -138,6 +138,7 @@ export function fetchAsyncTask(taskId) {
   const id = readTaskId(taskId)
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: `${EXPORT_TASKS_PATH}/${encodeURIComponent(id)}`,
     method: 'get',
   })
@@ -145,7 +146,7 @@ export function fetchAsyncTask(taskId) {
 
 export function downloadAsyncTask(taskId, errors = false) {
   const id = readTaskId(taskId)
-  return request({ errorFeedback: 'local', url: `${EXPORT_TASKS_PATH}/${encodeURIComponent(id)}/${errors ? 'errors' : 'download'}`, method: 'get', responseType: 'blob' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${EXPORT_TASKS_PATH}/${encodeURIComponent(id)}/${errors ? 'errors' : 'download'}`, method: 'get', responseType: 'blob' })
 }
 
 // listAsyncTasks 任务列表（管理页：可按 type / status / resource 过滤）。
@@ -158,6 +159,7 @@ export function listAsyncTasks(params = {}) {
   if (Number.isInteger(params.pageSize) && params.pageSize > 0) query.pageSize = params.pageSize
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: EXPORT_TASKS_PATH,
     method: 'get',
     params: query,
@@ -173,6 +175,7 @@ export function fetchImportTemplate(resource, format = 'csv') {
   if (!IMPORT_RESOURCES.includes(resource)) throw new Error('导入资源不受支持')
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: IMPORT_TEMPLATE_PATH,
     method: 'get',
     params: { resource, format },
@@ -282,6 +285,14 @@ export async function pollAsyncTask(taskId, options = {}) {
     if (shouldStop()) return { stopped: true, task: lastTask }
     try {
       const response = await fetchTask(taskId)
+      if (response?.status !== undefined && response.status !== 200) {
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+          return { stopped: false, task: lastTask, error: response }
+        }
+        consecutiveFailures += 1
+        if (consecutiveFailures >= 3) return { stopped: false, task: lastTask, error: response }
+        continue
+      }
       const task = taskPayload(response)
       if (task) {
         lastTask = task

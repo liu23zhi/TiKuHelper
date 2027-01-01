@@ -15,6 +15,15 @@
         :onClick="reveal"
         >显示图片</a-button
       >
+      <a-button
+        v-else-if="canRetry"
+        size="small"
+        :loading="busy"
+        class="ticket-attachment-retry"
+        data-ticket-attachment-retry
+        :onClick="retry"
+        >重新加载</a-button
+      >
     </div>
     <!-- 已通过检测（或被管理员显式放行）：渲染真实图片。 -->
     <figure v-else class="ticket-attachment-figure">
@@ -69,6 +78,8 @@ const placeholderText = computed(() => {
 });
 // 敏感图只有管理员能点「显示图片」按钮；用户端**没有**任何按钮。
 const canReveal = computed(() => props.admin && !visible.value);
+// 仅在服务端已放行（visible=true）且加载/解码失败时允许重试。
+const canRetry = computed(() => visible.value && Boolean(errorText.value) && !busy.value);
 const wasRevealed = computed(() => revealed.value && visible.value === false);
 const showImage = computed(() => Boolean(objectUrl.value && !errorText.value && (visible.value || (props.admin && revealed.value))));
 const altText = computed(() => {
@@ -114,10 +125,11 @@ async function fetchAttachment(useAdminEndpoint) {
     revealed.value = useAdminEndpoint;
   } catch (error) {
     if (!active || version !== loadVersion) return;
+    const msg = String(error?.message || "").trim();
     // 403（敏感被拦下）也是正常路径：后端可能刚好把状态更新为 sensitive。
     errorText.value = useAdminEndpoint
-      ? "图片读取失败，请稍后重试"
-      : String(error?.message || "").trim() || "图片读取失败";
+      ? (msg && msg !== "工单请求失败" ? msg : "图片读取失败，请稍后重试")
+      : (msg || "图片读取失败");
   } finally {
     if (active && version === loadVersion) busy.value = false;
   }
@@ -126,6 +138,11 @@ async function fetchAttachment(useAdminEndpoint) {
 function reveal() {
   if (!canReveal.value || busy.value) return;
   fetchAttachment(true);
+}
+
+function retry() {
+  if (!canRetry.value || busy.value) return;
+  fetchAttachment(false);
 }
 
 watch(

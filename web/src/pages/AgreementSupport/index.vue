@@ -58,7 +58,24 @@ const contactState = ref('idle')
 const releaseState = ref('idle')
 const abort = new AbortController()
 let releaseRequest
-const read = (path, signal = abort.signal) => fetch(path, { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error', signal })
+const READ_TIMEOUT_MS = 15_000
+async function read(path, parentSignal = abort.signal) {
+  const timeoutController = new AbortController()
+  const forwardAbort = () => timeoutController.abort()
+  if (parentSignal?.aborted) {
+    timeoutController.abort()
+  } else {
+    parentSignal?.addEventListener('abort', forwardAbort, { once: true })
+  }
+  const timer = setTimeout(() => timeoutController.abort(), READ_TIMEOUT_MS)
+  timer?.unref?.()
+  try {
+    return await fetch(path, { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error', signal: timeoutController.signal })
+  } finally {
+    clearTimeout(timer)
+    parentSignal?.removeEventListener('abort', forwardAbort)
+  }
+}
 
 async function loadContacts() {
   if (contactState.value === 'loading' || abort.signal.aborted) return

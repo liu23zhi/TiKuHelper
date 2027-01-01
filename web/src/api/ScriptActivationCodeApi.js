@@ -27,6 +27,7 @@ export function getScriptActivationCodes(params = {}) {
   return request({
     url: '/api/admin/script-activation-codes',
     method: 'get',
+    retryPolicy: 'single',
     params: {
       page: params.page || 1,
       pageSize: params.pageSize || 20,
@@ -42,6 +43,7 @@ export function getScriptActivationCodeDetail(id) {
   return request({
     url: `/api/admin/script-activation-codes/${id}`,
     method: 'get',
+    retryPolicy: 'single',
     timeout: 15_000,
   })
 }

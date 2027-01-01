@@ -13,6 +13,13 @@
     <h3 class="portrait-chart__title">{{ title }}</h3>
     <p v-if="hint" class="portrait-chart__hint">{{ hint }}</p>
     <a-empty v-if="!options" :description="emptyHint" class="portrait-chart__empty" />
+    <div v-else-if="loadError" class="portrait-chart__error" role="alert">
+      <p class="portrait-chart__error-text">{{ loadError }}</p>
+      <a-space>
+        <a-button size="small" @click="retryLoad">重试加载</a-button>
+        <a-button size="small" type="primary" @click="reloadPage">刷新页面</a-button>
+      </a-space>
+    </div>
     <div
       v-else
       ref="host"
@@ -40,6 +47,7 @@
 // 撞 check-bundle.cjs 的 appJsGzip: 40KB 限额。动态 import 会单独切一个 chunk。
 import { defineComponent, onBeforeUnmount, ref, watch } from 'vue'
 import { PORTRAIT_EMPTY_HINT } from '@/utils/portraitCharts.mjs'
+import { isChunkLoadError, showChunkLoadErrorToast } from '@/utils/chunkLoadRecovery'
 
 let echartsPromise
 function loadECharts() {
@@ -64,6 +72,7 @@ export default defineComponent({
   },
   setup(props) {
     const host = ref(null)
+    const loadError = ref('')
     let chart = null
     let target = null
     let resizeObserver = null
@@ -90,12 +99,28 @@ export default defineComponent({
     }
 
     function scheduleUpdate() {
-      if (!target || intersectionObserver || frame !== null) return
+      if (!target || loadError.value || intersectionObserver || frame !== null) return
       const element = target
       frame = requestAnimationFrame(() => {
         frame = null
-        return update(element).catch(error => { console.error('画像图表加载失败', error) })
+        return update(element).catch(error => {
+          if (element !== target || !props.options) return
+          console.error('画像图表加载失败', error)
+          const chunkFailure = isChunkLoadError(error)
+          if (chunkFailure) showChunkLoadErrorToast()
+          loadError.value = chunkFailure
+            ? '图表组件资源已更新或加载失败，请重试加载或刷新页面。'
+            : '图表组件加载失败，请重试加载或刷新页面。'
+        })
       })
+    }
+
+    function retryLoad() {
+      loadError.value = ''
+    }
+
+    function reloadPage() {
+      window.location.reload()
     }
 
     function clearHost() {
@@ -129,10 +154,13 @@ export default defineComponent({
       }
       scheduleUpdate()
     }, { flush: 'post' })
-    watch(() => props.options, scheduleUpdate, { flush: 'post' })
+    watch(() => props.options, next => {
+      if (!next) loadError.value = ''
+      scheduleUpdate()
+    }, { flush: 'post' })
     onBeforeUnmount(clearHost)
 
-    return { host }
+    return { host, loadError, retryLoad, reloadPage }
   },
 })
 </script>
@@ -156,12 +184,22 @@ export default defineComponent({
   margin: 0 0 8px;
 }
 
-.portrait-chart__empty {
-  /* 与画布同高，避免空态时卡片高度突然塌陷造成页面跳动 */
+.portrait-chart__empty,
+.portrait-chart__error {
+  /* 与画布同高，避免空态或错误态时卡片高度突然塌陷造成页面跳动 */
   min-height: 220px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.portrait-chart__error-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--danger-fg, #d9363e);
 }
 
 .portrait-chart__canvas {

@@ -6,7 +6,11 @@
     >
       <template #actions>
 
-        <a-button :loading="loadingEntries" :disabled="!canManage() || loadingEntries || writing" @click="loadEntries">刷新</a-button>
+        <a-button
+          :loading="activeTab === 'exempt' ? loadingExempt : loadingEntries"
+          :disabled="!canManage() || (activeTab === 'exempt' ? (loadingExempt || savingExempt) : (loadingEntries || writing))"
+          @click="refreshActiveTab"
+        >刷新</a-button>
       </template>
     </ConsolePageHeading>
 
@@ -76,7 +80,11 @@
             </a-form>
 
             <p v-if="entryFilterError" class="filter-error" role="alert">{{ entryFilterError }}</p>
-            <a-alert v-if="entryError" type="error" show-icon :message="entryError" class="status-alert" />
+            <a-alert v-if="entryError" type="error" show-icon :message="entryError" class="status-alert">
+              <template #action>
+                <a-button size="small" :loading="loadingEntries" :disabled="!canManage() || loadingEntries || writing" @click="loadEntries">重试</a-button>
+              </template>
+            </a-alert>
           </ConsolePanel>
 
           <ConsolePanel title="规则列表" :description="entryScopeDescription">
@@ -729,30 +737,46 @@ export default {
       entryReadVersion += 1
       exemptReadVersion += 1
       writeVersion += 1
+      loadingEntries.value = false
+      loadingExempt.value = false
+      savingExempt.value = false
+      writing.value = false
+      exemptInput.value = ''
+      exemptSaved.value = ''
+      exemptItems.value = []
+      exemptCount.value = 0
+      hasLoadedExempt.value = false
+      deleteTarget.value = null
+      deleteReason.value = ''
+      deleteVisible.value = false
+      createVisible.value = false
+    }
+
+    const refreshActiveTab = () => {
+      if (!canManage()) return
+      if (activeTab.value === 'exempt') return loadExemptIPs()
+      return loadEntries()
     }
 
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
       retire()
       entries.value = []; entriesTotal.value = 0; entryPagination.total = 0; hasLoadedEntries.value = false
-      createVisible.value = false
-      deleteVisible.value = false
       Object.assign(draft, emptyDraft())
-      if (mounted && canManage()) void loadEntries()
+      if (mounted && canManage()) {
+        void loadEntries()
+        if (activeTab.value === 'exempt') void loadExemptIPs()
+      }
     }, { flush: 'sync' })
     watch(() => getCurrentUserLogoutEpoch(), value => {
       if (value === observedLogout) return
       observedLogout = value
       retire()
       entries.value = []; entriesTotal.value = 0; entryPagination.total = 0; hasLoadedEntries.value = false
-      createVisible.value = false
-      deleteVisible.value = false
       entryError.value = ''; createError.value = ''; deleteError.value = ''; exemptError.value = ''
     }, { flush: 'sync' })
     watch(() => route.path, () => {
       retire()
       entries.value = []; entriesTotal.value = 0; entryPagination.total = 0; hasLoadedEntries.value = false
-      createVisible.value = false
-      deleteVisible.value = false
     }, { flush: 'sync' })
     // 文本域 tab 只在被打开时读取：多数时间运营看的是规则列表。
     watch(() => activeTab.value, key => {
@@ -812,7 +836,7 @@ export default {
       // 按 IP 白名单
       exemptInput, exemptSaved, exemptItems, exemptCount, loadingExempt, savingExempt,
       hasLoadedExempt, exemptError, exemptDirty,
-      setExemptInput, resetExemptInput, loadExemptIPs, saveExemptIPs,
+      setExemptInput, resetExemptInput, loadExemptIPs, saveExemptIPs, refreshActiveTab,
       sumTableColumnWidths,
     }
   },

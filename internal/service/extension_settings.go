@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 )
 
@@ -72,11 +73,16 @@ func loadExtensionSettings(db *gorm.DB) (ExtensionUpdateSettings, bool, error) {
 	if err != nil {
 		return settings, false, err
 	}
-	if json.Unmarshal([]byte(row.Value), &settings) != nil {
-		return settings, true, ErrInvalidExtensionSettings
+	if err := json.Unmarshal([]byte(row.Value), &settings); err != nil {
+		logger.SysWarn("系统设置 extension_update_config JSON 损坏，已回退默认扩展更新设置：" + err.Error())
+		return ExtensionUpdateSettings{}, false, nil
 	}
-	settings, err = normalizeExtensionSettings(settings)
-	return settings, true, err
+	normalized, err := normalizeExtensionSettings(settings)
+	if err != nil {
+		logger.SysWarn("系统设置 extension_update_config 内容无效，已回退默认扩展更新设置：" + err.Error())
+		return ExtensionUpdateSettings{}, false, nil
+	}
+	return normalized, true, nil
 }
 
 func applyExtensionSettings(config *ExtensionStoreConfig, settings ExtensionUpdateSettings) {

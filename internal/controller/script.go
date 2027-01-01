@@ -877,6 +877,8 @@ func scriptRequestIsSecure(c *gin.Context) bool {
 	return c.Request.TLS != nil || c.GetBool(scriptProxyHTTPSKey)
 }
 
+const scriptPublicRootCheckedKey = "script_public_root_checked"
+
 // ScriptPublicHostMiddleware handles the root of a wildcard host before the
 // embedded web app's static middleware gets a chance to serve index.html.
 func ScriptPublicHostMiddleware(c *gin.Context) {
@@ -886,6 +888,9 @@ func ScriptPublicHostMiddleware(c *gin.Context) {
 			if servePublicScriptBootstrap(c) {
 				c.Abort()
 				return
+			}
+			if c.Request.URL.Path == "/" && c.Request.Method == http.MethodGet {
+				c.Set(scriptPublicRootCheckedKey, true)
 			}
 		}
 	}
@@ -905,7 +910,7 @@ func ScriptPublicPath(c *gin.Context) bool {
 		c.Status(http.StatusNotFound)
 		return true
 	}
-	if c.GetBool(platformRootKey) && c.Request.URL.Path == "/" && c.Request.Method == http.MethodGet {
+	if (c.GetBool(platformRootKey) || c.GetBool(scriptPublicRootCheckedKey)) && c.Request.URL.Path == "/" && c.Request.Method == http.MethodGet {
 		return false
 	}
 	if service.IsReservedScriptEntryPath(c.Request.URL.Path) {

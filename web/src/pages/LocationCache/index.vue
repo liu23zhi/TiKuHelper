@@ -106,6 +106,7 @@
             <a-select-option value="commercial" :disabled="configured !== true">商业增强</a-select-option>
           </a-select>
         </a-form-item>
+        <a-alert v-if="manualError" type="error" show-icon :message="manualError" class="status-alert" />
       </a-form>
     </a-modal>
     <AdminDataTransfer v-if="canAct()" :key="kind" :resource="kind === 'ip' ? 'ip_locations' : 'phone_locations'" :title="pageTitle" importable :onImported="cacheEntry.bind(load)" />
@@ -186,6 +187,7 @@ export default defineComponent({
     const manualVisible = ref(false)
     const manualSubmitting = ref(false)
     const manualKey = ref('')
+    const manualError = ref('')
     const summary = ref({ total: 0, withAddress: 0, withoutAddress: 0 })
     const recordIdentity = record => `${record.kind}:${record.lookupKey}:${record.source || 'default'}`
     const sourceLabel = source => source === 'legacy' ? '历史（来源未记录）' : source === 'commercial' ? '商业增强' : '普通来源'
@@ -318,7 +320,7 @@ export default defineComponent({
       const owner = manualOwner
       manualOwner = null; manualEntry.value = makeEntry(() => false); manualAfterClose.value = null
       closePrompt('manual'); hidePrivateSurface(manualForm.value)
-      manualVisible.value = false; manualKey.value = ''; manualSubmitting.value = actions.has('manualLookup'); markDraftSaved()
+      manualVisible.value = false; manualKey.value = ''; manualError.value = ''; manualSubmitting.value = actions.has('manualLookup'); markDraftSaved()
       manualDrain = nextTick().then(() => nextTick()).then(() => {
         if (!manualOwner && (!owner || owner.key === manualModalKey.value)) manualMounted.value = false
       }).then(() => nextTick())
@@ -335,6 +337,7 @@ export default defineComponent({
       await manualDrain
       if (!owns() || isRefreshDisabled()) return
       manualKey.value = ''
+      manualError.value = ''
       const owner = { key: ++manualModalKey.value, owns }
       owner.isCurrent = () => owns() && manualOwner === owner && owner.key === manualModalKey.value && manualVisible.value
       manualOwner = owner; manualMounted.value = true; manualVisible.value = true
@@ -349,7 +352,7 @@ export default defineComponent({
       if (owner.isCurrent()) retireManual()
     }
     const updateManualOpen = value => { if (!value) return cancelManual() }
-    const updateManualKey = value => { if (manualOwner?.isCurrent() && !manualSubmitting.value) manualKey.value = String(value ?? '') }
+    const updateManualKey = value => { if (manualOwner?.isCurrent() && !manualSubmitting.value) { manualKey.value = String(value ?? ''); manualError.value = '' } }
     const cancelDetail = () => { if (detailOwner?.isCurrent()) retireDetail() }
     const updateDetailOpen = value => { if (!value) cancelDetail() }
     const noop = () => {}
@@ -700,6 +703,7 @@ export default defineComponent({
       const owns = action.owns
 
       errorMessage.value = ''
+      manualError.value = ''
       try {
         if (!owns()) return
         if (dialog && !dialog.isCurrent()) return
@@ -715,7 +719,10 @@ export default defineComponent({
       } catch (error) {
         if (!owns()) return
         if (dialog && !dialog.isCurrent()) return
-        errorMessage.value = `${lookupKey}：${requestErrorMessage(error, '手动查询失败')}`
+        const msg = `${lookupKey}：${requestErrorMessage(error, '手动查询失败')}`
+        manualError.value = msg
+        errorMessage.value = msg
+        message.error(msg)
       } finally {
         action.finish()
       }
@@ -740,9 +747,9 @@ export default defineComponent({
         if (!owns() || generation !== loadGeneration) return false
         assertResponse(res, '获取归属地信息失败')
         if (res?.data?.configured === false) updateConfigured(false)
-        if (!Array.isArray(res?.data?.data) || !res.data.data.every(row => row && typeof row === 'object' && row.kind === kind.value && typeof row.lookupKey === 'string') || typeof res?.data?.total !== 'number' || !Number.isSafeInteger(res.data.total) || res.data.total < 0) throw new Error('Invalid list')
+        if (!Array.isArray(res?.data?.data) || typeof res?.data?.total !== 'number' || !Number.isSafeInteger(res.data.total) || res.data.total < 0) throw new Error('Invalid list')
         const data = res.data || {}
-        rows.value = data.data
+        rows.value = data.data.filter(row => row && typeof row === 'object' && row.kind === kind.value && typeof row.lookupKey === 'string')
         const rowOwner = captureOwner()
         rows.value.forEach(row => rowOwners.set(row, rowOwner))
         pagination.total = Number(data.total || 0)
@@ -881,7 +888,7 @@ export default defineComponent({
     }, { flush: 'sync' })
     onMounted(() => { mounted = true; if (canManageCache()) load() })
     onBeforeUnmount(() => { alive = false; mounted = false; retireScope(false) })
-    return { recordSource, addressStatus, fetchedFrom, fetchedTo, recordSourceInput, addressStatusInput, fetchedFromInput, fetchedToInput, updateRecordSource, updateAddressStatus, updateFetchedFrom, updateFetchedTo, buildFilterParams, isListCurrent, listQueryUnconfirmed, cacheSurface, cacheMounted, cacheKey, cacheDraining, cacheEntry, tableEntry, canManageCache, canAct, noop, updateKeyword, manualMounted, manualModalKey, manualForm, manualEntry, manualAfterClose, openManual, cancelManual, updateManualOpen, updateManualKey, detailMounted, detailKey, detailSurface, detailEntry, detailAfterClose, cancelDetail, updateDetailOpen, deletePrompts, allDeletePrompt, openRowDelete, openAllDelete, hasUnsavedChanges, requestRouteLeave, rows, loading, configured, querySource, setQuerySource, errorMessage, keywordInput, pagination, columns, formatDate, formatRawResponse, reload, resetFilters, load, onTableChange, remove, refresh, refreshing, removing, recordIdentity, sourceLabel, isRefreshDisabled, detailVisible, detailRecord, showDetails, kind, kindLabel, pageTitle, summary, selectedCount, selectedRowKeys, allRowsSelected, allCurrentPageSelected, hasCurrentPageSelection, selectionSummary, rowSelection, handleSelectCurrentPage, handleClearCurrentPage, handleSelectAll, handleClearSelection, batchRefreshing, refreshSelected, batchDeleting, deleteSelected, allDeleting, deleteAll, manualVisible, manualSubmitting, manualKey, manualLookup }
+    return { recordSource, addressStatus, fetchedFrom, fetchedTo, recordSourceInput, addressStatusInput, fetchedFromInput, fetchedToInput, updateRecordSource, updateAddressStatus, updateFetchedFrom, updateFetchedTo, buildFilterParams, isListCurrent, listQueryUnconfirmed, cacheSurface, cacheMounted, cacheKey, cacheDraining, cacheEntry, tableEntry, canManageCache, canAct, noop, updateKeyword, manualMounted, manualModalKey, manualForm, manualEntry, manualAfterClose, openManual, cancelManual, updateManualOpen, updateManualKey, detailMounted, detailKey, detailSurface, detailEntry, detailAfterClose, cancelDetail, updateDetailOpen, deletePrompts, allDeletePrompt, openRowDelete, openAllDelete, hasUnsavedChanges, requestRouteLeave, rows, loading, configured, querySource, setQuerySource, errorMessage, keywordInput, pagination, columns, formatDate, formatRawResponse, reload, resetFilters, load, onTableChange, remove, refresh, refreshing, removing, recordIdentity, sourceLabel, isRefreshDisabled, detailVisible, detailRecord, showDetails, kind, kindLabel, pageTitle, summary, selectedCount, selectedRowKeys, allRowsSelected, allCurrentPageSelected, hasCurrentPageSelection, selectionSummary, rowSelection, handleSelectCurrentPage, handleClearCurrentPage, handleSelectAll, handleClearSelection, batchRefreshing, refreshSelected, batchDeleting, deleteSelected, allDeleting, deleteAll, manualVisible, manualSubmitting, manualKey, manualError, manualLookup }
   },
 })
 </script>

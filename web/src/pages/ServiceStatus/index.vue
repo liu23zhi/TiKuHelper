@@ -72,7 +72,7 @@
 </template>
 
 <script>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
@@ -190,6 +190,16 @@ export default {
       loading.value = false
       errorMessage.value = ''
     }
+
+    watch(
+      () => [currentUserIdentity(currentUser.value), currentUser.value?.status, getCurrentUserLogoutEpoch(), route.path],
+      (next, previous) => {
+        if (next.every((value, index) => value === previous[index])) return
+        retire()
+        if (canLoad()) void load()
+      },
+      { flush: 'sync' },
+    )
 
     onMounted(() => {
       if (canLoad()) void load()

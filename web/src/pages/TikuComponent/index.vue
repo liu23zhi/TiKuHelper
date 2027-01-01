@@ -116,8 +116,8 @@
             </template>
           </a-alert>
           <div class="bulk-action-buttons">
-            <a-button :disabled="!canUseQuestions() || !selectedRowKeys.length" :onClick="questionEntry.bind(openBulkCourseModal)">批量编辑课程名</a-button>
-            <a-button danger :disabled="!canUseQuestions() || !selectedRowKeys.length" :onClick="questionEntry.bind(handleDeleteSelected)">批量删除</a-button>
+            <a-button :disabled="!canUseQuestions() || !selectedRowKeys.length || bulkDeleteBusy" :onClick="questionEntry.bind(openBulkCourseModal)">批量编辑课程名</a-button>
+            <a-button danger :loading="bulkDeleteBusy" :disabled="!canUseQuestions() || !selectedRowKeys.length || bulkDeleteBusy || bulkActionBusy" :onClick="questionEntry.bind(handleDeleteSelected)">批量删除</a-button>
           </div>
           </div>
           <ConsoleTableShell label="题库管理" class="question-results">
@@ -179,6 +179,7 @@
         title="批量编辑课程名称"
         ok-text="保存"
         cancel-text="取消"
+        :confirm-loading="bulkActionBusy"
         :focusTriggerAfterClose="false"
         :afterClose="bulkCourseOwner && bulkCourseOwner.afterClose"
         :onOk="bulkCourseOwner && bulkCourseOwner.bind(handleBulkCourseSubmit, bulkCourseOwner)"
@@ -334,6 +335,8 @@ export default defineComponent({
     const courses = ref([])
     const bulkCourseVisible = ref(false)
     const bulkCourseName = ref('')
+    const bulkActionBusy = ref(false)
+    const bulkDeleteBusy = ref(false)
     const searchValue = ref({})
     const appliedFilters = shallowRef(questionFilter(null, {}))
     const filterDraft = computed(() => questionFilter(typeValue.value, searchValue.value))
@@ -475,6 +478,8 @@ export default defineComponent({
       visible.value = false
       bulkCourseVisible.value = false
       bulkCourseName.value = ''
+      bulkActionBusy.value = false
+      bulkDeleteBusy.value = false
       formData.value = {}
       searchValue.value = {}
       typeValue.value = null
@@ -565,6 +570,8 @@ export default defineComponent({
       courses,
       bulkCourseVisible,
       bulkCourseName,
+      bulkActionBusy,
+      bulkDeleteBusy,
       bulkCourseCandidates,
       rowSelection,
       selectionSummary,
@@ -742,6 +749,7 @@ export default defineComponent({
       }
       this.bulkCourseOwner = owner
       this.bulkCourseName = ''
+      this.bulkActionBusy = false
       this.bulkCourseVisible = true
       this.$nextTick(() => {
         if (!owner.isCurrent()) return
@@ -770,9 +778,10 @@ export default defineComponent({
       if (!dialog?.isCurrent()) return
       this.bulkCourseVisible = false
       this.bulkCourseName = ''
+      this.bulkActionBusy = false
     },
     async handleBulkCourseSubmit(dialog = this.bulkCourseOwner) {
-      if (!dialog?.isCurrent()) return
+      if (!dialog?.isCurrent() || dialog.submitting || this.bulkActionBusy || this.bulkDeleteBusy) return
       const isCurrent = dialog.isCurrent
       let payload
       try {
@@ -782,6 +791,8 @@ export default defineComponent({
         return
       }
       const rows = this.selectedQuestions.map(item => ({ ...item }))
+      dialog.submitting = true
+      this.bulkActionBusy = true
       try {
         for (const item of rows) {
           if (!isCurrent()) return
@@ -801,35 +812,39 @@ export default defineComponent({
         await this.fetchData()
       } catch {
         if (isCurrent()) message.error('批量更新课程名称失败')
+      } finally {
+        dialog.submitting = false
+        if (isCurrent()) this.bulkActionBusy = false
       }
     },
     async handleDeleteSelected() {
       const isCurrent = this.captureQuestionOwner()
-      if (!isCurrent()) return
+      if (!isCurrent() || this.bulkDeleteBusy || this.bulkActionBusy) return
       const ids = buildQuestionBulkActionIds(this.selectedRowKeys)
       if (!ids.length) {
         message.warning('请先选择需要删除的题目')
         return
       }
-      const result = await this.showQuestionPrompt({
-        icon: 'warning',
-        title: '批量删除题目',
-        text: `确定删除已选的 ${ids.length} 道题目？归档后可在归档列表恢复。`,
-        input: 'text',
-        inputOptions: {
-          presets: ARCHIVE_REASON_PRESETS,
-        },
-        inputPlaceholder: '请填写删除原因（至少 2 个字符），或从下拉中选择',
-        inputValidator: value => validateArchiveReason(value),
-        showCancelButton: true,
-        confirmButtonText: '确定删除',
-        cancelButtonText: '取消',
-        heightAuto: false,
-        scrollbarPadding: false,
-      }, isCurrent)
-      if (!isCurrent() || !result?.isConfirmed) return
-      const reason = normalizeArchiveReason(result.value)
+      this.bulkDeleteBusy = true
       try {
+        const result = await this.showQuestionPrompt({
+          icon: 'warning',
+          title: '批量删除题目',
+          text: `确定删除已选的 ${ids.length} 道题目？归档后可在归档列表恢复。`,
+          input: 'text',
+          inputOptions: {
+            presets: ARCHIVE_REASON_PRESETS,
+          },
+          inputPlaceholder: '请填写删除原因（至少 2 个字符），或从下拉中选择',
+          inputValidator: value => validateArchiveReason(value),
+          showCancelButton: true,
+          confirmButtonText: '确定删除',
+          cancelButtonText: '取消',
+          heightAuto: false,
+          scrollbarPadding: false,
+        }, isCurrent)
+        if (!isCurrent() || !result?.isConfirmed) return
+        const reason = normalizeArchiveReason(result.value)
         for (const id of ids) {
           if (!isCurrent()) return
           const res = await delQuestions({ id }, reason)
@@ -845,6 +860,8 @@ export default defineComponent({
         await this.fetchData()
       } catch {
         if (isCurrent()) message.error('批量删除失败')
+      } finally {
+        if (isCurrent()) this.bulkDeleteBusy = false
       }
     },
   }

@@ -5,12 +5,12 @@ export function registerPublicUI(app) {
   return app
 }
 
-// Public login / registration do not render tables, uploads or any console shell.
+// Public login / registration / support do not render tables, uploads or any console shell.
 // Vue Router awaits this gate on a direct console visit as well as after login.
 export function installConsoleUIGuard(app, router, load = () => import(/* webpackChunkName: "console-ui" */ './registerUI')) {
   let ready
   router.beforeResolve(async to => {
-    if (to.matched.some(record => record.name === 'loginlayout')) return
+    if (to.matched.some(record => record.name === 'loginlayout' || record.name === 'agreement-support')) return
     if (!ready) {
       ready = load().then(({ registerConsoleExtras }) => { registerConsoleExtras(app) })
         .catch(error => { ready = undefined; throw error })

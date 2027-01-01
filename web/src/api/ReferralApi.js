@@ -17,6 +17,7 @@ import request from '../utils/request'
 export function getMyReferral() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/user/referral',
     method: 'get',
   })
@@ -25,6 +26,7 @@ export function getMyReferral() {
 export function getReferralRebateRules() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/referral-rebate-rules',
     method: 'get',
   })
@@ -42,6 +44,7 @@ export function saveReferralRebateRules(policy) {
 export function getReferralRebates(params) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/referral-rebates',
     method: 'get',
     params,
@@ -89,6 +92,7 @@ export function createManualReferralRebate(payload) {
 export function getGiftRecords(params) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/gift-records',
     method: 'get',
     params,
@@ -99,6 +103,7 @@ export function getGiftRecords(params) {
 export function getGiftRecordSources() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/gift-records/sources',
     method: 'get',
   })

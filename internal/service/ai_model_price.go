@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"math"
 	"runtime"
@@ -15,6 +14,7 @@ import (
 	"weak"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -357,7 +357,8 @@ func loadAIModelPriceCatalog(db *gorm.DB) (map[string]bool, error) {
 	}
 	var names []string
 	if err := json.Unmarshal([]byte(setting.Value), &names); err != nil {
-		return nil, fmt.Errorf("读取默认模型同步清单失败: %w", err)
+		logger.SysWarn("默认模型同步清单 JSON 损坏，按空清单继续同步：" + err.Error())
+		return known, nil
 	}
 	for _, name := range names {
 		known[strings.ToLower(strings.TrimSpace(name))] = true

@@ -7,7 +7,11 @@
       </template>
     </ConsolePageHeading>
     <RequestFailureAlert v-if="saveFailure" :key="saveFailureContextKey" :failure="saveFailure" :message="SAVE_FAILURE_MESSAGE" :busy="saving" :context-key="saveFailureContextKey" :is-current="isCurrentSaveFailure" />
-    <a-alert v-else-if="errorMessage" type="error" show-icon :message="errorMessage" role="alert" />
+    <a-alert v-else-if="errorMessage" type="error" show-icon :message="errorMessage" role="alert">
+      <template v-if="!loaded && canManage()" #action>
+        <a-button size="small" data-action="retry-extension-config" :disabled="busy" :onClick="pageEntry.bind(load, true)">重试读取</a-button>
+      </template>
+    </a-alert>
     <a-alert v-if="!canManage()" type="warning" show-icon message="当前身份尚未确认或无扩展管理权限，请重新登录管理员账号。" />
     <ExtensionTestPanel v-if="canManage()" :key="'test:' + pageEpoch" :is-current="capturePage()"
       :onEnabledChange="pageEntry.bind(enabled => testEnabled = enabled)" />

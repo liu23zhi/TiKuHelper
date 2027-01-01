@@ -96,7 +96,10 @@
         <p v-if="policyError" role="alert">{{ policyError }}</p>
         <p v-if="policyNotice && !policyDirty" role="status">{{ policyNotice }}</p>
         <p v-if="policyReading" role="status">正在读取保留设置…</p>
-        <a-button v-else-if="!saved" :onClick="owned(loadPolicy)">重试读取设置</a-button>
+        <div v-else-if="!saved" class="filter-actions">
+          <a-button :onClick="owned(loadPolicy)">重试读取设置</a-button>
+          <a-button v-if="policyError" data-action="recover-default-policy" :onClick="owned(recoverDefaultPolicy)">使用默认策略重新配置</a-button>
+        </div>
         <form v-if="saved" class="extension-log-form" aria-label="回传与保留设置" @submit.prevent="submitPolicy">
           <label class="upload-toggle" for="extension-log-enabled"><input id="extension-log-enabled" v-model="enabled" type="checkbox" :disabled="saving" />启用客户端日志回传</label>
           <p class="hint">默认开启，仅在设备确认当前正式协议后生效；关闭回传不立即删除历史日志。</p>
@@ -233,7 +236,7 @@ function downloadRunLogText() {
   }
 }
 let runLogRequest = 0, runLogDetailRequest = 0
-const saved = shallowRef(null), enabled = ref(false), days = ref(null), maxSize = ref(null), unit = ref('GB'), saving = ref(false), policyReading = ref(false)
+const saved = shallowRef(null), policyRecoveryMode = ref(false), enabled = ref(false), days = ref(null), maxSize = ref(null), unit = ref('GB'), saving = ref(false), policyReading = ref(false)
 const blankFilter = () => ({ user: '', device: '', launch: '', mode: '' })
 const draft = reactive(blankFilter()), applied = shallowRef({})
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -249,7 +252,7 @@ const units = { KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12 }
 const valid = (n, max) => Number.isSafeInteger(n) && n >= 0 && n <= max
 const validLimits = (d, n, u) => valid(d, 106751) && Object.hasOwn(units, u) && valid(n, Number.MAX_SAFE_INTEGER) && n * units[u] < 2 ** 63
 const policyDirty = computed(() => saved.value &&
-  (enabled.value !== saved.value.enabled || days.value !== saved.value.retention_days || maxSize.value !== saved.value.max_size || unit.value !== saved.value.max_unit))
+  (policyRecoveryMode.value || enabled.value !== saved.value.enabled || days.value !== saved.value.retention_days || maxSize.value !== saved.value.max_size || unit.value !== saved.value.max_unit))
 const canSave = computed(() => authorized.value && policyDirty.value && !saving.value && validLimits(days.value, maxSize.value, unit.value))
 function clear() {
   generation.value++
@@ -259,7 +262,7 @@ function clear() {
   expandedRunLogId.value = null; expandedRunLog.value = null; runLogDetailReading.value = false; runLogDetailError.value = ''
   resetLogViewFilter()
   Object.assign(draft, blankFilter()); applied.value = {}; enabled.value = false
-  saved.value = days.value = maxSize.value = null; unit.value = 'GB'; saving.value = policyReading.value = false; policyError.value = policyNotice.value = ''
+  saved.value = days.value = maxSize.value = null; policyRecoveryMode.value = false; unit.value = 'GB'; saving.value = policyReading.value = false; policyError.value = policyNotice.value = ''
 }
 const scope = useCurrentUserRequestScope(currentUser, { clear, reset() {}, reload: () => openRunLogPanel() })
 function capture() {
@@ -313,7 +316,7 @@ async function showRunLog(entry) {
   try {
     const result = await getClientRunLog(entry.id)
     if (!live() || ticket !== runLogDetailRequest || expandedRunLogId.value !== entry.id) return
-    if (result?.status !== 200 || typeof result.data?.text !== 'string' || !result.data.text.length) throw new Error()
+    if (result?.status !== 200 || typeof result.data?.text !== 'string') throw new Error()
     expandedRunLog.value = result.data
     await nextTick()
     if (runLogDetail.value?.scrollIntoView) runLogDetail.value.scrollIntoView({ block: 'nearest' })
@@ -368,11 +371,24 @@ function applyFilter() {
 const submitFilters = computed(() => owned(applyFilter))
 function clearFilters() { Object.assign(draft, blankFilter()); applyFilter() }
 
+function recoverDefaultPolicy() {
+  if (!authorized.value || policyReading.value || saving.value) return
+  policyError.value = ''
+  policyNotice.value = ''
+  policyRecoveryMode.value = true
+  saved.value = { enabled: true, retention_days: 7, max_size: 10, max_unit: 'GB' }
+  enabled.value = true
+  days.value = 7
+  maxSize.value = 10
+  unit.value = 'GB'
+}
 function setPolicy(value) {
-  const legacy = value && Object.hasOwn(value, 'max_gb')
+  const hasExplicitUnit = value && (Object.hasOwn(value, 'max_size') || Object.hasOwn(value, 'max_unit'))
+  const legacy = !hasExplicitUnit && value && Object.hasOwn(value, 'max_gb')
   const size = legacy ? value.max_gb : value?.max_size
-  const name = legacy ? 'GB' : value?.max_unit
+  const name = legacy ? 'GB' : (typeof value?.max_unit === 'string' ? value.max_unit.trim().toUpperCase() : value?.max_unit)
   if (typeof value?.enabled !== 'boolean' || !validLimits(value.retention_days, size, name)) throw new Error()
+  policyRecoveryMode.value = false
   saved.value = { ...value, max_size: size, max_unit: name }
   enabled.value = value.enabled; days.value = value.retention_days; maxSize.value = size; unit.value = name
 }

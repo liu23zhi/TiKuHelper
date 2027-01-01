@@ -19,7 +19,21 @@ import request from '../utils/request'
 import { useCurrentUserDisplay } from '../utils/currentUser'
 import { useAdminPanelLease } from '../utils/useAdminPanelLease'
 const empty = () => ({ mode: 'both', maxAgeDays: 180, maxTotalGiB: 20, cleanupIntervalMinutes: 60 })
-const valid = value => value && ['time', 'size', 'both'].includes(value.mode) && [['maxAgeDays', 3650], ['maxTotalGiB', 1024], ['cleanupIntervalMinutes', 1440]].every(([key, max]) => Number.isInteger(value[key]) && value[key] >= 1 && value[key] <= max)
+const inRange = (v, max) => Number.isInteger(v) && v >= 1 && v <= max
+const normalize = (value, lenient = false) => {
+  if (!value || !['time', 'size', 'both'].includes(value.mode) || !inRange(value.cleanupIntervalMinutes, 1440)) return null
+  const defaults = empty()
+  const needAge = !lenient || value.mode !== 'size'
+  const needSize = !lenient || value.mode !== 'time'
+  if (needAge && !inRange(value.maxAgeDays, 3650)) return null
+  if (needSize && !inRange(value.maxTotalGiB, 1024)) return null
+  return {
+    mode: value.mode,
+    maxAgeDays: inRange(value.maxAgeDays, 3650) ? value.maxAgeDays : defaults.maxAgeDays,
+    maxTotalGiB: inRange(value.maxTotalGiB, 1024) ? value.maxTotalGiB : defaults.maxTotalGiB,
+    cleanupIntervalMinutes: value.cleanupIntervalMinutes,
+  }
+}
 export default {
   components: { ConsolePanel },
   props: { disabled: Boolean },
@@ -37,15 +51,17 @@ export default {
     function setField(field, value) { if (loaded.value && !busy.value && canManage.value && Object.hasOwn(form, field)) { form[field] = value; feedback.value = '' } }
     async function execute(method) {
       if (!canManage.value || busy.value || (method === 'put' && !loaded.value)) return
-      if (method === 'put' && !valid(form)) { failed.value = true; feedback.value = '请填写范围内的完整整数策略。'; return }
+      const payload = method === 'put' ? normalize(form, true) : null
+      if (method === 'put' && !payload) { failed.value = true; feedback.value = '请填写范围内的完整整数策略。'; return }
       const sequence = ++revision, guard = capture()
       const owns = () => sequence === revision && guard()
       busy.value = true; feedback.value = ''
       try {
-        const response = await request({ url: '/api/admin/ticket-image-cache/settings', method, ...(method === 'put' ? { data: { ...form } } : {}), errorFeedback: 'local' })
+        const response = await request({ url: '/api/admin/ticket-image-cache/settings', method, ...(method === 'put' ? { data: payload } : { retryPolicy: 'single' }), errorFeedback: 'local' })
         if (!owns()) return
-        if (response?.status !== 200 || !valid(response.data)) throw new Error('invalid response')
-        for (const key of Object.keys(empty())) form[key] = response.data[key]
+        const next = response?.status === 200 ? normalize(response.data, true) : null
+        if (!next) throw new Error('invalid response')
+        for (const key of Object.keys(empty())) form[key] = next[key]
         loaded.value = true
         if (method === 'put') { failed.value = false; feedback.value = '图片缓存策略已保存，下次检查按此执行。' }
       } catch { if (owns()) { failed.value = true; feedback.value = method === 'put' ? '保存图片策略失败，当前编辑已保留，请重试。' : '读取图片策略失败，请重试。' } }

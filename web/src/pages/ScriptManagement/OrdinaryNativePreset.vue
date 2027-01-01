@@ -9,7 +9,10 @@
         <div v-if="open" class="preset-body">
           <p v-if="error" role="alert">{{ error }}</p>
           <p v-if="status" role="status">{{ status }}</p>
-          <a-button v-if="error && !saved && !pending" @click="read">重试加载</a-button>
+          <a-space v-if="error && !saved && !pending" wrap>
+            <a-button @click="read">重试加载</a-button>
+            <a-button v-if="admin && !readForbidden && !draft" data-preset-recover @click="initFallbackDraft">使用默认模板重建草稿</a-button>
+          </a-space>
           <p v-if="savedNetworkDir" role="alert">已保存的预置使用网络共享目录。请将数据目录改为本机目录并保存后再载入或下载。</p>
           <OrdinaryNativeParameterGenerator :saved-config="savedNetworkDir ? undefined : saved?.config" />
           <form v-if="admin && draft" @submit.prevent="save">
@@ -99,6 +102,7 @@ const saved = ref(null)
 const savedNetworkDir = computed(() => isNetworkPath(saved.value?.config.dataDir))
 const draft = ref(null)
 const error = ref('')
+const readForbidden = ref(false)
 const json = computed(() => saved.value ? JSON.stringify(saved.value.config, null, 2) : '')
 const draftJson = computed(() => draft.value ? JSON.stringify(draft.value.config, null, 2) : '')
 const jsonInput = ref(null)
@@ -180,15 +184,36 @@ function applyJson() {
   draft.value.config = config
   resetJson()
 }
+function initFallbackDraft() {
+  if (!ownRequest(props.entry) || !props.admin || pending.value) return
+  draft.value = {
+    schema: 'ordinary-native-options/v1',
+    config: {
+      dataDir: '.data',
+      settings: {
+        [prefix + 'enabled']: true,
+        [prefix + 'collapsed']: false,
+        [prefix + 'top']: 16,
+        [prefix + 'right']: 16,
+        [prefix + 'width']: 460,
+        [prefix + 'theme']: 'pink',
+      },
+    },
+    note: '',
+  }
+  resetJson()
+}
 async function read() {
   const entry = props.entry
   if (!ownRequest(entry) || pending.value) return
   error.value = ''
+  readForbidden.value = false
   operation.value = 'load'
   try {
     const result = await request({ url: '/api/ordinary-native-preset', method: 'get', errorFeedback: 'local' })
     if (!ownRequest(entry)) return
     if (result.status !== 200 || !install(result.data, { stored: true })) {
+      readForbidden.value = result.status === 403
       error.value = result.status === 403 ? '无权限查看普通原生预置。请核对当前账号。' : '加载普通原生预置失败，请重试。'
     }
   } catch {

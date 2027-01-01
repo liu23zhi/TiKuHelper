@@ -1,6 +1,6 @@
 <template>
   <div class="console-page user-portrait-page">
-    <ConsolePageHeading :title="userId ? '用户画像' : '整体用户画像（全站）'" :description="userId ? '当前用户的账户、设备和行为数据，与全站画像使用相同统计口径。' : '全站用户的账户、设备和行为画像总览。'">
+    <ConsolePageHeading :title="effectiveUserId ? '用户画像' : '整体用户画像（全站）'" :description="effectiveUserId ? '当前用户的账户、设备和行为数据，与全站画像使用相同统计口径。' : '全站用户的账户、设备和行为画像总览。'">
       <template #actions>
         <a-button @click="reload" :loading="loading" :disabled="!canViewPortrait">刷新</a-button>
       </template>
@@ -12,7 +12,7 @@
       v-if="canViewPortrait && failure"
       :key="failureContextKey"
       :failure="failure"
-      :message="userId ? '获取用户画像失败' : '获取整体用户画像失败'"
+      :message="effectiveUserId ? '获取用户画像失败' : '获取整体用户画像失败'"
       retryable
       :busy="loading"
       :context-key="failureContextKey"
@@ -21,16 +21,16 @@
 
     <div v-if="canViewPortrait && loading && !portrait" class="portrait-loading" role="status" aria-live="polite">
       <a-spin />
-      <span>{{ userId ? '正在读取用户画像' : '正在读取全站画像' }}</span>
+      <span>{{ effectiveUserId ? '正在读取用户画像' : '正在读取全站画像' }}</span>
     </div>
     <a-empty
       v-else-if="canViewPortrait && !portrait && !failure"
-      :description="userId ? '暂无用户画像数据' : '暂无全站画像数据'"
+      :description="effectiveUserId ? '暂无用户画像数据' : '暂无全站画像数据'"
       class="portrait-empty"
     />
 
     <template v-if="canViewPortrait && portrait">
-      <a-descriptions v-if="userId && portrait.base" :column="{ xs: 1, sm: 2 }" bordered size="small" class="portrait-summary">
+      <a-descriptions v-if="effectiveUserId && portrait.base" :column="{ xs: 1, sm: 2 }" bordered size="small" class="portrait-summary">
           <a-descriptions-item label="用户">{{ formatAdminUserIdentity(portrait.base.username, portrait.base.userId) }}</a-descriptions-item>
           <a-descriptions-item label="昵称">{{ portrait.base.nickname || '—' }}</a-descriptions-item>
         <a-descriptions-item label="充值本金">¥ {{ formatMoneyValue(portrait.base.balance) }}</a-descriptions-item>
@@ -48,7 +48,7 @@
         <a-descriptions-item label="注册地区">{{ portrait.base.registerRegion || '未记录' }}</a-descriptions-item>
         <a-descriptions-item label="登录地区">{{ portrait.base.lastLoginRegion || '未记录' }}</a-descriptions-item>
       </a-descriptions>
-      <section v-if="userId" data-extension-latest class="console-panel extension-latest" aria-label="当前绑定设备的浏览器扩展">
+      <section v-if="effectiveUserId" data-extension-latest class="console-panel extension-latest" aria-label="当前绑定设备的浏览器扩展">
         <strong>浏览器扩展</strong>
         <span>当前绑定设备最近一次上报状态 <a-tag>{{ extensionReport.state }}</a-tag></span>
         <span>服务端接收时间（北京时间）
@@ -62,7 +62,7 @@
         </a-card>
       </ConsoleSummaryGrid>
 
-      <section v-if="!userId" data-extension-overview class="portrait-section" aria-label="浏览器扩展">
+      <section v-if="!effectiveUserId" data-extension-overview class="portrait-section" aria-label="浏览器扩展">
         <div class="portrait-section__heading">
           <h2>浏览器扩展</h2>
           <p>当前数量仅统计仍绑定的扩展设备，每个设备 ID 按最近一次上报的状态计入。<template v-if="extensionSummary && portrait.extensionSwitchTotals.unknown == null">未上报设备数无法统计。</template></p>
@@ -119,7 +119,7 @@
 
       <section class="portrait-section" aria-labelledby="portrait-breakdown-title">
         <div class="portrait-section__heading">
-          <h2 id="portrait-breakdown-title">{{ userId ? '用户分布明细' : '全站分布明细' }}</h2>
+          <h2 id="portrait-breakdown-title">{{ effectiveUserId ? '用户分布明细' : '全站分布明细' }}</h2>
           <p>区域为账单 IP 的本地归属地聚合；注册地区与注册来源按用户记录统计。</p>
         </div>
         <div class="portrait-tables">
@@ -161,7 +161,7 @@
 </template>
 
 <script>
-import { computed, defineComponent, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineComponent, getCurrentInstance, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { message } from 'ant-design-vue'
 
 import { getPortraitOverview, getUserPortrait } from '@/api/UserPortraitApi'
@@ -200,6 +200,18 @@ export default defineComponent({
   components: { ConsolePageHeading, ConsoleSummaryGrid, RequestFailureAlert, PortraitChart },
   props: { userId: { type: Number, default: 0 }, embedded: Boolean },
   setup(props = {}) {
+    const instance = getCurrentInstance()
+    const parsePositiveIntId = raw => {
+      const first = Array.isArray(raw) ? raw[0] : raw
+      const text = String(first ?? '').trim()
+      if (!/^[1-9]\d*$/.test(text)) return 0
+      const parsed = Number(text)
+      return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 2147483647 ? parsed : 0
+    }
+    const effectiveUserId = computed(() => {
+      if (props.userId > 0 || props.embedded) return props.userId
+      return parsePositiveIntId(instance?.proxy?.$route?.query?.userId)
+    })
     const { currentUser } = useCurrentUserDisplay()
     const canViewPortrait = computed(() => Boolean(currentUserIdentity(currentUser.value)) && isAdminUser(currentUser.value) &&
       !['0', 'disabled', 'banned'].includes(String(currentUser.value?.status || 'enabled').trim().toLowerCase()))
@@ -275,8 +287,8 @@ export default defineComponent({
       ...[
         ['regions', '账单来源地区', '按账单 IP 归属地统计记录数，未解析的地址归入未知地区。'],
         ['tickets', '工单处理状态', '全部工单按当前状态统计。'],
-        ['registerSources', '账号注册来源', props.userId ? '当前账号的注册来源。' : '按未归档账号的注册来源统计用户数。'],
-        ['registerRegions', '账号注册地区', props.userId ? '按当前账号注册 IP 的归属地展示。' : '按未归档账号的注册 IP 归属地统计用户数。'],
+        ['registerSources', '账号注册来源', effectiveUserId.value ? '当前账号的注册来源。' : '按未归档账号的注册来源统计用户数。'],
+        ['registerRegions', '账号注册地区', effectiveUserId.value ? '按当前账号注册 IP 的归属地展示。' : '按未归档账号的注册 IP 归属地统计用户数。'],
         ['userStatuses', '账号状态', '按未归档账号的当前状态统计用户数。'],
         ['userRoles', '账号角色', '普通用户与管理员均以实际账号记录为准。'],
       ].map(([key, title, hint]) => ({ key, title, hint, ariaLabel: `${title}分布图`, options: chartOptions.value[key] })),
@@ -304,18 +316,19 @@ export default defineComponent({
       loading.value = true
       clearFailure()
       try {
-        const target = props.userId
+        const target = effectiveUserId.value
         if (!Number.isSafeInteger(target) || target < 0 || target > 2147483647 || (props.embedded && target === 0)) {
           throw new Error('用户参数错误')
         }
         const response = target > 0 ? await getUserPortrait(target) : await getPortraitOverview()
         if (!isCurrent()) return false
-        if (target !== props.userId) return false
+        if (target !== effectiveUserId.value) return false
         const data = response?.data
         const matchesTarget = target > 0
           ? data?.targetUserId === target && (!data.base || data.base.userId === target)
           : !data?.base && (data?.targetUserId ?? 0) === 0
-        if (response?.status === 200 && data && matchesTarget && response.data.scope === (target > 0 ? 'user' : 'overall')) {
+        const scopeMatches = !response?.data?.scope || response.data.scope === (target > 0 ? 'user' : 'overall')
+        if (response?.status === 200 && data && matchesTarget && scopeMatches) {
           portrait.value = data
           if (!extensionSummary.value?.all) extensionRange.value = 'recent'
           return true
@@ -343,7 +356,7 @@ export default defineComponent({
     }
     const displayTime = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '未记录'
     watch(canViewPortrait, allowed => { clearOwnedData(); if (allowed) void load() }, { flush: 'sync' })
-    watch(() => props.userId, () => { clearOwnedData(); void load() })
+    watch(effectiveUserId, () => { clearOwnedData(); void load() })
 
     onMounted(() => {
       if (!canViewPortrait.value) {
@@ -360,6 +373,7 @@ export default defineComponent({
     return {
       PORTRAIT_EMPTY_HINT,
       formatAdminUserIdentity,
+      effectiveUserId,
       canViewPortrait,
       portrait,
       loading,

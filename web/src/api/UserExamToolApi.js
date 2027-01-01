@@ -12,7 +12,7 @@ import request from '../utils/request'
 //   - 脱机工具：仍然保留（可下载），用于「不想把库上传到服务器」的场景。
 
 export function getUserExamToolVersion() {
-  return request({ url: '/api/admin/userexam/tool/version', method: 'get', timeout: 15_000 })
+  return request({ url: '/api/admin/userexam/tool/version', method: 'get', retryPolicy: 'single', timeout: 15_000 })
 }
 
 // 下载走浏览器原生下载，不经过 axios：避免把 15 MB 二进制塞进 JSON 拦截器。
@@ -37,7 +37,7 @@ export function inspectUserExamDatabase(file) {
 //   keyHint / defaultKeyHint（各自的 SHA-256 前 8 位弱指纹，用于确认「改的生效了没」）
 //   message（给人看的一句话说明）
 export function getUserExamDecryptKey() {
-  return request({ url: '/api/admin/userexam/decrypt-key', method: 'get', timeout: 15_000 })
+  return request({ url: '/api/admin/userexam/decrypt-key', method: 'get', retryPolicy: 'single', timeout: 15_000 })
 }
 
 // 设置解密密钥。传空字符串 = 清空并回落到内置默认值（不是禁用功能）。

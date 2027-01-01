@@ -559,7 +559,8 @@ const syncing = ref(false)
     const refreshRow = async record => {
       const id = readPositiveInt(record?.id)
       if (!id || !canManage() || busy()) return false
-      await runMutation(() => refreshIPSegment(id), '该段已按样本 IP 重新查询')
+      const ok = await runMutation(() => refreshIPSegment(id), '该段已按样本 IP 重新查询')
+      if (!ok) return false
       return load()
     }
 
@@ -575,7 +576,8 @@ const syncing = ref(false)
         cancelButtonText: '取消',
       })
       if (!result.isConfirmed || !canManage()) return false
-      await runMutation(() => deleteIPSegment(id), '段记录已删除')
+      const ok = await runMutation(() => deleteIPSegment(id), '段记录已删除')
+      if (!ok) return false
       return load()
     }
 
@@ -598,10 +600,11 @@ const syncing = ref(false)
       })
       if (!result.isConfirmed || !canManage()) return false
       // 走同一套 mutation 闸门：与单条删除一样串行化、收敛失败态，成功后再刷新列表。
-      await runMutation(() => batchDeleteIPSegments(scope), res => {
+      const ok = await runMutation(() => batchDeleteIPSegments(scope), res => {
         const deleted = readNonnegativeNumber(res?.data?.deleted)
         return deleted === null ? '批量删除完成' : `已删除 ${deleted} 条 IP 段`
       })
+      if (!ok) return false
       return load()
     }
 
@@ -617,6 +620,10 @@ const syncing = ref(false)
     const retire = () => {
       readVersion += 1
       writeVersion += 1
+      loading.value = false
+      mutating.value = false
+      lookup.loading = false
+      syncing.value = false
       pagination.current = 1
     }
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
@@ -678,10 +685,15 @@ const syncing = ref(false)
   //   ③ 必须给「0 条新增」一个解释 —— 那是正常结果，只说「成功」会让人以为按钮没生效。
   const syncFromCache = async () => {
     if (!canManage() || busy() || syncing.value) return
+    const ticket = ++writeVersion
+    const owner = currentUserIdentity(currentUser.value)
+    const owns = () => canManage() && ticket === writeVersion && owner === currentUserIdentity(currentUser.value)
     syncing.value = true
     actionWarning.value = ''
+    let shouldReload = false
     try {
       const res = await syncIPSegmentsFromCache()
+      if (!owns()) return
       if (res?.status !== 200) {
         // 503 = 段表还没就绪，后端给的是可读中文，直接展示。
         actionWarning.value = res?.data?.message
@@ -695,14 +707,17 @@ const syncing = ref(false)
       } else {
         message.info('缓存里的归属地都已经在段表里了，没有需要补写的段。')
       }
-      await load()
+      shouldReload = true
     } catch (error) {
-      actionWarning.value = error?.response?.data?.message
-        || error?.message
-        || '同步失败，请稍后重试。'
+      if (owns()) {
+        actionWarning.value = error?.response?.data?.message
+          || error?.message
+          || '同步失败，请稍后重试。'
+      }
     } finally {
-      syncing.value = false
+      if (owns()) syncing.value = false
     }
+    if (shouldReload && owns()) await load()
   }
     const tablePrefScope = () => buildTablePreferenceScope(currentUser.value)
     const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({

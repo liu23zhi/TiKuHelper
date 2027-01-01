@@ -38,6 +38,10 @@
           <p v-if="adminSettingsFailed">管理员登录设置暂时不可用。<a-button type="link" @click="readLoginSettings">重试</a-button></p>
           <p v-else>正在读取管理员登录设置…</p>
         </div>
+        <div v-if="!adminEntry && !networkRestricted && publicSettingsFailed" role="status" class="settings-notice">
+          <span>部分登录方式配置暂时无法读取，当前可使用账号密码登录。</span>
+          <a-button type="link" size="small" data-action="retry-public-settings" @click="readLoginSettings">重试</a-button>
+        </div>
         <a-radio-group v-if="!adminEntry" :value="loginMode" @update:value="renderHandlers.setMode" button-style="solid"
           class="login-mode-switch" :name="formPrefix + '-mode'" role="radiogroup" aria-label="登录方式">
           <a-radio-button value="password">账号密码登录</a-radio-button>
@@ -235,7 +239,7 @@ import MainlandPhoneInput from '../../components/MainlandPhoneInput.vue'
 import AuthPageIntro from '../../components/AuthPageIntro.vue'
 import { useAuthModeFocus } from '../../utils/useAuthModeFocus.js'
 import { ensureAuthCaptchaToken } from '../../utils/captchaDialog.mjs'
-import { captureCurrentUserLease, getCurrentUserLogoutEpoch, getStoredCurrentUser, setStoredCurrentUser, useCurrentUserDisplay, resolveHomePath } from '../../utils/currentUser.js'
+import { captureCurrentUserLease, getCurrentUserLogoutEpoch, getStoredCurrentUser, isAdminUser, setStoredCurrentUser, useCurrentUserDisplay, resolveHomePath } from '../../utils/currentUser.js'
 import { useSmsCooldown } from '../../utils/smsCooldown.js'
 import { applySiteName } from '../../utils/siteName.js'
 import { createWechatQrStatusController } from '../../utils/wechatQrStatus.mjs'
@@ -278,6 +282,7 @@ export default defineComponent({
     const mountedPath = route.path
     const adminEntry = route.name === 'admin-login'
     const networkRestricted = ref(false)
+    const publicSettingsFailed = ref(false)
     const adminSettingsReady = ref(false)
     const adminSettingsFailed = ref(false)
     const { currentUser } = useCurrentUserDisplay()
@@ -600,6 +605,7 @@ export default defineComponent({
         return res
       }
       if (res?.status === 200) {
+        publicSettingsFailed.value = false
         publicAuthSettings.value = {
           siteName: res?.data?.siteName || '题库',
           registerEnabled: !!res?.data?.registerEnabled,
@@ -620,6 +626,8 @@ export default defineComponent({
           (!publicAuthSettings.value.wechatLoginEnabled && loginMode.value === 'wechat')) {
           loginMode.value = 'password'
         }
+      } else if (!networkRestricted.value) {
+        publicSettingsFailed.value = true
       }
       return res
     }
@@ -653,7 +661,7 @@ export default defineComponent({
       if (adminEntry && userRes?.status === 200) {
         const { id, username, role, status } = userRes.data || {}
         if (!Number.isSafeInteger(id) || id <= 0 || typeof username !== 'string' || !username.trim() ||
-          role !== 'admin' || status !== 'enabled') {
+          !isAdminUser(userRes.data) || status !== 'enabled') {
           message.error('未能确认当前管理员身份，请核对登录状态。')
           return false
         }
@@ -1033,10 +1041,14 @@ export default defineComponent({
       const owner = beginAttempt('settings', false)
       if (!owner) return
       adminSettingsFailed.value = false
+      publicSettingsFailed.value = false
       try {
         await loadPublicAuthSettings(owner)
       } catch {
-        if (adminEntry && isCurrent(owner)) adminSettingsFailed.value = true
+        if (isCurrent(owner)) {
+          if (adminEntry) adminSettingsFailed.value = true
+          else publicSettingsFailed.value = true
+        }
       } finally {
         closeAttempt(owner)
       }
@@ -1049,7 +1061,7 @@ export default defineComponent({
     })
 
     return {
-      adminEntry, networkRestricted, adminSettingsReady, adminSettingsFailed, readLoginSettings,
+      adminEntry, networkRestricted, adminSettingsReady, adminSettingsFailed, publicSettingsFailed, readLoginSettings,
       authRoot, renderEpoch, formKey, renderHandlers, formPrefix, formName, fieldAttrs, fieldHelp, handleFieldValidation,
       submitting,
       sendingLoginCode,
@@ -1098,6 +1110,7 @@ export default defineComponent({
 
 <style scoped>
 .access-notice { margin-bottom: 16px; }
+.settings-notice { margin-bottom: 14px; font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .access-notice a { color: var(--text); text-decoration: underline; text-underline-offset: .2em; }
 .login-mode-switch {
   width: 100%;

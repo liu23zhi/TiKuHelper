@@ -68,7 +68,11 @@
     </details>
     <a-modal :open="!!proofUrl" :title="proofTitle" :footer="null" @cancel="closeProof"><img :src="proofUrl" :alt="proofTitle" class="refund-proof-image" /></a-modal>
     <a-modal :open="!!orderMode" :title="orderMode === 'edit' ? '修改退款申请' : '充值记录'" :footer="null" :mask-closable="!busy" @cancel="closeOrders">
-      <p v-if="orderFailure" role="alert" class="refund-failure">{{ orderFailure }}</p>
+      <div v-if="orderFailure" role="alert" class="refund-failure refund-failure--with-action">
+        <span>{{ orderFailure }}</span>
+        <a-button v-if="ordersLoadFailed" type="link" size="small" :disabled="ordersLoading || busy" @click="loadOrders">重试读取</a-button>
+      </div>
+      <p v-if="orderNotice" role="status" class="refund-notice">{{ orderNotice }}</p>
       <a-spin :spinning="ordersLoading">
         <a-form v-if="orderMode === 'edit'" layout="vertical">
           <p v-if="applicantBindingsReviewed">客服已核对并关联订单；可修改理由，若需调整金额或退款方式请联系管理员。</p>
@@ -148,7 +152,7 @@ const failure = ref(''), notice = ref(''), approveYuan = ref(''), reference = re
 const proofUrl = ref(''), proofTitle = ref('退款核验凭证')
 const proofUploadInput = ref(null), revisionQrInput = ref(null)
 const confirmation = ref(null)
-const orderMode = ref(''), orders = ref([]), ordersLoading = ref(false), orderFailure = ref('')
+const orderMode = ref(''), orders = ref([]), ordersLoading = ref(false), orderFailure = ref(''), orderNotice = ref(''), ordersLoadFailed = ref(false)
 const editKind = ref('manual'), editYuan = ref(''), editReason = ref(''), unpaidConfirmed = ref(false)
 const allocations = ref([]), manualOrderIDs = ref([]), manualOrdersChanged = ref(false), revisionSelectionChanged = ref(false)
 const revisionQrId = ref(0), revisionSignatureId = ref(0), revisionSignedAt = ref('')
@@ -156,7 +160,7 @@ const revisionAgreement = ref(''), revisionAgreementVisible = ref(false), eviden
 const revisionPhone = ref(null), revisionSmsCode = ref('')
 const confirmationText = computed(() => ({ approve: '确认审核通过并冻结相应余额？', reject: '确认驳回这笔退款申请？', submit: '确认向原支付渠道提交退款？', cancel_unsent: '确认撤销未提交的退款并解除冻结？', succeeded: '确认已依据凭据完成打款？', failed: '确认退款未完成并解除冻结？' }[confirmation.value?.action] || ''))
 let alive = true, version = 0
-const owned = () => alive && actor === currentUserIdentity(currentUser.value) && actorRole === currentUser.value?.role && logout === getCurrentUserLogoutEpoch() && currentUser.value?.status === 'enabled'
+const owned = () => alive && actor === currentUserIdentity(currentUser.value) && actorRole === currentUser.value?.role && logout === getCurrentUserLogoutEpoch() && ['enabled', 'banned'].includes(String(currentUser.value?.status ?? ''))
 const row = computed(() => detail.value || props.refund)
 const id = () => validRefundID(props.refund?.refundId ?? props.refund?.id)
 const capture = () => { const expected = version, refundId = id(); return () => owned() && expected === version && refundId === id() }
@@ -193,7 +197,7 @@ async function loadSignedAgreement(event) {
 }
 
 function closeProof() { if (proofUrl.value) URL.revokeObjectURL(proofUrl.value); proofUrl.value = '' }
-function reset() { version++; confirmation.value = null; detail.value = null; loading.value = busy.value = proofBusy.value = uncertain.value = signatureLoading.value = ordersLoading.value = evidenceBusy.value = false; failure.value = notice.value = approveYuan.value = reference.value = orderMode.value = orderFailure.value = ''; manualOrderIDs.value = []; manualOrdersChanged.value = false; orders.value = []; resetRevisionEvidence(); if (signatureUrl.value) URL.revokeObjectURL(signatureUrl.value); signatureUrl.value = ''; closeProof() }
+function reset() { version++; confirmation.value = null; detail.value = null; loading.value = busy.value = proofBusy.value = uncertain.value = signatureLoading.value = ordersLoading.value = evidenceBusy.value = ordersLoadFailed.value = false; failure.value = notice.value = approveYuan.value = reference.value = orderMode.value = orderFailure.value = orderNotice.value = ''; manualOrderIDs.value = []; manualOrdersChanged.value = false; orders.value = []; resetRevisionEvidence(); if (signatureUrl.value) URL.revokeObjectURL(signatureUrl.value); signatureUrl.value = ''; closeProof() }
 function reviewAmountMatchesAllocation() {
   if (reviewAllocationCents.value === null) return true
   const amount = approveYuan.value.trim()
@@ -229,7 +233,7 @@ async function load() {
   finally { if (owns()) loading.value = false }
 }
 function reload() { if (!owned() || busy.value) return; void load(); props.onChanged(row.value) }
-function closeOrders() { if (!busy.value && !evidenceBusy.value) orderMode.value = '' }
+function closeOrders() { if (!busy.value && !evidenceBusy.value) { orderMode.value = ''; orderNotice.value = ''; ordersLoadFailed.value = false } }
 function rechargeStatusLabel(status) { return ({ paid: '已支付', refunded: '已退款', pending: '待支付' }[status] || status) }
 function allocationFor(orderId) { return allocations.value.find(line => line.orderId === orderId) }
 function allocationInput(orderId) {
@@ -257,14 +261,22 @@ async function loadOrders() {
   const owns = capture()
   ordersLoading.value = true
   orderFailure.value = ''
+  ordersLoadFailed.value = false
   try {
     const data = refundResponseData(await getTicketRefundRechargeOrders(id(), props.isAdmin))
     if (owns() && Array.isArray(data)) orders.value = data
-  } catch (error) { if (owns()) orderFailure.value = refundFailureMessage(error) || '充值记录读取失败，请重试。' }
+  } catch (error) {
+    if (owns()) {
+      ordersLoadFailed.value = true
+      orderFailure.value = refundFailureMessage(error) || '充值记录读取失败，请重试。'
+    }
+  }
   finally { if (owns()) ordersLoading.value = false }
 }
 function openEdit() {
   if (!canEdit.value || busy.value) return
+  orderNotice.value = ''
+  ordersLoadFailed.value = false
   editKind.value = row.value.kind
   editYuan.value = formatRefundCents(row.value.requestedCents)
   editReason.value = (row.value.reason || '').split('\n【可退本金核算】', 1)[0]
@@ -344,14 +356,17 @@ async function sendRevisionSms() {
   const owns = capture()
   evidenceBusy.value = true
   orderFailure.value = ''
+  orderNotice.value = ''
   try {
     refundResponseData(await sendRefundPhoneSMSCode())
-    if (owns()) orderFailure.value = '验证码已发送至绑定手机号。'
+    if (owns()) orderNotice.value = '验证码已发送至绑定手机号。'
   } catch { if (owns()) orderFailure.value = '验证码发送失败，请稍后重试。' }
   finally { if (owns()) evidenceBusy.value = false }
 }
 function openOrderHistory() {
   if (!ready.value || !props.isAdmin || busy.value) return
+  orderNotice.value = ''
+  ordersLoadFailed.value = false
   if (!manualOrdersChanged.value) manualOrderIDs.value = orderLines.value.map(line => line.orderId)
   if (!manualOrdersChanged.value && row.value.orderId) manualOrderIDs.value = [row.value.orderId]
   orderMode.value = 'history'
@@ -513,6 +528,7 @@ onBeforeUnmount(() => { alive = false; reset() })
 .refund-meta dd { margin: 0; }
 .refund-review-form { max-width: 280px; margin-top: 12px; }
 .refund-failure { color: var(--danger); margin: 8px 0; }
+.refund-failure--with-action { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .refund-notice { color: var(--success); margin: 8px 0; }
 .refund-secondary-actions { margin-top: 12px; }
 .refund-order-lines { list-style: none; margin: 8px 0; padding: 0; }

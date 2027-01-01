@@ -2,7 +2,7 @@
   <ConsolePanel title="支付方式管理" description="维护充值支付方式的名称、图标、易支付通道、启停状态和排序。">
     <template #actions>
       <a-space wrap>
-        <a-button :loading="loading" :disabled="disabled" :onClick="entry.bind(() => $emit('refresh'))">刷新</a-button>
+        <a-button :loading="loading" :disabled="refreshDisabled ?? disabled" :onClick="entry.bind(() => $emit('refresh'))">刷新</a-button>
         <a-button type="primary" :disabled="disabled" :onClick="entry.bind(event => $emit('create', event))">新增支付方式</a-button>
       </a-space>
     </template>
@@ -44,6 +44,7 @@ export default {
     loaded: { type: Boolean, default: true },
     error: { type: String, default: '' },
     disabled: Boolean,
+    refreshDisabled: { type: Boolean, default: undefined },
     entry: { type: Object, default: () => ({ bind: fn => fn }) },
   },
   emits: ['refresh', 'create', 'edit', 'delete'],

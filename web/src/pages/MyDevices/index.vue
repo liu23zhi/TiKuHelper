@@ -235,12 +235,17 @@
         但用户不知道）。
       -->
       <a-modal
-        v-model:open="renameOpen"
+        :open="renameOpen"
         title="重命名设备"
         ok-text="保存"
         cancel-text="取消"
         :confirm-loading="renameSaving"
+        :closable="!renameSaving"
+        :mask-closable="!renameSaving"
+        :keyboard="!renameSaving"
         :ok-button-props="{ disabled: renameSaving }"
+        :cancel-button-props="{ disabled: renameSaving }"
+        @update:open="val => { if (!val) closeRename() }"
         @ok="submitRename"
         @cancel="closeRename"
       >
@@ -424,13 +429,31 @@ export default {
     const quotaScope = useCurrentUserRequestScope(currentUser, {
       clear() {
         clearQuotaRead()
+        loading.value = false
+        actionBusy.value = ''
+        listView.value = emptyDeviceListState()
+        listError.value = ''
+        ipLocations.value = {}
         limitView.value = emptyDeviceLimitState()
         limitDraft.value = null
         limitError.value = ''
         savingLimit.value = false
+        expiryDays.value = null
+        expiryAppliedDays.value = null
+        expiryLoaded.value = false
+        expiryMaxDays.value = 0
+        expiryAllowDisable.value = false
+        expirySaving.value = false
+        renameOpen.value = false
+        renameSaving.value = false
+        renameDraft.value = ''
+        renameError.value = ''
+        renameTarget.value = null
+        blockTarget.value = null
+        clearNotice()
       },
       reset: clearNotice,
-      reload() { void loadQuota(); void loadLimit() },
+      reload() { void reload() },
     })
     const busy = () => loading.value || actionBusy.value !== '' || savingLimit.value || renameSaving.value || expirySaving.value
     const limitEditable = computed(() => limitView.value.loaded && limitView.value.editable
@@ -535,8 +558,8 @@ export default {
     }
 
     function closeRename() {
+      if (renameSaving.value) return
       renameOpen.value = false
-      renameSaving.value = false
       renameError.value = ''
       // draft 不清：用户误点取消后重新打开还能看到刚才打的字。
       // 它在下一次 openRename 时会被覆盖成该行的当前值，不会串到别的设备。
@@ -722,16 +745,30 @@ export default {
 
     async function loadExpiry() {
       const owner = currentUserIdentity(currentUser.value)
+      const owns = () => canLoad() && owner === currentUserIdentity(currentUser.value)
       expiryLoaded.value = false
-      const res = await getMyDeviceExpiry()
-      if (!canLoad() || owner !== currentUserIdentity(currentUser.value)) return
-      const data = res?.data?.data || res?.data
-      if (res?.status !== 200 || !data || !Number.isInteger(data.days) || !Number.isInteger(data.maxDays)) { expiryLoaded.value = false; failure.value = '设备过期策略读取失败' + (res?.message ? '：' + res.message : ''); return }
-      expiryDays.value = data.days
-      expiryAppliedDays.value = data.days
-      expiryMaxDays.value = data.maxDays
-      expiryAllowDisable.value = Boolean(data.allowDisable)
-      expiryLoaded.value = true
+      try {
+        const res = await getMyDeviceExpiry()
+        if (!owns()) return false
+        const data = res?.data?.data || res?.data
+        if (res?.status !== 200 || !data || !Number.isInteger(data.days) || !Number.isInteger(data.maxDays)) {
+          expiryLoaded.value = false
+          failure.value = '设备过期策略读取失败' + (res?.message ? '：' + res.message : '')
+          return false
+        }
+        expiryDays.value = data.days
+        expiryAppliedDays.value = data.days
+        expiryMaxDays.value = data.maxDays
+        expiryAllowDisable.value = Boolean(data.allowDisable)
+        expiryLoaded.value = true
+        return true
+      } catch {
+        if (owns()) {
+          expiryLoaded.value = false
+          failure.value = '设备过期策略读取失败，请刷新重试。'
+        }
+        return false
+      }
     }
 
     async function saveExpiry() {
@@ -742,9 +779,12 @@ export default {
       try {
         const res = await updateMyDeviceExpiry(verdict.value)
         if (!canLoad()) return
-        if (res?.status !== 200) { failure.value = '保存设备过期策略失败' + (res?.message ? '：'+res.message : ''); return }
+        if (res?.status !== 200) { failure.value = '保存设备过期策略失败' + (res?.message ? '：' + res.message : ''); return }
         notice.value = '设备自动移除时间已更新。'
-        await loadExpiry()
+        const refreshed = await loadExpiry()
+        if (pageActive() && !refreshed) {
+          notice.value = '设备自动移除时间已更新，但最新配置刷新失败，请稍后手动刷新确认。'
+        }
       } catch (error) { if (pageActive()) failure.value = '保存设备过期策略失败：' + (error?.message || error) }
       finally { if (pageActive()) expirySaving.value = false }
     }

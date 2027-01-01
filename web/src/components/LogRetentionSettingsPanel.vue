@@ -18,7 +18,18 @@ import request from '../utils/request'
 import { useCurrentUserDisplay } from '../utils/currentUser'
 import { useAdminPanelLease } from '../utils/useAdminPanelLease'
 const empty = () => ({ enabled: true, maxAgeDays: 30, cleanupIntervalMinutes: 60 })
-const valid = value => value && typeof value.enabled === 'boolean' && [['maxAgeDays', 3650], ['cleanupIntervalMinutes', 1440]].every(([key, max]) => Number.isInteger(value[key]) && value[key] >= 1 && value[key] <= max)
+const inRange = (v, max) => Number.isInteger(v) && v >= 1 && v <= max
+const normalize = (value, lenient = false) => {
+  if (!value || typeof value.enabled !== 'boolean') return null
+  const defaults = empty()
+  const strict = !lenient || value.enabled
+  if (strict && (!inRange(value.maxAgeDays, 3650) || !inRange(value.cleanupIntervalMinutes, 1440))) return null
+  return {
+    enabled: value.enabled,
+    maxAgeDays: inRange(value.maxAgeDays, 3650) ? value.maxAgeDays : defaults.maxAgeDays,
+    cleanupIntervalMinutes: inRange(value.cleanupIntervalMinutes, 1440) ? value.cleanupIntervalMinutes : defaults.cleanupIntervalMinutes,
+  }
+}
 export default {
   components: { ConsolePanel }, props: { disabled: Boolean },
   setup(props) {
@@ -34,17 +45,18 @@ export default {
     function setField(field, value) { if (loaded.value && !busy.value && canManage.value && Object.hasOwn(form, field)) { form[field] = value; feedback.value = '' } }
     async function execute(method) {
       if (!canManage.value || busy.value || (method === 'put' && !loaded.value)) return
-      if (method === 'put' && !valid(form)) { failed.value = true; feedback.value = '请填写范围内的完整整数策略。'; return }
+      const payload = method === 'put' ? normalize(form, true) : null
+      if (method === 'put' && !payload) { failed.value = true; feedback.value = '请填写范围内的完整整数策略。'; return }
       const ticket = ++revision, guard = capture()
       const owns = () => ticket === revision && guard()
       busy.value = true; feedback.value = ''
       try {
-        const response = await request({ url: '/api/admin/log-settings', method, ...(method === 'put' ? { data: { ...form } } : {}), errorFeedback: 'local' })
+        const response = await request({ url: '/api/admin/log-settings', method, ...(method === 'put' ? { data: payload } : { retryPolicy: 'single' }), errorFeedback: 'local' })
         if (!owns()) return
         if (response?.status !== 200) throw new Error('request failed')
-        const settings = response.data?.settings
-        if (!valid(settings)) throw new Error('invalid settings')
-        Object.assign(form, { enabled: settings.enabled, maxAgeDays: settings.maxAgeDays, cleanupIntervalMinutes: settings.cleanupIntervalMinutes }); loaded.value = true
+        const settings = normalize(response.data?.settings, true)
+        if (!settings) throw new Error('invalid settings')
+        Object.assign(form, settings); loaded.value = true
         if (method === 'put') { failed.value = false; feedback.value = response.data.warning || '日志保留策略已保存。' }
       } catch { if (owns()) { failed.value = true; feedback.value = method === 'put' ? '保存日志策略失败，当前编辑已保留，请重试。' : '读取日志策略失败，请重试。' } }
       finally { if (owns()) busy.value = false }

@@ -3,7 +3,10 @@ function trimText(value) {
 }
 
 export function isPublicWechatRegisterRequest(url) {
-  return typeof url === 'string' && url.includes('/api/public/wechat-register/')
+  if (typeof url !== 'string') return false
+  if (url.includes('/api/public/wechat-register/')) return true
+  const path = url.split('?')[0].split('#')[0]
+  return path === '/api/user/register' || path.endsWith('/api/user/register')
 }
 
 export function buildAuthFailureHandling(response) {

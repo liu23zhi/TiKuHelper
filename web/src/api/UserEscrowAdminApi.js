@@ -1,7 +1,7 @@
 import request from '@/utils/request'
 
 export function getAdminUserScriptEscrows(userId) {
-  return request({ url: `/api/user/${userId}/script-escrows`, method: 'get', errorFeedback: 'local' })
+  return request({ url: `/api/user/${userId}/script-escrows`, method: 'get', retryPolicy: 'single', errorFeedback: 'local' })
 }
 
 export function transferAdminUserScriptEscrow(userId, scriptId, data, key) {

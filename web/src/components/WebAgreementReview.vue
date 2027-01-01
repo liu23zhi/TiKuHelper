@@ -44,12 +44,17 @@
 
 <script setup>
 import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { routerKey } from 'vue-router'
 import { isWebAgreementRelease, readWebAgreementAccountConsent, requestWebAgreement, webAgreementAccountConsentKey } from '../api/WebAgreementApi'
+import { clearStoredCurrentUser, useCurrentUserDisplay } from '../utils/currentUser'
+import { isChunkLoadError } from '../utils/chunkLoadRecovery'
 
 const props = defineProps({
   userId: { type: Number, required: true },
   headingId: { type: String, required: true },
 })
+const router = inject(routerKey, null)
+const { currentUser } = useCurrentUserDisplay()
 const gateConsent = inject(webAgreementAccountConsentKey, null)
 const reviewedConsent = shallowRef(null)
 const consent = computed(() => {
@@ -78,10 +83,24 @@ async function read() {
   phase.value = 'loading'
   const request = new AbortController()
   active = request
+  const adminEntry = currentUser.value?.adminEntry === true
   const timeout = setTimeout(() => request.abort(), 15_000)
   try {
-    const { status, data } = await requestWebAgreement('account', request.signal)
+    const { status, data } = await requestWebAgreement('account', request.signal, null, adminEntry)
     if (active !== request) return
+    if (status === 401 || (adminEntry && status === 403)) {
+      close()
+      clearStoredCurrentUser()
+      const destination = adminEntry ? '/admin-login' : '/login'
+      if (router && typeof router.replace === 'function') {
+        Promise.resolve(router.replace(destination)).catch((error) => {
+          if (isChunkLoadError(error)) window.location.replace(destination)
+        })
+      } else {
+        window.location.replace(destination)
+      }
+      return
+    }
     if (status !== 200 || data?.userId !== props.userId ||
       (data.agreement !== null && !isWebAgreementRelease(data.agreement))) {
       phase.value = 'error'

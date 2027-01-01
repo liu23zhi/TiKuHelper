@@ -13,7 +13,7 @@
 
     <a-alert v-if="profileError" type="warning" show-icon :message="profileError" />
     <section v-if="currentUserFailure" data-profile-me-feedback>
-      <RequestFailureAlert :key="currentUserFailureContextKey" :failure="currentUserFailure" :message="currentUserFailureText" :context-key="currentUserFailureContextKey" :is-current="isCurrentCurrentUserFailure" />
+      <RequestFailureAlert :key="currentUserFailureContextKey" :failure="currentUserFailure" :message="currentUserFailureText" :retryable="true" :busy="loading" :context-key="currentUserFailureContextKey" :is-current="isCurrentCurrentUserFailure" @retry="renderHandlers.loadProfile" />
     </section>
 
     <ConsoleSummaryGrid aria-label="账户概览">
@@ -639,8 +639,10 @@ export default defineComponent({
           // The service stores strings.TrimSpace(input), including an empty nickname.
           const canonical = text => text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
           const { username, nickname } = owner.snapshot
+          const actualNickname = user.nickname === null ? '' : user.nickname
           return typeof username === 'string' && typeof nickname === 'string' &&
-            user.username !== '' && user.username === canonical(username) && user.nickname === canonical(nickname)
+            user.username !== '' && user.username === canonical(username) &&
+            typeof actualNickname === 'string' && actualNickname === canonical(nickname)
         }
         default: return true
       }
@@ -783,7 +785,10 @@ export default defineComponent({
         const res = await getPublicRegisterStatus()
         if (!isCurrent(owner)) return
         if (res?.status !== 200 || !res.data || typeof res.data !== 'object' || Array.isArray(res.data)) { settingsState.value = 'error'; return }
-        bindingSettingsKnown.value = { phone: typeof res.data.smsLoginEnabled === 'boolean', wechat: typeof res.data.wechatLoginEnabled === 'boolean' }
+        bindingSettingsKnown.value = {
+          phone: res.data.smsLoginEnabled === undefined || typeof res.data.smsLoginEnabled === 'boolean',
+          wechat: res.data.wechatLoginEnabled === undefined || typeof res.data.wechatLoginEnabled === 'boolean',
+        }
         settingsState.value = 'ready'
         publicAuthSettings.value = {
           captchaProvider: res?.data?.captchaProvider || 'remote',
@@ -1053,7 +1058,13 @@ export default defineComponent({
     const deviceLimitText = computed(() => buildDeviceLimitText(userLevelSummary.value?.deviceLimit))
     const deviceLimitHint = computed(() => buildDeviceLimitHint(userLevelSummary.value?.deviceLimit))
     const roleText = value => String(value || '').toLowerCase() === 'admin' ? '管理员' : '普通用户'
-    const statusText = value => String(value || '').toLowerCase() === 'disabled' ? '已禁用' : '正常'
+    const statusText = value => {
+      const status = String(value || '').trim().toLowerCase()
+      if (status === 'disabled') return '已禁用'
+      if (status === 'banned') return '已封禁'
+      if (status === 'closing') return '注销中'
+      return '正常'
+    }
     const normalizeWechatCodeInput = value => String(value || '').replace(/\D/g, '').slice(0, 12)
     const renderHandlers = computed(() => {
       const epoch = formKey.value

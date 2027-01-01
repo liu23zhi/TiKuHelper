@@ -68,10 +68,9 @@
           </table>
         </div>
       </ConsolePanel>
-
-      <SystemMetricsPanel />
     </template>
     <p v-else-if="!errorMessage" class="hint" role="status">点击刷新读取服务器诊断。</p>
+    <SystemMetricsPanel v-if="canView" />
   </div>
 </template>
 
@@ -91,12 +90,42 @@ import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@
 import { currentUserIdentity, useCurrentUserRequestScope } from '@/utils/currentUserScope'
 
 const nonnegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+const optionalNonnegative = value => value === undefined || nonnegative(value)
 function isSupportedStatus(value) {
-  const summary = value?.summary
-  return value?.schemaVersion === 1 && Array.isArray(value.points) &&
-    summary && ['totalRequests', 'successRequests', 'failedRequests', 'avgLatencyMs', 'windowMinutes'].every(key => nonnegative(summary[key])) &&
-    ['upstream', 'timeout', 'auth', 'quota'].every(key => nonnegative(summary.breakdown?.[key])) &&
-    value.points.every(point => ['minute', 'totalRequests', 'successRequests', 'failedRequests', 'avgLatencyMs', 'upstreamFailures', 'timeoutFailures', 'authFailures', 'quotaFailures'].every(key => nonnegative(point[key])))
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const summary = value.summary
+  if (value.schemaVersion !== 1 || !Array.isArray(value.points) || !summary || typeof summary !== 'object' || Array.isArray(summary)) return false
+  if (summary.breakdown !== undefined && (!summary.breakdown || typeof summary.breakdown !== 'object' || Array.isArray(summary.breakdown))) return false
+  return ['totalRequests', 'successRequests', 'failedRequests', 'avgLatencyMs', 'windowMinutes'].every(key => nonnegative(summary[key])) &&
+    ['upstream', 'timeout', 'auth', 'quota'].every(key => optionalNonnegative(summary.breakdown?.[key])) &&
+    value.points.every(point => point && typeof point === 'object' && !Array.isArray(point) && nonnegative(point.minute) &&
+      ['totalRequests', 'successRequests', 'failedRequests', 'avgLatencyMs', 'upstreamFailures', 'timeoutFailures', 'authFailures', 'quotaFailures'].every(key => optionalNonnegative(point[key])))
+}
+function normalizeStatusPayload(value) {
+  const breakdown = value.summary.breakdown || {}
+  return {
+    ...value,
+    summary: {
+      ...value.summary,
+      breakdown: {
+        upstream: breakdown.upstream ?? 0,
+        timeout: breakdown.timeout ?? 0,
+        auth: breakdown.auth ?? 0,
+        quota: breakdown.quota ?? 0,
+      },
+    },
+    points: value.points.map(point => ({
+      ...point,
+      totalRequests: point.totalRequests ?? 0,
+      successRequests: point.successRequests ?? 0,
+      failedRequests: point.failedRequests ?? 0,
+      avgLatencyMs: point.avgLatencyMs ?? 0,
+      upstreamFailures: point.upstreamFailures ?? 0,
+      timeoutFailures: point.timeoutFailures ?? 0,
+      authFailures: point.authFailures ?? 0,
+      quotaFailures: point.quotaFailures ?? 0,
+    })),
+  }
 }
 
 export default {
@@ -139,7 +168,7 @@ export default {
           errorMessage.value = '服务器详情数据格式暂不受支持，请刷新重试。'
           return false
         }
-        payload.value = response.data
+        payload.value = normalizeStatusPayload(response.data)
         return true
       } catch (error) {
         if (isCurrent()) {
@@ -169,7 +198,7 @@ export default {
       return date && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }) : '未知'
     })
     const pointTime = minute => formatStatusTime(minute * 60_000)
-    return { payload, loading, errorMessage, summary, recentPoints, statusLabel, tone, count, percent, latency, restartedAt, pointTime, load, statusCharts, historyView }
+    return { canView, payload, loading, errorMessage, summary, recentPoints, statusLabel, tone, count, percent, latency, restartedAt, pointTime, load, statusCharts, historyView }
   },
 }
 </script>

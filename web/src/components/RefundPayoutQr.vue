@@ -49,7 +49,8 @@ const unlockVisible = ref(false), password = ref(''), attachmentId = ref(null)
 const ready = computed(() => Boolean(imageDataUrl.value && attachmentId.value))
 let version = 0, alive = true
 const owns = current => alive && current === version
-const failure = (err, fallback) => err?.response?.data?.message || err?.message || fallback
+const isOk = res => { const s = Number(res?.status); return Number.isFinite(s) && s >= 200 && s < 300 }
+const failure = (err, fallback) => err?.response?.data?.message || err?.data?.message || err?.message || fallback
 function setBusy(value) { busy.value = value; emit('busy', value) }
 function setImage(id, url) {
   if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0 || !/^data:image\/(png|jpeg);base64,/.test(url || '')) throw new Error('收款码图片数据无效')
@@ -60,8 +61,10 @@ async function load() {
   const current = ++version
   clearImage(); hasPrevious.value = false; previewDataUrl.value = ''; error.value = ''; setBusy(true)
   try {
-    const { data } = await getRefundPayoutQrStatus()
+    const res = await getRefundPayoutQrStatus()
     if (!owns(current)) return
+    if (!isOk(res)) throw res
+    const { data } = res
     if (typeof data?.hasPrevious !== 'boolean') throw new Error('收款码状态无效')
     hasPrevious.value = data.hasPrevious
     // An earlier empty status response must not erase a key just registered by
@@ -71,12 +74,17 @@ async function load() {
     const privateKey = loadRefundPayoutDeviceKey(props.userId, data.keyId)
     if (privateKey) {
       try {
-        const challenge = (await challengeRefundPayoutQr()).data
+        const challengeRes = await challengeRefundPayoutQr()
         if (!owns(current)) return
+        if (!isOk(challengeRes)) throw challengeRes
+        const challenge = challengeRes.data
         const signature = await signRefundPayoutChallenge(privateKey, challenge.challenge)
         if (!owns(current)) return
-        const result = (await unlockRefundPayoutQrDevice({ challengeId: challenge.challengeId, signature })).data
-        if (owns(current)) setImage(result.attachmentId, result.imageDataUrl)
+        const unlockRes = await unlockRefundPayoutQrDevice({ challengeId: challenge.challengeId, signature })
+        if (!owns(current)) return
+        if (!isOk(unlockRes)) throw unlockRes
+        const result = unlockRes.data
+        setImage(result.attachmentId, result.imageDataUrl)
       } catch { /* A stale/missing device key leaves the image locked for password recovery. */ }
     }
   } catch (err) { if (owns(current)) error.value = failure(err, '读取收款码失败') }
@@ -108,12 +116,19 @@ async function pick(event) {
     const key = await createRefundPayoutDeviceKey()
     let url = await readFile(file)
     if (!owns(current)) return
-    const result = (await uploadTicketAttachment(file)).data?.data
+    const uploadRes = await uploadTicketAttachment(file)
     if (!owns(current)) return
+    if (!isOk(uploadRes)) throw uploadRes
+    const result = uploadRes.data?.data
+    const uploadedId = Number(result?.id)
+    if (!Number.isSafeInteger(uploadedId) || uploadedId <= 0) throw new Error('收款码上传返回格式异常')
     const type = result?.mediaType || (/\.png$/i.test(file.name) ? 'image/png' : 'image/jpeg')
     if (!/^image\/(png|jpeg)$/.test(type)) throw new Error('收款码图片格式无效')
     url = url.replace(/^data:[^;]*;base64,/, `data:${type};base64,`)
-    const registered = (await registerRefundPayoutQr({ attachmentId: result.id, publicKey: key.publicKey })).data
+    const registerRes = await registerRefundPayoutQr({ attachmentId: uploadedId, publicKey: key.publicKey })
+    if (!owns(current)) return
+    if (!isOk(registerRes)) throw registerRes
+    const registered = registerRes.data
     const saved = saveRefundPayoutDeviceKey(userId, registered.keyId, key.privateKey)
     if (!owns(current)) return
     setImage(registered.attachmentId, url); hasPrevious.value = true; previewDataUrl.value = ''; error.value = ''
@@ -128,8 +143,10 @@ async function unlock() {
   const current = ++version, secret = password.value
   password.value = ''; setBusy(true)
   try {
-    const result = (await recoverTicketRefundPayoutQr(secret)).data
+    const res = await recoverTicketRefundPayoutQr(secret)
     if (!owns(current)) return
+    if (!isOk(res)) throw res
+    const result = res.data
     setImage(result.attachmentId, result.imageDataUrl); unlockVisible.value = false
     // Password recovery does not turn this device into the original uploading device.
   } catch (err) { if (owns(current)) message.error(failure(err, '解锁收款码失败')) }
@@ -140,8 +157,9 @@ async function remove() {
   const current = ++version
   setBusy(true)
   try {
-    await deleteRefundPayoutQr()
+    const res = await deleteRefundPayoutQr()
     if (!owns(current)) return
+    if (!isOk(res)) throw res
     clearRefundPayoutDeviceKey(props.userId); clearImage(); hasPrevious.value = false; previewDataUrl.value = ''; error.value = ''
     unlockVisible.value = false; password.value = ''; emit('changed')
   } catch (err) { if (owns(current)) message.error(failure(err, '删除收款码失败')) }
@@ -152,8 +170,10 @@ async function ensureDraft() {
   const current = version, match = /^data:(image\/(?:png|jpeg));base64,(.+)$/.exec(imageDataUrl.value)
   if (!match) throw new Error('请重新上传收款码')
   // The remembered original stays separate from each application's immutable evidence.
-  const result = (await uploadTicketAttachment(new File([base64ToBytes(match[2])], 'refund-payout-qr.png', { type: match[1] }))).data?.data
+  const uploadRes = await uploadTicketAttachment(new File([base64ToBytes(match[2])], 'refund-payout-qr.png', { type: match[1] }))
   if (!owns(current)) return null
+  if (!isOk(uploadRes)) throw uploadRes
+  const result = uploadRes.data?.data
   const id = Number(result?.id)
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error('收款码上传返回格式异常')
   emit('update:attachmentId', id)

@@ -85,9 +85,27 @@ export function createWechatQrStatusController({
     return onStatus(normalized, payload)
   }
 
+  const onVisibilityChange = () => {
+    if (stopped || !session || typeof document === 'undefined') return
+    if (document.visibilityState !== 'visible') return
+    updateCountdown()
+    if (stopped || !session) return
+    if (socket && (socket.readyState === undefined || socket.readyState === 1)) {
+      lastHeartbeatAt = now()
+      try {
+        socket.send(JSON.stringify({ type: 'ping', timestamp: lastHeartbeatAt }))
+      } catch {
+        // Watchdog / onclose handles disconnected sockets.
+      }
+    }
+  }
+
   const stop = () => {
     generation += 1
     stopped = true
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
     clearTimer(pollTimer)
     clearTimer(recoveryTimer)
     clearTimer(heartbeatTimer)
@@ -193,6 +211,7 @@ export function createWechatQrStatusController({
       stopStatusWatchdog()
       statusTimer = setIntervalFn(() => {
         if (stopped || socket !== nextSocket) return
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         if (nextSocket.readyState === 1 && now() - lastHeartbeatAt < wsStatusTimeoutMs) return
         nextSocket.onopen = null
         nextSocket.onmessage = null
@@ -203,7 +222,6 @@ export function createWechatQrStatusController({
         stopHeartbeat()
         stopStatusWatchdog()
         startPolling()
-        if (!stopped && ticket === generation && !socket) handleSocketClosed(null)
       }, wsStatusTimeoutMs)
     }
     resetStatusWatchdog()
@@ -322,6 +340,9 @@ export function createWechatQrStatusController({
     updateCountdown()
     if (stopped) {
       return
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
     }
     const ticket = generation
     countdownTimer = setIntervalFn(() => { if (!stopped && ticket === generation) updateCountdown() }, 1000)

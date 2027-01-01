@@ -268,6 +268,7 @@ import AdminDataTransfer from '@/components/AdminDataTransfer.vue'
 import UserEntityLink from '@/components/UserEntityLink.vue'
 import { getBindingHistory, normalizeBindingKind, voidBindingRecord } from '@/api/UserBindingApi'
 import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { currentUserIdentity } from '@/utils/currentUserScope'
 import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginationPreferences } from '@/composables/useTablePreferences.mjs'
 import { useTableColumnPreferences } from '@/composables/useTableColumnPreferences.mjs'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
@@ -422,9 +423,11 @@ export default {
     })
 
     let alive = true
+    let mounted = false
     let readVersion = 0
     let writeVersion = 0
-    const mountedLogoutEpoch = getCurrentUserLogoutEpoch()
+    let observedLogout = getCurrentUserLogoutEpoch()
+    const mountedLogoutEpoch = observedLogout
 
     const validAdmin = () => {
       const user = currentUser.value
@@ -438,10 +441,10 @@ export default {
     const stateOptions = Object.keys(STATE_LABELS).map(value => ({ value, label: STATE_LABELS[value] }))
     const releaseReasonOptions = Object.keys(RELEASE_REASON_LABELS).map(value => ({ value, label: RELEASE_REASON_LABELS[value] }))
 
-    const columns = [
+    const columns = computed(() => [
       { title: '记录号', dataIndex: 'id', key: 'id', width: 90 },
       { title: '用户', dataIndex: 'user', key: 'user', width: 180 },
-      { title: kindLabel, dataIndex: 'valueMasked', key: 'valueMasked', width: 190 },
+      { title: kindLabel.value, dataIndex: 'valueMasked', key: 'valueMasked', width: 190 },
       { title: '状态', dataIndex: 'state', key: 'state', width: 110 },
       { title: '释放原因', dataIndex: 'releaseReason', key: 'releaseReason', width: 130 },
       { title: '释放来源', dataIndex: 'releaseSource', key: 'releaseSource', width: 130 },
@@ -449,7 +452,7 @@ export default {
       { title: '释放时间', dataIndex: 'releasedAt', key: 'releasedAt', width: 175 },
       { title: '作废时间', dataIndex: 'voidedAt', key: 'voidedAt', width: 175 },
       { title: '操作', key: 'action', width: 140 },
-    ]
+    ])
 
     function stateLabel(value) {
       return STATE_LABELS[String(value || '').trim().toLowerCase()] || value || '-'
@@ -628,8 +631,43 @@ export default {
       }
     }
 
-    onMounted(() => { if (canManage()) load() })
-    onBeforeUnmount(() => { alive = false; readVersion += 1; writeVersion += 1 })
+    const resetView = () => {
+      readVersion += 1
+      writeVersion += 1
+      loading.value = false
+      voiding.value = false
+      rows.value = []
+      total.value = 0
+      pagination.total = 0
+      pagination.current = 1
+      hasLoaded.value = false
+      stateCount.active = 0
+      stateCount.voided = 0
+      actionWarning.value = ''
+      clearLoadFailure()
+      detailVisible.value = false
+      detailRecord.value = {}
+      voidDialogVisible.value = false
+      voidRecord.value = {}
+      voidReason.value = ''
+      voidValidation.value = ''
+    }
+
+    watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
+      resetView()
+      if (mounted && canManage()) void load()
+    }, { flush: 'sync' })
+    watch(() => getCurrentUserLogoutEpoch(), value => {
+      if (value === observedLogout) return
+      observedLogout = value
+      resetView()
+    }, { flush: 'sync' })
+
+    onMounted(() => {
+      mounted = true
+      if (canManage()) load()
+    })
+    onBeforeUnmount(() => { alive = false; mounted = false; readVersion += 1; writeVersion += 1 })
 
     // 路由切换（微信页 ↔ 手机号页）时组件被复用，kind 变了必须重读，
     // 否则会出现「切到手机号页但列表还是微信的」。

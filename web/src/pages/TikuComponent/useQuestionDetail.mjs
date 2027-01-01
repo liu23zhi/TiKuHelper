@@ -43,7 +43,15 @@ export function useQuestionDetail({
   }
   const questionDetailEntry = shallowRef(makeDetailEntry())
   const detailPortal = () => questionDetailBody.value?.closest('.ant-drawer')
+  const detachDetailPortalListeners = owner => {
+    const portal = owner?.listenerPortal
+    if (!portal || !owner?.guardNative) return
+    portal.removeEventListener('click', owner.guardNative, true)
+    portal.removeEventListener('keydown', owner.guardNative, true)
+    owner.listenerPortal = null
+  }
   const hideDetailPortal = owner => {
+    detachDetailPortalListeners(owner)
     const portal = owner?.dialog || detailPortal()
     if (!portal) return
     portal.hidden = true
@@ -89,12 +97,18 @@ export function useQuestionDetail({
     if (!body || !owner?.isCurrent()) return
     const portal = body.closest('.ant-drawer')
     if (!portal) return
+    if (owner.listenerPortal && owner.listenerPortal !== portal) {
+      detachDetailPortalListeners(owner)
+    }
     owner.dialog = portal
     portal.setAttribute('role', 'dialog')
     portal.setAttribute('aria-modal', 'true')
     portal.setAttribute('aria-labelledby', fieldId('detail-title-' + questionDetailKey.value))
-    portal.addEventListener('click', owner.guardNative, true)
-    portal.addEventListener('keydown', owner.guardNative, true)
+    if (owner.listenerPortal !== portal) {
+      portal.addEventListener('click', owner.guardNative, true)
+      portal.addEventListener('keydown', owner.guardNative, true)
+      owner.listenerPortal = portal
+    }
   }, { flush: 'post' })
   const isDetailElementVisible = element => {
     for (let node = element; node; node = node.parentElement) {
@@ -131,6 +145,7 @@ export function useQuestionDetail({
         return
       }
       if (questionDetailOpen.value) return
+      detachDetailPortalListeners(owner)
       questionDetailOpen.value = false
       questionDetailRecord.value = null
       questionDetailOwner.value = null

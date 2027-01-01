@@ -17,6 +17,7 @@ export function getBlacklistSwitch() {
     errorFeedback: 'local',
     url: '/api/admin/blacklist-switch',
     method: 'get',
+    retryPolicy: 'single',
   })
 }
 
@@ -33,6 +34,7 @@ export function setBlacklistSwitch(blacklistEnabled) {
 export function getBlacklistEntries(params) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/blacklist',
     method: 'get',
     params,
@@ -86,6 +88,7 @@ export function deleteBlacklistEntry(id) {
 export function getBlacklistHits(params) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/blacklist/hits',
     method: 'get',
     params,

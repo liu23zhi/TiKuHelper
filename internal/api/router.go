@@ -15,8 +15,10 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	pathpkg "path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -1007,10 +1009,38 @@ type embedFileSystem struct {
 	http.FileSystem
 }
 
-// Exists 判断文件是否存在
-func (e embedFileSystem) Exists(_ string, path string) bool {
-	_, err := e.Open(path)
-	return err == nil
+func isHiddenStaticPath(rawPath string) bool {
+	for _, segment := range strings.Split(rawPath, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			continue
+		}
+		if strings.HasPrefix(segment, ".") && !strings.EqualFold(segment, ".well-known") {
+			return true
+		}
+	}
+	return false
+}
+
+// Exists 判断文件是否存在；目录、隐藏点文件（如 .gitkeep）与根 index.html 均交由
+// webFallback 统一处理，避免暴露目录列表、绕过 no-store 或屏蔽前端未构建 503 页。
+func (e embedFileSystem) Exists(_ string, p string) bool {
+	if isHiddenStaticPath(p) {
+		return false
+	}
+	cleaned := pathpkg.Clean("/" + p)
+	if cleaned == "/" || strings.EqualFold(cleaned, "/index.html") {
+		return false
+	}
+	f, err := e.Open(p)
+	if err != nil {
+		return false
+	}
+	info, statErr := f.Stat()
+	_ = f.Close()
+	if statErr != nil || info.IsDir() {
+		return false
+	}
+	return true
 }
 
 func embedFolder(fsEmbed embed.FS, targetPath string) static.ServeFileSystem {
@@ -1113,18 +1143,27 @@ var faviconDiskPath = func() string {
 	return ""
 }
 
-// serveFavicon 处理 GET /favicon.ico：磁盘覆盖优先，否则回落到内嵌版本。
+// serveFavicon 处理 GET / HEAD /favicon.ico：磁盘覆盖优先，否则回落到内嵌版本。
 //
 // 三态：
 //   - 设置了覆盖且文件可读 → 200 + 磁盘内容；
 //   - 未设置覆盖（或设置的文件不可读）→ 200 + 内嵌内容；
 //   - 两者都没有 → 404（不能 500：图标缺失不该让页面报错）。
 func serveFavicon(embedded static.ServeFileSystem) gin.HandlerFunc {
+	writeFavicon := func(c *gin.Context, content []byte) {
+		if c.Request.Method == http.MethodHead {
+			c.Header("Content-Type", "image/x-icon")
+			c.Header("Content-Length", strconv.Itoa(len(content)))
+			c.Status(http.StatusOK)
+			return
+		}
+		c.Data(http.StatusOK, "image/x-icon", content)
+	}
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-cache")
 		if path := faviconDiskPath(); path != "" {
 			if content, err := os.ReadFile(path); err == nil && len(content) > 0 {
-				c.Data(http.StatusOK, "image/x-icon", content)
+				writeFavicon(c, content)
 				return
 			}
 			// 配了路径但读不到：按「覆盖未生效」回落内嵌版本，不让页面丢图标。
@@ -1134,13 +1173,60 @@ func serveFavicon(embedded static.ServeFileSystem) gin.HandlerFunc {
 				content, readErr := io.ReadAll(file)
 				_ = file.Close()
 				if readErr == nil && len(content) > 0 {
-					c.Data(http.StatusOK, "image/x-icon", content)
+					writeFavicon(c, content)
 					return
 				}
 			}
 		}
 		c.Status(http.StatusNotFound)
 	}
+}
+
+var missingStaticAssetPrefixes = []string{
+	"/js/", "/css/", "/img/", "/fonts/", "/assets/", "/static/", "/dist/", "/firmware/",
+}
+
+var missingStaticAssetExactPaths = map[string]struct{}{
+	"/js":            {},
+	"/css":           {},
+	"/img":           {},
+	"/fonts":         {},
+	"/assets":        {},
+	"/static":        {},
+	"/dist":          {},
+	"/firmware":      {},
+	"/theme-init.js": {},
+	"/favicon.ico":   {},
+	"/.gitkeep":      {},
+}
+
+var missingStaticAssetExtensions = map[string]struct{}{
+	".js": {}, ".mjs": {}, ".cjs": {}, ".map": {}, ".css": {}, ".ico": {},
+	".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {}, ".webp": {}, ".svg": {},
+	".woff": {}, ".woff2": {}, ".ttf": {}, ".eot": {}, ".otf": {},
+	".wasm": {}, ".bin": {}, ".hex": {}, ".json": {},
+}
+
+func isMissingStaticAssetPath(rawPath string) bool {
+	if isHiddenStaticPath(rawPath) {
+		return true
+	}
+	lower := strings.ToLower(rawPath)
+	cleaned := strings.ToLower(pathpkg.Clean("/" + rawPath))
+	if _, exact := missingStaticAssetExactPaths[lower]; exact {
+		return true
+	}
+	if _, exact := missingStaticAssetExactPaths[cleaned]; exact {
+		return true
+	}
+	for _, prefix := range missingStaticAssetPrefixes {
+		if strings.HasPrefix(lower, prefix) || strings.HasPrefix(cleaned, prefix) {
+			return true
+		}
+	}
+	ext := strings.ToLower(pathpkg.Ext(cleaned))
+	_, isAssetExt := missingStaticAssetExtensions[ext]
+	return isAssetExt
 }
 
 // This fallback must be legible even when no frontend assets were embedded.
@@ -1185,6 +1271,7 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 	// favicon 必须先于 static/SPA 注册：否则命中不到 embed 里的图标时会落到下面的
 	// NoRoute 返回 index.html（200 + HTML），浏览器把 HTML 当图标解码失败。
 	router.GET("/favicon.ico", serveFavicon(files))
+	router.HEAD("/favicon.ico", serveFavicon(files))
 	router.Use(serveImmutableWebAssets(files), static.Serve("/", files))
 	webFallback := func(c *gin.Context) {
 		c.Abort()
@@ -1203,6 +1290,12 @@ func SetWebRouter(buildFS embed.FS, indexPage []byte, router *gin.Engine) {
 				c.JSON(http.StatusNotFound, gin.H{"code": "NOT_FOUND", "message": "接口不存在"})
 				return
 			}
+		}
+		// 缺失的静态资源、目录路径与隐藏点文件返回 404，绝不回落为 200 text/html SPA 壳页。
+		if isMissingStaticAssetPath(path) {
+			c.Header("Cache-Control", "no-store")
+			c.Status(http.StatusNotFound)
+			return
 		}
 		// indexPage 为空 = 前端产物没打进二进制（dist/ 已从 git 删除，
 		// 全新 clone 或本地忘记复制 web/dist 时会这样）。

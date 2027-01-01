@@ -75,7 +75,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Swal from 'sweetalert2'
 import { message } from 'ant-design-vue'
 import { useCurrentUserDisplay } from '@/utils/currentUser'
@@ -327,11 +327,50 @@ async function refreshTasks() {
   }
 }
 
+function hasActiveTransferTasks() {
+  return tasks.value.some(task => ['pending', 'running'].includes(String(task.status || '').toLowerCase()))
+}
+
+function isDocumentHidden() {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
 function schedulePolling() {
-  if (pollingTimer) clearTimeout(pollingTimer)
-  if (!tasks.value.some(task => ['pending', 'running'].includes(String(task.status || '').toLowerCase()))) return
+  if (pollingTimer) {
+    clearTimeout(pollingTimer)
+    pollingTimer = null
+  }
+  if (!hasActiveTransferTasks() || isDocumentHidden()) return
   pollingTimer = setTimeout(bind(refreshTasks), 1800)
 }
+
+function handleVisibilityChange() {
+  if (isDocumentHidden()) {
+    if (pollingTimer) {
+      clearTimeout(pollingTimer)
+      pollingTimer = null
+    }
+    return
+  }
+  if (canManage.value && hasActiveTransferTasks() && !taskLoading.value && !pollingTimer) {
+    void refreshTasks()
+  }
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
+})
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
+  if (pollingTimer) {
+    clearTimeout(pollingTimer)
+    pollingTimer = null
+  }
+})
 
 function canDeleteExport(task) {
   return task?.type === 'export' && terminalStatuses.has(String(task.status || '').toLowerCase())

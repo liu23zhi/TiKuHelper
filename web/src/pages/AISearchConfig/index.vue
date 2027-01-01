@@ -427,7 +427,7 @@ import { inheritTransportRequestId } from '@/utils/requestHelpers.mjs';
 import { useCurrentUserDisplay, isAdminUser, getCurrentUserLogoutEpoch, getStoredCurrentUser } from '@/utils/currentUser';
 import { currentUserIdentity } from '@/utils/currentUserScope';
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs';
-import { buildAIContextCompressionSettings } from '@/utils/aiSearchConfigHelpers.mjs';
+import { buildAIContextCompressionSettings, normalizeAIContextCompressionSettingsForRead } from '@/utils/aiSearchConfigHelpers.mjs';
 import {
   getAISearchConfig,
   getAISearchModels,
@@ -664,6 +664,7 @@ export default defineComponent({
     const pageNeedsConfigRead = ref(false)
     const configReadFailure = shallowRef(null)
     const configReadContext = ref(0)
+    let configReadVersion = 0
     let retireAIPageDisplay = () => {}
     let refreshAIEntry = () => {}
 
@@ -920,14 +921,16 @@ export default defineComponent({
     const loadConfig = (expectedSnapshot = currentConfigSnapshot.value, discardJson = null) => {
       if (!canReadPrices()) return
       const owns = captureAIPageOwner()
+      const ticket = ++configReadVersion
+      const isCurrentRead = () => owns() && ticket === configReadVersion
       configReadContext.value += 1
       configReadFailure.value = null
       tabLoading.value = true
       return getAISearchConfig().then(res => {
-        if (!owns()) return
+        if (!isCurrentRead()) return
         if (res?.status === 200 && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
           const data = res?.data || {}
-          const nextForm = { ...buildAIContextCompressionSettings(data) }
+          const nextForm = { ...normalizeAIContextCompressionSettingsForRead(data) }
           nextForm.enabled = !!data.enabled
           nextForm.baseUrl = data.baseUrl || ''
           nextForm.apiKey = data.apiKey || ''
@@ -972,9 +975,9 @@ export default defineComponent({
           configReadFailure.value = ensureRequestFailure(res)
         }
       }).catch(error => {
-        if (owns()) configReadFailure.value = ensureRequestFailure(error)
+        if (isCurrentRead()) configReadFailure.value = ensureRequestFailure(error)
       }).finally(() => {
-        if (owns()) tabLoading.value = false
+        if (isCurrentRead()) tabLoading.value = false
       })
     }
 
@@ -1111,6 +1114,7 @@ export default defineComponent({
       saving.value = false
       priceResetting.value = false
       tabLoading.value = false
+      configReadVersion += 1
       configReadContext.value += 1
       configReadFailure.value = null
       Object.assign(formState, JSON.parse(initialConfigSnapshot))
@@ -1340,7 +1344,7 @@ export default defineComponent({
           this.loadConfig(submittedSnapshot)
           return
         }
-        message.error('保存失败')
+        message.error(String(res?.message || res?.data?.message || '').trim() || '保存失败')
       }).catch(() => {
         if (owns()) message.error('保存失败')
       }).finally(() => {
@@ -1599,7 +1603,7 @@ export default defineComponent({
           this.loadAIModelPrices()
           return
         }
-        message.error('保存失败')
+        message.error(String(res?.message || res?.data?.message || '').trim() || '保存失败')
       }).catch(() => {
         if (!this.canPublishPriceSaveDisplay(displayTicket)) return
         message.error('保存失败')
@@ -1619,7 +1623,7 @@ export default defineComponent({
           this.loadAIModelPrices()
           return
         }
-        message.error('删除失败')
+        message.error(String(res?.message || res?.data?.message || '').trim() || '删除失败')
       }).catch(() => {
         if (owns()) message.error('删除失败')
       })
@@ -1635,7 +1639,7 @@ export default defineComponent({
           this.loadAIModelPrices()
           return
         }
-        message.error('恢复默认失败')
+        message.error(String(res?.message || res?.data?.message || '').trim() || '恢复默认失败')
       }).catch(() => {
         if (owns()) message.error('恢复默认失败')
       }).finally(() => {

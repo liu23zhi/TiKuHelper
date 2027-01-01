@@ -1,6 +1,7 @@
 package proxysource
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -17,8 +18,8 @@ func TestLoadProxyPolicy(t *testing.T) {
 	}
 	conn, _ := db.DB()
 	defer conn.Close()
-	if _, err := Load(db); err == nil {
-		t.Fatal("missing schema was treated as empty policy")
+	if _, err := Load(db); err == nil || errors.Is(err, ErrInvalidPolicy) {
+		t.Fatalf("missing schema should fail as DB error, not ErrInvalidPolicy: %v", err)
 	}
 	if err := db.AutoMigrate(&entity.SystemSetting{}); err != nil {
 		t.Fatal(err)
@@ -45,6 +46,9 @@ func TestLoadProxyPolicy(t *testing.T) {
 		got, err := Load(db)
 		if (err == nil) != (tc.want != nil) || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("raw %q got %v %v", tc.raw, got, err)
+		}
+		if tc.want == nil && !errors.Is(err, ErrInvalidPolicy) {
+			t.Errorf("raw %q error %v does not wrap ErrInvalidPolicy", tc.raw, err)
 		}
 	}
 }

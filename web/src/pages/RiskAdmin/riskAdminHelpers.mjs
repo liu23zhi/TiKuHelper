@@ -329,10 +329,23 @@ export function readRiskMessage(response, fallback) {
   return fallback
 }
 
-// readRiskThrownMessage 从 axios 抛出的错误里取后端文案。
+const RAW_TRANSPORT_ERROR_RE = /^(?:Request failed with status code \d+|Network Error|timeout of \d+ms exceeded|canceled|ERR_[A-Z0-9_]+)$/i
+
+// readRiskThrownMessage 从 axios 抛出的错误里取后端文案；非传输层的安全客户端错误文案也保留。
 export function readRiskThrownMessage(error, fallback) {
-  const message = String(error?.response?.data?.message ?? '').trim()
-  return message || fallback
+  const responseMsg = String(error?.response?.data?.message ?? '').trim()
+  if (responseMsg) return responseMsg
+  const directMsg = String(error?.message ?? '').trim()
+  if (
+    directMsg &&
+    !error?.isAxiosError &&
+    !RAW_TRANSPORT_ERROR_RE.test(directMsg) &&
+    !/https?:\/\//i.test(directMsg) &&
+    directMsg.length <= 200
+  ) {
+    return directMsg
+  }
+  return fallback
 }
 
 // 非数值配置的 kind → 前端控件类型。
@@ -364,39 +377,47 @@ const RISK_CONFIG_KIND_LABELS = Object.freeze({
 //     变回数字（历史行是数值形态），界面上 `value === ''` 之类的判空会静默失效。
 //  3. **空串是合法值**，不能把空串当成「缺值」丢掉那一项 —— 空串对名单
 //     意味着「关闭 R10」，把它过滤掉等于让人无法看到自己刚清空的状态。
-export function normalizeRiskConfigItems(items) {
+export function normalizeRiskConfigItems(items, options = {}) {
+  const { skipUnknown = false, onUnknown = null } = options && typeof options === 'object' ? options : {}
   const list = Array.isArray(items) ? items : []
-  return list
-    .filter(item => item && typeof item === 'object' && typeof item.key === 'string' && item.key)
-    .map(item => {
-      const kind = String(item.kind ?? '').trim()
-      const control = RISK_CONFIG_KIND_CONTROL[kind]
-      if (!control) {
-        // 明确的失败信息：让「后端加了新 kind、前端没跟上」立刻可见。
-        throw new Error(`风控配置 ${item.key} 的类型 ${kind || '(空)'} 前端不认识，请先更新管理页`)
+  const normalized = []
+  const skipped = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || typeof item.key !== 'string' || !item.key) continue
+    const kind = String(item.kind ?? '').trim()
+    const control = RISK_CONFIG_KIND_CONTROL[kind]
+    if (!control) {
+      if (skipUnknown) {
+        skipped.push({ key: item.key, kind })
+        continue
       }
-      const minValue = Number(item.minValue)
-      const maxValue = Number(item.maxValue)
-      return {
-        key: item.key,
-        ruleId: String(item.ruleId ?? '').trim(),
-        label: String(item.label ?? item.key),
-        kind,
-        control,
-        kindLabel: RISK_CONFIG_KIND_LABELS[kind] || '',
-        value: String(item.value ?? ''),
-        defaultValue: String(item.defaultValue ?? ''),
-        // 只有「有显式配置」才允许重置：没有配置时重置是空操作，
-        // 按钮还留着会让人以为「重置过了但没生效」。
-        configured: item.configured === true,
-        source: String(item.source ?? ''),
-        unit: String(item.unit ?? ''),
-        help: String(item.help ?? ''),
-        // ASN 名单类没有数值区间：min/max 为 0 表示不适用，不能当成「区间是 [0,0]」。
-        min: control === 'number' && Number.isFinite(minValue) ? minValue : null,
-        max: control === 'number' && Number.isFinite(maxValue) && maxValue > 0 ? maxValue : null,
-      }
+      // 明确的失败信息：让「后端加了新 kind、前端没跟上」立刻可见。
+      throw new Error(`风控配置 ${item.key} 的类型 ${kind || '(空)'} 前端不认识，请先更新管理页`)
+    }
+    const minValue = Number(item.minValue)
+    const maxValue = Number(item.maxValue)
+    normalized.push({
+      key: item.key,
+      ruleId: String(item.ruleId ?? '').trim(),
+      label: String(item.label ?? item.key),
+      kind,
+      control,
+      kindLabel: RISK_CONFIG_KIND_LABELS[kind] || '',
+      value: String(item.value ?? ''),
+      defaultValue: String(item.defaultValue ?? ''),
+      // 只有「有显式配置」才允许重置：没有配置时重置是空操作，
+      // 按钮还留着会让人以为「重置过了但没生效」。
+      configured: item.configured === true,
+      source: String(item.source ?? ''),
+      unit: String(item.unit ?? ''),
+      help: String(item.help ?? ''),
+      // ASN 名单类没有数值区间：min/max 为 0 表示不适用，不能当成「区间是 [0,0]」。
+      min: control === 'number' && Number.isFinite(minValue) ? minValue : null,
+      max: control === 'number' && Number.isFinite(maxValue) && maxValue > 0 ? maxValue : null,
     })
+  }
+  if (skipped.length && typeof onUnknown === 'function') onUnknown(skipped)
+  return normalized
 }
 
 // RISK_CONFIG_EMPTY_MEANING 给出「清空这一项会发生什么」的说明。

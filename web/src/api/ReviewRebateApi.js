@@ -45,7 +45,7 @@ export function submitReviewRebateClaim(file, reviewUrl = '', source = '') {
 }
 
 export function getReviewRebateProgram(source = '') {
-  return request({ errorFeedback: 'local', url: `${userBase}/program`, method: 'get', params: source ? { source } : undefined })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${userBase}/program`, method: 'get', params: source ? { source } : undefined })
 }
 
 export function getReviewRebateAvailability(signal) {
@@ -60,7 +60,7 @@ export function getReviewRebateAvailability(signal) {
 }
 
 export function getMyReviewRebateClaims() {
-  return request({ errorFeedback: 'local', url: `${userBase}/claims`, method: 'get' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${userBase}/claims`, method: 'get' })
 }
 
 export function remindReviewRebateClaim(id) {
@@ -70,7 +70,7 @@ export function remindReviewRebateClaim(id) {
 }
 
 export function getReviewRebateVerification(id) {
-  return request({ errorFeedback: 'local', url: `${adminBase}/claims/${id}/verification`, method: 'get' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${adminBase}/claims/${id}/verification`, method: 'get' })
 }
 
 export function recordReviewRebateVerification(id, data) {
@@ -82,7 +82,7 @@ export function clawBackReviewRebate(id, verificationId) {
 }
 
 export function getReviewRebatePrograms() {
-  return request({ errorFeedback: 'local', url: `${adminBase}/programs`, method: 'get', params: { includeAvailability: true } })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${adminBase}/programs`, method: 'get', params: { includeAvailability: true } })
 }
 
 export function updateReviewRebateProgram(id, data) {
@@ -103,7 +103,7 @@ export function createReviewRebateProgram(data) {
 // 待人工通知的独立配置（TODO.md §16.5）。响应里的 webhookUrl 恒为空，
 // 只有 preview（掩码）与 configured（配没配）。
 export function getReviewRebateNotifySettings() {
-  return request({ errorFeedback: 'local', url: `${adminBase}/notifications`, method: 'get' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${adminBase}/notifications`, method: 'get' })
 }
 
 export function updateReviewRebateNotifySettings(data) {
@@ -111,7 +111,7 @@ export function updateReviewRebateNotifySettings(data) {
 }
 
 export function getReviewRebateRules() {
-  return request({ errorFeedback: 'local', url: `${adminBase}/rules`, method: 'get' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${adminBase}/rules`, method: 'get' })
 }
 
 export function createReviewRebateRule(data) {
@@ -131,7 +131,7 @@ export function deleteReviewRebateRule(id) {
 }
 
 export function getReviewRebateClaims(params) {
-  return request({ errorFeedback: 'local', url: `${adminBase}/claims`, method: 'get', params })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `${adminBase}/claims`, method: 'get', params })
 }
 
 export function decideReviewRebateClaim(id, decision, note = '', approvalSnapshot = '') {

@@ -26,6 +26,18 @@
           </div>
         </div>
 
+        <a-alert
+          v-if="settingsLoadFailed && !registrationClosed"
+          type="warning"
+          show-icon
+          class="register-alert"
+          message="站点注册配置加载失败，验证码与微信绑定选项可能未同步，请重试。"
+        >
+          <template #action>
+            <a-button size="small" :loading="settingsLoading" @click="renderHandlers.retryLoadPublicAuthSettings">重试</a-button>
+          </template>
+        </a-alert>
+
         <a-form
           v-if="!registrationClosed"
           layout="vertical"
@@ -243,6 +255,8 @@ export default defineComponent({
     const smsCooldown = useSmsCooldown()
     const registerDisabledNotice = ref('')
     const registrationClosed = ref(false)
+    const settingsLoadFailed = ref(false)
+    const settingsLoading = ref(false)
     const fieldErrors = reactive({})
     const publicAuthSettings = ref({
       siteName: '题库', registerEnabled: false, smsLoginEnabled: false,
@@ -302,6 +316,7 @@ export default defineComponent({
       if (owner.kind === 'sms-send') sendingCode.value = false
       if (owner.kind === 'wechat-qr' || owner.kind === 'wechat-start') wechatQrLoading.value = false
       if (owner.kind === 'wechat-code') wechatCodeSubmitting.value = false
+      if (owner.kind === 'settings') settingsLoading.value = false
     }
     const retireDraftAttempt = owner => {
       if (!owner) return
@@ -388,6 +403,7 @@ export default defineComponent({
         smsCooldown.stop()
         smsCooldown.remaining.value = 0
         registerDisabledNotice.value = ''
+        settingsLoadFailed.value = false
       }
       viewLease?.release()
       viewLease = pageActive() ? captureCurrentUserLease() : null
@@ -466,6 +482,7 @@ export default defineComponent({
       const res = await getPublicRegisterStatus({ forRegistration: true })
       if (!isCurrent(owner)) return null
       if (res?.status === 200) {
+        settingsLoadFailed.value = false
         const data = res?.data || {}
         if (data.registerEnabled === false) {
           registrationClosed.value = true
@@ -482,8 +499,21 @@ export default defineComponent({
           captchaType: data.captchaType || 'RANDOM',
         }
         applySiteName(publicAuthSettings.value.siteName)
+      } else {
+        settingsLoadFailed.value = true
       }
       return res
+    }
+    const fetchPublicAuthSettings = async () => {
+      const owner = beginAttempt('settings', false)
+      if (!owner) return
+      settingsLoading.value = true
+      try {
+        const res = await loadPublicAuthSettings(owner)
+        if (isCurrent(owner) && res?.status === 200 && !registrationClosed.value) await resumeWechatRegisterFlow()
+      } catch {
+        if (isCurrent(owner)) settingsLoadFailed.value = true
+      } finally { closeAttempt(owner) }
     }
     const chooseWechatRegisterMode = () => {
       const settings = publicAuthSettings.value
@@ -813,6 +843,7 @@ export default defineComponent({
         sendRegisterCode: run(sendRegisterCode), startWechatBinding: run(startWechatBinding),
         refreshWechatRegisterQRCode: run(() => refreshWechatRegisterQRCode(true)),
         submitWechatRegisterCode: run(submitWechatRegisterCode), cancelWechatBinding: run(cancelWechatBinding), goToLogin: run(goToLogin),
+        retryLoadPublicAuthSettings: run(fetchPublicAuthSettings),
         setUsername: run(value => { registerForm.username = limitUsernameInput(value) }),
         setPassword: run(value => { registerForm.password = value }), setNickname: run(value => { registerForm.nickname = value }),
         setInviteCode: run(value => { registerForm.inviteCode = String(value || '').toUpperCase() }),
@@ -846,13 +877,7 @@ export default defineComponent({
     watch(currentUser, () => retireView(), { flush: 'sync' })
     onMounted(async () => {
       installVisibilityHandler()
-      const owner = beginAttempt('settings', false)
-      if (!owner) return
-      try {
-        await loadPublicAuthSettings(owner)
-        if (isCurrent(owner) && !registrationClosed.value) await resumeWechatRegisterFlow()
-      } catch { /* Existing public defaults remain after a failed read. */ }
-      finally { closeAttempt(owner) }
+      await fetchPublicAuthSettings()
     })
     onBeforeUnmount(() => {
       formAlive = false
@@ -864,6 +889,7 @@ export default defineComponent({
       authRoot, renderEpoch, formKey, formPrefix, formName, renderHandlers, fieldId, fieldAttrs, fieldHelp,
       submitting, sendingCode, smsCooldownText: smsCooldown.buttonText, smsCooldownActive: smsCooldown.active,
       startSmsCooldown: smsCooldown.start, registerDisabledNotice, registrationClosed, publicAuthSettings,
+      settingsLoadFailed, settingsLoading, retryLoadPublicAuthSettings: fetchPublicAuthSettings,
       wechatBindingActive, wechatRegisterStaged, wechatRegisterMode, wechatQrLoading, wechatQrCodeImageData,
       wechatRegisterCode, wechatCodeSubmitting, wechatRegisterStatusText, registerForm, usernameRules,
       normalizeSMSCodeInput, limitUsernameInput, handleRegister, sendRegisterCode, startWechatBinding,

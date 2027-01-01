@@ -108,18 +108,26 @@ function fixedText(units, places) {
   return raw.slice(0, -places) + '.' + raw.slice(-places)
 }
 function readPolicy(policy) {
-  if (typeof policy?.enabled !== 'boolean' || !Array.isArray(policy.rules) || policy.rules.length > MAX_RULES) return false
-  const valid = policy.rules.every(rule => typeof rule?.enabled === 'boolean'
-    && inRange(rule.lowerCents, MAX_CENTS) && (rule.upperCents === null
-      || (inRange(rule.upperCents, MAX_CENTS) && rule.upperCents > rule.lowerCents))
-    && inRange(rule.rateUnits, MAX_RATE_UNITS))
+  if (typeof policy?.enabled !== 'boolean') return false
+  const rawRules = policy.rules == null ? [] : policy.rules
+  if (!Array.isArray(rawRules) || rawRules.length > MAX_RULES) return false
+  const valid = rawRules.every(rule => {
+    const upper = rule?.upperCents === undefined ? null : rule.upperCents
+    return typeof rule?.enabled === 'boolean'
+      && inRange(rule.lowerCents, MAX_CENTS) && (upper === null
+        || (inRange(upper, MAX_CENTS) && upper > rule.lowerCents))
+      && inRange(rule.rateUnits, MAX_RATE_UNITS)
+  })
   if (!valid) return false
   enabled.value = policy.enabled
-  rules.value = policy.rules.map(rule => ({
-    key: ++nextKey, enabled: rule.enabled, lower: fixedText(rule.lowerCents, 2),
-    upper: rule.upperCents === null ? '' : fixedText(rule.upperCents, 2),
-    unbounded: rule.upperCents === null, percent: fixedText(rule.rateUnits, 6).replace(/0+$/, '').replace(/\.$/, ''),
-  }))
+  rules.value = rawRules.map(rule => {
+    const upper = rule.upperCents === undefined ? null : rule.upperCents
+    return {
+      key: ++nextKey, enabled: rule.enabled, lower: fixedText(rule.lowerCents, 2),
+      upper: upper === null ? '' : fixedText(upper, 2),
+      unbounded: upper === null, percent: fixedText(rule.rateUnits, 6).replace(/0+$/, '').replace(/\.$/, ''),
+    }
+  })
   loaded.value = true
   return true
 }

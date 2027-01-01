@@ -6,7 +6,7 @@
     >
       <template #actions>
 
-        <a-button :loading="loadingQuota" :disabled="!canManage() || busy()" @click="loadQuota">刷新额度</a-button>
+        <a-button :loading="loadingQuota || loadingRequestBaseURL" :disabled="!canManage() || busy()" @click="refreshSettings">刷新额度</a-button>
         <a-button
           :loading="loadingCurrentTab"
           :disabled="!canManage() || busy()"
@@ -48,7 +48,11 @@
         </div>
       </ConsoleSummaryGrid>
 
-      <a-alert v-if="quotaError" type="error" show-icon :message="quotaError" class="status-alert" />
+      <a-alert v-if="quotaError" type="error" show-icon :message="quotaError" class="status-alert">
+        <template #action>
+          <a-button size="small" :loading="loadingQuota" :disabled="!canManage() || busy()" @click="loadQuota">重试读取</a-button>
+        </template>
+      </a-alert>
 
       <ConsolePageTabs
         :model-value="pageTab"
@@ -138,7 +142,10 @@
           当前生效：<strong>{{ currentTransferModeText }}</strong>。
           切到「仅 file」时可保留已填域名但立即关闭公网中转（路由返回 404）；「file 优先」与「仅 url」需配置上游可访问的公网域名，中转链接仅在送检期间有效（3 分钟或 5 次读取上限，送检结束立即失效，只回图片字节）。
         </p>
-        <p v-if="requestBaseURLError" class="filter-error" role="alert">{{ requestBaseURLError }}</p>
+        <div v-if="requestBaseURLError" class="filter-error filter-error--with-action" role="alert">
+          <span>{{ requestBaseURLError }}</span>
+          <a-button type="link" size="small" :loading="loadingRequestBaseURL" :disabled="!canManage() || busy()" @click="loadRequestBaseURL">重试读取</a-button>
+        </div>
         <p v-if="requestBaseURLSaveError" class="filter-error" role="alert">{{ requestBaseURLSaveError }}</p>
       </ConsolePanel>
 
@@ -260,7 +267,10 @@
               本表里的<span class="emphasis">敏感</span>有两种来源：上游真的判定为敏感，以及<span class="emphasis">额度耗尽时的默认按敏感处理</span>。后端目前没有列能区分这两者 —— 请结合「判定来源」与「原因」两列人工判断，不要只看结论列就下处置。
             </p>
 
-            <p v-if="currentError" class="filter-error" role="alert">{{ currentError }}</p>
+            <div v-if="currentError" class="filter-error filter-error--with-action" role="alert">
+              <span>{{ currentError }}</span>
+              <a-button type="link" size="small" :loading="loadingCurrentTab" :disabled="!canManage() || busy()" @click="reloadCurrentTab">重试</a-button>
+            </div>
 
             <ConsoleTableToolbar
               :density="tableDensity"
@@ -505,6 +515,8 @@ export default {
     let alive = true
     let quotaReadVersion = 0
     let quotaWriteVersion = 0
+    let requestBaseURLReadVersion = 0
+    let requestBaseURLWriteVersion = 0
     let quotaRowsVersion = 0
     let recordRowsVersion = 0
     let detectVersion = 0
@@ -518,8 +530,8 @@ export default {
     }
     const canManage = () => alive && route.path === mountedPath
       && getCurrentUserLogoutEpoch() === mountedLogoutEpoch && validAdmin()
-    const busy = () => loadingQuota.value || savingQuota.value || detecting.value
-      || loadingQuotaRows.value || loadingRecordRows.value
+    const busy = () => loadingQuota.value || savingQuota.value || loadingRequestBaseURL.value
+      || savingRequestBaseURL.value || detecting.value || loadingQuotaRows.value || loadingRecordRows.value
 
     // ── Tab 派生状态 ────────────────────────────────────────────────
     const currentRows = computed(() => (activeTab.value === QUOTA_TAB ? quotaRows.value : recordRows.value))
@@ -606,11 +618,23 @@ export default {
       if (!canManage() || savingQuota.value) return
       // 只提交**真的改过**的键：后端用指针语义，未提交 = 保持现值。
       // 三个都提交会让「只改开关」顺带覆盖两个上限。
+      const perTicketRaw = String(quotaDraft.perTicketLimit ?? '').trim()
+      const perTicketSaved = quota.value.perTicketLimit === null ? '' : String(quota.value.perTicketLimit)
+      const perTicket = readPositiveInt(perTicketRaw)
+      if (perTicketRaw !== '' && perTicketRaw !== perTicketSaved && perTicket === null) {
+        quotaSaveError.value = '每工单上限必须是正整数'
+        return
+      }
+      const dailyRaw = String(quotaDraft.dailyUserLimit ?? '').trim()
+      const dailySaved = quota.value.dailyUserLimit === null ? '' : String(quota.value.dailyUserLimit)
+      const dailyLimit = readPositiveInt(dailyRaw)
+      if (dailyRaw !== '' && dailyRaw !== dailySaved && dailyLimit === null) {
+        quotaSaveError.value = '每人每日检测额度必须是正整数'
+        return
+      }
       const payload = {}
       if (quotaDraft.enabled !== (quota.value.enabled === true)) payload.enabled = quotaDraft.enabled === true
-      const perTicket = readPositiveInt(quotaDraft.perTicketLimit)
       if (perTicket !== null && perTicket !== quota.value.perTicketLimit) payload.perTicketLimit = perTicket
-      const dailyLimit = readPositiveInt(quotaDraft.dailyUserLimit)
       if (dailyLimit !== null && dailyLimit !== quota.value.dailyUserLimit) payload.dailyUserLimit = dailyLimit
       if (!Object.keys(payload).length) {
         quotaSaveError.value = '没有需要保存的改动（上限必须是正整数）'
@@ -672,11 +696,13 @@ export default {
 
     const loadRequestBaseURL = async () => {
       if (!canManage() || loadingRequestBaseURL.value) return false
+      const ticket = ++requestBaseURLReadVersion
+      const owns = () => canManage() && ticket === requestBaseURLReadVersion
       loadingRequestBaseURL.value = true
       requestBaseURLError.value = ''
       try {
         const res = await getSensitiveImageRequestBaseURL()
-        if (!canManage()) return false
+        if (!owns()) return false
         if (res?.status !== 200 || !res?.data || typeof res.data !== 'object') {
           requestBaseURLError.value = String(res?.message || '').trim() || '读取送检通道配置失败'
           return false
@@ -684,11 +710,17 @@ export default {
         applyRequestBaseURL(res.data)
         return true
       } catch (error) {
-        requestBaseURLError.value = String(error?.message || '').trim() || '读取送检通道配置失败'
+        if (owns()) requestBaseURLError.value = String(error?.message || '').trim() || '读取送检通道配置失败'
         return false
       } finally {
-        if (canManage()) loadingRequestBaseURL.value = false
+        if (owns()) loadingRequestBaseURL.value = false
       }
+    }
+
+    const refreshSettings = () => {
+      if (!canManage() || busy()) return
+      void loadQuota()
+      void loadRequestBaseURL()
     }
 
     const setRequestBaseURLDraft = value => {
@@ -713,11 +745,13 @@ export default {
         requestBaseURLSaveError.value = built.error
         return
       }
+      const ticket = ++requestBaseURLWriteVersion
+      const owns = () => canManage() && ticket === requestBaseURLWriteVersion
       savingRequestBaseURL.value = true
       requestBaseURLSaveError.value = ''
       try {
         const res = await updateSensitiveImageRequestBaseURL(built.payload)
-        if (!canManage()) return
+        if (!owns()) return
         if (res?.status !== 200) {
           requestBaseURLSaveError.value = String(res?.data?.message || res?.message || '').trim()
             || '保存送检通道配置失败'
@@ -727,9 +761,9 @@ export default {
         applyRequestBaseURL(res.data)
         message.success(`已保存：${describeSensitiveImageTransferMode(requestBaseURLState, formatBytes)}`)
       } catch (error) {
-        if (canManage()) requestBaseURLSaveError.value = String(error?.message || '').trim() || '保存送检通道配置失败'
+        if (owns()) requestBaseURLSaveError.value = String(error?.message || '').trim() || '保存送检通道配置失败'
       } finally {
-        if (canManage()) savingRequestBaseURL.value = false
+        if (owns()) savingRequestBaseURL.value = false
       }
     }
 
@@ -962,15 +996,71 @@ export default {
       syncGifState()
     }
 
-    onMounted(() => {
+    const retire = () => {
+      quotaReadVersion += 1
+      quotaWriteVersion += 1
+      requestBaseURLReadVersion += 1
+      requestBaseURLWriteVersion += 1
+      quotaRowsVersion += 1
+      recordRowsVersion += 1
+      detectVersion += 1
+      quotaRows.value = []
+      recordRows.value = []
+      quotaPagination.current = 1
+      quotaPagination.total = 0
+      recordPagination.current = 1
+      recordPagination.total = 0
+      hasLoadedQuotaRows.value = false
+      hasLoadedRecordRows.value = false
+      quotaRowsError.value = ''
+      recordRowsError.value = ''
+      quotaRaw.value = {}
+      quotaError.value = ''
+      quotaSaveError.value = ''
+      Object.assign(quotaDraft, emptyQuotaDraft())
+      applyRequestBaseURL({})
+      requestBaseURLError.value = ''
+      requestBaseURLSaveError.value = ''
+      Object.assign(detectForm, emptyDetectForm())
+      detectError.value = ''
+      detectErrorCode.value = ''
+      detectDiagnosticId.value = ''
+      detectOutcome.value = null
+      detectOutcomeText.value = ''
+      loadingQuota.value = false
+      savingQuota.value = false
+      loadingRequestBaseURL.value = false
+      savingRequestBaseURL.value = false
+      loadingQuotaRows.value = false
+      loadingRecordRows.value = false
+      detecting.value = false
+      closeGifPreview()
+    }
+
+    const loadAll = () => {
       if (!canManage()) return
       void loadQuota()
       void loadRequestBaseURL()
       void loadRecordRows()
       void loadQuotaRows()
+    }
+
+    watch(
+      () => [currentUser.value?.id, currentUser.value?.role, currentUser.value?.status, getCurrentUserLogoutEpoch(), route.path],
+      (next, previous) => {
+        if (next.every((value, index) => value === previous[index])) return
+        retire()
+        if (canManage()) loadAll()
+      },
+      { flush: 'sync' },
+    )
+
+    onMounted(() => {
+      loadAll()
     })
     onBeforeUnmount(() => {
       alive = false
+      retire()
       stopGifTimer()
       gifController = null
     })
@@ -1001,9 +1091,9 @@ export default {
       currentEmptyText, loadingCurrentTab,
       columns,
       quota, loadingQuota, savingQuota, quotaError, quotaSaveError, quotaDraft,
-      setQuotaDraft, saveQuota, loadQuota,
+      setQuotaDraft, saveQuota, loadQuota, refreshSettings,
       transferModeOptions, requestBaseURLState, requestBaseURLDraft, transferModeDraft,
-      requestBaseURLMode, currentTransferModeText, savingRequestBaseURL,
+      requestBaseURLMode, currentTransferModeText, loadingRequestBaseURL, savingRequestBaseURL,
       requestBaseURLError, requestBaseURLSaveError,
       setRequestBaseURLDraft, setTransferModeDraft, saveRequestBaseURL, clearRequestBaseURL, loadRequestBaseURL,
       detectForm, detecting, detectError, detectErrorCode, detectDiagnosticId, detectOutcome, detectOutcomeText,
@@ -1032,6 +1122,7 @@ export default {
 .detect-ticket { width: 180px; }
 .filter-status { width: 190px; }
 .filter-error { margin: 0 0 16px; color: var(--console-danger, #c13e41); font-size: 13px; }
+.filter-error--with-action { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .field-hint { margin: 6px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.7; }
 .emphasis { color: var(--console-text); font-weight: 600; }
 .hash-cell { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }

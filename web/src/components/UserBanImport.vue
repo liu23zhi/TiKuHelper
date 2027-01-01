@@ -5,11 +5,11 @@
     </a-upload>
     <a-button type="link" :disabled="busy" :onClick="entry.template">下载导入模板</a-button>
     <span v-if="notice" role="status">{{ notice }}</span>
-    <RequestFailureAlert v-if="failure && !visible" :failure="failure" message="封禁预览未完成，请核对文件中的用户 ID、封禁原因和到期时间。" />
+    <RequestFailureAlert v-if="failure && !visible" :failure="failure" :message="previewFailureMessage" />
     <a-modal :open="visible" title="逐一核对封禁账号" width="1100px" :ok-text="`确认封禁 ${targets.length} 个账号`" cancel-text="取消" :confirm-loading="busy" :ok-button-props="{ danger: true, disabled: !confirmed || !previewId || busy }" :cancel-button-props="{ disabled: busy }" :closable="!busy" :mask-closable="false" :onOk="entry.confirm" :onCancel="entry.cancel">
       <a-alert type="warning" show-icon message="以下账号资料由服务器按用户 ID 查询，文件里的用户名不参与匹配。请核对每个账号、封禁原因和到期时间后确认；取消不会封禁。" />
       <p>支持 CSV / JSON，最多 200 个账号、2 MiB。字段：user_id、reason、expires_at；到期时间留空表示永久，非空使用 RFC3339。</p>
-      <RequestFailureAlert v-if="failure" :failure="failure" message="封禁导入未完成，请刷新列表核对后重新预览；本弹窗不会重复提交。" />
+      <RequestFailureAlert v-if="failure" :failure="failure" :message="confirmFailureMessage" />
       <a-table :data-source="targets" :columns="columns" row-key="userId" size="small" :pagination="{ pageSize: 20, showTotal: total => `共 ${total} 个账号` }" :scroll="{ x: 1500 }">
         <template #bodyCell="{ column, record }">
           <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
@@ -40,9 +40,17 @@ export default {
     const { currentUser, captureUpdateGuard } = useCurrentUserDisplay()
     const validAdmin = user => isAdminUser(user) && Number.isSafeInteger(Number(user?.id)) && Number(user.id) > 0 && !['disabled', 'banned', '0'].includes(String(user?.status ?? 'enabled').trim().toLowerCase())
     const canManage = computed(() => validAdmin(currentUser.value))
+    const DEFAULT_PREVIEW_FAILURE = '封禁预览未完成，请核对文件中的用户 ID、封禁原因和到期时间。'
+    const DEFAULT_CONFIRM_FAILURE = '封禁导入未完成，请刷新列表核对后重新预览；本弹窗不会重复提交。'
     const visible = ref(false), busy = ref(false), confirmed = ref(false), previewId = ref(''), targets = ref([]), notice = ref('')
     const failure = shallowRef(null), entry = shallowRef({})
+    const previewFailureMessage = ref(DEFAULT_PREVIEW_FAILURE), confirmFailureMessage = ref(DEFAULT_CONFIRM_FAILURE)
     let alive = true, generation = 0
+    function extractClientErrorMessage(error) {
+      const status = Number(error?.status ?? error?.response?.status)
+      if (![400, 402, 404, 409, 413, 422, 429].includes(status)) return ''
+      return String(error?.message || error?.data?.message || error?.response?.data?.message || '').trim()
+    }
     const columns = [
       { title: '用户', key: 'username', width: 260 },
       { title: '昵称', key: 'nickname', dataIndex: 'nickname', width: 130 },
@@ -59,24 +67,31 @@ export default {
       return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '-'
     }
     const statusLabel = value => ({ enabled: '正常', banned: '已封禁', disabled: '停用', closure_pending: '注销申请中' }[value] || value || '-')
-    function reset() { visible.value = false; busy.value = false; confirmed.value = false; previewId.value = ''; targets.value = []; notice.value = ''; failure.value = null }
+    function reset() { visible.value = false; busy.value = false; confirmed.value = false; previewId.value = ''; targets.value = []; notice.value = ''; failure.value = null; previewFailureMessage.value = DEFAULT_PREVIEW_FAILURE; confirmFailureMessage.value = DEFAULT_CONFIRM_FAILURE }
     function makeEntry() {
       const version = generation, isCurrentUser = captureUpdateGuard()
       const owns = () => alive && version === generation && isCurrentUser() && validAdmin(getStoredCurrentUser())
       return {
         upload(file) {
           if (!owns() || busy.value) return false
-          if (file.size > 2 * 1024 * 1024) { failure.value = ensureRequestFailure({ code: 'FILE_TOO_LARGE' }); return false }
+          if (file.size > 2 * 1024 * 1024) { previewFailureMessage.value = '文件超过 2 MiB 限制，请拆分后重试。'; failure.value = ensureRequestFailure({ code: 'FILE_TOO_LARGE' }); return false }
           reset(); busy.value = true
           void (async () => {
             try {
               const response = await previewUserBanImport(file)
               if (!owns()) return
+              if (response?.status !== 200) throw response
               const result = response?.data
-              if (response?.status !== 200 || !/^[a-zA-Z0-9_-]{8,128}$/.test(result?.previewId || '') || !Array.isArray(result.targets) || !result.targets.length || result.targets.length > 200) throw new Error('invalid preview response')
+              if (!/^[a-zA-Z0-9_-]{8,128}$/.test(result?.previewId || '') || !Array.isArray(result.targets) || !result.targets.length || result.targets.length > 200) throw new Error('invalid preview response')
               previewId.value = result.previewId; targets.value = result.targets; visible.value = true; busy.value = false
               generation += 1; entry.value = makeEntry()
-            } catch (error) { if (owns()) failure.value = ensureRequestFailure(error) }
+            } catch (error) {
+              if (owns()) {
+                const detail = extractClientErrorMessage(error)
+                previewFailureMessage.value = detail || DEFAULT_PREVIEW_FAILURE
+                failure.value = ensureRequestFailure(error)
+              }
+            }
             finally { if (owns()) busy.value = false }
           })()
           return false
@@ -85,15 +100,20 @@ export default {
         async confirm() {
           if (!owns() || busy.value || !confirmed.value || !previewId.value) return
           const id = previewId.value, count = targets.value.length
-          busy.value = true; failure.value = null
+          busy.value = true; failure.value = null; confirmFailureMessage.value = DEFAULT_CONFIRM_FAILURE
           try {
             const response = await confirmUserBanImport(id)
             if (!owns()) return
-            if (response?.status !== 200 || response.data?.succeeded !== count) throw new Error('invalid confirmation response')
+            if (response?.status !== 200) throw response
+            if (response.data?.succeeded !== count) throw new Error('invalid confirmation response')
             reset(); notice.value = `已封禁 ${count} 个账号`
             generation += 1; entry.value = makeEntry(); emit('imported')
           } catch (error) {
             if (owns()) {
+              const detail = extractClientErrorMessage(error)
+              confirmFailureMessage.value = detail
+                ? `封禁导入未完成：${detail}；请刷新列表核对后重新预览，本弹窗不会重复提交。`
+                : DEFAULT_CONFIRM_FAILURE
               failure.value = ensureRequestFailure(error); previewId.value = ''; confirmed.value = false; busy.value = false
               generation += 1; entry.value = makeEntry(); emit('imported')
             }
@@ -116,7 +136,7 @@ export default {
     }
     watch(() => currentUser.value, () => { generation += 1; reset(); entry.value = makeEntry() }, { immediate: true, flush: 'sync' })
     onBeforeUnmount(() => { alive = false; generation += 1 })
-    return { canManage, visible, busy, confirmed, previewId, targets, notice, failure, entry, columns, formatTime, statusLabel, formatAdminUserIdentity }
+    return { canManage, visible, busy, confirmed, previewId, targets, notice, failure, previewFailureMessage, confirmFailureMessage, entry, columns, formatTime, statusLabel, formatAdminUserIdentity }
   },
 }
 </script>

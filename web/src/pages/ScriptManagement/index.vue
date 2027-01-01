@@ -79,6 +79,7 @@
       <p v-if="adminInteractionError" role="alert" class="hint">{{ adminInteractionError }}</p>
       <div class="section-actions interaction-actions">
         <a-button v-if="adminInteractionError && !adminInteractionSaved" :onClick="pageEntry.bind(loadAdminInteraction)">重试读取</a-button>
+        <a-button v-if="adminInteractionError && !adminInteractionSaved" data-script-admin-interaction-reset :disabled="adminInteractionBusy" :onClick="pageEntry.bind(resetAdminInteractionFallback)">使用默认设置解锁编辑</a-button>
         <a-button data-script-admin-answer-save type="primary" :loading="adminInteractionBusy"
           :disabled="!adminInteractionDirty" :onClick="pageEntry.bind(saveAdminInteraction)">保存默认交互设置</a-button>
       </div>
@@ -101,7 +102,10 @@
           <span class="upload-result">上次版本：<code>{{ previousNativeVersions[0] ? (previousNativeVersions[0].version || '未填写') : '暂无' }}</code></span>
           <span class="upload-result">上上次版本：<code>{{ previousNativeVersions[1] ? (previousNativeVersions[1].version || '未填写') : '暂无' }}</code></span>
         </a-space>
-        <p v-else class="hint">{{ versionReadState === 'error' ? 'EXE 版本读取失败，请刷新重试。' : '正在读取 EXE 版本…' }}</p>
+        <p v-else class="hint">
+          {{ versionReadState === 'error' ? 'EXE 版本读取失败，请刷新重试。' : '正在读取 EXE 版本…' }}
+          <a-button v-if="versionReadState === 'error'" size="small" data-script-version-retry :onClick="pageEntry.bind(loadVersions)">重试读取</a-button>
+        </p>
       </div>
       <p class="hint">版本号仅作标记，可留空或重复使用。脚本使用最后一次成功上传的 EXE，不按版本号排序。</p>
       <p v-if="uploadGate.message" class="hint upload-gate" role="status" aria-live="polite">{{ uploadGate.message }}</p>
@@ -130,7 +134,10 @@
               </a-popconfirm>
             </template>
           </a-table>
-          <p v-else class="hint">上传记录读取失败，请刷新重试。</p>
+          <p v-else class="hint">
+            上传记录读取失败，请刷新重试。
+            <a-button size="small" :onClick="pageEntry.bind(loadVersions)">重试读取</a-button>
+          </p>
         </a-collapse-panel>
       </a-collapse>
     </ConsolePanel>
@@ -172,7 +179,14 @@
         <p class="hint"><code>localhost</code>、其子域名、<code>localhost.localdomain</code>、回环 IP 和未指定 IP 不能分配给短地址，仍可访问管理界面与常规 API。</p>
         <p class="hint">禁止规则仅限制脚本，优先于可用规则，两份列表可交叠。保存后对新命令和已有命令立即生效。</p>
       </div>
-      <a-alert v-if="domainError" type="error" show-icon :message="domainError" class="page-alert" role="alert" />
+      <a-alert v-if="domainError" type="error" show-icon :message="domainError" class="page-alert" role="alert">
+        <template v-if="!domainReady" #action>
+          <a-space size="small">
+            <a-button size="small" data-script-domain-retry :loading="domainLoading" :onClick="pageEntry.bind(loadDomainSettings)">重试读取</a-button>
+            <a-button size="small" danger data-script-domain-unlock :disabled="domainLoading" :onClick="pageEntry.bind(unlockDomainSettingsForRecovery)">以默认配置解锁编辑</a-button>
+          </a-space>
+        </template>
+      </a-alert>
       <a-space wrap class="domain-settings-actions">
         <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存域名设置</a-button>
       </a-space>
@@ -217,14 +231,21 @@
           message="已开启 HTA 明文 HTTP 兼容（存在明文传输风险）"
           description="当前允许标准域名下的 Win7 等旧版系统（HTA）引导与下载走明文 HTTP，易受网络劫持或篡改，仅限不支持 TLS 1.2 的旧版 Windows 使用。此开关不影响 PS1 或其他接口。"
         />
-        <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
+        <a-space wrap>
+          <a-button type="primary" :loading="domainSaving" :disabled="!canSaveDomainSettings" :onClick="pageEntry.bind(saveDomainSettings)">保存授权期限设置</a-button>
+          <a-button v-if="!domainReady && domainError" :loading="domainLoading" :onClick="pageEntry.bind(loadDomainSettings)">重试读取</a-button>
+        </a-space>
       </a-form>
     </ConsolePanel>
     </div>
 
     <div v-if="isAdmin" v-show="adminTab === 'billing'" role="tabpanel" class="script-admin-tab-stack">
     <ConsolePanel title="脚本计费政策" description="冻结金目标、重启最低额和倍率由管理员统一设置。">
-      <a-alert v-if="policyError" type="error" show-icon :message="policyError" class="page-alert" />
+      <a-alert v-if="policyError" type="error" show-icon :message="policyError" class="page-alert">
+        <template #action>
+          <a-button size="small" data-script-billing-retry :loading="billingLoading" :onClick="pageEntry.bind(loadBillingSettings)">重试读取</a-button>
+        </template>
+      </a-alert>
       <a-form layout="vertical">
         <div class="form-grid">
           <a-form-item label="创建冻结额（元）" :html-for="fieldId('policyTarget')">
@@ -715,6 +736,10 @@
               <span>现有短地址</span><code>{{ shortAuthorizationForm.address }}</code>
               <p class="hint">此地址不在当前允许格式中，已保留原值。选择上方的新格式后才会替换，是否可继续使用由服务端校验。</p>
             </div>
+            <div v-if="domainFormatsFailed" class="editor-inline-banner editor-inline-banner--warn" role="alert">
+              <span>可用短地址域名读取失败，请重试读取。</span>
+              <a-button size="small" data-script-formats-retry :loading="domainFormatsLoading" :onClick="pageEntry.bind(reloadDomainFormatsForModal)">重新读取域名</a-button>
+            </div>
             <p class="short-address-preview" data-script-short-preview>完整地址：<code>{{ authorizationAddress || '填写后显示完整地址' }}</code></p>
             <p v-if="authorizationReservedError" class="form-error" role="alert">{{ authorizationReservedError }}</p>
           </template>
@@ -930,7 +955,7 @@ const emptyAuthorizationWindow = () => ({ key: ++authorizationWindowKey, startsA
 const emptyAuthorizationForm = () => ({ address: '', domainFormat: '', slot: '', durationMode: 'limited', durationMinutes: 5, startMode: 'immediate', startsAt: '', maxUses: 0, remainingUses: 1, unlimited: false, windows: [emptyAuthorizationWindow()] })
 const shortAuthorizationForm = reactive(emptyAuthorizationForm())
 const authorizationError = ref('')
-const DEFAULT_RESERVED_SHORT_PREFIXES = Object.freeze(['api', 'adapter-service', 'sqp', 'health', 'healthz', 'readyz', 'metrics', 'assets', 'static', 'dist', 'css', 'js', 'img', 'fonts', 'adapter', 'favicon.ico', 'index.html', 'theme-init.js'])
+const DEFAULT_RESERVED_SHORT_PREFIXES = Object.freeze(['api', 'adapter-service', 'sqp', 'health', 'healthz', 'readyz', 'metrics', 'assets', 'static', 'dist', 'css', 'js', 'img', 'fonts', 'adapter', 'firmware', 'favicon.ico', 'index.html', 'theme-init.js'])
 const reservedShortPrefixes = ref([...DEFAULT_RESERVED_SHORT_PREFIXES])
 const authorizationAddress = computed(() => {
   if (selectedAuthorizationFormat.value) return normalizeShortAuthorizationAddress(buildScriptDomainFromFormat(selectedAuthorizationFormat.value, shortAuthorizationForm.slot))
@@ -1097,7 +1122,10 @@ const reservedSiteHosts = ref([])
 const fallbackAllowed = ref(false)
 const deniedDomainText = ref('')
 const domainReady = ref(false)
+const domainLoading = ref(false)
 const domainSaving = ref(false)
+const domainFormatsFailed = ref(false)
+const domainFormatsLoading = ref(false)
 // 诉求 ④：`domainAllowWildcard` 已删除（泛域名可用性由列表内容表达）。
 const domainError = ref('')
 // 保存按钮的 dirty 判据：只有内容真的变了才允许保存，避免「点了一下但什么都没改」的无效往返。
@@ -1111,7 +1139,7 @@ const canSaveDomainSettings = computed(() => domainReady.value && !domainSaving.
 // Only short addresses use the administrator's templates.
 const domainFormats = ref([])
 const scriptAdminAction = describeScriptAdminAction()
-const escrowPolicy = ref(null), activationPrice = ref(null), policyError = ref('')
+const escrowPolicy = ref(null), activationPrice = ref(null), policyError = ref(''), billingLoading = ref(false)
 const policyForm = reactive({ target: '', minimum: '', multiplier: '' }), priceForm = ref('')
 const savingPolicy = ref(false), savingPrice = ref(false)
 let billingReadTicket = 0, policyRevision = 0, priceRevision = 0
@@ -1337,6 +1365,23 @@ async function transferAdminInteraction(write) {
 }
 function loadAdminInteraction() { return transferAdminInteraction(false) }
 function saveAdminInteraction() { return transferAdminInteraction(true) }
+function resetAdminInteractionFallback() {
+  if (!canAct() || !isAdmin.value || adminInteractionBusy.value) return
+  adminInteraction.value = scriptInteractionFromParameters()
+  adminInteractionSaved.value = {}
+  adminInteractionError.value = ''
+}
+function unlockDomainSettingsForRecovery() {
+  if (!canAct() || !isAdmin.value || domainLoading.value || domainSaving.value) return
+  domainError.value = ''
+  domainReady.value = true
+}
+async function reloadDomainFormatsForModal() {
+  await loadDomainFormats()
+  if (shortAuthorizationRecord.value && !shortAuthorizationForm.domainFormat && authorizationDomainFormats.value.length) {
+    restoreShortAddress(shortAuthorizationRecord.value.shortAuthorization?.address || '')
+  }
+}
 
 function setFormField(name, value) {
   if (!editorEntry.value.isCurrent() || saving.value || !Object.hasOwn(form, name) || ['renewing', 'confirmReuse', 'entitlementId'].includes(name)) return
@@ -2393,6 +2438,8 @@ function applySavedDomainSettings(policy, origin) {
 async function loadDomainSettings() {
   if (!canAct() || !isAdmin.value || domainSaving.value || (domainReady.value && domainDirty.value)) return
   const owns = captureOwner(), ticket = ++domainRevision
+  domainLoading.value = true
+  if (!domainReady.value) domainError.value = ''
   try {
     const response = await getScriptDomainSettings()
     if (!owns() || ticket !== domainRevision) return
@@ -2400,12 +2447,19 @@ async function loadDomainSettings() {
     const origin = normalizeScriptServerAddress(policy?.serverAddress ?? '')
     if (response?.status !== 200 || origin === null || !Array.isArray(policy?.domains)
       || !Array.isArray(policy.deniedDomains ?? [])) {
+      domainError.value = '域名设置未读取成功，请重试读取。'
       message.warning('域名设置未读取成功，请刷新页面。')
       return
     }
+    domainError.value = ''
     applySavedDomainSettings(policy, origin)
   } catch {
-    if (owns() && ticket === domainRevision) message.warning('域名设置未读取成功，请刷新页面。')
+    if (owns() && ticket === domainRevision) {
+      domainError.value = '域名设置未读取成功，请重试读取。'
+      message.warning('域名设置未读取成功，请刷新页面。')
+    }
+  } finally {
+    if (owns() && ticket === domainRevision) domainLoading.value = false
   }
 }
 
@@ -2415,10 +2469,16 @@ async function loadDomainFormats() {
   if (!canAct()) return
   const owns = captureOwner(), ticket = ++formatReadTicket
   const current = () => owns() && ticket === formatReadTicket
+  domainFormatsLoading.value = true
   try {
     const response = await getScriptDomainFormats()
     if (!current()) return
-    if (response?.status !== 200) { domainFormats.value = []; fallbackAllowed.value = false; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]; return }
+    if (response?.status !== 200) {
+      domainFormats.value = []; fallbackAllowed.value = false; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]
+      domainFormatsFailed.value = true
+      return
+    }
+    domainFormatsFailed.value = false
     if (!isAdmin.value) {
       allowFullNeverExpire.value = response.data?.allowFullNeverExpire !== false
       allowShortNeverExpire.value = response.data?.allowShortNeverExpire === true
@@ -2431,7 +2491,12 @@ async function loadDomainFormats() {
       .map((item) => parseScriptDomainFormat(item?.raw ?? item?.pattern ?? ''))
       .filter(Boolean)
   } catch {
-    if (current()) { domainFormats.value = []; fallbackAllowed.value = false; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES] }
+    if (current()) {
+      domainFormats.value = []; fallbackAllowed.value = false; reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]
+      domainFormatsFailed.value = true
+    }
+  } finally {
+    if (current()) domainFormatsLoading.value = false
   }
 }
 
@@ -2518,11 +2583,16 @@ function showActivationPrice(price) {
 async function loadBillingSettings() {
   if (!canAct()) return
   const owns = captureOwner(), ticket = ++billingReadTicket, policyAt = policyRevision, priceAt = priceRevision
-  const [policy, price] = await Promise.allSettled([getScriptEscrowPolicy(), getScriptActivationCodePrice()])
-  if (!owns() || ticket !== billingReadTicket) return
-  if (policyAt === policyRevision) showEscrowPolicy(policy.value?.status === 200 ? normalizeEscrowPolicy(policy.value.data) : null)
-  if (priceAt === priceRevision) showActivationPrice(price.value?.status === 200 ? normalizeActivationPrice(price.value.data) : null)
-  policyError.value = !escrowPolicy.value || !activationPrice.value ? '部分计费设置未读取成功，请刷新后重试。' : ''
+  billingLoading.value = true
+  try {
+    const [policy, price] = await Promise.allSettled([getScriptEscrowPolicy(), getScriptActivationCodePrice()])
+    if (!owns() || ticket !== billingReadTicket) return
+    if (policyAt === policyRevision) showEscrowPolicy(policy.value?.status === 200 ? normalizeEscrowPolicy(policy.value.data) : null)
+    if (priceAt === priceRevision) showActivationPrice(price.value?.status === 200 ? normalizeActivationPrice(price.value.data) : null)
+    policyError.value = !escrowPolicy.value || !activationPrice.value ? '部分计费设置未读取成功，请重试读取。' : ''
+  } finally {
+    if (owns() && ticket === billingReadTicket) billingLoading.value = false
+  }
 }
 function setPolicyField(name, value) {
   if (canAct() && isAdmin.value && escrowPolicy.value && !savingPolicy.value && Object.hasOwn(policyForm, name)) {
@@ -2587,13 +2657,14 @@ function retireScope() {
   domainSavedText.value = deniedDomainSavedText.value = ''
   serverAddress.value = savedServerAddress.value = ''
   allowFullNeverExpire.value = true; allowShortNeverExpire.value = false; allowHtaHttp.value = savedAllowHtaHttp.value = false; savedExpiryPolicy.value = 'true:false:false'
-  domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainSaving.value = false; domainError.value = ''
-  domainFormats.value = []; fallbackAllowed.value = false; reservedSiteHosts.value = []; replacingLink.value = false
+  domainText.value = ''; deniedDomainText.value = ''; domainReady.value = false; domainLoading.value = false; domainSaving.value = false; domainError.value = ''
+  domainFormats.value = []; domainFormatsFailed.value = false; domainFormatsLoading.value = false; fallbackAllowed.value = false; reservedSiteHosts.value = []; replacingLink.value = false
   adminInteraction.value = scriptInteractionFromParameters(); adminInteractionSaved.value = null
   adminInteractionBusy.value = false; adminInteractionError.value = ''
   reservedShortPrefixes.value = [...DEFAULT_RESERVED_SHORT_PREFIXES]
   versionReadState.value = 'loading'; uploadVersion.value = ''; uploadError.value = ''; uploading.value = false; uploadHistoryBusy.value = false
-  escrowPolicy.value = null; activationPrice.value = null; policyError.value = ''; priceForm.value = ''
+  escrowPolicy.value = null; activationPrice.value = null; policyError.value = ''; billingLoading.value = false; priceForm.value = ''
+  reservedHostsAbort?.abort(); reservedHostsAbort = null; reservedHostsInFlight = false; lastFocusRefreshAt = 0
   Object.assign(policyForm, { target: '', minimum: '', multiplier: '' }); savingPolicy.value = false; savingPrice.value = false
   void nextTick().then(() => nextTick()).then(() => {
     if (!alive || epoch !== ticket) return
@@ -2608,20 +2679,38 @@ watch(() => [principal(), getCurrentUserLogoutEpoch()], ([next, logout]) => {
   observedPrincipal = next; observedLogout = logout
   retireScope()
 }, { flush: 'sync' })
-watch(() => route.fullPath, retireScope, { flush: 'sync' })
+watch([() => route.name, () => route.path], retireScope, { flush: 'sync' })
 watch(hasClosingScripts, scheduleClosingPoll)
 onBeforeRouteLeave(to => ['/login', '/admin-login'].includes(to.path) || !modalOpen.value || (!saving.value && !activationBusy.value && draft.requestRouteLeave(to)))
-let siteRead = 0
+const FOCUS_REFRESH_COOLDOWN_MS = 5000
+let siteRead = 0, lastFocusRefreshAt = 0, reservedHostsInFlight = false, reservedHostsAbort = null
 async function refreshReservedHosts(event) {
   if (!canAct() || (event.type === 'storage' && event.key !== 'tiku-site-hosts-revision')) return
+  if (event.type === 'focus') {
+    const now = Date.now()
+    if (reservedHostsInFlight || (lastFocusRefreshAt > 0 && now - lastFocusRefreshAt < FOCUS_REFRESH_COOLDOWN_MS)) return
+    lastFocusRefreshAt = now
+  }
   const owns = captureOwner(), ticket = ++siteRead
-  void loadDomainFormats()
-  if (event.type === 'storage') void loadScripts({ quiet: true })
-  if (!isAdmin.value) return
+  reservedHostsAbort?.abort()
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+  reservedHostsAbort = controller
+  reservedHostsInFlight = true
   try {
-    const res = await getScriptDomainSettings()
-    if (owns() && ticket === siteRead && res.status === 200) reservedSiteHosts.value = res.data?.reservedSiteHosts || []
+    const formatsPromise = loadDomainFormats()
+    if (event.type === 'storage') void loadScripts({ quiet: true })
+    if (isAdmin.value) {
+      const res = await getScriptDomainSettings()
+      if (!controller?.signal?.aborted && owns() && ticket === siteRead && res.status === 200) {
+        reservedSiteHosts.value = res.data?.reservedSiteHosts || []
+      }
+    }
+    await formatsPromise
   } catch { /* The saved policy remains enforced by the server. */ }
+  finally {
+    if (reservedHostsAbort === controller) reservedHostsAbort = null
+    if (ticket === siteRead) reservedHostsInFlight = false
+  }
 }
 onMounted(() => {
   mounted = true

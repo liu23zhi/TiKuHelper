@@ -19,7 +19,7 @@
     <div class="import-workspace">
     <ConsolePanel class="compileBox" title="题目编辑" description="上传 .docx / .txt，或粘贴文本，识别后可继续校对。">
       <template #actions>
-          <a-upload name="file" action="/sqp/api/upload" :onChange="pageEntry.bind(handleChange)" :showUploadList="false"
+          <a-upload name="file" action="/sqp/api/upload" :withCredentials="true" :onChange="pageEntry.bind(handleChange)" :showUploadList="false"
             :beforeUpload="pageEntry.bind(beforeUpload)" :disabled="!canImport() || submitLoading" accept=".docx,.txt">
             <a-button :disabled="!canImport() || submitLoading">
               <upload-outlined></upload-outlined>
@@ -227,24 +227,24 @@ export default defineComponent({
       if (!Array.isArray(paper)) throw new Error('invalid paper');
       return paper.map(item => {
         if (!item || typeof item !== 'object' || Array.isArray(item) ||
-          (item.content !== undefined && typeof item.content !== 'string') ||
-          (item.typeAlias !== undefined && typeof item.typeAlias !== 'string') ||
-          (item.hintMsg !== undefined && typeof item.hintMsg !== 'string')) throw new Error('invalid question');
+          (item.content !== undefined && item.content !== null && typeof item.content !== 'string') ||
+          (item.typeAlias !== undefined && item.typeAlias !== null && typeof item.typeAlias !== 'string') ||
+          (item.hintMsg !== undefined && item.hintMsg !== null && typeof item.hintMsg !== 'string')) throw new Error('invalid question');
         const question = {};
         for (const field of ['content', 'typeAlias', 'hintMsg', 'course_name', 'source_name', 'extra']) {
-          if (item[field] !== undefined) {
+          if (item[field] !== undefined && item[field] !== null) {
             if (typeof item[field] !== 'string') throw new Error('invalid question field');
             question[field] = item[field];
           }
         }
-        if (item.options !== undefined) {
+        if (item.options !== undefined && item.options !== null) {
           if (!Array.isArray(item.options)) throw new Error('invalid options');
           question.options = item.options.map(option => {
-            if (!option || typeof option !== 'object' || (option.name !== undefined && typeof option.name !== 'string') || !finiteScalar(option.value)) throw new Error('invalid option');
-            return option.name === undefined ? { value: option.value } : { name: option.name, value: option.value };
+            if (!option || typeof option !== 'object' || (option.name !== undefined && option.name !== null && typeof option.name !== 'string') || !finiteScalar(option.value)) throw new Error('invalid option');
+            return option.name === undefined || option.name === null ? { value: option.value } : { name: option.name, value: option.value };
           });
         }
-        if (item.answer !== undefined) {
+        if (item.answer !== undefined && item.answer !== null) {
           if (!Array.isArray(item.answer) || item.answer.some(answer => !finiteScalar(answer))) throw new Error('invalid answer');
           question.answer = [...item.answer];
         }
@@ -374,7 +374,18 @@ export default defineComponent({
       if (file.status !== 'done' && file.status !== 'error' && file.status !== 'removed') return;
       token.settled = true;
       if (file.status !== 'done') {
-        finishBusy(token); reportFailure('文件上传失败，当前题目与校对编辑仍保留，请重新上传。'); return;
+        const status = Number(file.error?.status ?? file.response?.status ?? file.xhr?.status);
+        finishBusy(token);
+        if (status === 401) reportFailure('登录状态已失效，请重新登录后再上传文件。');
+        else if (status === 403) reportFailure('当前账号无上传权限，请确认管理员身份后再试。');
+        else reportFailure('文件上传失败，当前题目与校对编辑仍保留，请重新上传。');
+        return;
+      }
+      if (Number(file.response?.status) === 401) {
+        finishBusy(token); reportFailure('登录状态已失效，请重新登录后再上传文件。'); return;
+      }
+      if (Number(file.response?.status) === 403) {
+        finishBusy(token); reportFailure('当前账号无上传权限，请确认管理员身份后再试。'); return;
       }
       if (!validCRC(file.response?.crc)) {
         finishBusy(token); reportFailure('上传结果无效，当前题目与校对编辑仍保留，请重新上传。'); return;

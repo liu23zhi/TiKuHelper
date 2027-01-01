@@ -123,6 +123,7 @@ export function captureCurrentUserLease() {
   }
   return {
     isCurrent: () => inspect().current,
+    hasStoredSession: () => Boolean(stored.readable && stored.user),
     // Unknown/blocked storage alone cannot cancel an otherwise legitimate retry.
     isRetired: () => inspect().retired,
     release() {

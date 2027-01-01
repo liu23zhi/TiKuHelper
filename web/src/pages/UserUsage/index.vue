@@ -39,14 +39,15 @@
             <div class="balance-label">当前账户余额</div>
             <div class="balance-value">¥ {{ formatMoneyValue(currentUserTotalBalance) }}</div>
             <div class="balance-meta">账户状态以最新余额为准</div>
-            <a-alert v-if="balanceRefreshError" class="balance-refresh-error" type="warning" show-icon :message="balanceRefreshError">
+            <section v-if="balanceFailure" data-user-usage-balance-feedback class="balance-refresh-error balance-failure-block">
+              <RequestFailureAlert :key="balanceFailureContextKey" :failure="balanceFailure" message="余额刷新失败，当前显示的是上次读取的余额。" :busy="currentUserLoading" :context-key="balanceFailureContextKey" :is-current="isCurrentBalanceFailure" />
+              <a-button size="small" class="balance-failure-retry" :loading="currentUserLoading" @click="handleRefreshCurrentUser">重试余额刷新</a-button>
+            </section>
+            <a-alert v-else-if="balanceRefreshError" class="balance-refresh-error" type="warning" show-icon :message="balanceRefreshError">
               <template #action><a-button size="small" :loading="currentUserLoading" @click="handleRefreshCurrentUser">重试余额刷新</a-button></template>
             </a-alert>
             <a-alert v-else-if="!currentUserLoading && currentUserTotalBalance <= 0" class="balance-warning" type="warning" show-icon
               message="余额不足，新的付费调用将被阻止；已付结果取回仍须通过身份和归属校验。" />
-            <section v-if="balanceFailure" data-user-usage-balance-feedback>
-              <RequestFailureAlert :key="balanceFailureContextKey" :failure="balanceFailure" message="余额刷新失败，当前显示的是上次读取的余额。" :busy="currentUserLoading" :context-key="balanceFailureContextKey" :is-current="isCurrentBalanceFailure" />
-            </section>
           </div>
         </a-col>
         <a-col :xs="24" :lg="14">
@@ -283,6 +284,9 @@
       <!-- ② 等级提升（第二个 pane）。放在充值下面（123 号原话）。 -->
       <a-tab-pane key="level" tab="等级提升">
         <ConsolePanel title="等级提升" description="查看当前等级、两个口径的累计值，以及下一档的门槛与差额。" class="level-card">
+          <template #actions>
+            <a-button size="small" :loading="levelLoading" :disabled="!canLoadForCurrentUser() || levelLoading" @click="handleLoadUserLevel">刷新等级</a-button>
+          </template>
           <a-alert v-if="levelLoadError" type="warning" show-icon class="page-alert" :message="levelLoadError">
             <template #action>
               <a-button size="small" :loading="levelLoading" @click="handleLoadUserLevel">重试等级读取</a-button>
@@ -774,6 +778,11 @@ export default defineComponent({
     watch(activeUsageTab, (tab) => {
       if (tab === 'level') void loadUserLevel()
     }, { flush: 'post' })
+    watch(currentUserLoading, (loading, wasLoading) => {
+      if (loading && !wasLoading && activeUsageTab.value === 'level' && !levelLoading.value) {
+        void loadUserLevel()
+      }
+    })
     const handleRefreshCurrentUser = () => {
       if (!canLoadForCurrentUser()) return Promise.resolve()
       const isCurrentDisplay = captureUpdateGuard()
@@ -1114,6 +1123,7 @@ export default defineComponent({
       })
     },
     handleTableChange(paginationData) {
+      if (this.tableLoading || !this.canLoadForCurrentUser()) return
       const nextSize = Number(paginationData?.pageSize) || this.pagination.pageSize
       this.pagination.current = nextSize !== this.pagination.pageSize ? 1 : (Number(paginationData?.current) || 1)
       this.pagination.pageSize = nextSize
@@ -1213,6 +1223,8 @@ export default defineComponent({
 .balance-label { color: var(--console-muted); }
 .balance-value { margin: 12px 0; color: var(--console-primary); font-size: clamp(26px, 3vw, 38px); font-weight: 650; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .balance-meta, .hint { color: var(--console-muted); font-size: 12px; line-height: 1.6; }
+.balance-failure-block { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.balance-failure-retry { align-self: flex-start; }
 .hint { margin-top: 8px; }
 .recharge-bonus-preview { margin-top: 6px; color: var(--console-success, #176B3A); font-size: 12px; font-weight: 500; line-height: 1.6; }
 .recharge-quick-amounts { display: flex; flex-wrap: wrap; gap: 18px 18px; padding-top: 12px; }

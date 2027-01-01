@@ -89,7 +89,11 @@
           <a-button :loading="loading" @click="searchCodes">查询</a-button>
         </div>
 
-        <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="page-alert" />
+        <a-alert v-if="loadError" type="error" show-icon :message="loadError" class="page-alert">
+          <template #action>
+            <a-button size="small" :loading="loading" @click="loadCodes">重试</a-button>
+          </template>
+        </a-alert>
 
         <ConsoleTableToolbar
           :density="tableDensity"
@@ -133,7 +137,8 @@
                 <a-button size="small" @click="openDetail(record)">详情</a-button>
                 <a-button
                   size="small"
-                  :disabled="record.status === 'used'"
+                  :loading="writing && togglingId === record.id"
+                  :disabled="record.status === 'used' || writing"
                   @click="toggleDisabled(record)"
                 >{{ record.status === 'disabled' ? '启用' : '禁用' }}</a-button>
               </a-space>
@@ -152,7 +157,11 @@
       @cancel="closeDetail"
     >
       <a-spin :spinning="detailLoading">
-        <a-alert v-if="detailError" type="error" show-icon :message="detailError" class="page-alert" />
+        <a-alert v-if="detailError" type="error" show-icon :message="detailError" class="page-alert">
+          <template #action>
+            <a-button v-if="detailRecordId" size="small" :loading="detailLoading" @click="openDetail({ id: detailRecordId })">重试</a-button>
+          </template>
+        </a-alert>
 
         <template v-if="detail">
           <a-alert
@@ -264,6 +273,7 @@ export default {
     const batchLimit = BATCH_LIMIT
     const loading = ref(false)
     const writing = ref(false)
+    const togglingId = ref(null)
     const loadError = ref('')
     const createError = ref('')
     const codes = ref([])
@@ -274,6 +284,7 @@ export default {
     const filters = reactive({ status: '', usedBy: '', page: 1, pageSize: 20 })
 
     const detailOpen = ref(false)
+    const detailRecordId = ref(null)
     const detailLoading = ref(false)
     const detailError = ref('')
     const detail = ref(null)
@@ -342,6 +353,15 @@ export default {
 
     const loadCodes = async () => {
       if (!canManage()) return
+      const rawUsedBy = String(filters.usedBy ?? '').trim()
+      let parsedUsedBy = 0
+      if (rawUsedBy) {
+        if (!/^[1-9]\d*$/.test(rawUsedBy) || Number(rawUsedBy) > 2147483647) {
+          loadError.value = '使用者 ID 必须是正整数'
+          return
+        }
+        parsedUsedBy = Number(rawUsedBy)
+      }
       const version = ++listVersion, guard = captureUpdateGuard()
       const owns = () => alive && version === listVersion && guard() && canManage()
       loading.value = true
@@ -351,7 +371,7 @@ export default {
           page: filters.page,
           pageSize: filters.pageSize,
           status: filters.status,
-          usedBy: Number(filters.usedBy) || 0,
+          usedBy: parsedUsedBy,
         })
         if (!owns()) return
         if (response?.status === 200) {
@@ -418,6 +438,7 @@ export default {
       if (!canManage()) return
       const version = ++detailVersion, guard = captureUpdateGuard()
       const owns = () => alive && version === detailVersion && detailOpen.value && guard() && canManage()
+      detailRecordId.value = record?.id ?? null
       detailOpen.value = true
       detailLoading.value = true
       detailError.value = ''
@@ -440,6 +461,7 @@ export default {
     const closeDetail = () => {
       detailVersion++
       detailOpen.value = false
+      detailRecordId.value = null
       detail.value = null
       detailError.value = ''
     }
@@ -449,6 +471,7 @@ export default {
       const version = ++writeVersion, guard = captureUpdateGuard()
       const owns = () => alive && version === writeVersion && guard() && canManage()
       writing.value = true
+      togglingId.value = record?.id ?? null
       try {
         const nextStatus = record.status === 'disabled' ? 'unused' : 'disabled'
         const response = await updateScriptActivationCode(record.id, { status: nextStatus })
@@ -462,7 +485,7 @@ export default {
       } catch {
         if (owns()) message.error('操作失败')
       } finally {
-        if (owns()) writing.value = false
+        if (owns()) { writing.value = false; togglingId.value = null }
       }
     }
 
@@ -474,16 +497,20 @@ export default {
     }
 
     onMounted(() => { loadCodes() })
-    watch([() => currentUser.value?.id, () => currentUser.value?.role, () => currentUser.value?.status], () => { listVersion++; writeVersion++; loading.value = false; writing.value = false; closeDetail(); codes.value = []; total.value = 0; createdCodes.value = [] }, { flush: 'sync' })
+    watch([() => currentUser.value?.id, () => currentUser.value?.role, () => currentUser.value?.status], () => {
+      listVersion++; writeVersion++; loading.value = false; writing.value = false; togglingId.value = null
+      closeDetail(); codes.value = []; total.value = 0; createdCodes.value = []; loadError.value = ''; createError.value = ''
+      if (canManage()) void loadCodes()
+    }, { flush: 'sync' })
     onBeforeUnmount(() => { listVersion++; writeVersion++; closeDetail(); alive = false })
 
     return {
-      canManage, batchLimit, loading, writing, loadError, createError,
+      canManage, batchLimit, loading, writing, togglingId, loadError, createError,
       codes, total, createdCodes, createForm, filters, statusOptions, columns, visibleColumns, tableScrollX,
       tableDensity, setTableDensity, sumTableColumnWidths,
       selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
       setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
-      pagination, detailOpen, detailLoading, detailError, detail, summary, timeline,
+      pagination, detailOpen, detailRecordId, detailLoading, detailError, detail, summary, timeline,
       loadCodes, searchCodes, submitCreate, openDetail, closeDetail, toggleDisabled,
       handleTableChange, formatTime, statusMeta, masksCode,
       formatAdminUserIdentity,

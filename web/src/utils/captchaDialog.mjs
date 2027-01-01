@@ -5,6 +5,7 @@ import {
   buildRemoteCaptchaConfig,
   normalizeCaptchaType,
 } from './captchaHelpers.mjs'
+import { isChunkLoadError, showChunkLoadErrorToast } from './chunkLoadRecovery'
 
 // Optional page ownership. Default callers preserve their existing behaviour.
 function cancelledCaptcha() {
@@ -55,6 +56,10 @@ function ensureCaptchaGeometryStyles() {
     captchaGeometryStylesPromise = import(/* webpackChunkName: "captcha-geometry" */ '../styles/captcha-geometry-tokens.css')
       .catch((error) => {
         captchaGeometryStylesPromise = null
+        if (isChunkLoadError(error)) {
+          if (typeof window !== 'undefined') showChunkLoadErrorToast()
+          throw new Error('页面资源已更新，请刷新页面后重试人机验证。')
+        }
         throw error
       })
   }
@@ -151,16 +156,36 @@ function loadRemoteCaptchaSDK(loaderUrl) {
   }
   remoteCaptchaLoaderPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script')
+    let settled = false
+    const cleanupScript = () => {
+      script.onload = null
+      script.onerror = null
+      if (script.parentNode) script.parentNode.removeChild(script)
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanupScript()
+      reject(new RemoteCaptchaUnavailableError('远程验证码 SDK 加载超时'))
+    }, 15_000)
     script.src = loaderUrl
     script.async = true
     script.onload = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
       if (window.initTAC) {
         resolve()
         return
       }
+      cleanupScript()
       reject(new RemoteCaptchaUnavailableError('远程验证码 SDK 加载失败'))
     }
     script.onerror = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      cleanupScript()
       reject(new RemoteCaptchaUnavailableError('远程验证码 SDK 加载失败'))
     }
     document.head.appendChild(script)

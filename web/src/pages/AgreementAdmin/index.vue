@@ -33,7 +33,10 @@
         <p v-if="contacts.loading" role="status">正在读取公开联系方式…</p>
         <p v-if="contacts.error" role="alert">{{ contacts.error }}</p>
         <p v-if="contacts.saved" role="status">公开联系方式已保存。</p>
-        <a-button v-if="!contacts.loaded && !contacts.loading" :onClick="owned(loadContacts)">重新读取</a-button>
+        <div v-if="!contacts.loaded && !contacts.loading" class="row-actions">
+          <a-button :onClick="owned(loadContacts)">重新读取</a-button>
+          <a-button v-if="contacts.error" data-action="reset-contacts" :onClick="owned(resetContactsForEdit)">重置并重新编辑联系方式</a-button>
+        </div>
         <form v-if="contacts.loaded" class="draft-form contact-form" aria-label="公开联系方式" @submit.prevent="ownedSaveContacts">
           <label v-for="field in publicContactKinds" :key="field.kind" :for="'agreement-contact-' + field.kind">
             {{ field.label }}
@@ -573,6 +576,13 @@ const diagnosticAdminRequest = computed(() => {
 function applyContacts(channels) {
   for (const { kind } of publicContactKinds) contacts.fields[kind] = channels.find(row => row.kind === kind)?.value ?? ''
 }
+function resetContactsForEdit() {
+  if (contacts.loading || contacts.saving) return
+  applyContacts([])
+  contacts.error = ''
+  contacts.saved = false
+  contacts.loaded = true
+}
 function toggleContacts() {
   if (contacts.saving || contacts.loading) return
   setActiveTab(contactsOpen.value ? 'versions' : 'contacts')
@@ -607,8 +617,13 @@ async function saveContacts() {
       return
     }
     const stored = result.status === 200 ? readAgreementChannels(result.data) : null
+    const sameContactValue = (kind, expected, actual) => {
+      const left = String(expected || '').trim()
+      const right = String(actual || '').trim()
+      return kind === 'email' ? left.toLowerCase() === right.toLowerCase() : left === right
+    }
     if (!stored || channels.length !== stored.length || !channels.every(expected =>
-      stored.some(actual => actual.kind === expected.kind && actual.value === expected.value))) {
+      stored.some(actual => actual.kind === expected.kind && sameContactValue(expected.kind, expected.value, actual.value)))) {
       throw new Error('unconfirmed public contact response')
     }
     applyContacts(stored)
@@ -650,16 +665,17 @@ async function loadPage(type, offset) {
         list.message = '当前协议版本已变更，请刷新记录后继续。'
         return
       }
+      const nextCursor = data?.nextCursor == null || data.nextCursor === '' ? '' : data.nextCursor
       if (result?.status !== 200 || !Array.isArray(data?.items) || data.items.length > PAGE_SIZE ||
           !data.items.every(row => validId(row?.scriptId) && row.state === params.scriptState) ||
-          (data.nextCursor !== undefined && (typeof data.nextCursor !== 'string' || !/^[1-9][0-9]{0,18}\.[1-9][0-9]{0,9}$/.test(data.nextCursor) || data.nextCursor === cursor))) {
+          (nextCursor !== '' && (typeof nextCursor !== 'string' || !/^[1-9][0-9]{0,18}\.[1-9][0-9]{0,9}$/.test(nextCursor) || nextCursor === cursor))) {
         list.status = 'error'
         list.message = readFailure(type, result)
         return
       }
       list.rows = data.items
-      list.hasNext = Boolean(data.nextCursor) && offset + PAGE_SIZE <= 1000000
-      examCursors.value = [...examCursors.value.slice(0, pageIndex + 1), ...(list.hasNext ? [data.nextCursor] : [])]
+      list.hasNext = Boolean(nextCursor) && offset + PAGE_SIZE <= 1000000
+      examCursors.value = [...examCursors.value.slice(0, pageIndex + 1), ...(list.hasNext ? [nextCursor] : [])]
       list.status = 'ready'
       return
     }
@@ -713,6 +729,7 @@ function clearFilters() {
 
 const validId = value => Number.isSafeInteger(value) && value > 0
 const validContent = row => VERSION.test(row?.version || '') && typeof row.summary === 'string' && typeof row.body === 'string'
+const validEditableDraftContent = row => typeof row?.version === 'string' && typeof row.summary === 'string' && typeof row.body === 'string'
 const validReleaseSelection = row => validId(row?.id) && typeof row.version === 'string' && VERSION.test(row.version)
 function setCompareBase(row) {
   if (!dialog.value && validReleaseSelection(row)) compareBase.value = { id: row.id, version: row.version }
@@ -831,7 +848,8 @@ async function loadDetail(target) {
       ? getAgreementRelease(agreementScope.value, target.id) : getAgreementDraft(agreementScope.value, target.id), owner)
     if (!live()) return
     const detail = isRelease ? result.data : result.data?.draft
-    if (result.status !== 200 || detail?.id !== target.id || !matchesScope(result.data) || !matchesScope(detail) || !validContent(detail) ||
+    const contentValid = target.mode === 'edit' ? validEditableDraftContent(detail) : validContent(detail)
+    if (result.status !== 200 || detail?.id !== target.id || !matchesScope(result.data) || !matchesScope(detail) || !contentValid ||
         (isRelease ? !detail.publishedAt : !validId(detail.revision) || result.data.type !== 'user_agreement' || result.data.audience !== 'all_devices')) {
       target.error = result.status === 404 ? '该协议已不存在；请刷新列表。' : '协议正文读取失败，请重试。'
       target.canReload = result.status !== 404

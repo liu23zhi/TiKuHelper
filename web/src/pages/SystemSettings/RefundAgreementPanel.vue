@@ -12,7 +12,14 @@
       </a-space>
     </template>
 
-    <a-alert v-if="error" type="error" show-icon :message="error" />
+    <a-alert v-if="error" type="error" show-icon :message="error">
+      <template #action>
+        <a-space size="small">
+          <a-button size="small" :loading="loading" :disabled="disabled || loading || saving" @click="handleLoad">重新读取</a-button>
+          <a-button v-if="!loaded && !allowOverwriteOnError" size="small" danger :disabled="disabled || loading || saving" @click="unlockOverwrite">仍要覆盖保存</a-button>
+        </a-space>
+      </template>
+    </a-alert>
 
     <a-form layout="vertical">
       <a-form-item
@@ -67,29 +74,38 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const loaded = ref(false)
+const allowOverwriteOnError = ref(false)
 const textId = `refund-agreement-${useId()}`
 let active = true
+let readVersion = 0
 
-const canSave = computed(() => loaded.value && !props.disabled && !loading.value && !saving.value && Boolean(text.value.trim()))
+const canSave = computed(() => (loaded.value || allowOverwriteOnError.value) && !props.disabled && !loading.value && !saving.value && Boolean(text.value.trim()))
+
+function unlockOverwrite() {
+  if (props.disabled || loading.value || saving.value) return
+  allowOverwriteOnError.value = true
+}
 
 async function handleLoad() {
   if (loading.value || saving.value || props.disabled) return
+  const ticket = ++readVersion
   loading.value = true
   error.value = ''
   try {
     const response = await getRefundAgreement()
-    if (!active) return
+    if (!active || ticket !== readVersion) return
     if (response?.status !== 200) throw new Error(response?.data?.message || '读取协议失败')
     const data = response?.data || {}
     text.value = String(data.text || '')
     defaultText.value = String(data.defaultText || '')
     isDefault.value = data.isDefault === true
     loaded.value = true
+    allowOverwriteOnError.value = false
   } catch (err) {
-    if (!active) return
+    if (!active || ticket !== readVersion) return
     error.value = err?.response?.data?.message || err?.message || '读取协议失败'
   } finally {
-    if (active) loading.value = false
+    if (active && ticket === readVersion) loading.value = false
   }
 }
 
@@ -103,6 +119,8 @@ async function handleSave() {
     if (response?.status === 200) {
       text.value = String(response.data?.text || text.value)
       isDefault.value = response.data?.isDefault === true
+      loaded.value = true
+      allowOverwriteOnError.value = false
       message.success('协议已更新')
       return
     }

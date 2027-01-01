@@ -862,6 +862,9 @@ export default {
       hitReadVersion += 1
       writeVersion += 1
       switchVersion += 1
+      loadingEntries.value = false
+      loadingHits.value = false
+      writing.value = false
       blacklistEnabled.value = null
       loadingSwitch.value = false
       switchError.value = ''
@@ -900,6 +903,7 @@ export default {
     function refreshPage() {
       void loadEntries()
       void loadSwitch()
+      if (activeTab.value === 'hits') void loadHits()
     }
 
     async function loadSwitch() {

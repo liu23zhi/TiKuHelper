@@ -41,6 +41,7 @@ export function getRiskAlerts(params) {
   return localRequest({
     url: RISK_BASE + '/alerts',
     method: 'get',
+    retryPolicy: 'single',
     params,
   })
 }
@@ -54,6 +55,7 @@ export function getRiskAlertDetail(id) {
   return localRequest({
     url: RISK_BASE + '/alerts/' + value,
     method: 'get',
+    retryPolicy: 'single',
   })
 }
 
@@ -65,6 +67,7 @@ export function getRiskWebhookSettings() {
   return localRequest({
     url: RISK_BASE + '/webhook',
     method: 'get',
+    retryPolicy: 'single',
   })
 }
 
@@ -122,6 +125,7 @@ export function getRiskThresholds() {
   return localRequest({
     url: RISK_BASE + '/thresholds',
     method: 'get',
+    retryPolicy: 'single',
   })
 }
 
@@ -172,6 +176,7 @@ export function getRiskRules() {
   return localRequest({
     url: RISK_BASE + '/rules',
     method: 'get',
+    retryPolicy: 'single',
   })
 }
 
@@ -180,6 +185,7 @@ export function getRiskRuleTypes() {
   return localRequest({
     url: RISK_BASE + '/rule-types',
     method: 'get',
+    retryPolicy: 'single',
   })
 }
 
@@ -257,6 +263,7 @@ export function getRiskConfigs() {
   return localRequest({
     url: RISK_BASE + '/config',
     method: 'get',
+    retryPolicy: 'single',
   })
 }
 
@@ -287,12 +294,12 @@ export function resetRiskConfig(key) {
 }
 
 // 整个窗口一次读写；不要用两个旧单键请求模拟原子保存。
-export const getRiskWindow = () => localRequest({ url: RISK_BASE + '/offhours-window', method: 'get' })
+export const getRiskWindow = () => localRequest({ url: RISK_BASE + '/offhours-window', method: 'get', retryPolicy: 'single' })
 export const putRiskWindow = (startHour, endHour) => localRequest({ url: RISK_BASE + '/offhours-window', method: 'put', data: { startHour, endHour } })
 export const resetRiskWindow = () => localRequest({ url: RISK_BASE + '/offhours-window', method: 'delete' })
 
 const responseURL = id => RISK_BASE + '/alerts/' + readPositiveId(id, '风控告警') + '/response'
-export const getAlertResponse = id => localRequest({ url: responseURL(id), method: 'get' })
+export const getAlertResponse = id => localRequest({ url: responseURL(id), method: 'get', retryPolicy: 'single' })
 export const applyAlertResponse = (id, { action, durationMinutes, reason, confirmed, expectedTarget }) =>
   localRequest({ url: responseURL(id), method: 'post', data: { action, durationMinutes, reason, confirmed, ...(action === 'ip' ? {} : { expectedTarget }) } })
 export const revokeAutomaticAlertResponse = (warningId, responseId) => localRequest({

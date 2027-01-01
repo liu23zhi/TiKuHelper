@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
 	"github.com/itihey/tikuAdapter/internal/search"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -212,12 +213,17 @@ func ListSearchAccountConfigsWithDB(db *gorm.DB) ([]SearchAccountConfigView, err
 		if customChannelID.MatchString(m.Provider) {
 			var tpl search.API
 			if err := json.Unmarshal([]byte(row.CustomTemplate), &tpl); err != nil {
-				return nil, ErrSearchChannelInput
-			}
-			if row.DirectEnabled == nil {
+				logger.SysWarn(fmt.Sprintf("自定义题库通道 %s 的请求模板解析失败，读取时已禁用该通道：%v", m.Provider, err))
 				v.CallEnabled = false
+				v.AICallEnabled = false
+				v.Template = nil
+				v.ConfirmedOrigin = row.ConfirmedOrigin
+			} else {
+				if row.DirectEnabled == nil {
+					v.CallEnabled = false
+				}
+				v.Template, v.ConfirmedOrigin = &tpl, row.ConfirmedOrigin
 			}
-			v.Template, v.ConfirmedOrigin = &tpl, row.ConfirmedOrigin
 		}
 		views = append(views, v)
 	}

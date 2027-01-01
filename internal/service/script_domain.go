@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -310,7 +311,12 @@ func GetScriptDomainSettingsWithDB(db *gorm.DB) (ScriptDomainSettings, error) {
 	if err != nil {
 		return ScriptDomainSettings{}, err
 	}
-	return decodeScriptDomainSettings(row.Value)
+	decoded, err := decodeScriptDomainSettings(row.Value)
+	if err != nil {
+		logger.SysWarn("系统设置 script_domain_settings JSON 解析失败，已回退默认脚本域名配置：" + err.Error())
+		return defaultScriptDomainSettings(), nil
+	}
+	return decoded, nil
 }
 
 func decodeScriptDomainSettings(value string) (ScriptDomainSettings, error) {
@@ -401,9 +407,7 @@ func UpdateScriptDomainSettingsWithDB(db *gorm.DB, input ScriptDomainSettings) (
 		}
 		current, err := decodeScriptDomainSettings(row.Value)
 		if err != nil {
-			if input.Domains == nil {
-				return ScriptDomainSettings{}, err
-			}
+			logger.SysWarn("系统设置 script_domain_settings 既有 JSON 损坏，本次保存将基于默认配置覆盖修复：" + err.Error())
 			current = defaultScriptDomainSettings()
 		}
 		if input.ServerAddress != nil {

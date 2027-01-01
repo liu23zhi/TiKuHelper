@@ -19,10 +19,11 @@ export function adminLogin(data) {
   return request({ url: '/api/admin-login', method: 'post', data, errorFeedback: 'local', retryPolicy: 'single' })
 }
 
-export function logout(adminEntry = false) {
+export function logout(adminEntry = false, options = {}) {
   return request({
     url: adminEntry ? '/api/admin/logout' : `/api/user/logout`,
-    method: 'post'
+    method: 'post',
+    ...(options?.errorFeedback === 'local' ? { errorFeedback: 'local' } : {}),
   });
 }
 
@@ -552,6 +553,7 @@ export function getLogList(params) {
 export function getLogSensitiveOriginal(id, signal) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: `/api/logs/${encodeURIComponent(id)}/sensitive-original`,
     method: 'get',
     timeout: 15_000,
@@ -959,6 +961,7 @@ export function destroyAllScriptClients(scope) {
 export function getScriptVersions() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: `/api/script-versions`,
     method: 'get',
   })
@@ -987,7 +990,7 @@ export function uploadScriptVersion(file, version, nativeLeaseProtocol = false) 
 }
 
 export function getScriptInteractionDefaults() {
-  return request({ errorFeedback: 'local', url: '/api/script-interaction-defaults', method: 'get' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: '/api/script-interaction-defaults', method: 'get' })
 }
 
 export function updateScriptInteractionDefaults(data) {
@@ -997,6 +1000,7 @@ export function updateScriptInteractionDefaults(data) {
 export function getScriptDomainSettings() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: `/api/script-domain-settings`,
     method: 'get',
   })
@@ -1017,13 +1021,14 @@ export function updateScriptDomainSettings(data) {
 export function getScriptDomainFormats() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: `/api/script-domain-formats`,
     method: 'get',
   })
 }
 
 export function getScriptEscrowPolicy() {
-  return request({ errorFeedback: 'local', url: `/api/script-escrow-policy`, method: 'get' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `/api/script-escrow-policy`, method: 'get' })
 }
 
 export function updateScriptEscrowPolicy(data) {
@@ -1031,7 +1036,7 @@ export function updateScriptEscrowPolicy(data) {
 }
 
 export function getScriptActivationCodePrice() {
-  return request({ errorFeedback: 'local', url: `/api/script-activation-code-price`, method: 'get' })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', url: `/api/script-activation-code-price`, method: 'get' })
 }
 
 export function updateScriptActivationCodePrice(data) {
@@ -1256,7 +1261,7 @@ export function getTicketRefundProof(id, signal) {
 //     （同 ticketRefundRequest 的做法）。401/403 的会话处理仍由 request.js 负责。
 
 function myDeviceRequest(config) {
-  return request({ errorFeedback: 'local', ...config })
+  return request({ errorFeedback: 'local', retryPolicy: 'single', ...config })
 }
 
 export function listMyDevices(signal) {

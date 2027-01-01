@@ -38,6 +38,8 @@
               :id="fieldId('active')"
               :value="filters.active"
               :options="activeOptions"
+              allow-clear
+              placeholder="全部（含已过期 / 已撤销）"
               class="filter-active"
               :disabled="loading || writing"
               @update:value="value => setFilter('active', value)"
@@ -77,7 +79,11 @@
           </a-form-item>
         </a-form>
         <p v-if="filterError" class="filter-error" role="alert">{{ filterError }}</p>
-        <a-alert v-if="listError" type="error" show-icon :message="listError" class="status-alert" />
+        <a-alert v-if="listError" type="error" show-icon :message="listError" class="status-alert">
+          <template #action>
+            <a-button size="small" :loading="loading" :disabled="!canManage() || loading || writing" @click="loadRows">重试</a-button>
+          </template>
+        </a-alert>
       </ConsolePanel>
 
       <ConsolePanel title="封禁记录" :description="tableDescription">
@@ -391,6 +397,9 @@ export default {
       const ticket = ++readVersion
       const owns = () => canManage() && ticket === readVersion
       loading.value = true
+      const readErrorText = () => (hasLoaded.value
+        ? '封禁记录刷新失败，页面显示的仍是上次读取的结果。'
+        : '封禁记录加载失败，请重试。')
       try {
         const res = await getUserBans(buildParams())
         if (!owns()) return false
@@ -400,7 +409,7 @@ export default {
         // 失败时必须保留上一批行并明确报错：把失败渲染成空列表会让运营
         // 以为封禁被清空了 —— 那是最危险的误读（以为没人被封）。
         if (res?.status !== 200 || !Array.isArray(items) || count === null) {
-          listError.value = '封禁记录刷新失败，页面显示的仍是上次读取的结果。'
+          listError.value = readErrorText()
           return false
         }
         rows.value = items.filter(item => item && typeof item === 'object').map(item => ({ ...item }))
@@ -410,7 +419,7 @@ export default {
         listError.value = ''
         return true
       } catch {
-        if (owns()) listError.value = '封禁记录刷新失败，页面显示的仍是上次读取的结果。'
+        if (owns()) listError.value = readErrorText()
         return false
       } finally {
         if (owns()) loading.value = false
@@ -440,7 +449,7 @@ export default {
         return
       }
       appliedFilters.value = {
-        active: filters.active === 'false' ? 'false' : 'true',
+        active: filters.active === 'true' ? 'true' : filters.active === 'false' ? 'false' : '',
         userId,
         keyword: String(filters.keyword || '').trim(),
       }
@@ -623,13 +632,15 @@ export default {
       const rawKw = Array.isArray(route.query?.keyword) ? route.query.keyword[0] : route.query?.keyword
       const kw = String(rawKw || '').trim()
       if (parsedUid && parsedUid > 0) {
-        filters.active = 'all'
+        filters.active = undefined
         filters.userId = String(parsedUid)
-        appliedFilters.value = { active: 'all', userId: parsedUid }
+        appliedFilters.value = { active: '', userId: String(parsedUid), keyword: '' }
       } else if (kw) {
-        filters.active = 'all'
+        filters.active = undefined
         filters.keyword = kw
-        appliedFilters.value = { active: 'all', keyword: kw }
+        appliedFilters.value = { active: '', userId: '', keyword: kw }
+      } else {
+        appliedFilters.value = { active: filters.active || 'true', userId: '', keyword: '' }
       }
       if (canManage()) void loadRows()
     })

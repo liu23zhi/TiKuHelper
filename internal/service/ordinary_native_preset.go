@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -63,21 +64,30 @@ type OrdinaryNativeSettings struct {
 	EnableLocalQuestionCache *bool   `json:"cx.new.study.enableLocalQuestionCache,omitempty"`
 }
 
+func defaultOrdinaryNativePreset() OrdinaryNativePreset {
+	return OrdinaryNativePreset{
+		Schema: OrdinaryNativePresetSchema,
+		Config: OrdinaryNativeConfig{
+			DataDir:  "chaoxing_plus_data",
+			Settings: OrdinaryNativeSettings{Enabled: true, Collapsed: true, Top: 16, Right: 16, Width: 460, Theme: "pink"},
+		},
+	}
+}
+
 func GetOrdinaryNativePreset(db *gorm.DB) (OrdinaryNativePreset, error) {
 	row, exists, err := getSystemSettingByKey(db, ordinaryNativePresetKey)
 	if err != nil {
 		return OrdinaryNativePreset{}, err
 	}
 	if !exists {
-		return OrdinaryNativePreset{
-			Schema: OrdinaryNativePresetSchema,
-			Config: OrdinaryNativeConfig{
-				DataDir:  "chaoxing_plus_data",
-				Settings: OrdinaryNativeSettings{Enabled: true, Collapsed: true, Top: 16, Right: 16, Width: 460, Theme: "pink"},
-			},
-		}, nil
+		return defaultOrdinaryNativePreset(), nil
 	}
-	return parseOrdinaryNativePreset([]byte(row.Value))
+	preset, err := parseOrdinaryNativePreset([]byte(row.Value))
+	if err != nil {
+		logger.SysWarn("普通原生配置预置读取解析失败，已回退默认预置：" + err.Error())
+		return defaultOrdinaryNativePreset(), nil
+	}
+	return preset, nil
 }
 
 func SaveOrdinaryNativePreset(db *gorm.DB, raw []byte) (OrdinaryNativePreset, error) {

@@ -565,11 +565,15 @@ export default {
       const day = String(manualForm.day || '').trim()
       if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) { manualError.value = '归属日期必须是 YYYY-MM-DD'; return }
 
+      const ticket = ++writeVersion
+      const owns = () => canManage() && ticket === writeVersion
       manualSubmitting.value = true
+      let reloadAfter = false
       try {
         const res = await createManualReferralRebate({
           beneficiaryUserId: userId, amount: normalizedAmount, day, remark: manualForm.remark,
         })
+        if (!owns()) return
         if (res?.status !== 200) {
           // 409 = 幂等命中，要明确告诉管理员「这笔已经记过」，不能笼统报失败。
           if (res?.status === 409) {
@@ -584,12 +588,13 @@ export default {
         // 补录会改变钱包与账单，两个列表都要重读，否则界面还是旧数据。
         manualForm.amount = ''
         manualForm.remark = ''
-        await Promise.all([load(), loadGiftRecords()])
+        reloadAfter = true
       } catch (error) {
-        manualError.value = (error && error.message) || '补录失败，请重试'
+        if (owns()) manualError.value = (error && error.message) || '补录失败，请重试'
       } finally {
-        manualSubmitting.value = false
+        if (owns()) manualSubmitting.value = false
       }
+      if (reloadAfter && owns()) await Promise.all([load(), loadGiftRecords()])
     }
 
     // ---- B2：赠送来源与管理员赠金调整 ----
@@ -753,6 +758,7 @@ export default {
     }
 
     const resetGiftFilters = () => {
+      if (!canManage() || giftLoading.value) return
       Object.assign(giftFilters, emptyGiftFilters())
       giftAppliedFilters.value = {}
       giftFilterError.value = ''
@@ -761,6 +767,7 @@ export default {
     }
 
     const onGiftTableChange = (pager) => {
+      if (!canManage() || giftLoading.value) return
       const current = readPositiveInt(pager?.current)
       const size = readPositiveInt(pager?.pageSize)
       if (size && size !== giftPagination.pageSize) {
@@ -1013,17 +1020,43 @@ export default {
       appliedFilters.value = {}
       filterError.value = ''
     }
+    const resetGiftDraft = () => {
+      Object.assign(giftFilters, emptyGiftFilters())
+      giftAppliedFilters.value = {}
+      giftFilterError.value = ''
+    }
+    const clearGiftState = () => {
+      giftRows.value = []
+      giftPagination.current = 1
+      giftPagination.total = 0
+      giftHasLoaded.value = false
+      giftLoading.value = false
+      giftSummaryTotal.value = null
+      giftSummaryBySource.value = []
+      giftFilterError.value = ''
+      clearGiftLoadFailure()
+    }
 
     const retire = () => {
-      readVersion += 1; writeVersion += 1
+      readVersion += 1; writeVersion += 1; giftReadVersion += 1
       pagination.current = 1
+      loading.value = false
+      settling.value = false
+      manualSubmitting.value = false
+      clearGiftState()
     }
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
       retire()
       rows.value = []; total.value = 0; pagination.total = 0; hasLoaded.value = false
       amounts.pending = null; amounts.settled = null; actionWarning.value = ''
+      manualError.value = ''; manualSuccess.value = ''
       resetDraft()
-      if (mounted && canManage()) void load()
+      resetGiftDraft()
+      if (mounted && canManage()) {
+        void load()
+        void loadGiftRecords()
+        void loadGiftSourceOptions()
+      }
     }, { flush: 'sync' })
     watch(() => getCurrentUserLogoutEpoch(), value => {
       if (value === observedLogout) return
@@ -1044,6 +1077,7 @@ export default {
       const parsedUid = readPositiveInt(rawUid)
       if (parsedUid) {
         giftFilters.userId = String(parsedUid)
+        giftAppliedFilters.value = { ...giftFilters }
         filters.inviterUserId = String(parsedUid)
         appliedFilters.value = { inviterUserId: parsedUid }
       }

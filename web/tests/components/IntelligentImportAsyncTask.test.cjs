@@ -253,3 +253,33 @@ test('ASYNC_API pollAsyncTask 单次失败不中止，连续三次才放弃并�
   assert.equal(failing, 3, '连续三次失败后放弃，不许无限重试')
   assert.equal(dead.error, failure)
 })
+
+test('ASYNC_API fetchAsyncTask/listAsyncTasks 使用 single 策略，pollAsyncTask 遇到 401/403/404 立即停止、5xx 连续 3 次停止', async () => {
+  respond = config => ok(config, { message: 'service unavailable' }, 503)
+  await api.fetchAsyncTask('imp-0000000000009')
+  assert.equal(requests.length, 1, 'fetchAsyncTask 503 不应重试放大')
+  assert.equal(requests[0].retryPolicy, 'single')
+
+  requests = []
+  await api.listAsyncTasks({ resource: 'questions' })
+  assert.equal(requests.length, 1, 'listAsyncTasks 503 不应重试放大')
+  assert.equal(requests[0].retryPolicy, 'single')
+
+  for (const status of [401, 403, 404]) {
+    let calls = 0
+    const res = await api.pollAsyncTask('imp-0000000000009', {
+      fetchTask: async () => { calls += 1; return { status, data: { message: 'denied' } } },
+      sleep: async () => {},
+    })
+    assert.equal(calls, 1, `HTTP ${status} 必须立即中止轮询`)
+    assert.equal(res.error?.status, status)
+  }
+
+  let serverErrors = 0
+  const failed503 = await api.pollAsyncTask('imp-0000000000009', {
+    fetchTask: async () => { serverErrors += 1; return { status: 503, data: { message: 'unavailable' } } },
+    sleep: async () => {},
+  })
+  assert.equal(serverErrors, 3, 'HTTP 503 必须连续 3 次后停止，绝不跑满 200 轮')
+  assert.equal(failed503.error?.status, 503)
+})

@@ -9,7 +9,7 @@
     </ConsolePageHeading>
     <a-alert v-if="!canManageConfigs()" type="warning" show-icon class="page-alert" message="当前身份尚未确认或无默认账号配置管理权限，请重新登录管理员账号。" />
     <section v-if="readFailure" class="page-alert" data-search-account-read-feedback>
-      <RequestFailureAlert :key="readFailureContextKey" :failure="readFailure" :message="configsError" :busy="tabLoading" :context-key="readFailureContextKey" :is-current="isCurrentReadFailure" />
+      <RequestFailureAlert :key="readFailureContextKey" :failure="readFailure" :message="configsError" :busy="tabLoading" :retryable="true" :context-key="readFailureContextKey" :is-current="isCurrentReadFailure" @retry="handleSearchAccountConfigs" />
     </section>
     <a-alert v-else-if="configsError" type="error" show-icon class="page-alert" :message="configsError" />
     <a-alert v-if="hasUnsavedChanges" type="warning" show-icon class="page-alert" message="有未保存的更改，离开或刷新前请先保存。" />
@@ -363,6 +363,7 @@ export default defineComponent({
       clearSaveFailure()
       if (ownerDialog) { ownerDialog.failure = ''; ownerDialog.testResult = '' }
       savingAll.value = true
+      let serverError = ''
       try {
         let response
         if (mode === 'create') response = await createSearchAccountConfig(fields)
@@ -373,7 +374,12 @@ export default defineComponent({
           response = await updateSearchAccountConfig(provider, payload, { errorFeedback: 'local' })
         }
         if (!current()) return
-        if (response?.status !== 200) throw new Error()
+        if (response?.status !== 200) {
+          if (response?.status === 400) {
+            serverError = String(response?.data?.message || response?.message || '').trim()
+          }
+          throw new Error(serverError || 'request failed')
+        }
         if (mode === 'probe') {
           const answers = response.data?.answers
           ownerDialog.testResult = Array.isArray(answers) && answers.length ? answers.map(group => group.join(' / ')).join(' · ') : '未找到可用答案'
@@ -383,10 +389,12 @@ export default defineComponent({
         applyRow(provider, mode === 'delete' ? null : response.data)
         message.success(mode === 'delete' ? '已删除自定义渠道' : '渠道保存成功')
         dialog.value = null
-      } catch {
+      } catch (error) {
         if (!current()) return
-        const failure = mode === 'probe' ? '测试失败，请检查请求地址、内网授权及响应格式。'
-          : mode === 'delete' ? '渠道删除失败，请刷新核对。' : '保存渠道失败，当前编辑已保留，请检查参数。'
+        const validationMessage = serverError
+          || (error?.response?.status === 400 ? String(error?.response?.data?.message || '').trim() : '')
+        const failure = validationMessage || (mode === 'probe' ? '测试失败，请检查请求地址、内网授权及响应格式。'
+          : mode === 'delete' ? '渠道删除失败，请刷新核对。' : '保存渠道失败，当前编辑已保留，请检查参数。')
         if (ownerDialog) ownerDialog.failure = failure
         else message.error(failure)
       } finally {

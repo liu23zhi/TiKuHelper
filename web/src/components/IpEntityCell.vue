@@ -103,7 +103,7 @@ export default defineComponent({
 
     const goTo = (path, query) => {
       open.value = false
-      if (router) router.push({ path, query })
+      if (router) Promise.resolve(router.push({ path, query })).catch(() => {})
     }
 
     return {

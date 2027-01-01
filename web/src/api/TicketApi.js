@@ -1,8 +1,29 @@
 import request from "../utils/request";
+import { inheritTransportRequestId } from "../utils/requestHelpers.mjs";
 import { requireTicketResponse } from "../utils/ticketHelpers.mjs";
 
 async function ticketRequest(config) {
   return requireTicketResponse(await request(config));
+}
+
+async function ticketAttachmentRequest(config) {
+  const response = await request(config);
+  const status = Number(response?.status);
+  if (!Number.isFinite(status) || status < 200 || status >= 300) {
+    if (!response?.message && !response?.data?.message) {
+      const fallback = status === 403 ? "图片暂不可见或无权查看"
+        : status === 404 ? "图片不存在或已被移除"
+        : status === 410 ? "图片缓存已过期或已清理"
+        : status >= 500 ? "服务器暂时无法读取该图片，请稍后重试"
+        : "";
+      if (fallback) {
+        const enriched = { ...response, message: fallback };
+        inheritTransportRequestId(enriched, response);
+        return requireTicketResponse(enriched);
+      }
+    }
+  }
+  return requireTicketResponse(response);
 }
 
 export function getTickets(params = {}) {
@@ -120,15 +141,17 @@ export function listTicketAttachments(ticketId) {
   return ticketRequest({
     url: `/api/tickets/${encodeURIComponent(ticketId)}/attachments`,
     method: "get",
+    retryPolicy: "single",
   });
 }
 
 // 用户端读图：敏感图会返回 403 + code=TICKET_ATTACHMENT_HIDDEN（拿不到字节）。
 // 调用方**只在 visible=true 时**才调用它。
 export function getTicketAttachment(attachmentId) {
-  return ticketRequest({
+  return ticketAttachmentRequest({
     url: `/api/ticket-attachments/${encodeURIComponent(attachmentId)}`,
     method: "get",
+    retryPolicy: "single",
     responseType: "blob",
     timeout: 20_000,
   });
@@ -136,11 +159,12 @@ export function getTicketAttachment(attachmentId) {
 
 // 管理端读图：可拉敏感图，服务端会写审计。
 export function getTicketAttachmentAsAdmin(attachmentId) {
-  return ticketRequest({
+  return ticketAttachmentRequest({
     url: `/api/ticket-attachments/${encodeURIComponent(
       attachmentId
     )}/admin`,
     method: "get",
+    retryPolicy: "single",
     responseType: "blob",
     timeout: 20_000,
   });

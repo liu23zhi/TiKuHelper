@@ -66,6 +66,7 @@ import { useRouter } from 'vue-router'
 import { useCurrentUserDisplay, setStoredCurrentUser, clearStoredCurrentUser, isAdminUser, resolveHomePath, getCurrentUserLogoutEpoch, getCurrentSessionRevision } from '../utils/currentUser'
 import { currentUserIdentity } from '../utils/currentUserScope'
 import { checkUserSession } from '../api/TikuComponentApi'
+import { isChunkLoadError } from '../utils/chunkLoadRecovery'
 
 export default {
   name: 'AdapterLayout',
@@ -92,7 +93,7 @@ export default {
     const accountBanned = computed(() => String(currentUser.value?.status || '').toLowerCase() === 'banned')
     const banExpiresText = computed(() => currentUser.value?.banExpiresAt ? new Date(currentUser.value.banExpiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '永久')
     let appealRequest = 0
-    const openBanAppeal = () => router.push({ path: '/tickets', query: { appeal: '1', appealRequest: String(++appealRequest) } })
+    const openBanAppeal = () => Promise.resolve(router.push({ path: '/tickets', query: { appeal: '1', appealRequest: String(++appealRequest) } })).catch(() => {})
 
     // ── SQLite 悬浮警告（task_doc/108:297、109:474/486）──
     //
@@ -149,6 +150,7 @@ export default {
         desktopFocusTicket = null
         mobileOpenFocusOwner = null
         if (mobileCloseFocusTicket) mobileCloseFocusTicket.invalidated = true
+        lastConfirmedSessionCheckAt = 0
       }
     }, { flush: 'sync' })
     const visibleFocusDialog = (ignored) => [...document.querySelectorAll('[role="dialog"], [aria-modal="true"]')].some(dialog => {
@@ -328,13 +330,21 @@ export default {
       })
     }
     let sessionTimer = null, sessionRequest = null, sessionChecksStopped = false
+    let lastConfirmedSessionCheckAt = 0, lastConfirmedSessionRevision = ''
+    const SESSION_EVENT_COOLDOWN_MS = 5_000
     const stopSessionChecks = () => {
       sessionChecksStopped = true
       if (sessionTimer !== null) window.clearInterval(sessionTimer)
       sessionTimer = null
-      window.removeEventListener('focus', checkSession)
-      document.removeEventListener('visibilitychange', checkSession)
+      window.removeEventListener('focus', checkSessionFromEvent)
+      document.removeEventListener('visibilitychange', checkSessionFromEvent)
       sessionRequest?.abort()
+    }
+    const checkSessionFromEvent = () => {
+      const revision = getCurrentSessionRevision()
+      if (lastConfirmedSessionCheckAt > 0 && revision === lastConfirmedSessionRevision
+        && Date.now() - lastConfirmedSessionCheckAt < SESSION_EVENT_COOLDOWN_MS) return
+      void checkSession()
     }
     const checkSession = async () => {
       if (!mounted || sessionChecksStopped || sessionRequest || document.visibilityState === 'hidden' || !currentUser.value) return
@@ -345,12 +355,15 @@ export default {
         const response = await checkUserSession(controller.signal, adminEntry)
         if (!mounted || controller.signal.aborted || revision !== getCurrentSessionRevision()
           || !owner.every((value, index) => value === desktopFocusOwner()[index])) return
-        if (response?.status === 401 || response?.status === 403) {
+        if (response?.status === 401 || (adminEntry && response?.status === 403)) {
           stopSessionChecks()
           if (adminEntry) clearStoredCurrentUser()
           return
         }
+        if (response?.status === 403) return
         if (response?.status !== 200 || typeof response.data?.status !== 'string') return
+        lastConfirmedSessionCheckAt = Date.now()
+        lastConfirmedSessionRevision = revision
         const session = response.data
         if (adminEntry && (!isAdminUser(session) || String(session.id) !== String(currentUser.value.id))) {
           clearStoredCurrentUser()
@@ -378,8 +391,8 @@ export default {
       document.addEventListener('focusin', observeDesktopFocus, true)
       if (currentUser.value) {
         sessionTimer = window.setInterval(checkSession, 30_000)
-        window.addEventListener('focus', checkSession)
-        document.addEventListener('visibilitychange', checkSession)
+        window.addEventListener('focus', checkSessionFromEvent)
+        document.addEventListener('visibilitychange', checkSessionFromEvent)
         void checkSession()
       }
     })
@@ -405,7 +418,12 @@ export default {
         if (!mounted || currentUser.value) return
         drawerVisible.value = false
         drawerRendered.value = false
-        router.replace(previous.adminEntry ? '/admin-login' : '/login').catch(() => {
+        const destination = previous.adminEntry ? '/admin-login' : '/login'
+        Promise.resolve(router.replace(destination)).catch((error) => {
+          if (typeof isChunkLoadError === 'function' && isChunkLoadError(error)) {
+            window.location.replace(destination)
+            return
+          }
           if (mounted && !currentUser.value) message.error('登录状态已失效，暂时无法打开登录页，请刷新重试。')
         })
       })
@@ -420,17 +438,18 @@ export default {
           key: 'admin-access-revoked',
           content: '管理权限已变更，已返回个人工作台；未保存内容已丢弃。',
         })
-        const navigationFailed = () => {
+        const navigationFailed = (error) => {
+          if (typeof isChunkLoadError === 'function' && isChunkLoadError(error)) return
           if (mounted) message.error('权限已变更，暂时无法打开个人工作台，请刷新重试。')
         }
-        router.replace(resolveHomePath(currentUser.value)).then(failure => {
+        Promise.resolve(router.replace(resolveHomePath(currentUser.value))).then(failure => {
           if (failure) navigationFailed()
           else nextTick(() => { if (mounted) focusContent() })
         }).catch(navigationFailed)
       })
     }, { flush: 'post' })
-    if (!currentUser.value) router.push('/login')
-    else if (!isAdmin.value && isAdminOnlyCurrentRoute.value) router.replace(resolveHomePath(currentUser.value))
+    if (!currentUser.value) Promise.resolve(router.push('/login')).catch(() => {})
+    else if (!isAdmin.value && isAdminOnlyCurrentRoute.value) Promise.resolve(router.replace(resolveHomePath(currentUser.value))).catch(() => {})
     return {
       currentUser, isAdmin, accountBanned, banExpiresText, openBanAppeal, router, canAccessRoute, isMobile, siderCollapsed, toggleSider,
       drawerVisible, drawerRendered, mobileMenuButton, contentRoot, navigationDialog,

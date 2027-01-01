@@ -11,6 +11,7 @@ package service
 import (
 	"errors"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -62,6 +63,7 @@ var baselineReservedScriptPrefixes = []string{
 	"js",
 	"img",
 	"fonts",
+	"firmware",
 	"index.html",
 	"theme-init.js",
 	"payload.hta",
@@ -123,6 +125,19 @@ func scriptReservedPrefix(segment string) bool {
 	return scriptReservedPrefixSet[normalized]
 }
 
+// hashedStaticBundlePath matches build-generated hashed JS/CSS assets and
+// source maps under /js/ and /css/ so missing bundles never query the database.
+var hashedStaticBundlePath = regexp.MustCompile(`^/(?:js/[^/]+\.[0-9a-f]{8}\.js|css/[^/]+\.[0-9a-f]{8}\.css)(?:\.map)?$`)
+
+func hasHiddenStaticDotSegment(cleanPath string) bool {
+	for _, seg := range scriptPathSegments(cleanPath) {
+		if strings.HasPrefix(seg, ".") && !strings.EqualFold(seg, ".well-known") {
+			return true
+		}
+	}
+	return false
+}
+
 // IsReservedScriptEntryPath excludes the system namespaces before the public
 // launcher is dispatched. Real static assets take priority in the web router;
 // the historical missing-resource exception still requires a stored grant.
@@ -131,7 +146,15 @@ func IsReservedScriptEntryPath(path string) bool {
 	if err != nil {
 		return false
 	}
+	if hasHiddenStaticDotSegment(cleanPath) {
+		return true
+	}
 	prefix := scriptFirstPathSegment(cleanPath)
+	lowerPrefix := strings.ToLower(prefix)
+	if (lowerPrefix == "js" || lowerPrefix == "css") &&
+		(hashedStaticBundlePath.MatchString(cleanPath) || strings.HasSuffix(strings.ToLower(cleanPath), ".map")) {
+		return true
+	}
 	return scriptReservedPrefix(prefix) && !legacyScriptResourcePrefix(prefix)
 }
 

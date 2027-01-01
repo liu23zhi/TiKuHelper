@@ -145,9 +145,8 @@
           </a-table>
         </ConsoleTableShell>
       </ConsolePanel>
+      <AdminDataTransfer resource="archived_users" title="已归档账号" />
     </template>
-
-    <AdminDataTransfer resource="archived_users" title="已归档账号" />
     <a-modal
       :open="detailOpen"
       title="已归档账号详情"
@@ -303,6 +302,7 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
     let alive = true
     let mounted = false
     let readVersion = 0
+    let writeVersion = 0
     let observedLogout = getCurrentUserLogoutEpoch()
     const mountedLogoutEpoch = observedLogout
 
@@ -554,10 +554,14 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
       if (!canManage() || loading.value || restoring.value) return
       const id = Number(record?.id)
       if (!Number.isInteger(id) || id <= 0) return
+      const ticket = ++writeVersion
+      const owner = currentUserIdentity(currentUser.value)
+      const owns = () => canManage() && ticket === writeVersion && owner === currentUserIdentity(currentUser.value)
       restoring.value = true
       restoreError.value = ''
       try {
         const res = await restoreArchivedUser(id, false)
+        if (!owns()) return
         if (res?.status === 200) {
           message.success('已恢复该账号')
           // force：此刻 restoring 仍是 true，普通 load 会自我拒绝，列表就不会刷新。
@@ -578,10 +582,11 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
         conflictOpen.value = false
         message.error(restoreError.value)
       } catch {
+        if (!owns()) return
         restoreError.value = '恢复账号失败，请稍后重试。'
         message.error(restoreError.value)
       } finally {
-        restoring.value = false
+        if (owns()) restoring.value = false
       }
     }
 
@@ -589,10 +594,14 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
       if (!canManage() || restoring.value) return
       const id = Number(conflict.id)
       if (!Number.isInteger(id) || id <= 0) return
+      const ticket = ++writeVersion
+      const owner = currentUserIdentity(currentUser.value)
+      const owns = () => canManage() && ticket === writeVersion && owner === currentUserIdentity(currentUser.value)
       restoring.value = true
       restoreError.value = ''
       try {
         const res = await restoreArchivedUser(id, true)
+        if (!owns()) return
         if (res?.status === 200) {
           conflictOpen.value = false
           message.success(`已恢复该账号，用户名改为 ${res?.data?.data?.username || conflict.suggestedUsername}`)
@@ -601,9 +610,9 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
         }
         restoreError.value = res?.message || '恢复账号失败，请稍后重试。'
       } catch {
-        restoreError.value = '恢复账号失败，请稍后重试。'
+        if (owns()) restoreError.value = '恢复账号失败，请稍后重试。'
       } finally {
-        restoring.value = false
+        if (owns()) restoring.value = false
       }
     }
 
@@ -632,6 +641,9 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
 
     const resetView = () => {
       readVersion += 1
+      writeVersion += 1
+      loading.value = false
+      restoring.value = false
       rows.value = []
       total.value = 0
       pagination.total = 0
@@ -639,6 +651,8 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
       lastLoadedAt.value = ''
       setDetailOpen(false)
       conflictOpen.value = false
+      conflict.id = null
+      conflict.suggestedUsername = ''
       restoreError.value = ''
       listError.value = ''
       filterError.value = ''
@@ -685,6 +699,7 @@ const conflict = reactive({ id: null, currentUsername: '', occupiedByUserId: nul
       alive = false
       mounted = false
       readVersion += 1
+      writeVersion += 1
       setDetailOpen(false)
     })
 

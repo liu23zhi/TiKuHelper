@@ -26,6 +26,7 @@ function readPositiveId(id) {
 export function getIPSegments(params) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/ip-segments',
     method: 'get',
     params,
@@ -38,6 +39,7 @@ export function lookupIPSegment(ip) {
   if (!value) throw new Error('请输入 IP')
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/ip-segments/lookup',
     method: 'get',
     params: { ip: value },

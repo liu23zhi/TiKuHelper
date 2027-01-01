@@ -46,20 +46,29 @@
           </div>
         </div>
         <p v-else class="empty">尚未上传测试包。</p>
-        <div class="package-upload">
-          <label :for="fileId">浏览器扩展 ZIP 或已签名 CRX</label>
-          <p :id="fileId + '-rule'" class="hint">上传 build-browser.sh 生成的 ZIP 或已签名的 CRX，最大 32 MiB。服务器会用独立测试签名将 ZIP 封装为 CRX3。上传或替换后测试模式自动关闭，需要重新启用。</p>
-          <div class="controls">
-            <input ref="input" :id="fileId" type="file" accept=".zip,.crx" hidden :disabled="!!busy"
-              :aria-describedby="fileId + '-rule'" @change="chooseFile">
-            <a-button :disabled="!!busy" :aria-controls="fileId" :aria-describedby="fileId + '-rule'" @click="input.click()">选择扩展包</a-button>
-            <bdi class="hint" role="status">{{ file?.name || '未选择文件' }}</bdi>
-            <a-button type="primary" :disabled="!!busy || !file" :loading="busy === 'upload'" data-test-upload
-              @click="run('upload', $event)">{{ release ? '替换并停用' : '上传测试包' }}</a-button>
-            <a-button v-if="file" :disabled="!!busy" @click="clearFile">取消选择</a-button>
-          </div>
-        </div>
       </template>
+      <div v-else-if="error && busy !== 'read'" class="package-recovery" data-test-recovery>
+        <p class="hint">未能确认当前测试包状态。可重试读取，或直接上传替换包／删除异常测试包以恢复。</p>
+        <div class="controls">
+          <a-button size="small" data-test-retry-read :disabled="!!busy" @click="run('read')">重试读取</a-button>
+          <a-popconfirm title="删除异常测试包并关闭测试模式？" ok-text="确认删除" cancel-text="取消" :disabled="!!busy || !!file" @confirm="run('delete')">
+            <a-button size="small" danger :disabled="!!busy || !!file" :loading="busy === 'delete'" data-test-recovery-delete>删除异常测试包</a-button>
+          </a-popconfirm>
+        </div>
+      </div>
+      <div v-if="state || (error && busy !== 'read')" class="package-upload">
+        <label :for="fileId">浏览器扩展 ZIP 或已签名 CRX</label>
+        <p :id="fileId + '-rule'" class="hint">上传 build-browser.sh 生成的 ZIP 或已签名的 CRX，最大 32 MiB。服务器会用独立测试签名将 ZIP 封装为 CRX3。上传或替换后测试模式自动关闭，需要重新启用。</p>
+        <div class="controls">
+          <input ref="input" :id="fileId" type="file" accept=".zip,.crx" hidden :disabled="!!busy"
+            :aria-describedby="fileId + '-rule'" @change="chooseFile">
+          <a-button :disabled="!!busy" :aria-controls="fileId" :aria-describedby="fileId + '-rule'" @click="input.click()">选择扩展包</a-button>
+          <bdi class="hint" role="status">{{ file?.name || '未选择文件' }}</bdi>
+          <a-button type="primary" :disabled="!!busy || !file" :loading="busy === 'upload'" data-test-upload
+            @click="run('upload', $event)">{{ release ? '替换并停用' : '上传测试包' }}</a-button>
+          <a-button v-if="file" :disabled="!!busy" @click="clearFile">取消选择</a-button>
+        </div>
+      </div>
     </div>
   </ConsolePanel>
 </template>
@@ -110,9 +119,10 @@ async function run(action, event) {
   if (!current() || !opened.value || busy.value) return
   const keyboardUpload = action === 'upload' && event?.detail === 0 && event.currentTarget === document.activeElement
   const previous = state.value
-  if (action === 'upload' && (!previous || !file.value)) return
-  if (action === 'toggle' && !canToggle.value) return
-  if ((action === 'toggle' || action === 'delete') && (!previous?.release || file.value)) return
+  const recovering = !previous && Boolean(error.value)
+  if (action === 'upload' && ((!previous && !recovering) || !file.value)) return
+  if (action === 'toggle' && (!previous?.release || file.value || !canToggle.value)) return
+  if (action === 'delete' && ((!previous?.release && !recovering) || file.value)) return
   controller = new AbortController()
   const { signal } = controller
   busy.value = action
@@ -183,7 +193,7 @@ async function copy(field) {
 .hint, .empty, .feedback { margin: 0; color: var(--console-muted); font-size: 13px; line-height: 1.7; }
 .empty, .feedback, .test-package .ant-alert { margin-top: 12px; }
 .feedback { color: var(--console-text); }
-.package-details, .package-upload { display: grid; gap: 12px; margin-top: 16px; }
+.package-details, .package-upload, .package-recovery { display: grid; gap: 12px; margin-top: 16px; }
 .package-upload { padding-top: 16px; border-top: 1px solid var(--console-border); }
 .package-upload label { font-weight: 600; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }

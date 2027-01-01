@@ -32,6 +32,7 @@ import request from '../utils/request'
 export function getAdminDevices(params) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/admin/devices',
     method: 'get',
     params,

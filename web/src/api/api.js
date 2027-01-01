@@ -2,9 +2,12 @@ import axios from 'axios'
 import qs from 'qs';
 import { executeWithRetry, toUserRequestError } from '../utils/requestRetry.mjs'
 
+const AUTH_BRIDGE = Symbol.for('tiku.authBridge')
+
 const xmig6Instance = axios.create({
     baseURL: '/sqp/api',
     timeout: 60 * 1000,
+    withCredentials: true,
     validateStatus: function (status) {
         return status >= 200 && status < 600
     }
@@ -37,13 +40,21 @@ const responseInterceptor = response => {
 }
 
 async function requestParser(config) {
+    const bridge = globalThis[AUTH_BRIDGE]
+    const lease = bridge?.captureLease?.()
+    const sessionRevision = bridge?.getSessionRevision?.()
     try {
         const response = await executeWithRetry(attemptConfig => xmig6Instance.request(attemptConfig), config)
+        if (response?.status === 401 || response?.status === 403) {
+            bridge?.handleAuthResponse?.(response, lease, { ...config, errorFeedback: 'local' }, sessionRevision)
+        }
         return responseInterceptor(response)
     } catch (error) {
         // Preserve existing POST unknown-outcome semantics with a safe cause,
         // never the original Axios error/config or an automatic replay.
         throw toUserRequestError(config, parserFailure(error))
+    } finally {
+        lease?.release?.()
     }
 }
 

@@ -87,8 +87,8 @@
 
           <p v-if="programValidation" class="form-error" role="alert">{{ programValidation }}</p>
           <a-space wrap>
-            <a-button type="primary" :loading="savingProgram" :disabled="loading || busy || !!programValidation" @click="saveProgram">保存活动配置</a-button>
-            <a-button :disabled="loading || busy" @click="resetProgramForm">还原</a-button>
+            <a-button type="primary" :loading="savingProgram" :disabled="loading || busy || !programLoaded || !!programValidation" @click="saveProgram">保存活动配置</a-button>
+            <a-button :disabled="loading || busy || !programLoaded" @click="resetProgramForm">还原</a-button>
           </a-space>
         </a-form>
         <a-alert v-if="programSaved" type="success" show-icon class="status-alert" message="活动配置已保存" />
@@ -421,6 +421,15 @@
             </a-form-item>
           </div>
           <p v-if="ruleFormError" class="form-error" role="alert">{{ ruleFormError }}</p>
+          <RequestFailureAlert
+            v-if="ruleDialogFailure"
+            :key="ruleDialogFailureContextKey"
+            :failure="ruleDialogFailure"
+            message="规则保存失败，请核对后重试。"
+            :busy="savingRule"
+            :context-key="ruleDialogFailureContextKey"
+            :is-current="isCurrentRuleDialogFailure"
+          />
         </a-form>
       </a-modal>
 
@@ -476,6 +485,15 @@
         </a-form>
         <p v-if="decisionValidation" class="form-error" role="alert">{{ decisionValidation }}</p>
         <p v-else-if="decisionForm.decision === 'approve'" class="hint">批准后按命中金额发放到赠金；发放记录保留当时规则与政策版本。</p>
+        <RequestFailureAlert
+          v-if="decisionDialogFailure"
+          :key="decisionDialogFailureContextKey"
+          :failure="decisionDialogFailure"
+          message="审核结论提交失败，请核对后重试。"
+          :busy="deciding"
+          :context-key="decisionDialogFailureContextKey"
+          :is-current="isCurrentDecisionDialogFailure"
+        />
       </a-modal>
     </template>
   </div>
@@ -690,6 +708,12 @@ export default {
     const claimsFailure = shallowRef(null)
     const claimsFailureContextKey = ref(0)
     let claimsFailureOwner = () => false
+    const ruleDialogFailure = shallowRef(null)
+    const ruleDialogFailureContextKey = ref(0)
+    let ruleDialogFailureOwner = () => false
+    const decisionDialogFailure = shallowRef(null)
+    const decisionDialogFailureContextKey = ref(0)
+    let decisionDialogFailureOwner = () => false
 
     let alive = true
     let mounted = false
@@ -898,8 +922,6 @@ export default {
       if (amount === null) return '每账号可领金额必须是非负数字'
       const confidence = readNonnegativeNumber(programForm.minAgentConfidence)
       if (confidence === null || confidence > 1) return 'Agent 置信度门槛必须在 0 到 1 之间'
-      const url = String(programForm.storeUrl || '').trim()
-      if (url && !/^https?:\/\//i.test(url)) return '商店条目地址必须以 http:// 或 https:// 开头'
       return ''
     })
     const ruleFormError = computed(() => {
@@ -929,9 +951,13 @@ export default {
     const clearProgramFailure = () => { programFailure.value = null; programWarning.value = ''; programFailureOwner = () => false; programFailureContextKey.value += 1 }
     const clearRulesFailure = () => { rulesFailure.value = null; rulesFailureOwner = () => false; rulesFailureContextKey.value += 1 }
     const clearClaimsFailure = () => { claimsFailure.value = null; claimsFailureOwner = () => false; claimsFailureContextKey.value += 1 }
+    const clearRuleDialogFailure = () => { ruleDialogFailure.value = null; ruleDialogFailureOwner = () => false; ruleDialogFailureContextKey.value += 1 }
+    const clearDecisionDialogFailure = () => { decisionDialogFailure.value = null; decisionDialogFailureOwner = () => false; decisionDialogFailureContextKey.value += 1 }
     const isCurrentProgramFailure = (source, context) => programFailureOwner() && Boolean(source) && source === programFailure.value && context === programFailureContextKey.value
     const isCurrentRulesFailure = (source, context) => rulesFailureOwner() && Boolean(source) && source === rulesFailure.value && context === rulesFailureContextKey.value
     const isCurrentClaimsFailure = (source, context) => claimsFailureOwner() && Boolean(source) && source === claimsFailure.value && context === claimsFailureContextKey.value
+    const isCurrentRuleDialogFailure = (source, context) => ruleDialogFailureOwner() && Boolean(source) && source === ruleDialogFailure.value && context === ruleDialogFailureContextKey.value
+    const isCurrentDecisionDialogFailure = (source, context) => decisionDialogFailureOwner() && Boolean(source) && source === decisionDialogFailure.value && context === decisionDialogFailureContextKey.value
 
     // ── 读取 ────────────────────────────────────────────────────
     function setProgramField(field, value) {
@@ -991,7 +1017,7 @@ export default {
       programLoaded.value = true
     }
     function selectProgramSource(source) {
-      if (!canManage() || loading.value || busy.value || programSource.value === source) return
+      if (!canManage() || loading.value || busy.value || !programLoaded.value || programSource.value === source) return
       programSource.value = source
       programSaved.value = false
       programWarning.value = ''
@@ -1098,7 +1124,7 @@ export default {
 
     // ── 写操作 ──────────────────────────────────────────────────
     const saveProgram = async () => {
-      if (!canManage() || savingProgram.value || programValidation.value) return
+      if (!canManage() || savingProgram.value || !programLoaded.value || programValidation.value) return
       const id = readPositiveInt(loadedProgram.value?.id)
       const ticket = ++writeVersion
       const owns = () => canManage() && ticket === writeVersion
@@ -1158,6 +1184,7 @@ export default {
     }
     const openRuleDialog = record => {
       if (!canManage() || busy.value) return
+      clearRuleDialogFailure()
       ruleDialogKey.value += 1
       editingRuleId.value = readPositiveInt(record?.id) || 0
       Object.assign(ruleForm, emptyRuleForm(), editingRuleId.value ? {
@@ -1176,6 +1203,7 @@ export default {
     }
     const closeRuleDialog = () => {
       if (savingRule.value) return
+      clearRuleDialogFailure()
       ruleDialogOpen.value = false
       editingRuleId.value = 0
       Object.assign(ruleForm, emptyRuleForm())
@@ -1185,8 +1213,9 @@ export default {
       const ticket = ++writeVersion
       const owns = () => canManage() && ticket === writeVersion
       clearRulesFailure()
-      const context = rulesFailureContextKey.value
-      const ownsFailure = () => owns() && context === rulesFailureContextKey.value
+      clearRuleDialogFailure()
+      const context = ruleDialogFailureContextKey.value
+      const ownsFailure = () => owns() && context === ruleDialogFailureContextKey.value
       savingRule.value = true
       ruleWarning.value = ''
       try {
@@ -1209,15 +1238,16 @@ export default {
           : await createReviewRebateRule(payload)
         if (!ownsFailure()) return
         if (res?.status !== 200 && res?.status !== 201) {
-          rulesFailureOwner = ownsFailure; rulesFailure.value = ensureRequestFailure(res); return
+          ruleDialogFailureOwner = ownsFailure; ruleDialogFailure.value = ensureRequestFailure(res); return
         }
+        clearRuleDialogFailure()
         ruleDialogOpen.value = false
         editingRuleId.value = 0
         Object.assign(ruleForm, emptyRuleForm())
         message.success('规则已保存')
         await loadRules()
       } catch (error) {
-        if (ownsFailure()) { rulesFailureOwner = ownsFailure; rulesFailure.value = ensureRequestFailure(error) }
+        if (ownsFailure()) { ruleDialogFailureOwner = ownsFailure; ruleDialogFailure.value = ensureRequestFailure(error) }
       } finally {
         if (owns()) savingRule.value = false
       }
@@ -1280,6 +1310,7 @@ export default {
 
     const openDecisionDialog = (record, decision) => {
       if (!canManage() || busy.value || !isReviewable(record)) return
+      clearDecisionDialogFailure()
       decisionDialogKey.value += 1
       decisionRecord.value = { ...record }
       decisionForm.decision = decision
@@ -1287,6 +1318,7 @@ export default {
       decisionDialogOpen.value = true
     }
     const resetDecisionDialog = () => {
+      clearDecisionDialogFailure()
       decisionDialogOpen.value = false
       decisionRecord.value = {}
       decisionForm.note = ''
@@ -1315,6 +1347,9 @@ export default {
       const owns = () => canManage() && ticket === writeVersion
       // A score/read on another row cannot take ownership of this write.
       clearClaimsFailure()
+      clearDecisionDialogFailure()
+      const context = decisionDialogFailureContextKey.value
+      const ownsFailure = () => owns() && context === decisionDialogFailureContextKey.value
       const decision = decisionForm.decision
       const snapshot = decisionRecord.value.approvalSnapshot
       deciding.value = true
@@ -1329,13 +1364,13 @@ export default {
           return
         }
         if (res?.status !== 200) {
-          claimsFailureOwner = owns; claimsFailure.value = ensureRequestFailure(res); return
+          decisionDialogFailureOwner = ownsFailure; decisionDialogFailure.value = ensureRequestFailure(res); return
         }
         resetDecisionDialog()
         message.success(decision === 'approve' ? '已批准' : '已拒绝')
         await loadClaims()
       } catch (error) {
-        if (owns()) { claimsFailureOwner = owns; claimsFailure.value = ensureRequestFailure(error) }
+        if (ownsFailure()) { decisionDialogFailureOwner = ownsFailure; decisionDialogFailure.value = ensureRequestFailure(error) }
       } finally {
         if (owns()) deciding.value = false
       }
@@ -1409,7 +1444,7 @@ export default {
       ruleWarning.value = ''; decisionWarning.value = ''; scoreWarning.value = ''
       scoringRequests.clear()
       savingProgram.value = false; savingRule.value = false; deciding.value = false
-      clearProgramFailure(); clearRulesFailure(); clearClaimsFailure()
+      clearProgramFailure(); clearRulesFailure(); clearClaimsFailure(); clearRuleDialogFailure(); clearDecisionDialogFailure()
     }
 
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
@@ -1478,6 +1513,8 @@ export default {
       programFailure, programFailureContextKey, isCurrentProgramFailure,
       rulesFailure, rulesFailureContextKey, isCurrentRulesFailure,
       claimsFailure, claimsFailureContextKey, isCurrentClaimsFailure,
+      ruleDialogFailure, ruleDialogFailureContextKey, isCurrentRuleDialogFailure,
+      decisionDialogFailure, decisionDialogFailureContextKey, isCurrentDecisionDialogFailure,
       ruleDialogOpen, ruleDialogKey, editingRuleId, ruleForm, ruleFormError,
       RULE_ACTION, normalizeRuleAction, ruleActionOptions, narrowActions,
       decisionDialogOpen, decisionDialogKey, decisionRecord, decisionForm, decisionValidation,

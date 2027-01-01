@@ -131,7 +131,16 @@
               :disabled="!configLoaded || writing"
             >保存风控通知设置</a-button>
             <a-button :disabled="!canSendTest" @click="sendTest">发送测试消息</a-button>
-            <a-button v-if="!configLoaded && configError" :loading="loadingConfig" @click="loadConfig">重新读取通知配置</a-button>
+            <a-button v-if="!configLoaded && configError" :loading="loadingConfig" :disabled="writing" @click="loadConfig">重新读取通知配置</a-button>
+            <a-popconfirm
+              v-if="!configLoaded && configError"
+              title="将清空已保存的企业微信风控通知配置以恢复可用状态，不影响工单通知配置。确定重置吗？"
+              ok-text="确认重置"
+              cancel-text="取消"
+              @confirm="resetWebhookConfig"
+            >
+              <a-button danger :loading="writing" :disabled="loadingConfig || writing">重置通知配置</a-button>
+            </a-popconfirm>
             <span v-if="configLoaded && !writing" class="config-hint">
               {{ canSendTest ? '测试消息使用已保存的风控通知设置。' : '请先配置并启用风控通知，保存更改后再发送测试消息。' }}
             </span>
@@ -147,7 +156,10 @@
         <template #actions>
           <a-button type="primary" :disabled="!canManage() || rulesLoading || ruleWriting" @click="openCreateRule">新增规则</a-button>
         </template>
-        <p v-if="rulesError" class="filter-error" role="alert">{{ rulesError }}</p>
+        <p v-if="rulesError" class="filter-error" role="alert">
+          {{ rulesError }}
+          <a-button size="small" :loading="rulesLoading" @click="loadRules">重试读取</a-button>
+        </p>
         <p v-if="rulesSuccess" class="config-success" role="status">{{ rulesSuccess }}</p>
         <a-input v-if="section === 'other'" v-model:value="ruleSearch" allow-clear placeholder="筛选规则名称或类型" aria-label="筛选其他规则" class="risk-search" />
         <div v-if="!visibleRules.length" class="field-hint">
@@ -215,7 +227,10 @@
         <RiskWindowSettings v-if="effectiveSharedType === 'offhours_activity'" class="window-settings" :key="ownerKey" :capture-scope="captureRuleScope" />
       </ConsolePanel>
       <ConsolePanel v-if="section === 'shared' && (visibleThresholds.length || thresholdError)" class="risk-threshold-panel" title="此类型的共享阈值">
-        <p v-if="thresholdError" class="filter-error" role="alert">{{ thresholdError }}</p>
+        <p v-if="thresholdError" class="filter-error" role="alert">
+          {{ thresholdError }}
+          <a-button size="small" :loading="thresholdsLoading" @click="loadThresholds">重试读取</a-button>
+        </p>
         <p v-if="thresholdSuccess" class="config-success" role="status">{{ thresholdSuccess }}</p>
         <div v-if="!visibleThresholds.length" class="field-hint">
           {{ thresholdsLoading ? '正在读取阈值…' : '暂无可调阈值' }}
@@ -257,7 +272,10 @@
 
       <ConsolePanel v-if="(section === 'shared' || section === 'global') && (visibleConfigs.length || configItemsError)" class="risk-config-panel"
         :title="section === 'global' ? '全站评估调度' : '此类型的共享配置'">
-        <p v-if="configItemsError" class="filter-error" role="alert">{{ configItemsError }}</p>
+        <p v-if="configItemsError" class="filter-error" role="alert">
+          {{ configItemsError }}
+          <a-button size="small" :loading="configItemsLoading" @click="loadConfigItems">重试读取</a-button>
+        </p>
         <p v-if="configItemsSuccess" class="config-success" role="status">{{ configItemsSuccess }}</p>
         <div v-if="!visibleConfigs.length" class="field-hint">
           {{ configItemsLoading ? '正在读取配置…' : '暂无可调配置' }}
@@ -417,7 +435,11 @@
         </a-form>
 
         <p v-if="filterError" class="filter-error" role="alert">{{ filterError }}</p>
-        <a-alert v-if="alertError" type="error" show-icon :message="alertError" class="status-alert" />
+        <a-alert v-if="alertError" type="error" show-icon :message="alertError" class="status-alert">
+          <template #action>
+            <a-button size="small" :loading="loadingAlerts" @click="loadAlerts">重试读取</a-button>
+          </template>
+        </a-alert>
       </ConsolePanel>
 
       <ConsolePanel v-if="section === 'alerts'" title="告警列表" :description="alertScopeDescription">
@@ -494,7 +516,10 @@
         </a-space>
       </template>
       <a-spin :spinning="loadingDetail">
-        <div v-if="detailError" class="filter-error" role="alert">{{ detailError }}</div>
+        <div v-if="detailError" class="filter-error" role="alert">
+          {{ detailError }}
+          <a-button v-if="detailAlertId" size="small" :loading="loadingDetail" @click="openDetail({ id: detailAlertId })">重试读取</a-button>
+        </div>
         <template v-if="detail">
           <dl class="detail-list">
             <div class="detail-row"><dt>告警 ID</dt><dd>{{ detail.id }}</dd></div>
@@ -615,7 +640,10 @@
             <a-checkbox v-if="rulePolicyRequiresConfirmation" v-model:checked="ruleDraft.responseConfirmed">我已核对范围与期限，确认对后续告警启用此策略</a-checkbox>
           </template>
         </section>
-        <p v-if="rulesError" class="filter-error" role="alert">{{ rulesError }}</p>
+        <p v-if="rulesError" class="filter-error" role="alert">
+          {{ rulesError }}
+          <a-button size="small" :loading="rulesLoading" @click="loadRules">重试读取</a-button>
+        </p>
       </a-form>
     </a-modal>
   </div>
@@ -727,6 +755,7 @@ export default {
 
     // 详情
     const detail = ref(null)
+    const detailAlertId = ref(null)
     const detailVisible = ref(false)
     const loadingDetail = ref(false)
     const detailError = ref('')
@@ -978,6 +1007,7 @@ export default {
       if (!Number.isSafeInteger(id) || id <= 0) return
       const ticket = ++detailReadVersion
       const owns = () => canManage() && ticket === detailReadVersion
+      detailAlertId.value = id
       detailVisible.value = true
       detail.value = null
       detailError.value = ''
@@ -1005,6 +1035,7 @@ export default {
       detailReadVersion += 1
       loadingDetail.value = false
       detailVisible.value = false
+      detailAlertId.value = null
       detail.value = null
       detailError.value = ''
     }
@@ -1354,10 +1385,19 @@ export default {
     // 文本类的「归一化」在后端（as15169 → AS15169、去重、统一分隔符），
     // 前端若自己回填原始输入，界面会显示一个与落库形态不同的值。
     const applyConfigItems = items => {
-      const list = normalizeRiskConfigItems(items)
+      const skippedKeys = []
+      const list = normalizeRiskConfigItems(items, {
+        skipUnknown: true,
+        onUnknown: skipped => {
+          skippedKeys.push(...skipped.map(entry => `${entry.key}(${entry.kind || '空'})`))
+        },
+      })
       configItems.value = list
       for (const key of Object.keys(configItemDraft)) delete configItemDraft[key]
       for (const item of list) configItemDraft[item.key] = item.value
+      if (skippedKeys.length) {
+        configItemsError.value = `以下配置项类型暂不受当前管理页支持，已跳过展示：${skippedKeys.join('、')}`
+      }
     }
 
     const loadConfigItems = async () => {
@@ -1594,6 +1634,30 @@ export default {
       }
     }
 
+    const resetWebhookConfig = async () => {
+      if (!canManage() || writing.value || loadingConfig.value) return
+      const ticket = ++writeVersion
+      const owns = () => canManage() && ticket === writeVersion
+      writing.value = true
+      configError.value = ''
+      configSuccess.value = ''
+      try {
+        const res = await updateRiskWebhookSettings({ enabled: false, clearWebhook: true, mentionedList: [] })
+        if (!owns()) return
+        if (Number(res?.status) !== 200) {
+          configError.value = readRiskMessage(res, '重置风控通知配置失败')
+          return
+        }
+        applySettings(res?.data?.data)
+        configSuccess.value = '风控通知配置已重置（工单通知配置不受影响）'
+        message.success('风控通知配置已重置')
+      } catch (error) {
+        if (owns()) configError.value = readRiskThrownMessage(error, '重置风控通知配置失败')
+      } finally {
+        if (owns()) writing.value = false
+      }
+    }
+
     const sendTest = async () => {
       if (!canManage() || !canSendTest.value) return
       const ticket = ++writeVersion
@@ -1734,12 +1798,12 @@ export default {
       alertFilters, appliedFilters, alertPagination, alertColumns, evidenceColumns,
       ruleOptions, notifiedOptions,
       pushedOnPage, highOnPage, evidenceRows, alertScopeDescription, alertEmptyText,
-      detail, detailVisible, loadingDetail, detailError,
+      detail, detailAlertId, detailVisible, loadingDetail, detailError,
       settings, config, configLoaded, loadingConfig, writing, configError, configSuccess,
       canSendTest, notificationStatus,
       setFilter, reloadAlerts, resetFilters, onTableChange, loadAlerts,
       openDetail, closeDetail,
-      setConfig, toggleConfigEnabled, clearSavedWebhook, keepSavedWebhook, saveSettings, sendTest, loadConfig,
+      setConfig, toggleConfigEnabled, clearSavedWebhook, keepSavedWebhook, saveSettings, resetWebhookConfig, sendTest, loadConfig,
       thresholds, thresholdDraft, thresholdsLoading, thresholdWriting, thresholdError, thresholdSuccess,
       loadThresholds, setThresholdDraft, saveThreshold, resetThreshold, describeThresholdSource,
       rules, rulesLoading, rulesError, rulesSuccess, ruleToggling,

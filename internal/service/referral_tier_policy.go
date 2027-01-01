@@ -7,6 +7,7 @@ import (
 	"math/big"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -89,10 +90,12 @@ func GetReferralAutoRulesWithDB(db *gorm.DB) (ReferralAutoRules, error) {
 		return p, err
 	}
 	if err = json.Unmarshal([]byte(setting.Value), &p); err != nil {
-		return ReferralAutoRules{}, ErrReferralAutoRulesInvalid
+		logger.SysWarn("系统设置 referral_auto_rebate_rules JSON 损坏，读取时已回退为关闭且空规则：" + err.Error())
+		return ReferralAutoRules{Enabled: false, Rules: []ReferralAutoRule{}}, nil
 	}
 	if err = p.validate(); err != nil {
-		return ReferralAutoRules{}, err
+		logger.SysWarn("系统设置 referral_auto_rebate_rules 规则无效，读取时已回退为关闭且空规则：" + err.Error())
+		return ReferralAutoRules{Enabled: false, Rules: []ReferralAutoRule{}}, nil
 	}
 	if p.Rules == nil {
 		p.Rules = []ReferralAutoRule{}

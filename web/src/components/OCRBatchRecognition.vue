@@ -1,7 +1,7 @@
 <template>
   <div v-if="canManage" class="ocr-batch-entry">
     <a-button :onClick="entry.open">批量识别</a-button>
-    <a-modal :open="visible" title="批量识别图片" :width="1050" wrap-class-name="ocr-batch-dialog" :footer="null" :mask-closable="false" :closable="!busy" :onCancel="entry.close">
+    <a-modal :open="visible" title="批量识别图片" :width="1050" wrap-class-name="ocr-batch-dialog" :footer="null" :mask-closable="false" :closable="!busy && !preparing" :onCancel="entry.close">
       <div class="ocr-batch-content">
       <a-alert type="warning" show-icon message="识别按当前 OCR 单价逐张计费，费用扣除当前管理员余额；命中已有缓存也按现有计费规则处理。上传后先查看清单，点击开始才会识别。" />
       <p>TXT：每行一个图片 URL；Markdown 可直接提取文中的图片 URL，最多 50 条、1 MiB。DOCX / DOC：提取内嵌图片并去重，文档最多 10 MiB、50 张，每张最多 5 MiB；旧版二进制 DOC 请先另存为 DOCX。</p>
@@ -78,7 +78,8 @@ export default {
                 if (file.size > 10 * 1024 * 1024) throw new Error('DOCX 文档不能超过 10 MiB')
                 const response = await previewOCRDocument(file)
                 if (!owns()) return
-                if (response?.status !== 200 || !Array.isArray(response.data?.images) || !response.data.images.length || response.data.images.length > 50) throw new Error('文档图片预览无效')
+                if (response?.status !== 200) throw response
+                if (!Array.isArray(response.data?.images) || !response.data.images.length || response.data.images.length > 50) throw new Error('文档图片预览无效')
                 records = response.data.images.map((image, index) => ({ id: index + 1, name: image.name, file: imageFileFromOCRDocument(image), status: 'pending' }))
               } else { throw new Error('请选择 TXT、Markdown 或 Word 文件；旧版 DOC 请先另存为 DOCX') }
               if (owns()) { items.value = records; generation += 1; preparing.value = false; entry.value = makeEntry() }
@@ -99,8 +100,20 @@ export default {
               try {
                 const response = item.file ? await uploadOCRImage(item.file) : await recognizeOCRURL(item.url)
                 if (!owns()) return
+                if (response?.status !== 200) {
+                  const status = Number(response?.status)
+                  const serverMsg = String(response?.message || response?.data?.message || response?.data?.detail || '').trim()
+                  if ([400, 402, 403, 409, 413, 422, 429].includes(status)) {
+                    item.status = 'failed'
+                    item.warning = serverMsg || `请求被拒绝（HTTP ${status}）`
+                    failure.value = ensureRequestFailure(response)
+                    stopRequested.value = true
+                    break
+                  }
+                  throw response
+                }
                 const result = response?.data
-                if (response?.status !== 200 || typeof result?.success !== 'boolean' || !result.requestId) throw new Error('invalid OCR result')
+                if (typeof result?.success !== 'boolean' || !result.requestId) throw response
                 item.requestId = result.requestId
                 item.text = Array.isArray(result.toolResult) ? (result.toolResult.find(value => value?.tool === 'image_ocr')?.text || '') : ''
                 item.warning = [result.billingWarning, result.ocrCacheWarning].filter(Boolean).join(' ')
@@ -122,6 +135,11 @@ export default {
       }
     }
     function extensionError(error) {
+      const status = Number(error?.status ?? error?.response?.status)
+      if ([400, 402, 403, 409, 413, 422, 429].includes(status)) {
+        const serverMsg = String(error?.message || error?.data?.message || error?.response?.data?.message || '').trim()
+        if (serverMsg) return serverMsg
+      }
       // 本地解析器的固定提示可展示；服务端或网络错误统一由失败组件呈现。
       const text = error instanceof Error ? error.message : ''
       return /^(TXT|DOCX|第 \d+ 行|单次最多|请选择|文档图片|文档中|无法读取 TXT)/.test(text) ? text : '无法读取文件，请核对格式或重试预览。'

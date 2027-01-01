@@ -639,8 +639,11 @@ export default {
         cancelButtonText: '取消',
       })
       if (!result.isConfirmed || !canManage()) return false
-      await runWrite(() => unbindAdminDevice(record.id), '已解绑该设备')
-      return loadRows()
+      const res = await runWrite(() => unbindAdminDevice(record.id), '已解绑该设备')
+      if (res && typeof res.status === 'number' && res.status >= 200 && res.status < 300) {
+        return loadRows()
+      }
+      return false
     }
 
     const confirmDelete = async record => {
@@ -648,8 +651,11 @@ export default {
       const context = writeVersion
       const result = await Swal.fire({ title: '删除这条设备记录？', text: '仅清理已移除设备的历史展示，不会停用设备或删除安全审计。', icon: 'warning', showCancelButton: true, confirmButtonText: '删除记录', cancelButtonText: '取消' })
       if (!result.isConfirmed || !canManage() || context !== writeVersion) return false
-      await runWrite(() => deleteAdminDevice(record.id), '已删除设备历史记录')
-      return loadRows()
+      const res = await runWrite(() => deleteAdminDevice(record.id), '已删除设备历史记录')
+      if (res && typeof res.status === 'number' && res.status >= 200 && res.status < 300) {
+        return loadRows()
+      }
+      return false
     }
 
     const openBanModal = record => {

@@ -5,7 +5,7 @@
       <a-button data-transfer-refresh :loading="listLoading" :onClick="entry.refresh">刷新任务列表</a-button>
     </a-space></div>
     <p>提交后可关闭弹窗，任务记录会保留在下方；结果文件保留 1 小时。</p>
-    <RequestFailureAlert v-if="failure" :failure="failure" message="数据任务未完成，请刷新任务列表核对，勿重复提交。" />
+    <RequestFailureAlert v-if="failure && !visible" :failure="failure" message="数据任务未完成，请刷新任务列表核对，勿重复提交。" />
     <p v-if="notice" role="alert">{{ notice }}</p>
     <div class="transfer-history-scroll"><table class="transfer-history" :aria-label="`${title}任务列表`">
       <thead><tr><th>提交时间</th><th>任务</th><th>状态</th><th>脱敏</th><th>结果</th></tr></thead><tbody>
@@ -23,6 +23,7 @@
     <a-pagination v-if="total > pageSize" :current="page" :page-size="pageSize" :total="total" :show-size-changer="false" :onChange="entry.page" />
     <a-modal :open="visible" :title="`${title}${importable ? '导入 / 导出' : '导出'}`" :footer="null" :mask-closable="false" :onCancel="entry.close">
       <p>导出全部记录，最多 {{ resource === 'sensitive_images' ? '1000' : '10 万' }} 条。{{ resource === 'sensitive_images' ? '脱敏导出只含检测记录，不读取或包含原图；仅在需要原图备份时取消脱敏。' : '默认脱敏；回灌备份前请取消脱敏。' }}</p>
+      <RequestFailureAlert v-if="failure" :failure="failure" message="数据任务未完成，请刷新任务列表核对，勿重复提交。" />
       <a-space wrap>
         <a-select :value="format" :options="formatOptions" :disabled="busy" :onChange="entry.format" aria-label="导出格式" style="width: 120px" />
         <a-checkbox :checked="masked" :disabled="busy" :onChange="entry.masked">脱敏</a-checkbox>
@@ -80,7 +81,9 @@ export default {
       }
       function schedule() {
         stopPolling()
-        if (owns() && tasks.value.some(row => ['pending', 'running'].includes(row.status))) timer = setTimeout(() => { if (owns()) void refresh() }, 1500)
+        if (!owns() || !tasks.value.some(row => ['pending', 'running'].includes(row.status))) return
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        timer = setTimeout(() => { if (owns()) void refresh() }, 1500)
       }
       async function refresh() {
         if (!owns()) return
@@ -150,7 +153,19 @@ export default {
       // The task list remains accessible by explicit refresh after recovery.
       if (canManage.value && !(currentUser.value?.adminEntry && ['blacklist', 'whitelist', 'user_bans', 'devices'].includes(props.resource))) void entry.value.refresh()
     }, { immediate: true, flush: 'sync' })
-    onBeforeUnmount(() => { alive = false; generation += 1; stopPolling() })
+    function onVisibilityChange() {
+      if (!alive || typeof document === 'undefined') return
+      if (document.visibilityState === 'hidden') {
+        stopPolling()
+      } else if (tasks.value.some(row => ['pending', 'running'].includes(row.status)) && !listLoading.value) {
+        void entry.value?.refresh?.()
+      }
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
+    onBeforeUnmount(() => {
+      alive = false; generation += 1; stopPolling()
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+    })
     return { canManage, renderKey, format, masked, visible, busy, task, tasks, failure, notice, entry, formatOptions, templateFormat,
       downloadUrl, errorReportUrl, describeTask, listLoading, listLoaded, downloading, page, total, pageSize,
       expired, canDownload, taskErrorReportUrl, formatTime: formatTransferSubmittedAt }

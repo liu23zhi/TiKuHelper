@@ -44,7 +44,7 @@
       :onClose="pageEntry.bind(clearError)"
     />
     <section v-if="actionFailures.detailRead.state.failure" data-ticket-detail-read-feedback>
-      <RequestFailureAlert :key="actionFailures.detailRead.state.context" :failure="actionFailures.detailRead.state.failure" :message="actionFailures.detailRead.state.message" :context-key="actionFailures.detailRead.state.context" :is-current="actionFailures.detailRead.isCurrent" closable :onClose="actionFailures.detailRead.close" />
+      <RequestFailureAlert :key="actionFailures.detailRead.state.context" :failure="actionFailures.detailRead.state.failure" :message="actionFailures.detailRead.state.message" :retryable="Boolean(route.params.id)" :busy="detailLoading" :context-key="actionFailures.detailRead.state.context" :is-current="actionFailures.detailRead.isCurrent" closable :onClose="actionFailures.detailRead.close" @retry="retryDetailRead" />
     </section>
     <a-alert v-if="canManage() && !configLoaded && !configLoading" type="warning" show-icon message="提醒设置尚未确认，请刷新后重试；未确认前不会保存或发送测试。" />
     <!-- 通知设置收进弹窗（2026-11-18）：它是**配置**不是列表内容，
@@ -63,6 +63,17 @@
       <p class="config-modal-lead">
         提醒以异步队列发送，保存后可发送测试消息。Webhook 地址不会回显完整内容。
       </p>
+      <a-alert
+        v-if="!configLoaded"
+        type="warning"
+        show-icon
+        class="notification-alert"
+        :message="configLoading ? '正在读取提醒设置…' : '提醒设置尚未读取成功，请重试读取后再保存或测试。'"
+      >
+        <template v-if="!configLoading" #action>
+          <a-button size="small" :loading="configLoading" :onClick="notificationEntry.bind(loadNotificationConfig)">重试读取</a-button>
+        </template>
+      </a-alert>
       <section v-if="actionFailures.configSave.state.failure" data-ticket-config-save-feedback>
       <RequestFailureAlert :key="actionFailures.configSave.state.context" :failure="actionFailures.configSave.state.failure" :message="actionFailures.configSave.state.message" :context-key="actionFailures.configSave.state.context" :is-current="actionFailures.configSave.isCurrent" :busy="configSaving" closable :onClose="actionFailures.configSave.close" />
     </section>
@@ -473,6 +484,10 @@
                   <a-input :value="draft.refundPhoneSmsCode" autocomplete="one-time-code" inputmode="numeric" :maxlength="6" aria-label="退款手机验证码" :disabled="createLoading" @update:value="draft.refundPhoneSmsCode = $event" />
                   <a-button :loading="refundSmsBusy" :disabled="createLoading || refundSmsCooldown > 0" @click="sendRefundSms">{{ refundSmsCooldown > 0 ? `${refundSmsCooldown} 秒后重发` : '发送验证码' }}</a-button>
                 </template>
+                <span v-else-if="refundPhoneStatus.error" class="ticket-refund-phone__missing" role="alert">
+                  {{ refundPhoneStatus.errorMessage || '无法确认手机号验证状态，请重试' }}
+                  <button type="button" class="ticket-refund-retry" :disabled="createLoading || refundPhoneStatus.loading" @click="loadRefundPhoneStatus">重试</button>
+                </span>
                 <span v-else class="ticket-refund-phone__missing">
                   {{ refundPhoneStatus.loaded ? '当前账号未绑定可验证的手机号，或短信服务未启用，可继续申请人工退款。' : '正在确认手机号验证是否可用…' }}
                 </span>
@@ -880,6 +895,7 @@ import {
   useId,
   watch,
 } from "vue";
+import { defineResilientAsyncComponent } from "@/utils/chunkLoadRecovery";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import Swal from 'sweetalert2';
@@ -981,12 +997,15 @@ const detailStatusId = `tickets-${useId()}-detail-status`;
 // 避免列表与面板对同一状态给出不同说法。
 // 退款操作区（详情内）。原名 TicketRefundPanel 是「整套退款工作台」，
 // 2026-11-18 重构后只保留「单张工单的退款动作」，故改名以示职责收窄。
-const TicketRefundActions = defineAsyncComponent(() => import("./TicketRefundActions.vue"));
-const AccountAppealVerification = defineAsyncComponent(() => import("./AccountAppealVerification.vue"));
-const UserAccountSummary = defineAsyncComponent(() => import("../../components/UserAccountSummary.vue"));
-const TicketAccountActions = defineAsyncComponent(() => import("./TicketAccountActions.vue"));
+const createResilientAsyncComponent = typeof defineResilientAsyncComponent === "function"
+  ? defineResilientAsyncComponent
+  : defineAsyncComponent;
+const TicketRefundActions = createResilientAsyncComponent(() => import("./TicketRefundActions.vue"));
+const AccountAppealVerification = createResilientAsyncComponent(() => import("./AccountAppealVerification.vue"));
+const UserAccountSummary = createResilientAsyncComponent(() => import("../../components/UserAccountSummary.vue"));
+const TicketAccountActions = createResilientAsyncComponent(() => import("./TicketAccountActions.vue"));
 // 注销引导 / 自助注销：与工单向导的「注销申请」分支、个人中心入口共用同一组件。
-const ClosureGuide = defineAsyncComponent(() => import("./ClosureGuide.vue"));
+const ClosureGuide = createResilientAsyncComponent(() => import("./ClosureGuide.vue"));
 const { currentUser } = useCurrentUserDisplay();
 const notificationConfigVisible = ref(false);
 let authorizedLogoutEpoch = getCurrentUserLogoutEpoch(), seenLogoutEpoch = authorizedLogoutEpoch, loggedOutRevision = "";
@@ -1460,17 +1479,31 @@ function selectRefundMethod(method) {
   refundOrdersVisible.value = false;
   if (method === REFUND_METHOD_MANUAL) { void loadRefundPhoneStatus() }
 }
-const refundPhoneStatus = reactive({ required: false, phoneMasked: '', loaded: false })
+const refundPhoneStatus = reactive({ required: false, phoneMasked: '', loaded: false, loading: false, error: false, errorMessage: '' })
 const refundSmsBusy = ref(false), refundSmsCooldown = ref(0)
-let refundSmsTimer = null
+let refundSmsTimer = null, refundPhoneVersion = 0
 async function loadRefundPhoneStatus() {
-  const owns = captureCreate()
+  if (refundPhoneStatus.loading) return
+  const createOwns = captureCreate(), version = ++refundPhoneVersion
+  const owns = () => createOwns() && version === refundPhoneVersion
   refundPhoneStatus.loaded = false
+  refundPhoneStatus.loading = true
+  refundPhoneStatus.error = false
+  refundPhoneStatus.errorMessage = ''
   try {
     const response = await getRefundPhoneVerification()
     if (typeof response?.data?.required !== "boolean") throw new Error("手机号验证状态无效，请重试");
-    if (owns()) Object.assign(refundPhoneStatus, response.data, { loaded: true })
-  } catch (error) { if (owns()) message.error(responseMessage(error, '无法确认手机号验证状态，请重新选择人工退款')) }
+    if (owns()) Object.assign(refundPhoneStatus, response.data, { loaded: true, error: false, errorMessage: '' })
+  } catch (error) {
+    if (owns()) {
+      const errText = responseMessage(error, '无法确认手机号验证状态，请重试')
+      refundPhoneStatus.error = true
+      refundPhoneStatus.errorMessage = errText
+      message.error(errText)
+    }
+  } finally {
+    if (owns()) refundPhoneStatus.loading = false
+  }
 }
 async function sendRefundSms() {
   if (refundSmsBusy.value || refundSmsCooldown.value > 0 || !refundPhoneStatus.required) return
@@ -1513,7 +1546,8 @@ function onAgreementSigned(attachmentId, signedAt) {
 function resetRefundDraft() {
   resetAgreement(); agreementLoading.value = false; refundOrdersVisible.value = false
   draft.refundMethod = ''; draft.refundAllocations = []; draft.refundOrderIds = []; draft.refundPhoneSmsCode = ''
-  Object.assign(refundPhoneStatus, { required: false, phoneMasked: '', loaded: false })
+  refundPhoneVersion += 1
+  Object.assign(refundPhoneStatus, { required: false, phoneMasked: '', loaded: false, loading: false, error: false, errorMessage: '' })
   refundSmsBusy.value = false; refundSmsCooldown.value = 0
   clearInterval(refundSmsTimer); refundSmsTimer = null
   refundSummaryVersion += 1; refundAvailableCents.value = refundBalanceCents.value = refundNonRefundableCents.value = null;
@@ -1959,6 +1993,10 @@ async function uploadImages(fileList, ticketId, target) {
   if (uploadBusy.value) return;
   const files = Array.from(fileList || []);
   if (!files.length) return;
+  const baseOwns = target === "reply" ? captureDetail() : captureCreate();
+  const expectedTicketId = target === "reply" ? detailTicket.value?.id : null;
+  const owns = () => baseOwns() && (target !== "reply" || detailTicket.value?.id === expectedTicketId);
+  if (!owns()) return;
   const current = target === "reply" ? replyAttachments.value : draftAttachments.value;
   const remaining = TICKET_ATTACHMENT_MAX_PER_MESSAGE - current.length;
   if (remaining <= 0) {
@@ -1968,9 +2006,11 @@ async function uploadImages(fileList, ticketId, target) {
   uploadBusy.value = true;
   try {
     for (const file of files.slice(0, remaining)) {
+      if (!owns()) return;
       const invalid = validateTicketAttachmentFile(file);
       if (invalid) { message.warning(`${file.name || "图片"}：${invalid}`); continue; }
       const response = await uploadTicketAttachment(file, ticketId);
+      if (!owns()) return;
       const created = response?.data?.data;
       if (!created || !Number.isInteger(Number(created.id))) {
         message.error("图片上传返回格式异常");
@@ -1980,9 +2020,9 @@ async function uploadImages(fileList, ticketId, target) {
       else draftAttachments.value = [...draftAttachments.value, created];
     }
   } catch (error) {
-    message.error(responseMessage(error, "图片上传失败"));
+    if (owns()) message.error(responseMessage(error, "图片上传失败"));
   } finally {
-    uploadBusy.value = false;
+    if (owns()) uploadBusy.value = false;
   }
 }
 
@@ -2013,10 +2053,11 @@ function removeDraftImage(id) {
 // refreshAttachments 在「回复返回体里没有 attachments」时补齐一次列表。
 // 失败静默：图片是附属信息，不该打断回复成功的提示。
 async function refreshAttachments(ticketId) {
+  const owns = captureDetail();
   try {
     const response = await listTicketAttachments(ticketId);
     const rows = response?.data?.data;
-    if (Array.isArray(rows) && detailTicket.value?.id === ticketId) attachments.value = rows;
+    if (owns() && Array.isArray(rows) && detailTicket.value?.id === ticketId) attachments.value = rows;
   } catch { /* 静默降级 */ }
 }
 function openDetail(id, event) {
@@ -2067,6 +2108,10 @@ function onAccountActionUpdated(receipt) {
 function reloadDetail() {
   const id = detailTicket.value?.id;
   if (id) loadDetail(id);
+}
+function retryDetailRead() {
+  const id = route.params.id;
+  if (id && canUseTickets() && !detailLoading.value) loadDetail(String(id));
 }
 async function loadDetail(id) {
   if (!canUseTickets()) return;

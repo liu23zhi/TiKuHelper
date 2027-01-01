@@ -15,6 +15,7 @@ import (
 	"github.com/itihey/tikuAdapter/internal/entity"
 	internalsearch "github.com/itihey/tikuAdapter/internal/search"
 	"github.com/itihey/tikuAdapter/internal/uapi"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"github.com/itihey/tikuAdapter/pkg/util"
 	"gorm.io/gorm"
 )
@@ -815,7 +816,8 @@ func unmarshalAISearchManualModels(raw string) ([]string, error) {
 	}
 	var models []string
 	if err := json.Unmarshal([]byte(trimmed), &models); err != nil {
-		return nil, err
+		logger.SysWarn("AI 搜索手工模型列表 JSON 损坏，已按空列表处理：" + err.Error())
+		return []string{}, nil
 	}
 	return normalizeAISearchManualModels(models), nil
 }

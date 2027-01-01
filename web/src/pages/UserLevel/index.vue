@@ -40,8 +40,8 @@
       <!-- ───────────── 等级定义 ───────────── -->
       <ConsolePanel title="等级定义" description="排序号决定高低（必须唯一；0 保留给「无等级」）。两个门槛同时满足才算达到该级。设备上限直接用于客户端设备准入，0 表示该等级不限设备数。">
         <template #actions>
-          <a-button type="primary" :disabled="!hasLoaded || busy()" @click="openCreate">新增等级</a-button>
-          <a-button :loading="reevaluating" :disabled="!hasLoaded || busy() || rebuildDone" @click="runReevaluate(false)">预览本批等级重评</a-button>
+          <a-button type="primary" :disabled="!levelsLoaded || busy()" @click="openCreate">新增等级</a-button>
+          <a-button :loading="reevaluating" :disabled="!levelsLoaded || busy() || rebuildDone" @click="runReevaluate(false)">预览本批等级重评</a-button>
         </template>
 
         <p>历史等级不会在启动时批量重写。按用户编号分页核对，每批最多 100 人；已确认重评后，设备上限随新等级生效，个人覆盖值不变。</p>
@@ -92,7 +92,7 @@
             </template>
           </template>
           <template #emptyText>
-            <a-empty v-if="hasLoaded && !loading && levels.length === 0" description="还没有等级。新增一个「基础会员」（排序号 1、两个门槛都填 0）作为兜底级。" />
+            <a-empty v-if="levelsLoaded && !loading && levels.length === 0" description="还没有等级。新增一个「基础会员」（排序号 1、两个门槛都填 0）作为兜底级。" />
           </template>
         </a-table>
       </ConsolePanel>
@@ -105,14 +105,14 @@
         </template>
 
         <a-alert
-          v-if="hasLoaded && tierSource === 'unavailable'"
+          v-if="tiersLoaded && tierSource === 'unavailable'"
           type="warning"
           show-icon
           class="tier-source-alert"
           message="充值赠送档位配置当前不可用，系统不会发放赠金。请确认服务端已完成数据库迁移后再配置档位。"
         />
         <a-alert
-          v-else-if="tierSource === 'empty'"
+          v-else-if="tiersLoaded && tierSource === 'empty'"
           type="warning"
           show-icon
           class="tier-source-alert"
@@ -167,7 +167,7 @@
             </template>
           </template>
           <template #emptyText>
-            <a-empty v-if="hasLoaded && tierSource !== 'unavailable' && tierRows.length === 0" description="没有配置任何档位，保存后不会发放充值赠送。" />
+            <a-empty v-if="tiersLoaded && tierSource !== 'unavailable' && tierRows.length === 0" description="没有配置任何档位，保存后不会发放充值赠送。" />
           </template>
         </a-table>
 
@@ -237,7 +237,7 @@
         </div>
 
         <a-alert
-          v-if="hasLoaded && !hasEnabledDraftTiers"
+          v-if="tiersLoaded && !hasEnabledDraftTiers"
           type="info"
           show-icon
           class="tier-source-alert"
@@ -490,7 +490,9 @@ export default {
     const rebuildCursor=ref(0), rebuildPreview=shallowRef(null), rebuildReason=ref(''), rebuildDone=ref(false)
     const savingTiers = ref(false)
     const savingQuickAmounts = ref(false)
-    const hasLoaded = ref(false)
+    const levelsLoaded = ref(false)
+    const tiersLoaded = ref(false)
+    const hasLoaded = computed(() => levelsLoaded.value || tiersLoaded.value)
     const actionWarning = ref('')
     const actionNotice = ref('')
 
@@ -537,8 +539,8 @@ export default {
     const canManage = () => alive && route.path === mountedPath
       && getCurrentUserLogoutEpoch() === mountedLogoutEpoch && validAdmin()
     const busy = () => loading.value || mutating.value || reevaluating.value
-    const canEditTiers = () => canManage() && hasLoaded.value && tierSource.value !== 'unavailable' && !busy()
-    const canEditQuickAmounts = () => canManage() && hasLoaded.value && !busy()
+    const canEditTiers = () => canManage() && tiersLoaded.value && tierSource.value !== 'unavailable' && !busy()
+    const canEditQuickAmounts = () => canManage() && tiersLoaded.value && !busy()
     const maxQuickAmounts = MAX_RECHARGE_QUICK_AMOUNTS
     const maxQuickAmountValue = MAX_RECHARGE_QUICK_AMOUNT_VALUE
     const maxQuickBadgeTextLength = MAX_RECHARGE_QUICK_BADGE_TEXT_LENGTH
@@ -739,20 +741,42 @@ export default {
       actionWarning.value = ''
       if (!levelsOnly) actionNotice.value = ''
       try {
-        const [levelRes, tierRes] = await Promise.all([getUserLevels(), levelsOnly ? null : getRechargePromotionTiers()])
+        const [levelSettled, tierSettled] = await Promise.allSettled([
+          getUserLevels(),
+          levelsOnly ? Promise.resolve(null) : getRechargePromotionTiers(),
+        ])
         if (!current()) return
-        const list = checkedData(levelRes, body => Array.isArray(body?.data) && body.data.every(isLevel))
+        const warnings = []
+        if (levelSettled.status === 'fulfilled') {
+          try {
+            const list = checkedData(levelSettled.value, body => Array.isArray(body?.data) && body.data.every(isLevel))
+            levels.value = list.data
+            levelsLoaded.value = true
+          } catch (error) {
+            warnings.push(readErrorMessage(error, levelsOnly ? '刷新等级失败' : '加载等级失败'))
+          }
+        } else {
+          warnings.push(readErrorMessage(levelSettled.reason, levelsOnly ? '刷新等级失败' : '加载等级失败'))
+        }
         // 保存等级只刷新等级列表，避免覆盖尚未保存的充值档位与快捷金额。
         if (!levelsOnly) {
-          const tiers = checkedData(tierRes, isTierList)
-          tierSource.value = tiers.source
-          tierRows.value = tiers.rows.map(decodeTierRow)
-          if (tiers.quickAmounts && typeof tiers.quickAmounts === 'object') {
-            applyQuickConfig(tiers.quickAmounts)
+          if (tierSettled.status === 'fulfilled') {
+            try {
+              const tiers = checkedData(tierSettled.value, isTierList)
+              tierSource.value = tiers.source
+              tierRows.value = tiers.rows.map(decodeTierRow)
+              if (tiers.quickAmounts && typeof tiers.quickAmounts === 'object') {
+                applyQuickConfig(tiers.quickAmounts)
+              }
+              tiersLoaded.value = true
+            } catch (error) {
+              warnings.push(readErrorMessage(error, '加载充值档位失败'))
+            }
+          } else {
+            warnings.push(readErrorMessage(tierSettled.reason, '加载充值档位失败'))
           }
         }
-        levels.value = list.data
-        hasLoaded.value = true
+        if (warnings.length) actionWarning.value = warnings.join('；')
       } catch (error) {
         if (current()) actionWarning.value = readErrorMessage(error, levelsOnly ? '刷新等级失败' : '加载等级与档位失败')
       } finally {
@@ -766,7 +790,7 @@ export default {
     }
 
     function openCreate() {
-      if (!canManage() || busy() || !hasLoaded.value) return
+      if (!canManage() || busy() || !levelsLoaded.value) return
       // 新等级的排序号默认排在现有最高级之后（管理员最常做的就是这个）。
       const maxRank = levels.value.reduce((max, level) => Math.max(max, Number(level.rank) || 0), 0)
       Object.assign(editor, emptyEditor(), { open: true, rank: maxRank + 1 })
@@ -836,7 +860,7 @@ export default {
       try {
         const result = await deleteUserLevel(record.id)
         if (!current()) return
-        checkedData(result, body => body?.message === '已删除')
+        checkedData(result, body => body === null || body === undefined || (typeof body === 'object' && !Array.isArray(body)))
         actionNotice.value = `等级「${record.name}」已删除`
         await load(true)
       } catch (error) {
@@ -854,7 +878,7 @@ export default {
     }
 
     async function runReevaluate(apply = false) {
-      if (!canManage() || busy() || !hasLoaded.value || rebuildDone.value) return
+      if (!canManage() || busy() || !levelsLoaded.value || rebuildDone.value) return
       if (apply && (!rebuildPreview.value?.examined || !rebuildReason.value.trim())) return
       const current = captureOwner()
       reevaluating.value = true
@@ -964,7 +988,8 @@ export default {
       generation++
       loading.value = mutating.value = savingTiers.value = savingQuickAmounts.value = reevaluating.value = false
       actionNotice.value = actionWarning.value = ''
-      hasLoaded.value = false
+      levelsLoaded.value = false
+      tiersLoaded.value = false
       levels.value = []
       tierRows.value = []
       tierSource.value = 'unavailable'
@@ -977,7 +1002,7 @@ export default {
     onBeforeUnmount(() => { alive = false })
 
     return {
-      rebuildPreview, rebuildReason, rebuildDone, restartRebuild, loading, mutating, reevaluating, savingTiers, savingQuickAmounts, hasLoaded,
+      rebuildPreview, rebuildReason, rebuildDone, restartRebuild, loading, mutating, reevaluating, savingTiers, savingQuickAmounts, levelsLoaded, tiersLoaded, hasLoaded,
       actionWarning, actionNotice,
       levels, tierRows, tierSource,
       quickShowBonusBadge, quickBadgeDisplayMode, quickRows, quickError, quickNotice,

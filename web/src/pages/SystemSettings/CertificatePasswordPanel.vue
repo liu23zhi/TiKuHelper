@@ -4,7 +4,11 @@
     description="网关扫描加密的 PFX / 私钥文件时，按下列候选密码依次尝试。密码明文保存在数据库中，页面只显示数量和更新时间。"
     class="settings-section"
   >
-    <a-alert v-if="error" type="error" show-icon :message="error" />
+    <a-alert v-if="error" type="error" show-icon :message="error">
+      <template #action>
+        <a-button size="small" :loading="loading" :disabled="disabled || loading || saving" @click="loadState">重试读取</a-button>
+      </template>
+    </a-alert>
     <a-form layout="vertical">
       <a-form-item label="候选密码（每行一条）" :html-for="fieldId">
         <a-textarea
@@ -51,6 +55,7 @@ const saving = ref(false)
 const error = ref('')
 const fieldId = `gateway-certificate-passwords-${useId()}`
 let active = true
+let readVersion = 0
 
 function formatTime(value) {
   const date = new Date(value)
@@ -59,21 +64,22 @@ function formatTime(value) {
 }
 
 async function loadState() {
-  if (props.disabled) return
+  if (props.disabled || loading.value) return
+  const ticket = ++readVersion
   loading.value = true
   error.value = ''
   try {
     const response = await getGatewayCertificatePasswordState({ errorFeedback: 'local' })
-    if (!active) return
+    if (!active || ticket !== readVersion) return
     if (response?.status !== 200) throw new Error(response?.data?.message || '读取证书密码候选失败')
     count.value = Number(response.data?.count || 0)
     updatedAt.value = String(response.data?.updatedAt || '')
     // The server deliberately never returns the old plaintext values.
     draft.value = ''
   } catch (err) {
-    if (active) error.value = err?.response?.data?.message || err?.message || '读取证书密码候选失败'
+    if (active && ticket === readVersion) error.value = err?.response?.data?.message || err?.message || '读取证书密码候选失败'
   } finally {
-    if (active) loading.value = false
+    if (active && ticket === readVersion) loading.value = false
   }
 }
 

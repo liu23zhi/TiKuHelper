@@ -473,7 +473,7 @@ export default defineComponent({
 
     const navigate = (path, query) => {
       closeEntityInspector()
-      if (router) router.push({ path, query })
+      if (router) Promise.resolve(router.push({ path, query })).catch(() => {})
     }
 
     return {

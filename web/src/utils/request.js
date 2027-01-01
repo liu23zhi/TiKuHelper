@@ -29,6 +29,9 @@ const responseInterceptor = (response, lease, config, sessionRevision) => {
       }
       // Deliver the original payload/diagnostic ID, but never affect a later login.
       if (!lease.isCurrent() || sessionRevision !== getCurrentSessionRevision()) break
+      // Anonymous requests (no stored logged-in user when dispatched) must not
+      // trigger forced logout/reload on 401 — e.g. post-login profile confirmation.
+      if (response.status === 401 && !lease.hasStoredSession()) break
       if (response.status === 403 && response.data?.code === 'agreement_required' && response.data.clientKind === 'webui') {
         notifyWebAgreementRequired()
         break
@@ -53,6 +56,17 @@ const responseInterceptor = (response, lease, config, sessionRevision) => {
   }
   return buildResponsePayload(response);
 };
+
+// Expose lease-guarded auth handling for secondary same-origin Axios clients (e.g. /sqp/api)
+// without introducing extra module imports into isolated transport tests.
+globalThis[Symbol.for('tiku.authBridge')] = {
+  captureLease: captureCurrentUserLease,
+  getSessionRevision: getCurrentSessionRevision,
+  handleAuthResponse(response, lease, config, sessionRevision) {
+    if (!lease || (response?.status !== 401 && response?.status !== 403)) return
+    responseInterceptor(response, lease, config, sessionRevision)
+  },
+}
 
 export default async function request(config) {
   const lease = captureCurrentUserLease()

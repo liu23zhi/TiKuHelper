@@ -11,7 +11,7 @@
         <template #title>
           <span>退出登录</span>
         </template>
-        <a-button type="text" class="logout-btn" @click="logoutOut">
+        <a-button type="text" class="logout-btn" :loading="loggingOut" :disabled="loggingOut" @click="logoutOut">
           <LogoutOutlined aria-hidden="true" />
           <span>退出</span>
         </a-button>
@@ -25,11 +25,12 @@ import {
   ReadOutlined,
   LogoutOutlined
 } from '@ant-design/icons-vue';
-import { clearStoredCurrentUser, getStoredCurrentUser, getCurrentSessionRevision } from '../../utils/currentUser.js'
+import { clearStoredCurrentUser, getStoredCurrentUser, getCurrentSessionRevision, useCurrentSessionRevision } from '../../utils/currentUser.js'
 import { logout } from '../../api/TikuComponentApi.js'
 import { useRouter } from 'vue-router';
-import { defineComponent, nextTick } from 'vue';
+import { defineComponent, nextTick, ref, watch } from 'vue';
 import { siteName } from '../../utils/siteName.js'
+import { isChunkLoadError } from '../../utils/chunkLoadRecovery'
 import ThemeControl from '../ThemeControl'
 
 export default defineComponent({
@@ -43,19 +44,41 @@ export default defineComponent({
   setup() {
     const sourceRevision = (process.env.VUE_APP_SOURCE_REVISION || '').trim()
     const router = useRouter()
+    const loggingOut = ref(false)
+    const sessionRevision = useCurrentSessionRevision()
+    let logoutAttempt = 0
+    watch(sessionRevision, () => {
+      logoutAttempt += 1
+      loggingOut.value = false
+    })
     const logoutOut = async () => {
+      if (loggingOut.value) return
+      const attempt = ++logoutAttempt
       const revision = getCurrentSessionRevision()
       const adminEntry = getStoredCurrentUser()?.adminEntry === true
-      try { await logout(adminEntry) } catch { /* still clear this local session */ }
-      if (revision !== getCurrentSessionRevision()) return
-      clearStoredCurrentUser()
-      // Let the protected view and any owned draft dialogs retire first.
-      await nextTick()
-      if (!getStoredCurrentUser()) await router.replace(adminEntry ? '/admin-login' : '/login')
+      loggingOut.value = true
+      try {
+        try { await logout(adminEntry, { errorFeedback: 'local' }) } catch { /* still clear this local session */ }
+        if (attempt !== logoutAttempt || revision !== getCurrentSessionRevision()) return
+        clearStoredCurrentUser()
+        // Let the protected view and any owned draft dialogs retire first.
+        await nextTick()
+        const destination = adminEntry ? '/admin-login' : '/login'
+        if (!getStoredCurrentUser() && router?.currentRoute?.value?.path !== destination && typeof router?.replace === 'function') {
+          try {
+            await router.replace(destination)
+          } catch (error) {
+            if (isChunkLoadError(error)) window.location.replace(destination)
+          }
+        }
+      } finally {
+        if (attempt === logoutAttempt) loggingOut.value = false
+      }
     }
     return {
       siteName,
       sourceRevision: /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(sourceRevision) ? sourceRevision : '',
+      loggingOut,
       logoutOut
     }
   },

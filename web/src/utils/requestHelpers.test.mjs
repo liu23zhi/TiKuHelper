@@ -72,6 +72,9 @@ test('buildResponsePayload prefers backend detail when present', () => {
 
 test('public registration flow URLs are isolated from login auth handling', () => {
   assert.equal(isPublicWechatRegisterRequest('/api/public/wechat-register/session'), true);
+  assert.equal(isPublicWechatRegisterRequest('/api/user/register'), true);
+  assert.equal(isPublicWechatRegisterRequest('/api/user/register?invite=abc'), true);
+  assert.equal(isPublicWechatRegisterRequest('/api/user/register-other'), false);
   assert.equal(isPublicWechatRegisterRequest('/api/user/login'), false);
   assert.equal(isPublicWechatRegisterRequest(undefined), false);
 });

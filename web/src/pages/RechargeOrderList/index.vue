@@ -65,8 +65,8 @@
             placeholder="例如 epay"
             allow-clear
             style="width: 160px"
-            @press-enter="renderHandlers.onFilterChange"
-            @blur="renderHandlers.onFilterChange"
+            @press-enter="renderHandlers.onProviderEnter"
+            @blur="renderHandlers.onProviderBlur"
           />
         </a-form-item>
         <a-form-item v-if="isAdmin" label="用户 ID">
@@ -148,14 +148,20 @@
       </a-table></ConsoleTableShell>
 
       <a-modal
-        v-model:open="statusModalVisible"
+        :open="statusModalVisible"
         :get-container="false"
         title="核对充值订单状态"
         :confirm-loading="statusSubmitting"
+        :closable="!statusSubmitting"
+        :mask-closable="!statusSubmitting"
+        :keyboard="!statusSubmitting"
+        :cancel-button-props="{ disabled: statusSubmitting }"
         ok-text="保存"
         cancel-text="取消"
         data-testid="recharge-status-modal"
+        @update:open="renderHandlers.setStatusModalOpen"
         @ok="renderHandlers.submitStatusChange"
+        @cancel="renderHandlers.cancelStatusModal"
       >
         <a-form layout="vertical">
           <a-form-item label="订单号">
@@ -270,6 +276,16 @@ export default defineComponent({
       statusModalVisible.value = false; statusSubmitting.value = false; statusError.value = ''
       Object.assign(statusTarget, { orderId: 0, orderNo: '', current: '', next: undefined })
     }
+    const cancelStatusModal = () => {
+      if (statusSubmitting.value) return
+      resetStatusReview()
+    }
+    const setStatusModalOpen = value => {
+      if (!value) cancelStatusModal()
+    }
+    watch(statusModalVisible, open => {
+      if (!open) ++statusRequest
+    }, { flush: 'sync' })
     const openStatusModal = (record) => {
       if (!canEditStatus.value || record?.settlementNeedsReview || record?.refundReserved || record?.refundMarked) return
       resetStatusReview()
@@ -318,7 +334,9 @@ export default defineComponent({
       amountSummary.totalAmount = null; amountSummary.currentPageAmount = null
       summaryIncomplete.value = false; loadedQuery = ''
     }
+    let providerSubmittedByEnter = false, lastProviderEnterValue = ''
     const resetInputs = () => {
+      providerSubmittedByEnter = false; lastProviderEnterValue = ''
       filters.keyword = ''; keywordInput.value = ''; filters.status = undefined; filters.paymentProvider = ''; filters.userId = undefined; filters.createdFrom = ''; filters.createdTo = ''; filters.paidFrom = ''; filters.paidTo = ''; filters.amountMin = undefined; filters.amountMax = undefined; pagination.current = 1
     }
     const scrubPrivateDom = () => {
@@ -387,6 +405,20 @@ export default defineComponent({
       pagination.current = 1; return handleLoad()
     }
     const onFilterChange = () => { pagination.current = 1; return handleLoad() }
+    const onProviderEnter = () => {
+      providerSubmittedByEnter = true
+      lastProviderEnterValue = String(filters.paymentProvider || '').trim()
+      return onFilterChange()
+    }
+    const onProviderBlur = () => {
+      const current = String(filters.paymentProvider || '').trim()
+      if (providerSubmittedByEnter && current === lastProviderEnterValue) {
+        providerSubmittedByEnter = false
+        return
+      }
+      providerSubmittedByEnter = false
+      return onFilterChange()
+    }
     const resetFilters = () => { resetInputs(); return handleLoad() }
     const handleTableChange = value => {
       const nextSize = Number(value?.pageSize) || pagination.pageSize
@@ -404,10 +436,12 @@ export default defineComponent({
       return {
         guardEvent(event) { if (!current()) { event.preventDefault(); event.stopImmediatePropagation() } },
         load: run(handleLoad), applyKeyword: run(applyKeyword), onFilterChange: run(onFilterChange),
+        onProviderEnter: run(onProviderEnter), onProviderBlur: run(onProviderBlur),
         resetFilters: run(resetFilters), handleTableChange: run(handleTableChange),
         openStatusModal: run(openStatusModal), submitStatusChange: run(submitStatusChange),
+        cancelStatusModal: run(cancelStatusModal), setStatusModalOpen: run(setStatusModalOpen),
         setKeyword: run(value => { keywordInput.value = value }), setStatus: run(value => { filters.status = value }),
-        setProvider: run(value => { filters.paymentProvider = value }),
+        setProvider: run(value => { filters.paymentProvider = value; providerSubmittedByEnter = false }),
         setUserId: run(value => { filters.userId = value }),
         setCreatedFrom: run(value => { filters.createdFrom = value }),
         setCreatedTo: run(value => { filters.createdTo = value }),

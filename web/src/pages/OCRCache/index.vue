@@ -42,7 +42,7 @@
           </a-space>
         </a-form-item>
       </a-form>
-      <RequestFailureAlert v-if="failure" :failure="failure" :message="errorMessage" :context-key="failureContext" :is-current="isCurrentFailure" :busy="loading || deleting" />
+      <RequestFailureAlert v-if="failure" :failure="failure" :message="errorMessage" :retryable="true" :context-key="failureContext" :is-current="isCurrentFailure" :busy="loading || deleting" @retry="load" />
       <a-alert v-else-if="errorMessage" type="error" show-icon :message="errorMessage" class="status-alert" />
     </ConsolePanel>
     <ConsolePanel title="识别结果" :description="scopeDescription">
@@ -457,7 +457,11 @@ export default defineComponent({
         addBillingWarning.value = data.billingWarning || ''
         addRecognizedText.value = Array.isArray(data.toolResult) ? (data.toolResult.find(item => item?.tool === 'image_ocr')?.text || '') : ''
         if (res?.status !== 200 || !data.success) {
-          addError.value = '图片识别未成功，请先刷新列表核对，勿重复提交。'; return
+          const detail = String(res?.message || data?.message || '').trim()
+          addError.value = detail
+            ? `图片识别未成功（${detail}），请先刷新列表核对，勿重复提交。`
+            : '图片识别未成功，请先刷新列表核对，勿重复提交。'
+          return
         }
         if (!data.ocrCacheEntry?.urlHash) {
           addError.value = '识别已完成，但未确认缓存保存成功。请先刷新列表核对，勿重复提交。'; return

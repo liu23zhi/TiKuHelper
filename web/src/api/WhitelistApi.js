@@ -20,6 +20,7 @@ import request from '../utils/request'
 export function getWhitelistEntries(params) {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/whitelist',
     method: 'get',
     params,
@@ -83,6 +84,7 @@ export function deleteWhitelistEntry(id, reason) {
 export function getWhitelistExemptIPs() {
   return request({
     errorFeedback: 'local',
+    retryPolicy: 'single',
     url: '/api/whitelist/exempt-ips',
     method: 'get',
   })

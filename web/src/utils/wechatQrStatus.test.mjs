@@ -158,7 +158,8 @@ test('controller falls back when the websocket handshake or status delivery stal
     assert.equal(polls, 1)
     assert.equal(sockets[0].closed, true)
     assert.equal(transports.at(-1), 'polling')
-    assert.equal(sockets.length, 2, 'heartbeat timeout immediately attempts a replacement websocket')
+    assert.equal(sockets.length, 1, 'watchdog fallback closes stalled socket without concurrent reconnect storm')
+    assert.ok(scheduler.delays().includes(2000), 'HTTP polling starts immediately on watchdog timeout')
     assert.ok(scheduler.delays().includes(30000), 'retain periodic websocket recovery')
     controller.stop()
   }
@@ -196,9 +197,49 @@ test('heartbeat sends every 500ms, accepts pong, then falls back immediately aft
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(first.closed, true)
   assert.equal(transports.at(-1), 'polling')
-  assert.equal(sockets.length, 2, 'timeout immediately attempts websocket reconnection')
-  assert.ok(scheduler.delays().includes(2000), 'HTTP polling remains active during reconnection')
+  assert.equal(sockets.length, 1, 'timeout falls back cleanly to polling until periodic recovery')
+  assert.ok(scheduler.delays().includes(2000), 'HTTP polling remains active after fallback')
+  assert.ok(scheduler.delays().includes(30000), 'periodic websocket recovery stays scheduled')
   controller.stop()
+})
+
+test('hidden tab suppresses false watchdog disconnect and visible tab refreshes heartbeat window', () => {
+  const sockets = []
+  const scheduler = createFakeScheduler()
+  let clock = 0
+  const prevDocument = globalThis.document
+  const doc = new EventTarget()
+  doc.visibilityState = 'hidden'
+  globalThis.document = doc
+  try {
+    const controller = createWechatQrStatusController({
+      checkStatus: async () => ({ status: 200, data: { status: 'pending' } }),
+      buildWebSocketURL: (token) => `ws://example.test/${token}`,
+      createWebSocket: () => createFakeSocket(sockets),
+      setIntervalFn: scheduler.setIntervalFn,
+      clearIntervalFn: scheduler.clearIntervalFn,
+      now: () => clock,
+    })
+    controller.start({ loginToken: 'vis-token', expiresAtUnix: 180000 })
+    const socket = sockets[0]
+    socket.onopen()
+    clock = 10000
+    const watchdog = [...scheduler.timers.values()].find((timer) => timer.delay === 2000)
+    watchdog.fn()
+    assert.equal(socket.closed, false, 'hidden tab must not trigger false watchdog disconnect')
+
+    doc.visibilityState = 'visible'
+    clock = 10500
+    doc.dispatchEvent(new Event('visibilitychange'))
+    assert.match(socket.sent.at(-1), /"timestamp":10500/, 'returning visible sends a fresh ping and resets heartbeat timestamp')
+    clock = 11500
+    watchdog.fn()
+    assert.equal(socket.closed, false, 'fresh heartbeat window keeps socket alive after becoming visible')
+    controller.stop()
+  } finally {
+    if (prevDocument === undefined) delete globalThis.document
+    else globalThis.document = prevDocument
+  }
 })
 
 test('controller bounds repeated websocket open-close cycles before polling', () => {

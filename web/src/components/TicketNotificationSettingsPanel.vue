@@ -39,8 +39,8 @@ function setField(field, value) {
   config[field] = field === 'enabled' ? Boolean(value) : String(value ?? '')
   dirty.value = true; draftVersion += 1; clearFailure()
 }
-function clearWebhook() { if (!canManage() || !loaded.value || saving.value || testing.value) return; config.clearWebhook = true; config.webhookUrl = ''; dirty.value = true; draftVersion += 1; clearFailure() }
-function keepWebhook() { if (!canManage() || !loaded.value || saving.value || testing.value) return; config.clearWebhook = false; dirty.value = true; draftVersion += 1; clearFailure() }
+function clearWebhook() { if (!canManage() || !loaded.value || loading.value || saving.value || testing.value) return; config.clearWebhook = true; config.webhookUrl = ''; dirty.value = true; draftVersion += 1; clearFailure() }
+function keepWebhook() { if (!canManage() || !loaded.value || loading.value || saving.value || testing.value) return; config.clearWebhook = false; dirty.value = true; draftVersion += 1; clearFailure() }
 async function load() {
   if (!canManage() || loading.value || saving.value || testing.value) return
   const owns = capture(), version = draftVersion

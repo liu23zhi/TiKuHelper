@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/itihey/tikuAdapter/internal/entity"
+	"github.com/itihey/tikuAdapter/pkg/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -52,7 +53,88 @@ func GetScriptInteractionDefaults(db *gorm.DB) (ScriptInteractionDefaults, error
 		return scriptInteractionDefaultsForMode(row.Value), nil
 	}
 	defaults, _, err := parseScriptInteractionDefaults([]byte(row.Value))
-	return defaults, err
+	if err != nil {
+		logger.SysWarn("脚本交互默认值配置存在无效或已保留项，读取时已降级兼容：" + err.Error())
+		return recoverScriptInteractionDefaults([]byte(row.Value)), nil
+	}
+	return defaults, nil
+}
+
+func recoverScriptInteractionDefaults(raw []byte) ScriptInteractionDefaults {
+	defaults := scriptInteractionDefaultsForMode("auto")
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return defaults
+	}
+	if v, ok := obj["answerMode"]; ok {
+		var mode string
+		if json.Unmarshal(v, &mode) == nil && (mode == "auto" || mode == "manual") {
+			defaults.AnswerMode = mode
+		}
+	}
+	if v, ok := obj["panelMode"]; ok {
+		var mode string
+		if json.Unmarshal(v, &mode) == nil && (mode == "always" || mode == "hold" || mode == "never") {
+			defaults.PanelMode = mode
+		}
+	}
+	if v, ok := obj["manualAnswerCount"]; ok {
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.UseNumber()
+		if tok, err := dec.Token(); err == nil {
+			if num, ok := tok.(json.Number); ok {
+				if count, err := num.Int64(); err == nil && count > 0 && count <= scriptManualAnswerCountMax {
+					defaults.ManualAnswerCount = count
+				}
+			}
+		}
+	}
+	if v, ok := obj["deepThinking"]; ok {
+		var deep bool
+		if json.Unmarshal(v, &deep) == nil {
+			defaults.DeepThinking = deep
+		}
+	}
+	salvageShortcut := func(field string) string {
+		v, ok := obj[field]
+		if !ok {
+			return ""
+		}
+		var rawKey string
+		if json.Unmarshal(v, &rawKey) != nil || rawKey == "" {
+			return ""
+		}
+		return NormalizeScriptInteractionShortcut(rawKey)
+	}
+	defaults.AnswerKey = salvageShortcut("answerKey")
+	defaults.ExitKey = salvageShortcut("exitKey")
+	defaults.PanelKey = salvageShortcut("panelKey")
+
+	used := make(map[string]bool, 3)
+	for _, slot := range []struct {
+		key    *string
+		active bool
+	}{
+		{&defaults.AnswerKey, defaults.AnswerMode == "manual"},
+		{&defaults.ExitKey, true},
+		{&defaults.PanelKey, defaults.PanelMode == "hold"},
+	} {
+		if *slot.key == "" || !slot.active {
+			continue
+		}
+		if used[*slot.key] {
+			*slot.key = ""
+			continue
+		}
+		used[*slot.key] = true
+	}
+	if defaults.AnswerMode == "manual" && defaults.AnswerKey == "" {
+		defaults.AnswerMode = "auto"
+	}
+	if defaults.PanelMode == "hold" && defaults.PanelKey == "" {
+		defaults.PanelMode = "always"
+	}
+	return defaults
 }
 
 func SaveScriptInteractionDefaults(db *gorm.DB, raw []byte) (ScriptInteractionDefaults, error) {

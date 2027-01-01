@@ -29,6 +29,17 @@
           class="bind-alert"
           message="绑定令牌无效或已过期，请返回登录页重新扫码。"
         />
+        <a-alert
+          v-if="publicSettingsError"
+          type="warning"
+          show-icon
+          class="bind-alert"
+          message="验证码配置读取失败，可能影响验证方式，请重试。"
+        >
+          <template #action>
+            <a-button size="small" :loading="publicSettingsLoading" @click="formHandlers.retryLoadPublicAuthSettings">重试</a-button>
+          </template>
+        </a-alert>
 
         <a-form
           layout="vertical"
@@ -118,6 +129,8 @@ export default defineComponent({
       captchaApiBaseUrl: 'https://captcha.api.zelly.cn',
       captchaType: 'RANDOM',
     })
+    const publicSettingsError = ref(false)
+    const publicSettingsLoading = ref(false)
     let publicSettingsLoaded = false
     const renderOwner = shallowRef(null)
     const formRevision = ref(0)
@@ -155,6 +168,8 @@ export default defineComponent({
         previous.lease.release()
       }
       clearPrivateFields()
+      publicSettingsError.value = false
+      publicSettingsLoading.value = false
       bindToken.value = token
       renderOwner.value = {
         key: ++nextRenderKey, active: true, route: routeScope(), token,
@@ -173,6 +188,8 @@ export default defineComponent({
 
     const loadPublicAuthSettings = async (owner) => {
       if (!ownsRender(owner)) return null
+      publicSettingsLoading.value = true
+      publicSettingsError.value = false
       try {
         const res = await getPublicRegisterStatus({ errorFeedback: 'local' })
         if (!ownsRender(owner)) return null
@@ -183,10 +200,16 @@ export default defineComponent({
             captchaType: res?.data?.captchaType || 'RANDOM',
           }
           publicSettingsLoaded = true
+          publicSettingsError.value = false
+        } else {
+          publicSettingsError.value = true
         }
         return res
       } catch {
+        if (ownsRender(owner)) publicSettingsError.value = true
         return null
+      } finally {
+        if (ownsRender(owner)) publicSettingsLoading.value = false
       }
     }
 
@@ -311,7 +334,32 @@ export default defineComponent({
         const res = await bindWechatLogin(attempt.payload)
         if (!ownsAttempt(attempt)) return
         if (res?.status === 200) await finishLogin(attempt)
-        else message.error('绑定失败，请检查账号信息后重试')
+        else {
+          const rawMessage = String(res?.data?.message || res?.message || '').trim()
+          const safeMessages = new Set([
+            '用户名或密码错误',
+            '账号或密码错误',
+            '用户不存在或密码错误',
+            '绑定令牌无效或已过期',
+            '绑定令牌已过期，请重新扫码',
+            '该微信号已绑定其他账号',
+            '该账号已绑定其他微信号',
+            '人机验证失败',
+            '请先完成人机验证',
+            '账号已被禁用',
+            '账号已被封禁',
+          ])
+          const safeDetail = safeMessages.has(rawMessage)
+            ? rawMessage
+            : res?.status === 429
+              ? '请求过于频繁，请稍后重试'
+              : res?.status === 403
+                ? '当前访问受限，无法完成绑定'
+                : res?.status >= 500
+                  ? '绑定服务暂不可用，请稍后重试'
+                  : '绑定失败，请检查账号信息后重试'
+          message.error(safeDetail)
+        }
       } catch (error) {
         if (!ownsAttempt(attempt) || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return
         message.error(
@@ -356,11 +404,12 @@ export default defineComponent({
         updateUsername: (value) => { if (current()) bindForm.username = value },
         updatePassword: (value) => { if (current()) bindForm.password = value },
         goToLogin: () => { if (current()) router.push('/login') },
+        retryLoadPublicAuthSettings: () => { if (current()) void loadPublicAuthSettings(owner) },
       }
     })
 
     return {
-      bindFormName, formRoot, submitting, bindToken, bindForm, renderOwner, formHandlers,
+      bindFormName, formRoot, submitting, bindToken, bindForm, publicSettingsError, publicSettingsLoading, renderOwner, formHandlers,
       handleBind: computed(() => formHandlers.value.handleBind),
       goToLogin: computed(() => formHandlers.value.goToLogin),
       handleFinishFailed: computed(() => formHandlers.value.handleFinishFailed),

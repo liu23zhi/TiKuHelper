@@ -1005,9 +1005,6 @@ func writeAsyncTaskError(c *gin.Context, err error) {
 	case errors.Is(err, service.ErrAsyncTaskNotReady):
 		status = http.StatusConflict
 		message = err.Error()
-	case errors.Is(err, service.ErrAsyncTaskTypeUnsupported):
-		status = http.StatusServiceUnavailable
-		message = err.Error()
 	case errors.Is(err, service.ErrAsyncTaskDBUnavailable):
 		status = http.StatusServiceUnavailable
 		message = err.Error()

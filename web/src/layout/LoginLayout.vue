@@ -17,7 +17,7 @@ export default {
     const router = useRouter()
     const currentUser = getStoredCurrentUser()
     if (currentUser && router.currentRoute.value.name !== 'admin-login') {
-      router.push(resolveHomePath(currentUser))
+      Promise.resolve(router.push(resolveHomePath(currentUser))).catch(() => {})
     }
   },
   components:{

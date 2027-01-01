@@ -67,7 +67,7 @@ func GetBlacklistEnabledWithDB(db *gorm.DB) bool {
 	return getBoolSystemSetting(db, BlacklistEnabledSettingKey)
 }
 
-// ReadBlacklistSwitchWithDB 用于管理页。未配置时默认关闭，查询失败时不能误报已关闭。
+// ReadBlacklistSwitchWithDB 用于管理页。未配置或存储值损坏时默认关闭，查询失败时不能误报已关闭。
 func ReadBlacklistSwitchWithDB(db *gorm.DB) (bool, error) {
 	if db == nil {
 		return false, ErrBlacklistCacheNoDatabase
@@ -76,7 +76,12 @@ func ReadBlacklistSwitchWithDB(db *gorm.DB) (bool, error) {
 	if err != nil || !exists {
 		return DefaultBlacklistEnabled, err
 	}
-	return strconv.ParseBool(strings.TrimSpace(row.Value))
+	parsed, err := strconv.ParseBool(strings.TrimSpace(row.Value))
+	if err != nil {
+		logger.SysWarn(fmt.Sprintf("系统设置 %s 值 %q 无法解析为布尔值，按默认关闭处理", BlacklistEnabledSettingKey, row.Value))
+		return DefaultBlacklistEnabled, nil
+	}
+	return parsed, nil
 }
 
 // SetBlacklistEnabledWithDB 只写总开关，不读取、回填或重置系统表单的其余配置。

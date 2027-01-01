@@ -45,10 +45,10 @@
           <a-input-number v-model:value="filters.qid" :min="1" placeholder="精确题目" style="width: 130px" @change="onFilterChange" />
         </a-form-item>
         <a-form-item label="请求 ID">
-          <a-input v-model:value="filters.requestId" allow-clear placeholder="精确请求 ID" style="width: 210px" @press-enter="onFilterChange" @blur="onFilterChange" />
+          <a-input v-model:value="filters.requestId" allow-clear placeholder="精确请求 ID" style="width: 210px" @press-enter="onFilterChange" @blur="onTextFilterBlur('requestId')" />
         </a-form-item>
         <a-form-item label="客户端 IP">
-          <a-input v-model:value="filters.clientIp" allow-clear placeholder="精确 IP" style="width: 160px" @press-enter="onFilterChange" @blur="onFilterChange" />
+          <a-input v-model:value="filters.clientIp" allow-clear placeholder="精确 IP" style="width: 160px" @press-enter="onFilterChange" @blur="onTextFilterBlur('clientIp')" />
         </a-form-item>
         <a-form-item label="开始日期">
           <a-input v-model:value="filters.createdFrom" type="date" style="width: 160px" @change="onFilterChange" aria-label="创建日期起始" />
@@ -342,6 +342,7 @@
 
 <script>
 import { getLogList, getIpLocations, getLogSensitiveOriginal } from '@/api/TikuComponentApi';
+import { message } from 'ant-design-vue';
 import { defineComponent, ref, reactive, computed, getCurrentInstance, inject, shallowRef, markRaw, useId, watch } from 'vue';
 import { routeLocationKey } from 'vue-router';
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
@@ -480,6 +481,7 @@ function createLogListState() {
     createdFrom: '',
     createdTo: '',
   })
+  const lastAppliedTextFilters = { requestId: '', clientIp: '' }
   // 关键词输入框的即时值：只有点「搜索」或回车才生效，避免每敲一个字就请求一次。
   const keywordInput = ref('')
   // 敏感原文的展开状态与已取回的原文（按 `${id}:${field}` 索引）。
@@ -505,7 +507,7 @@ function createLogListState() {
     Object.keys(revealLoading).forEach((key) => { delete revealLoading[key] })
   }
   return {
-    dataSource, tabLoading, loadError, ipLocations, filters, keywordInput, pagination, enrichClientIps,
+    dataSource, tabLoading, loadError, ipLocations, filters, lastAppliedTextFilters, keywordInput, pagination, enrichClientIps,
     revealedFields, revealedOriginals, revealLoading, resetRevealed,
   }
 }
@@ -544,6 +546,8 @@ export default defineComponent({
     const { dataSource, tabLoading, loadError, ipLocations, filters, keywordInput, pagination } = logState
     const { currentUser } = useCurrentUserDisplay()
     const snapshots = useTableExpansion(dataSource)
+    const selectedLogRecord = ref(null)
+    const logDetailOpen = ref(false)
     let listRequestVersion = 0
     const listFailure = shallowRef(null)
     const listFailureContext = ref(0)
@@ -558,6 +562,10 @@ export default defineComponent({
         loadError.value = currentUser.value && !isAdminUser(currentUser.value) ? '当前账号无日志管理权限。' : ''
         pagination.total = 0
         Object.keys(ipLocations).forEach(key => { delete ipLocations[key] })
+        logState.lastAppliedTextFilters.requestId = ''
+        logState.lastAppliedTextFilters.clientIp = ''
+        logDetailOpen.value = false
+        selectedLogRecord.value = null
         logState.resetRevealed()
         snapshots.clear()
       },
@@ -587,18 +595,34 @@ export default defineComponent({
     // 反过来「请求失败就显示原文」等于把权限判断交给网络。
     const fetchOriginal = (id, field) => {
       const key = revealKey(id, field)
+      const owns = captureDataOwner()
+      const requestVersion = listRequestVersion
+      const isCurrent = () => owns() && requestVersion === listRequestVersion
       logState.revealLoading[key] = true
       getLogSensitiveOriginal(id).then((res) => {
         delete logState.revealLoading[key]
+        if (!isCurrent()) return
         // 请求期间可能已收起或换页：只在仍处于展开态时回填。
         if (logState.revealedFields[key] !== true) return
-        if (res?.status !== 200 || !res?.data) return
+        if (res?.status !== 200 || !res?.data) {
+          delete logState.revealedFields[key]
+          message.error(String(res?.message || res?.data?.message || '').trim() || '读取敏感原文失败，请重试')
+          return
+        }
         const original = pickOriginalField(res.data, field)
         if (original) {
           logState.revealedOriginals[key] = original
+        } else {
+          delete logState.revealedFields[key]
+          message.error('未能获取该字段的敏感原文，请重试')
         }
       }).catch(() => {
         delete logState.revealLoading[key]
+        if (!isCurrent()) return
+        if (logState.revealedFields[key] === true) {
+          delete logState.revealedFields[key]
+          message.error('读取敏感原文失败，请重试')
+        }
       })
     }
     const columns = computed(() => [
@@ -744,8 +768,6 @@ export default defineComponent({
     const { density: tableDensity, setDensity: setTableDensity } = useTableDensityPreference({
       pageKey: 'LogList', scope: logPreferenceScope, defaultDensity: 'middle',
     })
-    const selectedLogRecord = ref(null)
-    const logDetailOpen = ref(false)
     const selectedLogIndex = computed(() => selectedLogRecord.value ? dataSource.value.findIndex(item => item.id === selectedLogRecord.value.id) : -1)
     const route = inject(routeLocationKey, null)
     const applyRouteQueryFilters = () => {
@@ -898,8 +920,10 @@ export default defineComponent({
       this.handleLogList()
     },
     handleLogList() {
-      const { dataSource, tabLoading, loadError, filters, pagination, enrichClientIps } = this.logState
+      const { dataSource, tabLoading, loadError, filters, lastAppliedTextFilters, pagination, enrichClientIps } = this.logState
       if (!this.canLoadForCurrentUser() || !this.isAdmin) return
+      lastAppliedTextFilters.requestId = String(filters.requestId || '').trim()
+      lastAppliedTextFilters.clientIp = String(filters.clientIp || '').trim()
       const owns = this.captureListRequest()
       loadError.value = ''
       tabLoading.value = true
@@ -938,6 +962,12 @@ export default defineComponent({
       const { pagination } = this.logState
       pagination.current = 1
       this.handleLogList()
+    },
+    onTextFilterBlur(field) {
+      const { filters, lastAppliedTextFilters } = this.logState
+      const next = String(filters[field] || '').trim()
+      if (next === lastAppliedTextFilters[field]) return
+      this.onFilterChange()
     },
     resetFilters() {
       const { filters, keywordInput, pagination } = this.logState

@@ -887,7 +887,11 @@ function createUserListState() {
       return () => { if (passwordPopup === record) passwordPopup = null }
     },
     invalidateDialog(dialog) {
-      if (dialog === 'editor') { editorLease = {}; balanceLease = {}; clearUsernameError(); retireEditDraft(); createDraftLease = {}; clearSavedEditSnapshot(); owner.invalidateWechatFlow() }
+      if (dialog === 'editor') {
+        editorLease = {}; balanceLease = {}; clearUsernameError(); retireEditDraft(); createDraftLease = {}; clearSavedEditSnapshot(); owner.invalidateWechatFlow()
+        banStateVersion += 1; banActionVersion += 1
+        submittingBan.value = false; currentBanActive.value = false; banReasonError.value = ''; banFeedback.value = ''
+      }
       if (dialog === 'balance') balanceLease = {}
       if (dialog === 'password') { passwordLease = {}; retirePasswordDraft(); clearSavedPasswordSnapshot() }
       if (passwordPopup?.dialog === dialog) {
@@ -999,6 +1003,8 @@ const banFeedback = ref('')
 // 它读的是封禁表（getUserBans?userId=X&active=true），不是 users.status ——
 // 用户诉求要的是「封禁」语义，而 status 只有一个布尔态、说不出到期时间。
 const currentBanActive = ref(false)
+let banStateVersion = 0
+let banActionVersion = 0
 const passwordConfirmationPending = ref(false)
 const balanceVisible = ref(false)
 const balanceSubmitting = ref(false)
@@ -1086,6 +1092,7 @@ function isCurrentWechatFailure(failure, context) {
 watch(wechatCode, clearWechatFailure, { flush: 'sync' })
 const systemNewUserBonusAmount = ref(0)
 let wechatScanTimer = null
+const wechatScanState = { polling: false, failures: 0 }
 const formState = ref({
   id: undefined,
   username: '',
@@ -1338,10 +1345,12 @@ const userTableScrollX = Object.values(userTableColumnWidths).reduce((sum, width
 
 function stopWechatScanTimer() {
   owner.clearTimer()
+  wechatScanState.polling = false
 }
 
 function resetWechatResolveState() {
   stopWechatScanTimer()
+  wechatScanState.failures = 0
   clearWechatFailure()
   wechatScanVisible.value = false
   wechatScanLoading.value = false
@@ -1389,7 +1398,7 @@ function resetWechatResolveState() {
     owner.invalidateWechatFlow()
     resetWechatResolveState()
   }, { flush: 'sync' })
-  return { owner, usernameError, usernameInput, clearUsernameError, showUsernameError, savedEditSnapshot, hasUnsubmittedSavedEdit, clearSavedEditSnapshot, editFailure, editFailureAction, editFailureContextKey, clearEditFailure, retireEditDraft, captureEditDraftOwner, captureCreateDraftOwner, showEditFailure, isCurrentEditFailure, passwordFailure, passwordFailureContextKey, clearPasswordFailure, capturePasswordDraftOwner, showPasswordFailure, isCurrentPasswordFailure, hasUnsubmittedSavedPassword, capturePasswordSnapshot, rememberSavedPasswordSnapshot, clearSavedPasswordSnapshot, balanceFailure, balanceFailureContextKey, balanceFailureMessage, balanceReconciling, balanceReconcileFailure, balanceReconciliation, clearBalanceFailure, retireBalanceDraft, captureBalanceDialogOwner, captureBalanceDraftOwner, showBalanceFailure, isCurrentBalanceFailure, isCurrentBalanceReconcileFailure, actionContextKey, listFailure, listFailureContextKey, clearListFailure, deleteFailure, deleteFailureContextKey, clearDeleteFailure, showDeleteFailure, isCurrentDeleteFailure, clearLocations, clearPrincipalState, dataSource, phoneLocations, ipLocations, formatValueWithLocation, mergeLocations, enrichColumns, filters, keywordInput, pagination, visible, submitLoading, submittingBan, banReasonError, banFeedback, currentBanActive, passwordConfirmationPending, balanceVisible, balanceSubmitting, balanceForm, isEditing, resetPasswordVisible, resetPasswordLoading, wechatFailure, wechatFailureContextKey, wechatFailureMessage, clearWechatFailure, captureWechatFailureOwner, showWechatFailure, isCurrentWechatFailure, wechatScanVisible, wechatScanLoading, wechatScanQrCodeImageData, wechatScanLoginToken, wechatScanStatusText, wechatCodeVisible, wechatCode, wechatCodeLoading, systemNewUserBonusAmount, wechatScanTimer, formState, resetPasswordForm, tabLoading, userTableColumnWidths, userTableScrollX, stopWechatScanTimer, resetWechatResolveState,
+  return { owner, usernameError, usernameInput, clearUsernameError, showUsernameError, savedEditSnapshot, hasUnsubmittedSavedEdit, clearSavedEditSnapshot, editFailure, editFailureAction, editFailureContextKey, clearEditFailure, retireEditDraft, captureEditDraftOwner, captureCreateDraftOwner, showEditFailure, isCurrentEditFailure, passwordFailure, passwordFailureContextKey, clearPasswordFailure, capturePasswordDraftOwner, showPasswordFailure, isCurrentPasswordFailure, hasUnsubmittedSavedPassword, capturePasswordSnapshot, rememberSavedPasswordSnapshot, clearSavedPasswordSnapshot, balanceFailure, balanceFailureContextKey, balanceFailureMessage, balanceReconciling, balanceReconcileFailure, balanceReconciliation, clearBalanceFailure, retireBalanceDraft, captureBalanceDialogOwner, captureBalanceDraftOwner, showBalanceFailure, isCurrentBalanceFailure, isCurrentBalanceReconcileFailure, actionContextKey, listFailure, listFailureContextKey, clearListFailure, deleteFailure, deleteFailureContextKey, clearDeleteFailure, showDeleteFailure, isCurrentDeleteFailure, clearLocations, clearPrincipalState, dataSource, phoneLocations, ipLocations, formatValueWithLocation, mergeLocations, enrichColumns, filters, keywordInput, pagination, visible, submitLoading, submittingBan, banReasonError, banFeedback, currentBanActive, nextBanStateVersion: () => ++banStateVersion, getBanStateVersion: () => banStateVersion, nextBanActionVersion: () => ++banActionVersion, getBanActionVersion: () => banActionVersion, passwordConfirmationPending, balanceVisible, balanceSubmitting, balanceForm, isEditing, resetPasswordVisible, resetPasswordLoading, wechatFailure, wechatFailureContextKey, wechatFailureMessage, clearWechatFailure, captureWechatFailureOwner, showWechatFailure, isCurrentWechatFailure, wechatScanVisible, wechatScanLoading, wechatScanQrCodeImageData, wechatScanLoginToken, wechatScanStatusText, wechatCodeVisible, wechatCode, wechatCodeLoading, systemNewUserBonusAmount, wechatScanTimer, wechatScanState, formState, resetPasswordForm, tabLoading, userTableColumnWidths, userTableScrollX, stopWechatScanTimer, resetWechatResolveState,
     // 绑定历史弹窗（需求 5a）：状态挂在同一个 context 上，方法才能通过
     // this.userListContext 取到 ref；放在模块顶层的作用域对 methods 不可见。
     bindingsVisible, bindingsModalKey, bindingsLoading, bindingsRows, bindingsTarget,
@@ -1571,23 +1580,17 @@ export default defineComponent({
     const { currentUser } = useCurrentUserDisplay()
     const instance = getCurrentInstance()
 
-    // requestListRefresh 是「刷新用户列表」的注入点。
-    //
-    // setup 闭包里拿不到 methods 的 handleUserList（它定义在别处、且通过
-    // getCurrentInstance().proxy 调用 —— 那个 instance 在本文件后段才赋值，
-    // 在 setup 早段用会拿到 undefined）。这里用一个可替换的空实现，
-    // 由 methods 侧在合适的时机替换成真正的刷新函数。
-    // 默认空实现保证「封禁成功但刷新回调还没接上」时不会抛错。
-    let requestListRefresh = () => {}
-    // 这里 instance 已可用（上一行就是 getCurrentInstance），可以直接绑定真实刷新。
-    // 用 try 兜住：getCurrentInstance 在某些测试/SSR 环境下返回 null。
-    try {
-      const proxy = instance?.proxy
-      if (proxy && typeof proxy.handleUserList === 'function') {
-        requestListRefresh = () => proxy.handleUserList()
+    // 延迟到调用时再从 instance.proxy 解析 handleUserList：
+    // setup() 执行期间 Options API 的 methods 尚未挂载到 proxy 上，提前捕获会落成空函数。
+    const requestListRefresh = () => {
+      try {
+        const proxy = instance?.proxy
+        if (proxy && typeof proxy.handleUserList === 'function') {
+          return proxy.handleUserList()
+        }
+      } catch {
+        // 刷新失败不影响已提交的封禁操作。
       }
-    } catch {
-      // 绑定失败保持空实现：封禁本身已成功，刷新失败只影响列表即时性。
     }
 
     const modalTitle = computed(() => isEditing.value ? '编辑用户' : '新增用户')
@@ -1658,15 +1661,20 @@ export default defineComponent({
       currentBanActive.value = false
       const id = Number(userId)
       if (!Number.isInteger(id) || id <= 0) return
+      const editorOwner = userListContext.owner.capture('editor')
+      const version = userListContext.nextBanStateVersion()
+      const isCurrent = () => editorOwner.isAlive() && version === userListContext.getBanStateVersion()
+        && visible.value && isEditing.value && Number(formState.value?.id) === id
       try {
         const res = await getUserBans({ userId: id, active: 'true', page: 1, pageSize: 1 })
+        if (!isCurrent()) return
         if (res?.status !== 200) return
         const rows = res?.data?.data
         currentBanActive.value = Array.isArray(rows) && rows.length > 0
       } catch {
         // 读取失败不阻塞编辑：这只影响「是否显示解除封禁入口」，
         // 而封禁本身仍可提交（服务端会自己校验）。
-        currentBanActive.value = false
+        if (isCurrent()) currentBanActive.value = false
       }
     }
 
@@ -1691,6 +1699,11 @@ export default defineComponent({
         banReasonError.value = '自定义时长必须是正整数。'
         return
       }
+      const editorOwner = userListContext.owner.capture('editor')
+      const version = userListContext.nextBanActionVersion()
+      const isCurrent = () => editorOwner.isAlive() && version === userListContext.getBanActionVersion()
+        && visible.value && isEditing.value && Number(formState.value?.id) === userId
+      if (!isCurrent()) return
       banReasonError.value = ''
       banFeedback.value = ''
       submittingBan.value = true
@@ -1701,23 +1714,22 @@ export default defineComponent({
           payload.durationUnit = spec.durationUnit
         }
         const res = await createUserBan(payload)
+        if (!isCurrent()) return
         if (res?.status !== 201) {
           banReasonError.value = String(res?.data?.message || '').trim() || '封禁失败'
           return
         }
         message.success(spec.permanent ? '已永久封禁该账号' : '已临时封禁该账号')
         banFeedback.value = '封禁已生效。'
-        form.banMode = 'none'
-        form.banReason = ''
+        formState.value.banMode = 'none'
+        formState.value.banReason = ''
         await loadCurrentBanState(userId)
-        // 刷新列表：封禁后 status 列会变（服务端同时写了 users.status）。
-        // 通过 setup 内注入的回调刷新，不用 instance.proxy —— 后者在 setup 早段
-        // 还不可用（getCurrentInstance 在文件后段才赋值），依赖执行顺序太脆弱。
+        if (!isCurrent()) return
         requestListRefresh()
       } catch (error) {
-        banReasonError.value = String(error?.response?.data?.message || '').trim() || '封禁失败'
+        if (isCurrent()) banReasonError.value = String(error?.response?.data?.message || '').trim() || '封禁失败'
       } finally {
-        submittingBan.value = false
+        if (isCurrent()) submittingBan.value = false
       }
     }
 
@@ -1729,26 +1741,30 @@ export default defineComponent({
         message.warning('请先选择用户')
         return
       }
+      const editorOwner = userListContext.owner.capture('editor')
+      const version = userListContext.nextBanActionVersion()
+      const isCurrent = () => editorOwner.isAlive() && version === userListContext.getBanActionVersion()
+        && visible.value && isEditing.value && Number(formState.value?.id) === userId
+      if (!isCurrent()) return
       submittingBan.value = true
       banFeedback.value = ''
       try {
         const res = await revokeUserBan(userId, form.unbanReason)
+        if (!isCurrent()) return
         if (res?.status !== 200) {
           message.error(String(res?.data?.message || '').trim() || '解封失败')
           return
         }
         message.success('已解除该账号的封禁（记录已保留）')
         banFeedback.value = '封禁已解除。'
-        form.unbanReason = ''
+        formState.value.unbanReason = ''
         await loadCurrentBanState(userId)
-        // 刷新列表：封禁后 status 列会变（服务端同时写了 users.status）。
-        // 通过 setup 内注入的回调刷新，不用 instance.proxy —— 后者在 setup 早段
-        // 还不可用（getCurrentInstance 在文件后段才赋值），依赖执行顺序太脆弱。
+        if (!isCurrent()) return
         requestListRefresh()
       } catch (error) {
-        message.error(String(error?.response?.data?.message || '').trim() || '解封失败')
+        if (isCurrent()) message.error(String(error?.response?.data?.message || '').trim() || '解封失败')
       } finally {
-        submittingBan.value = false
+        if (isCurrent()) submittingBan.value = false
       }
     }
     const canManageUsers = computed(() => Boolean(currentUserIdentity(currentUser.value)) && isAdminUser(currentUser.value))
@@ -2063,11 +2079,33 @@ export default defineComponent({
       const owner = this.userListContext.owner.capture()
       if (!owner.isAlive()) return
 
+    if (typeof document !== 'undefined') {
+      this._onVisibilityChange = () => {
+        const ctx = this.userListContext
+        if (document.visibilityState === 'hidden') {
+          if (ctx.userTaskPollingTimer.value) {
+            clearTimeout(ctx.userTaskPollingTimer.value)
+            ctx.userTaskPollingTimer.value = null
+          }
+          return
+        }
+        if (this.canManageUsers && !ctx.userTasksLoading.value && !ctx.userTaskPollingTimer.value
+          && ctx.userTasks.value.some(task => ['pending', 'running'].includes(String(task?.status || '').toLowerCase()))) {
+          void this.refreshUserTasks()
+        }
+      }
+      document.addEventListener('visibilitychange', this._onVisibilityChange)
+    }
+
     this.handleUserList()
     this.loadNewUserBonusDefault()
     this.refreshUserTasks()
   },
   beforeUnmount() {
+    if (typeof document !== 'undefined' && this._onVisibilityChange) {
+      document.removeEventListener('visibilitychange', this._onVisibilityChange)
+      this._onVisibilityChange = null
+    }
     const ctx = this.userListContext
     if (ctx.userTaskPollingTimer.value) clearTimeout(ctx.userTaskPollingTimer.value)
     ctx.userTaskPollingTimer.value = null
@@ -2209,18 +2247,36 @@ export default defineComponent({
       if (!owner.isAlive()) return
       const wechatLease = owner.captureWechatLease()
       if (!owner.isWechatLeaseCurrent(wechatLease)) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      const scanState = this.userListContext.wechatScanState
+      if (scanState.polling) return
 
       if (!this.userListContext.wechatScanLoginToken.value) {
         return
       }
+      const handleScanFailure = statusCode => {
+        scanState.failures += 1
+        if (statusCode === 401 || statusCode === 404 || scanState.failures >= 3) {
+          this.stopWechatScan()
+          this.userListContext.wechatScanStatusText.value = statusCode === 401
+            ? '登录状态已失效，请重新登录后再试。'
+            : statusCode === 404
+              ? '二维码会话不存在，请重新点击「扫码获取 ID」。'
+              : '扫码状态连续查询失败，已停止轮询，请点击「扫码获取 ID」重试。'
+          return
+        }
+        this.userListContext.wechatScanStatusText.value = '扫码状态查询未完成，请稍后核对。'
+      }
+      scanState.polling = true
       try {
         const res = await resolveAdminWechatIDByScan({ loginToken: this.userListContext.wechatScanLoginToken.value })
         if (!owner.isWechatLeaseCurrent(wechatLease)) return
 
         if (res?.status !== 200) {
-          this.userListContext.wechatScanStatusText.value = '扫码状态查询未完成，请稍后核对。'
+          handleScanFailure(res?.status)
           return
         }
+        scanState.failures = 0
         const status = String(res?.data?.status || '').trim().toLowerCase()
         if (status === 'pending') {
           this.userListContext.wechatScanStatusText.value = '等待微信扫码'
@@ -2243,10 +2299,14 @@ export default defineComponent({
           this.userListContext.wechatScanStatusText.value = '二维码已过期，请重新获取'
           this.stopWechatScan()
         }
-      } catch {
+      } catch (error) {
         if (!owner.isWechatLeaseCurrent(wechatLease)) return
 
-        this.userListContext.wechatScanStatusText.value = '扫码状态查询未完成，请稍后核对。'
+        handleScanFailure(error?.response?.status)
+      } finally {
+        if (owner.isWechatLeaseCurrent(wechatLease)) {
+          scanState.polling = false
+        }
       }
     },
     async resolveWechatIDByCode() {
@@ -2532,10 +2592,11 @@ export default defineComponent({
           .sort((left, right) => new Date(right.createdAt || 0).getTime() - new Date(left.createdAt || 0).getTime())
           .slice(0, 40)
         ctx.userTransferError.value = ''
-        if (ctx.userTasks.value.some(task => ['pending', 'running'].includes(String(task?.status || '').toLowerCase()))) {
+        if (ctx.userTasks.value.some(task => ['pending', 'running'].includes(String(task?.status || '').toLowerCase()))
+          && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
           ctx.userTaskPollingTimer.value = setTimeout(() => {
             ctx.userTaskPollingTimer.value = null
-            if (current()) this.refreshUserTasks()
+            if (current() && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) this.refreshUserTasks()
           }, 1500)
         }
       } catch {
@@ -2623,6 +2684,8 @@ export default defineComponent({
     //     （否则管理员会以为「这个号没有绑定值」而不是「我没权限 / 请求失败了」）。
     async revealBinding(record) {
       const ctx = this.userListContext
+      const owner = ctx.owner.capture()
+      if (!owner.isAlive() || !ctx.bindingsVisible.value) return
       const target = record || {}
       const id = Number(target.id)
       if (!Number.isSafeInteger(id) || id <= 0) {
@@ -2631,11 +2694,18 @@ export default defineComponent({
       }
       if (ctx.isBindingRevealed(id)) return
       if (ctx.isBindingRevealPending(id)) return
+      const modalKey = ctx.bindingsModalKey.value
+      const targetUserId = Number(ctx.bindingsTarget.value?.id)
+      const isCurrent = () => owner.isAlive() && ctx.bindingsVisible.value
+        && ctx.bindingsModalKey.value === modalKey
+        && Number(ctx.bindingsTarget.value?.id) === targetUserId
+        && ctx.bindingsRows.value.some(item => Number(item?.id) === id)
       const pending = new Set(ctx.bindingRevealPendingIds.value)
       pending.add(id)
       ctx.bindingRevealPendingIds.value = pending
       try {
         const res = await revealBindingValue(id)
+        if (!isCurrent()) return
         const body = res?.data
         const row = body && typeof body === 'object' && body.data && typeof body.data === 'object' ? body.data : body
         const status = res?.status
@@ -2655,11 +2725,13 @@ export default defineComponent({
         values.set(id, row.value)
         ctx.bindingRevealValues.value = values
       } catch {
-        message.error('绑定值读取未完成，请稍后重试。')
+        if (isCurrent()) message.error('绑定值读取未完成，请稍后重试。')
       } finally {
-        const remaining = new Set(ctx.bindingRevealPendingIds.value)
-        remaining.delete(id)
-        ctx.bindingRevealPendingIds.value = remaining
+        if (isCurrent()) {
+          const remaining = new Set(ctx.bindingRevealPendingIds.value)
+          remaining.delete(id)
+          ctx.bindingRevealPendingIds.value = remaining
+        }
       }
     },
     async reloadBindings() {
@@ -3117,25 +3189,7 @@ export default defineComponent({
       this.userListContext.balanceVisible.value = false
       this.userListContext.balanceSubmitting.value = false
 
-      this.userListContext.formState.value = {
-        id: undefined,
-        username: '',
-        password: '',
-        nickname: '',
-        perms: '',
-        role: 'user',
-        status: 'enabled',
-        balance: '',
-        registerSource: 'admin',
-        phone: '',
-        phoneBoundAt: '',
-        forceReassignPhone: false,
-        wechatId: '',
-        wechatBoundAt: '',
-        forceReassignWechat: false,
-        giftEnabled: true,
-        giftAmount: '',
-      };
+      this.userListContext.formState.value = emptyUserForm()
       this.userListContext.resetWechatResolveState()
       this.userListContext.isEditing.value = false
     },

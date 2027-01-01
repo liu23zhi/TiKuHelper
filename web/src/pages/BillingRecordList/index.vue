@@ -62,16 +62,16 @@
           <a-input-number v-model:value="filters.userId" :min="1" placeholder="精确用户" style="width: 130px" @change="onFilterChange" />
         </a-form-item>
         <a-form-item label="请求 ID">
-          <a-input v-model:value="filters.requestId" allow-clear placeholder="精确请求 ID" style="width: 220px" @press-enter="onFilterChange" @blur="onFilterChange" />
+          <a-input v-model:value="filters.requestId" allow-clear placeholder="精确请求 ID" style="width: 220px" @press-enter="onFilterChange" @blur="onTextFilterBlur('requestId')" />
         </a-form-item>
         <a-form-item label="渠道">
-          <a-input v-model:value="filters.provider" allow-clear placeholder="例如 ai" style="width: 130px" @press-enter="onFilterChange" @blur="onFilterChange" />
+          <a-input v-model:value="filters.provider" allow-clear placeholder="例如 ai" style="width: 130px" @press-enter="onFilterChange" @blur="onTextFilterBlur('provider')" />
         </a-form-item>
         <a-form-item label="搜索模式">
           <a-select v-model:value="filters.searchMode" allow-clear placeholder="全部模式" style="width: 140px" :options="searchModeOptions" @change="onFilterChange" />
         </a-form-item>
         <a-form-item label="来源 IP">
-          <a-input v-model:value="filters.clientIp" allow-clear placeholder="精确 IP" style="width: 160px" @press-enter="onFilterChange" @blur="onFilterChange" />
+          <a-input v-model:value="filters.clientIp" allow-clear placeholder="精确 IP" style="width: 160px" @press-enter="onFilterChange" @blur="onTextFilterBlur('clientIp')" />
         </a-form-item>
         <a-form-item label="创建日期">
           <a-input v-model:value="filters.createdFrom" type="date" style="width: 155px" @change="onFilterChange" aria-label="创建日期起始" />
@@ -354,6 +354,7 @@ function createBillingListState() {
   //     这样字段集仍然来自共享 helper，页面不重复声明一遍维度。
   const filters = reactive({})
   Object.assign(filters, createBillingFilters())
+  const lastAppliedTextFilters = { requestId: '', provider: '', clientIp: '' }
   const keywordInput = ref('')
   const pagination = reactive({
     current: 1,
@@ -364,7 +365,7 @@ function createBillingListState() {
     showTotal: (total) => `共 ${total} 条`,
     pageSizeOptions: ['10', '20', '50', '100'],
   })
-  return { dataSource, tableLoading, ipLocations, billingSummary, filters, keywordInput, pagination, enrichClientIps }
+  return { dataSource, tableLoading, ipLocations, billingSummary, filters, lastAppliedTextFilters, keywordInput, pagination, enrichClientIps }
 }
 
 export default defineComponent({
@@ -498,6 +499,9 @@ export default defineComponent({
         billingSummary.currentPageAmount = 0
         billingSummary.currentPageCacheHitRate = null
         Object.keys(ipLocations).forEach(key => { delete ipLocations[key] })
+        billingState.lastAppliedTextFilters.requestId = ''
+        billingState.lastAppliedTextFilters.provider = ''
+        billingState.lastAppliedTextFilters.clientIp = ''
         subjectExpansion.clear()
         retireStatementPage()
         closeScopePopup()
@@ -938,6 +942,12 @@ export default defineComponent({
       pagination.current = 1
       this.handleLoad()
     },
+    onTextFilterBlur(field) {
+      const { filters, lastAppliedTextFilters } = this.billingState
+      const next = String(filters[field] || '').trim()
+      if (next === lastAppliedTextFilters[field]) return
+      this.onFilterChange()
+    },
     resetFilters() {
       const { filters, keywordInput, pagination } = this.billingState
       // 字段集来自共享 helper：新增筛选维度时这里不用改，也不会漏重置某一项。
@@ -951,8 +961,11 @@ export default defineComponent({
       return this.loadBillingSummary(buildBillingFilterParams(filters, pagination.current, pagination.pageSize), true)
     },
     handleLoad(forceSummary = false) {
-      const { dataSource, tableLoading, billingSummary, filters, pagination, enrichClientIps } = this.billingState
+      const { dataSource, tableLoading, billingSummary, filters, lastAppliedTextFilters, pagination, enrichClientIps } = this.billingState
       if (!this.canLoadForCurrentUser()) return
+      lastAppliedTextFilters.requestId = String(filters.requestId || '').trim()
+      lastAppliedTextFilters.provider = String(filters.provider || '').trim()
+      lastAppliedTextFilters.clientIp = String(filters.clientIp || '').trim()
       const params = buildBillingFilterParams(filters, pagination.current, pagination.pageSize)
       this.prepareListQuery(params)
       this.prepareBillingSummary(params)

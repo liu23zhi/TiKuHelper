@@ -15,6 +15,17 @@
     <template v-if="canManage()">
 
       <ConsolePanel title="脱机工具（可选）" description="单文件 exe，无需安装 Python 运行库。用于不想上传数据库的场景。">
+        <a-alert
+          v-if="versionError"
+          type="error"
+          show-icon
+          :message="versionError"
+          class="page-alert"
+        >
+          <template #action>
+            <a-button size="small" :loading="loadingVersion" @click="loadVersion">重试</a-button>
+          </template>
+        </a-alert>
         <a-descriptions :column="1" size="small" bordered class="tool-descriptions">
           <a-descriptions-item label="状态">
             <a-tag :color="version.available ? 'green' : 'default'">{{ version.available ? '已部署' : '未部署' }}</a-tag>
@@ -133,12 +144,13 @@
 </template>
 
 <script>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
-import { isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { getCurrentUserLogoutEpoch, isAdminUser, useCurrentUserDisplay } from '@/utils/currentUser'
+import { currentUserIdentity } from '@/utils/currentUserScope'
 import { getUserExamToolVersion, getUserExamToolDownloadURL, inspectUserExamDatabase } from '@/api/UserExamToolApi'
 
 const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
@@ -165,8 +177,17 @@ export default {
     const fieldId = field => `${pageId}-${field}`
     const mountedPath = route.path
 
+    let alive = true
+    let mounted = false
+    let versionReadVersion = 0
+    let inspectVersion = 0
+    const mountedLogoutEpoch = getCurrentUserLogoutEpoch()
+
     // 与其它管理页一致：身份、角色、状态、路由任一变化都不再允许操作。
-    const canManage = () => route.path === mountedPath && isAdminUser(currentUser.value)
+    const canManage = () => alive && route.path === mountedPath
+      && getCurrentUserLogoutEpoch() === mountedLogoutEpoch
+      && Boolean(currentUserIdentity(currentUser.value))
+      && isAdminUser(currentUser.value)
       && !['disabled', '0'].includes(String(currentUser.value?.status ?? 'enabled'))
 
     const version = reactive({
@@ -174,6 +195,7 @@ export default {
       cipher: '', legacy: '', kdfIter: 0, reason: '',
     })
     const loadingVersion = ref(false)
+    const versionError = ref('')
     const uploading = ref(false)
     const selectedFile = ref(null)
     const databaseInput = ref(null)
@@ -207,17 +229,21 @@ export default {
     }
 
     const loadVersion = async () => {
-      if (!canManage()) return
+      if (!canManage() || loadingVersion.value) return
+      const ticket = ++versionReadVersion
+      const owns = () => canManage() && ticket === versionReadVersion
       loadingVersion.value = true
+      versionError.value = ''
       try {
         const response = await getUserExamToolVersion()
+        if (!owns()) return
         if (response?.status === 200) applyVersion(response.data)
-        else if (response?.status === 403) errorMessage.value = '当前账号没有该权限'
-        else errorMessage.value = '读取工具状态失败，请重试'
+        else if (response?.status === 403) versionError.value = '当前账号没有该权限'
+        else versionError.value = '读取工具状态失败，请重试'
       } catch {
-        errorMessage.value = '读取工具状态失败，请重试'
+        if (owns()) versionError.value = '读取工具状态失败，请重试'
       } finally {
-        loadingVersion.value = false
+        if (owns()) loadingVersion.value = false
       }
     }
 
@@ -236,11 +262,14 @@ export default {
 
     const submit = async () => {
       if (!canManage() || !selectedFile.value || uploading.value) return
+      const ticket = ++inspectVersion
+      const owns = () => canManage() && ticket === inspectVersion
       uploading.value = true
       errorMessage.value = ''
       errorAction.value = ''
       try {
         const response = await inspectUserExamDatabase(selectedFile.value)
+        if (!owns()) return
         if (response?.status === 200) {
           result.value = response.data
           message.success(response.data?.decrypted ? '已自动解密并解析完成' : '解析完成')
@@ -255,9 +284,9 @@ export default {
           errorMessage.value = response.data?.message || '解析失败，请重试'
         }
       } catch {
-        errorMessage.value = '解析失败，请重试'
+        if (owns()) errorMessage.value = '解析失败，请重试'
       } finally {
-        uploading.value = false
+        if (owns()) uploading.value = false
       }
     }
 
@@ -269,6 +298,26 @@ export default {
       const input = document.getElementById(fieldId('file'))
       if (input) input.value = ''
     }
+
+    const retire = () => {
+      versionReadVersion += 1
+      inspectVersion += 1
+      loadingVersion.value = false
+      uploading.value = false
+      applyVersion({})
+      versionError.value = ''
+      reset()
+    }
+
+    watch(
+      () => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status, getCurrentUserLogoutEpoch(), route.path],
+      (next, previous) => {
+        if (next.every((value, index) => value === previous[index])) return
+        retire()
+        if (mounted && canManage()) void loadVersion()
+      },
+      { flush: 'sync' },
+    )
 
     // 行主键用下标，避免依赖库里是否存在唯一列。
     const columnsFor = name => {
@@ -283,11 +332,17 @@ export default {
     }
 
     onMounted(() => {
-      loadVersion()
+      mounted = true
+      if (canManage()) void loadVersion()
+    })
+    onBeforeUnmount(() => {
+      alive = false
+      mounted = false
+      retire()
     })
 
     return {
-      canManage, fieldId, version, loadingVersion, uploading, selectedFile, databaseInput,
+      canManage, fieldId, version, loadingVersion, versionError, uploading, selectedFile, databaseInput,
       result, errorMessage, errorAction, downloadURL, formatSize, loadVersion, onFileChange,
       submit, reset, columnsFor,
     }

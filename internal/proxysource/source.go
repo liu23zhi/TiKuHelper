@@ -19,6 +19,11 @@ import (
 
 const SettingKey = "trusted_proxies"
 
+// ErrInvalidPolicy distinguishes malformed or disallowed stored proxy rules
+// from database connectivity errors so callers can degrade read-only views
+// without weakening fail-closed ingress enforcement.
+var ErrInvalidPolicy = errors.New("可信代理配置无效")
+
 // Normalize returns explicit entries only. Do not add compatibility networks
 // here: they never authorize HTTPS forwarding or agreement audit sources.
 func Normalize(values []string) ([]string, error) {
@@ -28,16 +33,16 @@ func Normalize(values []string) ([]string, error) {
 	}
 	for _, token := range strings.Split(raw, ",") {
 		if strings.TrimSpace(token) == "" {
-			return nil, errors.New("可信代理包含空条目")
+			return nil, fmt.Errorf("%w: 可信代理包含空条目", ErrInvalidPolicy)
 		}
 	}
 	entries, invalid := parseTrustedProxyEntries(raw)
 	if len(invalid) > 0 || len(entries) == 0 {
-		return nil, errors.New("请输入有效的可信代理 IP、CIDR 或地址范围")
+		return nil, fmt.Errorf("%w: 请输入有效的可信代理 IP、CIDR 或地址范围", ErrInvalidPolicy)
 	}
 	explicit, err := validatePrefixes(strings.Join(entries, ","))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidPolicy, err)
 	}
 	return unique(explicit), nil
 }
@@ -78,7 +83,7 @@ func Load(db *gorm.DB) ([]string, error) {
 	}
 	var values []string
 	if json.Unmarshal([]byte(row.Value), &values) != nil || values == nil || (len(values) > 0 && strings.TrimSpace(strings.Join(values, "")) == "") {
-		return nil, errors.New("可信代理配置无法解析")
+		return nil, fmt.Errorf("%w: 可信代理配置无法解析", ErrInvalidPolicy)
 	}
 	return Normalize(values)
 }

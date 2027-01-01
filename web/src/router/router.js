@@ -1,8 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router';
-import { h } from 'vue'
 import { message } from 'ant-design-vue'
 import { getStoredCurrentUser, isAdminUser, resolveHomePath } from '../utils/currentUser'
 import { getPublicRegisterStatus } from '../api/TikuComponentApi'
+import { isChunkLoadError, showChunkLoadErrorToast } from '../utils/chunkLoadRecovery'
 
 const AdapterLoginLayout = () => import(/* webpackChunkName: "route-adapter-login-layout" */ '../layout/LoginLayout.vue')
 const AdapterLoginPage = () => import(/* webpackChunkName: "route-adapter-login-layout" */ '../pages/Login/index.vue')
@@ -574,7 +574,7 @@ router.beforeEach(async to => {
 
   const currentUser = getStoredCurrentUser()
   if (!currentUser) return '/login'
-  if (String(currentUser.status || '').toLowerCase() === 'banned' && !['tickets', 'ticket-detail'].includes(String(to.name || ''))) {
+  if (String(currentUser.status || '').toLowerCase() === 'banned' && !['tickets'].includes(String(to.name || ''))) {
     return '/tickets'
   }
   if (to.meta.adminOnly && !isAdminUser(currentUser)) return resolveHomePath(currentUser)
@@ -582,16 +582,8 @@ router.beforeEach(async to => {
 })
 
 router.onError((error) => {
-  const chunkFailure = error?.name === 'ChunkLoadError'
-    || /Loading (?:CSS )?chunk|Failed to fetch dynamically imported module|Importing a module script failed/i.test(String(error?.message || ''))
-  if (!chunkFailure) return
-  message.error({
-    key: 'route-load-failure', duration: 0,
-    content: h('span', [
-      '页面资源加载失败。刷新会丢弃未保存内容，请确认后重试。 ',
-      h('button', { type: 'button', 'aria-label': '刷新页面', style: { minHeight: '44px', cursor: 'pointer' }, onClick: () => window.location.reload() }, '刷新页面'),
-    ]),
-  })
+  if (!isChunkLoadError(error)) return
+  showChunkLoadErrorToast()
 })
 
 export default router;
