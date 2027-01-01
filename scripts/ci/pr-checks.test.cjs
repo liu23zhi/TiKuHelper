@@ -76,16 +76,22 @@ test('Docker checks always run and only an explicit manual request archives the 
   assert.equal(run(42).status, 42)
 })
 
-test('merged jobs and steps have Chinese display names and retain their required gates', () => {
+test('all workflows, jobs and steps have Chinese display names and merged jobs retain their required gates', () => {
   const hasChinese = value => /[\u3400-\u9fff]/.test(value || '')
-  assert.ok(hasChinese(ci.name))
+  for (const wf of [ci, workflow('docker-manual-build-push')]) {
+    assert.ok(hasChinese(wf.name), wf.name)
+    for (const [id, job] of Object.entries(wf.jobs)) {
+      assert.ok(hasChinese(job.name), `${wf.name}/${id}`)
+      for (const step of job.steps || []) {
+        assert.ok(hasChinese(step.name), `${wf.name}/${id}: ${step.name || step.uses || step.run}`)
+      }
+    }
+  }
   for (const id of ['frontend', 'web-checks', 'web-components', 'go-race', 'service-integration', 'dependency-audit', 'summary']) {
     const job = ci.jobs[id]
     assert.ok(job, id)
-    assert.ok(hasChinese(job.name), id)
     if (id !== 'summary') assert.equal(job.if, undefined, id)
     for (const step of job.steps) {
-      assert.ok(hasChinese(step.name), `${id}: ${step.name || step.uses}`)
       assert.doesNotMatch(step.run || '', /\|\|\s*true\b/)
     }
   }
