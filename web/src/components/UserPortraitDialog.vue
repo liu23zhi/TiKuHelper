@@ -1,7 +1,7 @@
 <template>
   <a-button type="link" :disabled="disabled" :onClick="bind(() => open = true)">画像</a-button>
   <a-modal v-if="open && canManage" :open="true" :title="`${formatAdminUserIdentity(user.username, user.id)}的画像`" :width="1100" :footer="null" :onCancel="bind(() => open = false)">
-    <UserPortrait :user-id="Number(user.id)" embedded />
+    <UserPortrait :key="Number(user.id)" :user-id="Number(user.id)" embedded />
   </a-modal>
 </template>
 <script>

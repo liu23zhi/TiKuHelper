@@ -167,6 +167,10 @@ test('有活动时 applyProgram 正常套用，且不残留 missing 标记', asy
   assert.equal(state.loadedProgram.value.id, 42, '必须保留活动 id（保存时要 PUT /programs/:id）')
   assert.equal(programForm.name, '商店评价')
   assert.equal(programForm.maxClaimsPerUser, 1)
+
+  // DB 存 0（禁止提交）时必须真实保留为 0，不能被硬编码覆盖成 1。
+  applyProgram({ data: [{ id: 43, name: '暂停领取活动', enabled: true, maxClaimsPerUser: 0, storeUrl: 'https://x.invalid' }] })
+  assert.equal(programForm.maxClaimsPerUser, 0)
 })
 
 test('保存路径在零活动时调用创建接口而已有活动继续更新', async () => {

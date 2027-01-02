@@ -124,10 +124,16 @@ export function updateReviewRebateRule(id, data) {
   return request({ errorFeedback: 'local', url: `${adminBase}/rules/${value}`, method: 'put', data })
 }
 
-export function deleteReviewRebateRule(id) {
+export function deleteReviewRebateRule(id, reason) {
   const value = Number(id)
   if (!Number.isInteger(value) || value <= 0) throw new Error('规则参数错误')
-  return request({ errorFeedback: 'local', url: `${adminBase}/rules/${value}`, method: 'delete' })
+  const trimmed = String(reason || '').trim()
+  return request({
+    errorFeedback: 'local',
+    url: `${adminBase}/rules/${value}`,
+    method: 'delete',
+    ...(trimmed ? { params: { reason: trimmed } } : {}),
+  })
 }
 
 export function getReviewRebateClaims(params) {

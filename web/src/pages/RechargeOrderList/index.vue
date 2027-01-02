@@ -138,7 +138,7 @@
           </div>
           <span v-else-if="column.key === 'paidAt' || column.key === 'createdAt'" class="time-cell">{{ formatDateTime(record[column.key]) }}</span>
           <a-button v-else-if="column.key === 'review' && canEditStatus" type="link" size="small"
-            :disabled="record.settlementNeedsReview || record.refundReserved || record.refundMarked"
+            :disabled="!canReviewOrder(record)"
             @click="renderHandlers.openStatusModal(record)">核对状态</a-button>
         </template>
         <template #emptyText>
@@ -265,11 +265,28 @@ export default defineComponent({
       { label: '已支付', value: 'paid' },
       { label: '已退款', value: 'refunded' },
     ]
-    // 已支付可筛选，但只有支付回调才能写入，不是管理员可选的目标。
-    const reviewOptions = STATUS_OPTIONS.filter(option => option.value !== 'paid')
+    // 与后端 allowedRechargeStatusTransition 保持一致，避免弹窗展示必然 400 的流转选项。
+    const ALLOWED_REVIEW_TRANSITIONS = {
+      pending: ['awaiting_callback', 'refunded'],
+      awaiting_callback: ['pending', 'refunded'],
+      paid: ['refunded'],
+    }
+    const allowedReviewStatuses = status => ALLOWED_REVIEW_TRANSITIONS[String(status || '').trim().toLowerCase()] || []
     const statusModalVisible = ref(false), statusSubmitting = ref(false), statusError = ref('')
     const statusTarget = reactive({ orderId: 0, orderNo: '', current: '', next: undefined })
     const canEditStatus = computed(() => isAdmin.value)
+    const canReviewOrder = record => Boolean(
+      canEditStatus.value
+      && record
+      && !record.settlementNeedsReview
+      && !record.refundReserved
+      && !record.refundMarked
+      && allowedReviewStatuses(record.status).length > 0
+    )
+    const reviewOptions = computed(() => {
+      const allowed = allowedReviewStatuses(statusTarget.current)
+      return STATUS_OPTIONS.filter(option => allowed.includes(option.value))
+    })
     let statusRequest = 0
     const resetStatusReview = () => {
       ++statusRequest
@@ -287,7 +304,7 @@ export default defineComponent({
       if (!open) ++statusRequest
     }, { flush: 'sync' })
     const openStatusModal = (record) => {
-      if (!canEditStatus.value || record?.settlementNeedsReview || record?.refundReserved || record?.refundMarked) return
+      if (!canReviewOrder(record)) return
       resetStatusReview()
       Object.assign(statusTarget, { orderId: record.id, orderNo: record.orderNo, current: record.status })
       statusModalVisible.value = true
@@ -533,7 +550,7 @@ export default defineComponent({
       pagination,
       summary,
       isAdmin, filters, keywordInput, sumTableColumnWidths, canEditStatus, statusModalVisible,
-      statusSubmitting, statusTarget, statusError, reviewOptions,
+      statusSubmitting, statusTarget, statusError, reviewOptions, canReviewOrder,
       activeFilterCount: computed(() => countActiveFilters({ keyword: filters.keyword, status: filters.status, paymentProvider: filters.paymentProvider, userId: filters.userId, createdFrom: filters.createdFrom, createdTo: filters.createdTo, paidFrom: filters.paidFrom, paidTo: filters.paidTo, amountMin: filters.amountMin, amountMax: filters.amountMax })),
       statusOptions: STATUS_OPTIONS,
     }

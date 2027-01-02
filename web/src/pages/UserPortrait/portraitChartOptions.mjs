@@ -237,6 +237,7 @@ export function buildPortraitAllOptions(charts, palette) {
     types: buildPortraitTypesOption(source.billingTypes, palette),
     weekdays: buildPortraitHoursOption(source.weekdays, palette),
     daily: buildPortraitTrendOption(source.daily, palette, { name: '账单记录数' }),
+    monthly: buildPortraitTrendOption(source.monthly, palette, { name: '账单记录数' }),
     regions: buildPortraitTypesOption(source.regions, palette),
     tickets: buildPortraitTypesOption(source.tickets, palette),
     registerSources: buildPortraitTypesOption(source.registerSources, palette),

@@ -39,6 +39,7 @@ type SearchAccountConfigView struct {
 	TokenKey              string      `json:"tokenKey"`
 	TokenValue            string      `json:"tokenValue"`
 	Enabled               bool        `json:"-"`
+	AIConfigEnabled       *bool       `json:"aiConfigEnabled,omitempty"`
 	CallEnabled           bool        `json:"callEnabled"`
 	Remark                string      `json:"remark"`
 	FlatPrice             float64     `json:"flatPrice"`
@@ -204,7 +205,8 @@ func ListSearchAccountConfigsWithDB(db *gorm.DB) ([]SearchAccountConfigView, err
 			AIMaxCallsPerQuestion: row.AIMaxCallsPerQuestion,
 		}
 		if m.Provider == aiSearchAccountProvider {
-			v.Enabled, v.Remark = ai.Enabled, ai.Remark
+			aiEnabled := ai.Enabled
+			v.Enabled, v.AIConfigEnabled, v.Remark = ai.Enabled, &aiEnabled, ai.Remark
 		} else if row.AICallEnabled != nil {
 			v.AICallEnabled = *row.AICallEnabled
 		} else if m.Provider == "local" {

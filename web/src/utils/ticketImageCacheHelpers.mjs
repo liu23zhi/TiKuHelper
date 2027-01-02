@@ -119,16 +119,19 @@ export function buildScanStateRows(scanStates) {
  */
 export function describeRetention(retention) {
   const source = retention && typeof retention === 'object' ? retention : {};
+  const mode = String(source.mode ?? '').trim().toLowerCase();
   const ageDays = readCacheCount(source.maxAgeDays);
   const totalGiB = readCacheCount(source.maxTotalGiB);
   const intervalMinutes = readCacheCount(source.cleanupIntervalMinutes);
   return {
-    ageText: retention?.mode === 'size' ? '未启用按时间清理' : ageDays === null ? '—' : `${ageDays} 天`,
-    sizeText: retention?.mode === 'time' ? '未启用按大小清理' : totalGiB === null ? '—' : `${totalGiB} GiB`,
+    ageText: mode === 'size' ? '未启用按时间清理' : ageDays === null ? '—' : `${ageDays} 天`,
+    sizeText: mode === 'time' ? '未启用按大小清理' : totalGiB === null ? '—' : `${totalGiB} GiB`,
     intervalText: intervalMinutes === null ? '—' : `${intervalMinutes} 分钟`,
-    // 总量上限的字节形态：页面用它算「当前占用 / 上限」的占比条。
-    limitBytes: readCacheCount(source.maxTotalBytes) ?? (
-      totalGiB === null ? null : totalGiB * GIB
+    // 总量上限的字节形态：按时间清理模式下未启用按大小清理，上限置 null 避免摘要卡自相矛盾。
+    limitBytes: mode === 'time' ? null : (
+      readCacheCount(source.maxTotalBytes) ?? (
+        totalGiB === null ? null : totalGiB * GIB
+      )
     ),
   };
 }

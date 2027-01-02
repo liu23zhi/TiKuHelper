@@ -75,13 +75,18 @@ export function setBlacklistEntryEnabled(id, enabled) {
   })
 }
 
-export function deleteBlacklistEntry(id) {
+// 删除：reason 是**必填查询参数**（后端 rule_audit 会把它连同完整快照写进日志）。
+// 不传或不足 2 个字直接拦截，与后端 minRuleDeleteReasonRunes=2 对齐。
+export function deleteBlacklistEntry(id, reason) {
   const value = Number(id)
   if (!Number.isInteger(value) || value <= 0) throw new Error('黑名单规则参数错误')
+  const trimmed = String(reason == null ? '' : reason).trim()
+  if ([...trimmed].length < 2) throw new Error('请填写删除原因')
   return request({
     errorFeedback: 'local',
     url: `/api/blacklist/${value}`,
     method: 'delete',
+    params: { reason: trimmed },
   })
 }
 

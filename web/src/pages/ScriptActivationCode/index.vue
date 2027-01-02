@@ -135,12 +135,17 @@
               <span v-else-if="column.key === 'expiresAt'">{{ formatTime(record.expiresAt) || '永不过期' }}</span>
               <a-space v-else-if="column.key === 'actions'">
                 <a-button size="small" @click="openDetail(record)">详情</a-button>
-                <a-button
-                  size="small"
-                  :loading="writing && togglingId === record.id"
-                  :disabled="record.status === 'used' || writing"
-                  @click="toggleDisabled(record)"
-                >{{ record.status === 'disabled' ? '启用' : '禁用' }}</a-button>
+                <a-tooltip :title="getToggleDisabledReason(record.status) || undefined">
+                  <span class="action-tooltip-wrap" :title="getToggleDisabledReason(record.status) || undefined">
+                    <a-button
+                      size="small"
+                      data-activation-toggle-status
+                      :loading="writing && togglingId === record.id"
+                      :disabled="isStatusToggleDisabled(record.status) || writing"
+                      @click="toggleDisabled(record)"
+                    >{{ record.status === 'disabled' ? '启用' : '禁用' }}</a-button>
+                  </span>
+                </a-tooltip>
               </a-space>
             </template>
           </a-table>
@@ -165,10 +170,11 @@
 
         <template v-if="detail">
           <a-alert
-            :type="summary.used ? 'info' : 'success'"
+            :type="summary.tone || (summary.used ? 'info' : 'success')"
             show-icon
             :message="summary.text"
             class="page-alert"
+            data-activation-summary-alert
           />
 
           <a-descriptions :column="1" size="small" bordered class="detail-descriptions">
@@ -184,7 +190,7 @@
           </a-descriptions>
 
           <h3 class="section-title">使用记录</h3>
-          <a-empty v-if="timeline.length === 0" description="该激活码尚未被使用" />
+          <a-empty v-if="timeline.length === 0" :description="detail.code.status === 'unused' ? '该激活码尚未被使用' : '暂无使用记录'" />
           <a-timeline v-else>
             <a-timeline-item v-for="(item, index) in timeline" :key="index">
               <div class="timeline-title">
@@ -233,6 +239,8 @@ import {
   buildUsageTimeline,
   summarizeUsage,
   parseExpiryInput,
+  isStatusToggleDisabled,
+  getToggleDisabledReason,
 } from '@/utils/scriptActivationCodes.mjs'
 
 export default {
@@ -467,7 +475,7 @@ export default {
     }
 
     const toggleDisabled = async record => {
-      if (!canManage() || writing.value) return
+      if (!canManage() || writing.value || isStatusToggleDisabled(record?.status)) return
       const version = ++writeVersion, guard = captureUpdateGuard()
       const owns = () => alive && version === writeVersion && guard() && canManage()
       writing.value = true
@@ -513,6 +521,7 @@ export default {
       pagination, detailOpen, detailRecordId, detailLoading, detailError, detail, summary, timeline,
       loadCodes, searchCodes, submitCreate, openDetail, closeDetail, toggleDisabled,
       handleTableChange, formatTime, statusMeta, masksCode,
+      isStatusToggleDisabled, getToggleDisabledReason,
       formatAdminUserIdentity,
     }
   },
@@ -541,6 +550,7 @@ export default {
 .detail-descriptions { margin-bottom: 16px; }
 .detail-descriptions :deep(.ant-descriptions-item-label) { width: 92px; white-space: nowrap; }
 .section-title { font-size: 14px; font-weight: 600; margin: 16px 0 8px; }
+.action-tooltip-wrap { display: inline-block; }
 .timeline-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .hint { color: var(--text-muted); font-size: 12px; }
 </style>

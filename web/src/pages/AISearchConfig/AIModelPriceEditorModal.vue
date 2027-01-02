@@ -40,6 +40,10 @@
       <a-input-number :id="`${idPrefix}-multiplier`" :value="formValue.multiplier" @update:value="updateField('multiplier', $event)" :min="0.0001" :precision="4" :step="0.1" style="width: 100%" />
       <div class="hint">最终扣费 =（输入 + 缓存输入 + 缓存写入 + 输出 各项金额）× 倍率；默认 1，不改单价即可整体加价或打折。</div>
     </a-form-item>
+    <a-form-item v-if="formValue.sort !== undefined" label="排序" :html-for="`${idPrefix}-sort`">
+      <a-input-number :id="`${idPrefix}-sort`" :value="formValue.sort" @update:value="updateField('sort', $event)" :min="0" :precision="0" :step="1" style="width: 100%" />
+      <div class="hint">数字越小越靠前；同模型回退匹配优先取排序靠前的记录。</div>
+    </a-form-item>
     <a-form-item label="备注" :html-for="`${idPrefix}-remark`">
       <a-input :id="`${idPrefix}-remark`" :value="formValue.remark" @update:value="updateField('remark', $event)" placeholder="备注" />
     </a-form-item>

@@ -183,9 +183,29 @@ test('判据②：按工单批量触发时报出 total / detected / skipped 三�
   assert.equal(view.skipped, 2);
   assert.equal(view.resultCount, 2);
   const text = describeDetectOutcome(view);
+  assert.doesNotMatch(text, /未拿到结论/, '按工单检测不得回显「未拿到结论」');
   assert.match(text, /共\s*9\s*张/);
   assert.match(text, /重新检测\s*7\s*张/);
   assert.match(text, /跳过\s*2\s*张/);
+  assert.match(text, /敏感\s*1\s*张/);
+  assert.match(text, /正常\s*1\s*张/);
+
+  // 全部完成时：不含「未拿到结论」，不含「未完成」。
+  const allDone = projectDetectResponse({
+    ticketId: 88,
+    total: 3,
+    detected: 3,
+    skipped: 0,
+    results: [{ state: 'clean' }, { state: 'clean' }, { state: 'error' }],
+  });
+  const allDoneText = describeDetectOutcome(allDone);
+  assert.match(allDoneText, /工单检测完成/);
+  assert.match(allDoneText, /正常\s*2\s*张/);
+  assert.match(allDoneText, /异常\s*1\s*张/);
+  assert.doesNotMatch(allDoneText, /未拿到结论|未完成/);
+
+  // 页面仅在 mode === 'image' 时渲染「涉及行数」，避免工单模式恒显「涉及行数：未知」。
+  assert.match(pageSource, /v-if="detectOutcome\.mode === 'image'"\s+data-testid="detect-outcome-rows"/);
 });
 
 test('判据②：同步失败信息必须透出（缓存已改但附件没跟上，展示会不一致）', () => {
@@ -546,20 +566,34 @@ test('records Tab 不带 status 是刻意的：任何 status（含空串）都�
   }
 });
 
-test('records Tab 必须提示 sensitive 结论的歧义（额度耗尽与真违规同值且无法区分）', () => {
-  // 事实依据：sensitive_image_detect.go:305-307 在额度耗尽时把 ScanState 也写成
-  // "sensitive"，与真违规同值；entity 表里没有列能区分。
-  // 不提示的话管理员会把「没检测就按敏感处理」当成真违规去封禁，处置动作完全相反。
-  assert.match(pageSource, /records-tab-sensitive-caveat/, '缺少 sensitive 歧义提示的锚点');
-  assert.match(pageSource, /额度耗尽时的默认按敏感处理|额度耗尽时的默认标记/, '必须说明「额度耗尽」这一来源');
-  assert.match(pageSource, /没有列能区分/, '必须说明后端无法区分两者');
-  // 提示必须只说「人工判断」，不得暗示页面提供了按来源筛选的能力。
-  assert.match(pageSource, /人工判断/, '必须引导人工判断');
-  assert.doesNotMatch(
-    pageSource,
-    /按来源筛选|只看真违规|仅显示真违规/,
-    '不得暗示页面能按来源筛选（后端没有区分列，那样的筛选恒等于全部）',
-  );
+test('records Tab 提示应与当前后端一致：额度耗尽默认敏感标记已由后端过滤', () => {
+  // 事实依据：SensitiveImageHistoryQuery 已通过 COALESCE(a.scan_marked_by, '') <> 'quota'
+  // 过滤额度耗尽的默认敏感标记，且额度耗尽不写入缓存表。页面文案不得再宣称「后端没有列能区分」。
+  assert.match(pageSource, /records-tab-sensitive-caveat/, '缺少 records Tab 说明锚点');
+  assert.match(pageSource, /scan_marked_by='quota'/, '必须说明按 scan_marked_by=quota 排除');
+  assert.match(pageSource, /自动排除/, '必须说明额度耗尽默认标记已自动排除');
+  assert.doesNotMatch(pageSource, /没有列能区分/, '不得保留已过时的「后端没有列能区分」文案');
+  assert.match(pageSource, /人工判断/, '仍引导结合判定来源与原因人工判断');
+});
+
+test('额度语义更正、未加载态 --、死卡片清理与双 Tab 同步刷新', () => {
+  // 语义更正：摘要卡与表单不得把额度闸门称作「检测开关 / 启用检测」。
+  assert.match(pageSource, /检测额度保护/, '摘要卡标题必须是「检测额度保护」');
+  assert.match(pageSource, /启用额度限流/, '表单开关标签必须是「启用额度限流」');
+  assert.match(pageSource, /并非停用图片审核/, '必须明确说明关闭此开关并非停用图片审核');
+  assert.match(pageSource, /系统设置/, '必须指引前往系统设置调整审核总开关');
+  assert.doesNotMatch(pageSource, /<div class="summary-label">检测开关<\/div>/);
+  assert.doesNotMatch(pageSource, /label="启用检测"/);
+  assert.doesNotMatch(pageSource, /当日剩余（可选用户）/, '恒为 -- 的死摘要卡必须移除');
+
+  // 未加载态显示 --（保留 summarizeQuota 契约不变，由页面 quotaLoaded 控制展示）。
+  assert.match(pageSource, /const\s+quotaLoaded\s*=\s*ref\(false\)/);
+  assert.match(pageSource, /quotaLoaded\s*\?\s*\(quota\.enabled\s*\?\s*'已启用'\s*:\s*'已停用'\)\s*:\s*'--'/);
+
+  // runDetect 成功后同步标记并刷新双 Tab，切 Tab 时也会自动补刷脏 Tab。
+  assert.match(pageSource, /quotaRowsDirty\.value\s*=\s*true/);
+  assert.match(pageSource, /recordRowsDirty\.value\s*=\s*true/);
+  assert.match(pageSource, /Promise\.all\(\[loadRecordRows\(\),\s*loadQuotaRows\(\)\]\)/);
 });
 
 console.log(

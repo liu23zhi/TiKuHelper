@@ -1423,3 +1423,52 @@ func TestAIAdminCanChangePathAndModelOnSavedService(t *testing.T) {
 		t.Fatal("same-service save failed")
 	}
 }
+
+func TestAISearchConfigExposesProviderCallEnabled(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	if err := db.AutoMigrate(&entity.SystemSetting{}); err != nil {
+		t.Fatalf("migrate system settings: %v", err)
+	}
+
+	// Default (no ai_search_configs row yet): provider call permission defaults to true.
+	initial, err := GetAISearchConfigWithDB(db)
+	if err != nil {
+		t.Fatalf("get default ai config: %v", err)
+	}
+	if !initial.ProviderCallEnabled {
+		t.Fatalf("expected default providerCallEnabled=true, got %+v", initial)
+	}
+
+	// Disabling AI in search account config must reflect on both uninitialized and persisted AI config views.
+	disabled := false
+	if _, err := UpdateSearchAccountConfigWithDB(db, "ai", UpdateSearchAccountConfigInput{CallEnabled: &disabled}); err != nil {
+		t.Fatalf("disable ai provider call: %v", err)
+	}
+	uninitialized, err := GetAISearchConfigWithDB(db)
+	if err != nil {
+		t.Fatalf("get uninitialized ai config after disable: %v", err)
+	}
+	if uninitialized.ProviderCallEnabled {
+		t.Fatalf("expected providerCallEnabled=false before ai row creation, got %+v", uninitialized)
+	}
+
+	saved, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{Enabled: true})
+	if err != nil {
+		t.Fatalf("save ai search config: %v", err)
+	}
+	if !saved.Enabled || saved.ProviderCallEnabled {
+		t.Fatalf("expected enabled=true with providerCallEnabled=false, got %+v", saved)
+	}
+
+	enabled := true
+	if _, err := UpdateSearchAccountConfigWithDB(db, "ai", UpdateSearchAccountConfigInput{CallEnabled: &enabled}); err != nil {
+		t.Fatalf("re-enable ai provider call: %v", err)
+	}
+	reloaded, err := GetAISearchConfigWithDB(db)
+	if err != nil {
+		t.Fatalf("reload ai config: %v", err)
+	}
+	if !reloaded.ProviderCallEnabled {
+		t.Fatalf("expected providerCallEnabled=true after re-enabling, got %+v", reloaded)
+	}
+}

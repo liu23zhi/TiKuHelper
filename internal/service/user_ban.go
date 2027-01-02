@@ -555,7 +555,20 @@ func unban(db *gorm.DB, req UserUnbanRequest, logSuccess bool) error {
 			return fmt.Errorf("读取目标用户失败: %w", err)
 		}
 
+		var resetLegacyDisabled bool
 		if tx.Migrator().HasTable(entity.TableNameUserBan) {
+			if strings.EqualFold(strings.TrimSpace(user.Status), UserStatusDisabled) {
+				var legacyMigratedCount int64
+				if err := tx.Session(&gorm.Session{NewDB: true}).
+					Model(&entity.UserBan{}).
+					Where("user_id = ?", req.UserID).
+					Where("expires_at IS NULL OR expires_at > ?", now.UTC()).
+					Where("reason = ? AND banned_by = 0", LegacyDisabledBanMigrationReason).
+					Count(&legacyMigratedCount).Error; err != nil {
+					return fmt.Errorf("检查历史禁用迁移记录失败: %w", err)
+				}
+				resetLegacyDisabled = legacyMigratedCount > 0
+			}
 			// 只置「尚未到期」的行：已过期的历史行不再改动（改它会篡改审计事实）。
 			if err := tx.Session(&gorm.Session{NewDB: true}).
 				Model(&entity.UserBan{}).
@@ -569,8 +582,9 @@ func unban(db *gorm.DB, req UserUnbanRequest, logSuccess bool) error {
 			}
 		}
 
-		// 只在当前确实是 banned 时复位，避免覆盖其它状态（见函数注释）。
-		if strings.EqualFold(strings.TrimSpace(user.Status), UserBanStatusBanned) {
+		// 只在当前确实是 banned，或本次撤销的活跃记录包含历史禁用迁移记录时复位，
+		// 避免覆盖 closure_pending 或无关的独立 disabled 状态（见函数注释）。
+		if strings.EqualFold(strings.TrimSpace(user.Status), UserBanStatusBanned) || resetLegacyDisabled {
 			if err := tx.Session(&gorm.Session{NewDB: true}).
 				Model(&entity.User{}).
 				Where("id = ?", req.UserID).

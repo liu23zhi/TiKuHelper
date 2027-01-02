@@ -257,3 +257,99 @@ test('LogDetailDrawer supports prev/next stepping and preserves SensitiveText de
   await settle()
   assert.deepEqual(stepped, [-1, 1])
 })
+
+test('AdminEntityInspectorHost renders dual-source user ban, disabled device limit, account-blocked device, order snapshot/review, and question types -4/15', async () => {
+  activeAdapter = (config) => {
+    if (config.url === '/api/admin/users/611/summary') {
+      return Promise.resolve({
+        status: 200,
+        data: {
+          id: 611, username: '福生', nickname: '福生', role: 'user', status: 'disabled',
+          banned: true, banSource: 'active_record', banReason: '历史禁用账号迁移',
+          balance: 0, giftBalance: 0, totalBalance: 0,
+          levelName: '普通会员', deviceLimit: -1, activeDeviceCount: 0, totalDeviceCount: 2,
+          billingCount: 0, openTicketCount: 0, archived: false,
+        },
+        headers: {}, config,
+      })
+    }
+    if (config.url === '/api/admin/devices') {
+      return Promise.resolve({
+        status: 200,
+        data: {
+          data: [{
+            id: 9, userId: 611, username: '福生', deviceId: 'dev-account-blocked',
+            deviceLabel: 'Chrome', lastIp: '1.2.3.4', lastSeenAt: '2026-12-30T10:00:00Z',
+            status: 'banned', banned: false, accountBlocked: true,
+          }],
+        },
+        headers: {}, config,
+      })
+    }
+    if (config.url === '/api/recharge-orders') {
+      return Promise.resolve({
+        status: 200,
+        data: {
+          data: [{
+            orderNo: 'ORD-2027-1', userId: 611, username: '福生', amount: 18.8,
+            paymentMethodNameSnapshot: '支付宝直连', status: 'paid',
+            settlementNeedsReview: true, thirdPartyOrderNo: 'ALI-998877',
+            createdAt: '2026-12-30T10:00:00Z', paidAt: '2026-12-30T10:01:00Z',
+          }],
+        },
+        headers: {}, config,
+      })
+    }
+    if (config.url === '/api/questions/404') {
+      return Promise.resolve({
+        status: 200,
+        data: { id: 404, type: -4, question: '大作业题目', options: '[]', answer: '["参考"]' },
+        headers: {}, config,
+      })
+    }
+    if (config.url === '/api/questions/415') {
+      return Promise.resolve({
+        status: 200,
+        data: { id: 415, type: 15, question: '阅读理解题目', options: '[]', answer: '["A"]' },
+        headers: {}, config,
+      })
+    }
+    return Promise.resolve({ status: 200, data: {}, headers: {}, config })
+  }
+
+  user.setStoredCurrentUser(ADMIN)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { render: () => h('div') } }] })
+  await router.push('/')
+  await router.isReady()
+
+  const host = mount(AdminEntityInspectorHost, { attachTo: document.body, global: { plugins: [Antd, router] } })
+  mounted.push(host)
+
+  inspector.openUserInspector(611)
+  await settle()
+  assert.match(document.body.textContent, /禁用/)
+  assert.match(document.body.textContent, /已封禁/)
+  assert.match(document.body.textContent, /历史禁用账号迁移/)
+  assert.match(document.body.textContent, /已禁用设备绑定/)
+  assert.doesNotMatch(document.body.textContent, /在线设备 0 \/ 不限/)
+
+  inspector.openDeviceInspector('dev-account-blocked')
+  await settle()
+  assert.match(document.body.textContent, /已拉黑（仅此账号）/)
+  assert.doesNotMatch(document.body.textContent, /已移除/)
+
+  inspector.openOrderInspector('ORD-2027-1')
+  await settle()
+  assert.match(document.body.textContent, /支付宝直连/)
+  assert.match(document.body.textContent, /已支付/)
+  assert.match(document.body.textContent, /历史入账待核对/)
+  assert.match(document.body.textContent, /ALI-998877/)
+
+  inspector.openQuestionInspector(404)
+  await settle()
+  assert.match(document.body.textContent, /大作业/)
+
+  inspector.openQuestionInspector(415)
+  await settle()
+  assert.match(document.body.textContent, /阅读理解/)
+})

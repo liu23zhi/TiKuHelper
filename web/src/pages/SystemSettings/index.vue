@@ -85,7 +85,7 @@
           </a-select>
           </span>
           </div>
-          <div class="hint">日志目录全部日志文件的总占用上限，默认 5GB。支持 KB、MB、GB、TB，保存时会转换为字节。超过上限时会优先删除最旧的归档日志。</div>
+          <div class="hint">日志目录全部日志文件的总占用上限，默认 5GB，最小 200MB。支持 KB、MB、GB、TB，保存时会转换为字节。超过上限时会优先删除最旧的归档日志。</div>
         </a-form-item>
         </ConsolePanel>
 
@@ -146,7 +146,7 @@
           <div class="hint">关闭（默认）：完全不调用检测接口，不写任何敏感词字段。开启后，答题照常返回，题目与答案在后台异步检测并打标记；检测失败、超时或上游报错都不会影响答题。</div>
         </a-form-item>
         <a-alert
-          v-if="formState.sensitiveWordCheckEnabled && !formState.sensitiveWordCheckConfigured"
+          v-if="formState.sensitiveWordCheckEnabled && !effectiveSensitiveWordKeyConfigured"
           type="warning"
           show-icon
           message="已启用但未配置 UApiPro 密钥"
@@ -176,6 +176,7 @@
 
         <a-form-item label="Bearer Token" :html-for="fieldId('wechatApiBearerToken')">
           <a-input-password :id="fieldId('wechatApiBearerToken')" :value="formState.wechatApiBearerToken" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'wechatApiBearerToken') }" placeholder="请输入微信登录服务 Bearer Token" />
+          <div class="hint">清空输入框后点击「保存」即可清除已配置的密钥。</div>
         </a-form-item>
 
         <a-form-item label="验证码二维码" :html-for="fieldId('wechatCodeStaticQrcodeUrl')">
@@ -197,6 +198,7 @@
 
         <a-form-item label="远程服务 Key" :html-for="fieldId('captchaApiKey')" v-if="useRemoteCaptcha">
           <a-input-password :id="fieldId('captchaApiKey')" :value="formState.captchaApiKey" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'captchaApiKey') }" placeholder="请输入 X-Captcha-Key" />
+          <div class="hint">清空输入框后点击「保存」即可清除已配置的密钥。</div>
         </a-form-item>
 
         <a-form-item label="验证码类型" :html-for="fieldId('captchaType')" v-if="useRemoteCaptcha">
@@ -250,6 +252,7 @@
 
         <a-form-item label="商户私钥" :html-for="fieldId('epayMerchantPrivateKey')">
           <a-input-password :id="fieldId('epayMerchantPrivateKey')" :value="formState.epayMerchantPrivateKey" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'epayMerchantPrivateKey') }" placeholder="请输入易支付商户私钥" />
+          <div class="hint">清空输入框后点击「保存」即可清除已配置的密钥。</div>
         </a-form-item>
 
         <a-form-item label="网站 Base 地址" :html-for="fieldId('siteBaseUrl')">
@@ -285,6 +288,7 @@
 
         <a-form-item label="短信宝密钥" :html-for="fieldId('smsbaoSecret')">
           <a-input-password :id="fieldId('smsbaoSecret')" :value="formState.smsbaoSecret" v-on="{ 'update:value': settingsEntry.bind(updateSetting, 'smsbaoSecret') }" placeholder="请输入密码或 ApiKey" />
+          <div class="hint">清空输入框后点击「保存」即可清除已配置的密钥。</div>
         </a-form-item>
 
         <a-form-item label="凭证类型" :html-for="fieldId('smsbaoCredentialType')">
@@ -407,6 +411,35 @@
         </a-form-item>
       </a-form>
     </a-modal>
+
+    <a-modal
+      v-if="paymentDeleteMounted" :key="paymentDeleteKey"
+      :open="paymentDeleteVisible"
+      :wrap-props="{ 'aria-modal': true }"
+      :focusTriggerAfterClose="false"
+      :mask-closable="false"
+      title="删除支付方式"
+      ok-text="确定"
+      cancel-text="取消"
+      :ok-button-props="{ danger: true }"
+      :confirm-loading="paymentMethodDeleting !== null"
+      :onCancel="paymentDeleteEntry.bind(closePaymentDeleteModal)"
+      :onOk="paymentDeleteEntry.bind(confirmDeletePaymentMethod)"
+      :afterClose="paymentDeleteAfterClose"
+    >
+      <p class="hint">将删除支付方式「{{ paymentDeleteTarget?.name || '-' }}」{{ paymentDeleteTarget?.epayType ? `（通道：${paymentDeleteTarget.epayType}）` : '' }}。删除原因必填（至少 2 个字），会记入规则审计日志。</p>
+      <a-form ref="paymentDeleteForm" layout="vertical" :onInputCapture="paymentDeleteEntry.guardNative" :onChangeCapture="paymentDeleteEntry.guardNative" :onClickCapture="paymentDeleteEntry.guardNative">
+        <a-form-item label="删除原因" required :html-for="fieldId('paymentDeleteReason')" :validate-status="paymentDeleteError ? 'error' : undefined" :help="paymentDeleteError || undefined">
+          <a-input
+            :id="fieldId('paymentDeleteReason')"
+            :value="paymentDeleteReason"
+            :disabled="paymentMethodDeleting !== null"
+            placeholder="请填写删除原因（至少 2 个字），例如：渠道已停用"
+            v-on="{ 'update:value': paymentDeleteEntry.bind(setPaymentDeleteReason) }"
+          />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
@@ -449,7 +482,9 @@ const notifyPath = '/api/payment/notify'
 const returnPath = '/recharge/result'
 const DEFAULT_MAX_LOG_SIZE_BYTES = 5 * 1024 * 1024 * 1024
 const DEFAULT_MIN_RECHARGE_AMOUNT = 1
-const MIN_LOG_SIZE_BYTES = 1 * 1024 * 1024
+const MIN_LOG_SIZE_BYTES = 200 * 1024 * 1024
+const SECRET_CLEAR_MARKER = '__CLEAR__'
+const LEGACY_CLEARABLE_SECRET_FIELDS = ['epayMerchantPrivateKey', 'smsbaoSecret', 'wechatApiBearerToken', 'captchaApiKey']
 const LOG_SIZE_UNITS = [
   { value: 'B', label: '字节', bytes: 1 },
   { value: 'KB', label: 'KB', bytes: 1024 },
@@ -461,6 +496,16 @@ const LOG_SIZE_UNIT_MAP = Object.fromEntries(LOG_SIZE_UNITS.map(unit => [unit.va
 
 function normalizeString(value) {
   return String(value || '').trim()
+}
+
+function hasUsableUapiKey(value) {
+  const trimmed = normalizeString(value)
+  if (!trimmed.startsWith('uapi-') || trimmed.length <= 'uapi-'.length) return false
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const code = trimmed.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return false
+  }
+  return true
 }
 
 function normalizeBonusAmount(value) {
@@ -577,8 +622,10 @@ export default defineComponent({
       blacklistEnabled: false,
       // 敏感词检测默认关闭，与后端缺省一致。
       sensitiveWordCheckEnabled: false,
-      // 只读派生值：开关开着但没有可用 UAPI 密钥时为 false，页面据此提示。
+      // 只读派生值：开关开着且有可用密钥时为 true。
       sensitiveWordCheckConfigured: false,
+      // 独立只读派生值：仅反映 UApiPro 密钥是否有效，与开关解耦。
+      sensitiveWordKeyConfigured: false,
       epayVersion: 'v2',
       epayGatewayUrl: '',
       epayPartnerId: '',
@@ -623,6 +670,15 @@ export default defineComponent({
     const paymentMethodEditing = ref(false)
     const paymentMethods = ref([])
     const paymentMethodDeleting = ref(null)
+    const paymentDeleteVisible = ref(false)
+    const paymentDeleteMounted = ref(false)
+    const paymentDeleteKey = ref(0)
+    const paymentDeleteTarget = ref(null)
+    const paymentDeleteReason = ref('')
+    const paymentDeleteError = ref('')
+    const paymentDeleteForm = ref(null)
+    const loadedSecrets = Object.fromEntries(LEGACY_CLEARABLE_SECRET_FIELDS.map(key => [key, false]))
+    const loadedUapiApiKey = ref('')
     const formState = reactive(defaults())
     const paymentMethodIconCatalogId = ref(null)
     const paymentMethodFormState = ref(emptyPaymentMethod())
@@ -653,6 +709,8 @@ export default defineComponent({
     let settingsRenderVersion = 0
     let dialogOwner = null
     let dialogDrain = Promise.resolve()
+    let deleteDialogOwner = null
+    let deleteDialogDrain = Promise.resolve()
     let refreshPrompt = null
     let dialogPrompt = null
     const canManageSettings = () => alive && getCurrentUserLogoutEpoch() === authorizedLogoutEpoch && Boolean(principal()) && isAdminUser(currentUser.value)
@@ -805,6 +863,8 @@ export default defineComponent({
     const paymentPanelEntry = shallowRef(makeEntry())
     const paymentDialogEntry = shallowRef(makeEntry(() => false))
     const paymentMethodAfterClose = shallowRef(null)
+    const paymentDeleteEntry = shallowRef(makeEntry(() => false))
+    const paymentDeleteAfterClose = shallowRef(null)
     const renewSettingsEntry = () => {
       const version = ++settingsRenderVersion
       settingsEntry.value = makeEntry(() => version === settingsRenderVersion)
@@ -914,6 +974,24 @@ export default defineComponent({
       }
       return dialogDrain
     }
+    const retirePaymentDeleteDialog = () => {
+      const owner = deleteDialogOwner
+      deleteDialogOwner = null
+      paymentDeleteEntry.value = makeEntry(() => false)
+      paymentDeleteAfterClose.value = null
+      hidePrivateForm(paymentDeleteForm.value)
+      paymentDeleteVisible.value = false
+      paymentDeleteTarget.value = null
+      paymentDeleteReason.value = ''
+      paymentDeleteError.value = ''
+      if (paymentDeleteMounted.value) {
+        deleteDialogDrain = nextTick().then(() => nextTick()).then(() => {
+          if (deleteDialogOwner || (owner && paymentDeleteKey.value !== owner.key)) return
+          paymentDeleteMounted.value = false
+        }).then(() => nextTick())
+      }
+      return deleteDialogDrain
+    }
     // Only short-lived focus metadata: never a dialog snapshot, form or record.
     const makePaymentCloseFocus = (owns, opener, key, read, dataVersion, ticket) => () => {
       if (!owns() || settingsDraining.value || dialogOwner || paymentMethodMounted.value
@@ -936,6 +1014,11 @@ export default defineComponent({
     }
     const derivedNotifyUrl = computed(() => buildAbsoluteURL(formState.siteBaseUrl, notifyPath))
     const derivedReturnUrl = computed(() => buildAbsoluteURL(formState.siteBaseUrl, returnPath))
+    const effectiveSensitiveWordKeyConfigured = computed(() => {
+      const liveKey = normalizeString(formState.uapiApiKey)
+      if (liveKey !== loadedUapiApiKey.value) return hasUsableUapiKey(liveKey)
+      return formState.sensitiveWordKeyConfigured || hasUsableUapiKey(liveKey)
+    })
     const paymentMethodModalTitle = computed(() => (paymentMethodEditing.value ? '编辑支付方式' : '新增支付方式'))
     const minimumLogSizeValue = computed(() => {
       const unit = LOG_SIZE_UNIT_MAP[formState.maxLogSizeUnit] || LOG_SIZE_UNIT_MAP.GB
@@ -1059,6 +1142,9 @@ export default defineComponent({
       formState.blacklistEnabled = data.blacklistEnabled === true
       formState.sensitiveWordCheckEnabled = data.sensitiveWordCheckEnabled === true
       formState.sensitiveWordCheckConfigured = data.sensitiveWordCheckConfigured === true
+      formState.sensitiveWordKeyConfigured = typeof data.sensitiveWordKeyConfigured === 'boolean'
+        ? data.sensitiveWordKeyConfigured
+        : (data.sensitiveWordCheckConfigured === true || hasUsableUapiKey(data.uapiApiKey))
       formState.epayVersion = 'v2'
       formState.epayGatewayUrl = data.epayGatewayUrl || ''
       formState.epayPartnerId = data.epayPartnerId || ''
@@ -1073,9 +1159,9 @@ export default defineComponent({
       formState.smsCodeSignName = data.smsCodeSignName || ''
       formState.smsCodeTemplate = data.smsCodeTemplate || ''
       formState.smsLoginEnabled = !!data.smsLoginEnabled
-      formState.wechatLoginEnabled = !!data.wechatLoginEnabled
       formState.wechatScanLoginEnabled = !!data.wechatScanLoginEnabled
       formState.wechatCodeLoginEnabled = !!data.wechatCodeLoginEnabled
+      formState.wechatLoginEnabled = !!data.wechatLoginEnabled
       formState.wechatDefaultLoginMode = data.wechatDefaultLoginMode || (formState.wechatScanLoginEnabled ? 'scan' : 'code')
       formState.wechatCodeStaticQrcodeUrl = data.wechatCodeStaticQrcodeUrl || ''
       formState.wechatApiBaseUrl = data.wechatApiBaseUrl || ''
@@ -1088,6 +1174,10 @@ export default defineComponent({
       formState.smsbaoRegionMode = data.smsbaoRegionMode || 'auto'
       // 明文回填（系统设置页仅管理员可见），密码框负责隐藏显示。
       formState.uapiApiKey = data.uapiApiKey || ''
+      loadedUapiApiKey.value = normalizeString(formState.uapiApiKey)
+      for (const field of LEGACY_CLEARABLE_SECRET_FIELDS) {
+        loadedSecrets[field] = normalizeString(formState[field]).length > 0
+      }
     }
 
 
@@ -1175,6 +1265,20 @@ export default defineComponent({
     const updateSetting = (field, value) => {
       if (canManageSettings() && !settingsDraining.value && settingsLoaded.value && !saving.value) {
         if (formState[field] !== value) clearSettingsSaveFailure()
+        if (field === 'wechatLoginEnabled') {
+          if (!value) {
+            formState.wechatScanLoginEnabled = false
+            formState.wechatCodeLoginEnabled = false
+            formState.wechatLoginEnabled = false
+          } else {
+            if (!formState.wechatScanLoginEnabled && !formState.wechatCodeLoginEnabled) {
+              if (formState.wechatDefaultLoginMode === 'code') formState.wechatCodeLoginEnabled = true
+              else formState.wechatScanLoginEnabled = true
+            }
+            formState.wechatLoginEnabled = true
+          }
+          return
+        }
         formState[field] = value
       }
     }
@@ -1194,6 +1298,7 @@ export default defineComponent({
       if (hasUnsavedChanges.value && !await confirmOwned('refresh', '有未保存的更改，确认刷新？', owns)) return
       if (!owns() || settingsDraining.value) return
       await retirePaymentDialog()
+      await retirePaymentDeleteDialog()
       if (!owns()) return
       loadSettings(); loadPaymentMethods()
     }
@@ -1202,7 +1307,7 @@ export default defineComponent({
 
       const maxLogSizeBytes = composeMaxLogSizeBytes(formState.maxLogSizeValue, formState.maxLogSizeUnit)
       if (!Number.isSafeInteger(maxLogSizeBytes) || maxLogSizeBytes < MIN_LOG_SIZE_BYTES) {
-        message.error('最大日志大小必须是不小于 1MB 的整数')
+        message.error('最大日志大小必须是不小于 200MB 的整数')
         return
       }
       const siteBaseUrl = trimTrailingSlash(formState.siteBaseUrl)
@@ -1223,6 +1328,12 @@ export default defineComponent({
         message.error('充值最低金额必须是大于 0 的有效金额')
         return
       }
+      // 4 个旧式密钥在后端空串会保持原值，清空已有值时显式发送 "__CLEAR__"。
+      const serializeLegacySecret = field => {
+        const value = normalizeString(formState[field])
+        if (value === '' && loadedSecrets[field]) return SECRET_CLEAR_MARKER
+        return value
+      }
       const payload = {
         siteName: normalizeString(formState.siteName || '题库'),
         siteHosts: splitLines(formState.siteHosts), trustedProxies: splitLines(formState.trustedProxies), recordEmptyAnswer: formState.recordEmptyAnswer,
@@ -1236,12 +1347,12 @@ export default defineComponent({
         epayGatewayUrl: normalizeString(formState.epayGatewayUrl),
         epayPartnerId: normalizeString(formState.epayPartnerId),
         epayPlatformPublicKey: normalizeString(formState.epayPlatformPublicKey),
-        epayMerchantPrivateKey: normalizeString(formState.epayMerchantPrivateKey),
+        epayMerchantPrivateKey: serializeLegacySecret('epayMerchantPrivateKey'),
         epayNotifyUrl: notifyUrl,
         epayReturnUrl: returnUrl,
         smsProvider: normalizeString(formState.smsProvider || 'smsbao'),
         smsbaoUsername: normalizeString(formState.smsbaoUsername),
-        smsbaoSecret: normalizeString(formState.smsbaoSecret),
+        smsbaoSecret: serializeLegacySecret('smsbaoSecret'),
         smsCodeSignName: normalizeString(formState.smsCodeSignName),
         smsCodeTemplate: normalizeString(formState.smsCodeTemplate),
         smsLoginEnabled: !!formState.smsLoginEnabled,
@@ -1251,10 +1362,10 @@ export default defineComponent({
         wechatDefaultLoginMode,
         wechatCodeStaticQrcodeUrl: normalizeString(formState.wechatCodeStaticQrcodeUrl),
         wechatApiBaseUrl: normalizeString(formState.wechatApiBaseUrl),
-        wechatApiBearerToken: normalizeString(formState.wechatApiBearerToken),
+        wechatApiBearerToken: serializeLegacySecret('wechatApiBearerToken'),
         captchaProvider: normalizeString(formState.captchaProvider || 'remote'),
         captchaApiBaseUrl: normalizeString(formState.captchaApiBaseUrl || 'https://captcha.api.zelly.cn'),
-        captchaApiKey: normalizeString(formState.captchaApiKey),
+        captchaApiKey: serializeLegacySecret('captchaApiKey'),
         captchaType: normalizeString(formState.captchaType || 'RANDOM'),
         smsbaoCredentialType: normalizeString(formState.smsbaoCredentialType || 'apikey'),
         smsbaoRegionMode: normalizeString(formState.smsbaoRegionMode || 'auto'),
@@ -1291,14 +1402,48 @@ export default defineComponent({
       }).then(res => {
         if (!owns() || ticket !== settingsWrite || res?.cancelled) return
         if (res?.status === 200) {
-          if (typeof res.data?.siteName === 'string') applySiteName(res.data.siteName)
+          const data = res.data && typeof res.data === 'object' && !Array.isArray(res.data) ? res.data : null
+          if (typeof data?.siteName === 'string') applySiteName(data.siteName)
+          const unchanged = JSON.stringify(formState) === snapshot
+          if (unchanged && data) {
+            if (Number.isSafeInteger(Number(data.maxLogSizeBytes)) && Number(data.maxLogSizeBytes) >= MIN_LOG_SIZE_BYTES) {
+              const split = splitMaxLogSizeBytes(data.maxLogSizeBytes)
+              formState.maxLogSizeValue = split.value
+              formState.maxLogSizeUnit = split.unit
+            }
+            if (typeof data.blacklistEnabled === 'boolean') formState.blacklistEnabled = data.blacklistEnabled
+            if (typeof data.sensitiveWordCheckEnabled === 'boolean') formState.sensitiveWordCheckEnabled = data.sensitiveWordCheckEnabled
+            if (typeof data.sensitiveWordCheckConfigured === 'boolean') formState.sensitiveWordCheckConfigured = data.sensitiveWordCheckConfigured
+            if (typeof data.sensitiveWordKeyConfigured === 'boolean') formState.sensitiveWordKeyConfigured = data.sensitiveWordKeyConfigured
+            if (typeof data.smsLoginEnabled === 'boolean') formState.smsLoginEnabled = data.smsLoginEnabled
+            if (typeof data.wechatScanLoginEnabled === 'boolean') formState.wechatScanLoginEnabled = data.wechatScanLoginEnabled
+            if (typeof data.wechatCodeLoginEnabled === 'boolean') formState.wechatCodeLoginEnabled = data.wechatCodeLoginEnabled
+            if (typeof data.wechatLoginEnabled === 'boolean') formState.wechatLoginEnabled = data.wechatLoginEnabled
+            if (typeof data.wechatDefaultLoginMode === 'string' && data.wechatDefaultLoginMode) formState.wechatDefaultLoginMode = data.wechatDefaultLoginMode
+            for (const key of ['epayPlatformPublicKey', ...LEGACY_CLEARABLE_SECRET_FIELDS, 'uapiApiKey']) {
+              if (typeof data[key] === 'string') formState[key] = data[key]
+            }
+          }
+          for (const field of LEGACY_CLEARABLE_SECRET_FIELDS) {
+            if (data && typeof data[field] === 'string') {
+              loadedSecrets[field] = normalizeString(data[field]).length > 0
+            } else {
+              loadedSecrets[field] = payload[field] !== '' && payload[field] !== SECRET_CLEAR_MARKER
+            }
+          }
+          loadedUapiApiKey.value = data && typeof data.uapiApiKey === 'string'
+            ? normalizeString(data.uapiApiKey)
+            : payload.uapiApiKey
+          if (unchanged && !(data && typeof data.sensitiveWordKeyConfigured === 'boolean')) {
+            formState.sensitiveWordKeyConfigured = hasUsableUapiKey(loadedUapiApiKey.value)
+          }
           savedHosts = formState.siteHosts
-          followProxyStatus(res.data?.trustedProxiesStatus, res.data?.trustedProxies || payload.trustedProxies)
-          searchIndex.value = res.data?.searchIndex || searchIndex.value
+          followProxyStatus(data?.trustedProxiesStatus, data?.trustedProxies || payload.trustedProxies)
+          searchIndex.value = data?.searchIndex || searchIndex.value
           try { window.localStorage.setItem('tiku-site-hosts-revision', String(Date.now())) } catch { /* focus refresh also checks for changes */ }
           message.success('保存成功')
           // Do not GET over a newer draft or read back secrets into a retired form.
-          markSettingsDraftSaved(snapshot)
+          markSettingsDraftSaved(unchanged ? JSON.stringify(formState) : snapshot)
         } else {
           showSettingsSaveFailure(projectSettingsSaveFailure(res), ownsFailure)
           message.error(res?.status === 400 && res.message ? res.message : '保存失败，请重试；未保存的更改仍保留。')
@@ -1396,10 +1541,43 @@ export default defineComponent({
         }
       }).finally(() => { if (owner.isCurrent() && ticket === paymentWrite) paymentMethodSubmitting.value = false })
     }
+    const setPaymentDeleteReason = value => {
+      if (!deleteDialogOwner?.isCurrent() || paymentMethodDeleting.value !== null) return
+      paymentDeleteReason.value = String(value ?? '')
+      if (paymentDeleteError.value) paymentDeleteError.value = ''
+    }
+    const closePaymentDeleteModal = () => {
+      if (paymentMethodDeleting.value !== null) return
+      retirePaymentDeleteDialog()
+    }
     const handleDeletePaymentMethod = id => {
       if (!canManageSettings() || settingsDraining.value || !paymentMethodsLoaded.value || paymentMethodLoading.value || paymentMethodDeleting.value !== null) return
-      if (!paymentMethods.value.some(row => row.id === id)) return
+      const target = paymentMethods.value.find(row => row.id === id)
+      if (!target) return
       const owns = captureOwner(), version = paymentDataVersion
+      paymentDeleteTarget.value = { id: target.id, name: target.name || '', epayType: target.epayType || '' }
+      paymentDeleteReason.value = ''
+      paymentDeleteError.value = ''
+      const owner = { key: ++paymentDeleteKey.value, owns, version, id: target.id }
+      owner.isCurrent = () => owns() && deleteDialogOwner === owner && paymentDeleteVisible.value && owner.key === paymentDeleteKey.value && version === paymentDataVersion
+      deleteDialogOwner = owner
+      paymentDeleteMounted.value = true
+      paymentDeleteVisible.value = true
+      paymentDeleteEntry.value = makeEntry(owner.isCurrent)
+      paymentDeleteAfterClose.value = () => {
+        if (owns() && deleteDialogOwner === owner && !paymentDeleteVisible.value) retirePaymentDeleteDialog()
+      }
+    }
+    const confirmDeletePaymentMethod = () => {
+      const owner = deleteDialogOwner
+      if (!owner?.isCurrent() || paymentMethodDeleting.value !== null) return
+      const reason = normalizeString(paymentDeleteReason.value)
+      if (Array.from(reason).length < 2) {
+        paymentDeleteError.value = '请填写至少 2 个字的删除原因'
+        return
+      }
+      paymentDeleteError.value = ''
+      const id = owner.id, owns = owner.owns, version = owner.version
       const isCurrent = () => owns() && version === paymentDataVersion
       clearPaymentDeleteFailure()
       const ownsFailure = capturePaymentDeleteFailureOwner(owns, version)
@@ -1407,13 +1585,14 @@ export default defineComponent({
       paymentMethodDeleting.value = id
       return Promise.resolve().then(() => {
         if (!isCurrent()) return null
-        return deletePaymentMethod({ id }, { errorFeedback: 'local' }).catch(error => {
+        return deletePaymentMethod({ id, reason }, { errorFeedback: 'local' }).catch(error => {
           // Only this DELETE rejection projects metadata, not list/reload exceptions.
           if (isCurrent()) failure = projectSettingsSaveFailure(error)
           throw error
         })
       }).then(res => {
         if (!isCurrent()) return
+        retirePaymentDeleteDialog()
         if (res?.status === 200) { message.success('删除支付方式成功'); loadPaymentMethods() }
         else {
           showPaymentDeleteFailure(projectSettingsSaveFailure(res), ownsFailure)
@@ -1421,6 +1600,7 @@ export default defineComponent({
         }
       }).catch(() => {
         if (isCurrent()) {
+          retirePaymentDeleteDialog()
           showPaymentDeleteFailure(failure, ownsFailure)
           message.error('删除支付方式失败，请重试。')
         }
@@ -1438,9 +1618,12 @@ export default defineComponent({
       settingsDraining.value = true
       hidePrivateForm(settingsForm.value)
       retirePaymentDialog()
+      retirePaymentDeleteDialog()
       closeOwnedPrompt('refresh')
       requestRouteLeave({ path: '/login' }) // settles only useUnsavedDraft's owned prompt
       Object.assign(formState, defaults())
+      loadedUapiApiKey.value = ''
+      for (const field of LEGACY_CLEARABLE_SECRET_FIELDS) loadedSecrets[field] = false
       paymentMethods.value = []; settingsLoaded.value = false; paymentMethodsLoaded.value = false
       tabLoading.value = false; saving.value = false; paymentMethodLoading.value = false; paymentMethodDeleting.value = null
       settingsError.value = ''; paymentMethodsError.value = ''
@@ -1484,6 +1667,10 @@ export default defineComponent({
       settingsSaveFailure, settingsSaveFailureContextKey, isCurrentSettingsSaveFailure,
       fieldId, rotating, rotateKey, searchIndex, proxyStatus, proxyStatusLabel, indexLabel,
       paymentMethodIconCatalogId, settingsEntry, paymentPanelEntry, paymentDialogEntry, paymentMethodAfterClose,
+      paymentDeleteForm, paymentDeleteVisible, paymentDeleteMounted, paymentDeleteKey,
+      paymentDeleteTarget, paymentDeleteReason, paymentDeleteError, paymentDeleteEntry, paymentDeleteAfterClose,
+      setPaymentDeleteReason, closePaymentDeleteModal, confirmDeletePaymentMethod,
+      effectiveSensitiveWordKeyConfigured,
       settingsForm, settingsFormMounted, settingsFormKey, settingsDraining,
       paymentMethodForm, paymentMethodMounted, paymentMethodKey, paymentMethodDeleting,
       settingsLoaded, settingsError, paymentMethodsLoaded, paymentMethodsError, canManageSettings,

@@ -470,11 +470,14 @@ test('SS_PRINCIPAL captured old native input, toolbar, child actions, Modal OK/a
   assert.equal(writeCount(), writes)
 })
 
-test('SS_PRINCIPAL real native payment popconfirm retains its A row lease across same-tick B switch', async () => {
+test('SS_PRINCIPAL real native payment delete modal retains its A row lease across same-tick B switch', async () => {
   const w = await mountPage(A)
-  const pop = w.findComponent(Antd.Popconfirm)
-  assert.equal(pop.exists(), true, 'REAL_PAYMENT_POPCONFIRM_MOUNTED')
-  const oldConfirm = callback(pop, 'onConfirm')
+  w.vm.handleDeletePaymentMethod(row('A').id)
+  await settle()
+  w.vm.setPaymentDeleteReason('SYNTHETIC_DELETE_REASON')
+  const delModal = w.findComponent(Antd.Modal)
+  assert.equal(delModal.exists(), true, 'REAL_PAYMENT_DELETE_MODAL_MOUNTED')
+  const oldConfirm = callback(delModal, 'onOk')
   user.setStoredCurrentUser(B)
   oldConfirm(); await settle(); finishLatest('B'); await settle()
   assert.equal(calls.deletePaymentMethod.length, 0, 'OLD_NATIVE_CONFIRM_NO_B_WRITE')
@@ -484,7 +487,12 @@ test('SS_PRINCIPAL real native payment popconfirm retains its A row lease across
 for (const operation of ['createPaymentMethod', 'updatePaymentMethod', 'deletePaymentMethod']) {
   test(`SS_PRINCIPAL already-sent A ${operation} has no continuation/toast and cannot clear B pending`, async () => {
     const w = await mountPage(A)
-    if (operation === 'deletePaymentMethod') w.vm.handleDeletePaymentMethod(row('A').id)
+    if (operation === 'deletePaymentMethod') {
+      w.vm.handleDeletePaymentMethod(row('A').id)
+      await settle()
+      w.vm.setPaymentDeleteReason('SYNTHETIC_DELETE_REASON')
+      w.vm.confirmDeletePaymentMethod()
+    }
     else {
       if (operation === 'createPaymentMethod') click(w, '新增支付方式'); else w.vm.openEditPaymentMethodModal(row('A'))
       await settle(); w.vm.paymentMethodFormState.name = 'SYNTHETIC_SENT_A'; w.vm.paymentMethodFormState.ePayType = 'alipay'
@@ -514,7 +522,12 @@ for (const operation of ['createPaymentMethod', 'updatePaymentMethod', 'deletePa
     }
     for (const failure of ['non200', 'reject']) {
       const beforeCalls = calls[operation].length, reads = readCounts()
-      if (operation === 'deletePaymentMethod') { w.vm.handleDeletePaymentMethod(row('A').id); w.vm.handleDeletePaymentMethod(row('A').id) }
+      if (operation === 'deletePaymentMethod') {
+        w.vm.handleDeletePaymentMethod(row('A').id)
+        await settle()
+        w.vm.setPaymentDeleteReason('SYNTHETIC_DELETE_REASON')
+        w.vm.confirmDeletePaymentMethod(); w.vm.confirmDeletePaymentMethod()
+      }
       else { w.vm.handleSubmitPaymentMethod(); w.vm.handleSubmitPaymentMethod() }
       await settle()
       assert.equal(calls[operation].length, beforeCalls + 1, 'CURRENT_PAYMENT_SINGLE_FLIGHT')
@@ -583,8 +596,10 @@ test('SS_PRINCIPAL native validation/SVG negatives remain real; icon selection a
   w.vm.handleSubmitPaymentMethod(); await settle()
   assert.deepEqual(calls.updatePaymentMethod[0].payload, { id: row('A').id, name: row('A').name, iconSvg: '', epayType: 'alipay', enabled: true, sort: 3, remark: 'SYNTHETIC_UPDATED' })
   calls.updatePaymentMethod[0].resolve({ status: 200, data: {} }); await settle(); finishLatest('A'); await settle()
-  const pop = w.findComponent(Antd.Popconfirm); callback(pop, 'onConfirm')(); await settle()
-  assert.deepEqual(calls.deletePaymentMethod[0].payload, { id: row('A').id })
+  w.vm.handleDeletePaymentMethod(row('A').id); await settle()
+  w.vm.setPaymentDeleteReason('渠道停用测试')
+  w.vm.confirmDeletePaymentMethod(); await settle()
+  assert.deepEqual(calls.deletePaymentMethod[0].payload, { id: row('A').id, reason: '渠道停用测试' })
   calls.deletePaymentMethod[0].resolve({ status: 200 }); await settle(); finishLatest('A'); await settle()
 })
 

@@ -559,4 +559,51 @@ func TestUpdateSearchAccountConfigWithDBSupportsAIProvider(t *testing.T) {
 	if !view.Enabled {
 		t.Fatalf("expected ai config to be enabled, got %+v", view)
 	}
+	if view.AIConfigEnabled == nil || !*view.AIConfigEnabled {
+		t.Fatalf("expected aiConfigEnabled=true on ai row, got %+v", view)
+	}
+}
+
+func TestSearchAccountConfigExposesAIConfigEnabledForAIProviderOnly(t *testing.T) {
+	db := newSearchAccountConfigTestDB(t)
+	if err := db.AutoMigrate(&entity.SystemSetting{}); err != nil {
+		t.Fatalf("migrate system settings: %v", err)
+	}
+
+	configs, err := ListSearchAccountConfigsWithDB(db)
+	if err != nil {
+		t.Fatalf("list configs: %v", err)
+	}
+	var aiView, localView *SearchAccountConfigView
+	for i := range configs {
+		switch configs[i].Provider {
+		case "ai":
+			aiView = &configs[i]
+		case "local":
+			localView = &configs[i]
+		}
+	}
+	if aiView == nil || aiView.AIConfigEnabled == nil || *aiView.AIConfigEnabled != false {
+		t.Fatalf("expected ai row to report aiConfigEnabled=false initially, got %+v", aiView)
+	}
+	if localView == nil || localView.AIConfigEnabled != nil {
+		t.Fatalf("expected non-ai row to omit aiConfigEnabled, got %+v", localView)
+	}
+
+	if _, err := UpdateAISearchConfigWithDB(db, UpdateAISearchConfigInput{Enabled: true}); err != nil {
+		t.Fatalf("enable ai search config: %v", err)
+	}
+	configs, err = ListSearchAccountConfigsWithDB(db)
+	if err != nil {
+		t.Fatalf("reload configs: %v", err)
+	}
+	for i := range configs {
+		if configs[i].Provider == "ai" {
+			if configs[i].AIConfigEnabled == nil || !*configs[i].AIConfigEnabled {
+				t.Fatalf("expected ai row to reflect aiConfigEnabled=true, got %+v", configs[i])
+			}
+			return
+		}
+	}
+	t.Fatal("ai row missing after update")
 }

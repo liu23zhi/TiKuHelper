@@ -384,7 +384,9 @@ export default {
     const buildParams = () => {
       const params = { page: pagination.current, pageSize: pagination.pageSize }
       const active = String(appliedFilters.value.active || '').trim()
-      if (active) params.active = active
+      // 后端 GET /api/admin/user-bans 未传 active 时默认 onlyActive=true，
+      // 因此筛选「全部」（active === ''）必须显式传 active='false'。
+      params.active = active === 'true' ? 'true' : 'false'
       const userId = String(appliedFilters.value.userId || '').trim()
       if (userId) params.userId = userId
       const keyword = String(appliedFilters.value.keyword || '').trim()

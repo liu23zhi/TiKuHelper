@@ -216,3 +216,64 @@ func TestGetQuestionByIDAndBillingDetailAndLogRequestIDFilter(t *testing.T) {
 		t.Fatalf("expected only log 901 for req-trace-88, got total=%d rows=%v", logResp.Total, logResp.Data)
 	}
 }
+
+func TestAdminUserSummaryLegacyBannedDisabledMigratedAndExpired(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newEntityLookupTestDB(t)
+	now := time.Now().UTC()
+	expired := now.Add(-time.Hour)
+
+	users := []entity.User{
+		{ID: 301, Username: "pure-legacy-banned", Role: "user", Status: "banned"},
+		{ID: 302, Username: "disabled-migrated", Role: "user", Status: "disabled"},
+		{ID: 303, Username: "expired-temp-ban", Role: "user", Status: "banned"},
+	}
+	for i := range users {
+		if err := db.Create(&users[i]).Error; err != nil {
+			t.Fatalf("seed user %d: %v", users[i].ID, err)
+		}
+	}
+	bans := []entity.UserBan{
+		{UserID: 302, Reason: service.LegacyDisabledBanMigrationReason, BannedAt: now.Add(-time.Hour), ExpiresAt: nil, BannedBy: 0},
+		{UserID: 303, Reason: "临时封禁已过期", BannedAt: now.Add(-2 * time.Hour), ExpiresAt: &expired, BannedBy: 1},
+	}
+	for i := range bans {
+		if err := db.Create(&bans[i]).Error; err != nil {
+			t.Fatalf("seed ban %d: %v", i, err)
+		}
+	}
+
+	r := gin.New()
+	r.GET("/api/admin/users/:id/summary", func(c *gin.Context) {
+		c.Set("user", &entity.User{ID: 1, Username: "root", Role: "admin"})
+		AdminUserSummary(c)
+	})
+
+	fetch := func(id int) adminUserSummaryResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/admin/users/%d/summary", id), nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("summary %d: HTTP %d body=%s", id, rec.Code, rec.Body.String())
+		}
+		var out adminUserSummaryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal %d: %v", id, err)
+		}
+		return out
+	}
+
+	got301 := fetch(301)
+	if !got301.Banned || got301.Status != "banned" || got301.BanSource != service.UserBanSourceLegacyStatus || got301.BanHistoryCount != 0 {
+		t.Fatalf("pure legacy banned user inverted: %+v", got301)
+	}
+	got302 := fetch(302)
+	if !got302.Banned || got302.Status != "disabled" || got302.RawStatus != "disabled" || got302.BanSource != service.UserBanSourceActiveRecord ||
+		got302.BanReason != service.LegacyDisabledBanMigrationReason || got302.BanHistoryCount != 1 {
+		t.Fatalf("disabled migrated user mismatch: %+v", got302)
+	}
+	got303 := fetch(303)
+	if got303.Banned || got303.Status != "enabled" || got303.BanSource != service.UserBanSourceNone || got303.BanHistoryCount != 1 {
+		t.Fatalf("expired temp ban user mismatch: %+v", got303)
+	}
+}

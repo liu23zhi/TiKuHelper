@@ -719,6 +719,15 @@
             </div>
             <p class="short-address-preview" data-script-short-preview>完整地址：<code>{{ authorizationAddress || '填写后显示完整地址' }}</code></p>
             <p v-if="authorizationReservedError" class="form-error" role="alert">{{ authorizationReservedError }}</p>
+            <a-alert
+              v-if="shortAuthorizationRetired"
+              type="warning"
+              show-icon
+              class="retired-short-alert"
+              data-script-short-retired-alert
+              message="原短地址已撤销退役，重新启用需生成或填写新短地址"
+              description="原短地址已永久退役不可复用，请填写新的子域名或路径并重新设置有效期。"
+            />
           </template>
           <a-alert v-if="replacingShort" type="warning" show-icon class="replace-short-alert" message="更换后，原短地址的全部启动命令均失效。长地址不变，保留原有效期和剩余次数。" />
           <a-alert v-if="replacingShortNoRemainingUses" type="warning" show-icon class="replace-no-uses-alert" data-script-replace-no-uses-alert
@@ -731,8 +740,12 @@
           </a-alert>
           <template v-else>
           <p v-if="sameShortAddress" class="hint">
-            <template v-if="preserveShortSchedule">
-              {{ selectedAuthorization?.status === 'expired' ? '短命令已过期，请重新设置有效期。' : '仅修改次数会保留原有效期和时段。' }}
+            <template v-if="selectedAuthorization?.status === 'expired' && !shortScheduleEdited">
+              短命令已过期，请重新设置有效期。
+              <a-button type="link" size="small" data-script-reset-schedule :onClick="pageEntry.bind(changeShortSchedule)">重新设置有效期</a-button>
+            </template>
+            <template v-else-if="preserveShortSchedule">
+              仅修改次数会保留原有效期和时段。
               <a-button type="link" size="small" data-script-reset-schedule :onClick="pageEntry.bind(changeShortSchedule)">重新设置有效期</a-button>
             </template>
             <template v-else>保存时将按下方设置更新有效期。</template>
@@ -743,7 +756,20 @@
               <a-radio-button value="permanent" :disabled="!authorizationAllowsForever">永久有效</a-radio-button>
               <a-radio-button value="windows">多个时段</a-radio-button>
             </a-radio-group>
-            <p v-if="!authorizationAllowsForever" class="hint">管理员未允许此类命令永久有效，请设置时长或多个时段。</p>
+            <a-alert
+              v-if="isLegacyPermanentGrant"
+              type="warning"
+              show-icon
+              class="legacy-permanent-alert"
+              data-script-legacy-permanent-alert
+              message="当前为历史永久有效（策略已关闭新增永久；修改有效期须选限时/时段）"
+              :description="shortAuthorizationMode === 'full'
+                ? '长命令更新授权不支持保留永久有效期；如需修改使用次数或重新授权，请先显式选择「限时」或「多个时段」并设置新的有效期。'
+                : preserveShortSchedule
+                  ? '仅修改剩余次数会保留原永久有效期；更换短地址或调整有效期须显式选择「限时」或「多个时段」。'
+                  : '策略已关闭新增永久；更换短地址或调整有效期须显式选择「限时」或「多个时段」并设置新的有效期。'"
+            />
+            <p v-else-if="!authorizationAllowsForever" class="hint">管理员未允许此类命令永久有效，请设置时长或多个时段。</p>
           </a-form-item>
           <div v-if="shortAuthorizationForm.durationMode === 'windows'" class="authorization-windows">
             <p class="hint">在任一指定日期时段内可启动，时段之间暂停接入。最多 32 段，每段{{ shortAuthorizationMode === 'short' ? '最长 24 小时' : '最长 365 天' }}，开始时间不晚于未来 365 天；可以首尾相接，不能重叠。所有时段共用下方的可使用次数。</p>
@@ -773,7 +799,7 @@
           </a-form-item>
           <a-form-item v-if="shortAuthorizationForm.durationMode === 'limited'" label="持续时长（分钟）" :html-for="fieldId('shortDuration')" required>
             <a-space wrap>
-              <a-input-number :id="fieldId('shortDuration')" :value="shortAuthorizationForm.durationMinutes" :onUpdate:value="pageEntry.bind(setShortAuthorizationField, 'durationMinutes')" :min="1" :max="shortAuthorizationMode === 'short' ? 1440 : 525600" :precision="0" />
+              <a-input-number :id="fieldId('shortDuration')" :value="shortAuthorizationForm.durationMinutes" :onUpdate:value="pageEntry.bind(setShortAuthorizationField, 'durationMinutes')" :min="1" :max="shortAuthorizationMode === 'short' ? 1440 : 525600" :precision="0" placeholder="请填写时长" />
               <a-button size="small" :onClick="pageEntry.bind(setShortAuthorizationField, 'durationMinutes', 15)">15 分钟</a-button>
               <a-button size="small" :onClick="pageEntry.bind(setShortAuthorizationField, 'durationMinutes', 60)">1 小时</a-button>
               <a-button size="small" :onClick="pageEntry.bind(setShortAuthorizationField, 'durationMinutes', 1440)">1 天</a-button>
@@ -943,12 +969,21 @@ const authorizationAddress = computed(() => {
 })
 const shortScheduleEdited = ref(false)
 let shortBasis
-const sameShortAddress = computed(() => shortAuthorizationMode.value === 'short' && Boolean(authorizationAddress.value)
+const shortAuthorizationRetired = computed(() => shortAuthorizationMode.value === 'short' && selectedAuthorization.value?.status === 'disabled')
+const sameShortAddress = computed(() => shortAuthorizationMode.value === 'short' && !shortAuthorizationRetired.value
+  && Boolean(authorizationAddress.value)
   && authorizationAddress.value === normalizeShortAuthorizationAddress(selectedAuthorization.value?.address))
-const preserveShortSchedule = computed(() => sameShortAddress.value && !shortScheduleEdited.value)
+const preserveShortSchedule = computed(() => sameShortAddress.value && !shortScheduleEdited.value
+  && !['disabled', 'expired'].includes(selectedAuthorization.value?.status))
 const allowFullNeverExpire = ref(true), allowShortNeverExpire = ref(false)
 const savedExpiryPolicy = ref('true:false')
 const authorizationAllowsForever = computed(() => shortAuthorizationMode.value === 'full' ? allowFullNeverExpire.value : allowShortNeverExpire.value)
+const isLegacyPermanentGrant = computed(() => {
+  const grant = selectedAuthorization.value
+  if (!grant || authorizationAllowsForever.value) return false
+  if (['disabled', 'replacement_required', 'expired'].includes(grant.status)) return false
+  return !grant.expiresAt && !grant.windows?.length
+})
 const selectedCommandKind = computed(() => shortAuthorizationMode.value === 'full' ? 'long' : 'short')
 const selectedCommandSet = computed(() => commandSetFor(shortAuthorizationRecord.value, selectedCommandKind.value))
 let alive = true, mounted = false, epoch = 0, readTicket = 0, domainRevision = 0, retry = null
@@ -2238,17 +2273,24 @@ function openShortAuthorization(record, mode = 'short', replace = false) {
 }
 function restoreAuthorizationForm(record) {
   const grant = selectedAuthorization.value
-  const permanent = !grant?.expiresAt && authorizationAllowsForever.value && (Boolean(grant) || shortAuthorizationMode.value === 'full')
-  const durationMinutes = grant?.expiresAt ? Math.min(shortAuthorizationMode.value === 'full' ? 525600 : 1440, Math.max(1, Math.ceil((Date.parse(grant.expiresAt) - Math.max(Date.now(), Date.parse(grant.startsAt) || 0)) / 60000))) : (permanent ? 0 : 5)
+  const shortRetired = shortAuthorizationMode.value === 'short' && grant?.status === 'disabled'
+  const activeGrant = shortRetired ? null : grant
+  const hasExistingPermanent = Boolean(activeGrant) && !activeGrant.expiresAt && !activeGrant.windows?.length
+    && !['disabled', 'replacement_required', 'expired'].includes(activeGrant.status)
+  const legacyPermanent = hasExistingPermanent && !authorizationAllowsForever.value
+  const permanent = hasExistingPermanent || (authorizationAllowsForever.value && shortAuthorizationMode.value === 'full' && !activeGrant?.expiresAt && !activeGrant?.windows?.length)
+  const durationMinutes = activeGrant?.expiresAt
+    ? Math.min(shortAuthorizationMode.value === 'full' ? 525600 : 1440, Math.max(1, Math.ceil((Date.parse(activeGrant.expiresAt) - Math.max(Date.now(), Date.parse(activeGrant.startsAt) || 0)) / 60000)))
+    : legacyPermanent ? null : (permanent ? 0 : 5)
   shortScheduleEdited.value = false
   shortBasis = { revision: record.linkRevision, expectedUsedCount: record.shortAuthorization?.usedCount ?? 0 }
   Object.assign(shortAuthorizationForm, {
-    durationMode: grant?.windows?.length ? 'windows' : permanent ? 'permanent' : 'limited',
-    durationMinutes, startMode: grant?.startsAt ? 'scheduled' : 'immediate', startsAt: localDateTimeInput(grant?.startsAt),
-    maxUses: grant?.maxUses ?? 0, remainingUses: grant?.maxUses > 0 ? remainingUses(grant) : 1, unlimited: grant?.maxUses === 0,
-    windows: grant?.windows?.length ? grant.windows.map(window => ({ ...emptyAuthorizationWindow(), startsAt: localDateTimeInput(window.startsAt), expiresAt: localDateTimeInput(window.expiresAt), startsAtSource: window.startsAt, expiresAtSource: window.expiresAt })) : [emptyAuthorizationWindow()],
+    durationMode: activeGrant?.windows?.length ? 'windows' : permanent ? 'permanent' : 'limited',
+    durationMinutes, startMode: activeGrant?.startsAt ? 'scheduled' : 'immediate', startsAt: localDateTimeInput(activeGrant?.startsAt),
+    maxUses: activeGrant?.maxUses ?? 0, remainingUses: activeGrant?.maxUses > 0 ? remainingUses(activeGrant) : 1, unlimited: activeGrant?.maxUses === 0,
+    windows: activeGrant?.windows?.length ? activeGrant.windows.map(window => ({ ...emptyAuthorizationWindow(), startsAt: localDateTimeInput(window.startsAt), expiresAt: localDateTimeInput(window.expiresAt), startsAtSource: window.startsAt, expiresAtSource: window.expiresAt })) : [emptyAuthorizationWindow()],
   })
-  restoreShortAddress(record.shortAuthorization?.address || '')
+  restoreShortAddress(shortRetired ? '' : (record.shortAuthorization?.address || ''))
   if (replaceActiveShort.value) shortAuthorizationForm.slot = ''
   authorizationError.value = ''
 }
@@ -2270,7 +2312,7 @@ function setShortAuthorizationField(field, value) {
   if (!canAct() || !shortAuthorizationRecord.value || isScriptRunConsumed(shortAuthorizationRecord.value) || shortAuthorizationBusy.value || !Object.hasOwn(shortAuthorizationForm, field)) return
   if (field === 'durationMode') {
     if (!['limited', 'permanent', 'windows'].includes(value) || (value === 'permanent' && !authorizationAllowsForever.value)) return
-    if (value === 'limited' && !(Number(shortAuthorizationForm.durationMinutes) > 0)) shortAuthorizationForm.durationMinutes = 5
+    if (value === 'limited' && !(Number(shortAuthorizationForm.durationMinutes) > 0) && !isLegacyPermanentGrant.value) shortAuthorizationForm.durationMinutes = 5
   }
   if (field === 'startMode' && !['immediate', 'scheduled'].includes(value)) return
   if (field === 'windows') return
@@ -2278,7 +2320,7 @@ function setShortAuthorizationField(field, value) {
   if (field === 'address') { restoreShortAddress(String(value || '')); authorizationError.value = ''; return }
   if (['durationMode', 'durationMinutes', 'startsAt', 'startMode'].includes(field)) changeShortSchedule()
   shortAuthorizationForm[field] = value
-  if (field === 'durationMinutes') shortAuthorizationForm.durationMode = Number(value) === 0 && authorizationAllowsForever.value ? 'permanent' : 'limited'
+  if (field === 'durationMinutes') shortAuthorizationForm.durationMode = value !== null && value !== '' && Number(value) === 0 && authorizationAllowsForever.value ? 'permanent' : 'limited'
   if (field === 'startsAt') shortAuthorizationForm.startMode = value ? 'scheduled' : 'immediate'
   authorizationError.value = ''
 }
@@ -2324,8 +2366,15 @@ function buildAuthorizationPayload(record, full, enabled) {
     if (!payload.unlimited && payload.remainingUses === 0 && (!sameShortAddress.value || !payload.expectedUsedCount)) {
       return fail('尚未使用的短命令请至少设置 1 次，或选择不限次数。')
     }
+    if (record.shortAuthorization?.status === 'disabled') {
+      if (payload.preserveSchedule || authorizationAddress.value === normalizeShortAuthorizationAddress(record.shortAuthorization.address)) {
+        return fail('原短地址已撤销退役，重新启用需生成或填写新短地址。')
+      }
+    }
+    if (sameShortAddress.value && !shortScheduleEdited.value && record.shortAuthorization?.status === 'expired') {
+      return fail('短命令已过期，请重新设置有效期。')
+    }
     if (payload.preserveSchedule) {
-      if (record.shortAuthorization.status === 'expired') return fail('短命令已过期，请重新设置有效期。')
       return payload
     }
   }
@@ -2337,11 +2386,16 @@ function buildAuthorizationPayload(record, full, enabled) {
     return checked.error ? fail(checked.error) : { ...payload, windows: checked.windows }
   }
   const permanent = shortAuthorizationForm.durationMode === 'permanent'
-  const durationMinutes = permanent ? 0 : Number(shortAuthorizationForm.durationMinutes)
+  if (permanent && !authorizationAllowsForever.value) {
+    return fail(full
+      ? '当前长命令为历史永久有效，策略已关闭新增永久；更新授权前请先显式选择「限时」或「多个时段」并设置新的有效期。'
+      : '当前短命令为历史永久有效，策略已关闭新增永久；修改地址或有效期前请先显式选择「限时」或「多个时段」并设置新的有效期。')
+  }
+  const durationMinutes = permanent ? 0 : (shortAuthorizationForm.durationMinutes === null || shortAuthorizationForm.durationMinutes === '' ? NaN : Number(shortAuthorizationForm.durationMinutes))
   const scheduled = shortAuthorizationForm.startMode === 'scheduled'
   const startsAt = scheduled && shortAuthorizationForm.startsAt ? new Date(shortAuthorizationForm.startsAt) : null
   if ((!permanent && (!Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > maxDurationMinutes))
-      || (permanent && !authorizationAllowsForever.value) || (scheduled && !startsAt)
+      || (scheduled && !startsAt)
       || (startsAt && (Number.isNaN(startsAt.getTime()) || startsAt.getTime() > Date.now() + 365 * 86400000))) {
     return fail('请填写有效的授权时间，生效时间不晚于未来 365 天。')
   }
@@ -2792,7 +2846,8 @@ onBeforeUnmount(() => {
 .command-cell { text-align: start; }
 .short-authorization-form, .short-authorization-actions { margin-top: 20px; }
 .short-authorization-result { padding: 16px; border: 1px solid var(--console-border); border-radius: 12px; }
-.consumed-authorization-alert, .replace-no-uses-alert { margin-top: 12px; }
+.consumed-authorization-alert, .replace-no-uses-alert, .legacy-permanent-alert { margin-top: 12px; }
+.retired-short-alert { margin-bottom: 16px; }
 .replace-short-alert + .replace-no-uses-alert { margin-top: 12px; }
 .short-authorization-form .replace-short-alert:last-child, .short-authorization-form .replace-no-uses-alert:last-child { margin-bottom: 16px; }
 .short-address-slot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }

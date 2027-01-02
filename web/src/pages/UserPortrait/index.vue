@@ -1,53 +1,55 @@
 <template>
   <div class="console-page user-portrait-page">
-    <ConsolePageHeading :title="effectiveUserId ? '用户画像' : '整体用户画像（全站）'" :description="effectiveUserId ? '当前用户的账户、设备和行为数据，与全站画像使用相同统计口径。' : '全站用户的账户、设备和行为画像总览。'">
+    <ConsolePageHeading :title="effectiveUserId ? '用户画像' : '整体用户画像（全站）'" :description="effectiveUserId ? '当前用户的账户、设备、业务域与行为数据，与全站画像使用相同统计口径。' : '全站用户的账户、设备、业务域与行为画像总览。'">
       <template #actions>
-        <a-button @click="reload" :loading="loading" :disabled="!canViewPortrait">刷新</a-button>
+        <a-button @click="reload" :loading="loading" :disabled="!canViewPortrait || invalidUserIdQuery">刷新</a-button>
+        <a-button v-if="effectiveUserId && !embedded && hasRouter" @click="backToOverview">返回全站画像</a-button>
       </template>
     </ConsolePageHeading>
 
     <a-alert v-if="!canViewPortrait" type="warning" show-icon class="page-alert" message="用户画像仅管理员可见。" />
 
-    <RequestFailureAlert
-      v-if="canViewPortrait && failure"
-      :key="failureContextKey"
-      :failure="failure"
-      :message="effectiveUserId ? '获取用户画像失败' : '获取整体用户画像失败'"
-      retryable
-      :busy="loading"
-      :context-key="failureContextKey"
-      @retry="reload"
-    />
+    <a-alert
+      v-if="canViewPortrait && invalidUserIdQuery"
+      type="warning"
+      show-icon
+      class="page-alert"
+      :message="`目标用户参数「${rawQueryUserId}」无效，请传入正整数 userId。`"
+    >
+      <template #action>
+        <a-button v-if="hasRouter" size="small" type="primary" @click="backToOverview">查看全站整体画像</a-button>
+      </template>
+    </a-alert>
 
-    <div v-if="canViewPortrait && loading && !portrait" class="portrait-loading" role="status" aria-live="polite">
-      <a-spin />
-      <span>{{ effectiveUserId ? '正在读取用户画像' : '正在读取全站画像' }}</span>
-    </div>
-    <a-empty
-      v-else-if="canViewPortrait && !portrait && !failure"
-      :description="effectiveUserId ? '暂无用户画像数据' : '暂无全站画像数据'"
-      class="portrait-empty"
-    />
+    <template v-else>
+      <RequestFailureAlert
+        v-if="canViewPortrait && failure"
+        :key="failureContextKey"
+        :failure="failure"
+        :message="effectiveUserId ? '获取用户画像失败' : '获取整体用户画像失败'"
+        retryable
+        :busy="loading"
+        :context-key="failureContextKey"
+        @retry="reload"
+      />
 
-    <template v-if="canViewPortrait && portrait">
-      <a-descriptions v-if="effectiveUserId && portrait.base" :column="{ xs: 1, sm: 2 }" bordered size="small" class="portrait-summary">
-          <a-descriptions-item label="用户">{{ formatAdminUserIdentity(portrait.base.username, portrait.base.userId) }}</a-descriptions-item>
-          <a-descriptions-item label="昵称">{{ portrait.base.nickname || '—' }}</a-descriptions-item>
-        <a-descriptions-item label="充值本金">¥ {{ formatMoneyValue(portrait.base.balance) }}</a-descriptions-item>
-        <a-descriptions-item label="赠送余额">¥ {{ formatMoneyValue(portrait.base.giftBalance) }}</a-descriptions-item>
-        <template v-if="portrait.base.ledger">
-          <a-descriptions-item label="当前有效充值">¥ {{ formatMoneyValue(portrait.base.ledger.exact?.recharge ?? portrait.base.ledger.rechargeTotal) }}</a-descriptions-item>
-          <a-descriptions-item label="历史累计到账本金">¥ {{ formatMoneyValue(portrait.base.ledger.exact?.historicalRecharge ?? portrait.base.ledger.historicalRecharge) }}</a-descriptions-item>
-          <a-descriptions-item label="当前有效消费">¥ {{ formatMoneyValue(portrait.base.ledger.exact?.consumption ?? portrait.base.ledger.consumptionTotal) }}</a-descriptions-item>
-          <a-descriptions-item label="历史累计支出">¥ {{ formatMoneyValue(portrait.base.ledger.exact?.historicalConsumption ?? portrait.base.ledger.historicalConsumption) }}</a-descriptions-item>
-          <a-descriptions-item v-if="portrait.base.ledger.issues" label="历史待核">有效额尚待完整核对<span v-if="portrait.base.ledger.refundEstimateUpper">；未证实退款上界 ¥ {{ formatMoneyValue(portrait.base.ledger.exact?.refundEstimateUpper ?? portrait.base.ledger.refundEstimateUpper) }}（非实退）</span></a-descriptions-item>
-        </template>
-        <a-descriptions-item label="注册时间">{{ displayTime(portrait.base.createdAt) }}</a-descriptions-item>
-        <a-descriptions-item label="注册来源">{{ buildRegisterSourceLabel(portrait.base.registerSource) }}</a-descriptions-item>
-        <a-descriptions-item label="上次登录">{{ displayTime(portrait.base.lastLoginAt) }}</a-descriptions-item>
-        <a-descriptions-item label="注册地区">{{ portrait.base.registerRegion || '未记录' }}</a-descriptions-item>
-        <a-descriptions-item label="登录地区">{{ portrait.base.lastLoginRegion || '未记录' }}</a-descriptions-item>
-      </a-descriptions>
+      <div v-if="canViewPortrait && loading && !portrait" class="portrait-loading" role="status" aria-live="polite">
+        <a-spin />
+        <span>{{ effectiveUserId ? '正在读取用户画像' : '正在读取全站画像' }}</span>
+      </div>
+      <a-empty
+        v-else-if="canViewPortrait && !portrait && !failure"
+        :description="effectiveUserId ? '暂无用户画像数据' : '暂无全站画像数据'"
+        class="portrait-empty"
+      />
+
+      <template v-if="canViewPortrait && portrait">
+      <PortraitAccountHeader
+        v-if="effectiveUserId && portrait.base"
+        :base="portrait.base"
+        :embedded="embedded"
+        @back-overview="backToOverview"
+      />
       <section v-if="effectiveUserId" data-extension-latest class="console-panel extension-latest" aria-label="当前绑定设备的浏览器扩展">
         <strong>浏览器扩展</strong>
         <span>当前绑定设备最近一次上报状态 <a-tag>{{ extensionReport.state }}</a-tag></span>
@@ -57,7 +59,7 @@
         </span>
       </section>
       <ConsoleSummaryGrid class="portrait-summary">
-        <a-card v-for="tile in tiles" :key="tile.key" :bordered="false" class="summary-card">
+        <a-card v-for="tile in visibleTiles" :key="tile.key" :bordered="false" class="summary-card">
           <a-statistic :title="tile.title" :value="tile.missing ? PORTRAIT_EMPTY_HINT : tile.value" />
         </a-card>
       </ConsoleSummaryGrid>
@@ -82,6 +84,7 @@
             <span v-if="!extensionSummary.all">暂无全部历史数据。</span>
             <span>已解绑设备仅计入脱敏后的历史时段统计。</span>
           </div>
+          <p class="extension-scope-note">浏览器扩展开启时段分布仅统计用户主动从关切到开的操作（默认开启快照只计入上方已开启设备数）。</p>
           <div aria-live="polite" aria-atomic="true">
             <p v-if="extensionPeriod?.series" class="extension-peak">
               <template v-if="extensionPeriod.peaks.length === 24">全天 24 个时段并列</template>
@@ -100,10 +103,25 @@
         <p v-else>暂无扩展设备统计数据。</p>
       </section>
 
+      <PortraitDomainPanels :portrait="portrait" :is-single-user="Boolean(effectiveUserId)" />
+
       <section class="portrait-section" aria-labelledby="portrait-activity-title">
-        <div class="portrait-section__heading">
-          <h2 id="portrait-activity-title">使用与账单分布</h2>
-          <p>基于服务端账单记录聚合；免费额度内未产生账单的调用不计入时段与区域统计。</p>
+        <div class="portrait-section__heading portrait-section__heading--row">
+          <div>
+            <h2 id="portrait-activity-title">使用与账单分布</h2>
+            <p>基于服务端账单记录聚合；免费额度内未产生账单的调用不计入时段与区域统计。</p>
+          </div>
+          <a-radio-group
+            v-model:value="billingTrendRange"
+            name="billing-trend-range"
+            role="radiogroup"
+            aria-label="账单趋势统计范围"
+            button-style="solid"
+            size="small"
+          >
+            <a-radio-button value="daily">近 30 天（按日）</a-radio-button>
+            <a-radio-button value="monthly">全部历史（按月）</a-radio-button>
+          </a-radio-group>
         </div>
         <div class="portrait-charts">
           <PortraitChart
@@ -156,12 +174,14 @@
       </section>
 
       <p class="portrait-generated-at">生成时间：{{ generatedAt }}</p>
+      </template>
     </template>
   </div>
 </template>
 
 <script>
 import { computed, defineComponent, getCurrentInstance, inject, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { routerKey } from 'vue-router'
 import { message } from 'ant-design-vue'
 
 import { getPortraitOverview, getUserPortrait } from '@/api/UserPortraitApi'
@@ -169,6 +189,8 @@ import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import RequestFailureAlert from '@/components/RequestFailureAlert.vue'
 import PortraitChart from './PortraitChart.vue'
+import PortraitAccountHeader from './PortraitAccountHeader.vue'
+import PortraitDomainPanels from './PortraitDomainPanels.vue'
 import { extensionDeviceSummary, latestExtensionReport } from './extensionSwitch.mjs'
 import { formatShanghaiLogDate } from '@/utils/logListHelpers.mjs'
 import { ensureRequestFailure } from '@/utils/requestFailureView.mjs'
@@ -180,10 +202,12 @@ import { formatAdminUserIdentity } from '@/utils/adminUserIdentity.mjs'
 import { THEME_CONTROLLER_KEY } from '@/utils/themeMode.mjs'
 import {
   PORTRAIT_EMPTY_HINT,
+  PORTRAIT_OVERALL_ONLY_TILE_KEYS,
   buildPortraitBreakdownTables,
   buildPortraitCharts,
   buildOverallPortraitTiles,
   buildPortraitSeries,
+  formatPortraitTimestamp,
 } from '@/utils/portraitCharts.mjs'
 import {
   PORTRAIT_HOURS_TITLE,
@@ -197,10 +221,19 @@ import {
 
 export default defineComponent({
   name: 'UserPortrait',
-  components: { ConsolePageHeading, ConsoleSummaryGrid, RequestFailureAlert, PortraitChart },
+  components: {
+    ConsolePageHeading,
+    ConsoleSummaryGrid,
+    RequestFailureAlert,
+    PortraitChart,
+    PortraitAccountHeader,
+    PortraitDomainPanels,
+  },
   props: { userId: { type: Number, default: 0 }, embedded: Boolean },
   setup(props = {}) {
     const instance = getCurrentInstance()
+    const router = inject(routerKey, null)
+    const hasRouter = computed(() => Boolean(router && typeof router.push === 'function'))
     const parsePositiveIntId = raw => {
       const first = Array.isArray(raw) ? raw[0] : raw
       const text = String(first ?? '').trim()
@@ -208,10 +241,19 @@ export default defineComponent({
       const parsed = Number(text)
       return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 2147483647 ? parsed : 0
     }
+    const rawQueryUserId = computed(() => {
+      if (props.userId > 0 || props.embedded) return ''
+      const raw = instance?.proxy?.$route?.query?.userId
+      const first = Array.isArray(raw) ? raw[0] : raw
+      return String(first ?? '').trim()
+    })
     const effectiveUserId = computed(() => {
       if (props.userId > 0 || props.embedded) return props.userId
-      return parsePositiveIntId(instance?.proxy?.$route?.query?.userId)
+      return parsePositiveIntId(rawQueryUserId.value)
     })
+    const invalidUserIdQuery = computed(() => (
+      !props.embedded && props.userId <= 0 && rawQueryUserId.value !== '' && effectiveUserId.value === 0
+    ))
     const { currentUser } = useCurrentUserDisplay()
     const canViewPortrait = computed(() => Boolean(currentUserIdentity(currentUser.value)) && isAdminUser(currentUser.value) &&
       !['0', 'disabled', 'banned'].includes(String(currentUser.value?.status || 'enabled').trim().toLowerCase()))
@@ -222,6 +264,7 @@ export default defineComponent({
 
     const portrait = shallowRef(null)
     const extensionRange = ref('recent')
+    const billingTrendRange = ref('daily')
     const loading = ref(false)
     const failure = shallowRef(null)
     const failureContextKey = ref(0)
@@ -230,6 +273,7 @@ export default defineComponent({
     function clearOwnedData() {
       requestVersion += 1
       extensionRange.value = 'recent'
+      billingTrendRange.value = 'daily'
       portrait.value = null
       loading.value = false
       failure.value = null
@@ -258,50 +302,86 @@ export default defineComponent({
       money: value => formatMoneyValue(value),
       count: value => Number(value).toLocaleString('zh-CN'),
     }))
+    const visibleTiles = computed(() => {
+      const baseList = effectiveUserId.value
+        ? tiles.value.filter(tile => !PORTRAIT_OVERALL_ONLY_TILE_KEYS.has(tile.key))
+        : tiles.value.slice()
+      const totals = portrait.value?.totals
+      if (totals && typeof totals === 'object') {
+        if (totals.expenseAmount !== null && totals.expenseAmount !== undefined && Number.isFinite(Number(totals.expenseAmount))) {
+          baseList.push({ key: 'expenseAmount', title: '支出金额合计', value: formatMoneyValue(totals.expenseAmount), missing: false })
+        }
+        if (totals.incomeAmount !== null && totals.incomeAmount !== undefined && Number.isFinite(Number(totals.incomeAmount))) {
+          baseList.push({ key: 'incomeAmount', title: '收入金额合计', value: formatMoneyValue(totals.incomeAmount), missing: false })
+        }
+      }
+      return baseList
+    })
     const extensionReport = computed(() => latestExtensionReport(portrait.value))
     const extensionSummary = computed(() => extensionDeviceSummary(portrait.value?.extensionSwitchTotals))
     const extensionPeriod = computed(() => extensionSummary.value?.[extensionRange.value])
     const extensionHours = computed(() => buildPortraitHoursOption(extensionPeriod.value?.series, palette.value, '开启设备数'))
     const charts = computed(() => buildPortraitCharts(portrait.value || {}))
     const chartOptions = computed(() => buildPortraitAllOptions(charts.value, palette.value))
-    const chartList = computed(() => [
-      {
-        key: 'daily', title: '近 30 天账单趋势', hint: '按北京时间的自然日统计，仅展示有账单的日期。',
-        ariaLabel: '近三十天账单记录数量趋势', options: chartOptions.value.daily,
-      },
-      {
-        key: 'hours', title: PORTRAIT_HOURS_TITLE,
-        hint: '只显示有账单记录的小时，不补齐空时段。',
-        ariaLabel: '按小时统计的账单记录分布', options: chartOptions.value.hours,
-      },
-      {
-        key: 'types', title: PORTRAIT_TYPES_TITLE,
-        hint: '按账单类型展示记录数；金额明细见下方表格。',
-        ariaLabel: '账单类型分布环形图', options: chartOptions.value.types,
-      },
-      {
-        key: 'weekdays', title: PORTRAIT_WEEKDAYS_TITLE,
-        hint: '只显示出现过账单记录的星期。',
-        ariaLabel: '按星期统计的账单记录分布', options: chartOptions.value.weekdays,
-      },
-      ...[
+    const chartList = computed(() => {
+      const trendChart = billingTrendRange.value === 'monthly'
+        ? {
+            key: 'monthly', title: '全部历史账单趋势（按月）', hint: '按北京时间的自然月统计全部历史账单，仅展示有账单的月份。',
+            ariaLabel: '全部历史账单记录数量按月趋势', options: chartOptions.value.monthly,
+          }
+        : {
+            key: 'daily', title: '近 30 天账单趋势', hint: '按北京时间的自然日统计，仅展示有账单的日期。',
+            ariaLabel: '近三十天账单记录数量趋势', options: chartOptions.value.daily,
+          }
+      const sharedDistributions = [
         ['regions', '账单来源地区', '按账单 IP 归属地统计记录数，未解析的地址归入未知地区。'],
         ['tickets', '工单处理状态', '全部工单按当前状态统计。'],
-        ['registerSources', '账号注册来源', effectiveUserId.value ? '当前账号的注册来源。' : '按未归档账号的注册来源统计用户数。'],
-        ['registerRegions', '账号注册地区', effectiveUserId.value ? '按当前账号注册 IP 的归属地展示。' : '按未归档账号的注册 IP 归属地统计用户数。'],
-        ['userStatuses', '账号状态', '按未归档账号的当前状态统计用户数。'],
-        ['userRoles', '账号角色', '普通用户与管理员均以实际账号记录为准。'],
-      ].map(([key, title, hint]) => ({ key, title, hint, ariaLabel: `${title}分布图`, options: chartOptions.value[key] })),
-      ...(portrait.value?.insights || []).map(item => ({ key: item.key, title: item.title, hint: `当前范围内共 ${item.total} 条记录；历史状态以数据库记录为准。`, ariaLabel: item.title, options: buildPortraitTypesOption(buildPortraitSeries(item.items), palette.value) })),
-    ])
-    const tableViewList = computed(() => buildPortraitBreakdownTables(portrait.value || {}))
-    const generatedAt = computed(() => {
-      const value = portrait.value?.generatedAt
-      const date = value ? new Date(value) : null
-      return date && Number.isFinite(date.getTime())
-        ? date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
-        : '未知'
+      ]
+      const overallOnlyDistributions = effectiveUserId.value
+        ? []
+        : [
+            ['registerSources', '账号注册来源', '按未归档账号的注册来源统计用户数。'],
+            ['registerRegions', '账号注册地区', '按未归档账号的注册 IP 归属地统计用户数。'],
+            ['userStatuses', '账号状态', '按双源有效封禁口径统计未归档账号的当前状态分布。'],
+            ['userRoles', '账号角色', '普通用户与管理员均以实际账号记录为准。'],
+          ]
+      return [
+        trendChart,
+        {
+          key: 'hours', title: PORTRAIT_HOURS_TITLE,
+          hint: '只显示有账单记录的小时，不补齐空时段。',
+          ariaLabel: '按小时统计的账单记录分布', options: chartOptions.value.hours,
+        },
+        {
+          key: 'types', title: PORTRAIT_TYPES_TITLE,
+          hint: '按账单类型展示记录数；金额明细见下方表格。',
+          ariaLabel: '账单类型分布环形图', options: chartOptions.value.types,
+        },
+        {
+          key: 'weekdays', title: PORTRAIT_WEEKDAYS_TITLE,
+          hint: '只显示出现过账单记录的星期。',
+          ariaLabel: '按星期统计的账单记录分布', options: chartOptions.value.weekdays,
+        },
+        ...[...sharedDistributions, ...overallOnlyDistributions].map(([key, title, hint]) => ({
+          key, title, hint, ariaLabel: `${title}分布图`, options: chartOptions.value[key],
+        })),
+        ...(portrait.value?.insights || []).map(item => ({
+          key: item.key,
+          title: item.title,
+          hint: `当前范围内共 ${item.total} 条记录；历史状态以数据库记录为准。`,
+          ariaLabel: item.title,
+          options: buildPortraitTypesOption(buildPortraitSeries(item.items), palette.value),
+        })),
+      ]
     })
+    const tableViewList = computed(() => {
+      const tables = buildPortraitBreakdownTables(portrait.value || {})
+      if (effectiveUserId.value) {
+        return tables.filter(table => table.key !== 'registerSources' && table.key !== 'registerRegions')
+      }
+      return tables
+    })
+    const generatedAt = computed(() => formatPortraitTimestamp(portrait.value?.generatedAt, '未知'))
 
     function clearFailure() {
       failure.value = null
@@ -309,7 +389,7 @@ export default defineComponent({
     }
 
     async function load() {
-      if (!canViewPortrait.value || !canLoadForCurrentUser()) return false
+      if (!canViewPortrait.value || !canLoadForCurrentUser() || invalidUserIdQuery.value) return false
       const version = ++requestVersion
       const owns = captureDataOwner()
       const isCurrent = () => owns() && version === requestVersion && canViewPortrait.value
@@ -322,7 +402,7 @@ export default defineComponent({
         }
         const response = target > 0 ? await getUserPortrait(target) : await getPortraitOverview()
         if (!isCurrent()) return false
-        if (target !== effectiveUserId.value) return false
+        if (target !== effectiveUserId.value || invalidUserIdQuery.value) return false
         const data = response?.data
         const matchesTarget = target > 0
           ? data?.targetUserId === target && (!data.base || data.base.userId === target)
@@ -350,13 +430,19 @@ export default defineComponent({
       return load()
     }
 
+    function backToOverview() {
+      if (router && typeof router.push === 'function') {
+        Promise.resolve(router.push({ path: '/user-portrait' })).catch(() => {})
+      }
+    }
+
     function displayCell(value) {
       if (value === null || value === undefined || value === '') return '—'
       return typeof value === 'number' ? value.toLocaleString('zh-CN') : value
     }
-    const displayTime = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '未记录'
+    const displayTime = value => formatPortraitTimestamp(value, '未记录')
     watch(canViewPortrait, allowed => { clearOwnedData(); if (allowed) void load() }, { flush: 'sync' })
-    watch(effectiveUserId, () => { clearOwnedData(); void load() })
+    watch([effectiveUserId, invalidUserIdQuery], () => { clearOwnedData(); void load() })
 
     onMounted(() => {
       if (!canViewPortrait.value) {
@@ -373,24 +459,30 @@ export default defineComponent({
     return {
       PORTRAIT_EMPTY_HINT,
       formatAdminUserIdentity,
+      hasRouter,
+      rawQueryUserId,
       effectiveUserId,
+      invalidUserIdQuery,
       canViewPortrait,
       portrait,
       loading,
       failure,
       failureContextKey,
       tiles,
+      visibleTiles,
       extensionReport,
       extensionSummary,
       extensionHours,
       extensionPeriod,
       extensionRange,
+      billingTrendRange,
       formatShanghaiLogDate,
       chartList,
       tableViewList,
       notes,
       generatedAt,
       reload,
+      backToOverview,
       displayCell,
       displayTime,
       buildRegisterSourceLabel,
@@ -418,6 +510,7 @@ export default defineComponent({
   flex-wrap: wrap;
   gap: 8px 20px;
   padding: 16px;
+  margin-bottom: var(--g-auto, 16px);
   overflow-wrap: anywhere;
 }
 .extension-latest time { font-variant-numeric: tabular-nums; }
@@ -434,6 +527,12 @@ export default defineComponent({
   font-size: 13px;
 }
 .extension-period :deep(.ant-radio-button-wrapper) { padding-inline: 12px; }
+.extension-scope-note {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
 .extension-peak { margin: 12px 0 16px; line-height: 1.6; }
 .extension-peak span { display: inline-block; }
 .portrait-section {
@@ -442,6 +541,13 @@ export default defineComponent({
   border-top: 1px solid var(--border);
 }
 .portrait-section__heading { margin-bottom: 16px; }
+.portrait-section__heading--row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
 .portrait-section__heading h2,
 .portrait-notes h2 {
   margin: 0;

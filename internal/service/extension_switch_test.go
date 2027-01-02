@@ -179,6 +179,41 @@ func TestExtensionSwitchBeijingHourRetention(t *testing.T) {
 	}
 }
 
+func TestExtensionSwitchAllHoursGreaterOrEqualRecentHoursConservation(t *testing.T) {
+	s := switchFixture(t)
+	now := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC) // Beijing 18:00
+	stamp := func(key string, at time.Time, enabled, changed bool) {
+		t.Helper()
+		row := entity.ExtensionSwitchState{DeviceKey: key, InstallationKey: "cons-" + key}
+		if err := s.DB.Where("device_key = ?", key).FirstOrCreate(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := storeExtensionSwitch(s.DB, row, ExtensionSwitchReport{Changed: changed, Enabled: enabled}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Default-enabled snapshot (changed:false) must NOT write any hour bucket.
+	stamp("snap-only", now, true, false)
+	// Recent active opening (within 30d)
+	stamp("recent-dev", now.AddDate(0, 0, -2), true, true)
+	// Historical opening (>30d ago)
+	stamp("old-dev", now.AddDate(0, 0, -45), true, true)
+
+	totals := switchProfile(t, s.DB, 0, now).ExtensionSwitchTotals
+	if totals == nil {
+		t.Fatal("expected extension switch totals")
+	}
+	for h := 0; h < 24; h++ {
+		if totals.Hours[h].Devices < 0 || totals.AllHours[h].Devices < totals.Hours[h].Devices {
+			t.Fatalf("hour %d violated conservation: all=%d recent=%d", h, totals.AllHours[h].Devices, totals.Hours[h].Devices)
+		}
+	}
+	if totals.Hours[18].Devices != 1 || totals.AllHours[18].Devices != 2 {
+		t.Fatalf("expected Beijing 18:00 recent=1 all=2 (snapshot excluded), got recent=%d all=%d",
+			totals.Hours[18].Devices, totals.AllHours[18].Devices)
+	}
+}
+
 func TestExtensionSwitchDistinguishesAdmissionAndReadFailure(t *testing.T) {
 	s := switchFixture(t)
 	_, a := decisionFixtureDevice(t, s, decisionFixtureOwner(t, s.DB, "switch-revoked"))

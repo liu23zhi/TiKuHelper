@@ -67,8 +67,9 @@
             <a-form-item label="活动名称" :html-for="fieldId('programName')">
               <a-input :id="fieldId('programName')" :value="programForm.name" @update:value="value => setProgramField('name', value)" placeholder="例如：商店评价返现" />
             </a-form-item>
-            <a-form-item label="每账号可领次数">
-              <span>该商店 1 次</span>
+            <a-form-item label="每账号可领次数" :html-for="fieldId('maxClaimsPerUser')">
+              <a-input-number :id="fieldId('maxClaimsPerUser')" :value="programForm.maxClaimsPerUser" :min="0" :max="1" :precision="0" style="width: 100%" @update:value="value => setProgramField('maxClaimsPerUser', value)" />
+              <div class="hint">0 表示暂停该商店提交；1 表示该商店每账号限领 1 次（与后端上限一致）。</div>
             </a-form-item>
             <a-form-item label="每账号可领金额（元）" :html-for="fieldId('maxAmountPerUser')">
               <a-input-number :id="fieldId('maxAmountPerUser')" :value="programForm.maxAmountPerUser" :min="0" :precision="6" style="width: 100%" @update:value="value => setProgramField('maxAmountPerUser', value)" />
@@ -129,9 +130,7 @@
               </a-tag>
               <a-space v-else-if="column.key === 'action'" wrap>
                 <a-button type="link" :disabled="loading || busy" @click="openRuleDialog(record)">编辑</a-button>
-                <a-popconfirm title="删除这条规则？" ok-text="删除" cancel-text="取消" @confirm="removeRule(record)">
-                  <a-button type="link" danger :disabled="loading || busy">删除</a-button>
-                </a-popconfirm>
+                <a-button type="link" danger :disabled="loading || busy" data-rule-delete @click="openDeleteRuleDialog(record)">删除</a-button>
               </a-space>
             </template>
           </a-table>
@@ -433,6 +432,53 @@
         </a-form>
       </a-modal>
 
+      <!-- ── 删除规则弹窗（后端强校验 ?reason= ≥ 2 字） ────────────── -->
+      <a-modal
+        v-if="deleteRuleDialogOpen"
+        :key="deleteRuleDialogKey"
+        :open="deleteRuleDialogOpen"
+        title="删除返现规则"
+        ok-text="确认删除"
+        cancel-text="取消"
+        :confirm-loading="savingRule"
+        :closable="!savingRule"
+        :mask-closable="!savingRule"
+        :keyboard="!savingRule"
+        :cancel-button-props="{ disabled: savingRule }"
+        :ok-button-props="{ danger: true, disabled: savingRule || !!deleteRuleValidation }"
+        :wrap-props="{ 'aria-modal': true }"
+        data-rule-delete-modal
+        @ok="confirmDeleteRule"
+        @cancel="closeDeleteRuleDialog"
+      >
+        <p v-if="deleteRuleTarget" class="delete-rule-summary">
+          即将删除规则 #{{ deleteRuleTarget.id }}（星数 {{ rangeText(deleteRuleTarget.minStars, deleteRuleTarget.maxStars) }}，内容分 {{ rangeText(deleteRuleTarget.minContentScore, deleteRuleTarget.maxContentScore) }}，金额 {{ moneyText(deleteRuleTarget.amount) }}）。删除原因必填，将连同完整规则快照写入审计日志。
+        </p>
+        <a-form layout="vertical" :disabled="savingRule">
+          <a-form-item label="删除原因" required :html-for="fieldId('deleteRuleReason')">
+            <a-input
+              :id="fieldId('deleteRuleReason')"
+              data-rule-delete-reason
+              :value="deleteRuleReason"
+              :maxlength="255"
+              placeholder="至少 2 个字，如：活动规则已调整"
+              @update:value="updateDeleteRuleReason"
+            />
+          </a-form-item>
+        </a-form>
+        <p v-if="deleteRuleValidation" class="form-error" role="alert">{{ deleteRuleValidation }}</p>
+        <p v-else-if="deleteRuleWarning" class="form-error" role="alert">{{ deleteRuleWarning }}</p>
+        <RequestFailureAlert
+          v-if="deleteRuleDialogFailure"
+          :key="deleteRuleDialogFailureContextKey"
+          :failure="deleteRuleDialogFailure"
+          message="删除规则失败，请核对后重试。"
+          :busy="savingRule"
+          :context-key="deleteRuleDialogFailureContextKey"
+          :is-current="isCurrentDeleteRuleDialogFailure"
+        />
+      </a-modal>
+
       <!-- ── 审核结论弹窗 ────────────────────────────────────────── -->
       <a-modal
         v-if="decisionDialogOpen"
@@ -576,6 +622,11 @@ function readPositiveInt(value) {
   const number = readNonnegativeNumber(value)
   return Number.isInteger(number) && number > 0 ? number : null
 }
+function readSignedInt(value) {
+  if (!['number', 'string'].includes(typeof value) || String(value).trim() === '') return null
+  const number = Number(value)
+  return Number.isSafeInteger(number) ? number : null
+}
 
 const emptyProgramForm = () => ({
   name: '', storeUrl: '', extensionId: '', enabled: false,
@@ -691,6 +742,12 @@ export default {
     const editingRuleId = ref(0)
     const ruleForm = reactive(emptyRuleForm())
 
+    const deleteRuleDialogOpen = ref(false)
+    const deleteRuleDialogKey = ref(0)
+    const deleteRuleTarget = ref(null)
+    const deleteRuleReason = ref('')
+    const deleteRuleWarning = ref('')
+
     const decisionDialogOpen = ref(false)
     const decisionDialogKey = ref(0)
     const decisionRecord = ref({})
@@ -711,6 +768,9 @@ export default {
     const ruleDialogFailure = shallowRef(null)
     const ruleDialogFailureContextKey = ref(0)
     let ruleDialogFailureOwner = () => false
+    const deleteRuleDialogFailure = shallowRef(null)
+    const deleteRuleDialogFailureContextKey = ref(0)
+    let deleteRuleDialogFailureOwner = () => false
     const decisionDialogFailure = shallowRef(null)
     const decisionDialogFailureContextKey = ref(0)
     let decisionDialogFailureOwner = () => false
@@ -743,7 +803,32 @@ export default {
     const canScore = record => ['submitted', 'scraping'].includes(record?.status)
       && ['unscored', 'failed'].includes(scoreState(record))
 
-    const minConfidence = computed(() => readNonnegativeNumber(programForm.minAgentConfidence))
+    const resolveStoreMinConfidence = record => {
+      const recordProgramId = readPositiveInt(record?.programId)
+      const recordSource = String(record?.source || '').trim().toLowerCase()
+      let matched = null
+      if (programs.value.length) {
+        if (recordProgramId) {
+          matched = programs.value.find(item => readPositiveInt(item?.id) === recordProgramId) || null
+        }
+        if (!matched) {
+          const targetSource = recordSource || 'edge'
+          const candidates = programs.value.filter(item => String(item?.source || 'edge').trim().toLowerCase() === targetSource)
+          matched = [...candidates].reverse().find(item => item?.enabled) || candidates.at(-1) || null
+        }
+      } else if (loadedProgram.value) {
+        const loadedId = readPositiveInt(loadedProgram.value?.id)
+        const loadedSource = String(loadedProgram.value?.source || 'edge').trim().toLowerCase()
+        if (
+          (recordProgramId && loadedId === recordProgramId)
+          || (!recordSource && loadedSource === 'edge')
+          || (recordSource && loadedSource === recordSource)
+        ) {
+          matched = loadedProgram.value
+        }
+      }
+      return readNonnegativeNumber(matched?.minAgentConfidence)
+    }
 
     const ruleColumns = [
       { title: 'ID', dataIndex: 'id', key: 'id', width: 80 },
@@ -910,14 +995,14 @@ export default {
     function isLowConfidence(record) {
       if (!hasRecordedAgentScore(record)) return false
       const confidence = readNonnegativeNumber(record?.agentConfidence)
-      const threshold = minConfidence.value
+      const threshold = resolveStoreMinConfidence(record)
       return confidence !== null && threshold !== null && confidence < threshold
     }
 
     // ── 校验 ────────────────────────────────────────────────────
     const programValidation = computed(() => {
       const maxClaims = readNonnegativeNumber(programForm.maxClaimsPerUser)
-      if (maxClaims === null || !Number.isInteger(maxClaims) || maxClaims < 1) return '每账号可领次数必须是大于 0 的整数'
+      if (maxClaims === null || !Number.isInteger(maxClaims) || maxClaims > 1) return '每账号可领次数只能填写 0（暂停提交）或 1（该商店限领 1 次）'
       const amount = readNonnegativeNumber(programForm.maxAmountPerUser)
       if (amount === null) return '每账号可领金额必须是非负数字'
       const confidence = readNonnegativeNumber(programForm.minAgentConfidence)
@@ -946,17 +1031,25 @@ export default {
       if (decisionForm.decision === 'reject' && !String(decisionForm.note || '').trim()) return '拒绝时必须填写理由'
       return ''
     })
+    const deleteRuleValidation = computed(() => {
+      const trimmed = String(deleteRuleReason.value || '').trim()
+      if (!trimmed) return '请填写删除原因'
+      if (Array.from(trimmed).length < 2) return '删除原因至少填写 2 个字'
+      return ''
+    })
 
     // ── 失败态 ──────────────────────────────────────────────────
     const clearProgramFailure = () => { programFailure.value = null; programWarning.value = ''; programFailureOwner = () => false; programFailureContextKey.value += 1 }
     const clearRulesFailure = () => { rulesFailure.value = null; rulesFailureOwner = () => false; rulesFailureContextKey.value += 1 }
     const clearClaimsFailure = () => { claimsFailure.value = null; claimsFailureOwner = () => false; claimsFailureContextKey.value += 1 }
     const clearRuleDialogFailure = () => { ruleDialogFailure.value = null; ruleDialogFailureOwner = () => false; ruleDialogFailureContextKey.value += 1 }
+    const clearDeleteRuleDialogFailure = () => { deleteRuleDialogFailure.value = null; deleteRuleWarning.value = ''; deleteRuleDialogFailureOwner = () => false; deleteRuleDialogFailureContextKey.value += 1 }
     const clearDecisionDialogFailure = () => { decisionDialogFailure.value = null; decisionDialogFailureOwner = () => false; decisionDialogFailureContextKey.value += 1 }
     const isCurrentProgramFailure = (source, context) => programFailureOwner() && Boolean(source) && source === programFailure.value && context === programFailureContextKey.value
     const isCurrentRulesFailure = (source, context) => rulesFailureOwner() && Boolean(source) && source === rulesFailure.value && context === rulesFailureContextKey.value
     const isCurrentClaimsFailure = (source, context) => claimsFailureOwner() && Boolean(source) && source === claimsFailure.value && context === claimsFailureContextKey.value
     const isCurrentRuleDialogFailure = (source, context) => ruleDialogFailureOwner() && Boolean(source) && source === ruleDialogFailure.value && context === ruleDialogFailureContextKey.value
+    const isCurrentDeleteRuleDialogFailure = (source, context) => deleteRuleDialogFailureOwner() && Boolean(source) && source === deleteRuleDialogFailure.value && context === deleteRuleDialogFailureContextKey.value
     const isCurrentDecisionDialogFailure = (source, context) => decisionDialogFailureOwner() && Boolean(source) && source === decisionDialogFailure.value && context === decisionDialogFailureContextKey.value
 
     // ── 读取 ────────────────────────────────────────────────────
@@ -1009,7 +1102,8 @@ export default {
       programForm.storeUrl = String(body.storeUrl || '')
       programForm.extensionId = String(body.extensionId || '')
       programForm.enabled = body.enabled === true
-      programForm.maxClaimsPerUser = 1
+      const parsedMaxClaims = readNonnegativeNumber(body.maxClaimsPerUser)
+      programForm.maxClaimsPerUser = parsedMaxClaims !== null && Number.isInteger(parsedMaxClaims) ? Math.min(1, parsedMaxClaims) : 1
       programForm.maxAmountPerUser = readNonnegativeNumber(body.maxAmountPerUser) ?? 5.04
       programForm.minAgentConfidence = readNonnegativeNumber(body.minAgentConfidence) ?? 0.6
       programForm.policyVersion = String(body.policyVersion || '')
@@ -1193,7 +1287,7 @@ export default {
         minContentScore: readNonnegativeNumber(record.minContentScore) ?? 1,
         maxContentScore: readNonnegativeNumber(record.maxContentScore) ?? 10,
         amount: readNonnegativeNumber(record.amount) ?? 0,
-        priority: readNonnegativeNumber(record.priority) ?? 0,
+        priority: readSignedInt(record.priority) ?? 0,
         enabled: record.enabled !== false,
         remark: String(record.remark || ''),
         action: normalizeRuleAction(record.action),
@@ -1225,7 +1319,7 @@ export default {
           minContentScore: Number(ruleForm.minContentScore),
           maxContentScore: Number(ruleForm.maxContentScore),
           amount: Number(ruleForm.amount),
-          priority: Number(ruleForm.priority || 0),
+          priority: readSignedInt(ruleForm.priority) ?? 0,
           enabled: ruleForm.enabled === true,
           remark: String(ruleForm.remark || '').trim(),
           // 两个字段必须显式透传：漏掉的话后端收到的是空动作，
@@ -1252,30 +1346,93 @@ export default {
         if (owns()) savingRule.value = false
       }
     }
-    const removeRule = async record => {
+    const openDeleteRuleDialog = record => {
       const id = readPositiveInt(record?.id)
       if (!id || !canManage() || busy.value) return
+      clearDeleteRuleDialogFailure()
+      deleteRuleDialogKey.value += 1
+      deleteRuleTarget.value = { ...record }
+      deleteRuleReason.value = ''
+      deleteRuleDialogOpen.value = true
+    }
+    const closeDeleteRuleDialog = () => {
+      if (savingRule.value) return
+      clearDeleteRuleDialogFailure()
+      deleteRuleDialogOpen.value = false
+      deleteRuleTarget.value = null
+      deleteRuleReason.value = ''
+    }
+    const updateDeleteRuleReason = value => {
+      if (savingRule.value) return
+      deleteRuleReason.value = String(value ?? '')
+      deleteRuleWarning.value = ''
+    }
+    const executeRemoveRule = async (id, reason, { inDialog = false } = {}) => {
+      const trimmedReason = String(reason || '').trim()
+      if (!id || !canManage() || busy.value || Array.from(trimmedReason).length < 2) return false
       const ticket = ++writeVersion
       const owns = () => canManage() && ticket === writeVersion
       clearRulesFailure()
-      const context = rulesFailureContextKey.value
-      const ownsFailure = () => owns() && context === rulesFailureContextKey.value
+      if (inDialog) clearDeleteRuleDialogFailure()
+      const context = inDialog ? deleteRuleDialogFailureContextKey.value : rulesFailureContextKey.value
+      const ownsFailure = () => owns() && context === (inDialog ? deleteRuleDialogFailureContextKey.value : rulesFailureContextKey.value)
       savingRule.value = true
       ruleWarning.value = ''
       try {
-        const res = await deleteReviewRebateRule(id)
-        if (!ownsFailure()) return
-        if (res?.status === 409) { ruleWarning.value = '该规则已被引用，暂不能删除；可改为停用。'; return }
+        const res = await deleteReviewRebateRule(id, trimmedReason)
+        if (!ownsFailure()) return false
+        if (res?.status === 409) {
+          const msg = '该规则已被引用，暂不能删除；可改为停用。'
+          if (inDialog) deleteRuleWarning.value = msg
+          else ruleWarning.value = msg
+          return false
+        }
         if (res?.status !== 200 && res?.status !== 204) {
-          rulesFailureOwner = ownsFailure; rulesFailure.value = ensureRequestFailure(res); return
+          if (inDialog) {
+            if (res?.status === 400 && typeof res.data?.message === 'string') deleteRuleWarning.value = res.data.message
+            else { deleteRuleDialogFailureOwner = ownsFailure; deleteRuleDialogFailure.value = ensureRequestFailure(res) }
+          } else {
+            rulesFailureOwner = ownsFailure; rulesFailure.value = ensureRequestFailure(res)
+          }
+          return false
+        }
+        if (inDialog) {
+          clearDeleteRuleDialogFailure()
+          deleteRuleDialogOpen.value = false
+          deleteRuleTarget.value = null
+          deleteRuleReason.value = ''
         }
         message.success('规则已删除')
         await loadRules()
+        return true
       } catch (error) {
-        if (ownsFailure()) { rulesFailureOwner = ownsFailure; rulesFailure.value = ensureRequestFailure(error) }
+        if (ownsFailure()) {
+          if (inDialog) {
+            if (error?.response?.status === 400 && typeof error.response.data?.message === 'string') deleteRuleWarning.value = error.response.data.message
+            else { deleteRuleDialogFailureOwner = ownsFailure; deleteRuleDialogFailure.value = ensureRequestFailure(error) }
+          } else {
+            rulesFailureOwner = ownsFailure; rulesFailure.value = ensureRequestFailure(error)
+          }
+        }
+        return false
       } finally {
         if (owns()) savingRule.value = false
       }
+    }
+    const confirmDeleteRule = async () => {
+      if (!canManage() || savingRule.value || deleteRuleValidation.value) return
+      const id = readPositiveInt(deleteRuleTarget.value?.id)
+      if (!id) return
+      await executeRemoveRule(id, deleteRuleReason.value, { inDialog: true })
+    }
+    const removeRule = async (record, reason) => {
+      const id = readPositiveInt(record?.id)
+      if (!id || !canManage() || busy.value) return
+      if (Array.from(String(reason || '').trim()).length < 2) {
+        openDeleteRuleDialog(record)
+        return
+      }
+      await executeRemoveRule(id, reason, { inDialog: false })
     }
 
     const submitScore = async record => {
@@ -1434,17 +1591,19 @@ export default {
       closeScreenshot()
       programVersion += 1; rulesVersion += 1; claimsVersion += 1; writeVersion += 1
       programAvailability.value = null
+      programs.value = []; loadedProgram.value = null
       rules.value = []; rulesLoaded.value = false
       claims.value = []; claimsLoaded.value = false; loadingClaims.value = false
       claimPage.value = 1; claimTotal.value = 0
       Object.assign(claimFilters, emptyClaimFilters()); claimFilterError.value = ''
       claimListQuery = { page: 1, filters: {} }
       ruleDialogOpen.value = false; decisionDialogOpen.value = false
+      deleteRuleDialogOpen.value = false; deleteRuleTarget.value = null; deleteRuleReason.value = ''
       verificationRecord.value = null
       ruleWarning.value = ''; decisionWarning.value = ''; scoreWarning.value = ''
       scoringRequests.clear()
       savingProgram.value = false; savingRule.value = false; deciding.value = false
-      clearProgramFailure(); clearRulesFailure(); clearClaimsFailure(); clearRuleDialogFailure(); clearDecisionDialogFailure()
+      clearProgramFailure(); clearRulesFailure(); clearClaimsFailure(); clearRuleDialogFailure(); clearDeleteRuleDialogFailure(); clearDecisionDialogFailure()
     }
 
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
@@ -1514,8 +1673,10 @@ export default {
       rulesFailure, rulesFailureContextKey, isCurrentRulesFailure,
       claimsFailure, claimsFailureContextKey, isCurrentClaimsFailure,
       ruleDialogFailure, ruleDialogFailureContextKey, isCurrentRuleDialogFailure,
+      deleteRuleDialogFailure, deleteRuleDialogFailureContextKey, isCurrentDeleteRuleDialogFailure,
       decisionDialogFailure, decisionDialogFailureContextKey, isCurrentDecisionDialogFailure,
       ruleDialogOpen, ruleDialogKey, editingRuleId, ruleForm, ruleFormError,
+      deleteRuleDialogOpen, deleteRuleDialogKey, deleteRuleTarget, deleteRuleReason, deleteRuleValidation, deleteRuleWarning,
       RULE_ACTION, normalizeRuleAction, ruleActionOptions, narrowActions,
       decisionDialogOpen, decisionDialogKey, decisionRecord, decisionForm, decisionValidation,
       rangeText, moneyText, formatConfidence, formatDateTime, buildUserName, buildAgentScore,
@@ -1523,6 +1684,7 @@ export default {
       claimStatusLabel, claimStatusColor, isReviewable, isLowConfidence,
       setProgramField, saveProgram, resetProgramForm, loadProgram, loadRules, loadClaims, loadAll,
       setRuleField, openRuleDialog, closeRuleDialog, saveRule, removeRule,
+      openDeleteRuleDialog, closeDeleteRuleDialog, updateDeleteRuleReason, confirmDeleteRule,
       openDecisionDialog, closeDecisionDialog, updateDecisionNote, submitDecision,
       sumTableColumnWidths,
     }
@@ -1556,4 +1718,5 @@ export default {
 .is-low-confidence { color: var(--console-danger, #c13e41); font-weight: 600; }
 .low-tag { margin-inline-start: 6px; }
 .decision-summary { margin-bottom: 16px; }
+.delete-rule-summary { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--console-text); }
 </style>

@@ -180,6 +180,7 @@
                   {{ riskSeverityMeta(rule.severity).label }}
                 </a-tag>
                 <a-tag v-if="!rule.enabled" color="default">已停用</a-tag>
+                <a-tag v-else-if="isRuleBlacklistDegraded(rule)" color="orange" data-rule-degraded-tag>降级为仅告警</a-tag>
               </div>
               <div class="risk-rule-meta">
                 <code class="risk-rule-id">{{ rule.ruleId }}</code>
@@ -189,6 +190,9 @@
                 </span>
               </div>
               <p class="field-hint" data-rule-response>生效处置：{{ rulePolicyLabel(rule.effectiveResponsePolicy) }}<span v-if="rulePolicyLabel(rule.responsePolicy) !== rulePolicyLabel(rule.effectiveResponsePolicy)"> · 已配置：{{ rulePolicyLabel(rule.responsePolicy) }}</span></p>
+              <p v-if="isRuleBlacklistDegraded(rule)" class="risk-rule-degraded" role="status" data-rule-degraded>
+                黑名单总开关已关闭，自动封禁/拉黑处置当前降级为仅告警。
+              </p>
               <details v-if="rule.description" class="risk-rule-desc"><summary>规则说明与备注</summary>{{ rule.description }}</details>
               <p class="risk-rule-updated">更新于 {{ formatRiskDateTime(rule.updatedAt) }}<span v-if="rule.updatedBy"> · {{ rule.updatedBy }}</span></p>
             </div>
@@ -205,6 +209,7 @@
               <a-button v-if="sharedTypes.some(it => it.value === rule.type)" size="small" @click="openShared(rule.type)">同类共享条件</a-button>
               <a-button v-if="primaryOverride(rule)" size="small" :disabled="thresholdWriting" @click="resetThreshold(primaryOverride(rule))">恢复默认阈值</a-button>
               <a-popconfirm
+                v-if="canDeleteRule(rule)"
                 title="删除后该规则停止检测，已有告警记录会保留。确定删除吗？"
                 ok-text="删除"
                 cancel-text="取消"
@@ -625,6 +630,14 @@
         <section class="risk-editor-section" aria-label="处置策略">
           <h3>处置策略</h3>
           <p v-if="ruleEditingId" class="field-hint" data-editor-effective-policy>当前生效：{{ rulePolicyLabel(ruleDraft.savedEffectivePolicy) }}</p>
+          <a-alert
+            v-if="editorBlacklistDegraded"
+            type="warning"
+            show-icon
+            class="risk-editor-degraded-alert"
+            data-editor-degraded
+            message="黑名单总开关已关闭，自动封禁/拉黑处置当前降级为仅告警"
+          />
           <a-form-item label="处置动作" :html-for="fieldId('editor-response-mode')">
             <a-select :id="fieldId('editor-response-mode')" v-model:value="ruleDraft.responseMode" :options="responseModeOptions" :disabled="!selectedRuleType?.supportsResponsePolicy" />
             <p class="field-hint">{{ selectedRuleType?.supportsResponsePolicy ? '封禁遵守白名单和黑名单总开关，仅按可信单一来源归因；变更只用于新告警。' : '本检测类型未提供可信的网络处置来源，只能告警。' }}</p>
@@ -805,7 +818,21 @@ export default {
     const ruleWriting = ref(false)
     const ruleDeleting = reactive({})
     const ruleDraft = reactive({ type: '', name: '', description: '', severity: 'medium', threshold: 1, throttleSeconds: 0,
-      responseMode: 'notify', responseScope: 'ip', responseMinutes: null, responseConfirmed: false, savedEffectivePolicy: null })
+      responseMode: 'notify', responseScope: 'ip', responseMinutes: null, responseConfirmed: false, savedEffectivePolicy: null,
+      savedEnabled: false, blacklistEnabled: true, degradedReason: '' })
+    const isRuleBlacklistDegraded = rule => Boolean(
+      rule && rule.enabled === true && (
+        String(rule.degradedReason || '') === 'blacklist_disabled'
+        || (rule.blacklistEnabled === false && rule.responsePolicy?.mode && rule.responsePolicy.mode !== 'notify')
+      ),
+    )
+    const canDeleteRule = rule => Boolean(rule && rule.source !== 'builtin' && rule.exists !== false)
+    const editorBlacklistDegraded = computed(() => Boolean(
+      ruleEditingId.value && ruleDraft.savedEnabled === true && (
+        ruleDraft.degradedReason === 'blacklist_disabled'
+        || (ruleDraft.blacklistEnabled === false && ruleDraft.responseMode !== 'notify')
+      ),
+    ))
     const responseModeOptions = [
       { label: '仅告警', value: 'notify' }, { label: '告警 + 临时封禁', value: 'temporary' }, { label: '告警 + 永久封禁', value: 'permanent' },
     ]
@@ -1119,13 +1146,15 @@ export default {
           severity: String(item.severity ?? ''),
           threshold: Number(item.threshold ?? 0),
           hasThreshold: item.hasThreshold !== false,
-          exists: item.exists === true,
+          exists: item.exists !== false,
           description: String(item.description ?? ''),
           type: String(item.type ?? item.ruleId),
           source: item.source === 'custom' ? 'custom' : 'builtin',
           throttleSeconds: Number(item.throttleSeconds ?? 0),
           responsePolicy: item.responsePolicy || { mode: 'notify' },
           effectiveResponsePolicy: item.effectiveResponsePolicy || { mode: item.enabled === true ? 'notify' : 'disabled' },
+          blacklistEnabled: item.blacklistEnabled !== false,
+          degradedReason: String(item.degradedReason ?? ''),
           unit: String(item.unit ?? ''),
           updatedAt: item.updatedAt || '',
           updatedBy: String(item.updatedBy ?? ''),
@@ -1188,6 +1217,9 @@ export default {
       ruleDraft.severity = first?.defaultSeverity || 'medium'
       ruleDraft.threshold = Number(first?.defaultThreshold ?? 1)
       ruleDraft.throttleSeconds = Number(first?.defaultThrottleSeconds ?? 0)
+      ruleDraft.savedEnabled = false
+      ruleDraft.blacklistEnabled = true
+      ruleDraft.degradedReason = ''
       fillPolicyDraft()
     }
     const openCreateRule = async () => {
@@ -1216,6 +1248,9 @@ export default {
         severity: rule.severity || 'medium',
         threshold: Number(rule.threshold ?? 0),
         throttleSeconds: Number(rule.throttleSeconds ?? 0),
+        savedEnabled: rule.enabled === true,
+        blacklistEnabled: rule.blacklistEnabled !== false,
+        degradedReason: String(rule.degradedReason ?? ''),
       })
       fillPolicyDraft(rule.responsePolicy, rule.effectiveResponsePolicy)
       ruleEditorOpen.value = true
@@ -1303,7 +1338,7 @@ export default {
       }
     }
     const deleteRule = async rule => {
-      if (!canManage() || !rule?.ruleId || ruleWriting.value || ruleDeleting[rule.ruleId] || ruleToggling[rule.ruleId]) return
+      if (!canManage() || !canDeleteRule(rule) || !rule?.ruleId || ruleWriting.value || ruleDeleting[rule.ruleId] || ruleToggling[rule.ruleId]) return
       const scope = ruleScopeVersion
       const owns = () => canManage() && scope === ruleScopeVersion
       ruleDeleting[rule.ruleId] = true
@@ -1363,11 +1398,15 @@ export default {
               throttleSeconds: Number(saved.throttleSeconds ?? rules.value[index].throttleSeconds),
               responsePolicy: saved.responsePolicy || rules.value[index].responsePolicy,
               effectiveResponsePolicy: saved.effectiveResponsePolicy || { mode: saved.enabled === true ? 'notify' : 'disabled' },
+              exists: typeof saved.exists === 'boolean' ? saved.exists : true,
+              blacklistEnabled: typeof saved.blacklistEnabled === 'boolean' ? saved.blacklistEnabled : rules.value[index].blacklistEnabled,
+              degradedReason: typeof saved.degradedReason === 'string' ? saved.degradedReason : (saved.enabled === true ? rules.value[index].degradedReason : ''),
             })
           }
         } else {
           rule.enabled = nextEnabled === true
           rule.effectiveResponsePolicy = { mode: nextEnabled === true ? 'notify' : 'disabled' }
+          if (!rule.enabled) rule.degradedReason = ''
         }
         rulesSuccess.value = nextEnabled === true
           ? `已启用「${rule.name}」`
@@ -1809,6 +1848,7 @@ export default {
       rules, rulesLoading, rulesError, rulesSuccess, ruleToggling,
       ruleTypes, ruleTypeOptions, selectedRuleType, severityOptions, ruleEditorOpen, ruleEditingId, ruleWriting, ruleDeleting, ruleDraft,
       rulePolicyLabel, rulePolicyRequiresConfirmation, responseModeOptions, responseScopeOptions,
+      isRuleBlacklistDegraded, canDeleteRule, editorBlacklistDegraded,
       loadRules, toggleRule, ruleUnit, ruleTypeName, openCreateRule, openEditRule, closeRuleEditor, setRuleType, saveRule, deleteRule,
       // 非数值配置（ASN 名单 / 评估间隔）
       configItems, configItemDraft, configItemsLoading, configItemsWriting,
@@ -1889,6 +1929,8 @@ export default {
 .risk-rule-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
 .risk-rule-type, .risk-rule-updated { color: var(--console-muted); font-size: 12px; }
 .risk-rule-updated { margin: 6px 0 0; }
+.risk-rule-degraded { margin: 6px 0 0; color: var(--console-warning, #b26a00); font-size: 12px; line-height: 1.5; }
+.risk-editor-degraded-alert { margin: 8px 0 12px; }
 .risk-rule-editor { display: grid; gap: 16px; }
 .risk-rule-editor-grid {
   display: grid;

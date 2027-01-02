@@ -750,3 +750,55 @@ func TestMaskWhitelistValue(t *testing.T) {
 		t.Fatalf("非法 IP mask = %q, want ***", got)
 	}
 }
+
+func TestWhitelistListExpiredFlagsAndEnabledFilterExcludesExpired(t *testing.T) {
+	db := newWhitelistTestDB(t)
+	past := time.Now().Add(-2 * time.Hour)
+	future := time.Now().Add(2 * time.Hour)
+
+	activeRow, err := CreateWhitelistEntryWithDB(db, CreateWhitelistEntryInput{
+		Kind: WhitelistKindIP, Pattern: "203.0.113.10", Reason: "active", ExpiresAt: &future, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create active whitelist: %v", err)
+	}
+	expiredRow := entity.WhitelistEntry{
+		Kind: WhitelistKindIP, MatchType: WhitelistMatchExact, Pattern: "203.0.113.11",
+		ValueMasked: "203.0.113.*", Reason: "expired", Enabled: true, ExpiresAt: &past,
+	}
+	if err := db.Create(&expiredRow).Error; err != nil {
+		t.Fatalf("seed expired whitelist: %v", err)
+	}
+
+	all, err := ListWhitelistEntriesWithDB(db, WhitelistEntryListQuery{}, 1, 20)
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	byID := map[int64]WhitelistEntryListItem{}
+	for _, item := range all.Data {
+		byID[item.ID] = item
+	}
+	if byID[activeRow.ID].Expired || !byID[activeRow.ID].EffectiveActive {
+		t.Fatalf("active whitelist flags mismatch: %+v", byID[activeRow.ID])
+	}
+	if !byID[expiredRow.ID].Expired || byID[expiredRow.ID].EffectiveActive {
+		t.Fatalf("expired whitelist flags mismatch: %+v", byID[expiredRow.ID])
+	}
+
+	onlyActive := true
+	enabledList, err := ListWhitelistEntriesWithDB(db, WhitelistEntryListQuery{Enabled: &onlyActive}, 1, 20)
+	if err != nil {
+		t.Fatalf("list enabled: %v", err)
+	}
+	if enabledList.Total != 1 || enabledList.Data[0].ID != activeRow.ID {
+		t.Fatalf("enabled=true must exclude expired rows, got %+v", enabledList)
+	}
+
+	toggled, err := UpdateWhitelistEntryEnabledWithDB(db, expiredRow.ID, true)
+	if err != nil {
+		t.Fatalf("toggle expired whitelist: %v", err)
+	}
+	if !toggled.Enabled || !toggled.Expired || toggled.EffectiveActive {
+		t.Fatalf("toggled expired whitelist flags mismatch: %+v", toggled)
+	}
+}

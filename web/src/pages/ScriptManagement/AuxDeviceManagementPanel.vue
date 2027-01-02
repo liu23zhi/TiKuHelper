@@ -218,8 +218,8 @@
         <div>
           <strong>当前生效固件：</strong>
           <code>v{{ currentFirmware.version }}</code>
-          <a-tag :color="currentFirmware.source === 'database' ? 'blue' : 'green'" style="margin-left: 8px">
-            {{ currentFirmware.source === 'database' ? '管理员上传发布' : '镜像内置默认' }}
+          <a-tag :color="currentFirmware.source === 'uploaded' ? 'blue' : 'green'" style="margin-left: 8px">
+            {{ currentFirmware.source === 'uploaded' ? '管理员上传发布' : '镜像内置默认' }}
           </a-tag>
         </div>
         <div class="sub-hint">
@@ -365,8 +365,16 @@
       cancel-text="取消"
       :confirm-loading="deviceSaving"
       @ok="submitDeviceModal"
-      @cancel="deviceModalOpen = false"
+      @cancel="closeDeviceModal"
     >
+      <a-alert
+        v-if="deviceModalNotice"
+        type="info"
+        show-icon
+        :message="deviceModalNotice"
+        class="panel-alert"
+        data-aux-modal-existing-notice
+      />
       <a-form layout="vertical">
         <a-form-item label="芯片唯一 ID（SN，8 位十六进制）" required>
           <a-input
@@ -375,6 +383,8 @@
             placeholder="例如 1A2B3C4D"
             :disabled="Boolean(editingDevice)"
             data-aux-modal-sn
+            @update:value="handleModalSnInput"
+            @blur="checkModalExistingSn(deviceForm.sn)"
           />
         </a-form-item>
         <a-form-item label="授权状态" required>
@@ -478,8 +488,10 @@ const readingSn = ref(false)
 const deviceFilter = reactive({ keyword: '', status: '' })
 const deviceModalOpen = ref(false)
 const editingDevice = ref(null)
+const deviceModalNotice = ref('')
 const deviceSaving = ref(false)
 const deviceForm = reactive({ sn: '', status: 'normal', label: '', remark: '' })
+let snLookupTicket = 0
 
 // Usage logs
 const usageLogs = ref([])
@@ -613,8 +625,33 @@ function onDeviceTableChange(pager) {
   void loadDevices(pager.current || 1)
 }
 
-function openDeviceModal(record = null) {
+const EXISTING_SN_NOTICE = '该芯片 SN 已登记，已回显当前状态避免误覆盖'
+
+function normalizeAuxSn(value) {
+  return String(value || '').trim().toUpperCase()
+}
+
+async function findRegisteredDeviceBySn(rawSn) {
+  const sn = normalizeAuxSn(rawSn)
+  if (!/^[0-9A-F]{8}$/.test(sn)) return { device: null, failed: false }
+  const local = devices.value.find(item => normalizeAuxSn(item?.sn) === sn)
+  if (local) return { device: local, failed: false }
+  try {
+    const res = await listAuxDevices({ keyword: sn, size: 20 })
+    if (res?.status !== 200 || !Array.isArray(res.data?.items)) {
+      return { device: null, failed: true }
+    }
+    const matched = res.data.items.find(item => normalizeAuxSn(item?.sn) === sn) || null
+    return { device: matched, failed: false }
+  } catch {
+    return { device: null, failed: true }
+  }
+}
+
+function openDeviceModal(record = null, notice = '') {
+  snLookupTicket++
   editingDevice.value = record
+  deviceModalNotice.value = notice
   deviceForm.sn = record?.sn || ''
   deviceForm.status = record?.status || 'normal'
   deviceForm.label = record?.label || ''
@@ -622,14 +659,54 @@ function openDeviceModal(record = null) {
   deviceModalOpen.value = true
 }
 
+function closeDeviceModal() {
+  snLookupTicket++
+  deviceModalOpen.value = false
+  deviceModalNotice.value = ''
+}
+
+function handleModalSnInput(value) {
+  if (editingDevice.value) return
+  if (/^[0-9A-F]{8}$/.test(normalizeAuxSn(value))) {
+    void checkModalExistingSn(value)
+  }
+}
+
+async function checkModalExistingSn(rawSn) {
+  if (!props.canAct() || !deviceModalOpen.value || editingDevice.value) return
+  const sn = normalizeAuxSn(rawSn)
+  if (!/^[0-9A-F]{8}$/.test(sn)) return
+  const ticket = ++snLookupTicket
+  const { device: existing } = await findRegisteredDeviceBySn(sn)
+  if (ticket !== snLookupTicket || !deviceModalOpen.value || editingDevice.value) return
+  if (normalizeAuxSn(deviceForm.sn) !== sn) return
+  if (existing) {
+    openDeviceModal(existing, EXISTING_SN_NOTICE)
+    message.info(EXISTING_SN_NOTICE)
+  }
+}
+
 async function handleReadHardwareSn() {
   if (!props.canAct() || readingSn.value) return
   readingSn.value = true
   try {
     const info = await readCh552DeviceSn()
-    message.success(`已读取 CH552 芯片 SN：${info.sn}`)
+    const sn = normalizeAuxSn(info?.sn)
+    message.success(`已读取 CH552 芯片 SN：${sn}`)
+    const { device: existing, failed } = await findRegisteredDeviceBySn(sn)
+    if (existing) {
+      openDeviceModal(existing, EXISTING_SN_NOTICE)
+      message.info(EXISTING_SN_NOTICE)
+      return
+    }
+    if (failed) {
+      message.error('核验该芯片 SN 是否已登记失败，请刷新设备清单后重试')
+      return
+    }
+    snLookupTicket++
     editingDevice.value = null
-    deviceForm.sn = info.sn
+    deviceModalNotice.value = ''
+    deviceForm.sn = sn
     deviceForm.status = savedAuthMode.value === 'whitelist_only' ? 'whitelist' : 'normal'
     deviceForm.label = ''
     deviceForm.remark = `Boot0 v${info.boot0Version} / OnlyA v${info.appVersion}`
@@ -643,28 +720,42 @@ async function handleReadHardwareSn() {
 
 async function submitDeviceModal() {
   if (!props.canAct() || deviceSaving.value) return
-  const sn = String(deviceForm.sn || '').trim().toUpperCase()
+  const sn = normalizeAuxSn(deviceForm.sn)
   if (!/^[0-9A-F]{8}$/.test(sn)) {
     message.warning('芯片 SN 须为 8 位十六进制字符（如 1A2B3C4D）')
     return
   }
+  snLookupTicket++
   deviceSaving.value = true
   try {
+    if (!editingDevice.value) {
+      const { device: existing, failed } = await findRegisteredDeviceBySn(sn)
+      if (failed) {
+        message.error('校验芯片 SN 是否已登记失败，请重试')
+        return
+      }
+      if (existing) {
+        openDeviceModal(existing, EXISTING_SN_NOTICE)
+        message.warning(EXISTING_SN_NOTICE)
+        return
+      }
+    }
+    const isEditing = Boolean(editingDevice.value)
     const payload = {
       sn,
       status: deviceForm.status,
       label: String(deviceForm.label || '').trim(),
       remark: String(deviceForm.remark || '').trim(),
     }
-    const res = editingDevice.value
+    const res = isEditing
       ? await updateAuxDevice(editingDevice.value.id, payload)
       : await createAuxDevice(payload)
     if (res?.status !== 200) {
       message.error(res?.data?.message || '保存辅助设备失败')
       return
     }
-    deviceModalOpen.value = false
-    message.success(editingDevice.value ? '辅助设备已更新' : '辅助设备已登记')
+    closeDeviceModal()
+    message.success(isEditing ? '辅助设备已更新' : '辅助设备已登记')
     void loadDevices(devicesPage.value)
   } catch {
     message.error('保存辅助设备失败，请重试')

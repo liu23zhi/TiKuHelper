@@ -961,11 +961,12 @@ const formState = ref({
       if (!this.canLoadForCurrentUser()) return
       this.retireEditor()
       this.isEditing = true
+      const normalizedStatus = String(record.status || '').trim().toLowerCase() === 'disabled' ? 'disabled' : 'enabled'
       this.formState = {
         id: record.id,
         name: record.name || '',
         originalName: record.name || '',
-        status: record.status || 'enabled',
+        status: normalizedStatus,
         totalQuotaLimit: Number(record.totalQuotaLimit || 0),
         remark: record.remark || '',
       }

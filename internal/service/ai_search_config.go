@@ -149,6 +149,7 @@ func imageNameForContentType(contentType string) string {
 
 type AISearchConfigView struct {
 	Enabled                          bool                           `json:"enabled"`
+	ProviderCallEnabled              bool                           `json:"providerCallEnabled"`
 	BaseURL                          string                         `json:"baseUrl"`
 	APIKey                           string                         `json:"apiKey"`
 	Model                            string                         `json:"model"`
@@ -332,6 +333,7 @@ func GetAISearchConfigWithDB(db *gorm.DB) (AISearchConfigView, error) {
 		stagedBilling := GetAIStagedTokenBillingSettingsWithDB(db)
 		compression := GetAIContextCompressionSettingsWithDB(db)
 		return AISearchConfigView{
+			ProviderCallEnabled:              IsSearchProviderCallEnabledWithDB(db, aiSearchAccountProvider),
 			Prompt:                           defaultAISearchPrompt(),
 			Temperature:                      0,
 			TopP:                             0,
@@ -645,6 +647,7 @@ func buildAISearchConfigView(db *gorm.DB, config entity.AISearchConfig) (AISearc
 
 	return AISearchConfigView{
 		Enabled:                          config.Enabled,
+		ProviderCallEnabled:              IsSearchProviderCallEnabledWithDB(db, aiSearchAccountProvider),
 		BaseURL:                          config.BaseURL,
 		APIKey:                           config.APIKey,
 		Model:                            config.Model,

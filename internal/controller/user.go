@@ -1660,19 +1660,7 @@ type userListRow struct {
 // userListEffectiveStatus changes only the displayed status. An independent
 // disabled or closure restriction survives an overlapping account ban.
 func userListEffectiveStatus(raw string, banned bool) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "disabled":
-		return "disabled"
-	case userStatusClosurePending:
-		return userStatusClosurePending
-	case "", userStatusEnabled, userStatusBanned:
-		if banned {
-			return userStatusBanned
-		}
-		return userStatusEnabled
-	default:
-		return raw
-	}
+	return service.EffectiveUserStatus(raw, banned)
 }
 
 // buildUserListQuery 组装用户列表的筛选条件。
@@ -1865,8 +1853,8 @@ func UpdateUser(c *gin.Context) {
 	}
 
 	var payload struct {
-		Nickname        string   `json:"nickname"`
-		Role            string   `json:"role"`
+		Nickname        *string  `json:"nickname"`
+		Role            *string  `json:"role"`
 		Status          string   `json:"status"`
 		Balance         *float64 `json:"balance"`
 		BalanceMode     string   `json:"balanceMode"`
@@ -1878,11 +1866,11 @@ func UpdateUser(c *gin.Context) {
 		// ⚠️ 少了这个字段时，前端传 bucket='gift' 会被 ShouldBindJSON 静默丢弃，
 		// 调整退化成本金桶 —— 管理员以为在改赠送金额，实际改了可退本金。
 		// 这是「helper 算对了但中间层把字段丢了」的典型形态。
-		BalanceBucket       string `json:"balanceBucket"`
-		Phone               string `json:"phone"`
-		ForceReassignPhone  bool   `json:"forceReassignPhone"`
-		WechatID            string `json:"wechatId"`
-		ForceReassignWechat bool   `json:"forceReassignWechat"`
+		BalanceBucket       string  `json:"balanceBucket"`
+		Phone               *string `json:"phone"`
+		ForceReassignPhone  bool    `json:"forceReassignPhone"`
+		WechatID            *string `json:"wechatId"`
+		ForceReassignWechat bool    `json:"forceReassignWechat"`
 	}
 	if err := c.ShouldBindJSON(&payload); err != nil {
 		c.JSON(400, gin.H{
@@ -1906,24 +1894,34 @@ func UpdateUser(c *gin.Context) {
 	}
 	previousProfile := *target
 	err = dao.User.UnderlyingDB().Transaction(func(tx *gorm.DB) error {
-		if _, err := service.UpdateUserPhoneWithDB(tx, target.ID, payload.Phone, payload.ForceReassignPhone); err != nil {
-			return err
+		if payload.Phone != nil {
+			if _, err := service.UpdateUserPhoneWithDB(tx, target.ID, *payload.Phone, payload.ForceReassignPhone); err != nil {
+				return err
+			}
 		}
-		if _, err := service.UpdateUserWechatBindingWithDB(tx, target.ID, payload.WechatID, payload.ForceReassignWechat); err != nil {
-			return err
+		if payload.WechatID != nil {
+			if _, err := service.UpdateUserWechatBindingWithDB(tx, target.ID, *payload.WechatID, payload.ForceReassignWechat); err != nil {
+				return err
+			}
 		}
 		// A profile edit does not carry the list's displayed state back into users.
 		// Keep intentional status writes by legacy admin callers, but never let
 		// an omitted, blank or unknown value implicitly enable the account.
-		profile := map[string]any{
-			"nickname": strings.TrimSpace(payload.Nickname), "role": normalizeUserRole(payload.Role),
+		profile := map[string]any{}
+		if payload.Nickname != nil {
+			profile["nickname"] = strings.TrimSpace(*payload.Nickname)
+		}
+		if payload.Role != nil {
+			profile["role"] = normalizeUserRole(*payload.Role)
 		}
 		switch status := strings.ToLower(strings.TrimSpace(payload.Status)); status {
 		case userStatusEnabled, "disabled", userStatusClosurePending, userStatusBanned:
 			profile["status"] = status
 		}
-		if err := tx.Model(&entity.User{}).Where("id = ?", target.ID).Updates(profile).Error; err != nil {
-			return err
+		if len(profile) > 0 {
+			if err := tx.Model(&entity.User{}).Where("id = ?", target.ID).Updates(profile).Error; err != nil {
+				return err
+			}
 		}
 		if adjustBalance {
 			if _, err := service.AdjustUserBalanceInTx(tx, *currentUser, target.ID, balanceInput); err != nil {

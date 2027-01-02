@@ -288,7 +288,11 @@
           </div>
         </div>
       </template>
-      <ClosureGuide mode="self-service" />
+      <ClosureGuide
+        mode="self-service"
+        @requested="renderHandlers.loadProfile"
+        @cancelled="renderHandlers.loadProfile"
+      />
     </a-card>
   </div>
 </template>
@@ -1062,6 +1066,7 @@ export default defineComponent({
       const status = String(value || '').trim().toLowerCase()
       if (status === 'disabled') return '已禁用'
       if (status === 'banned') return '已封禁'
+      if (status === 'closure_pending') return '注销冷静期'
       if (status === 'closing') return '注销中'
       return '正常'
     }

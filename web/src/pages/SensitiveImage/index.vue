@@ -26,25 +26,18 @@
     <template v-if="canManage()">
       <ConsoleSummaryGrid class="sensitive-image-summary">
         <div>
-          <div class="summary-label">检测开关</div>
-          <div class="summary-value">
-            {{ quota.enabled ? '已启用' : '已停用' }}
+          <div class="summary-label">检测额度保护</div>
+          <div class="summary-value" data-testid="quota-enabled-summary">
+            {{ quotaLoaded ? (quota.enabled ? '已启用' : '已停用') : '--' }}
           </div>
         </div>
         <div>
           <div class="summary-label">每工单上限（张）</div>
-          <div class="summary-value">{{ quota.perTicketLimit === null ? '--' : quota.perTicketLimit }}</div>
+          <div class="summary-value">{{ quotaLoaded && quota.perTicketLimit !== null ? quota.perTicketLimit : '--' }}</div>
         </div>
         <div>
           <div class="summary-label">每人每日检测额度（张/天）</div>
-          <div class="summary-value">{{ quota.dailyUserLimit === null ? '--' : quota.dailyUserLimit }}</div>
-        </div>
-        <div>
-          <div class="summary-label">当日剩余（可选用户）</div>
-          <div class="summary-value">
-            {{ quota.remaining === null ? '--' : quota.remaining }}
-            <span v-if="quota.date" class="summary-hint">{{ quota.date }}</span>
-          </div>
+          <div class="summary-value">{{ quotaLoaded && quota.dailyUserLimit !== null ? quota.dailyUserLimit : '--' }}</div>
         </div>
       </ConsoleSummaryGrid>
 
@@ -67,7 +60,7 @@
         description="三个键互相独立：只提交改动的那一项，未提交的键保持现值。上限填 0 会被后端拒绝。"
       >
         <a-form layout="inline" class="quota-form" :onFinish="saveQuota">
-          <a-form-item label="启用检测">
+          <a-form-item label="启用额度限流">
             <a-switch
               :checked="quotaDraft.enabled"
               :disabled="savingQuota || busy()"
@@ -99,6 +92,7 @@
           </a-form-item>
         </a-form>
         <p class="field-hint">
+          「启用额度限流」仅控制额度闸门：关闭此开关会取消额度限制（放开无限次外呼检测），并非停用图片审核；审核总开关请前往系统设置。
           「每人每日检测额度」是防反复外呼的闸门（累计在 sensitive_image_daily_quotas）；「每工单上限」限制单个工单能外呼多少张。二者不是同一件事。
         </p>
         <p v-if="quotaSaveError" class="filter-error" role="alert">{{ quotaSaveError }}</p>
@@ -202,7 +196,7 @@
           </template>
           <template #description>
             <div class="detect-outcome-detail">
-              <p data-testid="detect-outcome-rows">
+              <p v-if="detectOutcome.mode === 'image'" data-testid="detect-outcome-rows">
                 涉及行数：
                 <strong>{{ detectOutcome.affectedAttachments === null ? '未知' : detectOutcome.affectedAttachments }}</strong>
                 <span class="detail-hint">（附件行 = 引用该图片的工单数，不是工单里图片的张数）</span>
@@ -213,7 +207,7 @@
               <p v-if="detectOutcome.mode === 'ticket'" data-testid="detect-outcome-ticket">
                 本工单共 {{ detectOutcome.total === null ? '未知' : detectOutcome.total }} 张，重新检测
                 {{ detectOutcome.detected === null ? '未知' : detectOutcome.detected }} 张，跳过
-                {{ detectOutcome.skipped === null ? '未知' : detectOutcome.skipped }} 张（未完成）。
+                {{ detectOutcome.skipped === null ? '未知' : detectOutcome.skipped }} 张<template v-if="detectOutcome.skipped > 0">（未完成）</template>。
               </p>
               <ul v-if="detectOutcome.failures.length" data-testid="detect-outcome-failures">
                 <li v-for="item in detectOutcome.failures" :key="item.attachmentId">
@@ -257,14 +251,8 @@
             <p v-if="tab.key === QUOTA_TAB" class="field-hint" data-testid="quota-tab-limitation">
               这一 Tab 列出的是「未得出可信结论」的检测记录。因额度耗尽而<span class="emphasis">从未写入缓存</span>的图片不在其中 —— 后端目前没有按 scan_state 反查这类图片的接口，本页不假装能列出来。
             </p>
-            <!--
-              sensitive 结论的歧义提示（captain 在验收时从后端源码确认）：
-              额度耗尽时 sensitive_image_detect.go:305-307 会把 scan_state 也写成
-              "sensitive"，与真违规同值，且表里没有列能区分。不提示的话管理员会
-              把「没检测就按敏感处理」当成真违规去封禁。
-            -->
             <p v-else class="field-hint" data-testid="records-tab-sensitive-caveat">
-              本表里的<span class="emphasis">敏感</span>有两种来源：上游真的判定为敏感，以及<span class="emphasis">额度耗尽时的默认按敏感处理</span>。后端目前没有列能区分这两者 —— 请结合「判定来源」与「原因」两列人工判断，不要只看结论列就下处置。
+              本表仅展示已得出真实检测结论的图片缓存及历史有效检测记录，因额度耗尽而按默认敏感拦截（<code>scan_marked_by='quota'</code>）的附件已由后端自动排除，不会混入本表；请结合「判定来源」与「原因」两列人工判断或点「手动检测」重判。
             </p>
 
             <div v-if="currentError" class="filter-error filter-error--with-action" role="alert">
@@ -446,9 +434,17 @@ export default {
     ]
 
     const activeTab = ref(pageTab.value === SENSITIVE_IMAGE_TAB_QUOTA ? SENSITIVE_IMAGE_TAB_QUOTA : SENSITIVE_IMAGE_TAB_RECORDS)
+    const quotaRowsDirty = ref(false)
+    const recordRowsDirty = ref(false)
     watch(pageTab, (next) => {
       if (next === SENSITIVE_IMAGE_TAB_RECORDS || next === SENSITIVE_IMAGE_TAB_QUOTA) {
         activeTab.value = next
+        if (!canManage()) return
+        if (next === SENSITIVE_IMAGE_TAB_QUOTA && quotaRowsDirty.value && !loadingQuotaRows.value) {
+          void loadQuotaRows()
+        } else if (next === SENSITIVE_IMAGE_TAB_RECORDS && recordRowsDirty.value && !loadingRecordRows.value) {
+          void loadRecordRows()
+        }
       }
     })
     const quotaStatusOptions = SENSITIVE_IMAGE_QUOTA_TAB_STATUS_OPTIONS
@@ -491,6 +487,7 @@ export default {
     // quotaRaw 先于 quota 声明：computed 惰性求值虽然不会在定义时读它，
     // 但把依赖放在使用者之后会让阅读者以为写错了（TDZ 陷阱的潜在来源）。
     const quotaRaw = ref({})
+    const quotaLoaded = ref(false)
     const quota = computed(() => summarizeQuota(quotaRaw.value))
     const loadingQuota = ref(false)
     const savingQuota = ref(false)
@@ -599,6 +596,7 @@ export default {
           return false
         }
         quotaRaw.value = res.data
+        quotaLoaded.value = true
         applyQuotaDraft(summarizeQuota(res.data))
         return true
       } catch (error) {
@@ -653,6 +651,7 @@ export default {
         }
         // 以后端回传为准：避免「本地改了但没落库」显示成已生效。
         quotaRaw.value = res.data && typeof res.data === 'object' ? res.data : quotaRaw.value
+        quotaLoaded.value = true
         applyQuotaDraft(summarizeQuota(quotaRaw.value))
         message.success('额度配置已保存')
       } catch (error) {
@@ -798,6 +797,7 @@ export default {
         const total = Number(body.total)
         quotaPagination.total = Number.isSafeInteger(total) && total >= 0 ? total : quotaRows.value.length
         hasLoadedQuotaRows.value = true
+        quotaRowsDirty.value = false
         return true
       } catch (error) {
         if (owns()) quotaRowsError.value = String(error?.message || '').trim() || '读取超额未检测记录失败'
@@ -829,6 +829,7 @@ export default {
         const total = Number(body.total)
         recordPagination.total = Number.isSafeInteger(total) && total >= 0 ? total : recordRows.value.length
         hasLoadedRecordRows.value = true
+        recordRowsDirty.value = false
         return true
       } catch (error) {
         if (owns()) recordRowsError.value = String(error?.message || '').trim() || '读取检测记录失败'
@@ -914,7 +915,12 @@ export default {
         if (owns()) detecting.value = false
       }
       // 列表读取会拒绝在 busy() 期间执行，所以必须等 detecting 释放后再刷新。
-      if (reloadAfter && owns()) await reloadCurrentTab()
+      // 先将两个列表 Tab 均标脏再并发刷新，保证切到另一 Tab 时不会残留旧状态。
+      if (reloadAfter && owns()) {
+        quotaRowsDirty.value = true
+        recordRowsDirty.value = true
+        await Promise.all([loadRecordRows(), loadQuotaRows()])
+      }
     }
 
     const detectRecord = record => {
@@ -1012,9 +1018,12 @@ export default {
       recordPagination.total = 0
       hasLoadedQuotaRows.value = false
       hasLoadedRecordRows.value = false
+      quotaRowsDirty.value = false
+      recordRowsDirty.value = false
       quotaRowsError.value = ''
       recordRowsError.value = ''
       quotaRaw.value = {}
+      quotaLoaded.value = false
       quotaError.value = ''
       quotaSaveError.value = ''
       Object.assign(quotaDraft, emptyQuotaDraft())
@@ -1090,7 +1099,7 @@ export default {
       currentRows, currentLoading, currentError, currentPagination,
       currentEmptyText, loadingCurrentTab,
       columns,
-      quota, loadingQuota, savingQuota, quotaError, quotaSaveError, quotaDraft,
+      quota, quotaLoaded, loadingQuota, savingQuota, quotaError, quotaSaveError, quotaDraft,
       setQuotaDraft, saveQuota, loadQuota, refreshSettings,
       transferModeOptions, requestBaseURLState, requestBaseURLDraft, transferModeDraft,
       requestBaseURLMode, currentTransferModeText, loadingRequestBaseURL, savingRequestBaseURL,

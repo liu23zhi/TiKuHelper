@@ -513,15 +513,32 @@ type BlacklistEntryListQuery struct {
 	Keyword string
 }
 
+// BlacklistEntryListItem 是黑名单规则的列表与状态变更响应项：
+// 在原始实体基础上补充服务端派生生效态，避免已过期但 enabled=true 的规则被前端误判为仍在拦截。
+type BlacklistEntryListItem struct {
+	entity.BlacklistEntry
+	Expired         bool `json:"expired"`
+	EffectiveActive bool `json:"effectiveActive"`
+}
+
+func buildBlacklistEntryListItem(entry entity.BlacklistEntry, now time.Time) BlacklistEntryListItem {
+	expired := entry.ExpiresAt != nil && !entry.ExpiresAt.After(now)
+	return BlacklistEntryListItem{
+		BlacklistEntry:  entry,
+		Expired:         expired,
+		EffectiveActive: entry.Enabled && !expired,
+	}
+}
+
 // BlacklistEntryListResult 是列表结果（data / total / page / pageSize）。
 //
 // data 用非 nil 切片初始化：前端把 null 与 [] 当两种状态处理，
 // 空列表必须是 []（与账单、返佣列表的约定一致）。
 type BlacklistEntryListResult struct {
-	Data     []entity.BlacklistEntry `json:"data"`
-	Total    int64                   `json:"total"`
-	Page     int                     `json:"page"`
-	PageSize int                     `json:"pageSize"`
+	Data     []BlacklistEntryListItem `json:"data"`
+	Total    int64                    `json:"total"`
+	Page     int                      `json:"page"`
+	PageSize int                      `json:"pageSize"`
 }
 
 // normalizeBlacklistPage 归一化分页参数（非法值回落到默认，不是报错）。
@@ -542,7 +559,7 @@ func normalizeBlacklistPage(page int, pageSize int) (int, int) {
 func validateBlacklistKindFilter(kind string) (string, error) {
 	normalized := strings.ToLower(strings.TrimSpace(kind))
 	switch normalized {
-	case "", BlacklistKindIP, BlacklistKindPhone, BlacklistKindWechat, BlacklistKindRegion:
+	case "", BlacklistKindIP, BlacklistKindPhone, BlacklistKindWechat, BlacklistKindRegion, BlacklistKindDevice:
 		return normalized, nil
 	default:
 		return "", ErrInvalidBlacklistKind
@@ -565,18 +582,24 @@ func ListBlacklistEntriesWithDB(db *gorm.DB, query BlacklistEntryListQuery, page
 		return BlacklistEntryListResult{}, err
 	}
 	page, pageSize = normalizeBlacklistPage(page, pageSize)
-	result := BlacklistEntryListResult{Data: []entity.BlacklistEntry{}, Page: page, PageSize: pageSize}
+	result := BlacklistEntryListResult{Data: []BlacklistEntryListItem{}, Page: page, PageSize: pageSize}
 	if !db.Migrator().HasTable(entity.TableNameBlacklistEntry) {
 		return result, nil
 	}
 
+	now := time.Now()
 	// 基础查询：Count 与 Find 必须共用同一套筛选构造器（JOIN 也要在 Count 之前）。
 	base := db.Model(&entity.BlacklistEntry{})
 	if kind != "" {
 		base = base.Where("kind = ?", kind)
 	}
 	if query.Enabled != nil {
-		base = base.Where("enabled = ?", *query.Enabled)
+		if *query.Enabled {
+			// 「启用中」仅包含未过期的有效规则，与黑名单缓存实际拦截口径一致。
+			base = base.Where("enabled = ?", true).Where(activeDeviceBanExpirySQL(db, "expires_at"), now)
+		} else {
+			base = base.Where("enabled = ?", false)
+		}
 	}
 	// 关键词用 INSTR 子串匹配，不用 LIKE：SQLite 下 `LIKE ... ESCAPE` 会静默失效
 	// （GORM 把转义符渲染成双引号，而 SQLite 里双引号是标识符），输入 "_" 会匹配到全部规则。
@@ -588,14 +611,16 @@ func ListBlacklistEntriesWithDB(db *gorm.DB, query BlacklistEntryListQuery, page
 	if err := base.Session(&gorm.Session{}).Count(&result.Total).Error; err != nil {
 		return BlacklistEntryListResult{}, fmt.Errorf("统计黑名单规则失败：%w", err)
 	}
+	var rows []entity.BlacklistEntry
 	if err := base.Session(&gorm.Session{}).
 		Order("created_at desc").Order("id desc").
 		Limit(pageSize).Offset((page - 1) * pageSize).
-		Find(&result.Data).Error; err != nil {
+		Find(&rows).Error; err != nil {
 		return BlacklistEntryListResult{}, fmt.Errorf("查询黑名单规则失败：%w", err)
 	}
-	if result.Data == nil {
-		result.Data = []entity.BlacklistEntry{}
+	result.Data = make([]BlacklistEntryListItem, 0, len(rows))
+	for _, row := range rows {
+		result.Data = append(result.Data, buildBlacklistEntryListItem(row, now))
 	}
 	return result, nil
 }
@@ -606,34 +631,34 @@ func ListBlacklistEntriesWithDB(db *gorm.DB, query BlacklistEntryListQuery, page
 // `Save(&entity.BlacklistEntry{ID: id, Enabled: false})` 会带上 default:true 标签的
 // 零值语义，写库结果与调用方意图不一致；`Update("enabled", false)` 才是确定的单列写。
 //
-// 返回更新后的实体，调用方据此回显；行不存在时返回 ErrBlacklistEntryNotFound（404）。
-func UpdateBlacklistEntryEnabledWithDB(db *gorm.DB, id int64, enabled bool) (entity.BlacklistEntry, error) {
+// 返回更新后的视图项（含派生 expired/effectiveActive），行不存在时返回 ErrBlacklistEntryNotFound（404）。
+func UpdateBlacklistEntryEnabledWithDB(db *gorm.DB, id int64, enabled bool) (BlacklistEntryListItem, error) {
 	if db == nil {
-		return entity.BlacklistEntry{}, ErrBlacklistCacheNoDatabase
+		return BlacklistEntryListItem{}, ErrBlacklistCacheNoDatabase
 	}
 	if id <= 0 {
-		return entity.BlacklistEntry{}, ErrBlacklistEntryNotFound
+		return BlacklistEntryListItem{}, ErrBlacklistEntryNotFound
 	}
 	if !db.Migrator().HasTable(entity.TableNameBlacklistEntry) {
-		return entity.BlacklistEntry{}, ErrBlacklistEntryNotFound
+		return BlacklistEntryListItem{}, ErrBlacklistEntryNotFound
 	}
 	var entry entity.BlacklistEntry
 	if err := db.Where("id = ?", id).Take(&entry).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return entity.BlacklistEntry{}, ErrBlacklistEntryNotFound
+			return BlacklistEntryListItem{}, ErrBlacklistEntryNotFound
 		}
-		return entity.BlacklistEntry{}, fmt.Errorf("读取黑名单规则失败：%w", err)
+		return BlacklistEntryListItem{}, fmt.Errorf("读取黑名单规则失败：%w", err)
 	}
 	if entry.Enabled == enabled {
 		// 幂等：已是目标状态时不写库，但仍刷新缓存（多实例下别的实例可能刚改过）。
-		return entry, nil
+		return buildBlacklistEntryListItem(entry, time.Now()), nil
 	}
 	if err := db.Model(&entity.BlacklistEntry{}).Where("id = ?", id).
 		Update("enabled", enabled).Error; err != nil {
-		return entity.BlacklistEntry{}, fmt.Errorf("更新黑名单规则状态失败：%w", err)
+		return BlacklistEntryListItem{}, fmt.Errorf("更新黑名单规则状态失败：%w", err)
 	}
 	entry.Enabled = enabled
-	return entry, nil
+	return buildBlacklistEntryListItem(entry, time.Now()), nil
 }
 
 // DeleteBlacklistEntryWithDB 删除一条规则（BL-5 管理页）。

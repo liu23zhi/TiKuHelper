@@ -275,3 +275,73 @@ func TestRiskRuleManagementDeletedBuiltinSettingsAreHiddenWithoutLosingSharedCon
 		}
 	}
 }
+
+func TestRiskRuleRecordReportsBlacklistDegradation(t *testing.T) {
+	db := newRiskAlertTestDB(t)
+	seedRiskRules(t, db)
+
+	if err := db.Create(&entity.SystemSetting{Key: BlacklistEnabledSettingKey, Value: "false"}).Error; err != nil {
+		t.Fatalf("disable blacklist: %v", err)
+	}
+	if _, err := UpdateRiskRule(db, entity.RiskRuleIDLoginBruteforce, RiskRuleInput{
+		Name: "登录爆破封禁", Description: "测试联动", Type: entity.RiskRuleIDLoginBruteforce, Config: json.RawMessage(`{}`),
+		Severity: entity.RiskSeverityHigh, Enabled: true, Threshold: 10, ThrottleSeconds: 3600,
+		ResponsePolicy: &RiskRuleResponseInput{
+			RiskRuleResponsePolicy: RiskRuleResponsePolicy{Mode: riskRuleTemporary, Scope: "ip", DurationMinutes: 60},
+		},
+	}, 1); err != nil {
+		t.Fatalf("configure temporary ban rule: %v", err)
+	}
+
+	rules, err := ListRiskRules(db)
+	if err != nil {
+		t.Fatalf("list rules: %v", err)
+	}
+	byID := map[string]RiskRuleRecord{}
+	for _, r := range rules {
+		byID[r.RuleID] = r
+	}
+	brute := byID[entity.RiskRuleIDLoginBruteforce]
+	if brute.BlacklistEnabled || brute.DegradedReason != "blacklist_disabled" {
+		t.Fatalf("expected degraded temporary ban rule when blacklist disabled, got %+v", brute)
+	}
+	// notify-only rule must not report degraded even when blacklist is disabled.
+	if notify := byID[entity.RiskRuleIDDebtUser]; notify.DegradedReason != "" {
+		t.Fatalf("notify rule must not report degradedReason, got %+v", notify)
+	}
+
+	// Re-enabling blacklist clears degradedReason.
+	if err := db.Model(&entity.SystemSetting{}).Where("key = ?", BlacklistEnabledSettingKey).Update("value", "true").Error; err != nil {
+		t.Fatalf("enable blacklist: %v", err)
+	}
+	rulesAfter, err := ListRiskRules(db)
+	if err != nil {
+		t.Fatalf("list rules after enable: %v", err)
+	}
+	for _, r := range rulesAfter {
+		if r.RuleID == entity.RiskRuleIDLoginBruteforce {
+			if !r.BlacklistEnabled || r.DegradedReason != "" {
+				t.Fatalf("expected degradation cleared when blacklist enabled, got %+v", r)
+			}
+		}
+	}
+}
+
+func TestUpdateRiskRuleAutoSeedsUnpersistedBuiltin(t *testing.T) {
+	db := newRiskAlertTestDB(t)
+	// Deliberately do NOT call seedRiskRules(t, db): simulates exists=false builtin rule.
+	updated, err := UpdateRiskRule(db, entity.RiskRuleIDDebtUser, RiskRuleInput{
+		Name: "未落表内置规则编辑", Description: "自动补插测试", Type: "debt_user", Config: json.RawMessage(`{}`),
+		Severity: entity.RiskSeverityHigh, Enabled: true, Threshold: 88, ThrottleSeconds: 900,
+	}, 19)
+	if err != nil {
+		t.Fatalf("expected UpdateRiskRule to auto-seed builtin rule, got err=%v", err)
+	}
+	if !updated.Exists || updated.Source != "builtin" || updated.Name != "未落表内置规则编辑" || updated.Threshold != 88 || updated.UpdatedBy != 19 {
+		t.Fatalf("unexpected auto-seeded rule: %+v", updated)
+	}
+	var count int64
+	if err := db.Model(&entity.RiskRule{}).Where("rule_id = ?", entity.RiskRuleIDDebtUser).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("expected 1 persisted builtin row, count=%d err=%v", count, err)
+	}
+}

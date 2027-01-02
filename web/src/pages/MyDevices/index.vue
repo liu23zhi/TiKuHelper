@@ -146,9 +146,9 @@
               {{ record.statusText }}
             </a-tag>
             <div v-if="record.globallyBlocked" class="status-note">全局拉黑，不能自行解除</div>
-            <div v-else-if="record.revokedReason === 'user_removed'" class="status-note">你自己移除的</div>
-            <div v-else-if="record.revokedReason === 'idle_10d' || record.revokedReason === 'idle_timeout'" class="status-note">闲置超时自动移除</div>
-            <div v-else-if="record.revokedReason === 'admin_unbound'" class="status-note">管理员解绑</div>
+            <div v-else-if="!record.blocked && record.revokedReason === 'user_removed'" class="status-note">你自己移除的</div>
+            <div v-else-if="!record.blocked && (record.revokedReason === 'idle_10d' || record.revokedReason === 'idle_timeout')" class="status-note">闲置超时自动移除</div>
+            <div v-else-if="!record.blocked && record.revokedReason === 'admin_unbound'" class="status-note">管理员解绑</div>
           </template>
           <template v-else-if="column.key === 'actions'">
             <a-space>

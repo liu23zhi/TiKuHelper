@@ -99,21 +99,81 @@ export function parseExpiryInput(raw) {
   return { ok: true, value: date.toISOString(), message: '' }
 }
 
+const TOGGLE_DISABLED_REASONS = {
+  used: '已使用的激活码不可修改启用状态',
+  frozen: '已兑换待绑定（冻结中）的激活码不可禁用，30 分钟内未绑定将自动释放',
+  expired: '已过期的激活码不可启用或禁用',
+}
+
+export function isStatusToggleDisabled(status) {
+  return ['used', 'frozen', 'expired'].includes(status)
+}
+
+export function getToggleDisabledReason(status) {
+  return TOGGLE_DISABLED_REASONS[status] || ''
+}
+
 // summarizeUsage 给详情页顶部一句结论：「有没有被用、被谁用、换了什么」。
 export function summarizeUsage(detail) {
   if (!detail || !detail.code) {
-    return { used: false, text: '暂无数据' }
+    return { used: false, tone: 'info', text: '暂无数据' }
   }
-  if (!detail.hasUsage) {
-    return { used: false, text: '该激活码尚未被使用' }
-  }
+  const status = String(detail.code.status || '').trim()
   const timeline = buildUsageTimeline(detail.usages)
   const redeemer = timeline.find(item => item.kind === 'redeem')
-  const who = redeemer?.username ? `用户 ${redeemer.username}` : '某用户'
-  const script = redeemer?.scriptName ? `脚本「${redeemer.scriptName}」` : '脚本'
-  const extra = timeline.filter(item => item.kind !== 'redeem').length
-  return {
-    used: true,
-    text: `已被${who}兑换，绑定${script}${extra > 0 ? `，另有 ${extra} 条后续记录` : ''}`,
+  const binder = timeline.find(item => item.kind === 'bind')
+  const who = redeemer?.username
+    ? `用户 ${redeemer.username}`
+    : detail.code.usedByUsername
+      ? `用户 ${detail.code.usedByUsername}`
+      : detail.code.usedBy
+        ? `用户 #${detail.code.usedBy}`
+        : '某用户'
+
+  if (status === 'frozen') {
+    const frozenWho = redeemer?.username
+      ? `用户 ${redeemer.username} `
+      : detail.code.usedByUsername
+        ? `用户 ${detail.code.usedByUsername} `
+        : detail.code.usedBy
+          ? `用户 #${detail.code.usedBy} `
+          : '某用户'
+    return {
+      used: true,
+      tone: 'warning',
+      text: `已被${frozenWho}兑换，尚未绑定脚本（30 分钟内未绑定将自动释放）`,
+    }
   }
+  if (status === 'disabled') {
+    return {
+      used: false,
+      tone: 'warning',
+      text: '该激活码已禁用，无法兑换使用',
+    }
+  }
+  if (status === 'expired') {
+    return {
+      used: false,
+      tone: 'warning',
+      text: '该激活码已过期，无法兑换使用',
+    }
+  }
+  if (status === 'unused') {
+    return {
+      used: false,
+      tone: 'success',
+      text: '该激活码尚未被使用',
+    }
+  }
+  if (status === 'used' || detail.hasUsage) {
+    const scriptName = binder?.scriptName || redeemer?.scriptName || ''
+    const script = scriptName ? `脚本「${scriptName}」` : '脚本'
+    const extra = timeline.filter(item => item.kind !== 'redeem').length
+    return {
+      used: true,
+      tone: 'info',
+      text: `已被${who}兑换，绑定${script}${extra > 0 ? `，另有 ${extra} 条后续记录` : ''}`,
+    }
+  }
+  return { used: false, tone: 'success', text: '该激活码尚未被使用' }
 }

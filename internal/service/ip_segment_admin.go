@@ -106,7 +106,12 @@ func applyIPSegmentFilters(query *gorm.DB, filter IPSegmentListQuery) *gorm.DB {
 		query = query.Where("llc = ?", llc)
 	}
 	if source := strings.TrimSpace(filter.Source); source != "" {
-		query = query.Where("source = ?", source)
+		if strings.EqualFold(source, "standard") {
+			// 生产普通 IP 段在 location_cache 中 source=""，兼容旧测试种子中的 "standard"。
+			query = query.Where("source IN ?", []string{"", "standard"})
+		} else {
+			query = query.Where("source = ?", source)
+		}
 	}
 	return query
 }
@@ -263,13 +268,22 @@ func RefreshIPSegmentWithDB(db *gorm.DB, id int64, options LocationQueryOptions)
 		return nil, fmt.Errorf("该段缺少样本 IP，无法刷新")
 	}
 
+	// 继承原记录的商业增强来源，避免刷新 commercial 段时改用普通源写入空 source 行。
+	if strings.TrimSpace(options.Source) == "" && strings.EqualFold(strings.TrimSpace(current.Source), "commercial") {
+		options.Source = "commercial"
+	}
+
 	// 复用既有的单 IP 刷新链路：它会调上游、写单 IP 缓存，并顺带写段表。
 	if _, err := RefreshLocationCacheWithDB(db, entity.LocationKindIP, current.SampleIP, options); err != nil {
 		return nil, err
 	}
 
-	// 段表可能被刷新成「同段更新」或「产生了新段」。回读本次 id 的最新状态；
-	// 若已被 upsert 到别的行（段边界变了），返回该 SampleIP 当前所属段。
+	// 优先回读当前记录 ID（同源刷新原地更新时）；若上游段边界变化产生了新行则回退按 SampleIP 查找。
+	var refreshed entity.IPSegment
+	if err := db.Session(&gorm.Session{NewDB: true}).Where("id = ?", current.ID).Take(&refreshed).Error; err == nil &&
+		(refreshed.FetchedAt.After(current.FetchedAt) || refreshed.UpdatedAt.After(current.UpdatedAt)) {
+		return &refreshed, nil
+	}
 	updated, err := FindIPSegmentWithDB(db, current.SampleIP)
 	if err != nil {
 		return nil, err

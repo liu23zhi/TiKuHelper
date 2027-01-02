@@ -233,3 +233,35 @@ func TestUserListCountAndPageShareBanSnapshot(t *testing.T) {
 		t.Fatalf("next request did not include current ban: %+v", banned)
 	}
 }
+
+func TestUpdateUserStatusOnlyPreservesProfileAndBindings(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newArchiveClosureTestDB(t)
+	admin := seedArchiveAdmin(t, db, 970, "status-only-admin")
+	phone := "13800001234"
+	wechat := "wx-preserve-openid"
+	target := &entity.User{
+		ID: 971, Username: "fusheng", Nickname: "福生", Role: "admin", Status: "disabled",
+		Phone: &phone, WechatID: &wechat, RegisterSource: "admin",
+	}
+	if err := db.Create(target).Error; err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+
+	result := doArchiveRequest(t, UpdateUser, http.MethodPut, "/api/user/971", []byte(`{"status":"enabled"}`), admin,
+		gin.Params{{Key: "id", Value: "971"}})
+	if result.Code != http.StatusOK {
+		t.Fatalf("status-only update failed: HTTP %d body=%s", result.Code, result.Body.String())
+	}
+
+	var stored entity.User
+	if err := db.First(&stored, 971).Error; err != nil {
+		t.Fatalf("reload target: %v", err)
+	}
+	if stored.Status != "enabled" || stored.Nickname != "福生" || stored.Role != "admin" {
+		t.Fatalf("unexpected profile after status-only update: status=%q nickname=%q role=%q", stored.Status, stored.Nickname, stored.Role)
+	}
+	if stored.Phone == nil || *stored.Phone != phone || stored.WechatID == nil || *stored.WechatID != wechat {
+		t.Fatalf("status-only update clobbered bindings: phone=%v wechat=%v", stored.Phone, stored.WechatID)
+	}
+}

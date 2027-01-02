@@ -334,6 +334,16 @@ func GetQuestions(c *gin.Context) {
 	})
 }
 
+type updateQuestionPayload struct {
+	Question   *string `json:"question"`
+	Type       *int32  `json:"type"`
+	Options    *string `json:"options"`
+	Answer     *string `json:"answer"`
+	CourseName *string `json:"course_name"`
+	Extra      *string `json:"extra"`
+	SourceName *string `json:"source_name"`
+}
+
 // UpdateQuestions 更新题库
 func UpdateQuestions(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -344,14 +354,14 @@ func UpdateQuestions(c *gin.Context) {
 		return
 	}
 
-	var tiku *entity.Tiku
+	var payload *updateQuestionPayload
 	if c.Request == nil || c.Request.Body == nil {
 		c.JSON(400, gin.H{
 			"message": "参数错误",
 		})
 		return
 	}
-	if err := json.NewDecoder(c.Request.Body).Decode(&tiku); err != nil || tiku == nil {
+	if err := json.NewDecoder(c.Request.Body).Decode(&payload); err != nil || payload == nil {
 		c.JSON(400, gin.H{
 			"message": "参数错误",
 		})
@@ -372,8 +382,45 @@ func UpdateQuestions(c *gin.Context) {
 		return
 	}
 
-	middleware.FillHash(tiku) // 更新题库的时候重新计算hash值
-	updates, err := dao.Tiku.Where(dao.Tiku.ID.Eq(int32(id))).Updates(tiku)
+	merged := *oldTiku
+	updateFields := map[string]any{}
+	if payload.Question != nil {
+		merged.Question = *payload.Question
+		updateFields["question"] = merged.Question
+	}
+	if payload.Type != nil {
+		merged.Type = *payload.Type
+		updateFields["type"] = merged.Type
+	}
+	if payload.Options != nil {
+		merged.Options = *payload.Options
+	}
+	if payload.Answer != nil {
+		merged.Answer = *payload.Answer
+	}
+	if payload.CourseName != nil {
+		merged.CourseName = *payload.CourseName
+		updateFields["course_name"] = merged.CourseName
+	}
+	if payload.Extra != nil {
+		merged.Extra = *payload.Extra
+		updateFields["extra"] = merged.Extra
+	}
+	if payload.SourceName != nil {
+		merged.SourceName = *payload.SourceName
+		updateFields["source_name"] = merged.SourceName
+	}
+
+	middleware.FillHash(&merged) // 更新题库的时候重新计算hash值
+	if payload.Options != nil {
+		updateFields["options"] = merged.Options
+	}
+	if payload.Answer != nil {
+		updateFields["answer"] = merged.Answer
+	}
+	updateFields["hash"] = merged.Hash
+
+	updates, err := dao.Tiku.Where(dao.Tiku.ID.Eq(int32(id))).Updates(updateFields)
 	if err != nil {
 		c.JSON(500, gin.H{
 			"message": "服务器错误",
@@ -390,7 +437,7 @@ func UpdateQuestions(c *gin.Context) {
 				Username:   currentUser.Username,
 				CreateTime: time.Now(),
 				OldAnswer:  oldTiku.Answer,
-				NewAnswer:  tiku.Answer,
+				NewAnswer:  merged.Answer,
 			}
 			dao.Log.Create(&l)
 		}

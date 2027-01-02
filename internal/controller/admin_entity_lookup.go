@@ -22,8 +22,11 @@ type adminUserSummaryResponse struct {
 	Username            string     `json:"username"`
 	Nickname            string     `json:"nickname"`
 	Role                string     `json:"role"`
+	RawStatus           string     `json:"rawStatus,omitempty"`
 	Status              string     `json:"status"`
 	Banned              bool       `json:"banned"`
+	BanSource           string     `json:"banSource,omitempty"`
+	BanHistoryCount     int64      `json:"banHistoryCount"`
 	BanReason           string     `json:"banReason,omitempty"`
 	BanExpiresAt        *time.Time `json:"banExpiresAt,omitempty"`
 	Archived            bool       `json:"archived"`
@@ -142,12 +145,19 @@ func AdminUserSummary(c *gin.Context) {
 		InvitedByUserID: row.InvitedByUserID,
 	}
 
-	if activeBan, banErr := service.ActiveUserBanWithDB(db.Session(&gorm.Session{NewDB: true}), userID, now); banErr == nil && activeBan != nil {
-		resp.Banned = true
-		resp.BanReason = activeBan.Reason
-		resp.BanExpiresAt = activeBan.ExpiresAt
+	if inspection, banErr := service.InspectUserBanStateWithDB(db.Session(&gorm.Session{NewDB: true}), userID, row.Status, now, 0); banErr == nil {
+		resp.RawStatus = inspection.RawStatus
+		resp.Status = inspection.EffectiveStatus
+		resp.Banned = inspection.Banned
+		resp.BanSource = inspection.BanSource
+		resp.BanHistoryCount = inspection.BanHistoryCount
+		if inspection.ActiveBan != nil {
+			resp.BanReason = inspection.ActiveBan.Reason
+			resp.BanExpiresAt = inspection.ActiveBan.ExpiresAt
+		}
+	} else {
+		resp.Status = service.EffectiveUserStatus(resp.Status, false)
 	}
-	resp.Status = userListEffectiveStatus(resp.Status, resp.Banned)
 
 	if balances, escrowErr := service.GetUserScriptEscrowBalancesWithDB(db.Session(&gorm.Session{NewDB: true}), []int32{userID}); escrowErr == nil {
 		resp.ScriptEscrowBalance = balances[userID]

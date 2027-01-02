@@ -693,6 +693,8 @@ export function deletePaymentMethod(data, feedback) {
     url: `/api/payment-methods/${data.id}`,
     method: 'delete'
   }
+  const reason = typeof data?.reason === 'string' ? data.reason.trim() : ''
+  if (reason) config.params = { reason }
   if (feedback?.errorFeedback === 'local') config.errorFeedback = 'local'
   return request(config)
 }

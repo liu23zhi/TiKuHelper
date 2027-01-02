@@ -29,6 +29,7 @@ type UserBanImportTarget struct {
 	Nickname  string     `json:"nickname"`
 	Role      string     `json:"role"`
 	Status    string     `json:"status"`
+	Banned    bool       `json:"banned"`
 	Phone     string     `json:"phone"`
 	Wechat    string     `json:"wechat"`
 	CreatedAt time.Time  `json:"createdAt"`
@@ -89,7 +90,11 @@ func PreviewUserBanImportWithDB(db *gorm.DB, format string, content []byte, now 
 		if err := db.Session(&gorm.Session{NewDB: true}).Where("id = ?", id).First(&user).Error; err != nil {
 			return nil, fmt.Errorf("第 %d 行：无法读取用户 ID %d，请核对账号", rowNo, id)
 		}
-		target := UserBanImportTarget{Row: rowNo, UserID: user.ID, Username: user.Username, Nickname: user.Nickname, Role: user.Role, Status: user.Status, CreatedAt: user.CreatedAt, Reason: reason, ExpiresAt: expiresAt, identity: userBanImportIdentity(user)}
+		inspection, err := InspectUserBanStateWithDB(db, user.ID, user.Status, now, 0)
+		if err != nil {
+			return nil, fmt.Errorf("第 %d 行：无法检查用户 ID %d 的封禁状态：%w", rowNo, id, err)
+		}
+		target := UserBanImportTarget{Row: rowNo, UserID: user.ID, Username: user.Username, Nickname: user.Nickname, Role: user.Role, Status: inspection.EffectiveStatus, Banned: inspection.Banned, CreatedAt: user.CreatedAt, Reason: reason, ExpiresAt: expiresAt, identity: userBanImportIdentity(user)}
 		if user.Phone != nil {
 			target.Phone = MaskExportPhone(*user.Phone)
 		}

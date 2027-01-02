@@ -19,9 +19,7 @@
           <span v-else-if="column.key === 'remark'">{{ record.remark || '-' }}</span>
           <a-space v-else-if="column.key === 'operation'" size="small" wrap>
             <a-button type="link" :disabled="disabled" :onClick="entry.bind(event => $emit('edit', record, event))">编辑</a-button>
-            <a-popconfirm ok-text="确定" cancel-text="取消" title="确定删除该支付方式吗？" :disabled="disabled" :onConfirm="entry.bind(() => $emit('delete', record.id))">
-              <a-button type="link" danger :disabled="disabled">删除</a-button>
-            </a-popconfirm>
+            <a-button type="link" danger :disabled="disabled" :onClick="entry.bind(event => $emit('delete', record.id, event))">删除</a-button>
           </a-space>
         </template>
         <template #emptyText><a-empty :description="error ? '支付方式尚未加载成功，请重试' : loading ? '正在读取支付方式…' : loaded ? '当前还没有支付方式，请先新增可用渠道。' : '尚未读取支付方式。'" /></template>

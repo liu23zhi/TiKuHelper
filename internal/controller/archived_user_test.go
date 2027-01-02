@@ -524,3 +524,45 @@ func TestBuildRestoredUsernameTruncatesLongBase(t *testing.T) {
 		t.Fatalf("empty base must fall back to user_restored_N, got %q", got)
 	}
 }
+
+func TestArchivedUserDetailIncludesEffectiveBanState(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newArchiveClosureTestDB(t)
+	if err := db.AutoMigrate(&entity.UserBan{}); err != nil {
+		t.Fatalf("migrate user_bans: %v", err)
+	}
+	admin := seedArchiveAdmin(t, db, 980, "archive-ban-admin")
+	u := seedClosureUser(t, db, 981, "archived-banned", nil, 0, 0)
+	if err := db.Model(u).Update("status", "disabled").Error; err != nil {
+		t.Fatalf("set disabled: %v", err)
+	}
+	if err := db.Create(&entity.UserBan{
+		UserID: u.ID, Reason: service.LegacyDisabledBanMigrationReason, BannedAt: time.Now().UTC(), BannedBy: 0,
+	}).Error; err != nil {
+		t.Fatalf("seed ban: %v", err)
+	}
+	if err := db.Delete(&entity.User{}, u.ID).Error; err != nil {
+		t.Fatalf("archive user: %v", err)
+	}
+
+	rec := doArchiveRequest(t, ArchivedUserDetail, http.MethodGet, "/api/admin/archived-users/981", nil, admin,
+		gin.Params{{Key: "id", Value: "981"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail failed: HTTP %d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			Status    string `json:"status"`
+			Banned    bool   `json:"banned"`
+			BanSource string `json:"banSource"`
+			BanReason string `json:"banReason"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if payload.Data.Status != "disabled" || !payload.Data.Banned || payload.Data.BanSource != service.UserBanSourceActiveRecord ||
+		payload.Data.BanReason != service.LegacyDisabledBanMigrationReason {
+		t.Fatalf("unexpected archived ban detail: %+v", payload.Data)
+	}
+}

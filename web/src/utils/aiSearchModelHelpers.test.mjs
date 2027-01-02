@@ -694,3 +694,17 @@ test('AI capability modal shows provider statistics for used search, web Markdow
   assert.match(pageContent, /:rows="usedUsageRows"/);
   assert.match(pageContent, /:cards="usedCapabilityCards"/);
 });
+
+test('model price payload omits undefined sort and preserves explicit non-negative integer sort', () => {
+  const base = { id: 8, modelName: 'deepseek-chat', outputPrice: 12 };
+  assert.equal(Object.hasOwn(buildAIModelPriceSavePayload(base), 'sort'), false);
+  assert.equal(Object.hasOwn(buildAIModelPriceSavePayload({ ...base, sort: undefined }), 'sort'), false);
+  assert.equal(buildAIModelPriceSavePayload({ ...base, sort: 40 }).sort, 40);
+  assert.equal(buildAIModelPriceSavePayload({ ...base, sort: '25' }).sort, 25);
+  assert.equal(buildAIModelPriceSavePayload({ ...base, sort: 0 }).sort, 0);
+  assert.equal(buildAIModelPriceSavePayload({ ...base, sort: '' }).sort, 0);
+  assert.equal(buildAIModelPriceSavePayload({ ...base, sort: null }).sort, 0);
+  for (const invalid of [-1, '-2', 1.5, 'abc', NaN, Infinity]) {
+    assert.throws(() => buildAIModelPriceSavePayload({ ...base, sort: invalid }), /排序/);
+  }
+});

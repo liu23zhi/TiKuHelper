@@ -1698,7 +1698,7 @@ test('script interaction settings apply the admin default and validate the visib
   const panelKey = document.querySelector('[data-script-shortcut="panelKey"]')
   assert.ok(panelKey.required)
   const hint = document.getElementById(panelKey.getAttribute('aria-describedby'))
-  assert.match(hint.textContent, /先按修饰键.*主键.*按住整组键.*松开任一键/)
+  assert.match(hint.textContent, /先按修饰键.*主键.*按一次切换面板显示\/隐藏.*长按紧急隐藏/)
   panelKey.click()
   panelKey.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }))
   panelKey.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', ctrlKey: true, shiftKey: true }))
@@ -2613,4 +2613,165 @@ test('replacement_required short address with zero remaining uses warns without 
   assert.equal(confirm.mock.callCount(), 1, 'unlimited grant must not show zero-use confirm')
   assert.equal(shortWrites.length, 1)
   shortWrites[0].resolve(okay({})); await settle()
+})
+
+test('backend JSON string parameters preserve debugMode boolean and manualAnswerCount integer across list, edit and save', async () => {
+  listFixture = [{
+    ...row('后端真实 JSON 参数脚本', normal.id),
+    parameters: JSON.stringify({
+      'script.ui.debugMode': true,
+      'common.settings.windows-answer-mode': 'manual',
+      'common.settings.windows-answer-key': 'F7',
+      'common.settings.windows-manual-answer-count': 5,
+      'cx.new.study.deepThinking': false,
+      '--answer-count': 5,
+    }),
+  }]
+  const { state, page } = await open(admin, 'admin')
+  assert.ok(document.querySelector('[data-script-debug-badge]'), 'debug mode badge must show for backend JSON string parameters')
+
+  state.openEdit(state.rows[0])
+  await settle()
+  assert.strictEqual(state.form.debugMode, true)
+  assert.strictEqual(state.form.manualAnswerCount, 5)
+  assert.strictEqual(state.form.deepThinking, false)
+  assert.equal(document.querySelector('[data-script-manual-answer-count] input').value, '5')
+
+  // Editing another interaction setting keeps debugMode=true and numeric manualAnswerCount=5.
+  document.querySelector('[data-script-panel-mode] [value="never"]').click()
+  await settle()
+  scriptEditor(page).vm.$emit('ok')
+  await settle()
+  assert.equal(updates.length, 1)
+  assert.strictEqual(updates[0].parameters['script.ui.debugMode'], true)
+  assert.strictEqual(updates[0].parameters['common.settings.windows-manual-answer-count'], 5)
+  assert.strictEqual(updates[0].parameters['--answer-count'], 5)
+
+  // Toggling only debugMode off preserves numeric manualAnswerCount=5 (never stringified '5').
+  state.openEdit(state.rows[0])
+  await settle()
+  state.setDebugMode(false)
+  await settle()
+  scriptEditor(page).vm.$emit('ok')
+  await settle()
+  assert.equal(updates.length, 2)
+  assert.equal(Object.hasOwn(updates[1].parameters, 'script.ui.debugMode'), false)
+  assert.strictEqual(updates[1].parameters['common.settings.windows-manual-answer-count'], 5)
+})
+
+test('revoked (disabled) short authorization clears retired address, warns user, blocks reusing retired address, and accepts a new address', async () => {
+  const retired = {
+    address: 'https://a.example.test',
+    status: 'disabled',
+    usedCount: 2,
+    maxUses: 3,
+    expiresAt: new Date(Date.now() + 600000).toISOString(),
+  }
+  listFixture = [{ ...row('已撤销短命令', normal.id), shortAuthorization: retired }]
+  const { state } = await open(normal, 'self')
+  state.openShortAuthorization(state.rows[0], 'short')
+  await settle()
+
+  assert.equal(state.shortAuthorizationForm.slot, '', 'must not backfill retired address slot')
+  assert.equal(state.authorizationAddress, '')
+  assert.equal(state.preserveShortSchedule, false)
+  const alert = document.querySelector('[data-script-short-retired-alert]')
+  assert.ok(alert)
+  assert.match(alert.textContent, /原短地址已撤销退役，重新启用需生成或填写新短地址/)
+  const submitButton = [...document.querySelectorAll('.ant-modal button')].find(b => /生成短命令|更新授权/.test(b.textContent))
+  assert.equal(submitButton.textContent.replace(/\s/g, ''), '生成短命令')
+
+  // Manually typing back the retired address must be blocked locally without issuing a 409 request.
+  state.setShortAuthorizationField('slot', 'a')
+  await settle()
+  assert.equal(state.preserveShortSchedule, false)
+  await state.saveShortAuthorization(true)
+  await settle()
+  assert.equal(shortWrites.length, 0)
+  assert.match(state.authorizationError, /原短地址已撤销退役/)
+
+  // Typing a new address succeeds with preserveSchedule: false and expectedUsedCount: 2.
+  state.setShortAuthorizationField('slot', 'fresh-short')
+  await settle()
+  const operation = state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 1)
+  assert.deepEqual(shortWrites[0].payload, {
+    enabled: true,
+    address: 'https://fresh-short.example.test',
+    durationMinutes: 5,
+    startsAt: null,
+    revision: 'v1',
+    expectedUsedCount: 2,
+    unlimited: false,
+    remainingUses: 1,
+    preserveSchedule: false,
+  })
+  shortWrites[0].resolve(okay({ status: 'active', address: 'https://fresh-short.example.test', expiresAt: new Date(Date.now() + 300000).toISOString(), linkRevision: 'v2' }))
+  await operation
+})
+
+test('legacy permanent grants with forever policy disabled never silently overwrite to 5 minutes', async () => {
+  allowFullNeverExpire = false
+  allowShortNeverExpire = false
+  const permanentFull = { status: 'active', address: 'https://fixture.example.test/a', command: ownerCommand, commands: makeV2Set('https://fixture.example.test/a'), maxUses: 5, usedCount: 1, expiresAt: null }
+  const permanentShort = { status: 'active', address: 'https://a.example.test', command: makeV2Cmd('https://a.example.test'), commands: makeV2Set('https://a.example.test'), maxUses: 3, usedCount: 1, expiresAt: null }
+  listFixture = [{ ...row('存量永久脚本', normal.id), launcherAuthorization: permanentFull, shortAuthorization: permanentShort }]
+  const { state } = await open(normal, 'self')
+
+  // 1) Long command: reflects legacy permanent state, blocks saving without explicit finite/windows selection.
+  state.openShortAuthorization(state.rows[0], 'full')
+  await settle()
+  assert.equal(state.shortAuthorizationForm.durationMode, 'permanent')
+  assert.equal(state.shortAuthorizationForm.durationMinutes, null)
+  assert.ok(document.querySelector('[data-script-legacy-permanent-alert]'))
+  state.setShortAuthorizationField('maxUses', 10)
+  await state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 0, 'must not silently overwrite permanent long grant to 5 minutes')
+  assert.match(state.authorizationError, /历史永久有效/)
+
+  // Switching to limited keeps durationMinutes empty until explicitly chosen.
+  state.setShortAuthorizationField('durationMode', 'limited')
+  await settle()
+  assert.equal(state.shortAuthorizationForm.durationMinutes, null)
+  await state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 0, 'must require explicit duration after switching to limited')
+
+  // Explicitly picking 60 minutes succeeds.
+  state.setShortAuthorizationField('durationMinutes', 60)
+  const fullSave = state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 1)
+  assert.deepEqual(shortWrites[0].payload, { enabled: true, maxUses: 10, durationMinutes: 60, startsAt: null })
+  shortWrites[0].resolve(okay({ ...permanentFull, maxUses: 10, expiresAt: new Date(Date.now() + 3600000).toISOString() }))
+  await fullSave
+  state.closeShortAuthorization(); await settle()
+
+  // 2) Short command: editing only remainingUses preserves legacy permanent schedule; changing address requires explicit expiry.
+  state.openShortAuthorization(state.rows[0], 'short')
+  await settle()
+  assert.equal(state.shortAuthorizationForm.durationMode, 'permanent')
+  assert.equal(state.shortAuthorizationForm.durationMinutes, null)
+  assert.equal(state.preserveShortSchedule, true)
+  assert.ok(document.querySelector('[data-script-legacy-permanent-alert]'))
+  state.setShortAuthorizationField('remainingUses', 5)
+  const shortQuotaSave = state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 2)
+  assert.deepEqual(shortWrites[1].payload, {
+    enabled: true,
+    address: 'https://a.example.test',
+    revision: 'v1',
+    expectedUsedCount: 1,
+    unlimited: false,
+    remainingUses: 5,
+    preserveSchedule: true,
+  })
+  shortWrites[1].resolve(okay({ ...permanentShort, maxUses: 6, linkRevision: 'v2' }))
+  await shortQuotaSave; await settle()
+
+  // Changing address drops preserveSchedule and blocks until explicit finite/windows expiry is chosen.
+  state.setShortAuthorizationField('slot', 'b')
+  await settle()
+  assert.equal(state.preserveShortSchedule, false)
+  await state.saveShortAuthorization(true)
+  assert.equal(shortWrites.length, 2)
+  assert.match(state.authorizationError, /历史永久有效/)
 })

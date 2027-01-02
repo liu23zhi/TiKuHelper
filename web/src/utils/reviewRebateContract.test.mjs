@@ -56,3 +56,13 @@ test('ReviewRebate user page treats a disabled feature as a normal closed state'
   assert.match(content, /usage\.value\.approvedCount/)
   assert.match(content, /usage\.value\.rejectedCount/)
 })
+
+test('ReviewRebateApi forwards delete reason query param and admin page uses delete reason dialog', async () => {
+  const apiContent = await readFile(apiPath, 'utf8')
+  const adminContent = await readFile(adminPagePath, 'utf8')
+  assert.match(apiContent, /export function deleteReviewRebateRule\(id,\s*reason\)/)
+  assert.match(apiContent, /params:\s*\{\s*reason:\s*trimmed\s*\}/)
+  assert.match(adminContent, /data-rule-delete-modal/)
+  assert.match(adminContent, /data-rule-delete-reason/)
+  assert.match(adminContent, /readSignedInt\(record\.priority\)/)
+})

@@ -814,3 +814,81 @@ func TestUpdateSystemSettingDetailWithDBPersistsCommercialSwitches(t *testing.T)
 		t.Fatal("只提交一个历史字段时另一个也必须保持开启")
 	}
 }
+
+func TestSystemSettingSensitiveWordKeyConfiguredIndependentOfToggle(t *testing.T) {
+	db := newSystemSettingTestDB(t)
+
+	off := false
+	updated, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
+		UAPIAPIKey:                "uapi-test-valid-key",
+		SensitiveWordCheckEnabled: &off,
+	})
+	if err != nil {
+		t.Fatalf("seed uapi key with toggle off: %v", err)
+	}
+	if updated.SensitiveWordCheckEnabled {
+		t.Fatal("expected sensitiveWordCheckEnabled false")
+	}
+	if updated.SensitiveWordCheckConfigured {
+		t.Fatal("expected sensitiveWordCheckConfigured false while toggle is off")
+	}
+	if !updated.SensitiveWordKeyConfigured {
+		t.Fatal("expected sensitiveWordKeyConfigured true whenever a usable uapi- key is stored")
+	}
+
+	on := true
+	enabledDetail, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
+		SensitiveWordCheckEnabled: &on,
+		SubmittedFields:           []string{"sensitiveWordCheckEnabled"},
+	})
+	if err != nil {
+		t.Fatalf("enable sensitive word check: %v", err)
+	}
+	if !enabledDetail.SensitiveWordCheckConfigured || !enabledDetail.SensitiveWordKeyConfigured {
+		t.Fatalf("expected both configured flags true when toggle on + valid key: %+v", enabledDetail)
+	}
+
+	cleared, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
+		UAPIAPIKey:      "",
+		SubmittedFields: []string{"uapiApiKey"},
+	})
+	if err != nil {
+		t.Fatalf("clear uapi key: %v", err)
+	}
+	if cleared.SensitiveWordKeyConfigured || cleared.SensitiveWordCheckConfigured {
+		t.Fatalf("expected key configured false after clearing uapi key: %+v", cleared)
+	}
+}
+
+func TestUpdateSystemSettingRejectsMaxLogSizeBelowRetentionFloor(t *testing.T) {
+	db := newSystemSettingTestDB(t)
+
+	const oneMiB int64 = 1024 * 1024
+	if _, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
+		MaxLogSizeBytes: 100 * oneMiB,
+		SubmittedFields: []string{"maxLogSizeBytes"},
+	}); !errors.Is(err, ErrInvalidMaxLogSizeBytes) || !errors.Is(err, ErrRuntimeSettings) {
+		t.Fatalf("expected ErrInvalidMaxLogSizeBytes/ErrRuntimeSettings for 100MiB, got %v", err)
+	}
+
+	updated, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
+		MaxLogSizeBytes: 200 * oneMiB,
+		SubmittedFields: []string{"maxLogSizeBytes"},
+	})
+	if err != nil {
+		t.Fatalf("200MiB should succeed, got %v", err)
+	}
+	if updated.MaxLogSizeBytes != 200*oneMiB {
+		t.Fatalf("MaxLogSizeBytes = %d, want %d", updated.MaxLogSizeBytes, 200*oneMiB)
+	}
+
+	kept, err := UpdateSystemSettingDetailWithDB(db, UpdateSystemSettingInput{
+		SiteName: "keep-log-size",
+	})
+	if err != nil {
+		t.Fatalf("partial update omitting MaxLogSizeBytes should succeed, got %v", err)
+	}
+	if kept.MaxLogSizeBytes != 200*oneMiB {
+		t.Fatalf("omitted MaxLogSizeBytes overwrote stored value: got %d", kept.MaxLogSizeBytes)
+	}
+}

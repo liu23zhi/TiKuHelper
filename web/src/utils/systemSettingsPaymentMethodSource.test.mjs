@@ -85,8 +85,20 @@ test('SystemSettings exposes a validated byte-based maximum log size with a 5GB 
   assert.match(content, /const maxLogSize = splitMaxLogSizeBytes\(data\.maxLogSizeBytes\)/);
   assert.match(content, /const maxLogSizeBytes = composeMaxLogSizeBytes\(formState\.maxLogSizeValue, formState\.maxLogSizeUnit\)/);
   assert.match(content, /maxLogSizeBytes,/);
-  assert.match(content, /最大日志大小必须是不小于 1MB 的整数/);
+  assert.match(content, /最大日志大小必须是不小于 200MB 的整数/);
   assert.match(content, /日志目录全部日志文件的总占用上限/);
+});
+
+test('SystemSettings requires a delete reason for payment methods, clears legacy secrets explicitly, and tracks independent UAPI key readiness', async () => {
+  const content = await readFile(systemSettingsPagePath, 'utf8');
+  const panel = await readFile(path.join(__dirname, '..', 'pages', 'SystemSettings', 'PaymentMethodPanel.vue'), 'utf8');
+
+  assert.doesNotMatch(panel, /a-popconfirm/);
+  assert.match(content, /deletePaymentMethod\(\{ id, reason \}/);
+  assert.match(content, /请填写至少 2 个字的删除原因/);
+  assert.match(content, /effectiveSensitiveWordKeyConfigured/);
+  assert.match(content, /sensitiveWordKeyConfigured/);
+  assert.match(content, /const SECRET_CLEAR_MARKER = '__CLEAR__'/);
 });
 
 test('SystemSettings removes the non-password login derived status block', async () => {

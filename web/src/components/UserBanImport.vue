@@ -14,7 +14,7 @@
         <template #bodyCell="{ column, record }">
           <span v-if="column.key === 'username'">{{ formatAdminUserIdentity(record.username, record.userId) }}</span>
           <span v-else-if="column.key === 'role'">{{ record.role === 'admin' ? '管理员' : '用户' }}</span>
-          <span v-else-if="column.key === 'status'">{{ statusLabel(record.status) }}</span>
+          <span v-else-if="column.key === 'status'">{{ statusLabel(record) }}</span>
           <span v-else-if="column.key === 'expiresAt'">{{ record.expiresAt ? formatTime(record.expiresAt) : '永久' }}</span>
           <span v-else-if="column.key === 'createdAt'">{{ formatTime(record.createdAt) }}</span>
         </template>
@@ -66,7 +66,21 @@ export default {
       const date = new Date(value)
       return Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '-'
     }
-    const statusLabel = value => ({ enabled: '正常', banned: '已封禁', disabled: '停用', closure_pending: '注销申请中' }[value] || value || '-')
+    const STATUS_LABELS = {
+      enabled: '正常',
+      banned: '已封禁',
+      disabled: '禁用',
+      closure_pending: '注销冷静期',
+      archived: '已归档',
+      missing: '账号不存在',
+    }
+    const statusLabel = record => {
+      const isObj = record && typeof record === 'object'
+      const raw = String((isObj ? record.status : record) || '').trim().toLowerCase()
+      const base = STATUS_LABELS[raw] || (isObj ? record.status : record) || '-'
+      if (isObj && record.banned && raw !== 'banned') return `${base}（已封禁）`
+      return base
+    }
     function reset() { visible.value = false; busy.value = false; confirmed.value = false; previewId.value = ''; targets.value = []; notice.value = ''; failure.value = null; previewFailureMessage.value = DEFAULT_PREVIEW_FAILURE; confirmFailureMessage.value = DEFAULT_CONFIRM_FAILURE }
     function makeEntry() {
       const version = generation, isCurrentUser = captureUpdateGuard()

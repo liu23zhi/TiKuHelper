@@ -221,7 +221,8 @@ func TestAIModelPriceChangePreservesHistoricalBillingChild(t *testing.T) {
 	priceHistoryLog(t, "old persisted row and listing before price change", before)
 	assertPriceHistoryOldState(t, before, initial, oldSnapshot)
 	ctx, cancel = context.WithTimeout(context.Background(), time.Second)
-	updated, err := service.UpdateAIModelPriceWithDB(db.WithContext(ctx), created.ID, service.UpdateAIModelPriceInput{ModelName: priceHistoryModel, DisplayName: "D03 snapshot fixture", InputPrice: 10, CachedPrice: 1, CacheWritePrice: 0, OutputPrice: 60, Multiplier: 1, Status: "enabled", Sort: 0, Remark: "changed synthetic price"})
+	sortZero := 0
+	updated, err := service.UpdateAIModelPriceWithDB(db.WithContext(ctx), created.ID, service.UpdateAIModelPriceInput{ModelName: priceHistoryModel, DisplayName: "D03 snapshot fixture", InputPrice: 10, CachedPrice: 1, CacheWritePrice: 0, OutputPrice: 60, Multiplier: 1, Status: "enabled", Sort: &sortZero, Remark: "changed synthetic price"})
 	cancel()
 	if err != nil {
 		t.Fatal(err)

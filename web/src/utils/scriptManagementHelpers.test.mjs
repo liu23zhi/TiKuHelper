@@ -18,6 +18,7 @@ import {
   isPrivateScriptHost,
   isValidBootstrapV2Command,
   normalizeScriptRecord,
+  parseParameterSnapshot,
   parsePresetParams,
 } from './scriptManagementHelpers.mjs'
 
@@ -141,4 +142,44 @@ test('save payload and normalization keep server parameter contract intact', () 
   const row = normalizeScriptRecord({ billingEnabled: true, billingUseTikuPrice: false, shortCode: 'abc123' })
   assert.equal(row.priceMultiplier, 1)
   assert.equal(row.shortCode, 'abc123')
+})
+
+test('parseParameterSnapshot and normalizeScriptRecord preserve JSON primitive, array, and object types from backend parameters string', () => {
+  const rawJson = JSON.stringify({
+    'script.ui.debugMode': true,
+    '--answer-count': 5,
+    'common.settings.windows-manual-answer-count': 5,
+    'cx.new.study.deepThinking': false,
+    selfDestructKeys: ['F8', 'F9'],
+    preserved: { enabled: false, count: 4 },
+  })
+  const parsed = parseParameterSnapshot(rawJson)
+  assert.strictEqual(parsed['script.ui.debugMode'], true)
+  assert.strictEqual(parsed['--answer-count'], 5)
+  assert.strictEqual(parsed['common.settings.windows-manual-answer-count'], 5)
+  assert.strictEqual(parsed['cx.new.study.deepThinking'], false)
+  assert.deepEqual(parsed.selfDestructKeys, ['F8', 'F9'])
+  assert.deepEqual(parsed.preserved, { enabled: false, count: 4 })
+
+  const normalized = normalizeScriptRecord({ id: 9, name: '后端 JSON 脚本', parameters: rawJson })
+  assert.strictEqual(normalized.parameterSnapshot['script.ui.debugMode'], true)
+  assert.strictEqual(normalized.parameterSnapshot['--answer-count'], 5)
+  assert.strictEqual(normalized.parameterSnapshot['common.settings.windows-manual-answer-count'], 5)
+  assert.strictEqual(normalized.parameterSnapshot['cx.new.study.deepThinking'], false)
+  assert.deepEqual(normalized.parameterSnapshot.selfDestructKeys, ['F8', 'F9'])
+  assert.deepEqual(normalized.parameterSnapshot.preserved, { enabled: false, count: 4 })
+  // Re-normalizing (e.g. when opening the edit modal) must retain typed values.
+  const renormalized = normalizeScriptRecord(normalized)
+  assert.strictEqual(renormalized.parameterSnapshot['script.ui.debugMode'], true)
+  assert.strictEqual(renormalized.parameterSnapshot['common.settings.windows-manual-answer-count'], 5)
+  // parsePresetParams contract remains string-valued.
+  assert.strictEqual(normalized.presetParams['--answer-count'], '5')
+  assert.strictEqual(normalized.presetParams['script.ui.debugMode'], 'true')
+
+  // Non-JSON KEY=VALUE fallback and empty/primitive inputs.
+  assert.deepEqual(parseParameterSnapshot('key=abc=123\ncourseId=42'), { key: 'abc=123', courseId: '42' })
+  assert.deepEqual(parseParameterSnapshot(''), {})
+  assert.deepEqual(parseParameterSnapshot(null), {})
+  assert.deepEqual(parseParameterSnapshot('42'), {})
+  assert.deepEqual(parseParameterSnapshot('true'), {})
 })

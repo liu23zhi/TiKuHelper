@@ -509,3 +509,89 @@ func TestImportQuestionsNormalizesBlankSourceNameToManualImport(t *testing.T) {
 		t.Fatalf("expected imported source_name 人工导入, got %q", sourceName.String)
 	}
 }
+
+func TestUpdateQuestionPersistsZeroTypeAndExplicitEmptyFieldsWithoutClearingOmitted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newTikuControllerTestDB(t)
+	ensureTikuControllerSourceColumn(t, db)
+	user := seedTikuControllerUser(t, db, 1, "admin")
+
+	seed := entity.Tiku{
+		ID:         31,
+		Question:   "多选改单选题目",
+		Type:       1,
+		Options:    `["A","B"]`,
+		Answer:     `["A","B"]`,
+		CourseName: "高等数学",
+		Extra:      "原始备注",
+	}
+	middleware.FillHash(&seed)
+	if err := db.Create(&seed).Error; err != nil {
+		t.Fatalf("seed question: %v", err)
+	}
+	if err := db.Exec("UPDATE tiku SET source_name = ? WHERE id = ?", "人工导入", seed.ID).Error; err != nil {
+		t.Fatalf("seed source_name: %v", err)
+	}
+
+	// 1. 显式修改 type=0（单选题）并清空 course_name / extra，同时省略 source_name。
+	payload := []byte(`{"question":"多选改单选题目","type":0,"options":"[\"A\",\"B\"]","answer":"[\"A\"]","course_name":"","extra":""}`)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	req := httptest.NewRequest(http.MethodPut, "/api/questions/31", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	ctx.Request = req
+	ctx.Params = gin.Params{{Key: "id", Value: "31"}}
+	ctx.Set("user", &user)
+
+	UpdateQuestions(ctx)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d with body %s", recorder.Code, recorder.Body.String())
+	}
+
+	var got entity.Tiku
+	if err := db.Where("id = ?", 31).First(&got).Error; err != nil {
+		t.Fatalf("reload question: %v", err)
+	}
+	expectedHashRow := entity.Tiku{Question: "多选改单选题目", Type: 0, Options: `["A","B"]`, Answer: `["A"]`}
+	middleware.FillHash(&expectedHashRow)
+	if got.Type != 0 {
+		t.Fatalf("expected type to update to 0 (single-choice), got %d", got.Type)
+	}
+	if got.Hash != expectedHashRow.Hash {
+		t.Fatalf("expected hash %s matching type=0, got %s", expectedHashRow.Hash, got.Hash)
+	}
+	if got.CourseName != "" || got.Extra != "" {
+		t.Fatalf("expected explicit empty course_name and extra to be persisted, got course=%q extra=%q", got.CourseName, got.Extra)
+	}
+	if got.SourceName != "人工导入" {
+		t.Fatalf("expected omitted source_name to stay intact, got %q", got.SourceName)
+	}
+
+	// 2. 局部更新只改 answer 且省略 type/course_name：保留原有 type=1 与对应 hash。
+	if err := db.Model(&entity.Tiku{}).Where("id = ?", 31).Updates(map[string]any{"type": int32(1), "course_name": "线性代数"}).Error; err != nil {
+		t.Fatalf("reset row: %v", err)
+	}
+	partial := []byte(`{"answer":"[\"B\"]"}`)
+	recorder = httptest.NewRecorder()
+	ctx, _ = gin.CreateTestContext(recorder)
+	req = httptest.NewRequest(http.MethodPut, "/api/questions/31", bytes.NewReader(partial))
+	req.Header.Set("Content-Type", "application/json")
+	ctx.Request = req
+	ctx.Params = gin.Params{{Key: "id", Value: "31"}}
+	ctx.Set("user", &user)
+
+	UpdateQuestions(ctx)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status 200 on partial update, got %d with body %s", recorder.Code, recorder.Body.String())
+	}
+	if err := db.Where("id = ?", 31).First(&got).Error; err != nil {
+		t.Fatalf("reload partial question: %v", err)
+	}
+	expectedPartialHash := entity.Tiku{Question: "多选改单选题目", Type: 1, Options: `["A","B"]`, Answer: `["B"]`}
+	middleware.FillHash(&expectedPartialHash)
+	if got.Type != 1 || got.CourseName != "线性代数" || got.Hash != expectedPartialHash.Hash {
+		t.Fatalf("partial update corrupted omitted fields: got type=%d course=%q hash=%s want hash=%s", got.Type, got.CourseName, got.Hash, expectedPartialHash.Hash)
+	}
+}

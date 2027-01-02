@@ -665,8 +665,21 @@ var exportResourceSpecs = map[string]exportResourceSpec{
 			exportColumn("historical_recharge"), exportColumn("effective_recharge"), exportColumn("historical_consumption"), exportColumn("effective_consumption"), exportColumn("effective_ledger_issues"), exportColumn("confirmed_unallocated_refund"), exportColumn("unconfirmed_refund_upper_bound"),
 		},
 		load: func(db *gorm.DB, limit int) ([][]string, error) {
-			rows := make([]entity.User, 0, 128)
-			if err := exportLimit(db.Order("id asc"), limit).Find(&rows).Error; err != nil {
+			type exportUserRow struct {
+				entity.User
+				EffectiveBanned bool `gorm:"column:effective_banned"`
+			}
+			bannedSQL, bannedArgs, err := UserBanListPredicate(db.Session(&gorm.Session{NewDB: true}), time.Now())
+			if err != nil {
+				return nil, err
+			}
+			rows := make([]exportUserRow, 0, 128)
+			if err := exportLimit(
+				db.Session(&gorm.Session{NewDB: true}).Model(&entity.User{}).
+					Select("users.*, CASE WHEN "+bannedSQL+" THEN 1 ELSE 0 END AS effective_banned", bannedArgs...).
+					Order("users.id asc"),
+				limit,
+			).Find(&rows).Error; err != nil {
 				return nil, err
 			}
 			out := make([][]string, 0, len(rows))
@@ -697,7 +710,7 @@ var exportResourceSpecs = map[string]exportResourceSpec{
 					out = append(out, []string{
 						strconv.FormatInt(int64(row.ID), 10),
 						row.Username,
-						row.Status,
+						EffectiveUserStatus(row.Status, row.EffectiveBanned),
 						row.Role,
 						formatExportFloat(row.Balance),
 						formatExportFloat(row.GiftBalance),

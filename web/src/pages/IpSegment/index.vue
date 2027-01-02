@@ -88,7 +88,7 @@
             <a-descriptions-item label="归属地">{{ lookup.result.segment.region || '—' }}</a-descriptions-item>
             <a-descriptions-item label="运营商">{{ operatorText(lookup.result.segment) }}</a-descriptions-item>
             <a-descriptions-item label="ASN">{{ lookup.result.segment.asn || '—' }}</a-descriptions-item>
-            <a-descriptions-item label="来源">{{ lookup.result.segment.source || '—' }}</a-descriptions-item>
+            <a-descriptions-item label="来源">{{ sourceLabel(lookup.result.segment.source) }}</a-descriptions-item>
             <a-descriptions-item label="刷新时间">{{ formatDateTime(lookup.result.segment.fetchedAt) }}</a-descriptions-item>
           </template>
           <a-descriptions-item v-else label="未命中原因" :span="2">{{ lookup.result.reason || '该 IP 暂无段归属记录' }}</a-descriptions-item>
@@ -207,7 +207,7 @@
               <span v-else-if="column.key === 'region'">{{ record.region || '—' }}</span>
               <span v-else-if="column.key === 'operator'">{{ operatorText(record) }}</span>
               <span v-else-if="column.key === 'asn'" class="mono-cell">{{ record.asn || '—' }}</span>
-              <span v-else-if="column.key === 'source'">{{ record.source || '—' }}</span>
+              <span v-else-if="column.key === 'source'">{{ sourceLabel(record.source) }}</span>
               <span v-else-if="column.key === 'sampleIp'" class="mono-cell">{{ record.sampleIp || '—' }}</span>
               <span v-else-if="column.key === 'fetchedAt'" class="time-cell">{{ formatDateTime(record.fetchedAt) }}</span>
               <template v-else-if="column.key === 'action'">
@@ -346,10 +346,22 @@ const syncing = ref(false)
       { title: '操作', key: 'action', width: 140 },
     ]
 
+    const SOURCE_LABELS = {
+      '': '标准源',
+      standard: '标准源',
+      commercial: '商业增强',
+      legacy: '历史源',
+    }
     const sourceOptions = [
-      { label: 'standard', value: 'standard' },
-      { label: 'commercial', value: 'commercial' },
+      { label: '标准源', value: 'standard' },
+      { label: '商业增强', value: 'commercial' },
+      { label: '历史源', value: 'legacy' },
     ]
+    function sourceLabel(value) {
+      const normalized = String(value ?? '').trim().toLowerCase()
+      if (Object.hasOwn(SOURCE_LABELS, normalized)) return SOURCE_LABELS[normalized]
+      return String(value).trim()
+    }
 
     const scopeDescription = computed(() => {
       const scope = appliedFilters.value
@@ -357,7 +369,7 @@ const syncing = ref(false)
         scope.keyword && `关键字：${scope.keyword}`,
         scope.asn && `ASN：${scope.asn}`,
         scope.llc && `运营商：${scope.llc}`,
-        scope.source && `来源：${scope.source}`,
+        scope.source && `来源：${sourceLabel(scope.source)}`,
       ].filter(Boolean)
       return parts.length ? `当前筛选：${parts.join('；')}。` : '当前范围：全部 IP 段。'
     })
@@ -588,7 +600,7 @@ const syncing = ref(false)
         scope.keyword && `关键字「${scope.keyword}」`,
         scope.asn && `ASN ${scope.asn}`,
         scope.llc && `运营商 ${scope.llc}`,
-        scope.source && `来源 ${scope.source}`,
+        scope.source && `来源 ${sourceLabel(scope.source)}`,
       ].filter(Boolean).join('、')
       const result = await Swal.fire({
         title: '确认删除筛选范围内的全部 IP 段？',
@@ -739,7 +751,7 @@ const syncing = ref(false)
       selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
       setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       hasLoaded, filterError, actionWarning, loadFailure, failureContextKey, failureMessage,
-      isCurrentFailure, pagination, sourceOptions, scopeDescription, emptyText,
+      isCurrentFailure, pagination, sourceOptions, sourceLabel, scopeDescription, emptyText,
       segmentCount, asnCount, coveredText, latestFetchedAt, hasAppliedFilter,
       lookupInput, lookup, runLookup, formatSegmentRange, operatorText, formatDateTime,
       setFilter, load, reload, resetFilters, onTableChange, refreshRow, confirmDelete,

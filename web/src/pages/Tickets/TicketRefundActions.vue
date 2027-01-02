@@ -234,7 +234,7 @@ async function load() {
 }
 function reload() { if (!owned() || busy.value) return; void load(); props.onChanged(row.value) }
 function closeOrders() { if (!busy.value && !evidenceBusy.value) { orderMode.value = ''; orderNotice.value = ''; ordersLoadFailed.value = false } }
-function rechargeStatusLabel(status) { return ({ paid: '已支付', refunded: '已退款', pending: '待支付' }[status] || status) }
+function rechargeStatusLabel(status) { return ({ paid: '已支付', refunded: '已退款', pending: '待支付', awaiting_callback: '等待回调' }[status] || status) }
 function allocationFor(orderId) { return allocations.value.find(line => line.orderId === orderId) }
 function allocationInput(orderId) {
   const line = allocationFor(orderId)

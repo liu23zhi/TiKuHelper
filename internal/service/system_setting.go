@@ -280,6 +280,9 @@ type SystemSettingDetail struct {
 	// 只读派生值：开关开着但没配 UAPI 密钥时它是 false，管理页据此提示
 	// 「已启用但未配置」，避免用户以为打开开关就生效了。
 	SensitiveWordCheckConfigured bool `json:"sensitiveWordCheckConfigured"`
+	// SensitiveWordKeyConfigured 独立报告 UAPI 密钥本身是否可用（不与总开关纠缠），
+	// 供前端在管理员即时切换开关尚未刷新时准确决定是否展示「未配置密钥」告警。
+	SensitiveWordKeyConfigured bool `json:"sensitiveWordKeyConfigured"`
 }
 
 type UpdateSystemSettingInput struct {
@@ -368,6 +371,17 @@ type UpdateSystemSettingInput struct {
 
 var ErrInvalidNewUserBonusAmount = errors.New("新用户赠送金额不能为负数")
 var ErrInvalidMinRechargeAmount = errors.New("最低充值金额必须是大于 0 的有效金额")
+var ErrInvalidMaxLogSizeBytes = errors.New("最大日志大小不能低于日志归档清理要求的最小总上限")
+
+type maxLogSizeValidationError struct {
+	msg string
+}
+
+func (e maxLogSizeValidationError) Error() string { return e.msg }
+
+func (e maxLogSizeValidationError) Is(target error) bool {
+	return target == ErrInvalidMaxLogSizeBytes || target == ErrRuntimeSettings
+}
 var ErrInvalidAISearchCount = errors.New("AI 调用与工具次数必须是可精确表示的正整数")
 var ErrInvalidReferralRebateRate = errors.New("返佣比例必须在 0（含）到 1（不含）之间")
 
@@ -549,6 +563,7 @@ func GetSystemSettingDetailWithDB(db *gorm.DB) (SystemSettingDetail, error) {
 		LoginRateLimitExemptIPs:           GetLoginRateLimitExemptIPsWithDB(db),
 		SensitiveWordCheckEnabled:         GetSensitiveWordCheckEnabledWithDB(db),
 		SensitiveWordCheckConfigured:      IsSensitiveWordDetectorConfiguredWithDB(db),
+		SensitiveWordKeyConfigured:        hasUsableUAPIKey(strings.TrimSpace(getSystemSettingStringWithDefault(db, UAPIAPIKeySettingKey, ""))),
 	}
 	bonusAmount, err := GetNewUserBonusAmountWithDB(db)
 	if err != nil {
@@ -676,6 +691,20 @@ func updateSystemSettingDetailInTx(db *gorm.DB, input UpdateSystemSettingInput) 
 	// 两套登录限流：边界校验**必须在写库之前**（越界拒绝保存，不静默 clamp）。
 	if err := ValidateLoginRateLimitInput(input); err != nil {
 		return SystemSettingDetail{}, err
+	}
+	if input.MaxLogSizeBytes > 0 && input.submitted(MaxLogSizeBytesSettingKey) {
+		retention := GetLogRetentionSettingsWithDB(db)
+		minFileMiB := retention.MaxFileMiB
+		if minFileMiB <= 0 {
+			minFileMiB = DefaultLogRetentionMaxFileMiB
+		}
+		minTotalMiB := minFileMiB * 2
+		minTotalBytes := minTotalMiB * logRetentionMiB
+		if input.MaxLogSizeBytes < minTotalBytes {
+			return SystemSettingDetail{}, maxLogSizeValidationError{
+				msg: fmt.Sprintf("最大日志大小不能低于单文件上限的 2 倍（当前至少 %d MB）", minTotalMiB),
+			}
+		}
 	}
 
 	normalizedWechatLoginEnabled := input.WechatLoginEnabled && (input.WechatScanLoginEnabled || input.WechatCodeLoginEnabled)

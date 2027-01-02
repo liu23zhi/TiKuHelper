@@ -91,3 +91,8 @@ test('AccessTokenManagement page restricts the all-token view to admins and adds
   assert.match(content, /buildAccessTokenListParams\(this\.isAdmin\)/);
   assert.match(content, /title: '用户'/);
 });
+
+test('AccessTokenManagement openEditModal normalizes legacy status casing to enabled/disabled', async () => {
+  const content = await readFile(pagePath, 'utf8');
+  assert.match(content, /String\(record\.status \|\| ''\)\.trim\(\)\.toLowerCase\(\) === 'disabled' \? 'disabled' : 'enabled'/);
+});

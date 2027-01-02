@@ -55,7 +55,7 @@ api.exports = {
   getBlacklistEntries: payload => transport('getBlacklistEntries', payload),
   createBlacklistEntry: payload => transport('createBlacklistEntry', payload),
   setBlacklistEntryEnabled: (id, enabled) => transport('setBlacklistEntryEnabled', { id, enabled }),
-  deleteBlacklistEntry: id => transport('deleteBlacklistEntry', id),
+  deleteBlacklistEntry: (id, reason) => transport('deleteBlacklistEntry', { id, reason }),
   getBlacklistHits: payload => transport('getBlacklistHits', payload),
 }
 require.cache[apiPath] = api
@@ -152,6 +152,9 @@ function state(w) {
     loadingSwitch: w.vm.loadingSwitch,
     switchError: w.vm.switchError,
     createVisible: w.vm.createVisible,
+    deleteVisible: w.vm.deleteVisible,
+    deleteReason: w.vm.deleteReason,
+    deleteError: w.vm.deleteError,
     draft: w.vm.draft,
     entryFilters: w.vm.entryFilters,
     hitFilters: w.vm.hitFilters,
@@ -356,41 +359,111 @@ test('BL_TOGGLE disables through the enabled endpoint and reloads the list', asy
   assert.ok(notices.some(n => n.text.includes('已停用')))
 })
 
-test('BL_DELETE requires an explicit Swal confirmation before any transport call', async () => {
+test('BL_DELETE requires a reason modal (>=2 chars) before sending DELETE with reason', async () => {
   const { w } = await page()
-  deferSwal = true
   const before = calls.deleteBlacklistEntry.length
   click(w, '删除')
   await settle()
 
-  const prompt = swals.at(-1)
-  assert.ok(prompt, 'ACTUAL_EXPLICIT_DELETE_CONFIRMATION')
-  assert.ok(/确认删除/.test(prompt.options.title))
-  assert.equal(prompt.options.showCancelButton, true)
-  assert.equal(calls.deleteBlacklistEntry.length, before, 'delete must not fire before confirmation')
+  assert.equal(w.vm.deleteVisible, true, 'clicking delete must open the reason modal')
+  assert.equal(w.vm.deleteTarget?.id, 1)
+  assert.equal(calls.deleteBlacklistEntry.length, before, 'delete must not fire before submitting reason')
 
   // 取消 → 零写。
-  prompt.completed = true
-  prompt.resolve({ isDismissed: true })
+  w.vm.closeDelete()
   await settle()
-  assert.equal(calls.deleteBlacklistEntry.length, before, 'cancelled confirm must not delete')
+  assert.equal(w.vm.deleteVisible, false)
+  assert.equal(calls.deleteBlacklistEntry.length, before, 'cancelled modal must not delete')
 
-  // 确认 → 发一次删除，id 正确。
+  // 空白与 1 字原因 → 前端拦下、零写、保持弹窗打开。
   click(w, '删除')
   await settle()
-  const confirmed = swals.at(-1)
-  confirmed.completed = true
-  confirmed.resolve({ isConfirmed: true })
+  for (const bad of ['', '   ', '误']) {
+    w.vm.setDeleteReason(bad)
+    await w.vm.submitDelete()
+    await settle()
+    assert.equal(calls.deleteBlacklistEntry.length, before, `short reason ${JSON.stringify(bad)} must not hit API`)
+    assert.match(w.vm.deleteError, /至少 2 个字/)
+    assert.equal(w.vm.deleteVisible, true)
+  }
+
+  // 合法原因 → 携带 { id, reason } 调用删除，服务端 400 保留弹窗并回显错误。
+  w.vm.setDeleteReason('  确认误拦  ')
+  const failReq = w.vm.submitDelete()
   await settle()
   assert.equal(calls.deleteBlacklistEntry.length, before + 1)
-  assert.equal(last('deleteBlacklistEntry').payload, 1, 'delete must target the row id')
+  assert.deepEqual(last('deleteBlacklistEntry').payload, { id: 1, reason: '确认误拦' })
+  last('deleteBlacklistEntry').resolve({ status: 400, data: { message: '删除原因不合规' } })
+  await failReq
+  await settle()
+  assert.equal(w.vm.deleteVisible, true, 'failed delete must keep modal open')
+  assert.match(w.vm.deleteError, /删除原因不合规/)
 
+  // 再次提交成功 → 关闭弹窗并刷新列表。
+  w.vm.setDeleteReason('规则已失效')
+  const okReq = w.vm.submitDelete()
+  await settle()
+  assert.deepEqual(last('deleteBlacklistEntry').payload, { id: 1, reason: '规则已失效' })
   last('deleteBlacklistEntry').resolve(ok({ message: 'ok', id: 1 }))
   await settle()
+  assert.equal(w.vm.deleteVisible, false)
   assert.ok(calls.getBlacklistEntries.length >= 2, 'successful delete must reload the list')
   finishEntries([])
+  await okReq
   await settle()
   assert.equal(w.vm.entries.length, 0)
+})
+
+test('BL_EXPIRED shows expired badge/hint and warns when enabling an expired rule', async () => {
+  const { w } = await page(A, false)
+  last('getBlacklistEntries').resolve(entryListing([
+    entrySeason('EXPIRED_FLAG', { id: 11, enabled: true, expired: true, effectiveActive: false, expiresAt: '2026-01-01T00:00:00Z' }),
+    entrySeason('EXPIRED_FALLBACK', { id: 12, enabled: true, expiresAt: '2020-01-01T00:00:00Z' }),
+    entrySeason('ACTIVE', { id: 13, enabled: true, expired: false, effectiveActive: true, expiresAt: null }),
+  ], { total: 3 }))
+  await settle()
+
+  const rows = w.findAll('.ant-table-tbody .ant-table-row')
+  assert.equal(rows.length, 3)
+  assert.match(rows[0].text(), /已过期（不生效）/)
+  assert.match(rows[1].text(), /已过期（不生效）/)
+  assert.doesNotMatch(rows[2].text(), /已过期（不生效）/)
+
+  // 过期行切换开启时提示「已保存启用，但规则已过期当前不会拦截」。
+  notices.length = 0
+  const toggleReq = w.vm.toggleEnabled(w.vm.entries[0], true)
+  await settle()
+  last('setBlacklistEntryEnabled').resolve(ok(entrySeason('EXPIRED_FLAG', { id: 11, enabled: true, expired: true, effectiveActive: false })))
+  await settle()
+  finishEntries(w.vm.entries)
+  await toggleReq
+  await settle()
+  assert.ok(
+    notices.some(n => n.kind === 'warning' && n.text.includes('已保存启用，但规则已过期当前不会拦截')),
+    `expected expired warning toast, got ${JSON.stringify(notices)}`,
+  )
+})
+
+test('BL_ENUMS_AND_REGION_HINT maps device/region_scope labels, scopes device filter-only, and hints region syntax', async () => {
+  const { w } = await page(A, false)
+  last('getBlacklistEntries').resolve(entryListing([
+    entrySeason('DEV', { id: 21, kind: 'device', matchType: 'exact', valueMasked: 'dev_****99' }),
+    entrySeason('REG', { id: 22, kind: 'region', matchType: 'region_scope', valueMasked: '中国 · 广东 · 中山 · 移动' }),
+  ], { total: 2 }))
+  await settle()
+
+  const text = w.text()
+  assert.ok(text.includes('设备'), 'device kind must render 中文标签「设备」')
+  assert.ok(text.includes('风控地区范围'), 'region_scope matchType must render「风控地区范围」')
+  assert.ok(w.vm.kindOptions.some(item => item.value === 'device' && item.label === '设备'), 'filter kindOptions must include device')
+  assert.equal(w.vm.createKindOptions.some(item => item.value === 'device'), false, 'createKindOptions must exclude device')
+
+  w.vm.openCreate()
+  await settle()
+  w.vm.setDraft('kind', 'region')
+  await settle()
+  assert.match(w.vm.patternPlaceholder, /云南/)
+  assert.match(document.body.textContent, /地区支持空格分隔 1–3 段/)
 })
 
 test('BL_HITS tab loads only when opened and orders payload by explicit filters', async () => {

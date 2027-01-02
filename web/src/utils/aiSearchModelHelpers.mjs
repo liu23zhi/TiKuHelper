@@ -69,6 +69,20 @@ export function formatAIModelContextWindowTokens(value) {
   }
 }
 
+function normalizeAIModelSort(value) {
+  const input = typeof value === 'string' ? value.trim() : value;
+  if (input === '' || input === undefined || input === null) return 0;
+  if ((typeof input !== 'number' && typeof input !== 'string')
+    || (typeof input === 'string' && !/^\d+$/.test(input))) {
+    throw new Error('排序必须是非负整数');
+  }
+  const sort = Number(input);
+  if (!Number.isSafeInteger(sort) || sort < 0) {
+    throw new Error('排序必须是非负整数，且不能超过安全整数范围');
+  }
+  return sort;
+}
+
 export function buildAIModelPriceSavePayload(formState) {
   const modelName = trimText(formState?.modelName);
   if (!modelName) throw new Error('请填写模型名称');
@@ -84,6 +98,9 @@ export function buildAIModelPriceSavePayload(formState) {
     cacheWritePrice: Number(formState?.cacheWritePrice || 0),
     outputPrice: Number(formState?.outputPrice || 0),
     multiplier: Number(formState?.multiplier || 1),
+    ...(Object.prototype.hasOwnProperty.call(formState || {}, 'sort') && formState.sort !== undefined
+      ? { sort: normalizeAIModelSort(formState.sort) }
+      : {}),
     remark: formState?.remark || '',
   };
 }

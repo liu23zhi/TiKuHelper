@@ -944,3 +944,76 @@ func TestStartBlacklistCacheRefreshStopsCleanly(t *testing.T) {
 		t.Fatalf("loads = %d, want at least 1", loads)
 	}
 }
+
+func TestBlacklistListExpiredFlagsEnabledFilterAndDeviceKindFilter(t *testing.T) {
+	db := newBlacklistTestDB(t)
+	past := time.Now().Add(-2 * time.Hour)
+	future := time.Now().Add(2 * time.Hour)
+
+	activeRow := seedBlacklistEntry(t, db, entity.BlacklistEntry{
+		Kind: BlacklistKindIP, Pattern: "198.51.100.1", Enabled: true, ExpiresAt: &future, Reason: "active",
+	})
+	expiredRow := seedBlacklistEntry(t, db, entity.BlacklistEntry{
+		Kind: BlacklistKindIP, Pattern: "198.51.100.2", Enabled: true, ExpiresAt: &past, Reason: "expired",
+	})
+	deviceRow := seedBlacklistEntry(t, db, entity.BlacklistEntry{
+		Kind: BlacklistKindDevice, MatchType: BlacklistMatchExact, Pattern: "dev-hash-1", ValueMasked: "dev***1", Enabled: true, Reason: "device ban",
+	})
+	_ = seedBlacklistEntry(t, db, entity.BlacklistEntry{
+		Kind: BlacklistKindIP, Pattern: "198.51.100.3", Enabled: false, Reason: "disabled",
+	})
+
+	// 1. 列表行暴露 expired 与 effectiveActive。
+	all, err := ListBlacklistEntriesWithDB(db, BlacklistEntryListQuery{}, 1, 20)
+	if err != nil {
+		t.Fatalf("list all: %v", err)
+	}
+	byID := map[int64]BlacklistEntryListItem{}
+	for _, item := range all.Data {
+		byID[item.ID] = item
+	}
+	if byID[activeRow.ID].Expired || !byID[activeRow.ID].EffectiveActive {
+		t.Fatalf("active row flags mismatch: %+v", byID[activeRow.ID])
+	}
+	if !byID[expiredRow.ID].Expired || byID[expiredRow.ID].EffectiveActive {
+		t.Fatalf("expired row flags mismatch: %+v", byID[expiredRow.ID])
+	}
+
+	// 2. enabled=true 筛选排除已过期项，但包含未过期的设备封禁。
+	onlyActive := true
+	enabledList, err := ListBlacklistEntriesWithDB(db, BlacklistEntryListQuery{Enabled: &onlyActive}, 1, 20)
+	if err != nil {
+		t.Fatalf("list enabled: %v", err)
+	}
+	if enabledList.Total != 2 {
+		t.Fatalf("enabled list total = %d, want 2 (active ip + active device, excluding expired)", enabledList.Total)
+	}
+	for _, item := range enabledList.Data {
+		if item.ID == expiredRow.ID {
+			t.Fatalf("expired row %d must be excluded from enabled=true filter", expiredRow.ID)
+		}
+	}
+
+	// 3. kind=device 支持筛选，但手工创建仍拒绝 device 维度。
+	devList, err := ListBlacklistEntriesWithDB(db, BlacklistEntryListQuery{Kind: BlacklistKindDevice}, 1, 20)
+	if err != nil {
+		t.Fatalf("list device kind: %v", err)
+	}
+	if devList.Total != 1 || devList.Data[0].ID != deviceRow.ID {
+		t.Fatalf("device kind filter = %+v", devList)
+	}
+	if _, err := CreateBlacklistEntryWithDB(db, CreateBlacklistEntryInput{
+		Kind: BlacklistKindDevice, Pattern: "dev-manual", Reason: "manual",
+	}); !errors.Is(err, ErrInvalidBlacklistKind) {
+		t.Fatalf("manual create kind=device err = %v, want ErrInvalidBlacklistKind", err)
+	}
+
+	// 4. 启停返回项同步携带 expired/effectiveActive。
+	toggled, err := UpdateBlacklistEntryEnabledWithDB(db, expiredRow.ID, true)
+	if err != nil {
+		t.Fatalf("toggle expired row: %v", err)
+	}
+	if !toggled.Enabled || !toggled.Expired || toggled.EffectiveActive {
+		t.Fatalf("toggled expired row flags mismatch: %+v", toggled)
+	}
+}

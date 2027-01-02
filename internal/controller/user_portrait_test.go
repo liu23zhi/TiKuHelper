@@ -325,6 +325,59 @@ func TestPortraitAdminCanReadOtherUserNotOnlySelf(t *testing.T) {
 	}
 }
 
+// TestPortraitOverviewAndSingleKeepIdenticalTopLevelKeysWithAllDomainTables 钉住：
+// 当所有新增业务域表（user_bans/aux_devices/scripts/agreements/client_run_logs/promotions/security）
+// 全部就绪且存在数据时，全站与单用户的顶层 JSON key 集合依然逐字一致（零 omitempty 漂移）。
+func TestPortraitOverviewAndSingleKeepIdenticalTopLevelKeysWithAllDomainTables(t *testing.T) {
+	db := newPortraitControllerTestDB(t)
+	if err := db.AutoMigrate(
+		&entity.UserBan{},
+		&entity.AuxDevice{},
+		&entity.AuxDeviceUsageLog{},
+		&entity.UserScript{},
+		&entity.ScriptRunSession{},
+		&entity.AgreementHead{},
+		&entity.AgreementRelease{},
+		&entity.AgreementWebConsent{},
+		&entity.ClientRunLog{},
+		&entity.ReferralRebate{},
+		&entity.ReviewRebateClaim{},
+		&entity.RiskWarning{},
+		&entity.LoginFailureEvent{},
+		&entity.BlacklistEntry{},
+	); err != nil {
+		t.Fatalf("migrate extended domain tables: %v", err)
+	}
+	installPortraitTestDB(t, db)
+	admin := portraitAdmin(9, "portrait-admin")
+	if err := db.Create(&entity.User{ID: 12, Username: "rich-subject", Password: "x", Role: "user", Status: "enabled"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	router := portraitTestRouter(admin)
+	ovRec := portraitRequest(router, "/api/admin/portrait/overview")
+	sgRec := portraitRequest(router, "/api/admin/users/12/portrait")
+	if ovRec.Code != http.StatusOK || sgRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on both scopes, got %d / %d", ovRec.Code, sgRec.Code)
+	}
+	ovKeys := portraitJSONKeys(t, ovRec.Body.Bytes())
+	sgKeys := portraitJSONKeys(t, sgRec.Body.Bytes())
+	if strings.Join(ovKeys, ",") != strings.Join(sgKeys, ",") {
+		t.Fatalf("extended scopes top-level keys diverged: overall=%v single=%v", ovKeys, sgKeys)
+	}
+	for _, mustHave := range []string{"monthly", "auxDevices", "scriptSummary", "agreements", "clientRunLogs", "promotions", "security"} {
+		found := false
+		for _, k := range ovKeys {
+			if k == mustHave {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing expected top-level key %q in %v", mustHave, ovKeys)
+		}
+	}
+}
+
 // decodePortrait 解析画像响应。
 func decodePortrait(t *testing.T, body []byte) service.UserPortrait {
 	t.Helper()

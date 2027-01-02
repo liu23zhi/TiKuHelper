@@ -82,6 +82,10 @@ type archivedUserRow struct {
 	ArchivedByUserID   int32      `gorm:"column:archived_by_user_id" json:"archivedByUserId"`
 	ArchivedByUsername string     `gorm:"-" json:"archivedByUsername,omitempty"`
 	InvitedByUsername  string     `gorm:"-" json:"invitedByUsername,omitempty"`
+	Banned             bool       `gorm:"-" json:"banned"`
+	BanSource          string     `gorm:"-" json:"banSource,omitempty"`
+	BanReason          string     `gorm:"-" json:"banReason,omitempty"`
+	BanExpiresAt       *time.Time `gorm:"-" json:"banExpiresAt,omitempty"`
 }
 
 func (archivedUserRow) TableName() string { return entity.TableNameUser }
@@ -311,6 +315,15 @@ func ArchivedUserDetail(c *gin.Context) {
 		logger.SysError("读取归档账号绑定记录失败: " + logger.RedactSecrets(err.Error()))
 		c.JSON(500, gin.H{"message": "读取绑定记录失败"})
 		return
+	}
+	if inspection, banErr := service.InspectUserBanStateWithDB(db, row.ID, row.Status, time.Now(), 0); banErr == nil {
+		row.Status = inspection.EffectiveStatus
+		row.Banned = inspection.Banned
+		row.BanSource = inspection.BanSource
+		if inspection.ActiveBan != nil {
+			row.BanReason = inspection.ActiveBan.Reason
+			row.BanExpiresAt = inspection.ActiveBan.ExpiresAt
+		}
 	}
 	maskArchivedUserIdentity(&row)
 	c.JSON(200, gin.H{"data": row, "bindings": bindings})

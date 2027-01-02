@@ -141,7 +141,7 @@ type UpdateAIModelPriceInput struct {
 	OutputPrice         float64 `json:"outputPrice"`
 	Multiplier          float64 `json:"multiplier"`
 	Status              string  `json:"status"`
-	Sort                int     `json:"sort"`
+	Sort                *int    `json:"sort"`
 	Remark              string  `json:"remark"`
 }
 
@@ -479,6 +479,10 @@ func UpdateAIModelPriceWithDB(db *gorm.DB, priceID int32, input UpdateAIModelPri
 	if input.ContextWindowTokens != nil {
 		contextWindowTokens = *input.ContextWindowTokens
 	}
+	sortOrder := item.Sort
+	if input.Sort != nil {
+		sortOrder = *input.Sort
+	}
 
 	normalized, err := normalizeAIModelPriceInput(entity.AIModelPrice{
 		ModelName:           input.ModelName,
@@ -490,7 +494,7 @@ func UpdateAIModelPriceWithDB(db *gorm.DB, priceID int32, input UpdateAIModelPri
 		OutputPrice:         input.OutputPrice,
 		Multiplier:          input.Multiplier,
 		Status:              input.Status,
-		Sort:                input.Sort,
+		Sort:                sortOrder,
 		Remark:              input.Remark,
 	})
 	if err != nil {
@@ -506,7 +510,6 @@ func UpdateAIModelPriceWithDB(db *gorm.DB, priceID int32, input UpdateAIModelPri
 		"output_price":      normalized.OutputPrice,
 		"multiplier":        normalized.Multiplier,
 		"status":            normalized.Status,
-		"sort":              normalized.Sort,
 		"remark":            normalized.Remark,
 		"is_user_modified":  true,
 	}
@@ -514,6 +517,10 @@ func UpdateAIModelPriceWithDB(db *gorm.DB, priceID int32, input UpdateAIModelPri
 	// completion cannot be overwritten with the value read before it.
 	if input.ContextWindowTokens != nil {
 		updates["context_window_tokens"] = normalized.ContextWindowTokens
+	}
+	// Omitted sort must stay absent from SQL so editing prices without sort does not zero existing sort order.
+	if input.Sort != nil {
+		updates["sort"] = normalized.Sort
 	}
 	if err := db.Model(&entity.AIModelPrice{}).Where("id = ?", priceID).Updates(updates).Error; err != nil {
 		return entity.AIModelPrice{}, err

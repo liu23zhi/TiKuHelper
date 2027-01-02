@@ -30,12 +30,12 @@
           <div class="summary-value">{{ hasLoaded ? total : '--' }} 条</div>
         </div>
         <div>
-          <div class="summary-label">当前生效</div>
-          <div class="summary-value">{{ hasLoaded ? stateCount.active : '--' }} 条</div>
+          <div class="summary-label">{{ activeSummaryLabel }}</div>
+          <div class="summary-value">{{ hasLoaded && stateCount.active !== null ? `${stateCount.active} 条` : '--' }}</div>
         </div>
         <div>
-          <div class="summary-label">已作废</div>
-          <div class="summary-value">{{ hasLoaded ? stateCount.voided : '--' }} 条</div>
+          <div class="summary-label">{{ voidedSummaryLabel }}</div>
+          <div class="summary-value">{{ hasLoaded && stateCount.voided !== null ? `${stateCount.voided} 条` : '--' }}</div>
         </div>
       </ConsoleSummaryGrid>
 
@@ -390,7 +390,17 @@ export default {
     const loading = ref(false)
     const hasLoaded = ref(false)
     const total = ref(0)
-    const stateCount = reactive({ active: 0, voided: 0 })
+    const stateCount = reactive({ active: null, voided: null })
+    const activeSummaryLabel = computed(() => {
+      if (appliedFilters.value.state === 'active') return '当前生效'
+      if (!appliedFilters.value.state && hasLoaded.value && total.value > rows.value.length) return '本页生效'
+      return '当前生效'
+    })
+    const voidedSummaryLabel = computed(() => {
+      if (appliedFilters.value.state === 'voided') return '已作废'
+      if (!appliedFilters.value.state && hasLoaded.value && total.value > rows.value.length) return '本页作废'
+      return '已作废'
+    })
     const actionWarning = ref('')
     const loadFailure = shallowRef(null)
     const failureContextKey = ref(0)
@@ -534,14 +544,21 @@ export default {
         pagination.total = total.value
         actionWarning.value = ''
         hasLoaded.value = true
-        // 摘要里的「生效中 / 已作废」只在未按状态筛选时有意义：筛了状态就
-        // 只剩那一类，两个数字会误导成「全站只有这么多」。
-        if (!appliedFilters.value.state) {
+        // 摘要里的「生效中 / 已作废」：按状态筛选时，匹配该状态的卡片直接展示筛选总数，
+        // 被状态条件排除的另一类展示 --（而非强行置 0 误导管理员）；未按状态筛选时统计本页分布。
+        const activeFilterState = String(appliedFilters.value.state || '').trim().toLowerCase()
+        if (!activeFilterState) {
           stateCount.active = rows.value.filter(row => String(row.state).toLowerCase() === 'active').length
           stateCount.voided = rows.value.filter(row => String(row.state).toLowerCase() === 'voided').length
+        } else if (activeFilterState === 'active') {
+          stateCount.active = total.value
+          stateCount.voided = null
+        } else if (activeFilterState === 'voided') {
+          stateCount.active = null
+          stateCount.voided = total.value
         } else {
-          stateCount.active = 0
-          stateCount.voided = 0
+          stateCount.active = null
+          stateCount.voided = null
         }
         return true
       } catch (error) {
@@ -641,8 +658,8 @@ export default {
       pagination.total = 0
       pagination.current = 1
       hasLoaded.value = false
-      stateCount.active = 0
-      stateCount.voided = 0
+      stateCount.active = null
+      stateCount.voided = null
       actionWarning.value = ''
       clearLoadFailure()
       detailVisible.value = false
@@ -701,7 +718,7 @@ export default {
       visibleColumns, selectedColumnKeys, columnOptions, hasCustomColumnOrder, columnScopeKey,
       setSelectedColumnKeys, setOrderedColumnKeys, resetColumnOrder, resetColumns,
       listTitle, listDescription, filterDescription, valuePlaceholder, emptyDescription,
-      rows, filters, hasLoaded, total, stateCount, actionWarning,
+      rows, filters, hasLoaded, total, stateCount, activeSummaryLabel, voidedSummaryLabel, actionWarning,
       loadFailure, failureContextKey, isCurrentFailure,
       columns, pagination, stateOptions, releaseReasonOptions,
       stateLabel, stateColor, releaseReasonLabel, releaseSourceLabel, buildUserName, formatDateTime,

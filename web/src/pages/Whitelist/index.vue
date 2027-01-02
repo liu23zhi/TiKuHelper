@@ -124,14 +124,19 @@
                   <span v-else-if="column.key === 'valueMasked'" class="masked-cell">{{ record.valueMasked || '—' }}</span>
                   <span v-else-if="column.key === 'matchType'">{{ matchTypeLabel(record.matchType) }}</span>
                   <span v-else-if="column.key === 'reason'" class="reason-cell">{{ record.reason || '—' }}</span>
-                  <a-switch
-                    v-else-if="column.key === 'enabled'"
-                    :checked="Boolean(record.enabled)"
-                    :disabled="writing || loadingEntries"
-                    checked-children="启用"
-                    un-checked-children="停用"
-                    @change="checked => toggleEnabled(record, checked)"
-                  />
+                  <div v-else-if="column.key === 'enabled'" class="entry-status-cell">
+                    <a-switch
+                      :checked="Boolean(record.enabled)"
+                      :disabled="writing || loadingEntries"
+                      checked-children="启用"
+                      un-checked-children="停用"
+                      @change="checked => toggleEnabled(record, checked)"
+                    />
+                    <template v-if="isEntryExpired(record)">
+                      <a-tag color="orange" class="expired-tag" data-testid="entry-expired-tag">已过期（不生效）</a-tag>
+                      <span class="expired-hint">已超期，当前不会放行</span>
+                    </template>
+                  </div>
                   <span v-else-if="column.key === 'expiresAt'">{{ formatDateTime(record.expiresAt) }}</span>
                   <span v-else-if="column.key === 'createdAt'" class="time-cell">{{ formatDateTime(record.createdAt) }}</span>
                   <template v-else-if="column.key === 'action'">
@@ -409,7 +414,7 @@ export default {
       { title: '脱敏值', dataIndex: 'valueMasked', key: 'valueMasked', width: 180 },
       { title: '匹配方式', dataIndex: 'matchType', key: 'matchType', width: 110 },
       { title: '放行原因', dataIndex: 'reason', key: 'reason', width: 220 },
-      { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
+      { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 190 },
       { title: '过期时间', dataIndex: 'expiresAt', key: 'expiresAt', width: 175 },
       { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 175 },
       { title: '操作', key: 'action', width: 110 },
@@ -435,6 +440,13 @@ export default {
     function matchTypeLabel(value) {
       const normalized = String(value || '').trim().toLowerCase()
       return MATCH_TYPE_LABELS[normalized] || value || '-'
+    }
+    function isEntryExpired(record) {
+      if (!record || typeof record !== 'object') return false
+      if (record.expired === true) return true
+      if (!record.expiresAt) return false
+      const timestamp = Date.parse(record.expiresAt)
+      return Number.isFinite(timestamp) && timestamp <= Date.now()
     }
     function formatDateTime(value) {
       if (!value) return '永久'
@@ -640,7 +652,12 @@ export default {
           entryError.value = String(res?.data?.message || '').trim() || '更新白名单规则状态失败'
           return
         }
-        message.success(enabled ? '规则已启用（立即放行）' : '规则已停用（不再放行）')
+        const expired = res?.data?.expired === true || isEntryExpired(record)
+        if (enabled && expired) {
+          message.warning('规则已保存为启用，但已过期当前不会放行')
+        } else {
+          message.success(enabled ? '规则已启用（立即放行）' : '规则已停用（不再放行）')
+        }
         reloadAfter = true
       } catch (error) {
         if (owns()) {
@@ -828,7 +845,7 @@ export default {
       createVisible, entryFilters, draft, appliedEntryFilters, entryPagination,
       kindOptions, enabledOptions, matchTypeOptions, entryColumns,
       entryScopeDescription, entryEmptyText,
-      kindLabel, matchTypeLabel, formatDateTime,
+      kindLabel, matchTypeLabel, isEntryExpired, formatDateTime,
       setEntryFilter, setDraft, loadEntries, reloadEntries, resetEntryFilters, onEntryTableChange,
       openCreate, closeCreate, submitCreate, toggleEnabled, confirmDelete,
       // 删除弹窗
@@ -853,6 +870,9 @@ export default {
 .filter-error { margin: 0 0 16px; color: var(--console-danger, #c13e41); font-size: 13px; }
 .field-hint { margin: 6px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.6; }
 .delete-hint { margin: 0 0 16px; color: var(--console-text); font-size: 13px; line-height: 1.7; }
+.entry-status-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.expired-tag { margin-inline-end: 0; }
+.expired-hint { color: var(--console-muted); font-size: 12px; line-height: 1.4; }
 .exempt-form { max-width: 720px; }
 .masked-cell, .time-cell { font-variant-numeric: tabular-nums; }
 .reason-cell { overflow-wrap: anywhere; }

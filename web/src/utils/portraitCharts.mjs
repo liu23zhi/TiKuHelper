@@ -118,6 +118,7 @@ export function buildPortraitCharts(portrait) {
     regions: { ...regions, title: '区域分布' },
     billingTypes: { ...billingTypes, title: '消费类型分布' },
     daily: buildPortraitSeries(data.daily, { labelKey: 'date' }),
+    monthly: buildPortraitSeries(data.monthly, { labelKey: 'date' }),
     tickets: buildPortraitSeries(data.tickets),
     registerSources: buildPortraitSeries(data.registerSources, { label: portraitRegisterSourceLabel }),
     registerRegions: buildPortraitSeries(data.registerRegions),
@@ -265,4 +266,48 @@ export function buildPortraitUserOption(user) {
     label: name ? `${name}（#${id}）` : `#${id}`,
     username: String(user.username || ''),
   }
+}
+
+/** 仅在全站整体画像视角有意义的指标卡键集合。 */
+export const PORTRAIT_OVERALL_ONLY_TILE_KEYS = new Set(['userCount', 'activeUserCount'])
+
+/**
+ * formatPortraitTimestamp：将后端时间格式化为北京时间，显式拦截无效日期与 Go 零值时间（<= 1970 年）。
+ */
+export function formatPortraitTimestamp(value, fallback = '未记录') {
+  if (value === null || value === undefined || value === '') return fallback
+  const date = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() <= 1970) return fallback
+  return date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+}
+
+/**
+ * formatPortraitBytes：把字节数格式化为可读容量单位。
+ */
+export function formatPortraitBytes(bytes) {
+  const num = Number(bytes)
+  if (!Number.isFinite(num) || num < 0) return '—'
+  if (num < 1024) return `${Math.round(num)} B`
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`
+  if (num < 1024 * 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(2)} MB`
+  return `${(num / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+const PORTRAIT_USER_STATUS_META = {
+  enabled: { text: '正常', color: 'green' },
+  disabled: { text: '已禁用', color: 'default' },
+  banned: { text: '已封禁', color: 'red' },
+  closure_pending: { text: '注销冷静期', color: 'orange' },
+}
+
+export function portraitUserStatusMeta(status) {
+  const key = String(status ?? '').trim().toLowerCase()
+  return PORTRAIT_USER_STATUS_META[key] || { text: key || '未知', color: 'default' }
+}
+
+export function portraitArchivedReasonText(reason) {
+  const key = String(reason ?? '').trim().toLowerCase()
+  if (key === 'admin_delete') return '管理员删除'
+  if (key === 'user_closure') return '用户注销'
+  return String(reason ?? '').trim() || '未记录'
 }

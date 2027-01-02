@@ -29,10 +29,16 @@
               {{ userSummary.role === 'admin' ? '管理员' : '普通用户' }}
             </a-tag>
             <a-tag :color="userStatusColor(userSummary)">{{ userStatusText(userSummary) }}</a-tag>
+            <a-tag v-if="userSummary.banned && userSummary.status !== 'banned'" color="red">已封禁</a-tag>
             <a-tag v-if="userSummary.archived" color="orange">已归档</a-tag>
           </div>
           <p v-if="userSummary.banned" class="inspector-ban-note">
-            封禁原因：{{ userSummary.banReason || '未填写' }} · 到期：{{ userSummary.banExpiresAt ? formatTime(userSummary.banExpiresAt) : '永久' }}
+            <template v-if="userSummary.banSource === 'legacy_status'">
+              封禁来源：历史账号状态（users.status = banned，无封禁记录明细）
+            </template>
+            <template v-else>
+              封禁原因：{{ userSummary.banReason || '未填写' }} · 到期：{{ userSummary.banExpiresAt ? formatTime(userSummary.banExpiresAt) : '永久' }}
+            </template>
           </p>
           <p v-if="userSummary.archived" class="inspector-ban-note">
             归档原因：{{ archivedReasonText(userSummary.archivedReason) }} · 归档时间：{{ formatTime(userSummary.archivedAt) }}
@@ -48,7 +54,7 @@
           <div class="inspector-kpi-card">
             <span class="inspector-kpi-card__label">等级与设备</span>
             <strong class="inspector-kpi-card__value">{{ userSummary.levelName || '无等级' }}</strong>
-            <span class="inspector-kpi-card__sub">在线设备 {{ userSummary.activeDeviceCount }} / {{ userSummary.deviceLimit > 0 ? userSummary.deviceLimit : '不限' }}（历史 {{ userSummary.totalDeviceCount }}）</span>
+            <span class="inspector-kpi-card__sub">在线设备 {{ userSummary.activeDeviceCount }} / {{ deviceLimitText(userSummary.deviceLimit) }}（历史 {{ userSummary.totalDeviceCount }}）</span>
           </div>
           <div class="inspector-kpi-card">
             <span class="inspector-kpi-card__label">业务概览</span>
@@ -236,7 +242,7 @@
           <article v-for="row in deviceRows" :key="row.id" class="inspector-item-card">
             <div class="inspector-item-card__head">
               <UserEntityLink :user-id="row.userId" :username="row.username" />
-              <a-tag :color="row.banned ? 'red' : row.status === 'active' ? 'green' : 'default'">{{ row.banned ? '已拉黑' : row.status === 'active' ? '使用中' : '已移除' }}</a-tag>
+              <a-tag :color="deviceStatusColor(row)">{{ deviceStatusText(row) }}</a-tag>
             </div>
             <div class="inspector-item-card__meta">
               <span>设备名：{{ row.deviceLabel || '—' }}</span>
@@ -264,9 +270,14 @@
             <UserEntityLink :user-id="orderRow.userId" :username="orderRow.username" />
           </a-descriptions-item>
           <a-descriptions-item label="实付金额">¥ {{ formatMoney(orderRow.amount) }}</a-descriptions-item>
-          <a-descriptions-item label="支付方式">{{ orderRow.paymentMethodName || orderRow.paymentProvider || '—' }}</a-descriptions-item>
-          <a-descriptions-item label="订单状态">{{ orderRow.status || '—' }}</a-descriptions-item>
-          <a-descriptions-item label="第三方单号"><code>{{ orderRow.tradeNo || '—' }}</code></a-descriptions-item>
+          <a-descriptions-item label="支付方式">{{ orderRow.paymentMethodNameSnapshot || orderRow.paymentMethodName || orderRow.paymentProvider || '—' }}</a-descriptions-item>
+          <a-descriptions-item label="订单状态">
+            <a-space size="small" wrap>
+              <a-tag :color="orderStatusColor(orderRow.status)">{{ orderStatusText(orderRow.status) }}</a-tag>
+              <a-tag v-if="orderRow.settlementNeedsReview" color="orange">历史入账待核对</a-tag>
+            </a-space>
+          </a-descriptions-item>
+          <a-descriptions-item label="第三方单号"><code>{{ orderRow.thirdPartyOrderNo || orderRow.tradeNo || '—' }}</code></a-descriptions-item>
           <a-descriptions-item label="创建时间">{{ formatTime(orderRow.createdAt) }}</a-descriptions-item>
           <a-descriptions-item label="支付时间">{{ formatTime(orderRow.paidAt) }}</a-descriptions-item>
         </a-descriptions>
@@ -306,7 +317,9 @@ import {
 import CopyableIdentifier from '@/components/CopyableIdentifier.vue'
 import UserEntityLink from '@/components/UserEntityLink.vue'
 
-const QUESTION_TYPES = { 0: '单选题', 1: '多选题', 2: '填空题', 3: '判断题', 4: '简答题' }
+const QUESTION_TYPES = { '-4': '大作业', 0: '单选题', 1: '多选题', 2: '填空题', 3: '判断题', 4: '简答题', 15: '阅读理解' }
+const ORDER_STATUS_LABELS = { paid: '已支付', pending: '待支付', awaiting_callback: '已核对，待回调', refunded: '已退款', closed: '已关闭' }
+const ORDER_STATUS_COLORS = { paid: 'green', pending: 'gold', awaiting_callback: 'blue', refunded: 'blue', closed: 'default' }
 
 export default defineComponent({
   name: 'AdminEntityInspectorHost',
@@ -468,8 +481,27 @@ export default defineComponent({
     const formatMoney = value => formatMoneyValue(Number(value || 0))
     const userStatusText = u => ({ enabled: '启用', disabled: '禁用', banned: '已封禁', closure_pending: '注销冷静期' })[u?.status] || u?.status || '—'
     const userStatusColor = u => ({ enabled: 'green', disabled: 'default', banned: 'red', closure_pending: 'orange' })[u?.status] || 'default'
+    const deviceLimitText = limit => {
+      const n = Number(limit)
+      if (Number.isFinite(n) && n < 0) return '已禁用设备绑定'
+      if (Number.isFinite(n) && n > 0) return String(n)
+      return '不限'
+    }
+    const deviceStatusText = row => {
+      if (row?.banned) return '已拉黑'
+      if (row?.accountBlocked) return '已拉黑（仅此账号）'
+      if (row?.status === 'active') return '使用中'
+      return '已移除'
+    }
+    const deviceStatusColor = row => {
+      if (row?.banned || row?.accountBlocked) return 'red'
+      if (row?.status === 'active') return 'green'
+      return 'default'
+    }
+    const orderStatusText = status => ORDER_STATUS_LABELS[String(status || '').trim().toLowerCase()] || status || '—'
+    const orderStatusColor = status => ORDER_STATUS_COLORS[String(status || '').trim().toLowerCase()] || 'default'
     const archivedReasonText = reason => ({ admin_delete: '管理员删除', user_closure: '用户注销' })[reason] || reason || '—'
-    const questionTypeLabel = type => QUESTION_TYPES[Number(type)] || `类型 ${type}`
+    const questionTypeLabel = type => QUESTION_TYPES[String(type ?? '')] || QUESTION_TYPES[Number(type)] || `类型 ${type}`
 
     const navigate = (path, query) => {
       closeEntityInspector()
@@ -481,7 +513,7 @@ export default defineComponent({
       drawerTitle, drawerWidth,
       userSummary, traceBills, traceLogs, questionDetail, billingRecord, billingDetailModel, deviceRows, orderRow,
       parsedQuestionOptions, parsedQuestionAnswer,
-      formatTime, formatMoney, userStatusText, userStatusColor, archivedReasonText, questionTypeLabel,
+      formatTime, formatMoney, userStatusText, userStatusColor, deviceLimitText, deviceStatusText, deviceStatusColor, orderStatusText, orderStatusColor, archivedReasonText, questionTypeLabel,
       buildRegisterSourceLabel, buildLogModuleLabel,
       buildBillingRecordTypeText, buildBillingRecordAmountText, buildBillingRecordListSubjectText,
       buildBillingRecordSourceText, buildBillingRecordModeText,

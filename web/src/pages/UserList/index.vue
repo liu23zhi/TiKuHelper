@@ -256,6 +256,55 @@
       :confirm-loading="submitLoading"
     >
       <EffectiveLedgerEditor v-if="visible && isEditing && canManageUsers" :key="formState.id" :user-id="formState.id" />
+      <section
+        v-if="isEditing && (editingRawStatus !== 'enabled' || isEditingBanned)"
+        data-user-edit-status-banner
+        class="page-alert editor-status-banner"
+        role="status"
+      >
+        <a-alert :type="isEditingBanned || editingRawStatus === 'disabled' ? 'warning' : 'info'" show-icon>
+          <template #message>
+            <a-space size="small" wrap>
+              <span>当前账号状态：</span>
+              <a-tag :color="editingRawStatus === 'enabled' ? 'green' : editingRawStatus === 'closure_pending' ? 'orange' : 'red'">
+                {{ statusText(editingRawStatus) }}
+              </a-tag>
+              <a-tag v-if="isEditingBanned && editingRawStatus !== 'banned'" color="red">已封禁</a-tag>
+            </a-space>
+          </template>
+          <template #description>
+            <div class="editor-status-banner__body">
+              <div v-if="banStateLoading">正在读取当前封禁明细…</div>
+              <div v-else-if="currentBanActive && currentBanDetail">
+                封禁来源：{{ currentBanDetail.source === 'system' || currentBanDetail.reason === '历史禁用账号迁移' ? '系统/历史迁移记录' : '封禁记录' }}；
+                原因：{{ currentBanDetail.reason || '未填写' }}；
+                到期时间：{{ currentBanDetail.expiresAt ? formatDateTime(currentBanDetail.expiresAt) : '永久' }}。
+              </div>
+              <div v-else-if="editingEffectiveBanned">
+                封禁来源：历史账号状态（users.status = banned，无封禁记录明细）。可直接在下方点击「解除封禁」将账号恢复为正常。
+              </div>
+              <div v-if="editingRawStatus === 'disabled'" class="editor-status-banner__disabled-row">
+                <span>
+                  <template v-if="currentBanDetail && currentBanDetail.reason === '历史禁用账号迁移'">
+                    该账号带有历史禁用迁移封禁记录：点击下方「解除封禁」会自动同步恢复为启用，也可直接重新启用账号。
+                  </template>
+                  <template v-else>
+                    该账号当前为禁用状态，仅保存资料或解除非迁移封禁不会自动重新启用。
+                  </template>
+                </span>
+                <a-button
+                  size="small"
+                  type="primary"
+                  data-action="reenable-disabled-user"
+                  :loading="reenablingAccount"
+                  :disabled="submitLoading || submittingBan"
+                  @click="confirmReEnableDisabledUser"
+                >重新启用账号</a-button>
+              </div>
+            </div>
+          </template>
+        </a-alert>
+      </section>
       <section v-if="hasUnsubmittedSavedEdit" data-user-edit-saved-draft class="page-alert" role="status">
         <a-alert type="info" show-icon message="提交的用户资料已保存，当前修改尚未提交。" />
       </section>
@@ -294,7 +343,11 @@
           />
           <div class="form-hint">
             <template v-if="!isEditing">新增用户时不可封禁：先创建账号，再在编辑里封禁。</template>
-            <template v-else-if="formState.banMode === 'none'">当前不封禁。保存资料不会改变封禁状态。</template>
+            <template v-else-if="formState.banMode === 'none'">
+              <template v-if="isEditingBanned">当前账号处于封禁中。保持此项并保存资料不会改变封禁状态；如需解封请点击下方「解除封禁」。</template>
+              <template v-else-if="editingRawStatus === 'disabled'">当前未命中封禁，但账号处于禁用状态。保存资料不会改变启用/禁用状态。</template>
+              <template v-else>当前未封禁。保存资料不会改变封禁状态。</template>
+            </template>
             <template v-else>封禁与资料修改分开提交：保存资料不会自动封禁，需点下方「应用封禁」。</template>
           </div>
         </a-form-item>
@@ -348,14 +401,17 @@
             </a-space>
           </a-form-item>
         </template>
-        <a-form-item v-if="isEditing && formState.banMode === 'none' && currentBanActive" label="解除封禁" :html-for="fieldId('editor-unban-reason')">
+        <a-form-item v-if="isEditing && formState.banMode === 'none' && isEditingBanned" label="解除封禁" :html-for="fieldId('editor-unban-reason')">
           <a-input
             :id="fieldId('editor-unban-reason')"
             v-model:value="formState.unbanReason"
             :disabled="submittingBan"
             placeholder="解封原因（可选，仅记日志）"
           />
-          <div class="form-hint">该账号当前处于封禁中。解封是软撤销：封禁记录会保留。</div>
+          <div class="form-hint">
+            <template v-if="currentBanActive">该账号当前处于封禁中。解封是软撤销：封禁记录会保留。</template>
+            <template v-else>该账号当前处于历史封禁状态（无封禁记录明细）。点击解除封禁可将账号状态复位为正常。</template>
+          </div>
           <a-button danger :loading="submittingBan" @click="applyUnban">解除封禁</a-button>
         </a-form-item>
         <a-form-item v-if="isEditing" label="当前余额" :html-for="fieldId('editor-current-balance')">
@@ -548,7 +604,7 @@
     <a-modal
       v-model:open="userPortraitVisible"
       :title="userPortraitTitle"
-      :width="900"
+      :width="1100"
       :body-style="{ maxHeight: '70vh', overflowY: 'auto' }"
       :footer="null"
       @cancel="closeUserPortrait"
@@ -890,7 +946,7 @@ function createUserListState() {
       if (dialog === 'editor') {
         editorLease = {}; balanceLease = {}; clearUsernameError(); retireEditDraft(); createDraftLease = {}; clearSavedEditSnapshot(); owner.invalidateWechatFlow()
         banStateVersion += 1; banActionVersion += 1
-        submittingBan.value = false; currentBanActive.value = false; banReasonError.value = ''; banFeedback.value = ''
+        submittingBan.value = false; currentBanActive.value = false; currentBanDetail.value = null; banStateLoading.value = false; editingRawStatus.value = 'enabled'; editingEffectiveBanned.value = false; reenablingAccount.value = false; banReasonError.value = ''; banFeedback.value = ''
       }
       if (dialog === 'balance') balanceLease = {}
       if (dialog === 'password') { passwordLease = {}; retirePasswordDraft(); clearSavedPasswordSnapshot() }
@@ -1003,6 +1059,11 @@ const banFeedback = ref('')
 // 它读的是封禁表（getUserBans?userId=X&active=true），不是 users.status ——
 // 用户诉求要的是「封禁」语义，而 status 只有一个布尔态、说不出到期时间。
 const currentBanActive = ref(false)
+const currentBanDetail = shallowRef(null)
+const banStateLoading = ref(false)
+const editingRawStatus = ref('enabled')
+const editingEffectiveBanned = ref(false)
+const reenablingAccount = ref(false)
 let banStateVersion = 0
 let banActionVersion = 0
 const passwordConfirmationPending = ref(false)
@@ -1398,7 +1459,7 @@ function resetWechatResolveState() {
     owner.invalidateWechatFlow()
     resetWechatResolveState()
   }, { flush: 'sync' })
-  return { owner, usernameError, usernameInput, clearUsernameError, showUsernameError, savedEditSnapshot, hasUnsubmittedSavedEdit, clearSavedEditSnapshot, editFailure, editFailureAction, editFailureContextKey, clearEditFailure, retireEditDraft, captureEditDraftOwner, captureCreateDraftOwner, showEditFailure, isCurrentEditFailure, passwordFailure, passwordFailureContextKey, clearPasswordFailure, capturePasswordDraftOwner, showPasswordFailure, isCurrentPasswordFailure, hasUnsubmittedSavedPassword, capturePasswordSnapshot, rememberSavedPasswordSnapshot, clearSavedPasswordSnapshot, balanceFailure, balanceFailureContextKey, balanceFailureMessage, balanceReconciling, balanceReconcileFailure, balanceReconciliation, clearBalanceFailure, retireBalanceDraft, captureBalanceDialogOwner, captureBalanceDraftOwner, showBalanceFailure, isCurrentBalanceFailure, isCurrentBalanceReconcileFailure, actionContextKey, listFailure, listFailureContextKey, clearListFailure, deleteFailure, deleteFailureContextKey, clearDeleteFailure, showDeleteFailure, isCurrentDeleteFailure, clearLocations, clearPrincipalState, dataSource, phoneLocations, ipLocations, formatValueWithLocation, mergeLocations, enrichColumns, filters, keywordInput, pagination, visible, submitLoading, submittingBan, banReasonError, banFeedback, currentBanActive, nextBanStateVersion: () => ++banStateVersion, getBanStateVersion: () => banStateVersion, nextBanActionVersion: () => ++banActionVersion, getBanActionVersion: () => banActionVersion, passwordConfirmationPending, balanceVisible, balanceSubmitting, balanceForm, isEditing, resetPasswordVisible, resetPasswordLoading, wechatFailure, wechatFailureContextKey, wechatFailureMessage, clearWechatFailure, captureWechatFailureOwner, showWechatFailure, isCurrentWechatFailure, wechatScanVisible, wechatScanLoading, wechatScanQrCodeImageData, wechatScanLoginToken, wechatScanStatusText, wechatCodeVisible, wechatCode, wechatCodeLoading, systemNewUserBonusAmount, wechatScanTimer, wechatScanState, formState, resetPasswordForm, tabLoading, userTableColumnWidths, userTableScrollX, stopWechatScanTimer, resetWechatResolveState,
+  return { owner, usernameError, usernameInput, clearUsernameError, showUsernameError, savedEditSnapshot, hasUnsubmittedSavedEdit, clearSavedEditSnapshot, editFailure, editFailureAction, editFailureContextKey, clearEditFailure, retireEditDraft, captureEditDraftOwner, captureCreateDraftOwner, showEditFailure, isCurrentEditFailure, passwordFailure, passwordFailureContextKey, clearPasswordFailure, capturePasswordDraftOwner, showPasswordFailure, isCurrentPasswordFailure, hasUnsubmittedSavedPassword, capturePasswordSnapshot, rememberSavedPasswordSnapshot, clearSavedPasswordSnapshot, balanceFailure, balanceFailureContextKey, balanceFailureMessage, balanceReconciling, balanceReconcileFailure, balanceReconciliation, clearBalanceFailure, retireBalanceDraft, captureBalanceDialogOwner, captureBalanceDraftOwner, showBalanceFailure, isCurrentBalanceFailure, isCurrentBalanceReconcileFailure, actionContextKey, listFailure, listFailureContextKey, clearListFailure, deleteFailure, deleteFailureContextKey, clearDeleteFailure, showDeleteFailure, isCurrentDeleteFailure, clearLocations, clearPrincipalState, dataSource, phoneLocations, ipLocations, formatValueWithLocation, mergeLocations, enrichColumns, filters, keywordInput, pagination, visible, submitLoading, submittingBan, banReasonError, banFeedback, currentBanActive, currentBanDetail, banStateLoading, editingRawStatus, editingEffectiveBanned, reenablingAccount, nextBanStateVersion: () => ++banStateVersion, getBanStateVersion: () => banStateVersion, nextBanActionVersion: () => ++banActionVersion, getBanActionVersion: () => banActionVersion, passwordConfirmationPending, balanceVisible, balanceSubmitting, balanceForm, isEditing, resetPasswordVisible, resetPasswordLoading, wechatFailure, wechatFailureContextKey, wechatFailureMessage, clearWechatFailure, captureWechatFailureOwner, showWechatFailure, isCurrentWechatFailure, wechatScanVisible, wechatScanLoading, wechatScanQrCodeImageData, wechatScanLoginToken, wechatScanStatusText, wechatCodeVisible, wechatCode, wechatCodeLoading, systemNewUserBonusAmount, wechatScanTimer, wechatScanState, formState, resetPasswordForm, tabLoading, userTableColumnWidths, userTableScrollX, stopWechatScanTimer, resetWechatResolveState,
     // 绑定历史弹窗（需求 5a）：状态挂在同一个 context 上，方法才能通过
     // this.userListContext 取到 ref；放在模块顶层的作用域对 methods 不可见。
     bindingsVisible, bindingsModalKey, bindingsLoading, bindingsRows, bindingsTarget,
@@ -1431,7 +1492,7 @@ export default defineComponent({
       userListKeywordEpoch = getCurrentUserLogoutEpoch()
     }
     const userListContext = markRaw(createUserListState())
-    const { dataSource, pagination, isEditing, formState, resetPasswordForm, visible, resetPasswordVisible, phoneLocations, ipLocations, formatValueWithLocation, tabLoading, filters, keywordInput, submitLoading, submittingBan, banReasonError, banFeedback, currentBanActive, balanceVisible, balanceSubmitting, balanceForm, resetPasswordLoading, wechatScanVisible, wechatScanLoading, wechatScanQrCodeImageData, wechatScanLoginToken, wechatScanStatusText, wechatCodeVisible, wechatCode, wechatCodeLoading, systemNewUserBonusAmount, userTableColumnWidths,
+    const { dataSource, pagination, isEditing, formState, resetPasswordForm, visible, resetPasswordVisible, phoneLocations, ipLocations, formatValueWithLocation, tabLoading, filters, keywordInput, submitLoading, submittingBan, banReasonError, banFeedback, currentBanActive, currentBanDetail, banStateLoading, editingRawStatus, editingEffectiveBanned, reenablingAccount, balanceVisible, balanceSubmitting, balanceForm, resetPasswordLoading, wechatScanVisible, wechatScanLoading, wechatScanQrCodeImageData, wechatScanLoginToken, wechatScanStatusText, wechatCodeVisible, wechatCode, wechatCodeLoading, systemNewUserBonusAmount, userTableColumnWidths,
       deviceVisible, deviceLoading, deviceRows, deviceTarget, deviceTitle, deviceFailure, deviceFailureContext, isCurrentDeviceFailure,
       deviceColumns,
       userPortraitVisible, userPortraitLoading, userPortrait, userPortraitTarget, userPortraitTitle, userPortraitFailure, userPortraitFailureContext, isCurrentUserPortraitFailure, userPortraitTiles, userPortraitBreakdowns,
@@ -1599,11 +1660,12 @@ export default defineComponent({
     //
     // 三个模式与用户诉求一一对应：正常 / 临时封禁（含预设与时按时长自定义）/ 永久封禁。
     // 「正常」与「解除封禁」是两件事：前者只是不改封禁状态，后者会真的撤销封禁记录。
-    const banModeOptions = [
-      { label: '不封禁（正常）', value: 'none' },
+    const banModeOptions = computed(() => [
+      { label: isEditing.value ? '保持当前封禁状态不变' : '不封禁（正常）', value: 'none' },
       { label: '临时封禁', value: 'temporary' },
       { label: '永久封禁', value: 'permanent' },
-    ]
+    ])
+    const isEditingBanned = computed(() => currentBanActive.value || editingEffectiveBanned.value)
     const banDurationPresetOptions = [
       { label: '1 小时', value: '1h' },
       { label: '1 天', value: '1d' },
@@ -1659,22 +1721,35 @@ export default defineComponent({
     // 而这个控件要展示的正是「当前是哪种封禁」。
     async function loadCurrentBanState(userId) {
       currentBanActive.value = false
+      currentBanDetail.value = null
       const id = Number(userId)
-      if (!Number.isInteger(id) || id <= 0) return
+      if (!Number.isInteger(id) || id <= 0) {
+        banStateLoading.value = false
+        return
+      }
       const editorOwner = userListContext.owner.capture('editor')
       const version = userListContext.nextBanStateVersion()
       const isCurrent = () => editorOwner.isAlive() && version === userListContext.getBanStateVersion()
         && visible.value && isEditing.value && Number(formState.value?.id) === id
+      banStateLoading.value = true
       try {
         const res = await getUserBans({ userId: id, active: 'true', page: 1, pageSize: 1 })
         if (!isCurrent()) return
         if (res?.status !== 200) return
         const rows = res?.data?.data
-        currentBanActive.value = Array.isArray(rows) && rows.length > 0
+        const activeRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null
+        currentBanActive.value = Boolean(activeRow)
+        currentBanDetail.value = activeRow
+        if (activeRow) editingEffectiveBanned.value = true
       } catch {
-        // 读取失败不阻塞编辑：这只影响「是否显示解除封禁入口」，
-        // 而封禁本身仍可提交（服务端会自己校验）。
-        if (isCurrent()) currentBanActive.value = false
+        // 读取失败不阻塞编辑：这只影响「是否显示封禁记录明细」，
+        // 若列表已标记为封禁中仍可通过 editingEffectiveBanned 展示解封入口。
+        if (isCurrent()) {
+          currentBanActive.value = false
+          currentBanDetail.value = null
+        }
+      } finally {
+        if (isCurrent()) banStateLoading.value = false
       }
     }
 
@@ -1723,6 +1798,8 @@ export default defineComponent({
         banFeedback.value = '封禁已生效。'
         formState.value.banMode = 'none'
         formState.value.banReason = ''
+        editingEffectiveBanned.value = true
+        if (editingRawStatus.value === 'enabled') editingRawStatus.value = 'banned'
         await loadCurrentBanState(userId)
         if (!isCurrent()) return
         requestListRefresh()
@@ -1746,6 +1823,9 @@ export default defineComponent({
       const isCurrent = () => editorOwner.isAlive() && version === userListContext.getBanActionVersion()
         && visible.value && isEditing.value && Number(formState.value?.id) === userId
       if (!isCurrent()) return
+      const wasLegacyMigratedDisabled = editingRawStatus.value === 'disabled'
+        && currentBanDetail.value?.reason === '历史禁用账号迁移'
+        && (currentBanDetail.value?.source === 'system' || Number(currentBanDetail.value?.bannedBy ?? 0) === 0)
       submittingBan.value = true
       banFeedback.value = ''
       try {
@@ -1755,9 +1835,16 @@ export default defineComponent({
           message.error(String(res?.data?.message || '').trim() || '解封失败')
           return
         }
-        message.success('已解除该账号的封禁（记录已保留）')
+        message.success(wasLegacyMigratedDisabled ? '已解除该账号封禁并恢复为启用状态' : '已解除该账号的封禁（记录已保留）')
         banFeedback.value = '封禁已解除。'
         formState.value.unbanReason = ''
+        editingEffectiveBanned.value = false
+        currentBanActive.value = false
+        currentBanDetail.value = null
+        if (editingRawStatus.value === 'banned' || wasLegacyMigratedDisabled) {
+          editingRawStatus.value = 'enabled'
+          formState.value.status = 'enabled'
+        }
         await loadCurrentBanState(userId)
         if (!isCurrent()) return
         requestListRefresh()
@@ -1766,6 +1853,46 @@ export default defineComponent({
       } finally {
         if (isCurrent()) submittingBan.value = false
       }
+    }
+
+    async function reEnableDisabledUser() {
+      if (reenablingAccount.value) return
+      const userId = Number(formState.value?.id)
+      if (!Number.isInteger(userId) || userId <= 0) return
+      const editorOwner = userListContext.owner.capture('editor')
+      const version = userListContext.nextBanActionVersion()
+      const isCurrent = () => editorOwner.isAlive() && version === userListContext.getBanActionVersion()
+        && visible.value && isEditing.value && Number(formState.value?.id) === userId
+      if (!isCurrent()) return
+      reenablingAccount.value = true
+      try {
+        const res = await updateUser({ id: userId, status: 'enabled' })
+        if (!isCurrent()) return
+        if (res?.status !== 200) {
+          message.error(String(res?.data?.message || '').trim() || '重新启用账号失败')
+          return
+        }
+        editingRawStatus.value = isEditingBanned.value ? 'banned' : 'enabled'
+        formState.value.status = 'enabled'
+        message.success('已重新启用该账号')
+        requestListRefresh()
+      } catch (error) {
+        if (isCurrent()) message.error(String(error?.response?.data?.message || '').trim() || '重新启用账号失败')
+      } finally {
+        if (isCurrent()) reenablingAccount.value = false
+      }
+    }
+
+    function confirmReEnableDisabledUser() {
+      if (reenablingAccount.value || submitLoading.value || submittingBan.value) return
+      const username = String(formState.value?.username || `#${formState.value?.id || ''}`).trim()
+      Modal.confirm({
+        title: '确认重新启用该账号？',
+        content: `将把账号「${username}」的状态从禁用恢复为启用（仅修改启用/禁用状态，不影响既有资料与封禁记录）。`,
+        okText: '确认启用',
+        cancelText: '取消',
+        onOk: () => reEnableDisabledUser(),
+      })
     }
     const canManageUsers = computed(() => Boolean(currentUserIdentity(currentUser.value)) && isAdminUser(currentUser.value))
     const principalScope = computed(() => {
@@ -2034,8 +2161,16 @@ export default defineComponent({
       banReasonError,
       banFeedback,
       currentBanActive,
+      currentBanDetail,
+      banStateLoading,
+      editingRawStatus,
+      editingEffectiveBanned,
+      isEditingBanned,
+      reenablingAccount,
       applyBan,
       applyUnban,
+      confirmReEnableDisabledUser,
+      reEnableDisabledUser,
       loadCurrentBanState,
       roleOptions: [
         { label: '普通用户', value: 'user' },
@@ -2362,6 +2497,12 @@ export default defineComponent({
       if (!owner.isAlive()) return
 
       this.resetFormState()
+      this.userListContext.editingRawStatus.value = 'enabled'
+      this.userListContext.editingEffectiveBanned.value = false
+      this.userListContext.currentBanActive.value = false
+      this.userListContext.currentBanDetail.value = null
+      this.userListContext.banStateLoading.value = false
+      this.userListContext.reenablingAccount.value = false
       this.userListContext.formState.value.giftAmount = this.userListContext.systemNewUserBonusAmount.value
       this.userListContext.isEditing.value = false
       this.userListContext.visible.value = true
@@ -2377,6 +2518,10 @@ export default defineComponent({
 
       this.userListContext.resetWechatResolveState()
       this.userListContext.isEditing.value = true
+      const rawStatus = String(record.status || 'enabled').trim().toLowerCase() || 'enabled'
+      this.userListContext.editingRawStatus.value = rawStatus
+      this.userListContext.editingEffectiveBanned.value = record.banned === true || rawStatus === 'banned'
+      this.userListContext.currentBanDetail.value = null
       this.userListContext.formState.value = {
         id: record.id,
         username: record.username || '',
@@ -3439,6 +3584,21 @@ export default defineComponent({
   font-size: 12px;
   line-height: 1.6;
   color: var(--console-muted, #62766e);
+}
+
+.editor-status-banner__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.editor-status-banner__disabled-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 @media (max-width: 640px) {

@@ -290,12 +290,29 @@ type WhitelistEntryListQuery struct {
 	Keyword string
 }
 
+// WhitelistEntryListItem 是白名单规则的列表与状态变更响应项：
+// 补充服务端派生生效态，避免已过期但 enabled=true 的规则被前端误报为「立即放行」。
+type WhitelistEntryListItem struct {
+	entity.WhitelistEntry
+	Expired         bool `json:"expired"`
+	EffectiveActive bool `json:"effectiveActive"`
+}
+
+func buildWhitelistEntryListItem(entry entity.WhitelistEntry, now time.Time) WhitelistEntryListItem {
+	expired := entry.ExpiresAt != nil && !entry.ExpiresAt.After(now)
+	return WhitelistEntryListItem{
+		WhitelistEntry:  entry,
+		Expired:         expired,
+		EffectiveActive: entry.Enabled && !expired,
+	}
+}
+
 // WhitelistEntryListResult 是列表结果（data / total / page / pageSize）。
 type WhitelistEntryListResult struct {
-	Data     []entity.WhitelistEntry `json:"data"`
-	Total    int64                   `json:"total"`
-	Page     int                     `json:"page"`
-	PageSize int                     `json:"pageSize"`
+	Data     []WhitelistEntryListItem `json:"data"`
+	Total    int64                    `json:"total"`
+	Page     int                      `json:"page"`
+	PageSize int                      `json:"pageSize"`
 }
 
 // ListWhitelistEntriesWithDB 返回白名单规则列表（分页 + 筛选）。
@@ -314,17 +331,23 @@ func ListWhitelistEntriesWithDB(db *gorm.DB, query WhitelistEntryListQuery, page
 		return WhitelistEntryListResult{}, ErrInvalidWhitelistKind
 	}
 	page, pageSize = normalizeBlacklistPage(page, pageSize)
-	result := WhitelistEntryListResult{Data: []entity.WhitelistEntry{}, Page: page, PageSize: pageSize}
+	result := WhitelistEntryListResult{Data: []WhitelistEntryListItem{}, Page: page, PageSize: pageSize}
 	if !db.Migrator().HasTable(entity.TableNameWhitelistEntry) {
 		return result, nil
 	}
 
+	now := time.Now()
 	base := db.Session(&gorm.Session{NewDB: true}).Model(&entity.WhitelistEntry{})
 	if kind != "" {
 		base = base.Where("kind = ?", kind)
 	}
 	if query.Enabled != nil {
-		base = base.Where("enabled = ?", *query.Enabled)
+		if *query.Enabled {
+			// 「启用中」仅包含未过期的有效白名单，与放行缓存快照口径一致。
+			base = base.Where("enabled = ?", true).Where(activeDeviceBanExpirySQL(db, "expires_at"), now)
+		} else {
+			base = base.Where("enabled = ?", false)
+		}
 	}
 	// 关键词用 INSTR 子串匹配，不用 LIKE：SQLite 下 `LIKE ... ESCAPE` 会静默失效
 	// （GORM 把转义符渲染成双引号，而 SQLite 里双引号是标识符），输入 "_" 会匹配全部。
@@ -336,14 +359,16 @@ func ListWhitelistEntriesWithDB(db *gorm.DB, query WhitelistEntryListQuery, page
 	if err := base.Session(&gorm.Session{}).Count(&result.Total).Error; err != nil {
 		return WhitelistEntryListResult{}, fmt.Errorf("统计白名单规则失败：%w", err)
 	}
+	var rows []entity.WhitelistEntry
 	if err := base.Session(&gorm.Session{}).
 		Order("created_at desc").Order("id desc").
 		Limit(pageSize).Offset((page - 1) * pageSize).
-		Find(&result.Data).Error; err != nil {
+		Find(&rows).Error; err != nil {
 		return WhitelistEntryListResult{}, fmt.Errorf("查询白名单规则失败：%w", err)
 	}
-	if result.Data == nil {
-		result.Data = []entity.WhitelistEntry{}
+	result.Data = make([]WhitelistEntryListItem, 0, len(rows))
+	for _, row := range rows {
+		result.Data = append(result.Data, buildWhitelistEntryListItem(row, now))
 	}
 	return result, nil
 }
@@ -353,33 +378,33 @@ func ListWhitelistEntriesWithDB(db *gorm.DB, query WhitelistEntryListQuery, page
 // ⚠️ 必须用 `Update` 而不是 `Save`（default:true 的零值陷阱）：
 // `Save(&entity.WhitelistEntry{ID: id, Enabled: false})` 写库结果与调用方意图不一致。
 // 行不存在时返回 ErrWhitelistEntryNotFound（404）。
-func UpdateWhitelistEntryEnabledWithDB(db *gorm.DB, id int64, enabled bool) (entity.WhitelistEntry, error) {
+func UpdateWhitelistEntryEnabledWithDB(db *gorm.DB, id int64, enabled bool) (WhitelistEntryListItem, error) {
 	if db == nil {
-		return entity.WhitelistEntry{}, ErrBlacklistCacheNoDatabase
+		return WhitelistEntryListItem{}, ErrBlacklistCacheNoDatabase
 	}
 	if id <= 0 {
-		return entity.WhitelistEntry{}, ErrWhitelistEntryNotFound
+		return WhitelistEntryListItem{}, ErrWhitelistEntryNotFound
 	}
 	if !db.Migrator().HasTable(entity.TableNameWhitelistEntry) {
-		return entity.WhitelistEntry{}, ErrWhitelistEntryNotFound
+		return WhitelistEntryListItem{}, ErrWhitelistEntryNotFound
 	}
 	var entry entity.WhitelistEntry
 	if err := db.Session(&gorm.Session{NewDB: true}).Where("id = ?", id).Take(&entry).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return entity.WhitelistEntry{}, ErrWhitelistEntryNotFound
+			return WhitelistEntryListItem{}, ErrWhitelistEntryNotFound
 		}
-		return entity.WhitelistEntry{}, fmt.Errorf("读取白名单规则失败：%w", err)
+		return WhitelistEntryListItem{}, fmt.Errorf("读取白名单规则失败：%w", err)
 	}
 	if entry.Enabled == enabled {
 		// 幂等：已是目标状态时不写库（调用方仍会刷新缓存）。
-		return entry, nil
+		return buildWhitelistEntryListItem(entry, time.Now()), nil
 	}
 	if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.WhitelistEntry{}).
 		Where("id = ?", id).Update("enabled", enabled).Error; err != nil {
-		return entity.WhitelistEntry{}, fmt.Errorf("更新白名单规则状态失败：%w", err)
+		return WhitelistEntryListItem{}, fmt.Errorf("更新白名单规则状态失败：%w", err)
 	}
 	entry.Enabled = enabled
-	return entry, nil
+	return buildWhitelistEntryListItem(entry, time.Now()), nil
 }
 
 // DeleteWhitelistEntryWithDB 删除一条规则（硬删除）。

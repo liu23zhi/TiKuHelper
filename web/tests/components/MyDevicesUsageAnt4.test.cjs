@@ -430,3 +430,17 @@ test('reading quota does not disable settings and a late prior account response 
     for (const finish of pending) finish(0)
   }
 })
+
+test('blocked device with historical revokedReason does not render removal subtitle alongside blocked badge', async () => {
+  rows = [
+    { id: 21, deviceId: 'dev-blocked-with-history', status: 'blocked', blocked: true, blockId: 5, revokedReason: 'user_removed' },
+    { id: 22, deviceId: 'dev-removed-plain', status: 'removed', blocked: false, revokedReason: 'user_removed' },
+  ]
+  await mountSettings()
+  const tableRows = wrapper.findAll('tbody tr[data-row-key]')
+  assert.equal(tableRows.length, 2)
+  assert.ok(tableRows[0].text().includes('已拉黑'))
+  assert.equal(tableRows[0].text().includes('你自己移除的'), false, 'blocked row must hide stale removal reason subtitle')
+  assert.ok(tableRows[1].text().includes('已移除'))
+  assert.equal(tableRows[1].text().includes('你自己移除的'), true, 'removed row keeps its removal reason subtitle')
+})

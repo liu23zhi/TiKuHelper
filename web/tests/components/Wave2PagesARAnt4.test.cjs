@@ -482,13 +482,16 @@ test('Blacklist retire resets writing/loading flags and refreshPage reloads hits
   const { w } = await mountPage(Blacklist, { routePath: '/blacklist' })
   assert.equal(hitCalls, 0, 'entries tab mount should not read hits')
 
-  // Start a delete (writing=true) then switch admin: retire() must unlock writing/loading.
-  const delPromise = w.vm.confirmDelete({ id: 1, kind: 'ip', valueMasked: '1.2.3.4' })
+  // Start a delete via reason modal (writing=true) then switch admin: retire() must unlock writing/loading.
+  w.vm.confirmDelete({ id: 1, kind: 'ip', valueMasked: '1.2.3.4' })
+  w.vm.setDeleteReason('测试删除原因')
+  const delPromise = w.vm.submitDelete()
   await settle(2)
   assert.equal(w.vm.writing, true)
   user.setStoredCurrentUser(ADMIN_B)
   await settle()
   assert.equal(w.vm.writing, false)
+  assert.equal(w.vm.deleteVisible, false)
   assert.equal(w.vm.loadingEntries, false)
   assert.equal(w.vm.loadingHits, false)
   pendingDelete.resolve(ok({}))

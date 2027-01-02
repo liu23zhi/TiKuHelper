@@ -24,6 +24,21 @@
       class="page-alert"
       message="AI 搜索只在 use=ai 的请求模式下生效。账号余额必须大于 0；显式传入 url、key、model 时优先使用请求参数，未显式提供时才回退到这里的系统默认配置。"
     />
+    <a-alert
+      v-if="providerCallEnabled === false"
+      type="warning"
+      show-icon
+      class="page-alert"
+      data-ai-provider-call-disabled
+      message="「默认账号配置」已关闭 AI 搜索的「允许调用」总开关"
+      description="即使此处开启「是否启用」，所有 AI 搜题请求仍会被拦截。请前往「默认账号配置」开启 AI 搜索的「允许调用」开关。"
+    >
+      <template #action>
+        <a-button size="small" type="primary" ghost :onClick="aiEntry.bind(openSearchAccountConfigPage)">
+          前往默认账号配置
+        </a-button>
+      </template>
+    </a-alert>
 
     <a-alert
       v-if="!pricingKnown"
@@ -669,6 +684,7 @@ export default defineComponent({
     let refreshAIEntry = () => {}
 
     const priceRows = ref([])
+    const providerCallEnabled = ref(null)
     const priceLoading = ref(false)
     // Only the price GET lane owns these states; config and modal save leases stay independent.
     const { currentUser } = useCurrentUserDisplay()
@@ -961,6 +977,7 @@ export default defineComponent({
           nextForm.progressiveBillingConfig = cloneProgressiveBillingConfig(data.progressiveBillingConfig)
           savedCompressionOrder.value = [...nextForm.contextCompressionOrder]
           savedConfigSnapshot.value = JSON.stringify(nextForm)
+          providerCallEnabled.value = typeof data.providerCallEnabled === 'boolean' ? data.providerCallEnabled : null
           if (currentConfigSnapshot.value === expectedSnapshot) {
             Object.assign(formState, nextForm)
             if (billingEditorMode.value === 'json' && (!billingConfigJsonDirty.value || billingConfigJsonText.value === discardJson)) {
@@ -1080,6 +1097,7 @@ export default defineComponent({
       priceForm.outputPrice = 0
       priceForm.multiplier = 1
       priceForm.remark = ''
+      delete priceForm.sort
     }
 
     // A controlled modal emits update:open before cancel; reset as part of that
@@ -1124,6 +1142,7 @@ export default defineComponent({
       billingConfigJsonError.value = ''
       savedCompressionOrder.value = [...formState.contextCompressionOrder]
       savedConfigSnapshot.value = currentConfigSnapshot.value
+      providerCallEnabled.value = null
       pageNeedsConfigRead.value = true
     }
 
@@ -1164,6 +1183,7 @@ export default defineComponent({
       parseIntegerInput,
       modelOptions,
       priceRows,
+      providerCallEnabled,
       priceLoading,
       priceReadFailure,
       priceReadConfirmed,
@@ -1227,6 +1247,7 @@ export default defineComponent({
       }, owns)
     },
     openOCRCachePage() { if (this.canUseAIPage()) return this.$router.push('/ocr-cache') },
+    openSearchAccountConfigPage() { if (this.canUseAIPage()) return this.$router?.push('/search-account-config') },
     formatAIOCRCacheTime(value) {
       if (!value) return '暂无'
       const date = new Date(value)
@@ -1555,6 +1576,11 @@ export default defineComponent({
         this.priceForm.outputPrice = Number(record.outputPrice || 0)
         this.priceForm.multiplier = Number(record.multiplier || 1)
         this.priceForm.remark = record.remark || ''
+        if (Object.prototype.hasOwnProperty.call(record, 'sort') && record.sort !== undefined) {
+          this.priceForm.sort = record.sort
+        } else {
+          delete this.priceForm.sort
+        }
       } else {
         this.resetPriceForm()
       }

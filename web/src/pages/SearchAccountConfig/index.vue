@@ -23,6 +23,21 @@
       class="page-alert"
       message="已启用的渠道会自动使用已保存的凭据。请求中自带的凭据优先，匿名请求不能使用系统凭据和本地题库。"
     />
+    <a-alert
+      v-if="aiConfigDisabled"
+      type="warning"
+      show-icon
+      class="page-alert"
+      data-ai-config-disabled-alert
+      message="「AI 搜索配置」页当前未开启 AI 搜索总开关"
+      description="即使此处已开启 AI 搜索的「允许调用」，AI 搜题请求仍不会生效。请前往「AI 搜索配置」开启「是否启用」。"
+    >
+      <template #action>
+        <a-button size="small" type="primary" ghost :disabled="!canManageConfigs() || accountDraining" :onClick="accountEntry.bind(goToAIConfig)">
+          去开启 AI 搜索
+        </a-button>
+      </template>
+    </a-alert>
     <ConsoleTableShell label="题库默认账号配置"><a-table
       bordered
       :data-source="accountDraining ? drainingRows : dataSource"
@@ -40,6 +55,9 @@
         <div v-else-if="column.key === 'defaultParameter'" class="config-cell">
           <div class="config-cell-text">{{ buildSearchAccountDefaultParameterHint(record) }}</div>
           <template v-if="record.provider === 'ai'">
+            <div v-if="record.aiConfigEnabled === false" class="config-cell-warning" data-ai-config-disabled-inline>
+              AI 搜索配置页已关闭「是否启用」，当前不会生效
+            </div>
             <a-button type="primary" ghost class="config-ai-button" :disabled="!canManageConfigs() || accountDraining" :onClick="accountEntry.bind(goToAIConfig)">前往 AI 搜索配置页</a-button>
           </template>
           <a-button v-else-if="record.template" :disabled="!canEditRows" :onClick="accountEntry.bind(openDialog, 'edit', record)">编辑请求模板</a-button>
@@ -318,6 +336,10 @@ export default defineComponent({
       }
     }
     const canEditRows = computed(() => canManageConfigs() && !accountDraining.value && configsLoaded.value && !tabLoading.value && !savingAll.value)
+    const aiConfigDisabled = computed(() => {
+      const aiRow = dataSource.value.find(row => row?.provider === 'ai')
+      return Boolean(aiRow && aiRow.aiConfigEnabled === false)
+    })
     const dialog = ref(null)
     const clearCredential = record => {
       if (!canEditRows.value || !dataSource.value.includes(record)) return
@@ -514,7 +536,7 @@ export default defineComponent({
       dataSource, tabLoading, savingAll, configsLoaded, configsError, hasUnsavedChanges, requestRouteLeave,
       accountSurface, accountMounted, accountKey, accountDraining, drainingRows, accountEntry, canManageConfigs,
       normalizeConfigs, handleSearchAccountConfigs, onSaveAll, updateConfig, goToAIConfig,
-      dialog, canEditRows, clearCredential, openDialog, closeDialog, submitDialog, saveRow,
+      dialog, canEditRows, aiConfigDisabled, clearCredential, openDialog, closeDialog, submitDialog, saveRow,
       buildSearchAccountDefaultParameterHint, buildSearchAccountUnitPriceHint, sumTableColumnWidths,
       columns: [
         { title: '题库名称', dataIndex: 'providerLabel', key: 'providerLabel', width: 175, fixed: 'left' },
@@ -541,6 +563,7 @@ export default defineComponent({
 .config-cell { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .config-cell code { overflow-wrap: anywhere; font-size: 12px; color: var(--console-muted); }
 .config-cell-text { color: var(--console-muted); line-height: 1.7; overflow-wrap: anywhere; }
+.config-cell-warning { color: var(--console-warning, #b45309); font-size: 12px; line-height: 1.5; font-weight: 500; overflow-wrap: anywhere; }
 .config-cell :deep(.ant-input-affix-wrapper), .config-cell :deep(.ant-input-number) { width: 100%; }
 .config-ai-button { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
 @media (max-width: 650px) {

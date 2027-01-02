@@ -40,22 +40,9 @@ export const SENSITIVE_IMAGE_TABS = Object.freeze([
   }),
 ]);
 
-// ⚠️ 上面 records Tab 里的 `sensitive` 结论有**两种来源，当前后端无法区分**：
-//
-//   1. 上游真的判定为敏感（provider=uapi，reason 是上游给的可解释结论）；
-//   2. **额度耗尽时的默认标记** —— sensitive_image_detect.go:305-307 在把
-//      State 设成 sensitive_by_quota 的同时，把 ScanState 也设成 "sensitive"，
-//      与真违规的 scan_state 是**同一个值**；entity/ticket_attachment.go 里
-//      没有任何列（Quota / Reason 均不存在）能区分这两者。
-//
-// 后果：管理员在「全部检测记录」看到一批 sensitive，分不清哪些是真违规、
-// 哪些只是「没检测就按敏感处理」。而两者的处置动作**完全相反**：
-// 前者要封禁/下架，后者补额度重检即可。
-//
-// 本页的处置：用 reason 与 provider 两列辅助人工判断，但**不宣称能精确区分**，
-// 也不提供「按来源批量筛选」的假功能 —— 那需要后端新增列，不在前端范围。
-// 这条注释留在 helper 里而不是只写在页面：将来有人想加「只 show 真违规」的
-// 筛选器时，必须先看到这一段，否则会做出一个恒等于「全部」的筛选。
+// 说明：当前后端（SensitiveImageHistoryQuery）已自动过滤掉因额度耗尽而按默认敏感
+// 标记的附件（COALESCE(a.scan_marked_by, '') <> 'quota'），且额度耗尽时不写入
+// sensitive_image_cache_entries。本表仅展示已得出真实检测结论的记录。
 
 
 // TAB_QUOTA 的默认子状态：error 表示「上次外呼没跑成」，即最需要人工复核的一类。
@@ -216,8 +203,10 @@ export function projectDetectResponse(payload) {
   for (const field of SENSITIVE_IMAGE_DETECT_RESULT_FIELDS) {
     if (Object.hasOwn(rawResult, field)) result[field] = rawResult[field];
   }
+  const isImageMode = Object.hasOwn(body, 'affectedAttachments')
+    || (Object.hasOwn(body, 'result') && !Object.hasOwn(body, 'ticketId') && !Object.hasOwn(body, 'total') && !Array.isArray(body.results));
   const view = {
-    mode: Object.hasOwn(body, 'affectedAttachments') ? 'image' : 'ticket',
+    mode: isImageMode ? 'image' : 'ticket',
     result,
     // 影响行数三态：number=后端明确回报；null=后端没回这个字段（不能当 0）。
     affectedAttachments: readNonnegativeIntOrNull(body.affectedAttachments),
@@ -260,26 +249,57 @@ function readNonnegativeIntOrNull(value) {
   return null;
 }
 
+function summarizeTicketResults(results) {
+  if (!Array.isArray(results) || results.length === 0) return '';
+  let sensitive = 0;
+  let clean = 0;
+  let abnormal = 0;
+  for (const item of results) {
+    const state = String(item?.state ?? '').trim().toLowerCase();
+    if (!state) continue;
+    if (state === 'clean' || state === 'approved') clean += 1;
+    else if (state === 'sensitive' || state === 'sensitive_by_quota') sensitive += 1;
+    else abnormal += 1;
+  }
+  const parts = [];
+  if (sensitive > 0) parts.push(`敏感 ${sensitive} 张`);
+  if (clean > 0) parts.push(`正常 ${clean} 张`);
+  if (abnormal > 0) parts.push(`异常 ${abnormal} 张`);
+  return parts.join('，');
+}
+
 // describeDetectOutcome 生成给管理员看的一句话结论。
 //
 // 判据②的落点：无论哪条路径，都必须出现「本次涉及多少行/张」。
 // 数字缺失时写「未知」，绝不写 0。
+// 按工单批量路径（mode === 'ticket'）后端返回 total/detected/skipped/results[]，
+// 不返回单数 result，因此不能读取 safe.result?.state，而是汇总真实检测结果。
 export function describeDetectOutcome(view) {
   const safe = view && typeof view === 'object' ? view : {};
-  const state = String(safe.result?.state ?? '').trim();
-  const stateText = state ? `结论 ${state}` : '未拿到结论';
   if (safe.mode === 'ticket') {
     const total = safe.total;
     const detected = safe.detected;
     const skipped = safe.skipped;
     if (total === null && detected === null) {
-      return `${stateText}；本次涉及的图片张数未知（后端未回传 total）。`;
+      return '工单检测结果已返回，但本次涉及的图片张数未知（后端未回传 total）。';
     }
     const totalText = total === null ? '未知' : String(total);
     const detectedText = detected === null ? '未知' : String(detected);
     const skippedText = skipped === null ? '未知' : String(skipped);
-    return `${stateText}；本工单共 ${totalText} 张，重新检测 ${detectedText} 张，跳过 ${skippedText} 张（未完成）。`;
+    const hasIncomplete = (skipped !== null && skipped > 0)
+      || (Array.isArray(safe.failures) && safe.failures.length > 0);
+    const header = hasIncomplete
+      ? '工单检测部分完成（有图片未完成）'
+      : total === 0
+        ? '工单无可检测图片'
+        : '工单检测完成';
+    const breakdown = summarizeTicketResults(safe.results);
+    const skippedSuffix = hasIncomplete ? '（未完成）' : '';
+    const breakdownSuffix = breakdown ? `；其中${breakdown}` : '';
+    return `${header}：本工单共 ${totalText} 张，重新检测 ${detectedText} 张，跳过 ${skippedText} 张${skippedSuffix}${breakdownSuffix}。`;
   }
+  const state = String(safe.result?.state ?? '').trim();
+  const stateText = state ? `结论 ${state}` : '未拿到结论';
   const rows = safe.affectedAttachments;
   if (rows === null) {
     return `${stateText}；本次涉及的附件行数未知（后端未回传 affectedAttachments）。`;

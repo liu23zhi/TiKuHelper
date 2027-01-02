@@ -29,6 +29,10 @@ import {
   normalizePortraitUserId,
   portraitScopeHint,
   readPortraitScalar,
+  formatPortraitTimestamp,
+  formatPortraitBytes,
+  portraitUserStatusMeta,
+  portraitArchivedReasonText,
 } from './portraitCharts.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -459,4 +463,29 @@ test('画像菜单项只出现在管理员菜单里', async () => {
 
   assert.match(adminBlock[1], /key:\s*'user-portrait'/, `管理员菜单必须有「用户画像」项。\n\n${MISSING}`);
   assert.match(adminBlock[1], /用户画像/, '菜单文案应为「用户画像」');
+});
+
+test('画像辅助函数：全部历史月度序列、零值时间过滤与状态文案', () => {
+  const charts = buildPortraitCharts({
+    monthly: [
+      { date: '2026-09', count: 4, amount: 12 },
+      { date: '2026-10', count: 7, amount: 21 },
+    ],
+  });
+  assert.deepEqual(charts.monthly.labels, ['2026-09', '2026-10']);
+  assert.deepEqual(charts.monthly.values, [4, 7]);
+  assert.equal(charts.monthly.empty, false);
+
+  assert.equal(formatPortraitTimestamp('0001-01-01T00:00:00Z'), '未记录');
+  assert.equal(formatPortraitTimestamp('not-a-date', '—'), '—');
+  assert.match(formatPortraitTimestamp('2026-12-13T22:03:04Z'), /2026\/12\/14/);
+
+  assert.equal(formatPortraitBytes(512), '512 B');
+  assert.equal(formatPortraitBytes(2048), '2.0 KB');
+  assert.equal(formatPortraitBytes(1024 * 1024), '1.00 MB');
+
+  assert.deepEqual(portraitUserStatusMeta('closure_pending'), { text: '注销冷静期', color: 'orange' });
+  assert.deepEqual(portraitUserStatusMeta('banned'), { text: '已封禁', color: 'red' });
+  assert.equal(portraitArchivedReasonText('admin_delete'), '管理员删除');
+  assert.equal(portraitArchivedReasonText('user_closure'), '用户注销');
 });

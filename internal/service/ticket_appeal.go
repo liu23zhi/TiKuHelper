@@ -271,24 +271,15 @@ type ticketBanState struct {
 
 func ticketUserBanState(db *gorm.DB, userID int32, status string) (ticketBanState, error) {
 	state := ticketBanState{Status: status}
-	now := time.Now()
-	banned, err := IsBannedAt(db, userID, now)
+	inspection, err := InspectUserBanStateWithDB(db, userID, status, time.Now(), 0)
 	if err != nil {
 		return state, err
 	}
-	state.Banned = banned
-	if banned {
-		state.Status = UserBanStatusBanned
-		active, err := ActiveUserBanWithDB(db, userID, now)
-		if err != nil {
-			return state, err
-		}
-		if active != nil {
-			state.BanReason = active.Reason
-			state.BanExpiresAt = active.ExpiresAt
-		}
-	} else if strings.EqualFold(status, UserBanStatusBanned) {
-		state.Status = "enabled"
+	state.Status = inspection.EffectiveStatus
+	state.Banned = inspection.Banned
+	if inspection.ActiveBan != nil {
+		state.BanReason = inspection.ActiveBan.Reason
+		state.BanExpiresAt = inspection.ActiveBan.ExpiresAt
 	}
 	return state, nil
 }

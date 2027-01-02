@@ -139,14 +139,19 @@
                   <span v-else-if="column.key === 'valueMasked'" class="masked-cell">{{ record.valueMasked || '—' }}</span>
                   <span v-else-if="column.key === 'matchType'">{{ matchTypeLabel(record.matchType) }}</span>
                   <span v-else-if="column.key === 'reason'" class="reason-cell">{{ record.reason || '—' }}</span>
-                  <a-switch
-                    v-else-if="column.key === 'enabled'"
-                    :checked="Boolean(record.enabled)"
-                    :disabled="writing || loadingEntries"
-                    checked-children="启用"
-                    un-checked-children="停用"
-                    @change="checked => toggleEnabled(record, checked)"
-                  />
+                  <div v-else-if="column.key === 'enabled'" class="entry-status-cell">
+                    <a-switch
+                      :checked="Boolean(record.enabled)"
+                      :disabled="writing || loadingEntries"
+                      checked-children="启用"
+                      un-checked-children="停用"
+                      @change="checked => toggleEnabled(record, checked)"
+                    />
+                    <template v-if="isEntryExpired(record)">
+                      <a-tag color="orange" class="expired-tag" data-testid="entry-expired-tag">已过期（不生效）</a-tag>
+                      <span class="expired-hint">已超期，当前不会拦截</span>
+                    </template>
+                  </div>
                   <span v-else-if="column.key === 'expiresAt'">{{ formatDateTime(record.expiresAt) }}</span>
                   <span v-else-if="column.key === 'createdAt'" class="time-cell">{{ formatDateTime(record.createdAt) }}</span>
                   <template v-else-if="column.key === 'action'">
@@ -285,7 +290,7 @@
           <a-form-item label="类型" required>
             <a-select
               :value="draft.kind"
-              :options="kindOptions"
+              :options="createKindOptions"
               :disabled="writing"
               @update:value="value => setDraft('kind', value)"
             />
@@ -297,7 +302,7 @@
               :placeholder="patternPlaceholder"
               @update:value="value => setDraft('pattern', value)"
             />
-            <p class="field-hint">支持精确 IP、CIDR（203.0.113.0/24）与 IPv4 前缀（203.0.113.）；手机号按 11 位大陆号码归一化。</p>
+            <p class="field-hint">IP 支持精确 IP、CIDR（203.0.113.0/24）与 IPv4 前缀（203.0.113.）；手机号按 11 位大陆号码归一化；地区支持空格分隔 1–3 段（地区 城市 运营商），如「云南」「云南 玉溪」「云南 玉溪 移动」「云南 * 移动」「*移动」（* 仅可整段通配，不可全通配）。</p>
           </a-form-item>
           <a-form-item label="匹配方式">
             <a-select
@@ -329,6 +334,35 @@
         </a-form>
         <p v-if="createError" class="filter-error" role="alert">{{ createError }}</p>
       </a-modal>
+
+      <a-modal
+        :open="deleteVisible"
+        title="删除黑名单规则"
+        :confirm-loading="writing"
+        ok-text="确认删除"
+        cancel-text="取消"
+        :mask-closable="false"
+        @cancel="closeDelete"
+        @ok="submitDelete"
+      >
+        <p class="delete-hint">
+          规则 <strong>{{ kindLabel(deleteTarget?.kind) }} {{ deleteTarget?.valueMasked || '—' }}</strong>
+          （{{ deleteTarget?.reason || '无原因' }}）将被删除，删除后规则立即失效且不可恢复；该规则的历史命中记录会保留。
+          删除原因必填：它会连同完整规则快照一起写进审计日志。
+        </p>
+        <a-form layout="vertical">
+          <a-form-item label="删除原因" required :html-for="fieldId('deleteReason')">
+            <a-input
+              :id="fieldId('deleteReason')"
+              :value="deleteReason"
+              :disabled="writing"
+              placeholder="至少 2 个字，如：确认误拦 / 规则已失效"
+              @update:value="value => setDeleteReason(value)"
+            />
+          </a-form-item>
+        </a-form>
+        <p v-if="deleteError" class="filter-error" role="alert">{{ deleteError }}</p>
+      </a-modal>
     </template>
     <AdminDataTransfer v-if="canManage()" resource="blacklist" title="黑名单规则" importable import-description="支持 IP、手机号、微信和地区规则的 CSV / JSON，每次最多 5000 条；相同规则跳过，保留文件中的启停状态，不改变总开关。" @imported="loadEntries" />
 
@@ -339,7 +373,6 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
-import Swal from 'sweetalert2'
 import ConsolePageHeading from '@/components/ConsolePageHeading.vue'
 import ConsolePanel from '@/components/ConsolePanel.vue'
 import ConsoleSummaryGrid from '@/components/ConsoleSummaryGrid.vue'
@@ -364,9 +397,9 @@ import { buildTablePreferenceScope, useTableDensityPreference, useTablePaginatio
 import { currentUserIdentity } from '@/utils/currentUserScope'
 import { sumTableColumnWidths } from '@/utils/tableLayout.mjs'
 
-const KIND_LABELS = { ip: 'IP', phone: '手机号', wechat: '微信', region: '地区' }
-const KIND_COLORS = { ip: 'blue', phone: 'purple', wechat: 'green', region: 'orange' }
-const MATCH_TYPE_LABELS = { range: '精确 IPv4 段', exact: '精确', cidr: 'CIDR', prefix: '前缀' }
+const KIND_LABELS = { ip: 'IP', phone: '手机号', wechat: '微信', region: '地区', device: '设备' }
+const KIND_COLORS = { ip: 'blue', phone: 'purple', wechat: 'green', region: 'orange', device: 'cyan' }
+const MATCH_TYPE_LABELS = { range: '精确 IPv4 段', exact: '精确', cidr: 'CIDR', prefix: '前缀', region_scope: '风控地区范围' }
 const ACTION_LABELS = { blocked: '已拦截', logged_only: '仅留痕' }
 const ACTION_COLORS = { blocked: 'red', logged_only: 'gold' }
 
@@ -414,6 +447,10 @@ export default {
     const hitFilterError = ref('')
     const createError = ref('')
     const createVisible = ref(false)
+    const deleteVisible = ref(false)
+    const deleteTarget = ref(null)
+    const deleteReason = ref('')
+    const deleteError = ref('')
     const entryFilters = reactive(emptyEntryFilters())
     const hitFilters = reactive(emptyHitFilters())
     const appliedEntryFilters = ref({})
@@ -461,11 +498,16 @@ export default {
     const canManage = () => alive && route.path === mountedPath
       && getCurrentUserLogoutEpoch() === mountedLogoutEpoch && validAdmin()
 
-    const kindOptions = [
+    const createKindOptions = [
       { label: 'IP', value: 'ip' },
       { label: '手机号', value: 'phone' },
       { label: '微信', value: 'wechat' },
       { label: '地区', value: 'region' },
+    ]
+    // 筛选下拉补齐「设备」以支持筛出设备封禁规则；通用新增弹窗不提供「设备」，避免与设备管理冲突。
+    const kindOptions = [
+      ...createKindOptions,
+      { label: '设备', value: 'device' },
     ]
     const enabledOptions = [
       { label: '启用中', value: 'true' },
@@ -489,7 +531,7 @@ export default {
       { title: '脱敏值', dataIndex: 'valueMasked', key: 'valueMasked', width: 180 },
       { title: '匹配方式', dataIndex: 'matchType', key: 'matchType', width: 110 },
       { title: '拉黑原因', dataIndex: 'reason', key: 'reason', width: 220 },
-      { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 110 },
+      { title: '状态', dataIndex: 'enabled', key: 'enabled', width: 190 },
       { title: '过期时间', dataIndex: 'expiresAt', key: 'expiresAt', width: 175 },
       { title: '创建时间', dataIndex: 'createdAt', key: 'createdAt', width: 175 },
       { title: '操作', key: 'action', width: 160 },
@@ -509,6 +551,7 @@ export default {
       switch (draft.kind) {
         case 'phone': return '11 位手机号，如 13800001111'
         case 'wechat': return '微信 OpenID（区分大小写）'
+        case 'region': return '如 云南、云南 玉溪、云南 玉溪 移动、云南 * 移动 或 *移动'
         default: return '如 203.0.113.7、203.0.113.0/24 或 203.0.113.'
       }
     })
@@ -558,6 +601,13 @@ export default {
     function actionColor(value) {
       const normalized = String(value || '').trim().toLowerCase()
       return ACTION_COLORS[normalized] || 'default'
+    }
+    function isEntryExpired(record) {
+      if (!record || typeof record !== 'object') return false
+      if (record.expired === true) return true
+      if (!record.expiresAt) return false
+      const timestamp = Date.parse(record.expiresAt)
+      return Number.isFinite(timestamp) && timestamp <= Date.now()
     }
     function formatDateTime(value) {
       if (!value) return '永久'
@@ -801,7 +851,12 @@ export default {
           entryError.value = String(res?.data?.message || '').trim() || '更新黑名单规则状态失败'
           return
         }
-        message.success(enabled ? '规则已启用' : '规则已停用')
+        const expired = res?.data?.expired === true || isEntryExpired(record)
+        if (enabled && expired) {
+          message.warning('已保存启用，但规则已过期当前不会拦截')
+        } else {
+          message.success(enabled ? '规则已启用' : '规则已停用')
+        }
         reloadAfter = true
       } catch (error) {
         if (owns()) {
@@ -813,43 +868,56 @@ export default {
       if (reloadAfter && owns()) await loadEntries()
     }
 
-    const confirmDelete = async record => {
+    const setDeleteReason = value => {
+      if (!canManage() || writing.value) return
+      deleteReason.value = String(value == null ? '' : value)
+    }
+
+    const confirmDelete = record => {
       if (!canManage() || writing.value) return
       const id = readNonnegativeInt(record?.id)
       if (id === null || id <= 0) return
-      const owns = () => canManage()
-      const result = await Swal.fire({
-        title: '确认删除这条黑名单规则？',
-        text: `${kindLabel(record.kind)} ${record.valueMasked || ''}（${record.reason || '无原因'}）。删除后规则立即失效且不可恢复；该规则的历史命中记录会保留。`,
-        icon: 'warning',
-        showCancelButton: true,
-        confirmButtonText: '确认删除',
-        cancelButtonText: '取消',
-      })
-      if (!result?.isConfirmed || !owns()) return
-      return removeEntry(record)
+      deleteTarget.value = { ...record }
+      deleteReason.value = ''
+      deleteError.value = ''
+      deleteVisible.value = true
     }
 
-    const removeEntry = async record => {
-      const id = readNonnegativeInt(record?.id)
-      if (id === null || id <= 0 || !canManage()) return
+    const closeDelete = () => {
+      if (writing.value) return
+      deleteVisible.value = false
+      deleteTarget.value = null
+      deleteReason.value = ''
+      deleteError.value = ''
+    }
+
+    const submitDelete = async () => {
+      if (!canManage() || writing.value) return
+      const id = readNonnegativeInt(deleteTarget.value?.id)
+      if (id === null || id <= 0) { deleteError.value = '规则参数错误'; return }
+      const reason = String(deleteReason.value || '').trim()
+      // 与后端一致：去空白后 < 2 字直接拦下（后端也会 400，这里只是省一次往返）。
+      if ([...reason].length < 2) { deleteError.value = '请填写删除原因（至少 2 个字）'; return }
       const ticket = ++writeVersion
       const owns = () => canManage() && ticket === writeVersion
       writing.value = true
-      entryError.value = ''
+      deleteError.value = ''
       let reloadAfter = false
       try {
-        const res = await deleteBlacklistEntry(id)
+        const res = await deleteBlacklistEntry(id, reason)
         if (!owns()) return
         if (res?.status !== 200) {
-          entryError.value = String(res?.data?.message || '').trim() || '删除黑名单规则失败'
+          deleteError.value = String(res?.data?.message || '').trim() || '删除黑名单规则失败'
           return
         }
         message.success('黑名单规则已删除')
+        deleteVisible.value = false
+        deleteTarget.value = null
+        deleteReason.value = ''
         reloadAfter = true
       } catch (error) {
         if (owns()) {
-          entryError.value = String(error?.response?.data?.message || '').trim() || '删除黑名单规则失败'
+          deleteError.value = String(error?.response?.data?.message || '').trim() || '删除黑名单规则失败'
         }
       } finally {
         if (owns()) writing.value = false
@@ -868,6 +936,10 @@ export default {
       blacklistEnabled.value = null
       loadingSwitch.value = false
       switchError.value = ''
+      deleteTarget.value = null
+      deleteReason.value = ''
+      deleteError.value = ''
+      deleteVisible.value = false
     }
 
     watch(() => [currentUserIdentity(currentUser.value), currentUser.value?.role, currentUser.value?.status], () => {
@@ -1009,14 +1081,15 @@ export default {
       createVisible, entryFilters, hitFilters, draft,
       appliedEntryFilters, appliedHitFilters,
       entryPagination, hitPagination,
-      kindOptions, enabledOptions, matchTypeOptions, actionOptions,
+      kindOptions, createKindOptions, enabledOptions, matchTypeOptions, actionOptions,
       entryColumns, hitColumns, patternPlaceholder,
       entryScopeDescription, hitScopeDescription, entryEmptyText, hitEmptyText,
-      kindLabel, kindColor, matchTypeLabel, actionLabel, actionColor, formatDateTime,
+      kindLabel, kindColor, matchTypeLabel, actionLabel, actionColor, isEntryExpired, formatDateTime,
       setEntryFilter, setHitFilter, setDraft,
       loadEntries, loadHits, reloadEntries, resetEntryFilters, reloadHits, resetHitFilters,
       onEntryTableChange, onHitTableChange, openHitsFor,
       openCreate, closeCreate, submitCreate, toggleEnabled, confirmDelete,
+      deleteVisible, deleteTarget, deleteReason, deleteError, setDeleteReason, closeDelete, submitDelete,
       sumTableColumnWidths,
     }
   },
@@ -1036,6 +1109,10 @@ export default {
 .summary-switch-state { margin-left: 10px; color: var(--console-muted); font-size: 13px; font-weight: 400; font-variant-numeric: normal; }
 .summary-switch-error { margin-top: 6px; color: var(--console-danger, #c13e41); font-size: 12px; line-height: 1.4; }
 .field-hint { margin: 6px 0 0; color: var(--console-muted); font-size: 12px; line-height: 1.6; }
+.delete-hint { margin: 0 0 16px; color: var(--console-text); font-size: 13px; line-height: 1.7; }
+.entry-status-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.expired-tag { margin-inline-end: 0; }
+.expired-hint { color: var(--console-muted); font-size: 12px; line-height: 1.4; }
 .masked-cell, .time-cell, .count-cell { font-variant-numeric: tabular-nums; }
 .reason-cell, .path-cell { overflow-wrap: anywhere; }
 @media (max-width: 640px) {

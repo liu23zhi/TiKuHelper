@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -133,6 +134,9 @@ type PortraitTotals struct {
 	// ConsumptionCount 是 direction=expense 的行数（真消费，与消费类型分布同源）。
 	ConsumptionCount *int64   `json:"consumptionCount"`
 	Amount           *float64 `json:"amount"`
+	IncomeCount      *int64   `json:"incomeCount"`
+	IncomeAmount     *float64 `json:"incomeAmount"`
+	ExpenseAmount    *float64 `json:"expenseAmount"`
 	// TicketCount 只在有工单表数据来源时给值。
 	TicketCount *int64 `json:"ticketCount"`
 	// ActiveUserCount 是整体画像里「有过账单的用户数」，单用户画像下为 nil。
@@ -141,21 +145,48 @@ type PortraitTotals struct {
 
 // PortraitBase 是单用户画像的「基础」栏（整体画像下为 nil）。
 type PortraitBase struct {
-	Ledger          UserLevelTotals `json:"ledger"`
-	UserID          int32           `json:"userId"`
-	Username        string          `json:"username"`
-	Nickname        string          `json:"nickname"`
-	Role            string          `json:"role"`
-	Status          string          `json:"status"`
-	Balance         float64         `json:"balance"`
-	GiftBalance     float64         `json:"giftBalance"`
-	RegisterSource  string          `json:"registerSource"`
-	RegisterIP      string          `json:"registerIp"`
-	RegisterRegion  string          `json:"registerRegion"`
-	LastLoginIP     string          `json:"lastLoginIp"`
-	LastLoginRegion string          `json:"lastLoginRegion"`
-	CreatedAt       time.Time       `json:"createdAt"`
-	LastLoginAt     *time.Time      `json:"lastLoginAt"`
+	Ledger                 UserLevelTotals       `json:"ledger"`
+	UserID                 int32                 `json:"userId"`
+	Username               string                `json:"username"`
+	Nickname               string                `json:"nickname"`
+	Role                   string                `json:"role"`
+	Status                 string                `json:"status"`
+	EffectiveStatus        string                `json:"effectiveStatus"`
+	Banned                 bool                  `json:"banned"`
+	BanSource              string                `json:"banSource"`
+	ActiveBan              *PortraitBanRecord    `json:"activeBan"`
+	BanHistoryCount        int64                 `json:"banHistoryCount"`
+	RecentBans             []PortraitBanRecord   `json:"recentBans"`
+	Archived               bool                  `json:"archived"`
+	ArchivedAt             *time.Time            `json:"archivedAt"`
+	ArchivedReason         string                `json:"archivedReason"`
+	ArchivedByUserID       int32                 `json:"archivedByUserId"`
+	ArchivedByUsername     string                `json:"archivedByUsername"`
+	LevelName              string                `json:"levelName"`
+	LevelRank              int32                 `json:"levelRank"`
+	DeviceLimit            int32                 `json:"deviceLimit"`
+	DeviceLimitSource      string                `json:"deviceLimitSource"`
+	ActiveDeviceCount      int64                 `json:"activeDeviceCount"`
+	UserBlockedDeviceCount int64                 `json:"userBlockedDeviceCount"`
+	Balance                float64               `json:"balance"`
+	GiftBalance            float64               `json:"giftBalance"`
+	TotalBalance           float64               `json:"totalBalance"`
+	ScriptEscrowBalance    string                `json:"scriptEscrowBalance"`
+	PhoneMasked            string                `json:"phoneMasked"`
+	WechatBound            bool                  `json:"wechatBound"`
+	WechatMasked           string                `json:"wechatMasked"`
+	BindingStats           *PortraitBindingStats `json:"bindingStats"`
+	InvitedByUserID        int32                 `json:"invitedByUserId"`
+	InvitedByUsername      string                `json:"invitedByUsername"`
+	InviteCode             string                `json:"inviteCode"`
+	InvitedCount           int64                 `json:"invitedCount"`
+	RegisterSource         string                `json:"registerSource"`
+	RegisterIP             string                `json:"registerIp"`
+	RegisterRegion         string                `json:"registerRegion"`
+	LastLoginIP            string                `json:"lastLoginIp"`
+	LastLoginRegion        string                `json:"lastLoginRegion"`
+	CreatedAt              time.Time             `json:"createdAt"`
+	LastLoginAt            *time.Time            `json:"lastLoginAt"`
 }
 
 // UserPortrait 是两个接口（整体 / 单用户）共用的响应体。
@@ -180,11 +211,18 @@ type UserPortrait struct {
 	// RegisterSources 整体画像是注册来源分布；单用户画像下它是「该用户自己这一条」。
 	RegisterSources []PortraitSourceSlice `json:"registerSources"`
 	// RegisterRegions 是「注册 IP 的归属地」分布（数据源 users.register_ip）。
-	RegisterRegions []PortraitRegionSlice `json:"registerRegions"`
-	Daily           []PortraitDailySlice  `json:"daily"`
-	UserStatuses    []PortraitSourceSlice `json:"userStatuses"`
-	UserRoles       []PortraitSourceSlice `json:"userRoles"`
-	Base            *PortraitBase         `json:"base"`
+	RegisterRegions []PortraitRegionSlice  `json:"registerRegions"`
+	Daily           []PortraitDailySlice   `json:"daily"`
+	Monthly         []PortraitDailySlice   `json:"monthly"`
+	UserStatuses    []PortraitSourceSlice  `json:"userStatuses"`
+	UserRoles       []PortraitSourceSlice  `json:"userRoles"`
+	Base            *PortraitBase          `json:"base"`
+	AuxDevices      *PortraitAuxDevices    `json:"auxDevices"`
+	ScriptSummary   *PortraitScriptSummary `json:"scriptSummary"`
+	Agreements      *PortraitAgreements    `json:"agreements"`
+	ClientRunLogs   *PortraitClientRunLogs `json:"clientRunLogs"`
+	Promotions      *PortraitPromotions    `json:"promotions"`
+	Security        *PortraitSecurity      `json:"security"`
 	// Notes 如实标注「哪些栏位当前没有数据源」，避免前端画成 0 让人以为「用得少」。
 	Notes []string `json:"notes"`
 }
@@ -196,55 +234,165 @@ type UserPortrait struct {
 // 已在 Notes 里如实告知（Top N 覆盖的账单行数比例），不是隐藏的估算。
 const portraitRegionIPLimit = 500
 
-// fillPortraitDailyAndAccounts reads bounded daily billing totals and live account distributions.
+// portraitUserStatusLabels 与用户管理保持统一语义。
+var portraitUserStatusLabels = map[string]string{
+	UserBanStatusEnabled:     "正常",
+	UserStatusDisabled:       "已禁用",
+	UserBanStatusBanned:      "已封禁",
+	UserStatusClosurePending: "注销冷静期",
+}
+
+var portraitUserStatusOrder = []string{
+	UserBanStatusEnabled,
+	UserStatusDisabled,
+	UserBanStatusBanned,
+	UserStatusClosurePending,
+}
+
+// fillPortraitDailyAndAccounts reads bounded daily billing totals, all-time monthly
+// billing totals, and effective account status/role distributions.
 // It keeps empty series empty and uses the same user scope as the rest of the portrait.
 func fillPortraitDailyAndAccounts(db *gorm.DB, scope PortraitScope, portrait *UserPortrait) error {
 	dateExpr := "DATE(created_at)"
+	monthExpr := "DATE_FORMAT(created_at, '%Y-%m')"
 	switch portraitDialect(db) {
 	case "postgres":
 		dateExpr = "TO_CHAR(created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD')"
+		monthExpr = "TO_CHAR(created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM')"
 	case "sqlite":
-		dateExpr = "strftime('%Y-%m-%d', created_at, '+8 hours')"
+		dateExpr = "strftime('%Y-%m-%d', datetime(created_at, '+8 hours'))"
+		monthExpr = "strftime('%Y-%m', datetime(created_at, '+8 hours'))"
 	}
 	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
 	end := portrait.GeneratedAt.In(zone)
-	startDay := end.AddDate(0, 0, -29).Format("2006-01-02")
+	startDate := end.AddDate(0, 0, -29)
+	startDay := startDate.Format("2006-01-02")
 	endDay := end.Format("2006-01-02")
-	if err := portraitBillingScope(db, scope).
+
+	// Sargable prefilter on created_at allows idx_billing_records_created_id to narrow rows
+	// before applying timezone calendar date bucketing across all three SQL dialects.
+	dailyQ := portraitBillingScope(db, scope)
+	if portraitDialect(db) == "sqlite" {
+		dailyQ = dailyQ.Where("created_at >= ? AND created_at < ?",
+			startDate.AddDate(0, 0, -1).Format("2006-01-02"),
+			end.AddDate(0, 0, 2).Format("2006-01-02"))
+	} else {
+		boundStart := time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 0, 0, 0, 0, zone).Add(-24 * time.Hour)
+		boundEnd := time.Date(end.Year(), end.Month(), end.Day(), 23, 59, 59, 999999999, zone).Add(24 * time.Hour)
+		dailyQ = dailyQ.Where("created_at >= ? AND created_at <= ?", boundStart, boundEnd)
+	}
+	if err := dailyQ.
 		Select(dateExpr+" AS date, COUNT(*) AS count, COALESCE(SUM(amount), 0) AS amount").
 		Where(dateExpr+" >= ? AND "+dateExpr+" <= ?", startDay, endDay).
 		Group(dateExpr).Order("date ASC").Scan(&portrait.Daily).Error; err != nil {
 		return err
 	}
-	for _, spec := range []struct {
-		column      string
-		destination *[]PortraitSourceSlice
-		labels      map[string]string
-	}{
-		{"status", &portrait.UserStatuses, map[string]string{"enabled": "正常", "disabled": "已禁用"}},
-		{"role", &portrait.UserRoles, map[string]string{"user": "普通用户", "admin": "管理员"}},
-	} {
-		var rows []struct {
-			Source string
-			Count  int64
+
+	// 全部历史按月趋势（北京时间 YYYY-MM），与近 30 天按日趋势共享同一范围与账单数据源。
+	if err := portraitBillingScope(db, scope).
+		Select(monthExpr+" AS date, COUNT(*) AS count, COALESCE(SUM(amount), 0) AS amount").
+		Group(monthExpr).Order("date ASC").Scan(&portrait.Monthly).Error; err != nil {
+		return err
+	}
+
+	if err := fillPortraitAccountStatuses(db, scope, portrait); err != nil {
+		return err
+	}
+	return fillPortraitAccountRoles(db, scope, portrait)
+}
+
+func fillPortraitAccountStatuses(db *gorm.DB, scope PortraitScope, portrait *UserPortrait) error {
+	bannedSQL, bannedArgs, err := UserBanListPredicate(db, portrait.GeneratedAt)
+	if err != nil {
+		return err
+	}
+	query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.User{})
+	if scope.UserID > 0 {
+		// 单用户模式包含管理员指定的已归档账号；全站仍仅统计未归档账号。
+		query = query.Unscoped().Where("id = ?", scope.UserID)
+	}
+	var rows []struct {
+		RawStatus   string `gorm:"column:raw_status"`
+		TotalCount  int64  `gorm:"column:total_count"`
+		BannedCount int64  `gorm:"column:banned_count"`
+	}
+	selectExpr := "LOWER(TRIM(status)) AS raw_status, COUNT(*) AS total_count, SUM(CASE WHEN " + bannedSQL + " THEN 1 ELSE 0 END) AS banned_count"
+	if err := query.Select(selectExpr, bannedArgs...).Group("LOWER(TRIM(status))").Scan(&rows).Error; err != nil {
+		return err
+	}
+	counts := make(map[string]int64, len(rows)+1)
+	for _, row := range rows {
+		if row.BannedCount > 0 {
+			eff := EffectiveUserStatus(row.RawStatus, true)
+			counts[eff] += row.BannedCount
 		}
-		query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.User{})
-		if scope.UserID > 0 {
-			query = query.Where("id = ?", scope.UserID)
+		if notBanned := row.TotalCount - row.BannedCount; notBanned > 0 {
+			eff := EffectiveUserStatus(row.RawStatus, false)
+			counts[eff] += notBanned
 		}
-		if err := query.Select(spec.column + " AS source, COUNT(*) AS count").Group(spec.column).Order(spec.column).Scan(&rows).Error; err != nil {
-			return err
+	}
+	seen := make(map[string]struct{}, len(counts))
+	for _, status := range portraitUserStatusOrder {
+		c := counts[status]
+		if c <= 0 {
+			continue
 		}
-		for _, row := range rows {
-			label := spec.labels[row.Source]
-			if label == "" {
-				label = row.Source
-			}
-			if label == "" {
-				label = "未记录"
-			}
-			*spec.destination = append(*spec.destination, PortraitSourceSlice{Source: row.Source, Label: label, Count: row.Count})
+		seen[status] = struct{}{}
+		portrait.UserStatuses = append(portrait.UserStatuses, PortraitSourceSlice{
+			Source: status,
+			Label:  portraitUserStatusLabels[status],
+			Count:  c,
+		})
+	}
+	extras := make([]string, 0)
+	for status, c := range counts {
+		if c <= 0 {
+			continue
 		}
+		if _, ok := seen[status]; !ok {
+			extras = append(extras, status)
+		}
+	}
+	sort.Strings(extras)
+	for _, status := range extras {
+		label := portraitUserStatusLabels[status]
+		if label == "" {
+			label = status
+		}
+		if label == "" {
+			label = "未记录"
+		}
+		portrait.UserStatuses = append(portrait.UserStatuses, PortraitSourceSlice{
+			Source: status,
+			Label:  label,
+			Count:  counts[status],
+		})
+	}
+	return nil
+}
+
+func fillPortraitAccountRoles(db *gorm.DB, scope PortraitScope, portrait *UserPortrait) error {
+	roleLabels := map[string]string{"user": "普通用户", "admin": "管理员"}
+	var rows []struct {
+		Source string
+		Count  int64
+	}
+	query := db.Session(&gorm.Session{NewDB: true}).Model(&entity.User{})
+	if scope.UserID > 0 {
+		query = query.Unscoped().Where("id = ?", scope.UserID)
+	}
+	if err := query.Select("LOWER(TRIM(role)) AS source, COUNT(*) AS count").Group("LOWER(TRIM(role))").Order("source").Scan(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		label := roleLabels[row.Source]
+		if label == "" {
+			label = row.Source
+		}
+		if label == "" {
+			label = "未记录"
+		}
+		portrait.UserRoles = append(portrait.UserRoles, PortraitSourceSlice{Source: row.Source, Label: label, Count: row.Count})
 	}
 	return nil
 }
@@ -379,22 +527,28 @@ func BuildUserPortraitWithDB(db *gorm.DB, scope PortraitScope) (UserPortrait, er
 		RegisterSources: make([]PortraitSourceSlice, 0, 4),
 		RegisterRegions: make([]PortraitRegionSlice, 0, 8),
 		Daily:           make([]PortraitDailySlice, 0, 30),
-		UserStatuses:    make([]PortraitSourceSlice, 0, 3),
+		Monthly:         make([]PortraitDailySlice, 0, 12),
+		UserStatuses:    make([]PortraitSourceSlice, 0, 4),
 		UserRoles:       make([]PortraitSourceSlice, 0, 3),
-		Notes:           make([]string, 0, 4),
+		Notes:           make([]string, 0, 6),
 	}
 
 	// 单用户画像要先确认目标用户存在：否则一个不存在的 ID 会返回「全是空数组」
 	// 的成功响应，前端会以为「这个用户没有任何行为」，而不是「查错了人」。
+	var targetUser *entity.User
 	if normalized.UserID > 0 {
 		portrait.Scope = PortraitScopeUser
 		user, err := loadPortraitUser(db, normalized.UserID)
 		if err != nil {
 			return UserPortrait{}, err
 		}
+		targetUser = &user
 		portrait.Base = buildPortraitBase(db, user)
 		portrait.Base.Ledger, err = ComputeUserLevelTotalsWithDB(db, user.ID)
 		if err != nil {
+			return UserPortrait{}, err
+		}
+		if err := enrichPortraitBase(db, user, portrait.Base, portrait.GeneratedAt); err != nil {
 			return UserPortrait{}, err
 		}
 	}
@@ -407,6 +561,11 @@ func BuildUserPortraitWithDB(db *gorm.DB, scope PortraitScope) (UserPortrait, er
 		portrait.Totals.UserCount = &userCount
 	}
 
+	// 先查账单类型分布，再直接从中派生 RecordCount/Amount/ConsumptionCount/IncomeAmount/ExpenseAmount，
+	// 既保证与消费类型明细严格同口径（涵盖 review_rebate_clawback 等全部支出类型），又减少 2 次全表扫描。
+	if err := fillPortraitBillingTypes(db, normalized, &portrait); err != nil {
+		return UserPortrait{}, err
+	}
 	if err := fillPortraitBillingTotals(db, normalized, &portrait); err != nil {
 		return UserPortrait{}, err
 	}
@@ -414,9 +573,6 @@ func BuildUserPortraitWithDB(db *gorm.DB, scope PortraitScope) (UserPortrait, er
 		return UserPortrait{}, err
 	}
 	if err := fillPortraitRegions(db, normalized, &portrait); err != nil {
-		return UserPortrait{}, err
-	}
-	if err := fillPortraitBillingTypes(db, normalized, &portrait); err != nil {
 		return UserPortrait{}, err
 	}
 	if err := fillPortraitTickets(db, normalized, &portrait); err != nil {
@@ -434,13 +590,17 @@ func BuildUserPortraitWithDB(db *gorm.DB, scope PortraitScope) (UserPortrait, er
 	if err := fillPortraitInventory(db, normalized, &portrait); err != nil {
 		return UserPortrait{}, err
 	}
+	if err := fillPortraitDomains(db, normalized, targetUser, &portrait); err != nil {
+		return UserPortrait{}, err
+	}
 	fillExtensionSwitchPortrait(db, &portrait)
 
 	portrait.Notes = append(portrait.Notes,
-		"设备、令牌、充值和退款分布来自当前记录；设备绑定数包含已移除记录，不作为独立设备指纹或风控结论。",
+		"设备、令牌、充值、退款、辅助设备与脚本会话分布均来自数据库真实记录；设备绑定数包含已移除记录，不作为独立设备指纹或风控结论。",
 		"答题正确率无数据源：billing_records 没有正确性字段，本页只统计量与金额。",
 		"计费时间、区域和类型分布来自 billing_records：免费额度内的调用不产生账单行，因此是「计费口径」而非「请求口径」。",
-		"按日趋势统计近 30 个自然日的账单，使用北京时间；仅展示有记录的日期，不补齐空日。账号状态与角色仅统计未归档账号。",
+		"按日趋势统计近 30 个自然日、按月趋势统计全部历史账单，均使用北京时间；仅展示有记录的日期或月份，不补齐空日或空月。",
+		"账号状态按双源有效口径（users.status 与 user_bans 未过期记录）统计；全站状态与角色仅统计未归档账号，单用户视角保留已归档账号回显。",
 		fmt.Sprintf("区域分布按「出现次数最多的 %d 个 client_ip」解析，未命中本地归属地库的 IP 单独归入未知地区，不外呼上游。", portraitRegionIPLimit),
 	)
 	return portrait, nil
@@ -483,43 +643,43 @@ func buildPortraitBase(db *gorm.DB, user entity.User) *PortraitBase {
 	return base
 }
 
-// fillPortraitBillingTotals 填标量概览。
+// fillPortraitBillingTotals 从已聚合的 portrait.BillingTypes 派生标量概览（与账单类型明细严格同源，
+// 自动涵盖全部支出/收入类型，避免硬编码漏项并省去 2 次全表扫描）。
 func fillPortraitBillingTotals(db *gorm.DB, scope PortraitScope, portrait *UserPortrait) error {
-	var agg struct {
-		RecordCount *int64
-		Amount      *float64
-	}
-	if err := portraitBillingScope(db, scope).
-		Select("COUNT(*) AS record_count, COALESCE(SUM(amount), 0) AS amount").
-		Scan(&agg).Error; err != nil {
-		return err
-	}
-	// COUNT(*) 永远有值（0 也返回 0），但「一行都没有」与「有行」必须区分：
-	// 空表时 record_count 会是 0，这里改成 nil，让前端显示「暂无数据」。
-	if agg.RecordCount != nil && *agg.RecordCount > 0 {
-		portrait.Totals.RecordCount = agg.RecordCount
-		portrait.Totals.Amount = agg.Amount
-	}
+	_ = scope
+	var recordCount int64
+	var totalAmount float64
+	var consumptionCount int64
+	var expenseAmount float64
+	var incomeCount int64
+	var incomeAmount float64
 
-	// 消费行数 = 支出方向的账单行数。方向判定复用 buildBillingRecordDirection，
-	// 保证「消费类型分布」的 direction 与这里的口径是同一个函数。
-	expenseTypes := portraitExpenseTypes()
-	if len(expenseTypes) == 0 {
-		return nil
+	for _, item := range portrait.BillingTypes {
+		recordCount += item.Count
+		totalAmount += item.Amount
+		if item.Direction == "income" {
+			incomeCount += item.Count
+			incomeAmount += item.Amount
+		} else {
+			consumptionCount += item.Count
+			expenseAmount += item.Amount
+		}
 	}
-	var consumption struct{ Total *int64 }
-	if err := portraitBillingScope(db, scope).
-		Where("type IN ?", expenseTypes).
-		Select("COUNT(*) AS total").
-		Scan(&consumption).Error; err != nil {
-		return err
+	if recordCount > 0 {
+		portrait.Totals.RecordCount = &recordCount
+		portrait.Totals.Amount = &totalAmount
 	}
-	if consumption.Total != nil && *consumption.Total > 0 {
-		portrait.Totals.ConsumptionCount = consumption.Total
+	if consumptionCount > 0 {
+		portrait.Totals.ConsumptionCount = &consumptionCount
+		portrait.Totals.ExpenseAmount = &expenseAmount
+	}
+	if incomeCount > 0 {
+		portrait.Totals.IncomeCount = &incomeCount
+		portrait.Totals.IncomeAmount = &incomeAmount
 	}
 
 	// 整体画像额外给「有过账单的用户数」——它是「有多少人真正在用」的唯一硬数字。
-	if portrait.Scope == PortraitScopeOverall {
+	if portrait.Scope == PortraitScopeOverall && recordCount > 0 {
 		var active struct{ Total *int64 }
 		if err := db.Session(&gorm.Session{NewDB: true}).Model(&entity.BillingRecord{}).
 			Select("COUNT(DISTINCT user_id) AS total").Scan(&active).Error; err != nil {
@@ -532,10 +692,7 @@ func fillPortraitBillingTotals(db *gorm.DB, scope PortraitScope, portrait *UserP
 	return nil
 }
 
-// portraitExpenseTypes 汇总所有「支出方向」的账单类型。
-//
-// 不写死列表：调用 buildBillingRecordDirection 这一**已在生产使用**的判定函数，
-// 保证画像的「消费」与账单明细页的「支出」完全同口径。
+// portraitExpenseTypes 汇总所有「支出方向」的账单类型（保留供既有测试或外部辅助引用）。
 func portraitExpenseTypes() []string {
 	candidates := []string{
 		normalSearchBillingRecordType,
@@ -545,6 +702,7 @@ func portraitExpenseTypes() []string {
 		registrationBonusRevokedBillingRecordType,
 		rechargePromotionBillingRecordType,
 		ReviewRebateBillingRecordType,
+		ReviewRebateClawbackBillingType,
 		ReferralRebateBillingRecordType,
 		ReferralRebateReversalBillingRecordType,
 		balanceAdjustmentBillingRecordType,
@@ -870,7 +1028,7 @@ func portraitIPAddresses(db *gorm.DB, ips []string) map[string]string {
 		}
 	}
 
-	// ② 段表兜底。
+	// ② 段表兜底（批量范围查询，消除逐 IP 的 N+1 往返；仍绝不外呼上游）。
 	missing := make([]string, 0, len(keys))
 	for _, key := range keys {
 		if _, ok := result[key]; ok {
@@ -878,19 +1036,74 @@ func portraitIPAddresses(db *gorm.DB, ips []string) map[string]string {
 		}
 		missing = append(missing, originals[key])
 	}
-	if len(missing) == 0 {
+	if len(missing) == 0 || !db.Migrator().HasTable(entity.TableNameIPSegment) {
 		return result
 	}
-	for _, key := range missing {
-		segment, err := FindIPSegmentWithDB(db, key)
-		if err != nil || segment == nil {
+	type ipv4Target struct {
+		key   string
+		value uint32
+	}
+	targets := make([]ipv4Target, 0, len(missing))
+	for _, raw := range missing {
+		if v, ok := ipv4ToUint32(raw); ok {
+			targets = append(targets, ipv4Target{key: strings.ToLower(strings.TrimSpace(raw)), value: v})
+		}
+	}
+	if len(targets) == 0 {
+		return result
+	}
+	const batchSize = 50
+	for start := 0; start < len(targets); start += batchSize {
+		end := start + batchSize
+		if end > len(targets) {
+			end = len(targets)
+		}
+		batch := targets[start:end]
+		conds := make([]string, len(batch))
+		args := make([]any, 0, len(batch)*2)
+		for i, target := range batch {
+			conds[i] = "(begin_ip <= ? AND end_ip >= ?)"
+			args = append(args, target.value, target.value)
+		}
+		var segs []entity.IPSegment
+		if err := db.Session(&gorm.Session{NewDB: true}).
+			Select("id, begin_ip, end_ip, region, llc, isp, fetched_at").
+			Where(strings.Join(conds, " OR "), args...).
+			Find(&segs).Error; err != nil || len(segs) == 0 {
 			continue
 		}
-		address := strings.TrimSpace(FormatIPLocationAddress(segment.Region, segment.LLC, segment.ISP))
-		if address == "" {
-			continue
+		for _, target := range batch {
+			var best *entity.IPSegment
+			for i := range segs {
+				seg := &segs[i]
+				if seg.BeginIP > target.value || seg.EndIP < target.value {
+					continue
+				}
+				if best == nil || isNarrowerIPSegment(seg, best) {
+					best = seg
+				}
+			}
+			if best == nil {
+				continue
+			}
+			address := strings.TrimSpace(FormatIPLocationAddress(best.Region, best.LLC, best.ISP))
+			if address == "" {
+				continue
+			}
+			result[target.key] = address
 		}
-		result[strings.ToLower(strings.TrimSpace(key))] = address
 	}
 	return result
+}
+
+func isNarrowerIPSegment(candidate, current *entity.IPSegment) bool {
+	candWidth := candidate.EndIP - candidate.BeginIP
+	currWidth := current.EndIP - current.BeginIP
+	if candWidth != currWidth {
+		return candWidth < currWidth
+	}
+	if !candidate.FetchedAt.Equal(current.FetchedAt) {
+		return candidate.FetchedAt.After(current.FetchedAt)
+	}
+	return candidate.ID > current.ID
 }

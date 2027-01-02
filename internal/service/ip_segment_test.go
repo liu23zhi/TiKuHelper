@@ -1,6 +1,8 @@
 package service
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -266,5 +268,93 @@ func TestIPSegmentProjectionRejectsContradictoryLiteralEvidence(t *testing.T) {
 				t.Fatalf("projection=%+v ok=%v reason=%q", segment, ok, reason)
 			}
 		})
+	}
+}
+
+func TestIPSegmentStandardSourceFilterMatchesEmptyAndStandard(t *testing.T) {
+	db := openIPSegmentTestDB(t)
+	now := nowForTest()
+	rows := []entity.IPSegment{
+		{BeginIP: 0x01010100, EndIP: 0x010101FF, BeginText: "1.1.1.0", EndText: "1.1.1.255", SampleIP: "1.1.1.1", Region: "空源", Source: "", FetchedAt: now},
+		{BeginIP: 0x01010200, EndIP: 0x010102FF, BeginText: "1.1.2.0", EndText: "1.1.2.255", SampleIP: "1.1.2.1", Region: "标准源", Source: "standard", FetchedAt: now},
+		{BeginIP: 0x01010300, EndIP: 0x010103FF, BeginText: "1.1.3.0", EndText: "1.1.3.255", SampleIP: "1.1.3.1", Region: "商业源", Source: "commercial", FetchedAt: now},
+		{BeginIP: 0x01010400, EndIP: 0x010104FF, BeginText: "1.1.4.0", EndText: "1.1.4.255", SampleIP: "1.1.4.1", Region: "历史源", Source: "legacy", FetchedAt: now},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatalf("seed rows: %v", err)
+	}
+
+	stdRes, err := ListIPSegmentsWithDB(db, IPSegmentListQuery{Source: "standard"}, 1, 20)
+	if err != nil {
+		t.Fatalf("list standard: %v", err)
+	}
+	if stdRes.Total != 2 {
+		t.Fatalf("standard filter total = %d, want 2 (empty + standard), items=%+v", stdRes.Total, stdRes.Items)
+	}
+
+	legacyRes, err := ListIPSegmentsWithDB(db, IPSegmentListQuery{Source: "legacy"}, 1, 20)
+	if err != nil {
+		t.Fatalf("list legacy: %v", err)
+	}
+	if legacyRes.Total != 1 || legacyRes.Items[0].Source != "legacy" {
+		t.Fatalf("legacy filter = %+v", legacyRes)
+	}
+
+	deleted, err := DeleteIPSegmentsBatchWithDB(db, IPSegmentListQuery{Source: "standard"})
+	if err != nil {
+		t.Fatalf("batch delete standard: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("batch delete standard deleted = %d, want 2", deleted)
+	}
+	var remaining []entity.IPSegment
+	if err := db.Order("source").Find(&remaining).Error; err != nil {
+		t.Fatalf("find remaining: %v", err)
+	}
+	if len(remaining) != 2 || remaining[0].Source != "commercial" || remaining[1].Source != "legacy" {
+		t.Fatalf("unexpected remaining rows after standard delete: %+v", remaining)
+	}
+}
+
+func TestRefreshIPSegmentInheritsCommercialSource(t *testing.T) {
+	var seenSource string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenSource = r.URL.Query().Get("source")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ip":"120.239.173.110","beginip":"120.239.173.102","endip":"120.239.173.112","region":"中国 广东 刷新后","isp":"China Mobile","llc":"移动","asn":"AS9808"}`))
+	}))
+	defer server.Close()
+	newDefaultLocationClient(t, server, "uapi-key")
+
+	db := newLocationTestDB(t)
+	if err := db.AutoMigrate(&entity.IPSegment{}); err != nil {
+		t.Fatalf("migrate ip_segments: %v", err)
+	}
+	oldTime := time.Now().Add(-time.Hour)
+	orig := entity.IPSegment{
+		BeginIP: 0x78EFAD66, EndIP: 0x78EFAD70,
+		BeginText: "120.239.173.102", EndText: "120.239.173.112",
+		SampleIP: "120.239.173.110", Region: "中国 广东 旧值", Source: "commercial", FetchedAt: oldTime,
+	}
+	if err := db.Create(&orig).Error; err != nil {
+		t.Fatalf("seed commercial segment: %v", err)
+	}
+
+	refreshed, err := RefreshIPSegmentWithDB(db, orig.ID, LocationQueryOptions{UAPIKey: "uapi-key"})
+	if err != nil {
+		t.Fatalf("refresh commercial segment: %v", err)
+	}
+	if seenSource != "commercial" {
+		t.Fatalf("upstream query source = %q, want commercial", seenSource)
+	}
+	if refreshed.Source != "commercial" || refreshed.Region != "中国 广东 刷新后" {
+		t.Fatalf("refreshed segment mismatch: %+v", refreshed)
+	}
+	var count int64
+	if err := db.Model(&entity.IPSegment{}).Count(&count).Error; err != nil {
+		t.Fatalf("count segments: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("refreshing commercial segment should update in place without adding empty-source row, got %d rows", count)
 	}
 }

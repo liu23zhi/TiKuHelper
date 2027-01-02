@@ -681,3 +681,69 @@ func TestModelPriceSeedDoesNotOutliveRollback(t *testing.T) {
 		t.Fatalf("catalog unavailable after rollback: %v", err)
 	}
 }
+
+func TestUpdateAIModelPricePreservesSortWhenOmittedAndUpdatesWhenProvided(t *testing.T) {
+	db := newAIModelPriceTestDB(t)
+	created, err := CreateAIModelPriceWithDB(db, CreateAIModelPriceInput{
+		ModelName:   "sort-preserve-model",
+		DisplayName: "Sort Preserve",
+		InputPrice:  1.0,
+		OutputPrice: 2.0,
+		Multiplier:  1.0,
+		Sort:        40,
+	})
+	if err != nil {
+		t.Fatalf("create price: %v", err)
+	}
+	if created.Sort != 40 {
+		t.Fatalf("expected initial sort 40, got %d", created.Sort)
+	}
+
+	// Omitting Sort must preserve existing sort=40 instead of zeroing it.
+	omitted, err := UpdateAIModelPriceWithDB(db, created.ID, UpdateAIModelPriceInput{
+		ModelName:   created.ModelName,
+		DisplayName: "Updated Without Sort",
+		InputPrice:  1.5,
+		OutputPrice: 3.0,
+		Multiplier:  1.0,
+	})
+	if err != nil {
+		t.Fatalf("update without sort: %v", err)
+	}
+	if omitted.Sort != 40 {
+		t.Fatalf("expected omitted sort to stay 40, got %d", omitted.Sort)
+	}
+
+	// Explicit sort value (including 0) must be applied.
+	sortSeven := 7
+	updated, err := UpdateAIModelPriceWithDB(db, created.ID, UpdateAIModelPriceInput{
+		ModelName:   created.ModelName,
+		DisplayName: "Updated Sort 7",
+		InputPrice:  1.5,
+		OutputPrice: 3.0,
+		Multiplier:  1.0,
+		Sort:        &sortSeven,
+	})
+	if err != nil {
+		t.Fatalf("update with explicit sort 7: %v", err)
+	}
+	if updated.Sort != 7 {
+		t.Fatalf("expected explicit sort 7, got %d", updated.Sort)
+	}
+
+	sortZero := 0
+	cleared, err := UpdateAIModelPriceWithDB(db, created.ID, UpdateAIModelPriceInput{
+		ModelName:   created.ModelName,
+		DisplayName: "Updated Sort 0",
+		InputPrice:  1.5,
+		OutputPrice: 3.0,
+		Multiplier:  1.0,
+		Sort:        &sortZero,
+	})
+	if err != nil {
+		t.Fatalf("update with explicit sort 0: %v", err)
+	}
+	if cleared.Sort != 0 {
+		t.Fatalf("expected explicit sort 0, got %d", cleared.Sort)
+	}
+}

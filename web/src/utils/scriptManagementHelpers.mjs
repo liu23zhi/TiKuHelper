@@ -82,13 +82,37 @@ export function formatPresetParams(value) {
   return Object.entries(parsePresetParams(value)).map(([key, entry]) => `${key}=${entry}`).join('\n')
 }
 
+export function parseParameterSnapshot(value) {
+  if (!value) return {}
+  if (typeof value === 'object' && !Array.isArray(value)) {
+    return { ...value }
+  }
+  if (Array.isArray(value)) {
+    return parsePresetParams(value)
+  }
+  const raw = text(value)
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed
+    }
+    if (Array.isArray(parsed)) {
+      return parsePresetParams(parsed)
+    }
+  } catch {
+    // Fall through to the friendly KEY=VALUE editor format.
+  }
+  return parsePresetParams(raw)
+}
+
 export function normalizeScriptRecord(record = {}) {
   const useWildcardDomain = firstDefined(record, ['useWildcardDomain', 'wildcardDomain', 'wildcard'], true) !== false
   const billingEnabled = firstDefined(record, ['billingEnabled', 'enableBilling'], true) !== false
   const billingUseTikuPrice = firstDefined(record, ['billingUseTikuPrice', 'useTikuPrice', 'useTikuBilling', 'tikuBilling'], true) !== false
   const multiplierRaw = Number(firstDefined(record, ['priceMultiplier', 'answerPriceMultiplier', 'answer_multiplier'], 1))
   const rawParameters = firstDefined(record, ['parameterSnapshot', 'presetParams', 'parameters', 'configParams'], {})
-  const parameterSnapshot = typeof rawParameters === 'object' && !Array.isArray(rawParameters) ? rawParameters : parsePresetParams(rawParameters)
+  const parameterSnapshot = parseParameterSnapshot(rawParameters)
   const answerPriceRaw = Number(firstDefined(record, ['answerPrice', 'scriptAnswerPrice', 'questionPrice'], 0))
   return {
     ...record,

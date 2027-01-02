@@ -424,3 +424,58 @@ test('单规则编辑默认仅告警；精确段及永封确认不继承，列�
   await wrapper.vm.saveRule(); await settle()
   assert.deepEqual(calls.find(call => call.method === 'put').body.responsePolicy, { mode: 'permanent', scope: 'segment', confirmed: true })
 })
+
+test('黑名单总开关关闭导致降级时，列表行与编辑弹窗均明确提示；内置或未落表规则隐藏删除按钮并保留编辑按钮', async () => {
+  const degradedBuiltin = {
+    ...builtin(),
+    ruleId: 'login_bruteforce',
+    type: 'login_bruteforce',
+    name: '密码爆破（内置未落表）',
+    source: 'builtin',
+    exists: false,
+    enabled: true,
+    blacklistEnabled: false,
+    degradedReason: 'blacklist_disabled',
+    responsePolicy: { mode: 'temporary', scope: 'ip', durationMinutes: 30 },
+    effectiveResponsePolicy: { mode: 'notify' },
+  }
+  const normalCustom = {
+    ...custom(),
+    ruleId: 'custom_login',
+    type: 'login_bruteforce',
+    name: '自定义密码爆破',
+    source: 'custom',
+    exists: true,
+    enabled: true,
+    blacklistEnabled: true,
+    degradedReason: '',
+    responsePolicy: { mode: 'temporary', scope: 'ip', durationMinutes: 30 },
+    effectiveResponsePolicy: { mode: 'temporary', scope: 'ip', durationMinutes: 30 },
+  }
+  const wrapper = await openPage(false, [degradedBuiltin, normalCustom])
+  const rows = wrapper.findAll('.risk-rule-row')
+  assert.equal(rows.length, 2)
+
+  // 内置未落表行：展示降级标签与提示、保留「编辑」、隐藏「删除」。
+  assert.match(rows[0].get('[data-rule-degraded-tag]').text(), /降级为仅告警/)
+  assert.match(rows[0].get('[data-rule-degraded]').text(), /黑名单总开关已关闭，自动封禁\/拉黑处置当前降级为仅告警/)
+  assert.ok(rows[0].findAll('button').some(b => b.text().replace(/\s/g, '') === '编辑'), 'builtin row keeps edit button')
+  assert.equal(rows[0].findAll('button').some(b => b.text().replace(/\s/g, '') === '删除'), false, 'builtin/unpersisted row must hide delete button')
+
+  // 防御调用 deleteRule(builtin) 也不发 DELETE。
+  await wrapper.vm.deleteRule(wrapper.vm.rules[0])
+  assert.equal(calls.some(call => call.method === 'delete'), false)
+
+  // 自定义已落表行：非降级、保留「删除」。
+  assert.equal(rows[1].find('[data-rule-degraded]').exists(), false)
+  assert.ok(rows[1].findAll('button').some(b => b.text().replace(/\s/g, '') === '删除'), 'custom persisted row keeps delete button')
+
+  // 打开内置未落表行编辑弹窗：展示降级警告，并支持直接 PUT 保存。
+  await button(rows[0], '编辑').trigger('click'); await settle()
+  const editorDegraded = document.querySelector('[data-editor-degraded]')
+  assert.ok(editorDegraded, 'edit modal must display blacklist-disabled degradation alert')
+  assert.match(editorDegraded.textContent, /黑名单总开关已关闭，自动封禁\/拉黑处置当前降级为仅告警/)
+  wrapper.vm.ruleDraft.name = '已补插保存的内置规则'
+  await wrapper.vm.saveRule(); await settle()
+  assert.ok(calls.some(call => call.method === 'put' && call.url === '/api/risk/rules/login_bruteforce' && call.body.name === '已补插保存的内置规则'))
+})

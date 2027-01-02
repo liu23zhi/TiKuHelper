@@ -36,6 +36,8 @@ type RiskRuleInput struct {
 type RiskRuleRecord struct {
 	ResponsePolicy          RiskRuleResponsePolicy `json:"responsePolicy"`
 	EffectiveResponsePolicy RiskRuleResponsePolicy `json:"effectiveResponsePolicy"`
+	BlacklistEnabled        bool                   `json:"blacklistEnabled"`
+	DegradedReason          string                 `json:"degradedReason,omitempty"`
 	RuleID                  string                 `json:"ruleId"`
 	Name                    string                 `json:"name"`
 	Description             string                 `json:"description"`
@@ -162,8 +164,25 @@ func UpdateRiskRule(db *gorm.DB, ruleID string, input RiskRuleInput, actorID int
 	var updated entity.RiskRule
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var row entity.RiskRule
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("rule_id = ? AND deleted_at IS NULL", ruleID).First(&row).Error; err != nil {
-			return err
+		findErr := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("rule_id = ?", ruleID).First(&row).Error
+		if errors.Is(findErr, gorm.ErrRecordNotFound) {
+			defaultRule, ok := riskRuleDefaultByID(ruleID)
+			if !ok {
+				return gorm.ErrRecordNotFound
+			}
+			row = entity.RiskRule{
+				RuleID: ruleID, Name: defaultRule.Name, Description: defaultRule.Description,
+				Type: ruleID, ConfigJSON: `{}`, Severity: defaultRule.Severity, Enabled: false,
+				Threshold: defaultRule.Threshold, ThrottleSeconds: defaultRule.ThrottleSeconds, Source: "builtin",
+				CreatedBy: actorID, UpdatedBy: actorID,
+			}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+		} else if findErr != nil {
+			return findErr
+		} else if row.DeletedAt != nil {
+			return gorm.ErrRecordNotFound
 		}
 		if strings.TrimSpace(input.Type) != "" && input.Type != row.Type {
 			return fmt.Errorf("%w：规则类型创建后不可更改", ErrRiskRuleInvalid)
@@ -324,21 +343,29 @@ func riskRuleRecord(db *gorm.DB, row entity.RiskRule, exists bool) RiskRuleRecor
 func riskRuleRecordWithBlacklist(db *gorm.DB, row entity.RiskRule, exists, blacklistEnabled bool) RiskRuleRecord {
 	p := resolveRuleResponse(row)
 	effective := p
+	degradedReason := ""
 	if !row.Enabled {
 		effective = RiskRuleResponsePolicy{Mode: "disabled"}
 	} else if !blacklistEnabled {
 		effective = RiskRuleResponsePolicy{Mode: riskRuleNotify}
+		if p.Mode != riskRuleNotify {
+			degradedReason = "blacklist_disabled"
+		}
 	}
 	spec, hasThreshold := riskPrimaryThresholdSpec(effectiveRiskRuleType(row))
 	config := json.RawMessage(row.ConfigJSON)
 	if len(config) == 0 || !json.Valid(config) {
 		config = json.RawMessage(`{}`)
 	}
-	return RiskRuleRecord{ResponsePolicy: p, EffectiveResponsePolicy: effective, RuleID: row.RuleID, Name: row.Name, Description: row.Description, Type: row.Type,
+	return RiskRuleRecord{
+		ResponsePolicy: p, EffectiveResponsePolicy: effective,
+		BlacklistEnabled: blacklistEnabled, DegradedReason: degradedReason,
+		RuleID: row.RuleID, Name: row.Name, Description: row.Description, Type: row.Type,
 		Config: config, Severity: row.Severity, Enabled: row.Enabled, Source: row.Source,
 		Threshold: riskRuleThreshold(db, row, riskDefaultThreshold(row.RuleID)), ThrottleSeconds: row.ThrottleSeconds,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, CreatedBy: row.CreatedBy, UpdatedBy: row.UpdatedBy,
-		DeletedAt: row.DeletedAt, Exists: exists, Unit: spec.Unit, HasThreshold: hasThreshold}
+		DeletedAt: row.DeletedAt, Exists: exists, Unit: spec.Unit, HasThreshold: hasThreshold,
+	}
 }
 
 func writeRiskRuleAudit(tx *gorm.DB, row entity.RiskRule, action string, actorID int32) error {

@@ -400,3 +400,19 @@ test('接线：页面使用小时、账单类型和星期三种真实聚合维�
   assert.match(page, /PORTRAIT_WEEKDAYS_TITLE/);
   assert.doesNotMatch(page, /PORTRAIT_TREND_TITLE|消费趋势|暂无按天聚合字段/);
 });
+
+test('全部历史账单趋势（按月）：有数据时构建折线图，无数据时返回 null', () => {
+  const emptyOptions = buildPortraitAllOptions(buildPortraitCharts({ monthly: [] }), LIGHT_PALETTE);
+  assert.equal(emptyOptions.monthly, null);
+
+  const charts = buildPortraitCharts({
+    monthly: [
+      { date: '2026-08', count: 3, amount: 9 },
+      { date: '2026-09', count: 11, amount: 30 },
+    ],
+  });
+  const options = buildPortraitAllOptions(charts, LIGHT_PALETTE);
+  assert.equal(options.monthly.series[0].type, 'line');
+  assert.deepEqual(options.monthly.xAxis.data, ['2026-08', '2026-09']);
+  assert.deepEqual(options.monthly.series[0].data, [3, 11]);
+});

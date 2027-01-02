@@ -195,6 +195,25 @@ test('describeRetention derives the byte limit when only GiB is present', () => 
   assert.equal(retention.sizeText, '20 GiB')
 })
 
+test('describeRetention and readSummary omit limitBytes and usagePercent when mode is time', () => {
+  const retention = describeRetention({ mode: 'time', maxAgeDays: 30, maxTotalGiB: 10, maxTotalBytes: 10 * 1024 ** 3, cleanupIntervalMinutes: 60 })
+  assert.equal(retention.ageText, '30 天')
+  assert.equal(retention.sizeText, '未启用按大小清理')
+  assert.equal(retention.limitBytes, null)
+
+  const summary = readSummary({
+    summary: {
+      totalCount: 5,
+      totalBytes: 5 * 1024 ** 3,
+      zeroRefCount: 1,
+      scanStates: {},
+      retention: { mode: 'time', maxAgeDays: 30, maxTotalGiB: 10, maxTotalBytes: 10 * 1024 ** 3, cleanupIntervalMinutes: 60 },
+    },
+  })
+  assert.equal(summary.usagePercent, null)
+  assert.equal(summary.retention.sizeText, '未启用按大小清理')
+})
+
 test('usagePercent reports null rather than a misleading ratio', () => {
   assert.equal(usagePercent(5, 10), 50)
   assert.equal(usagePercent(0, 10), 0)
