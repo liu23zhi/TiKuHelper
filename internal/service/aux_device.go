@@ -562,26 +562,28 @@ func CurrentAuxFirmwareWithDB(db *gorm.DB) (CurrentAuxFirmwareBundle, error) {
 			First(&row).Error
 		if err == nil && len(row.Boot0Data) == Ch552Boot0Size && len(row.OnlyAData) == Ch552OnlyASize && len(row.CopierData) == Ch552CopierSize {
 			parsed := ParsedAuxFirmware{
-				Version:       row.Version,
-				Board:         row.Board,
-				Protocol:      row.ProtocolVersion,
-				LayoutID:      row.LayoutID,
-				Boot0Version:  row.Boot0Version,
-				Boot0ABI:      row.Boot0Abi,
-				Boot1Version:  row.Boot1Version,
-				AppVersion:    row.AppVersion,
-				CopierVersion: row.CopierVersion,
-				Boot0Data:     row.Boot0Data,
-				OnlyAData:     row.OnlyAData,
-				CopierData:    row.CopierData,
-				FullData:      row.FullData,
-				Boot0SHA256:   row.Boot0SHA256,
-				OnlyASHA256:   row.OnlyASHA256,
-				CopierSHA256:  row.CopierSHA256,
-				FullSHA256:    row.FullSHA256,
-				ManifestJSON:  row.ManifestJSON,
+				Version:        row.Version,
+				Board:          row.Board,
+				Protocol:       row.ProtocolVersion,
+				LayoutID:       row.LayoutID,
+				Boot0Version:   row.Boot0Version,
+				Boot0ABI:       row.Boot0Abi,
+				Boot1Version:   row.Boot1Version,
+				AppVersion:     row.AppVersion,
+				CopierVersion:  row.CopierVersion,
+				Boot0Data:      row.Boot0Data,
+				OnlyAData:      row.OnlyAData,
+				CopierData:     row.CopierData,
+				FullData:       row.FullData,
+				Boot0SHA256:    row.Boot0SHA256,
+				OnlyASHA256:    row.OnlyASHA256,
+				CopierSHA256:   row.CopierSHA256,
+				FullSHA256:     row.FullSHA256,
+				Boot0DigestHex: ch552SegmentDigestHex(row.Boot0Data, Ch552Boot0HdrOff),
+				OnlyADigestHex: ch552SegmentDigestHex(row.OnlyAData, Ch552OnlyATrlOff),
+				ManifestJSON:   row.ManifestJSON,
 			}
-			if parsed.ManifestJSON == "" {
+			if parsed.ManifestJSON == "" || !strings.Contains(parsed.ManifestJSON, `"boot0DigestHex"`) {
 				parsed.ManifestJSON = buildAuxFirmwareManifestJSON(parsed)
 			}
 			return CurrentAuxFirmwareBundle{

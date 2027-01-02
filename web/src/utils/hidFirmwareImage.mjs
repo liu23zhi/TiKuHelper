@@ -130,9 +130,9 @@ export function verifyFirmwareManifest(manifest) {
     }
   }
   if (
-    !Number.isInteger(manifest.boot0Version) || manifest.boot0Version < 1
-    || !Number.isInteger(manifest.boot0Abi) || manifest.boot0Abi < 1
-    || !Number.isInteger(manifest.appVersion) || manifest.appVersion < 1
+    !Number.isInteger(manifest.boot0Version) || manifest.boot0Version < 0 || manifest.boot0Version > 255
+    || !Number.isInteger(manifest.boot0Abi) || manifest.boot0Abi < 1 || manifest.boot0Abi > 255
+    || !Number.isInteger(manifest.appVersion) || manifest.appVersion < 0 || manifest.appVersion > 255
   ) {
     throw firmwareError('固件清单版本号无效')
   }

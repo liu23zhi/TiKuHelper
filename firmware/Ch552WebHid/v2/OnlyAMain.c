@@ -290,7 +290,7 @@ static void onlya_start(void) {
     uint8_t i;
     active_obj = next_act = kbd_abort = 0u;
     cur_tok = obj_len = obj_rx = idle_ticks = 0u;
-    for (i = 0; i < 4u; ++i) usb_uid[i] = *ROM(0x3FFCu + i);
+    for (i = 0; i < 4u; ++i) usb_uid[i] = ROM(0x3FFCu)[i];
     jrn_select();
     usg_select();
     load_product_name();
@@ -380,7 +380,7 @@ static void onlya_step_4ms(void) {
     case K_TYPE: {
         uint8_t ch = 0u, has = 0u, entry, mod, usage;
         uint16_t p = k_pos;
-        if (k_kind == 0u) { if (p < cfg_len) { ch = *ROM((uint16_t)(CFG_BASE + CFG_HDR_SIZE + p)); has = 1u; } }
+        if (k_kind == 0u) { if (p < cfg_len) { ch = ROM(CFG_BASE + CFG_HDR_SIZE)[p]; has = 1u; } }
         else if (k_kind == 1u) { if (p < 3u) { ch = text_cmd[p]; has = 1u; } }
         else { if (p < (uint16_t)(sizeof(text_url) - 1u)) { ch = text_url[p]; has = 1u; } }
         if (!has) {
@@ -491,12 +491,20 @@ static uint8_t onlya_handle(void) {
     }
     if (op == OP_READ) {
         uint16_t sz;
+        if (obj == OBJ_IDENTITY) {
+            if (pos || n != 16u) return ST_TARGET;
+            for (i = 0; i < 8u; ++i) {
+                pkt[12u + i] = ROM(BOOT0_HDR_ADDR + 16u)[i];
+                pkt[20u + i] = ROM(ONLYA_TRL_ADDR + 16u)[i];
+            }
+            return ST_OK;
+        }
         if (obj == OBJ_CONFIG) { if (!cfg_valid) return ST_TARGET; sz = (uint16_t)(CFG_HDR_SIZE + cfg_len); }
         else if (obj == OBJ_NAME) sz = name_len;
         else return ST_TARGET;
         if (n > 16u || pos > sz || n > (uint16_t)(sz - pos)) return ST_TARGET;
         for (i = 0; i < n; ++i)
-            pkt[12u + i] = (obj == OBJ_CONFIG) ? *ROM(CFG_BASE + pos + i) : usb_product[2u + pos + i];
+            pkt[12u + i] = (obj == OBJ_CONFIG) ? ROM(CFG_BASE)[pos + i] : usb_product[2u + pos + i];
         return ST_OK;
     }
     if (role != ROLE_NORMAL) return ST_INVALID;

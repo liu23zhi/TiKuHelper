@@ -54,24 +54,33 @@ type AuxSegmentHeader struct {
 }
 
 type ParsedAuxFirmware struct {
-	Version       string
-	Board         string
-	Protocol      int
-	LayoutID      int
-	Boot0Version  int
-	Boot0ABI      int
-	Boot1Version  int
-	AppVersion    int
-	CopierVersion int
-	Boot0Data     []byte
-	OnlyAData     []byte
-	CopierData    []byte
-	FullData      []byte
-	Boot0SHA256   string
-	OnlyASHA256   string
-	CopierSHA256  string
-	FullSHA256    string
-	ManifestJSON  string
+	Version        string
+	Board          string
+	Protocol       int
+	LayoutID       int
+	Boot0Version   int
+	Boot0ABI       int
+	Boot1Version   int
+	AppVersion     int
+	CopierVersion  int
+	Boot0Data      []byte
+	OnlyAData      []byte
+	CopierData     []byte
+	FullData       []byte
+	Boot0SHA256    string
+	OnlyASHA256    string
+	CopierSHA256   string
+	FullSHA256     string
+	Boot0DigestHex string
+	OnlyADigestHex string
+	ManifestJSON   string
+}
+
+func ch552SegmentDigestHex(seg []byte, hdrOff int) string {
+	if len(seg) < hdrOff+24 {
+		return ""
+	}
+	return strings.ToUpper(hex.EncodeToString(seg[hdrOff+16 : hdrOff+24]))
 }
 
 func ch552CRC16(data []byte) uint16 {
@@ -389,23 +398,25 @@ func ParseAuxFirmwareUpload(filename string, raw []byte, versionOverride string,
 	}
 
 	parsed := ParsedAuxFirmware{
-		Version:       ver,
-		Board:         "CH552",
-		Protocol:      Ch552ProtocolV3,
-		LayoutID:      Ch552LayoutID,
-		Boot0Version:  b0Hdr.Version,
-		Boot0ABI:      b0Hdr.ABI,
-		Boot1Version:  oaHdr.SubVer,
-		AppVersion:    oaHdr.Version,
-		CopierVersion: cpHdr.Version,
-		Boot0Data:     boot0,
-		OnlyAData:     onlyA,
-		CopierData:    copier,
-		FullData:      canonicalFull,
-		Boot0SHA256:   sha256HexLower(boot0),
-		OnlyASHA256:   sha256HexLower(onlyA),
-		CopierSHA256:  sha256HexLower(copier),
-		FullSHA256:    sha256HexLower(canonicalFull),
+		Version:        ver,
+		Board:          "CH552",
+		Protocol:       Ch552ProtocolV3,
+		LayoutID:       Ch552LayoutID,
+		Boot0Version:   b0Hdr.Version,
+		Boot0ABI:       b0Hdr.ABI,
+		Boot1Version:   oaHdr.SubVer,
+		AppVersion:     oaHdr.Version,
+		CopierVersion:  cpHdr.Version,
+		Boot0Data:      boot0,
+		OnlyAData:      onlyA,
+		CopierData:     copier,
+		FullData:       canonicalFull,
+		Boot0SHA256:    sha256HexLower(boot0),
+		OnlyASHA256:    sha256HexLower(onlyA),
+		CopierSHA256:   sha256HexLower(copier),
+		FullSHA256:     sha256HexLower(canonicalFull),
+		Boot0DigestHex: ch552SegmentDigestHex(boot0, Ch552Boot0HdrOff),
+		OnlyADigestHex: ch552SegmentDigestHex(onlyA, Ch552OnlyATrlOff),
 	}
 	parsed.ManifestJSON = buildAuxFirmwareManifestJSON(parsed)
 	return parsed, nil
@@ -424,6 +435,8 @@ func buildAuxFirmwareManifestJSON(p ParsedAuxFirmware) string {
 		"boot1Version":   p.Boot1Version,
 		"appVersion":     p.AppVersion,
 		"copierVersion":  p.CopierVersion,
+		"boot0DigestHex": p.Boot0DigestHex,
+		"onlyADigestHex": p.OnlyADigestHex,
 		"configVersion":  2,
 		"vid":            0x1209,
 		"pid":            0xC55D,
@@ -444,6 +457,7 @@ func buildAuxFirmwareManifestJSON(p ParsedAuxFirmware) string {
 				"sha256":     p.Boot0SHA256,
 				"crc16":      ch552CRC16(p.Boot0Data),
 				"fletcher16": ch552Fletcher16(p.Boot0Data),
+				"digestHex":  p.Boot0DigestHex,
 			},
 			"onlyA": map[string]any{
 				"base":        Ch552OnlyABase,
@@ -453,6 +467,7 @@ func buildAuxFirmwareManifestJSON(p ParsedAuxFirmware) string {
 				"sha256":      p.OnlyASHA256,
 				"crc16":       ch552CRC16(p.OnlyAData),
 				"fletcher16":  ch552Fletcher16(p.OnlyAData),
+				"digestHex":   p.OnlyADigestHex,
 			},
 			"config": map[string]any{
 				"base":            Ch552CfgBase,

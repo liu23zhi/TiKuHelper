@@ -34,7 +34,7 @@ static uint16_t rom_word(uint16_t a) { return *(const __code uint16_t *)ROM(a); 
 #endif
 
 static uint8_t code_write(uint16_t a, uint16_t v) {
-    if (a < ONLYA_BASE || a >= FACTORY_ISP) return 0;
+    if (a < ONLYA_BASE) return 0;
     return bios_code_write_raw(a, v);
 }
 
@@ -59,7 +59,7 @@ static void dual_digest_rom(uint16_t addr, uint16_t len) {
         crc16_feed(b);
         flet_s1 = (uint8_t)(flet_s1 + b);
         flet_s2 = (uint8_t)(flet_s2 + flet_s1);
-        if (((uint8_t)len & 0x7Fu) == 0u) feed_wdog();
+        feed_wdog();
     }
 }
 
@@ -161,7 +161,7 @@ static uint8_t execute_full_wipe(void) {
     if (!jrn_write(JRN_WIPE_PENDING, 0u, 0u)) return 0;
     for (addr = WIPE_START_ADDR; addr < WIPE_END_ADDR; addr += 2u) {
         if (!code_write(addr, 0xFFFFu)) return 0;
-        if ((addr & 0x3Eu) == 0u) feed_wdog();
+        feed_wdog();
     }
     app_ver = boot1_ver = staged_flags = 0u;
     return jrn_write(JRN_WIPED, 0u, 0u);
@@ -223,6 +223,14 @@ static uint8_t boot0_handle(void) {
         for (i = 0; i < 4u; ++i) if (pkt[12u + i] != usb_uid[i]) return ST_TARGET;
     }
     if (op == OP_HOLD) { win_ticks = 0u; return ST_OK; }
+    if (op == OP_READ) {
+        if (obj != OBJ_IDENTITY || pos || n != 16u) return ST_TARGET;
+        for (i = 0; i < 8u; ++i) {
+            pkt[12u + i] = ROM(BOOT0_HDR_ADDR + 16u)[i];
+            pkt[20u + i] = app_ver ? ROM(ONLYA_TRL_ADDR + 16u)[i] : 0xFFu;
+        }
+        return ST_OK;
+    }
     if (win_ticks) return ST_ORDER;
 
     if (op == OP_REBOOT) { next_act = ACT_REBOOT; return ST_OK; }
@@ -277,12 +285,10 @@ static uint8_t boot0_handle(void) {
     if (!active_obj || obj != active_obj || tx != cur_tok) return ST_ORDER;
     if (op == OP_CANCEL) { active_obj = 0u; return ST_OK; }
     if (op == OP_DATA) {
-        if (!n || n > 16u || pos != obj_rx || n > (uint16_t)(obj_len - obj_rx) ||
-            ((n & 1u) && n != (uint16_t)(obj_len - obj_rx))) return ST_ORDER;
+        if (!n || n > 16u || (n & 1u) || pos != obj_rx || n > (uint16_t)(obj_len - obj_rx)) return ST_ORDER;
         for (i = 0; i < n; i += 2u) {
-            uint16_t w = (uint16_t)pkt[12u + i] | ((uint16_t)((i + 1u < n) ? pkt[13u + i] : 0xFFu) << 8);
             uint16_t dst = (uint16_t)(obj_base + pos + i);
-            if (!code_write(dst, dst == obj_mark ? 0u : w)) return ST_FLASH;
+            if (!code_write(dst, dst == obj_mark ? 0u : (uint16_t)PKT_U16(12u + i))) return ST_FLASH;
         }
         obj_rx = (uint16_t)(obj_rx + n);
         idle_ticks = SESSION_IDLE_TICKS;
@@ -314,7 +320,10 @@ static void boot0_command(void) {
     pkt[3] |= 0x80u;
     pkt[6] = st;
     if (pkt[3] == (OP_INFO | 0x80u)) fill_info();
-    else { pkt[7] = ROLE_BOOT0; PUT_U16(8, obj_rx); }
+    else {
+        pkt[7] = ROLE_BOOT0;
+        if (pkt[3] != (OP_READ | 0x80u)) PUT_U16(8, obj_rx);
+    }
     PUT_U16(30, pkt_crc16());
 }
 

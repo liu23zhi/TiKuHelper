@@ -122,7 +122,13 @@ function installBrowserHid(hid = {}) {
   Object.defineProperty(navigator, 'hid', { configurable: true, value: hid })
 }
 
-function makeFakeDevice({ sn = '1A2B3C4D', boot0Version = manifest.boot0Version, appVersion = manifest.appVersion } = {}) {
+function makeFakeDevice({
+  sn = '1A2B3C4D',
+  boot0Version = manifest.boot0Version,
+  appVersion = manifest.appVersion,
+  boot0DigestHex = manifest.boot0DigestHex,
+  onlyADigestHex = manifest.onlyADigestHex,
+} = {}) {
   const listeners = new Set()
   const written = new Map()
   let activeBuf = null
@@ -159,6 +165,13 @@ function makeFakeDevice({ sn = '1A2B3C4D', boot0Version = manifest.boot0Version,
         reply[20] = manifest.boot0Abi
         reply[21] = appVersion
         reply[22] = 3
+      } else if (op === CH552_OP.READ && obj === CH552_OBJ.IDENTITY) {
+        const identity = new Uint8Array(16)
+        identity.set(Uint8Array.from(boot0DigestHex.match(/../g), h => Number.parseInt(h, 16)), 0)
+        identity.set(Uint8Array.from(onlyADigestHex.match(/../g), h => Number.parseInt(h, 16)), 8)
+        reply[7] = count
+        put16(reply, 8, pos)
+        reply.set(identity.subarray(pos, pos + count), 12)
       } else if (op === CH552_OP.BEGIN) {
         activeBuf = new Uint8Array(pos)
       } else if (op === CH552_OP.DATA) {

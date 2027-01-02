@@ -4,12 +4,15 @@
   "protocol": 48,
   "layoutId": 1,
   "layout": "CH552-Boot0-OnlyA-v3",
-  "version": "3.1.1",
-  "boot0Version": 1,
+  "version": "3.2.2",
+  "boot0Version": 2,
   "boot0Abi": 1,
   "boot1Version": 1,
-  "appVersion": 1,
+  "appVersion": 2,
   "copierVersion": 1,
+  "uiRevision": 0,
+  "boot0DigestHex": "9FC068749918EF61",
+  "onlyADigestHex": "D40EDD1358718885",
   "configVersion": 2,
   "vid": 4617,
   "pid": 50525,
@@ -27,18 +30,20 @@
       "size": 6656,
       "headerAddr": 64,
       "file": "Boot0.bin",
-      "sha256": "4ec872b991667b96be50699304125a09868f8611d2c230a9ba1571e689010a3a",
-      "crc16": 52673,
-      "fletcher16": 22515
+      "sha256": "7ff0f205673aa88c05285a5c6df9dead5e6e0ff9b4eda9d9f244823dd12dcfb1",
+      "crc16": 60361,
+      "fletcher16": 3609,
+      "digestHex": "9FC068749918EF61"
     },
     "onlyA": {
       "base": 6656,
       "size": 5632,
       "trailerAddr": 12256,
       "file": "OnlyA.bin",
-      "sha256": "e7d2c8515d3e5bda647527b75b618d0468a11eb8454356c7fc44ba4e52ef3f12",
-      "crc16": 63693,
-      "fletcher16": 55680
+      "sha256": "3875a1cfa76eb777cc91d0fa9a2106c765748f8a2ebd684ac445262b90b3fa27",
+      "crc16": 27139,
+      "fletcher16": 59701,
+      "digestHex": "D40EDD1358718885"
     },
     "config": {
       "base": 12288,
@@ -60,7 +65,7 @@
     "file": "Ch552WebHid.bin",
     "hexFile": "Ch552WebHid.hex",
     "size": 14336,
-    "sha256": "f7d38fb4431fc7cb2b94e65a862984404bf1ff30e988fea909b90cec14815d7a"
+    "sha256": "fcc55bce1b1a34b998bc591f2b134e4f35c5dc92829e7f549a04cf4bd8ae452a"
   },
   "zipFile": "Ch552WebHid.zip"
 }

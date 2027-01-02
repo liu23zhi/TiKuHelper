@@ -89,10 +89,10 @@
 #define BOARD_CH552      0x52u
 #define PROTOCOL_V3      0x30u
 #define LAYOUT_ID        0x01u
-#define BOOT0_VERSION    0x01u
+#define BOOT0_VERSION    0x02u
 #define BOOT0_ABI        0x01u
 #define BOOT1_VERSION    0x01u
-#define APP_VERSION      0x01u
+#define APP_VERSION      0x02u
 #define COPIER_VERSION   0x01u
 #define COMMIT_MARK      0xA55Au
 
@@ -139,6 +139,7 @@
 #define OBJ_NAME          3u
 #define OBJ_BOOT0_STAGE   4u
 #define OBJ_BOOT0_COPIER  5u
+#define OBJ_IDENTITY      6u
 
 /* Protocol v3 opcodes. */
 #define OP_INFO           1u

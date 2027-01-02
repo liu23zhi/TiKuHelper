@@ -81,7 +81,15 @@
     const online = Boolean(info)
     const normal = Boolean(info && info.role === 'normal' && info.confirmed)
     const recovery = Boolean(info && info.role === 'recovery')
-    const needsBoot0 = Boolean(info && (info.boot0Version < release.boot0Version || info.boot0Abi !== release.boot0Abi))
+    const targetBoot0Digest = String(release.boot0DigestHex || release.partitions?.boot0?.digestHex || '').toUpperCase()
+    const boot0DigestDiff = Boolean(
+      info && targetBoot0Digest
+      && info.boot0Version === release.boot0Version
+      && info.boot0DigestHex !== targetBoot0Digest,
+    )
+    const needsBoot0 = Boolean(
+      info && (info.boot0Version < release.boot0Version || info.boot0Abi !== release.boot0Abi || boot0DigestDiff),
+    )
 
     document.body.dataset.state = state.pending ? 'pending' : locked ? 'busy' : info?.role || 'offline'
     text('roleBadge', !info ? '未连接' : recovery ? 'Boot0 恢复模式' : normal ? 'OnlyA 正常模式' : 'OnlyA 试运行')
@@ -120,8 +128,10 @@
     text('officialPlanHint', !info
       ? '连接设备后将自动检测是否需要先暂存升级 Boot0，再烧录 OnlyA。'
       : needsBoot0
-        ? `检测到设备 Boot0 v${info.boot0Version} 低于目标 v${release.boot0Version}，将自动通过临时暂存区 + Boot0Copier 升级 Boot0，再烧录 OnlyA。`
-        : `设备 Boot0 v${info.boot0Version} 已满足要求；可直接更新 OnlyA v${release.appVersion}，也可勾选下方强制刷新 Boot0。`)
+        ? (boot0DigestDiff
+          ? `检测到设备 Boot0 内容摘要与目标镜像不一致（版本号同为 v${info.boot0Version}），将自动通过临时暂存区 + Boot0Copier 更新 Boot0，再烧录 OnlyA。`
+          : `检测到设备 Boot0 v${info.boot0Version} 低于目标 v${release.boot0Version}，将自动通过临时暂存区 + Boot0Copier 升级 Boot0，再烧录 OnlyA。`)
+        : `设备 Boot0 v${info.boot0Version} 内容与目标一致；可直接更新 OnlyA v${release.appVersion}，也可勾选下方强制刷新 Boot0（测试模式不限版本号）。`)
     $('btnInstallOfficial').disabled = !online || locked || !ok5v
     $('btnWipeData').disabled = !online || locked || !ok5v
 

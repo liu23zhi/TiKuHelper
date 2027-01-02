@@ -16,7 +16,7 @@ func newAuxTestDB(t *testing.T) (db *struct{ DB any }) {
 }
 
 func TestParseAuxFirmwareRealArtifactsAndTamperRejection(t *testing.T) {
-	fwDir := filepath.Join("..", "..", "firmware", "Ch552WebHid")
+	fwDir := filepath.Join("..", "..", "web", "public", "firmware", "ch552-webhid")
 	zipBytes, err := os.ReadFile(filepath.Join(fwDir, "Ch552WebHid.zip"))
 	if err != nil {
 		t.Fatalf("read Ch552WebHid.zip: %v", err)
@@ -25,8 +25,13 @@ func TestParseAuxFirmwareRealArtifactsAndTamperRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse Ch552WebHid.zip failed: %v", err)
 	}
-	if parsedZip.Board != "CH552" || parsedZip.Protocol != Ch552ProtocolV3 || parsedZip.Boot0Version != 1 || parsedZip.Boot0ABI != 1 || parsedZip.AppVersion != 1 {
+	if parsedZip.Board != "CH552" || parsedZip.Protocol != Ch552ProtocolV3 || parsedZip.Boot0Version < 2 || parsedZip.Boot0ABI != 1 || parsedZip.AppVersion < 2 {
 		t.Fatalf("unexpected parsed zip metadata: %+v", parsedZip)
+	}
+	if len(parsedZip.Boot0DigestHex) != 16 || len(parsedZip.OnlyADigestHex) != 16 ||
+		!strings.Contains(parsedZip.ManifestJSON, parsedZip.Boot0DigestHex) ||
+		!strings.Contains(parsedZip.ManifestJSON, parsedZip.OnlyADigestHex) {
+		t.Fatalf("missing 64-bit identity digests in parsed zip manifest: b0=%q oa=%q", parsedZip.Boot0DigestHex, parsedZip.OnlyADigestHex)
 	}
 	if len(parsedZip.Boot0Data) != Ch552Boot0Size || len(parsedZip.OnlyAData) != Ch552OnlyASize || len(parsedZip.CopierData) != Ch552CopierSize || len(parsedZip.FullData) != Ch552FullFlashSize {
 		t.Fatalf("unexpected segment sizes")

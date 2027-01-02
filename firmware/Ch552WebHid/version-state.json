@@ -1,0 +1,13 @@
+{
+  "boot0Version": 2,
+  "boot1Version": 1,
+  "appVersion": 2,
+  "copierVersion": 1,
+  "uiRevision": 0,
+  "sourceHashes": {
+    "boot0": "c6db5088e35f08f25a0dce459582071733753c1b6ef6eac496206ecac05f62de",
+    "onlyA": "2705b5c5c858799201956bfdb860fdc846bbac569dceb5ef319df4e8767fc0bd",
+    "copier": "954e5c7165574222e9487de327f1d08de4f717c287907d6997d68143f1e47af1",
+    "ui": "f76af93763769f35b5a50a73dce0c423aaa7ab26eabb44fe8854cfe480c2c282"
+  }
+}

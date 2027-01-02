@@ -1227,10 +1227,72 @@ jobs:
           python tools/migration/tests/matrix.py | tee "$RUNNER_TEMP/migration-matrix.log"
           grep -q '^四库旧托管任务升级、12 个方向重试批次校验和双重启通过$' "$RUNNER_TEMP/migration-matrix.log"
 
+  ch552-firmware:
+    name: CH552 固件编译、自动版本号与启动器测试
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 配置 Node.js 环境
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26.x'
+          package-manager-cache: false
+
+      - name: 下载并校验锁定版本的 CH552 SDCC 工具链与头文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDCC_URL="https://github.com/DeqingSun/ch55xduino/releases/download/0.0.20/sdcc-mcs51-amd64-ubuntu20.04-linux2.5-20220422-13407_4.tar.bz2"
+          SDCC_SHA256="d006621d0a55ec81e04bd3b8bbf6952f2cdd6e1f6400748eeea15ba11d613964"
+          CORE_URL="https://github.com/DeqingSun/ch55xduino/releases/download/0.0.26/ch55xduino-core-0.0.26.tar.bz2"
+          CORE_SHA256="435610ce367f6952f71beba25228d34b435dc15efe4d1dc46855a7f0034571b0"
+          TOOLS_DIR="$RUNNER_TEMP/ch552-toolchain"
+          mkdir -p "$TOOLS_DIR/sdcc" "$TOOLS_DIR/core"
+          curl -fsSL --retry 3 -o "$TOOLS_DIR/sdcc.tar.bz2" "$SDCC_URL"
+          echo "$SDCC_SHA256  $TOOLS_DIR/sdcc.tar.bz2" | sha256sum --check -
+          tar -xjf "$TOOLS_DIR/sdcc.tar.bz2" -C "$TOOLS_DIR/sdcc"
+          curl -fsSL --retry 3 -o "$TOOLS_DIR/core.tar.bz2" "$CORE_URL"
+          echo "$CORE_SHA256  $TOOLS_DIR/core.tar.bz2" | sha256sum --check -
+          tar -xjf "$TOOLS_DIR/core.tar.bz2" -C "$TOOLS_DIR/core"
+          SDCC_EXE="$(find "$TOOLS_DIR/sdcc" -type f -path '*/bin/sdcc' | head -n 1)"
+          VARIANT_DIR="$(find "$TOOLS_DIR/core" -type d -path '*/variants/ch552' | head -n 1)"
+          test -x "$SDCC_EXE"
+          test -d "$VARIANT_DIR"
+          echo "CH552_SDCC_BIN=$(dirname "$SDCC_EXE")" >> "$GITHUB_ENV"
+          echo "CH552_VARIANT_DIR=$VARIANT_DIR" >> "$GITHUB_ENV"
+
+      - name: 验证 CH552 固件可复现构建、复合 HID 协议、Boot0 原子迁移与擦除测试
+        working-directory: firmware/Ch552WebHid
+        run: python3 -B tools/verify.py
+
+      - name: 验证源码变更自动更新版本号及未重建阻断
+        working-directory: firmware/Ch552WebHid
+        run: python3 -B tools/test_auto_version.py
+
+      - name: 运行 CH552 前端更新器与维护台契约单测
+        working-directory: web
+        run: node --test src/utils/hid*.test.mjs src/utils/ch552*.test.mjs
+
+      - name: 编译并运行 TikuBootstrap Windows 启动器宿主单测
+        working-directory: bootstrap/windows
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra -Werror -DTIKU_HOST_TEST -Isrc \
+            tests/test_bootstrap_host.c \
+            src/aux_hid_detect.c src/ed25519_verify.c src/json_min.c \
+            src/protocol_v2.c src/self_update.c src/tls_http.c src/window_policy.c \
+            -o "$RUNNER_TEMP/test_bootstrap_host"
+          "$RUNNER_TEMP/test_bootstrap_host"
+
   summary:
     name: 持续集成摘要
     runs-on: ubuntu-24.04
-    needs: [backend, frontend, web-checks, web-components, go-race, service-integration, dependency-audit, docker, python, release-build, probe-windows, mariadb-integration, database-matrix]
+    needs: [backend, frontend, web-checks, web-components, go-race, service-integration, dependency-audit, docker, python, release-build, probe-windows, mariadb-integration, database-matrix, ch552-firmware]
     if: always()
     steps:
       - name: 输出构建结果与产物链接
@@ -1248,6 +1310,7 @@ jobs:
           RELEASE_BUILD_RESULT: ${{ needs.release-build.result }}
           MATRIX_RESULT: ${{ needs.database-matrix.result }}
           MARIADB_RESULT: ${{ needs.mariadb-integration.result }}
+          CH552_FIRMWARE_RESULT: ${{ needs.ch552-firmware.result }}
           BINARIES_REQUESTED: *upload-binaries
           BACKEND_ARTIFACT_URL: ${{ needs.backend.outputs.artifact-url }}
           FRONTEND_ARTIFACT_URL: ${{ needs.frontend.outputs.artifact-url }}
@@ -1288,6 +1351,7 @@ jobs:
             printf '| Docker 镜像构建 | %s |\n' "$(result_label "$DOCKER_RESULT")"
             printf '| MariaDB 集成与 SQLite 迁移 | %s |\n' "$(result_label "$MARIADB_RESULT")"
             printf '| PostgreSQL 与四库迁移 | %s |\n' "$(result_label "$MATRIX_RESULT")"
+            printf '| CH552 固件编译、自动版本号与启动器测试 | %s |\n' "$(result_label "$CH552_FIRMWARE_RESULT")"
             echo
             echo '## 构建产物与诊断报告'
             echo
@@ -1332,6 +1396,6 @@ jobs:
           # 所有日常持续集成作业在 push、PR 与手动运行下均强制通过；任一失败、取消或跳过均不可报成功。
           for result in "$BACKEND_RESULT" "$FRONTEND_RESULT" "$WEB_CHECKS_RESULT" "$WEB_COMPONENTS_RESULT" \
             "$GO_RACE_RESULT" "$SERVICE_INTEGRATION_RESULT" "$DEPENDENCY_AUDIT_RESULT" "$DOCKER_RESULT" \
-            "$PYTHON_RESULT" "$PROBE_WINDOWS_RESULT" "$RELEASE_BUILD_RESULT" "$MATRIX_RESULT" "$MARIADB_RESULT"; do
+            "$PYTHON_RESULT" "$PROBE_WINDOWS_RESULT" "$RELEASE_BUILD_RESULT" "$MATRIX_RESULT" "$MARIADB_RESULT" "$CH552_FIRMWARE_RESULT"; do
             [[ "$result" == success ]] || exit 1
           done

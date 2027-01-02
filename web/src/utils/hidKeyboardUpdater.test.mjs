@@ -20,7 +20,17 @@ const put16 = (b, at, v) => { b[at] = v & 0xff; b[at + 1] = (v >>> 8) & 0xff }
 const u16 = (b, at) => b[at] | (b[at + 1] << 8)
 
 class FakeCh552Device {
-  constructor({ sn = '1A2B3C4D', role = 'normal', boot0Version = 1, boot0Abi = 1, boot1Version = 1, appVersion = 1 } = {}) {
+  constructor({
+    sn = '1A2B3C4D',
+    role = 'normal',
+    boot0Version = 1,
+    boot0Abi = 1,
+    boot1Version = 1,
+    appVersion = 1,
+    boot0DigestHex = '1122334455667788',
+    onlyADigestHex = 'AABBCCDDEEFF0011',
+    supportIdentity = true,
+  } = {}) {
     this.vendorId = CH552_HID_FILTER.vendorId
     this.productId = CH552_HID_FILTER.productId
     this.collections = [{ usagePage: CH552_HID_FILTER.usagePage, usage: CH552_HID_FILTER.usage }]
@@ -31,6 +41,9 @@ class FakeCh552Device {
     this.boot0Abi = boot0Abi
     this.boot1Version = boot1Version
     this.appVersion = appVersion
+    this.boot0DigestHex = boot0DigestHex
+    this.onlyADigestHex = onlyADigestHex
+    this.supportIdentity = supportIdentity
     this.appValid = true
     this.confirmed = true
     this.windowTicks = role === 'recovery' ? 2500 : 0
@@ -89,6 +102,15 @@ class FakeCh552Device {
       reply[21] = this.appVersion
       reply[22] = this.confirmed ? 3 : 2
       if (this.role === 'recovery') put16(reply, 24, this.windowTicks)
+    } else if (op === CH552_OP.READ && obj === CH552_OBJ.IDENTITY) {
+      if (!this.supportIdentity) {
+        reply[6] = 2 // ST_TARGET (older firmware without OBJ_IDENTITY)
+      } else {
+        const b0 = Uint8Array.from((this.boot0DigestHex || 'FFFFFFFFFFFFFFFF').match(/../g), h => Number.parseInt(h, 16))
+        const oa = Uint8Array.from((this.onlyADigestHex || 'FFFFFFFFFFFFFFFF').match(/../g), h => Number.parseInt(h, 16))
+        reply.set(b0, 12)
+        reply.set(oa, 20)
+      }
     } else if (op === CH552_OP.HOLD) {
       this.windowTicks = 0
     } else if (op === CH552_OP.ENTER_BOOT0) {
@@ -104,7 +126,9 @@ class FakeCh552Device {
     } else if (op === CH552_OP.COMMIT) {
       this.writtenObjects.set(obj, this.activeBuf.slice())
       if (obj === CH552_OBJ.ONLYA) {
-        this.appVersion = this.activeBuf[this.activeBuf.length - 32 + 7]
+        const trl = this.activeBuf.length - 32
+        this.appVersion = this.activeBuf[trl + 7]
+        this.onlyADigestHex = Array.from(this.activeBuf.subarray(trl + 16, trl + 24), b => b.toString(16).padStart(2, '0')).join('').toUpperCase()
         this.role = 'trial'
         this.confirmed = false
       }
@@ -112,6 +136,8 @@ class FakeCh552Device {
       const staged = this.writtenObjects.get(CH552_OBJ.BOOT0_STAGE)
       this.boot0Version = staged[0x40 + 7]
       this.boot0Abi = staged[0x40 + 8]
+      this.boot0DigestHex = Array.from(staged.subarray(0x40 + 16, 0x40 + 24), b => b.toString(16).padStart(2, '0')).join('').toUpperCase()
+      this.supportIdentity = true
       this.role = 'recovery'
       this.windowTicks = 2500
     } else if (op === CH552_OP.CONFIRM_TRIAL) {
@@ -124,19 +150,59 @@ class FakeCh552Device {
   }
 }
 
-test('detectCh552UpgradePlan identifies Boot0 and OnlyA upgrades accurately', () => {
-  const target = { boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 3 }
+test('detectCh552UpgradePlan identifies version, ABI, and same-version digest upgrades accurately', () => {
+  const target = {
+    boot0Version: 2,
+    boot0Abi: 1,
+    boot1Version: 1,
+    appVersion: 3,
+    boot0DigestHex: '1122334455667788',
+    onlyADigestHex: 'AABBCCDDEEFF0011',
+  }
   assert.deepEqual(
-    detectCh552UpgradePlan({ boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 3, appValid: true, confirmed: true }, target),
-    { needBoot0: false, needOnlyA: false },
+    detectCh552UpgradePlan({
+      boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 3, appValid: true, confirmed: true,
+      boot0DigestHex: '1122334455667788', onlyADigestHex: 'AABBCCDDEEFF0011',
+    }, target),
+    { needBoot0: false, needOnlyA: false, reasonBoot0: '', reasonOnlyA: '' },
   )
   assert.deepEqual(
-    detectCh552UpgradePlan({ boot0Version: 1, boot0Abi: 1, boot1Version: 1, appVersion: 3, appValid: true, confirmed: true }, target),
-    { needBoot0: true, needOnlyA: true },
+    detectCh552UpgradePlan({
+      boot0Version: 1, boot0Abi: 1, boot1Version: 1, appVersion: 3, appValid: true, confirmed: true,
+      boot0DigestHex: '1122334455667788', onlyADigestHex: 'AABBCCDDEEFF0011',
+    }, target),
+    { needBoot0: true, needOnlyA: true, reasonBoot0: 'version-older', reasonOnlyA: 'boot0-upgraded' },
   )
   assert.deepEqual(
-    detectCh552UpgradePlan({ boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 2, appValid: true, confirmed: true }, target),
-    { needBoot0: false, needOnlyA: true },
+    detectCh552UpgradePlan({
+      boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 2, appValid: true, confirmed: true,
+      boot0DigestHex: '1122334455667788', onlyADigestHex: 'AABBCCDDEEFF0011',
+    }, target),
+    { needBoot0: false, needOnlyA: true, reasonBoot0: '', reasonOnlyA: 'version-older' },
+  )
+  // Same Boot0 version number, but binary digest changed (forgot to bump BOOT0_VERSION) -> STILL auto-upgrades Boot0 + OnlyA!
+  assert.deepEqual(
+    detectCh552UpgradePlan({
+      boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 3, appValid: true, confirmed: true,
+      boot0DigestHex: '9988776655443322', onlyADigestHex: 'AABBCCDDEEFF0011',
+    }, target),
+    { needBoot0: true, needOnlyA: true, reasonBoot0: 'digest-changed', reasonOnlyA: 'boot0-upgraded' },
+  )
+  // Same OnlyA version number, but binary digest changed (forgot to bump APP_VERSION) -> STILL auto-upgrades OnlyA!
+  assert.deepEqual(
+    detectCh552UpgradePlan({
+      boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 3, appValid: true, confirmed: true,
+      boot0DigestHex: '1122334455667788', onlyADigestHex: '0011223344556677',
+    }, target),
+    { needBoot0: false, needOnlyA: true, reasonBoot0: '', reasonOnlyA: 'digest-changed' },
+  )
+  // Legacy device without OBJ_IDENTITY (empty digest) at same version -> upgrades to digest-capable firmware!
+  assert.deepEqual(
+    detectCh552UpgradePlan({
+      boot0Version: 2, boot0Abi: 1, boot1Version: 1, appVersion: 3, appValid: true, confirmed: true,
+      boot0DigestHex: '', onlyADigestHex: '',
+    }, target),
+    { needBoot0: true, needOnlyA: true, reasonBoot0: 'digest-changed', reasonOnlyA: 'boot0-upgraded' },
   )
 })
 
@@ -204,4 +270,46 @@ test('updateCh552Device auto-upgrades outdated Boot0 via Boot0Copier, flashes On
   // Verify Config v2 maxUses = 7 was written.
   const cfg = dev.writtenObjects.get(CH552_OBJ.CONFIG)
   assert.equal(cfg[10] | (cfg[11] << 8), 7)
+})
+
+test('updateCh552Device auto-upgrades Boot0+OnlyA when content digest differs even if version numbers are identical', async () => {
+  const [manifestText, boot0Buf, onlyABuf, copierBuf] = await Promise.all([
+    readFile(resolve(pubDir, 'manifest.json'), 'utf8'),
+    readFile(resolve(pubDir, 'Boot0.bin')),
+    readFile(resolve(pubDir, 'OnlyA.bin')),
+    readFile(resolve(pubDir, 'Boot0Copier.bin')),
+  ])
+  const manifest = JSON.parse(manifestText)
+  // Device already claims identical boot0Version & appVersion, but its Boot0 digest differs!
+  const dev = new FakeCh552Device({
+    sn: 'B1C2D3E4',
+    role: 'normal',
+    boot0Version: manifest.boot0Version,
+    boot0Abi: manifest.boot0Abi,
+    boot1Version: manifest.boot1Version,
+    appVersion: manifest.appVersion,
+    boot0DigestHex: '0000111122223333',
+    onlyADigestHex: manifest.onlyADigestHex,
+  })
+  const hid = {
+    async requestDevice() { return [dev] },
+    async getDevices() { return [dev] },
+  }
+  const result = await updateCh552Device({
+    manifest,
+    config: { action: 'url', format: 'url', command: '', maxUses: 0 },
+    hid,
+    sleep: async () => {},
+    authorizeDevice: async () => ({ allowed: true }),
+    downloadPart: async (name) => {
+      if (name === 'Boot0.bin') return new Uint8Array(boot0Buf)
+      if (name === 'Boot0Copier.bin') return new Uint8Array(copierBuf)
+      if (name === 'OnlyA.bin') return new Uint8Array(onlyABuf)
+      throw new Error(`unexpected part ${name}`)
+    },
+  })
+  assert.equal(result.upgradedBoot0, true)
+  assert.equal(result.upgradedOnlyA, true)
+  assert.equal(dev.boot0DigestHex, manifest.boot0DigestHex)
+  assert.equal(dev.onlyADigestHex, manifest.onlyADigestHex)
 })

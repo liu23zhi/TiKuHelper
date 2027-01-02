@@ -54,6 +54,202 @@ assert (BOOT0_BASE, BOOT0_SIZE, ONLYA_BASE, ONLYA_SIZE, CFG_BASE, CFG_SIZE, COPI
 
 SDCC_FLAGS = ['-mmcs51', '--model-small', '--opt-code-size', '--peep-return', '--no-xinit-opt']
 ZIP_EPOCH = (2026, 1, 1, 0, 0, 0)
+VERSION_STATE_FILE = ROOT / 'version-state.json'
+VERSION_MACRO_RE = re.compile(
+    r'^(#define\s+(?:BOOT0_VERSION|BOOT1_VERSION|APP_VERSION|COPIER_VERSION)\s+)(0x[\da-fA-F]+|\d+)(u?)\b',
+    re.M,
+)
+
+
+def _norm_layout_bytes() -> bytes:
+    """Layout.h content with auto-managed version macro values stripped so bumping versions is idempotent."""
+    text = (SRC / 'Layout.h').read_text('utf-8')
+    normalized = VERSION_MACRO_RE.sub(r'\g<1>__VER__\g<3>', text)
+    return normalized.encode('utf-8')
+
+
+def _hash_sources(rel_paths, include_norm_layout: bool = False) -> str:
+    h = hashlib.sha256()
+    if include_norm_layout:
+        h.update(b'v2/Layout.h\0')
+        h.update(_norm_layout_bytes())
+        h.update(b'\0')
+    for rel in sorted(rel_paths):
+        p = ROOT / rel
+        if p.is_file():
+            h.update(rel.encode('utf-8') + b'\0')
+            h.update(p.read_bytes() + b'\0')
+    return h.hexdigest()
+
+
+def compute_source_hashes() -> dict:
+    inc_files = sorted(
+        str(p.relative_to(ROOT)).replace('\\', '/')
+        for p in (SRC / 'include').glob('*')
+        if p.is_file()
+    )
+    return {
+        'boot0': _hash_sources(
+            ['v2/BiosTable.asm', 'v2/BiosServices.c', 'v2/UsbUnified.h', 'v2/UsbUnified.c', 'v2/Boot0Main.c', *inc_files],
+            include_norm_layout=True,
+        ),
+        'onlyA': _hash_sources(['v2/OnlyAMain.c', *inc_files], include_norm_layout=True),
+        'copier': _hash_sources(['v2/Boot0Copier.c', *inc_files], include_norm_layout=True),
+        'ui': _hash_sources([
+            'ui/maintenance.template.html', 'ui/client.js', 'ui/maintenance.js', 'tools/build.py',
+        ]),
+    }
+
+
+def _bump_u8_ver(v: int) -> int:
+    return (v % 255) + 1
+
+
+def _sync_layout_versions(boot0_ver: int, boot1_ver: int, app_ver: int, copier_ver: int) -> bool:
+    layout_path = SRC / 'Layout.h'
+    orig = layout_path.read_text('utf-8')
+    mapping = {
+        'BOOT0_VERSION': boot0_ver,
+        'BOOT1_VERSION': boot1_ver,
+        'APP_VERSION': app_ver,
+        'COPIER_VERSION': copier_ver,
+    }
+
+    def repl(m):
+        macro_name = m.group(1).split()[1]
+        val = mapping[macro_name]
+        return f'{m.group(1)}0x{val:02X}{m.group(3)}'
+
+    updated = VERSION_MACRO_RE.sub(repl, orig)
+    if updated != orig:
+        layout_path.write_text(updated, encoding='utf-8')
+        return True
+    return False
+
+
+def resolve_versions(args):
+    """Auto-bump Boot0 / OnlyA / Copier / UI versions whenever their sources change.
+
+    - In normal build mode (without explicit --boot0-ver/--app-ver/--copier-ver/--out-dir),
+      compares current source hashes against version-state.json, increments any modified
+      component's version, and updates Layout.h + version-state.json idempotently.
+    - In --check mode, fails immediately if any source changed without running build.py.
+    """
+    hashes = compute_source_hashes()
+    explicit = any(
+        getattr(args, attr) is not None
+        for attr in ('boot0_ver', 'boot1_ver', 'app_ver', 'copier_ver')
+    )
+    if args.out_dir or explicit:
+        return {
+            'boot0Version': args.boot0_ver if args.boot0_ver is not None else LAYOUT['BOOT0_VERSION'],
+            'boot1Version': args.boot1_ver if args.boot1_ver is not None else LAYOUT['BOOT1_VERSION'],
+            'appVersion': args.app_ver if args.app_ver is not None else LAYOUT['APP_VERSION'],
+            'copierVersion': args.copier_ver if args.copier_ver is not None else LAYOUT['COPIER_VERSION'],
+            'uiRevision': 0,
+            'sourceHashes': hashes,
+            'stateChanged': False,
+        }
+
+    prev = None
+    if VERSION_STATE_FILE.is_file():
+        prev = json.loads(VERSION_STATE_FILE.read_text('utf-8'))
+
+    if args.check:
+        if not prev:
+            raise ValueError(f'Missing {VERSION_STATE_FILE.name}; run `python3 tools/build.py` first')
+        if prev.get('sourceHashes') != hashes:
+            changed = [k for k, v in hashes.items() if prev.get('sourceHashes', {}).get(k) != v]
+            raise ValueError(
+                f'firmware/Ch552WebHid sources changed ({", ".join(changed)}) without running `python3 tools/build.py` to auto-bump versions & rebuild artifacts'
+            )
+        for key, macro in (
+            ('boot0Version', 'BOOT0_VERSION'),
+            ('boot1Version', 'BOOT1_VERSION'),
+            ('appVersion', 'APP_VERSION'),
+            ('copierVersion', 'COPIER_VERSION'),
+        ):
+            if int(prev.get(key, -1)) != LAYOUT[macro]:
+                raise ValueError(f'{VERSION_STATE_FILE.name} {key}={prev.get(key)} does not match Layout.h {macro}={LAYOUT[macro]}')
+        return {
+            'boot0Version': LAYOUT['BOOT0_VERSION'],
+            'boot1Version': LAYOUT['BOOT1_VERSION'],
+            'appVersion': LAYOUT['APP_VERSION'],
+            'copierVersion': LAYOUT['COPIER_VERSION'],
+            'uiRevision': int(prev.get('uiRevision', 0)),
+            'sourceHashes': hashes,
+            'stateChanged': False,
+        }
+
+    if not prev:
+        boot0_ver = LAYOUT['BOOT0_VERSION']
+        boot1_ver = LAYOUT['BOOT1_VERSION']
+        app_ver = LAYOUT['APP_VERSION']
+        copier_ver = LAYOUT['COPIER_VERSION']
+        ui_rev = 0
+        state_changed = True
+    else:
+        prev_hashes = prev.get('sourceHashes') or {}
+        boot0_ver = int(prev.get('boot0Version', LAYOUT['BOOT0_VERSION']))
+        boot1_ver = int(prev.get('boot1Version', LAYOUT['BOOT1_VERSION']))
+        app_ver = int(prev.get('appVersion', LAYOUT['APP_VERSION']))
+        copier_ver = int(prev.get('copierVersion', LAYOUT['COPIER_VERSION']))
+        ui_rev = int(prev.get('uiRevision', 0))
+        fw_bumped = False
+        if prev_hashes.get('boot0') != hashes['boot0']:
+            boot0_ver = _bump_u8_ver(boot0_ver)
+            fw_bumped = True
+            print(f'Auto-bumped BOOT0_VERSION -> {boot0_ver} (Boot0 source changed)')
+        if prev_hashes.get('onlyA') != hashes['onlyA']:
+            app_ver = _bump_u8_ver(app_ver)
+            fw_bumped = True
+            print(f'Auto-bumped APP_VERSION -> {app_ver} (OnlyA source changed)')
+        if prev_hashes.get('copier') != hashes['copier']:
+            copier_ver = _bump_u8_ver(copier_ver)
+            fw_bumped = True
+            print(f'Auto-bumped COPIER_VERSION -> {copier_ver} (Boot0Copier source changed)')
+        if fw_bumped:
+            ui_rev = 0
+        elif prev_hashes.get('ui') != hashes['ui']:
+            ui_rev += 1
+            print(f'Auto-bumped UI revision -> r{ui_rev} (UI/build script changed)')
+        state_changed = (
+            fw_bumped
+            or prev_hashes != hashes
+            or boot0_ver != LAYOUT['BOOT0_VERSION']
+            or boot1_ver != LAYOUT['BOOT1_VERSION']
+            or app_ver != LAYOUT['APP_VERSION']
+            or copier_ver != LAYOUT['COPIER_VERSION']
+            or ui_rev != int(prev.get('uiRevision', 0))
+        )
+
+    if state_changed:
+        _sync_layout_versions(boot0_ver, boot1_ver, app_ver, copier_ver)
+        LAYOUT['BOOT0_VERSION'] = boot0_ver
+        LAYOUT['BOOT1_VERSION'] = boot1_ver
+        LAYOUT['APP_VERSION'] = app_ver
+        LAYOUT['COPIER_VERSION'] = copier_ver
+        # Recompute hashes (Layout.h normalization ignores version lines, so hashes remain identical)
+        hashes = compute_source_hashes()
+        state_doc = {
+            'boot0Version': boot0_ver,
+            'boot1Version': boot1_ver,
+            'appVersion': app_ver,
+            'copierVersion': copier_ver,
+            'uiRevision': ui_rev,
+            'sourceHashes': hashes,
+        }
+        VERSION_STATE_FILE.write_text(json.dumps(state_doc, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+
+    return {
+        'boot0Version': boot0_ver,
+        'boot1Version': boot1_ver,
+        'appVersion': app_ver,
+        'copierVersion': copier_ver,
+        'uiRevision': ui_rev,
+        'sourceHashes': hashes,
+        'stateChanged': state_changed,
+    }
 
 
 def crc16_ccitt(data: bytes) -> int:
@@ -323,9 +519,16 @@ def build_zip(files: dict) -> bytes:
 
 
 def main(work: Path, args):
-    boot0 = compile_boot0(work, args.boot0_ver, LAYOUT['BOOT0_ABI'])
-    onlya = compile_onlya(work, args.app_ver, LAYOUT['BOOT0_ABI'], args.boot1_ver)
-    copier = compile_copier(work, args.copier_ver, LAYOUT['BOOT0_ABI'])
+    ver = resolve_versions(args)
+    boot0_ver = ver['boot0Version']
+    boot1_ver = ver['boot1Version']
+    app_ver = ver['appVersion']
+    copier_ver = ver['copierVersion']
+    ui_rev = ver['uiRevision']
+
+    boot0 = compile_boot0(work, boot0_ver, LAYOUT['BOOT0_ABI'])
+    onlya = compile_onlya(work, app_ver, LAYOUT['BOOT0_ABI'], boot1_ver)
+    copier = compile_copier(work, copier_ver, LAYOUT['BOOT0_ABI'])
     b0_s, oa_s, cp_s = verify_ram_disjointness(work / 'boot0', work / 'onlya', work / 'copier')
     print(f'RAM disjointness verified: stack free boot0={b0_s} B, onlya={oa_s} B, copier={cp_s} B')
 
@@ -337,8 +540,12 @@ def main(work: Path, args):
     b0_c, b0_f = dual_digest(boot0)
     oa_c, oa_f = dual_digest(onlya)
     cp_c, cp_f = dual_digest(copier)
+    # Exact 64-bit hardware identity digests exposed by OP_READ(OBJ_IDENTITY):
+    # CXB0[16..23] and CXA1[16..23] (body CRC16 + body Fletcher16 + hdr CRC16 + hdr Fletcher16).
+    boot0_digest_hex = boot0[BOOT0_HDR + 16:BOOT0_HDR + 24].hex().upper()
+    onlya_digest_hex = onlya[ONLYA_BODY_LEN + 16:ONLYA_BODY_LEN + 24].hex().upper()
 
-    version_str = f'3.{args.boot0_ver}.{args.app_ver}'
+    version_str = f'3.{boot0_ver}.{app_ver}' + (f'-r{ui_rev}' if ui_rev else '')
     manifest = {
         'schemaVersion': 3,
         'board': 'CH552',
@@ -346,11 +553,14 @@ def main(work: Path, args):
         'layoutId': LAYOUT['LAYOUT_ID'],
         'layout': 'CH552-Boot0-OnlyA-v3',
         'version': version_str,
-        'boot0Version': args.boot0_ver,
+        'boot0Version': boot0_ver,
         'boot0Abi': LAYOUT['BOOT0_ABI'],
-        'boot1Version': args.boot1_ver,
-        'appVersion': args.app_ver,
-        'copierVersion': args.copier_ver,
+        'boot1Version': boot1_ver,
+        'appVersion': app_ver,
+        'copierVersion': copier_ver,
+        'uiRevision': ui_rev,
+        'boot0DigestHex': boot0_digest_hex,
+        'onlyADigestHex': onlya_digest_hex,
         'configVersion': LAYOUT['CFG_VERSION'],
         'vid': 0x1209,
         'pid': 0xC55D,
@@ -371,6 +581,7 @@ def main(work: Path, args):
                 'sha256': hashlib.sha256(boot0).hexdigest(),
                 'crc16': b0_c,
                 'fletcher16': b0_f,
+                'digestHex': boot0_digest_hex,
             },
             'onlyA': {
                 'base': ONLYA_BASE,
@@ -380,6 +591,7 @@ def main(work: Path, args):
                 'sha256': hashlib.sha256(onlya).hexdigest(),
                 'crc16': oa_c,
                 'fletcher16': oa_f,
+                'digestHex': onlya_digest_hex,
             },
             'config': {
                 'base': CFG_BASE,
@@ -457,7 +669,9 @@ def main(work: Path, args):
         'Ch552WebHid.hex', 'manifest.json', 'Ch552WebHid.zip', 'flash.html', 'recover.html',
     }
     for name, data in results.items():
-        targets = [ROOT / name]
+        targets = []
+        if not (args.check and name == 'Ch552WebHid.zip'):
+            targets.append(ROOT / name)
         if WEB.parent.is_dir() and name in web_files:
             targets.append(WEB / name)
         for target in targets:
@@ -476,10 +690,10 @@ if __name__ == '__main__':
     parser.add_argument('--check', action='store_true', help='verify generated files match fresh build')
     parser.add_argument('--firmware-only', action='store_true', help='skip generating flash.html/recover.html')
     parser.add_argument('--out-dir', type=Path, help='write artifacts to custom directory instead of repo')
-    parser.add_argument('--boot0-ver', type=int, default=LAYOUT['BOOT0_VERSION'])
-    parser.add_argument('--boot1-ver', type=int, default=LAYOUT['BOOT1_VERSION'])
-    parser.add_argument('--app-ver', type=int, default=LAYOUT['APP_VERSION'])
-    parser.add_argument('--copier-ver', type=int, default=LAYOUT['COPIER_VERSION'])
+    parser.add_argument('--boot0-ver', type=int, default=None)
+    parser.add_argument('--boot1-ver', type=int, default=None)
+    parser.add_argument('--app-ver', type=int, default=None)
+    parser.add_argument('--copier-ver', type=int, default=None)
     parsed = parser.parse_args()
     if parsed.keep:
         parsed.keep.mkdir(parents=True, exist_ok=True)

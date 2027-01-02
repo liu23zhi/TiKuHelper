@@ -16,7 +16,7 @@ const deviceClient = (() => {
     APPLY_BOOT0: 12, REBOOT: 13, WIPE_DATA: 14,
   })
   const OBJ = Object.freeze({
-    ONLYA: 1, CONFIG: 2, NAME: 3, BOOT0_STAGE: 4, BOOT0_COPIER: 5,
+    ONLYA: 1, CONFIG: 2, NAME: 3, BOOT0_STAGE: 4, BOOT0_COPIER: 5, IDENTITY: 6,
   })
   const ROLE_NAMES = ['recovery', 'trial', 'normal']
   const REASONS = [
@@ -265,6 +265,17 @@ const deviceClient = (() => {
       configAction: 0,
       configFormat: 0,
       configText: '',
+      boot0DigestHex: '',
+      onlyADigestHex: '',
+    }
+    try {
+      const idPkt = await exchange(s, OP.READ, OBJ.IDENTITY, nonce(), 0, 16)
+      const b0Hex = toHex(idPkt.subarray(12, 20)).toUpperCase()
+      const oaHex = toHex(idPkt.subarray(20, 28)).toUpperCase()
+      if (/^[0-9A-F]{16}$/.test(b0Hex) && b0Hex !== 'FFFFFFFFFFFFFFFF') info.boot0DigestHex = b0Hex
+      if (/^[0-9A-F]{16}$/.test(oaHex) && oaHex !== 'FFFFFFFFFFFFFFFF') info.onlyADigestHex = oaHex
+    } catch (e) {
+      if (!e?.rejected) throw e
     }
     return info
   }
@@ -400,7 +411,11 @@ const deviceClient = (() => {
       'Boot0Copier 正在原子迁移 Boot0 并重启，请勿拔出…', 25000)
     const held = await holdBoot0(pair.s, pair.info)
     const expectVer = boot0Bytes[0x40 + 7]
+    const expectDigest = toHex(boot0Bytes.subarray(0x40 + 16, 0x40 + 24)).toUpperCase()
     if (held.boot0Version !== expectVer) fail(`Boot0 升级后版本不符（期望 v${expectVer}，实际 v${held.boot0Version}）。`)
+    if (held.boot0DigestHex && held.boot0DigestHex !== expectDigest) {
+      fail(`Boot0 升级后内容摘要不符（期望 ${expectDigest}，实际 ${held.boot0DigestHex}）。`)
+    }
     return { s: pair.s, info: held }
   }
 
@@ -599,7 +614,14 @@ const deviceClient = (() => {
           savedCfg = { action: info.configAction, format: info.configFormat, command: info.configText, maxUses: info.maxUses }
         }
       }
-      const needBoot0 = forceBoot0 || info.boot0Version < release.boot0Version || info.boot0Abi !== release.boot0Abi
+      const targetBoot0Digest = String(release.boot0DigestHex || release.partitions?.boot0?.digestHex || '').toUpperCase()
+      const boot0DigestDiff = Boolean(targetBoot0Digest)
+        && info.boot0Version === release.boot0Version
+        && info.boot0DigestHex !== targetBoot0Digest
+      const needBoot0 = forceBoot0
+        || info.boot0Version < release.boot0Version
+        || info.boot0Abi !== release.boot0Abi
+        || boot0DigestDiff
       let step = await enterBoot0Auto(s, info, ticket)
       if (needBoot0) {
         step = await flashBoot0ViaStaging(step.s, step.info, builtIn.boot0, builtIn.copier, ticket)

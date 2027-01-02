@@ -47,6 +47,7 @@ export const CH552_OBJ = Object.freeze({
   NAME: 3,
   BOOT0_STAGE: 4,
   BOOT0_COPIER: 5,
+  IDENTITY: 6,
 })
 
 const ROLE_NAMES = Object.freeze(['recovery', 'trial', 'normal'])
@@ -90,19 +91,57 @@ export function matchesCh552Device(device) {
   return device.collections.some(c => c.usagePage === CH552_HID_FILTER.usagePage && c.usage === CH552_HID_FILTER.usage)
 }
 
+function normalizeDigestHex(raw) {
+  const s = String(raw || '').trim().toUpperCase()
+  return /^[0-9A-F]{16}$/.test(s) && s !== 'FFFFFFFFFFFFFFFF' ? s : ''
+}
+
 export function detectCh552UpgradePlan(info, manifest) {
   if (!info || !manifest) {
-    return { needBoot0: false, needOnlyA: false }
+    return { needBoot0: false, needOnlyA: false, reasonBoot0: '', reasonOnlyA: '' }
   }
-  const needBoot0 = Number(info.boot0Version) < Number(manifest.boot0Version)
-    || Number(info.boot0Abi) !== Number(manifest.boot0Abi)
+  const targetBoot0Digest = normalizeDigestHex(manifest.boot0DigestHex || manifest.partitions?.boot0?.digestHex)
+  const targetOnlyADigest = normalizeDigestHex(manifest.onlyADigestHex || manifest.partitions?.onlyA?.digestHex)
+  const deviceBoot0Digest = normalizeDigestHex(info.boot0DigestHex)
+  const deviceOnlyADigest = normalizeDigestHex(info.onlyADigestHex)
+
+  const boot0VersionOlder = Number(info.boot0Version) < Number(manifest.boot0Version)
+  const boot0AbiMismatch = Number(info.boot0Abi) !== Number(manifest.boot0Abi)
+  const boot0DigestMismatch = Boolean(targetBoot0Digest)
+    && Number(info.boot0Version) === Number(manifest.boot0Version)
+    && deviceBoot0Digest !== targetBoot0Digest
+  const needBoot0 = boot0VersionOlder || boot0AbiMismatch || boot0DigestMismatch
+
+  const onlyAVersionOlder = Number(info.appVersion) < Number(manifest.appVersion)
+    || (Number(manifest.boot1Version) > 0 && Number(info.boot1Version) < Number(manifest.boot1Version))
+  const onlyADigestMismatch = Boolean(targetOnlyADigest)
+    && Number(info.appVersion) === Number(manifest.appVersion)
+    && deviceOnlyADigest !== targetOnlyADigest
   const needOnlyA = needBoot0
     || !info.appValid
     || !info.confirmed
     || Boolean(info.wiped)
-    || Number(info.appVersion) < Number(manifest.appVersion)
-    || (Number(manifest.boot1Version) > 0 && Number(info.boot1Version) < Number(manifest.boot1Version))
-  return { needBoot0, needOnlyA }
+    || onlyAVersionOlder
+    || onlyADigestMismatch
+
+  const reasonBoot0 = boot0AbiMismatch
+    ? 'abi-mismatch'
+    : boot0VersionOlder
+      ? 'version-older'
+      : boot0DigestMismatch
+        ? 'digest-changed'
+        : ''
+  const reasonOnlyA = needBoot0
+    ? 'boot0-upgraded'
+    : (!info.appValid || !info.confirmed || Boolean(info.wiped))
+      ? 'app-invalid'
+      : onlyAVersionOlder
+        ? 'version-older'
+        : onlyADigestMismatch
+          ? 'digest-changed'
+          : ''
+
+  return { needBoot0, needOnlyA, reasonBoot0, reasonOnlyA }
 }
 
 export class Ch552V3Session {
@@ -230,7 +269,7 @@ export class Ch552V3Session {
     this.id = id
     const jrnState = p[22] & 0x0f
     const activeObj = (p[22] >> 4) & 0x0f
-    return {
+    const info = {
       id,
       role,
       flags,
@@ -255,7 +294,19 @@ export class Ch552V3Session {
       configLength: role === 'recovery' ? 0xffff : u16(p, 24),
       maxUses: role === 'recovery' ? 0 : u16(p, 26),
       remainingUses: role === 'recovery' ? 0xffff : u16(p, 28),
+      boot0DigestHex: '',
+      onlyADigestHex: '',
     }
+    try {
+      const idPkt = await this.exchange(CH552_OP.READ, CH552_OBJ.IDENTITY, this.nextNonce(), 0, 16)
+      const b0Hex = normalizeDigestHex(toHex(idPkt.subarray(12, 20)))
+      const oaHex = normalizeDigestHex(toHex(idPkt.subarray(20, 28)))
+      info.boot0DigestHex = b0Hex
+      info.onlyADigestHex = oaHex
+    } catch (error) {
+      if (!error?.rejected) throw error
+    }
+    return info
   }
 
   async holdBoot0(info) {
@@ -420,9 +471,13 @@ export async function updateCh552Device({
 
     const plan = detectCh552UpgradePlan(info, manifest)
     emit('planning', 12, plan.needBoot0
-      ? `检测到需要升级 BootLoader（v${info.boot0Version} → v${manifest.boot0Version}）及应用固件，升级期间请勿拔出…`
+      ? (plan.reasonBoot0 === 'digest-changed'
+        ? `检测到 BootLoader 内容摘要已变更（版本号同为 v${info.boot0Version}），将自动升级 Boot0 及应用固件，升级期间请勿拔出…`
+        : `检测到需要升级 BootLoader（v${info.boot0Version} → v${manifest.boot0Version}）及应用固件，升级期间请勿拔出…`)
       : plan.needOnlyA
-        ? `检测到需要更新 OnlyA 固件（v${info.appVersion} → v${manifest.appVersion}）…`
+        ? (plan.reasonOnlyA === 'digest-changed'
+          ? `检测到 OnlyA 固件内容已变更（版本号同为 v${info.appVersion}），正在自动更新…`
+          : `检测到需要更新 OnlyA 固件（v${info.appVersion} → v${manifest.appVersion}）…`)
         : '设备固件已是最新版本，将直接写入配置…', { sn, info, plan })
 
     let boot0Bytes = null
@@ -492,6 +547,10 @@ export async function updateCh552Device({
         info = await session.holdBoot0(pair.info)
         if (info.boot0Version !== manifest.boot0Version || info.boot0Abi !== manifest.boot0Abi) {
           throw new Error(`Boot0 升级后版本不符（期望 v${manifest.boot0Version}/ABI v${manifest.boot0Abi}，实际 v${info.boot0Version}/ABI v${info.boot0Abi}）`)
+        }
+        const targetBoot0Digest = normalizeDigestHex(manifest.boot0DigestHex || manifest.partitions?.boot0?.digestHex)
+        if (targetBoot0Digest && info.boot0DigestHex && info.boot0DigestHex !== targetBoot0Digest) {
+          throw new Error(`Boot0 升级后内容摘要不符（期望 ${targetBoot0Digest}，实际 ${info.boot0DigestHex}）`)
         }
         upgradedBoot0 = true
       }

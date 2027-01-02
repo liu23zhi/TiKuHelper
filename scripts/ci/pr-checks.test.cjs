@@ -87,7 +87,7 @@ test('all workflows, jobs and steps have Chinese display names and merged jobs r
       }
     }
   }
-  for (const id of ['frontend', 'web-checks', 'web-components', 'go-race', 'service-integration', 'dependency-audit', 'summary']) {
+  for (const id of ['frontend', 'web-checks', 'web-components', 'go-race', 'service-integration', 'dependency-audit', 'ch552-firmware', 'summary']) {
     const job = ci.jobs[id]
     assert.ok(job, id)
     if (id !== 'summary') assert.equal(job.if, undefined, id)
@@ -380,6 +380,9 @@ test('routine CI skips binary uploads while keeping validation mandatory and ret
   requiredStep(ci.jobs.docker, s => s.run?.includes('USEREXAM_TOOL_PATH'), 'docker tool check')
   requiredStep(ci.jobs.docker, s => s.run?.includes('deployment-nginx.test.mjs'), 'docker gateway check')
   requiredStep(ci.jobs.backend, s => s.run?.includes('dist/tiku-adapter'), 'backend binary build')
+  requiredStep(ci.jobs['ch552-firmware'], s => s.run?.includes('tools/verify.py'), 'ch552 firmware verify')
+  requiredStep(ci.jobs['ch552-firmware'], s => s.run?.includes('tools/test_auto_version.py'), 'ch552 auto-version test')
+  requiredStep(ci.jobs['ch552-firmware'], s => s.run?.includes('test_bootstrap_host.c'), 'bootstrap host test')
   requiredStep(ci.jobs['probe-windows'], s => s.run?.includes('.\\build-exe.ps1') && !s.run?.includes('-ProbeOnly'), 'exe build')
   const backendUpload = ci.jobs.backend.steps.find(s => s.with?.name?.startsWith('后端构建产物-'))
   const exeUpload = ci.jobs['probe-windows'].steps.find(s => s.with?.name?.startsWith('userexam-crypto-exe-'))

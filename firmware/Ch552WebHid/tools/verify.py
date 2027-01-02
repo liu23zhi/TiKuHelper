@@ -20,9 +20,12 @@ def main():
         # 1. Reproducibility + RAM/BSEG disjointness check against checked-in artifacts
         run(sys.executable, '-B', 'tools/build.py', '--check')
 
-        # 2. Build a Boot0 v2 candidate for testing Boot0 self-upgrade via staging + Boot0Copier
+        # 2. Build a Boot0 next-version candidate for testing Boot0 self-upgrade via staging + Boot0Copier
+        import json
+        manifest = json.loads((ROOT / 'manifest.json').read_text('utf-8'))
+        next_boot0_ver = (int(manifest['boot0Version']) % 255) + 1
         v2_dir = work / 'v2-out'
-        run(sys.executable, '-B', 'tools/build.py', '--firmware-only', '--boot0-ver', '2', '--out-dir', str(v2_dir))
+        run(sys.executable, '-B', 'tools/build.py', '--firmware-only', '--boot0-ver', str(next_boot0_ver), '--out-dir', str(v2_dir))
 
         # 3. Compile & run unified 2-interface Composite USB HID host tests
         usb_bin = work / 'v3_usb'

@@ -288,13 +288,16 @@ int main(int argc, char **argv) {
     memcpy(flash, full_v1, FACTORY_ISP);
     memcpy(flash + 0x3FFCu, TEST_UID, 4);
 
-    /* 1. Boot0 cold boot without journal -> holds recovery; flash OnlyA -> trial rollback -> trial confirm */
+    /* 1. Boot0 cold boot without journal -> holds recovery; verify OP_INFO & OBJ_IDENTITY digest! */
     test_boot0_start(0, 0);
-    uint8_t info[32];
+    uint8_t info[32], id_rsp[32];
     assert(send_pkt(0, OP_INFO, 0, 0, 0, 0, NULL, 0, 0, info) == ST_OK);
     assert((info[7] & 3) == ROLE_BOOT0 && (info[7] & INFO_FLAG_APP_VALID));
-    assert(info[18] == 1 && info[20] == BOOT0_ABI && info[21] == 1);
+    assert(info[18] == BOOT0_VERSION && info[20] == BOOT0_ABI && info[21] == APP_VERSION);
     assert(!memcmp(info + 12, TEST_UID, 4));
+    assert(send_pkt(0, OP_READ, OBJ_IDENTITY, 16, 0, 9, NULL, 0, 0, id_rsp) == ST_OK);
+    assert(!memcmp(id_rsp + 12, boot0_v1 + BOOT0_HDR_ADDR + 16, 8));
+    assert(!memcmp(id_rsp + 20, onlya_v1 + ONLYA_BODY_LEN + 16, 8));
 
     /* Reject tampered OnlyA */
     static uint8_t bad_onlya[ONLYA_SIZE];
@@ -332,8 +335,11 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < BOOT0_WINDOW_TICKS; i++) test_boot0_tick();
     assert(test_boot0_next_act() == 1);
 
-    /* 2. Dynamic UTF-16LE USB product name read/write/reject/reset */
+    /* 2. Dynamic UTF-16LE USB product name & OBJ_IDENTITY read in OnlyA */
     test_onlya_start();
+    assert(send_pkt(1, OP_READ, OBJ_IDENTITY, 16, 0, 19, NULL, 0, 0, id_rsp) == ST_OK);
+    assert(!memcmp(id_rsp + 12, boot0_v1 + BOOT0_HDR_ADDR + 16, 8));
+    assert(!memcmp(id_rsp + 20, onlya_v1 + ONLYA_BODY_LEN + 16, 8));
     const uint8_t utf16_name[] = {0x98, 0x98, 0x5E, 0x5E, 0x50, 0x00, 0x72, 0x00, 0x6F, 0x00}; /* "题库Pro" */
     upload_obj(1, OBJ_NAME, 20, utf16_name, sizeof(utf16_name), host_crc16(utf16_name, sizeof(utf16_name)), 0);
     assert(send_pkt(1, OP_INFO, 0, 0, 0, 0, NULL, 0, 0, info) == ST_OK && info[23] == sizeof(utf16_name));
@@ -473,10 +479,13 @@ int main(int argc, char **argv) {
     assert(((uint16_t)flash[0] | ((uint16_t)flash[1] << 8)) == VEC_LJMP_BOOT0);
     assert(!memcmp(flash, boot0_v2, BOOT0_SIZE));
 
-    /* New Boot0 v2 boots in recovery, reports boot0Version == 2, and flashes OnlyA cleanly! */
+    /* New Boot0 next-version boots in recovery, reports updated boot0Version & digest, and flashes OnlyA cleanly! */
+    uint8_t expected_next_ver = (uint8_t)((BOOT0_VERSION % 255u) + 1u);
     test_boot0_start(1, 0);
     assert(send_pkt(0, OP_INFO, 0, 0, 0, 0, NULL, 0, 0, info) == ST_OK);
-    assert(info[18] == 2 && info[20] == BOOT0_ABI);
+    assert(info[18] == expected_next_ver && info[20] == BOOT0_ABI);
+    assert(send_pkt(0, OP_READ, OBJ_IDENTITY, 16, 0, 59, NULL, 0, 0, id_rsp) == ST_OK);
+    assert(!memcmp(id_rsp + 12, boot0_v2 + BOOT0_HDR_ADDR + 16, 8));
     upload_obj(0, OBJ_ONLYA, 60, onlya_v1, ONLYA_SIZE,
                host_crc16(onlya_v1, ONLYA_SIZE), host_flet16(onlya_v1, ONLYA_SIZE));
     test_onlya_start();

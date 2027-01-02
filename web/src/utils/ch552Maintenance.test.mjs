@@ -54,6 +54,10 @@ test('CH552 v3 publishes unified Boot0+OnlyA+Boot0Copier outputs and admin-only 
   assert.equal(sha256(onlyA), manifest.partitions.onlyA.sha256)
   assert.equal(sha256(copier), manifest.partitions.copier.sha256)
   assert.equal(sha256(full), manifest.fullImage.sha256)
+  assert.match(manifest.boot0DigestHex, /^[0-9A-F]{16}$/)
+  assert.match(manifest.onlyADigestHex, /^[0-9A-F]{16}$/)
+  assert.equal(manifest.boot0DigestHex, Buffer.from(boot0.subarray(0x40 + 16, 0x40 + 24)).toString('hex').toUpperCase())
+  assert.equal(manifest.onlyADigestHex, Buffer.from(onlyA.subarray(5632 - 32 + 16, 5632 - 32 + 24)).toString('hex').toUpperCase())
 
   // Full 14 KiB image embeds Boot0 + OnlyA + default Config v2 ('TKHW', ver=2).
   assert.deepEqual(full.subarray(0, 6656), boot0)
