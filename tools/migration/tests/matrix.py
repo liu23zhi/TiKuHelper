@@ -390,8 +390,8 @@ def check_legacy_mariadb(binary, work):
             )
         db.run("UPDATE billing_records SET remark=%s WHERE id=1", ("\\N\t空白\r\n\\转义",))
         original = catalog(db)
-        if len(original) != 99:
-            raise AssertionError("历史样本应包含 96 张业务表、两张旧表及派生队列")
+        if len(original) != 102:
+            raise AssertionError("历史样本应包含 99 张业务表、两张旧表及派生队列")
         db.finish(commit=True)
 
     options = ("--source-env", "SOURCE", "--target-env", "TARGET", "--batch-size", "1")
@@ -410,7 +410,7 @@ def check_legacy_mariadb(binary, work):
             raise AssertionError("未报告旧主键和补齐的脚本与日志列")
         if report["billingNulPadding"] != {"rows": 2, "characters": 96}:
             raise AssertionError(f"{command} 历史题干补零统计错误")
-        if len(report["tables"]) != 98 or "tiku_index_changes" in report["tables"]:
+        if len(report["tables"]) != 101 or "tiku_index_changes" in report["tables"]:
             raise AssertionError(f"{command} 历史表与派生队列范围错误")
 
     strict = cli(work, "verify", source, target, *options[:-1], expect=1)
@@ -481,7 +481,7 @@ def check_legacy_mariadb(binary, work):
     blocked = cli(work, "preflight", source, fresh("postgres", work), *options, expect=2)
     if "billing_records.id" not in blocked["error"] or "int32" not in blocked["error"]:
         raise AssertionError("未拒绝超出应用 int32 范围的下一账单 ID")
-    print("MariaDB 历史 99 表到 PostgreSQL 的题干补零、保留旧表、索引和独立校验通过", flush=True)
+    print("MariaDB 历史 102 表到 PostgreSQL 的题干补零、保留旧表、索引和独立校验通过", flush=True)
 
 
 def check_incomplete_outbox(source, work):
