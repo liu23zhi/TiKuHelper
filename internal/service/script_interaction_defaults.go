@@ -219,7 +219,7 @@ func parseScriptInteractionDefaults(raw []byte) (ScriptInteractionDefaults, bool
 	}{
 		{"答题按键", &defaults.AnswerKey, defaults.AnswerMode == "manual", defaults.AnswerMode == "manual"},
 		{"自毁按键", &defaults.ExitKey, true, false},
-		{"显示面板按键", &defaults.PanelKey, defaults.PanelMode == "hold", defaults.PanelMode == "hold"},
+		{"面板切换按键", &defaults.PanelKey, defaults.PanelMode == "hold", defaults.PanelMode == "hold"},
 	} {
 		if *shortcut.key == "" {
 			if shortcut.required {

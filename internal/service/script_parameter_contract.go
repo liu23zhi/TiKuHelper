@@ -329,7 +329,7 @@ func NormalizeScriptInteractionParameters(raw map[string]any) (map[string]any, e
 		rawPanel, _ := panelValue.(string)
 		panelKey = NormalizeScriptInteractionShortcut(rawPanel)
 		if panelKey == "" {
-			return nil, scriptParameterError("请录制可用的显示面板按键，不能使用会触发或干扰考试客户端的组合。")
+			return nil, scriptParameterError("请录制可用的面板切换按键，不能使用会触发或干扰考试客户端的组合。")
 		}
 		clean[scriptOptionPanelShortcut] = panelKey
 	}
@@ -365,7 +365,7 @@ func NormalizeScriptInteractionParameters(raw map[string]any) (map[string]any, e
 	}
 	if panelMode == scriptOptionPanelModeHold {
 		if other, exists := used[panelKey]; exists {
-			return nil, scriptParameterError("显示面板按键不能与" + other + "相同。")
+			return nil, scriptParameterError("面板切换按键不能与" + other + "相同。")
 		}
 	}
 

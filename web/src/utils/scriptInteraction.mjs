@@ -110,7 +110,7 @@ export function validateScriptInteraction(fields) {
   const shortcuts = [
     ['答题按键', fields.answerMode === 'manual', fields.answerKey, fields.answerMode === 'manual'],
     ['自毁按键', false, fields.exitKey, true],
-    ['显示面板按键', fields.panelMode === 'hold', fields.panelKey, fields.panelMode === 'hold'],
+    ['面板切换按键', fields.panelMode === 'hold', fields.panelKey, fields.panelMode === 'hold'],
   ]
   const used = new Map()
   for (const [label, required, value, active] of shortcuts) {
@@ -141,8 +141,8 @@ export function buildScriptInteractionParameters(parameters, fields, { preserveL
   const result = Object.fromEntries(Object.entries(stripExitShortcutAliases(parameters))
     .filter(([name]) => !ownedOptions.has(name) && !aliases.has(optionName(name))))
   result[keys.mode] = fields.answerMode === 'manual' ? 'manual' : 'auto'
-  // 面板必须"存在但默认不可见"才能按住显示：hold 也要让客户端挂上面板，
-  // 由显示面板按键控制实际可见性。
+  // 面板必须“存在但默认不可见”才能按键切换：hold 为兼容旧值的协议标识，也要挂上面板；
+  // 由面板切换按键控制实际可见性。
   result[keys.panelEnabled] = fields.panelMode !== 'never'
   result[keys.panelMode] = fields.panelMode
   // 显式写布尔值：缺键按开启处理，只有 false 才关闭。

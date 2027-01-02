@@ -62,11 +62,11 @@
           <a-radio-group :id="fieldId('adminPanelMode')" data-script-admin-panel-mode :value="adminInteraction.panelMode"
             :onUpdate:value="pageEntry.bind(setAdminInteractionField, 'panelMode')">
             <a-radio value="always">一直显示</a-radio>
-            <a-radio value="hold">按下按键才显示</a-radio>
+            <a-radio value="hold">按一次切换（长按紧急隐藏）</a-radio>
             <a-radio value="never">一直不显示</a-radio>
           </a-radio-group>
         </a-form-item>
-        <a-form-item v-if="adminInteraction.panelMode === 'hold'" label="默认显示面板按键" :html-for="fieldId('adminPanelKey')" required>
+        <a-form-item v-if="adminInteraction.panelMode === 'hold'" label="默认面板切换按键" :html-for="fieldId('adminPanelKey')" required>
           <ScriptShortcutInput :id="fieldId('adminPanelKey')" field="adminPanelKey" :model-value="adminInteraction.panelKey" :disabled="adminInteractionBusy"
             :hint="panelShortcutHint" required :onUpdate:modelValue="pageEntry.bind(setAdminInteractionField, 'panelKey')" />
         </a-form-item>
@@ -444,8 +444,8 @@
                 <span class="editor-choice-card__desc">常驻显示悬浮状态面板</span>
               </a-radio>
               <a-radio value="hold" class="editor-choice-card" :class="{ 'is-selected': form.panelMode === 'hold' }">
-                <span class="editor-choice-card__title">按下按键才显示</span>
-                <span class="editor-choice-card__desc">默认隐藏，按住快捷键时呼出</span>
+                <span class="editor-choice-card__title">按一次切换</span>
+                <span class="editor-choice-card__desc">默认隐藏，按一次显示/隐藏，长按紧急隐藏</span>
               </a-radio>
               <a-radio value="never" class="editor-choice-card" :class="{ 'is-selected': form.panelMode === 'never' }">
                 <span class="editor-choice-card__title">一直不显示</span>
@@ -454,7 +454,7 @@
             </a-radio-group>
           </a-form-item>
           <div class="editor-field-grid">
-            <a-form-item v-if="form.panelMode === 'hold'" label="显示面板按键" :html-for="fieldId('panelKey')" required>
+            <a-form-item v-if="form.panelMode === 'hold'" label="面板切换按键" :html-for="fieldId('panelKey')" required>
               <ScriptShortcutInput :id="fieldId('panelKey')" field="panelKey" :model-value="form.panelKey" :disabled="saving || initialInteractionState === 'loading'"
                 :hint="panelShortcutHint" required :onUpdate:modelValue="editorEntry.bind(setInteractionField, 'panelKey')" />
             </a-form-item>
@@ -1187,7 +1187,7 @@ const adminInteractionSaved = shallowRef(null)
 const adminInteractionBusy = ref(false)
 const adminInteractionError = ref('')
 const baseInteractionFields = ['answerMode', 'answerKey', 'exitKey', 'panelMode', 'panelKey']
-const panelShortcutHint = '录制组合键时先按修饰键，再按主键。使用时按住整组键显示面板，松开任一键即收起。'
+const panelShortcutHint = '录制组合键时先按修饰键，再按主键。按一次切换面板显示/隐藏，长按紧急隐藏。'
 const interactionFields = [...baseInteractionFields, 'manualAnswerCount', 'deepThinking']
 const adminInteractionDirty = computed(() => adminInteractionSaved.value &&
   interactionFields.some(name => adminInteraction.value[name] !== adminInteractionSaved.value[name]))

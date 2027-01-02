@@ -26,7 +26,7 @@ test('panel visibility parameter follows the display mode', () => {
   for (const panelMode of ['hold', 'always']) {
     const parameters = buildScriptInteractionParameters({}, { ...base, panelMode })
     assert.equal(parameters['common.settings.windows-panel-enabled'], true,
-      `${panelMode} 必须挂上面板：hold 只是默认隐藏，由显示面板按键控制可见性`)
+      `${panelMode} 必须挂上面板：hold 只是默认隐藏，由面板切换按键控制可见性`)
     assert.equal(parameters['script.ui.panelMode'], panelMode)
   }
 })
@@ -79,8 +79,8 @@ test('exam-client exit and reserved shortcuts are rejected for answer, panel and
   for (const [field, patch, label] of [
     ['answerKey', { answerMode: 'manual', answerKey: 'Ctrl+Shift+Q' }, '答题按键'],
     ['exitKey', { exitKey: 'Ctrl+Shift+Q' }, '自毁按键'],
-    ['panelKey', { panelMode: 'hold', panelKey: 'Ctrl+Shift+Q' }, '显示面板按键'],
-    ['panelKey', { panelMode: 'hold', panelKey: 'F11' }, '显示面板按键'],
+    ['panelKey', { panelMode: 'hold', panelKey: 'Ctrl+Shift+Q' }, '面板切换按键'],
+    ['panelKey', { panelMode: 'hold', panelKey: 'F11' }, '面板切换按键'],
   ]) {
     const message = validateScriptInteraction({ ...base, ...patch })
     assert.match(message, new RegExp(label))
