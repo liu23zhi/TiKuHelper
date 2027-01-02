@@ -24,7 +24,7 @@
 - TikuDoc 中的项目目录按当前仓库名 `TiKuHelper/` 维护。原 `docs/<文件>` 对应 `../TikuDoc/TiKuHelper/docs/<文件>`；原 `tasks/<文件>` 对应 `../TikuDoc/TiKuHelper/tasks/<文件>`。
 - 当前开发清单入口为 `../TikuDoc/TiKuHelper/TASKLIST.md`；文档维护规则见 `../TikuDoc/README.md`。
 - 技能默认要求生成 `docs/superpowers/specs/` 或 `docs/superpowers/plans/` 时，分别写入 `../TikuDoc/TiKuHelper/docs/superpowers/specs/` 与 `../TikuDoc/TiKuHelper/docs/superpowers/plans/`，并在 TikuDoc 仓库提交。
-- 本文件与随代码维护的 README 等目录说明可以保留在代码仓库；它们不作为设计、计划或验证文档的替代存放位置。
+- 本项目为内部项目，根目录与各子目录的 `README.md` 必须保持极简（仅保留简短目录标识与指向 `../TikuDoc/` 的指针，不写操作手册、部署长文、构建细则或内部测试说明）；所有说明与文档统一写入 `../TikuDoc/`。
 
 ## 路径与协作
 
